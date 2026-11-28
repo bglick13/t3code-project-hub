@@ -15,9 +15,14 @@ export interface ProjectHubUrgentDelivery {
   readonly alert: ProjectOutboxUrgentAlert;
 }
 
+export interface ProjectHubUrgentWatermark {
+  readonly deliveredAtMs: number;
+  readonly seq: number | null;
+  readonly id: string;
+}
+
 interface EnvironmentWatermarkState {
-  watermarkMs: number | null;
-  idsAtWatermark: Set<string>;
+  watermark: ProjectHubUrgentWatermark | null;
 }
 
 const parseAlertTimestampMs = (alert: ProjectOutboxUrgentAlert): number => {
@@ -27,6 +32,22 @@ const parseAlertTimestampMs = (alert: ProjectOutboxUrgentAlert): number => {
   }
   const createdMs = Date.parse(alert.createdAt);
   return Number.isFinite(createdMs) ? createdMs : 0;
+};
+
+const alertWatermark = (alert: ProjectOutboxUrgentAlert): ProjectHubUrgentWatermark => ({
+  deliveredAtMs: parseAlertTimestampMs(alert),
+  seq: typeof alert.seq === "number" && Number.isFinite(alert.seq) ? alert.seq : null,
+  id: alert.id,
+});
+
+const compareWatermarks = (a: ProjectHubUrgentWatermark, b: ProjectHubUrgentWatermark): number => {
+  if (a.deliveredAtMs !== b.deliveredAtMs) {
+    return a.deliveredAtMs - b.deliveredAtMs;
+  }
+  if (a.seq !== null && b.seq !== null && a.seq !== b.seq) {
+    return a.seq - b.seq;
+  }
+  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 };
 
 /** Windows drops toast notifications with tags longer than ~64 chars. */
@@ -44,8 +65,9 @@ export function projectHubOutboxNotificationTag(
 }
 
 /**
- * Seeds a per-environment monotonic delivery watermark on the first snapshot and only emits
- * alerts newer than that watermark (with an ID tie-breaker set for same-millisecond alerts).
+ * Seeds a per-environment monotonic watermark on the first snapshot using a strict total order on
+ * `(deliveredAtMs, seq)` (falling back to `(deliveredAtMs, id)` when `seq` is absent), emitting
+ * only alerts strictly newer than the watermark.
  */
 export function createProjectHubUrgentNotificationGate() {
   const stateByEnvironment = new Map<EnvironmentId, EnvironmentWatermarkState>();
@@ -57,11 +79,9 @@ export function createProjectHubUrgentNotificationGate() {
     ): ReadonlyArray<ProjectHubUrgentDelivery> {
       const existing = stateByEnvironment.get(environmentId);
       const isInitial = existing === undefined;
-      const prevWatermarkMs = existing?.watermarkMs ?? null;
-      const prevIdsAtWatermark = existing?.idsAtWatermark ?? new Set<string>();
+      const prevWatermark = existing?.watermark ?? null;
 
-      let nextWatermarkMs = prevWatermarkMs;
-      let nextIdsAtWatermark = new Set(prevIdsAtWatermark);
+      let nextWatermark = prevWatermark;
       const emittedThisPass = new Set<string>();
       const newlyDelivered: Array<ProjectHubUrgentDelivery> = [];
 
@@ -69,13 +89,10 @@ export function createProjectHubUrgentNotificationGate() {
         if (!summary.enabled) continue;
         for (const alert of summary.unreadUrgentOutbox) {
           const alertKey = `${summary.projectId}:${alert.id}`;
-          const alertTs = parseAlertTimestampMs(alert);
+          const cursor = alertWatermark(alert);
 
           if (!isInitial && !emittedThisPass.has(alertKey)) {
-            const isNew =
-              prevWatermarkMs === null ||
-              alertTs > prevWatermarkMs ||
-              (alertTs === prevWatermarkMs && !prevIdsAtWatermark.has(alertKey));
+            const isNew = prevWatermark === null || compareWatermarks(cursor, prevWatermark) > 0;
             if (isNew) {
               emittedThisPass.add(alertKey);
               newlyDelivered.push({
@@ -86,24 +103,23 @@ export function createProjectHubUrgentNotificationGate() {
             }
           }
 
-          if (nextWatermarkMs === null || alertTs > nextWatermarkMs) {
-            nextWatermarkMs = alertTs;
-            nextIdsAtWatermark = new Set([alertKey]);
-          } else if (alertTs === nextWatermarkMs) {
-            nextIdsAtWatermark.add(alertKey);
+          if (nextWatermark === null || compareWatermarks(cursor, nextWatermark) > 0) {
+            nextWatermark = cursor;
           }
         }
       }
 
       stateByEnvironment.set(environmentId, {
-        watermarkMs: nextWatermarkMs,
-        idsAtWatermark: nextIdsAtWatermark,
+        watermark: nextWatermark,
       });
 
       return newlyDelivered;
     },
     getWatermarkMs(environmentId: EnvironmentId): number | null {
-      return stateByEnvironment.get(environmentId)?.watermarkMs ?? null;
+      return stateByEnvironment.get(environmentId)?.watermark?.deliveredAtMs ?? null;
+    },
+    getWatermark(environmentId: EnvironmentId): ProjectHubUrgentWatermark | null {
+      return stateByEnvironment.get(environmentId)?.watermark ?? null;
     },
     clear(): void {
       stateByEnvironment.clear();

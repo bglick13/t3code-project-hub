@@ -13320,16 +13320,6 @@
     },
     " unread"
   ],
-  "896aa0f6c95e57c3": "Show unread only",
-  "263891a264df94a7": [
-    "Show all (",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ")"
-  ],
   "1118e6cf2c95c8b9": "No outbox notifications yet.",
   "564a99f869d22e05": "All caught up. No unread alerts.",
   "921bf113f97147b2": "Mark Read",

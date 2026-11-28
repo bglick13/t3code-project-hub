@@ -707,6 +707,8 @@ describe("Project Hub capability-gated subscriptions", () => {
               goal: "Ship Project Hub",
               coordinatorThreadId: null,
               unreadOutboxCount: 2,
+              urgentUnreadCount: 0,
+              unreadUrgentOutbox: [],
               readyTaskCount: 1,
               claimedTaskCount: 0,
               blockedTaskCount: 0,

@@ -844,3 +844,143 @@ it.effect(
       ).toBe("2026-03-09T06:00:00.000Z");
     }),
 );
+
+it.effect(
+  "unread delivered alerts expire after dedupeWindowMinutes while pending rows still suppress unconditionally",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-dedupe-unread-delivered");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "UTC" },
+          dedupeWindowMinutes: 60,
+        },
+      });
+
+      // Unread delivered alert from one month ago.
+      const original = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Disk usage high",
+        body: "90% full",
+        dedupeKey: "disk:high",
+        nowIso: "2026-10-27T10:00:00.000Z",
+      });
+      expect(original.status).toBe("delivered");
+      expect(original.readAt).toBeNull();
+
+      // Within 60-minute cooldown -> suppressed while unread delivered.
+      const withinCooldown = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Disk usage high",
+        body: "91% full",
+        dedupeKey: "disk:high",
+        nowIso: "2026-10-27T10:45:00.000Z",
+      });
+      expect(withinCooldown.status).toBe("suppressed");
+
+      // One month later (still unread delivered) -> cooldown expired, allows new alert!
+      const oneMonthLater = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Disk usage high",
+        body: "95% full",
+        dedupeKey: "disk:high",
+        nowIso: "2026-11-27T10:00:00.000Z",
+      });
+      expect(oneMonthLater.status).toBe("delivered");
+
+      // Within 60 minutes of the new unread delivered alert -> suppressed again.
+      const afterSecondWithinWindow = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Disk usage high",
+        body: "96% full",
+        dedupeKey: "disk:high",
+        nowIso: "2026-11-27T10:20:00.000Z",
+      });
+      expect(afterSecondWithinWindow.status).toBe("suppressed");
+
+      // Pending row still suppresses unconditionally even past dedupeWindowMinutes.
+      const pendingDigest = yield* outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Dependency update",
+        body: "Pending in digest queue",
+        dedupeKey: "deps:outdated",
+        nowIso: "2026-11-27T08:00:00.000Z",
+      });
+      expect(pendingDigest.status).toBe("pending");
+
+      const dupWhilePending = yield* outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Dependency update",
+        body: "Still pending 3 hours later",
+        dedupeKey: "deps:outdated",
+        nowIso: "2026-11-27T11:00:00.000Z",
+      });
+      expect(dupWhilePending.status).toBe("suppressed");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("dedupe-unread-delivered"))),
+);
+
+it.effect(
+  "listSummaries returns all unread urgent alerts (>10 bursts) ordered by delivery time and monotonic seq",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-urgent-burst");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const publishedIds: Array<string> = [];
+      for (let i = 1; i <= 15; i += 1) {
+        // First 11 share the exact same millisecond; next 4 advance by 1s each.
+        const ts = i <= 11 ? "2026-11-27T12:00:00.000Z" : `2026-11-27T12:00:0${i - 11}.000Z`;
+        const msg = yield* outbox.publish({
+          projectId,
+          level: "urgent",
+          title: `Urgent burst #${i}`,
+          body: `Alert payload ${i}`,
+          nowIso: ts,
+        });
+        expect(msg.status).toBe("delivered");
+        publishedIds.push(msg.id);
+      }
+
+      const summaries = yield* config.listSummaries();
+      const summary = summaries.find((item) => item.projectId === projectId);
+      expect(summary?.urgentUnreadCount).toBe(15);
+      expect(summary?.unreadUrgentOutbox).toHaveLength(15);
+      expect(summary?.unreadUrgentOutbox.map((alert) => alert.id)).toEqual(publishedIds);
+
+      const seqs = summary?.unreadUrgentOutbox.map((alert) => alert.seq) ?? [];
+      for (let i = 0; i < seqs.length; i += 1) {
+        const current = seqs[i];
+        expect(typeof current).toBe("number");
+        expect(current!).toBeGreaterThan(0);
+        if (i > 0) {
+          expect(current!).toBeGreaterThan(seqs[i - 1]!);
+        }
+      }
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("urgent-burst"))),
+);

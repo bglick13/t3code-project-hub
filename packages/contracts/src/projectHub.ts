@@ -100,6 +100,7 @@ export type ProjectHubConfig = typeof ProjectHubConfig.Type;
 
 export const ProjectOutboxUrgentAlert = Schema.Struct({
   id: TrimmedNonEmptyString,
+  seq: Schema.optional(PositiveInt),
   title: TrimmedNonEmptyString,
   body: Schema.String,
   createdAt: IsoDateTime,
