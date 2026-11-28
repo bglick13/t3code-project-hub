@@ -744,6 +744,12 @@ const make = Effect.gen(function* () {
                   ...(typeof entry.beforeSha256 === "string" && entry.beforeSha256.length > 0
                     ? { expectedTargetSha256: entry.beforeSha256 }
                     : {}),
+                  ...(entry.beforeSummary !== undefined
+                    ? { expectedTargetSummary: entry.beforeSummary }
+                    : {}),
+                  ...(typeof entry.beforePinned === "boolean"
+                    ? { expectedTargetPinned: entry.beforePinned }
+                    : {}),
                   reason: `Rolled back partial dream run ${dreamRunId}`,
                   actorKind: "system",
                 })
@@ -1244,6 +1250,8 @@ const make = Effect.gen(function* () {
             readonly revision: number;
             readonly revisionId: string | null;
             readonly sha256: string;
+            readonly summary: string;
+            readonly pinned: boolean;
           }
         >();
         const currentMemoryFiles: ProjectMemoryFile[] = [];
@@ -1253,6 +1261,8 @@ const make = Effect.gen(function* () {
             revision: meta.revision,
             revisionId,
             sha256: meta.sha256,
+            summary: meta.summary,
+            pinned: meta.pinned,
           });
           const file = yield* memoryService
             .read(input.projectId, meta.relPath)
@@ -1378,6 +1388,7 @@ const make = Effect.gen(function* () {
 
           // Record partial dream progress inside the SAME SQLite transaction as the memory write so
           // a crash or post-commit rename error can never leave an untracked revision.
+          let committedEntry: ProjectDreamRunRevision | null = null;
           const writeOutcome = yield* Effect.uninterruptible(
             memoryService
               .write({
@@ -1390,15 +1401,22 @@ const make = Effect.gen(function* () {
                 reason: update.reason ?? `Dream consolidation (${dreamRunId})`,
                 actorKind: "dream",
                 onInTransaction: Effect.fn("ProjectDreamService.recordPartialRevision")(
-                  function* (written) {
+                  function* (written, before) {
                     const nextEntry: ProjectDreamRunRevision = {
                       relPath: written.relPath,
                       revisionId: written.revisionId,
                       beforeRevision,
                       ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
                       ...(beforeSha256 === null ? {} : { beforeSha256 }),
+                      ...(before === null
+                        ? {}
+                        : {
+                            beforeSummary: before.summary,
+                            beforePinned: Boolean(before.pinned),
+                          }),
                       afterRevision: written.revision,
                     };
+                    committedEntry = nextEntry;
                     const nextChangedPaths = [...changedPaths, written.relPath];
                     const nextRevisions = [...appliedRevisions, nextEntry];
                     const updated = yield* db.sql<{ readonly id: string }>`
@@ -1438,14 +1456,22 @@ const make = Effect.gen(function* () {
 
           const { written } = writeOutcome;
           changedPaths.push(written.relPath);
-          appliedRevisions.push({
-            relPath: written.relPath,
-            revisionId: written.revisionId,
-            beforeRevision,
-            ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
-            ...(beforeSha256 === null ? {} : { beforeSha256 }),
-            afterRevision: written.revision,
-          });
+          appliedRevisions.push(
+            committedEntry ?? {
+              relPath: written.relPath,
+              revisionId: written.revisionId,
+              beforeRevision,
+              ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
+              ...(beforeSha256 === null ? {} : { beforeSha256 }),
+              ...(beforeState === null
+                ? {}
+                : {
+                    beforeSummary: beforeState.summary,
+                    beforePinned: beforeState.pinned,
+                  }),
+              afterRevision: written.revision,
+            },
+          );
         }
 
         const completedAt = input.nowIso ?? (yield* nowIso);
@@ -1696,6 +1722,12 @@ const make = Effect.gen(function* () {
                       : {}),
                     ...(typeof entry.beforeSha256 === "string" && entry.beforeSha256.length > 0
                       ? { expectedTargetSha256: entry.beforeSha256 }
+                      : {}),
+                    ...(entry.beforeSummary !== undefined
+                      ? { expectedTargetSummary: entry.beforeSummary }
+                      : {}),
+                    ...(typeof entry.beforePinned === "boolean"
+                      ? { expectedTargetPinned: entry.beforePinned }
                       : {}),
                     reason: revertReason,
                     actorKind: "user",

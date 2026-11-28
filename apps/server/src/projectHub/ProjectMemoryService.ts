@@ -47,6 +47,19 @@ interface TempFileIdentity {
   readonly ino: bigint;
 }
 
+interface StagedTempHandle {
+  readonly handle: NodeFSP.FileHandle;
+  readonly fileIdentity: TempFileIdentity;
+  readonly parentIdentity: ParentDirIdentity | null;
+  readonly isRenamed: () => boolean;
+  readonly markRenamed: () => void;
+}
+
+const isTempMemoryFileName = (fileName: string): boolean =>
+  fileName.includes(".tmp-") ||
+  fileName.endsWith(".tmp") ||
+  (fileName.startsWith(".") && (fileName.includes(".tmp.") || fileName.includes(".restore-")));
+
 const extractDirIdentity = (info: FileSystem.File.Info): ParentDirIdentity => ({
   dev: info.dev,
   ino: Option.getOrNull(info.ino),
@@ -110,6 +123,8 @@ export type ProjectMemoryRevertBatchOp =
       readonly expectedRevision: number;
       readonly expectedTargetRevisionId?: string | undefined;
       readonly expectedTargetSha256?: string | undefined;
+      readonly expectedTargetSummary?: string | null | undefined;
+      readonly expectedTargetPinned?: boolean | undefined;
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
@@ -143,6 +158,7 @@ export interface ProjectMemoryLockedAccess {
     readonly actorKind: ProjectMemoryActorKind;
     readonly onInTransaction?: (
       written: ProjectMemoryWriteResult,
+      before: ProjectMemoryFileMeta | null,
     ) => Effect.Effect<void, ProjectHubStorageError>;
   }) => Effect.Effect<
     ProjectMemoryWriteResult,
@@ -155,6 +171,8 @@ export interface ProjectMemoryLockedAccess {
     readonly expectedRevision?: number | undefined;
     readonly expectedTargetRevisionId?: string | undefined;
     readonly expectedTargetSha256?: string | undefined;
+    readonly expectedTargetSummary?: string | null | undefined;
+    readonly expectedTargetPinned?: boolean | undefined;
     readonly reason?: string | undefined;
     readonly actorThreadId?: ThreadId | null | undefined;
     readonly actorKind: ProjectMemoryActorKind;
@@ -329,6 +347,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly actorKind: ProjectMemoryActorKind;
       readonly onInTransaction?: (
         written: ProjectMemoryWriteResult,
+        before: ProjectMemoryFileMeta | null,
       ) => Effect.Effect<void, ProjectHubStorageError>;
     }) => Effect.Effect<
       ProjectMemoryWriteResult,
@@ -365,6 +384,8 @@ export class ProjectMemoryService extends Context.Service<
       readonly expectedRevision?: number | undefined;
       readonly expectedTargetRevisionId?: string | undefined;
       readonly expectedTargetSha256?: string | undefined;
+      readonly expectedTargetSummary?: string | null | undefined;
+      readonly expectedTargetPinned?: boolean | undefined;
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
@@ -978,59 +999,6 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // Node.js node:fs does not expose openat/renameat/unlinkat, so O_CREAT|O_EXCL|O_NOFOLLOW +
-  // parent (dev, ino) + opened temp-file (dev, ino) + per-project mutex is the tightest boundary in pure Node stdlib.
-  const writeAndSyncTempFile = (
-    tempPath: string,
-    bytes: Uint8Array,
-    operation: string,
-    onCreated: (fileIdentity: TempFileIdentity) => void,
-  ) =>
-    Effect.acquireUseRelease(
-      Effect.tryPromise({
-        try: async () => {
-          const handle = await NodeFSP.open(tempPath, TEMP_FILE_OPEN_FLAGS, 0o600);
-          try {
-            const stat = await handle.stat({ bigint: true });
-            if (!stat.isFile()) {
-              throw new Error(
-                `Refusing memory temp operation: opened temp handle '${tempPath}' is not a regular file`,
-              );
-            }
-            const fileIdentity: TempFileIdentity = { dev: stat.dev, ino: stat.ino };
-            return { handle, fileIdentity };
-          } catch (error) {
-            await handle.close().catch(() => undefined);
-            throw error;
-          }
-        },
-        catch: (cause) => new ProjectHubStorageError({ operation, cause }),
-      }).pipe(Effect.tap(({ fileIdentity }) => Effect.sync(() => onCreated(fileIdentity)))),
-      ({ handle, fileIdentity }) =>
-        Effect.tryPromise({
-          try: async () => {
-            if (bytes.byteLength > 0) {
-              let offset = 0;
-              while (offset < bytes.byteLength) {
-                const { bytesWritten } = await handle.write(
-                  bytes,
-                  offset,
-                  bytes.byteLength - offset,
-                );
-                if (bytesWritten <= 0) {
-                  throw new Error(`Short write while staging temp file '${tempPath}'`);
-                }
-                offset += bytesWritten;
-              }
-            }
-            await handle.sync();
-            return fileIdentity;
-          },
-          catch: (cause) => new ProjectHubStorageError({ operation, cause }),
-        }),
-      ({ handle }) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
-    );
-
   // Re-validates parent (dev, ino), opened temp-file (dev, ino), every ancestor segment, and
   // realPath containment before unlinking so a mid-operation swap never deletes foreign files.
   const safeRemoveTempFile = Effect.fn("ProjectMemoryService.safeRemoveTempFile")(function* (
@@ -1067,6 +1035,86 @@ const make = Effect.gen(function* () {
       ),
     );
   });
+
+  // Keeps the exclusively-opened temp FD pinned through write, fsync, pre-rename validation,
+  // rename, and (on error) guarded unlink so the kernel cannot recycle (dev, ino) mid-operation.
+  // Pure Node node:fs has no openat/renameat/unlinkat; this + per-project mutex is the tightest stdlib boundary.
+  const acquireStagedTempFile = Effect.fn("ProjectMemoryService.acquireStagedTempFile")(
+    function* (input: {
+      readonly memoryRoot: string;
+      readonly relPath: string;
+      readonly tempPath: string;
+      readonly bytes: Uint8Array;
+      readonly expectedParentIdentity: ParentDirIdentity | null;
+      readonly operation: string;
+    }) {
+      const staged = yield* Effect.acquireRelease(
+        Effect.tryPromise({
+          try: async () => {
+            const handle = await NodeFSP.open(input.tempPath, TEMP_FILE_OPEN_FLAGS, 0o600);
+            try {
+              const stat = await handle.stat({ bigint: true });
+              if (!stat.isFile()) {
+                throw new Error(
+                  `Refusing memory temp operation: opened temp handle '${input.tempPath}' is not a regular file`,
+                );
+              }
+              let renamed = false;
+              return {
+                handle,
+                fileIdentity: { dev: stat.dev, ino: stat.ino } satisfies TempFileIdentity,
+                parentIdentity: input.expectedParentIdentity,
+                isRenamed: () => renamed,
+                markRenamed: () => {
+                  renamed = true;
+                },
+              } satisfies StagedTempHandle;
+            } catch (error) {
+              await handle.close().catch(() => undefined);
+              throw error;
+            }
+          },
+          catch: (cause) => new ProjectHubStorageError({ operation: input.operation, cause }),
+        }),
+        (resource) =>
+          (resource.isRenamed()
+            ? Effect.void
+            : safeRemoveTempFile(
+                input.memoryRoot,
+                input.relPath,
+                input.tempPath,
+                resource.parentIdentity,
+                resource.fileIdentity,
+              )
+          ).pipe(
+            Effect.ensuring(Effect.promise(() => resource.handle.close()).pipe(Effect.ignore)),
+          ),
+      );
+
+      yield* Effect.tryPromise({
+        try: async () => {
+          if (input.bytes.byteLength > 0) {
+            let offset = 0;
+            while (offset < input.bytes.byteLength) {
+              const { bytesWritten } = await staged.handle.write(
+                input.bytes,
+                offset,
+                input.bytes.byteLength - offset,
+              );
+              if (bytesWritten <= 0) {
+                throw new Error(`Short write while staging temp file '${input.tempPath}'`);
+              }
+              offset += bytesWritten;
+            }
+          }
+          await staged.handle.sync();
+        },
+        catch: (cause) => new ProjectHubStorageError({ operation: input.operation, cause }),
+      });
+
+      return staged;
+    },
+  );
 
   const reconcileProjectDiskUnlocked = Effect.fn(
     "ProjectMemoryService.reconcileProjectDiskUnlocked",
@@ -1195,10 +1243,13 @@ const make = Effect.gen(function* () {
           }
 
           if (info.type === "File") {
-            const isTempFile =
-              entry.startsWith(".") && (entry.includes(".tmp-") || entry.includes(".restore-"));
+            // Never unlink temp files by name; only owned temp handles guarded by an open FD and
+            // verified (dev, ino) are ever removed by safeRemoveTempFile.
+            if (isTempMemoryFileName(entry)) {
+              continue;
+            }
             const entryRelPath = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
-            if (isTempFile || !authoritativeCanonicalPaths.has(entryRelPath.normalize("NFC"))) {
+            if (!authoritativeCanonicalPaths.has(entryRelPath.normalize("NFC"))) {
               yield* fs.remove(fullPath, { force: true }).pipe(
                 Effect.mapError(
                   (cause) =>
@@ -1266,49 +1317,37 @@ const make = Effect.gen(function* () {
           prepared.dirPath,
           `.${path.basename(prepared.absPath)}.tmp-${yield* nextUuid()}`,
         );
-        let createdTempIdentity: TempFileIdentity | null = null;
-        let renamed = false;
-        yield* Effect.gen(function* () {
-          const expectedTempIdentity = yield* writeAndSyncTempFile(
-            tempPath,
-            expectedBytes,
-            "memory.reconcile.stage",
-            (fileIdentity) => {
-              createdTempIdentity = fileIdentity;
-            },
-          );
-          yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
-            createDirs: false,
-            operation: "memory.reconcile.commit",
-            expectedParentIdentity,
-          });
-          yield* ensureSafeTempFilePath(memoryRoot, row.rel_path, tempPath, {
-            allowMissing: false,
-            operation: "memory.reconcile.commit",
-            expectedParentIdentity,
-            expectedTempIdentity,
-          });
-          yield* fs
-            .rename(tempPath, prepared.absPath)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectHubStorageError({ operation: "memory.reconcile.commit", cause }),
-              ),
-            );
-          renamed = true;
-        }).pipe(
-          Effect.onExit(() =>
-            createdTempIdentity !== null && !renamed
-              ? safeRemoveTempFile(
-                  memoryRoot,
-                  row.rel_path,
-                  tempPath,
-                  expectedParentIdentity,
-                  createdTempIdentity,
-                )
-              : Effect.void,
-          ),
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const staged = yield* acquireStagedTempFile({
+              memoryRoot,
+              relPath: row.rel_path,
+              tempPath,
+              bytes: expectedBytes,
+              expectedParentIdentity,
+              operation: "memory.reconcile.stage",
+            });
+            yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
+              createDirs: false,
+              operation: "memory.reconcile.commit",
+              expectedParentIdentity,
+            });
+            yield* ensureSafeTempFilePath(memoryRoot, row.rel_path, tempPath, {
+              allowMissing: false,
+              operation: "memory.reconcile.commit",
+              expectedParentIdentity,
+              expectedTempIdentity: staged.fileIdentity,
+            });
+            yield* fs
+              .rename(tempPath, prepared.absPath)
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "memory.reconcile.commit", cause }),
+                ),
+              );
+            staged.markRenamed();
+          }),
         );
       }).pipe(
         Effect.as(null),
@@ -1422,165 +1461,163 @@ const make = Effect.gen(function* () {
     const absPath = path.join(memoryRoot, relPath);
     const dirPath = path.dirname(absPath);
     const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${revisionId}`);
-    let expectedParentIdentity: ParentDirIdentity | null = null;
-    let createdTempIdentity: TempFileIdentity | null = null;
-    let renamed = false;
 
-    yield* Effect.gen(function* () {
-      const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
-        createDirs: true,
-        operation: "memory.mkdir",
-      });
-      expectedParentIdentity = prepared.parentIdentity;
-      const expectedTempIdentity = yield* writeAndSyncTempFile(
-        tempPath,
-        Buffer.from(input.content, "utf8"),
-        "memory.stageFile",
-        (fileIdentity) => {
-          createdTempIdentity = fileIdentity;
-        },
-      );
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+          createDirs: true,
+          operation: "memory.mkdir",
+        });
+        const expectedParentIdentity = prepared.parentIdentity;
+        const staged = yield* acquireStagedTempFile({
+          memoryRoot,
+          relPath,
+          tempPath,
+          bytes: Buffer.from(input.content, "utf8"),
+          expectedParentIdentity,
+          operation: "memory.stageFile",
+        });
 
-      // Commit DB metadata/revisions (and any caller in-transaction progress hook) before atomically
-      // renaming the staged file into place so a DB failure or interrupt never mutates live disk state.
-      yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          yield* db.sql
-            .withTransaction(
-              Effect.gen(function* () {
-                yield* db.sql`
-                  INSERT INTO hub_memory_files (
-                    project_id,
-                    rel_path,
-                    revision,
-                    sha256,
-                    byte_size,
-                    summary,
-                    pinned,
-                    updated_by_thread_id,
-                    updated_by_actor,
-                    updated_at
-                  ) VALUES (
-                    ${input.projectId},
-                    ${relPath},
-                    ${nextRevision},
-                    ${hash},
-                    ${byteSize},
-                    ${summary},
-                    ${pinned ? 1 : 0},
-                    ${actorThreadId},
-                    ${input.actorKind},
-                    ${now}
-                  )
-                  ON CONFLICT(project_id, rel_path) DO UPDATE SET
-                    revision = excluded.revision,
-                    sha256 = excluded.sha256,
-                    byte_size = excluded.byte_size,
-                    summary = excluded.summary,
-                    pinned = excluded.pinned,
-                    updated_by_thread_id = excluded.updated_by_thread_id,
-                    updated_by_actor = excluded.updated_by_actor,
-                    updated_at = excluded.updated_at
-                `.pipe(
-                  Effect.mapError(
-                    (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
-                  ),
-                );
+        // Commit DB metadata/revisions (and any caller in-transaction progress hook) before atomically
+        // renaming the staged file into place so a DB failure or interrupt never mutates live disk state.
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* db.sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  const preTxRows = yield* db.sql<MemoryFileRow>`
+                    SELECT * FROM hub_memory_files
+                    WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+                    LIMIT 1
+                  `.pipe(
+                    Effect.mapError(
+                      (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+                    ),
+                  );
+                  const beforeMeta = preTxRows[0] === undefined ? null : decodeMeta(preTxRows[0]);
 
-                yield* db.sql`
-                  INSERT INTO hub_memory_revisions (
-                    id,
-                    project_id,
-                    rel_path,
-                    revision,
-                    content,
-                    summary,
-                    pinned,
-                    reason,
-                    actor_thread_id,
-                    actor_kind,
-                    created_at
-                  ) VALUES (
-                    ${revisionId},
-                    ${input.projectId},
-                    ${relPath},
-                    ${nextRevision},
-                    ${input.content},
-                    ${summary},
-                    ${pinned ? 1 : 0},
-                    ${reason},
-                    ${actorThreadId},
-                    ${input.actorKind},
-                    ${now}
-                  )
-                `.pipe(
-                  Effect.mapError(
-                    (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
-                  ),
-                );
+                  yield* db.sql`
+                    INSERT INTO hub_memory_files (
+                      project_id,
+                      rel_path,
+                      revision,
+                      sha256,
+                      byte_size,
+                      summary,
+                      pinned,
+                      updated_by_thread_id,
+                      updated_by_actor,
+                      updated_at
+                    ) VALUES (
+                      ${input.projectId},
+                      ${relPath},
+                      ${nextRevision},
+                      ${hash},
+                      ${byteSize},
+                      ${summary},
+                      ${pinned ? 1 : 0},
+                      ${actorThreadId},
+                      ${input.actorKind},
+                      ${now}
+                    )
+                    ON CONFLICT(project_id, rel_path) DO UPDATE SET
+                      revision = excluded.revision,
+                      sha256 = excluded.sha256,
+                      byte_size = excluded.byte_size,
+                      summary = excluded.summary,
+                      pinned = excluded.pinned,
+                      updated_by_thread_id = excluded.updated_by_thread_id,
+                      updated_by_actor = excluded.updated_by_actor,
+                      updated_at = excluded.updated_at
+                  `.pipe(
+                    Effect.mapError(
+                      (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+                    ),
+                  );
 
-                yield* db.sql`
-                  DELETE FROM hub_memory_fts
-                  WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
-                `.pipe(
-                  Effect.mapError(
-                    (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
-                  ),
-                );
-                yield* db.sql`
-                  INSERT INTO hub_memory_fts (project_id, rel_path, content)
-                  VALUES (${input.projectId}, ${relPath}, ${input.content})
-                `.pipe(
-                  Effect.mapError(
-                    (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
-                  ),
-                );
+                  yield* db.sql`
+                    INSERT INTO hub_memory_revisions (
+                      id,
+                      project_id,
+                      rel_path,
+                      revision,
+                      content,
+                      summary,
+                      pinned,
+                      reason,
+                      actor_thread_id,
+                      actor_kind,
+                      created_at
+                    ) VALUES (
+                      ${revisionId},
+                      ${input.projectId},
+                      ${relPath},
+                      ${nextRevision},
+                      ${input.content},
+                      ${summary},
+                      ${pinned ? 1 : 0},
+                      ${reason},
+                      ${actorThreadId},
+                      ${input.actorKind},
+                      ${now}
+                    )
+                  `.pipe(
+                    Effect.mapError(
+                      (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+                    ),
+                  );
 
-                if (input.onInTransaction !== undefined) {
-                  yield* input.onInTransaction(written);
-                }
-              }),
-            )
-            .pipe(
-              Effect.catchTags({
-                SqlError: (cause) =>
-                  Effect.fail(new ProjectHubStorageError({ operation: "memory.writeTx", cause })),
-              }),
-            );
+                  yield* db.sql`
+                    DELETE FROM hub_memory_fts
+                    WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+                  `.pipe(
+                    Effect.mapError(
+                      (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+                    ),
+                  );
+                  yield* db.sql`
+                    INSERT INTO hub_memory_fts (project_id, rel_path, content)
+                    VALUES (${input.projectId}, ${relPath}, ${input.content})
+                  `.pipe(
+                    Effect.mapError(
+                      (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+                    ),
+                  );
 
-          yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
-            createDirs: false,
-            operation: "memory.commitFile",
-            expectedParentIdentity,
-          });
-          yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
-            allowMissing: false,
-            operation: "memory.commitFile",
-            expectedParentIdentity,
-            expectedTempIdentity,
-          });
-          yield* fs
-            .rename(tempPath, absPath)
-            .pipe(
-              Effect.mapError(
-                (cause) => new ProjectHubStorageError({ operation: "memory.commitFile", cause }),
-              ),
-            );
-          renamed = true;
-        }),
-      );
-    }).pipe(
-      Effect.onExit(() =>
-        createdTempIdentity !== null && !renamed
-          ? safeRemoveTempFile(
-              memoryRoot,
-              relPath,
-              tempPath,
+                  if (input.onInTransaction !== undefined) {
+                    yield* input.onInTransaction(written, beforeMeta);
+                  }
+                }),
+              )
+              .pipe(
+                Effect.catchTags({
+                  SqlError: (cause) =>
+                    Effect.fail(new ProjectHubStorageError({ operation: "memory.writeTx", cause })),
+                }),
+              );
+
+            yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+              createDirs: false,
+              operation: "memory.commitFile",
               expectedParentIdentity,
-              createdTempIdentity,
-            )
-          : Effect.void,
-      ),
+            });
+            yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
+              allowMissing: false,
+              operation: "memory.commitFile",
+              expectedParentIdentity,
+              expectedTempIdentity: staged.fileIdentity,
+            });
+            yield* fs
+              .rename(tempPath, absPath)
+              .pipe(
+                Effect.mapError(
+                  (cause) => new ProjectHubStorageError({ operation: "memory.commitFile", cause }),
+                ),
+              );
+            staged.markRenamed();
+          }),
+        );
+      }),
     );
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
@@ -1719,12 +1756,24 @@ const make = Effect.gen(function* () {
       expectedTargetRevisionId: input.expectedTargetRevisionId,
       expectedTargetSha256: input.expectedTargetSha256,
     });
+    const restoredSummary =
+      target.summary !== null
+        ? target.summary
+        : input.expectedTargetSummary !== undefined
+          ? (input.expectedTargetSummary ?? "")
+          : undefined;
+    const restoredPinned =
+      target.pinned !== null
+        ? target.pinned === 1
+        : input.expectedTargetPinned !== undefined
+          ? input.expectedTargetPinned
+          : undefined;
     return yield* writeUnlocked({
       projectId: input.projectId,
       relPath,
       content: target.content,
-      ...(target.summary === null ? {} : { summary: target.summary }),
-      ...(target.pinned === null ? {} : { pinned: target.pinned === 1 }),
+      ...(restoredSummary === undefined ? {} : { summary: restoredSummary }),
+      ...(restoredPinned === undefined ? {} : { pinned: restoredPinned }),
       ...(input.expectedRevision === undefined ? {} : { expectedRevision: input.expectedRevision }),
       reason: input.reason ?? `Reverted to revision ${input.targetRevision}`,
       ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
@@ -1966,8 +2015,18 @@ const make = Effect.gen(function* () {
       const nextRevision = highestPriorRevision + 1;
       const revisionId = yield* nextUuid();
       const hash = yield* sha256Hex(target.content);
-      const summary = target.summary ?? (current.summary || deriveSummary(target.content));
-      const pinned = target.pinned !== null ? target.pinned === 1 : current.pinned === 1;
+      const summary =
+        target.summary !== null
+          ? target.summary
+          : op.expectedTargetSummary !== undefined
+            ? (op.expectedTargetSummary ?? "")
+            : current.summary || deriveSummary(target.content);
+      const pinned =
+        target.pinned !== null
+          ? target.pinned === 1
+          : op.expectedTargetPinned !== undefined
+            ? op.expectedTargetPinned
+            : current.pinned === 1;
       const now = yield* nowIso;
       const dirPath = path.dirname(absPath);
       const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${revisionId}`);
@@ -1993,54 +2052,45 @@ const make = Effect.gen(function* () {
     }
 
     const memoryRoot = db.memoryDir(input.projectId);
-    const stagedTempFiles = new Map<
-      string,
-      {
-        readonly relPath: string;
-        readonly parentIdentity: ParentDirIdentity | null;
-        readonly tempIdentity: TempFileIdentity;
-      }
-    >();
 
-    const txResult = yield* Effect.gen(function* () {
-      // Stage and fsync all reverted files (and validate all remove targets) without touching any
-      // live file or SQLite row.
-      for (const item of plan) {
-        if (item.kind === "remove") {
-          yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
-            createDirs: false,
-            operation: "memory.batch.validateRemove",
-          });
-          continue;
-        }
-        const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
-          createDirs: true,
-          operation: "memory.batch.mkdir",
-        });
-        yield* writeAndSyncTempFile(
-          item.tempPath,
-          Buffer.from(item.content, "utf8"),
-          "memory.batch.stageFile",
-          (tempIdentity) => {
-            stagedTempFiles.set(item.tempPath, {
-              relPath: item.relPath,
-              parentIdentity: prepared.parentIdentity,
-              tempIdentity,
+    const txResult = yield* Effect.scoped(
+      Effect.gen(function* () {
+        const stagedTempFiles = new Map<string, StagedTempHandle>();
+        // Stage and fsync all reverted files (and validate all remove targets) without touching any
+        // live file or SQLite row; keep every temp FD pinned until after rename or guarded unlink.
+        for (const item of plan) {
+          if (item.kind === "remove") {
+            yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+              createDirs: false,
+              operation: "memory.batch.validateRemove",
             });
-          },
-        );
-      }
+            continue;
+          }
+          const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+            createDirs: true,
+            operation: "memory.batch.mkdir",
+          });
+          const staged = yield* acquireStagedTempFile({
+            memoryRoot,
+            relPath: item.relPath,
+            tempPath: item.tempPath,
+            bytes: Buffer.from(item.content, "utf8"),
+            expectedParentIdentity: prepared.parentIdentity,
+            operation: "memory.batch.stageFile",
+          });
+          stagedTempFiles.set(item.tempPath, staged);
+        }
 
-      // SQLite is the single atomic commit point: commit ALL memory rows + caller transaction hook
-      // FIRST (zero live disk swaps before commit), then apply live renames/unlinks afterwards.
-      return yield* Effect.uninterruptible(
-        Effect.gen(function* () {
-          const result = yield* db.sql
-            .withTransaction(
-              Effect.gen(function* () {
-                for (const item of plan) {
-                  if (item.kind === "revert") {
-                    yield* db.sql`
+        // SQLite is the single atomic commit point: commit ALL memory rows + caller transaction hook
+        // FIRST (zero live disk swaps before commit), then apply live renames/unlinks afterwards.
+        return yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            const result = yield* db.sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  for (const item of plan) {
+                    if (item.kind === "revert") {
+                      yield* db.sql`
                         INSERT INTO hub_memory_files (
                           project_id,
                           rel_path,
@@ -2074,13 +2124,13 @@ const make = Effect.gen(function* () {
                           updated_by_actor = excluded.updated_by_actor,
                           updated_at = excluded.updated_at
                       `.pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
-                      ),
-                    );
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
+                        ),
+                      );
 
-                    yield* db.sql`
+                      yield* db.sql`
                         INSERT INTO hub_memory_revisions (
                           id,
                           project_id,
@@ -2107,173 +2157,162 @@ const make = Effect.gen(function* () {
                           ${item.now}
                         )
                       `.pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
-                      ),
-                    );
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
+                        ),
+                      );
 
-                    yield* db.sql`
+                      yield* db.sql`
                         DELETE FROM hub_memory_fts
                         WHERE project_id = ${input.projectId} AND rel_path = ${item.relPath}
                       `.pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
-                      ),
-                    );
-                    yield* db.sql`
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
+                        ),
+                      );
+                      yield* db.sql`
                         INSERT INTO hub_memory_fts (project_id, rel_path, content)
                         VALUES (${input.projectId}, ${item.relPath}, ${item.content})
                       `.pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
-                      ),
-                    );
-                  } else {
-                    yield* db.sql`
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
+                        ),
+                      );
+                    } else {
+                      yield* db.sql`
                         DELETE FROM hub_memory_files
                         WHERE project_id = ${input.projectId} AND rel_path = ${item.relPath}
                       `.pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
-                      ),
-                    );
-                    yield* db.sql`
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
+                        ),
+                      );
+                      yield* db.sql`
                         DELETE FROM hub_memory_fts
                         WHERE project_id = ${input.projectId} AND rel_path = ${item.relPath}
                       `.pipe(
-                      Effect.mapError(
-                        (cause) =>
-                          new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
-                      ),
-                    );
-                  }
-                }
-
-                return yield* input.onInTransaction();
-              }),
-            )
-            .pipe(
-              Effect.catchTags({
-                SqlError: (cause) =>
-                  Effect.fail(new ProjectHubStorageError({ operation: "memory.batch.tx", cause })),
-              }),
-            );
-
-          let firstDiskError: ProjectHubStorageError | null = null;
-          for (const item of plan) {
-            if (item.kind === "revert") {
-              const staged = stagedTempFiles.get(item.tempPath);
-              const renameErr = yield* (
-                staged === undefined
-                  ? Effect.fail(
-                      new ProjectHubStorageError({
-                        operation: "memory.batch.commitFile",
-                        cause: new Error(
-                          `Refusing memory temp operation: missing staged temp identity for '${item.tempPath}'`,
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
                         ),
-                      }),
-                    )
-                  : ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
-                      createDirs: false,
-                      operation: "memory.batch.commitFile",
-                      expectedParentIdentity: staged.parentIdentity,
-                    }).pipe(
-                      Effect.flatMap(() =>
-                        ensureSafeTempFilePath(memoryRoot, item.relPath, item.tempPath, {
-                          allowMissing: false,
+                      );
+                    }
+                  }
+
+                  return yield* input.onInTransaction();
+                }),
+              )
+              .pipe(
+                Effect.catchTags({
+                  SqlError: (cause) =>
+                    Effect.fail(
+                      new ProjectHubStorageError({ operation: "memory.batch.tx", cause }),
+                    ),
+                }),
+              );
+
+            let firstDiskError: ProjectHubStorageError | null = null;
+            for (const item of plan) {
+              if (item.kind === "revert") {
+                const staged = stagedTempFiles.get(item.tempPath);
+                const renameErr = yield* (
+                  staged === undefined
+                    ? Effect.fail(
+                        new ProjectHubStorageError({
                           operation: "memory.batch.commitFile",
-                          expectedParentIdentity: staged.parentIdentity,
-                          expectedTempIdentity: staged.tempIdentity,
+                          cause: new Error(
+                            `Refusing memory temp operation: missing staged temp identity for '${item.tempPath}'`,
+                          ),
                         }),
-                      ),
-                      Effect.flatMap(() =>
-                        fs.rename(item.tempPath, item.absPath).pipe(
+                      )
+                    : ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+                        createDirs: false,
+                        operation: "memory.batch.commitFile",
+                        expectedParentIdentity: staged.parentIdentity,
+                      }).pipe(
+                        Effect.flatMap(() =>
+                          ensureSafeTempFilePath(memoryRoot, item.relPath, item.tempPath, {
+                            allowMissing: false,
+                            operation: "memory.batch.commitFile",
+                            expectedParentIdentity: staged.parentIdentity,
+                            expectedTempIdentity: staged.fileIdentity,
+                          }),
+                        ),
+                        Effect.flatMap(() =>
+                          fs.rename(item.tempPath, item.absPath).pipe(
+                            Effect.mapError(
+                              (cause) =>
+                                new ProjectHubStorageError({
+                                  operation: "memory.batch.commitFile",
+                                  cause,
+                                }),
+                            ),
+                          ),
+                        ),
+                        Effect.tap(() =>
+                          Effect.sync(() => {
+                            staged.markRenamed();
+                          }),
+                        ),
+                      )
+                ).pipe(
+                  Effect.as(null),
+                  Effect.catch((error) =>
+                    Effect.logWarning("ProjectMemoryService post-commit revert rename failed", {
+                      projectId: input.projectId,
+                      relPath: item.relPath,
+                      error: error.message,
+                    }).pipe(Effect.as(error)),
+                  ),
+                );
+                if (renameErr !== null && firstDiskError === null) {
+                  firstDiskError = renameErr;
+                }
+              } else {
+                const removeErr = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+                  createDirs: false,
+                  operation: "memory.batch.removeFile",
+                }).pipe(
+                  Effect.flatMap((safeTarget) =>
+                    safeTarget.targetExists
+                      ? fs.remove(safeTarget.absPath, { force: true }).pipe(
                           Effect.mapError(
                             (cause) =>
                               new ProjectHubStorageError({
-                                operation: "memory.batch.commitFile",
+                                operation: "memory.batch.removeFile",
                                 cause,
                               }),
                           ),
-                        ),
-                      ),
-                      Effect.tap(() =>
-                        Effect.sync(() => {
-                          stagedTempFiles.delete(item.tempPath);
-                        }),
-                      ),
-                    )
-              ).pipe(
-                Effect.as(null),
-                Effect.catch((error) =>
-                  Effect.logWarning("ProjectMemoryService post-commit revert rename failed", {
-                    projectId: input.projectId,
-                    relPath: item.relPath,
-                    error: error.message,
-                  }).pipe(Effect.as(error)),
-                ),
-              );
-              if (renameErr !== null && firstDiskError === null) {
-                firstDiskError = renameErr;
-              }
-            } else {
-              const removeErr = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
-                createDirs: false,
-                operation: "memory.batch.removeFile",
-              }).pipe(
-                Effect.flatMap((safeTarget) =>
-                  safeTarget.targetExists
-                    ? fs.remove(safeTarget.absPath, { force: true }).pipe(
-                        Effect.mapError(
-                          (cause) =>
-                            new ProjectHubStorageError({
-                              operation: "memory.batch.removeFile",
-                              cause,
-                            }),
-                        ),
-                      )
-                    : Effect.void,
-                ),
-                Effect.as(null),
-                Effect.catch((error) =>
-                  Effect.logWarning("ProjectMemoryService post-commit revert unlink failed", {
-                    projectId: input.projectId,
-                    relPath: item.relPath,
-                    error: error.message,
-                  }).pipe(Effect.as(error)),
-                ),
-              );
-              if (removeErr !== null && firstDiskError === null) {
-                firstDiskError = removeErr;
+                        )
+                      : Effect.void,
+                  ),
+                  Effect.as(null),
+                  Effect.catch((error) =>
+                    Effect.logWarning("ProjectMemoryService post-commit revert unlink failed", {
+                      projectId: input.projectId,
+                      relPath: item.relPath,
+                      error: error.message,
+                    }).pipe(Effect.as(error)),
+                  ),
+                );
+                if (removeErr !== null && firstDiskError === null) {
+                  firstDiskError = removeErr;
+                }
               }
             }
-          }
 
-          if (firstDiskError !== null) {
-            return yield* firstDiskError;
-          }
+            if (firstDiskError !== null) {
+              return yield* firstDiskError;
+            }
 
-          return result;
-        }),
-      );
-    }).pipe(
-      Effect.onExit(() =>
-        Effect.gen(function* () {
-          for (const [tempPath, staged] of stagedTempFiles) {
-            yield* safeRemoveTempFile(
-              memoryRoot,
-              staged.relPath,
-              tempPath,
-              staged.parentIdentity,
-              staged.tempIdentity,
-            );
-          }
-        }),
-      ),
+            return result;
+          }),
+        );
+      }),
     );
 
     if (plan.length > 0) {

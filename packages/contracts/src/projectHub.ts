@@ -470,6 +470,8 @@ export const ProjectDreamRunRevision = Schema.Struct({
   beforeRevision: Schema.NullOr(PositiveInt),
   beforeRevisionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   beforeSha256: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  beforeSummary: Schema.optional(Schema.NullOr(Schema.String)),
+  beforePinned: Schema.optional(Schema.NullOr(Schema.Boolean)),
   afterRevision: PositiveInt,
 });
 export type ProjectDreamRunRevision = typeof ProjectDreamRunRevision.Type;
