@@ -8,12 +8,12 @@ import {
 } from "../errors/translatable.ts";
 import {
   EnvironmentAuthorizationError,
-  ProjectHubRequestError,
   clientRpcRequiredScopes,
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
   type EnvironmentId,
   type ClientGuardedRpcTag,
+  type ProjectHubSnapshot,
   ORCHESTRATION_V2_WS_METHODS,
   WS_METHODS,
 } from "@t3tools/contracts";
@@ -631,7 +631,15 @@ export const subscribeProjectHubSummaries = (
       ),
   );
 
-/** Refuses `projectHub.subscribe` on servers that do not advertise `capabilities.projectHub`. */
+export type ProjectHubSubscriptionState =
+  | { readonly status: "supported"; readonly snapshot: ProjectHubSnapshot }
+  | { readonly status: "unsupported" };
+
+/**
+ * Only subscribes to `projectHub.subscribe` when the environment advertises
+ * `capabilities.projectHub`; unsupported sessions emit `{ status: "unsupported" }`
+ * without issuing an RPC so the durable stream stays alive across upgrades and rollbacks.
+ */
 export const subscribeProjectHub = (
   input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>,
 ) =>
@@ -644,14 +652,13 @@ export const subscribeProjectHub = (
           Effect.mapError(mapInitialConfigDefect),
           Effect.map((config) =>
             config.environment.capabilities.projectHub === true
-              ? stream
-              : Stream.fail(
-                  new ProjectHubRequestError({
-                    code: "not_enabled",
-                    message:
-                      "Project Hub is not available on this environment. Update the server to a build with Project Hub support.",
-                  }),
-                ),
+              ? stream.pipe(
+                  Stream.map((snapshot): ProjectHubSubscriptionState => ({
+                    status: "supported",
+                    snapshot,
+                  })),
+                )
+              : Stream.succeed<ProjectHubSubscriptionState>({ status: "unsupported" }),
           ),
         ),
       ),

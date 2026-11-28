@@ -7,6 +7,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   ThreadId,
+  type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
@@ -29,7 +30,12 @@ import { ProjectHubToolkit } from "./tools.ts";
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
-const makeTestLayer = (projectId: ProjectId, threadId: ThreadId, suffix: string) =>
+const makeTestLayer = (
+  projectId: ProjectId,
+  threadId: ThreadId,
+  suffix: string,
+  options?: { readonly linkOrigin?: OrchestrationV2LinkOrigin },
+) =>
   Layer.unwrap(
     Effect.gen(function* () {
       const path = yield* Path.Path;
@@ -39,6 +45,7 @@ const makeTestLayer = (projectId: ProjectId, threadId: ThreadId, suffix: string)
         projectId,
         providerInstanceId: ProviderInstanceId.make("antigravity"),
         title: "Worker Thread",
+        ...(options?.linkOrigin === undefined ? {} : { linkOrigin: options.linkOrigin }),
       };
 
       const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
@@ -329,5 +336,115 @@ it.effect(
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "fences a live thread carrying a persisted linkOrigin from writing Project Hub while allowing reads",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-linked-thread");
+      const threadId = ThreadId.make("thread-mcp-linked-origin");
+      const env = makeTestLayer(projectId, threadId, "persisted-link-origin", {
+        linkOrigin: {
+          sessionId: "peer-session-auto",
+          label: "T3 Code · Mac",
+          access: "auto",
+        },
+      });
+
+      const linkedThreadScope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-target"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "linked-thread-test",
+        projectHubEnabled: true,
+        thread: {
+          threadId,
+          providerSessionId: "sess-linked",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Persisted linkOrigin check",
+          createCoordinatorThread: false,
+        });
+
+        const [memList] = yield* toolkit
+          .handle("project_memory", { action: "list" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memList?.isFailure, JSON.stringify(memList)).toBe(false);
+
+        const [hubStatus] = yield* toolkit
+          .handle("project_hub", { action: "status" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(hubStatus?.isFailure, JSON.stringify(hubStatus)).toBe(false);
+
+        const assertFencedWriteFailure = (
+          res: { readonly isFailure: boolean; readonly result: unknown } | undefined,
+        ) => {
+          expect(res?.isFailure).toBe(true);
+          if (res?.isFailure) {
+            expect(isOrchestratorMcpFailure(res.result)).toBe(true);
+            if (isOrchestratorMcpFailure(res.result)) {
+              expect(res.result.code).toBe("capability_denied");
+              expect(res.result.message).toContain("T3 Code · Mac");
+              expect(res.result.message).toContain("change this environment's Project Hub");
+            }
+          }
+        };
+
+        const [memWrite] = yield* toolkit
+          .handle("project_memory", {
+            action: "write",
+            relPath: "topics/fenced-thread.md",
+            content: "blocked",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        assertFencedWriteFailure(memWrite);
+
+        const [artifactPublish] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            slug: "fenced-spec",
+            title: "Fenced Spec",
+            kind: "markdown",
+            content: "blocked",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        assertFencedWriteFailure(artifactPublish);
+
+        const [boardCreate] = yield* toolkit
+          .handle("project_board", {
+            action: "create_task",
+            title: "Blocked task",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        assertFencedWriteFailure(boardCreate);
+
+        const [hubNotify] = yield* toolkit
+          .handle("project_hub", {
+            action: "notify_user",
+            level: "attention",
+            title: "Blocked alert",
+            body: "Should be refused",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        assertFencedWriteFailure(hubNotify);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, linkedThreadScope),
+        Effect.provide(env),
+      );
     }),
 );

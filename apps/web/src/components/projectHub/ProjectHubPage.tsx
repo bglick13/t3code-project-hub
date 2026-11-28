@@ -597,11 +597,11 @@ export function ProjectHubPage() {
   const project = useProject({ environmentId, projectId });
   const projectName = project?.title ?? projectId;
   const serverConfig = useServerConfigs().get(environmentId);
-  const projectHubUnsupported =
+  const serverConfigUnsupported =
     serverConfig !== undefined && serverConfig.environment?.capabilities?.projectHub !== true;
 
   const live = useEnvironmentQuery(
-    projectHubUnsupported
+    serverConfigUnsupported
       ? null
       : serverEnvironment.projectHubLive({
           environmentId,
@@ -609,7 +609,8 @@ export function ProjectHubPage() {
         }),
   );
 
-  const snapshot = live.data;
+  const projectHubUnsupported = serverConfigUnsupported || live.data?.status === "unsupported";
+  const snapshot = live.data?.status === "supported" ? live.data.snapshot : null;
   const isEnabled = snapshot?.config !== null && snapshot?.config.enabled === true;
 
   if (isEnabled && snapshot) {

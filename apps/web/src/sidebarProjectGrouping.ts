@@ -256,3 +256,37 @@ export function buildSidebarProjectPickerEntries(input: {
   if (!preferred) return entries;
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
 }
+
+export function resolveSidebarProjectHubTarget(input: {
+  readonly group: SidebarProjectSnapshot;
+  readonly preferredProjectRef: ScopedProjectRef | null;
+  readonly hasProjectHubCapability: (environmentId: EnvironmentId) => boolean;
+}): ScopedProjectRef | null {
+  const hubMembers = input.group.memberProjects.filter(
+    (member) =>
+      isPickableProjectMember(member) && input.hasProjectHubCapability(member.environmentId),
+  );
+  if (hubMembers.length === 0) return null;
+  const defaultHubMember =
+    hubMembers.find(
+      (member) =>
+        member.environmentId === input.group.environmentId && member.id === input.group.id,
+    ) ?? selectGroupDefaultProject(hubMembers)!;
+  const hubMemberRefs = input.group.memberProjectRefs.filter((ref) =>
+    input.hasProjectHubCapability(ref.environmentId),
+  );
+  const [entry] = buildSidebarProjectPickerEntries({
+    groups: [
+      {
+        ...input.group,
+        environmentId: defaultHubMember.environmentId,
+        id: defaultHubMember.id,
+        memberProjects: hubMembers,
+        memberProjectRefs: hubMemberRefs,
+      },
+    ],
+    preferredProjectRef: input.preferredProjectRef,
+  });
+  const target = entry?.targetProject ?? defaultHubMember;
+  return { environmentId: target.environmentId, projectId: target.id };
+}
