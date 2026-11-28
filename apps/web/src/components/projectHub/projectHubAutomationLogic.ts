@@ -158,7 +158,7 @@ export function findRevisionContent(
 ): string | null {
   if (targetRevisionId) {
     const byId = revisions.find((rev) => rev.id === targetRevisionId);
-    if (byId !== undefined) return byId.content;
+    return byId !== undefined ? byId.content : null;
   }
   if (targetRevision === null) return null;
   const byNumber = revisions.find((rev) => rev.revision === targetRevision);

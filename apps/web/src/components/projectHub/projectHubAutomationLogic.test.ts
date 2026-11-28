@@ -67,6 +67,30 @@ describe("projectHubAutomationLogic", () => {
     expect(findRevisionContent(revisions, 1, "rev-1")).toBe("before");
     expect(findRevisionContent(revisions, 2)).toBe("after");
     expect(findRevisionContent(revisions, null)).toBeNull();
+    // When a revisionId is supplied, it is authoritative and must not substitute another row sharing the same revision number.
+    expect(findRevisionContent(revisions, 1, "rev-outside-window")).toBeNull();
+    expect(
+      resolveDreamRevisionDiff(revisions, {
+        beforeRevision: 1,
+        beforeRevisionId: "rev-old-r1",
+        afterRevision: 2,
+        revisionId: "rev-2",
+      }),
+    ).toEqual({
+      status: "unavailable",
+      reason: "missing_before",
+    });
+    expect(
+      resolveDreamRevisionDiff(revisions, {
+        beforeRevision: 1,
+        beforeRevisionId: "rev-1",
+        afterRevision: 2,
+        revisionId: "rev-old-r2",
+      }),
+    ).toEqual({
+      status: "unavailable",
+      reason: "missing_after",
+    });
   });
 
   it("marks dream revision diff unavailable when beforeRevision is non-null but missing from fetched history", () => {
