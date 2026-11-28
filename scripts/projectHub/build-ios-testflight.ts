@@ -1647,6 +1647,31 @@ export function planIosTestFlightCommands(input: {
   return steps;
 }
 
+export function formatEasRemoteVersionWarning(input: {
+  readonly mode: "eas-local" | "eas-cloud";
+  readonly explicitBuildNumber: string | undefined;
+  readonly identity?: Pick<
+    ResolvedMobileAppIdentity,
+    "iosBundleIdentifier" | "appleTeamId" | "expoOwner" | "easProjectId"
+  >;
+}): string {
+  const bundleId = input.identity?.iosBundleIdentifier ?? "$T3CODE_MOBILE_IOS_BUNDLE_ID";
+  const teamId = input.identity?.appleTeamId ?? "$T3CODE_MOBILE_APPLE_TEAM_ID";
+  const expoOwner =
+    input.identity && input.identity.expoOwner !== DEFAULT_EXPO_OWNER
+      ? input.identity.expoOwner
+      : "<your-expo-handle>";
+  const easProjectId =
+    input.identity && input.identity.easProjectId !== DEFAULT_EAS_PROJECT_ID
+      ? input.identity.easProjectId
+      : "<your-personal-eas-project-uuid>";
+  const scopedEnv = `T3CODE_MOBILE_PERSONAL_OVERLAY=1 T3CODE_MOBILE_IOS_BUNDLE_ID=${bundleId} T3CODE_MOBILE_APPLE_TEAM_ID=${teamId} T3CODE_MOBILE_EXPO_OWNER=${expoOwner} T3CODE_MOBILE_EAS_PROJECT_ID=${easProjectId}`;
+  const counterHint = `(from apps/mobile with your personal overlay env, inspect/adjust via \`${scopedEnv} eas build:version:get --platform ios\` / \`${scopedEnv} eas build:version:set --platform ios\`)`;
+  return input.explicitBuildNumber !== undefined
+    ? `--mode ${input.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion. Local --build-number (${input.explicitBuildNumber}) only seeds an uninitialized remote counter and does NOT pin the final embedded IPA build number ${counterHint}.`
+    : `--mode ${input.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion ${counterHint}.`;
+}
+
 export function formatOverlaySummary(input: {
   readonly identity: ResolvedMobileAppIdentity;
   readonly outputDir: string;
@@ -1858,9 +1883,11 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
   if (options.mode === "eas-local" || options.mode === "eas-cloud") {
     const explicitBuildNumber = options.buildNumber ?? mergedRepoEnv.T3CODE_MOBILE_BUILD_NUMBER;
     warnings.push(
-      explicitBuildNumber !== undefined
-        ? `--mode ${options.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion. Local --build-number (${explicitBuildNumber}) only seeds an uninitialized remote counter and does NOT pin the final embedded IPA build number (inspect/adjust with \`eas build:version:get --platform ios\` / \`eas build:version:set --platform ios\`).`
-        : `--mode ${options.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion (inspect/adjust with \`eas build:version:get --platform ios\` / \`eas build:version:set --platform ios\`).`,
+      formatEasRemoteVersionWarning({
+        mode: options.mode,
+        explicitBuildNumber,
+        ...(identity !== undefined ? { identity } : {}),
+      }),
     );
   }
 
