@@ -20,6 +20,7 @@ const MAX_INSTRUCTIONS_CHARS = 1_200;
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
 const MAX_ROLE_CLAIMED_LIST = 8;
+const MAX_REMOTE_TARGETED_TASKS = 6;
 const MAX_TASK_TITLE_CHARS = 120;
 const MAX_ID_CHARS = 128;
 const MAX_LIST_SUMMARY_CHARS = 120;
@@ -203,15 +204,32 @@ const make = Effect.gen(function* () {
         ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Complete your claimed task, publish durable outputs to \`project_artifact\`, update \`project_memory\` with reusable findings, and finish via \`project_board\` \`complete_task\`.`
         : "Role: Project Thread. Shared memory, artifacts, and coordination board are available via `project_memory`, `project_artifact`, and `project_board` MCP tools.";
 
-    const remoteTargetedTasks = isCoordinator
-      ? tasks
-          .filter(
-            (task) =>
-              task.targetEnvironmentId != null &&
-              (task.status === "ready" || task.status === "claimed" || task.status === "blocked"),
-          )
-          .slice(0, 6)
-      : [];
+    // Validate target environment IDs before applying the 6-task cap so invalid/oversized
+    // target IDs never consume candidate slots and hide valid tasks ranked 7+.
+    const validRemoteTargetedTasks: Array<{
+      readonly task: (typeof tasks)[number];
+      readonly safeTargetEnv: string;
+    }> = [];
+    let skippedRemoteCount = 0;
+    if (isCoordinator) {
+      for (const task of tasks) {
+        if (
+          task.targetEnvironmentId == null ||
+          (task.status !== "ready" && task.status !== "claimed" && task.status !== "blocked")
+        ) {
+          continue;
+        }
+        const safeTargetEnv = sanitizeExactRoutingId(task.targetEnvironmentId);
+        if (safeTargetEnv === null) {
+          skippedRemoteCount += 1;
+          continue;
+        }
+        validRemoteTargetedTasks.push({ task, safeTargetEnv });
+      }
+    }
+    const remoteTargetedTasks = validRemoteTargetedTasks.slice(0, MAX_REMOTE_TARGETED_TASKS);
+    const extraOmittedRemoteCount =
+      validRemoteTargetedTasks.length - remoteTargetedTasks.length + skippedRemoteCount;
     const hubEnvironmentId =
       remoteTargetedTasks.length > 0 && Option.isSome(serverEnvironmentOpt)
         ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
@@ -257,30 +275,19 @@ const make = Effect.gen(function* () {
           ? `; pass Hub ${routingCoords.join(" and ")} so workers access this Hub`
           : "";
       const remoteHeader = `${boardSection}\nRemote-targeted tasks (delegate with \`target.environmentId\`${routingHint}):`;
-      const remoteRows: string[] = [];
-      let skippedRemoteCount = 0;
-      for (const task of remoteTargetedTasks) {
-        const safeTargetEnv = sanitizeExactRoutingId(task.targetEnvironmentId!);
-        if (safeTargetEnv === null) {
-          skippedRemoteCount += 1;
-          continue;
-        }
+      const remoteRows = remoteTargetedTasks.map(({ task, safeTargetEnv }) => {
         const safeId = sanitizeExactRoutingId(task.id);
         const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
-        remoteRows.push(
-          `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""} [${task.status} → ${safeTargetEnv}]: ${safeTitle}`,
-        );
-      }
-      if (remoteRows.length > 0) {
-        const withRemote = appendCompleteRows(
-          remoteHeader,
-          remoteRows,
-          boardBudget,
-          skippedRemoteCount,
-        );
-        if (withRemote.length > 0) {
-          boardSection = withRemote;
-        }
+        return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""} [${task.status} → ${safeTargetEnv}]: ${safeTitle}`;
+      });
+      const withRemote = appendCompleteRows(
+        remoteHeader,
+        remoteRows,
+        boardBudget,
+        extraOmittedRemoteCount,
+      );
+      if (withRemote.length > 0) {
+        boardSection = withRemote;
       }
     }
 

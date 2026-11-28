@@ -827,3 +827,78 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "context builder validates remote target IDs before applying the 6-task routing cap",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-ctx-remote-cap-" });
+        const hubEnvId = EnvironmentId.make("env-hub-mac-cap-check-12345");
+        const validTargetEnvId = EnvironmentId.make("env-worker-linux-seventh-67890");
+        const projectId = ProjectId.make("proj-hub-remote-cap-check");
+        const coordinatorThreadId = ThreadId.make("thread-coord-remote-cap");
+
+        const envLayer = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(
+            Layer.mock(ServerEnvironment.ServerEnvironment)({
+              getEnvironmentId: Effect.succeed(hubEnvId),
+            }),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const contextBuilder = yield* ProjectContextBuilder.ProjectContextBuilder;
+
+          yield* hub.enable({
+            projectId,
+            goal: "Verify oversized target IDs do not hide valid 7th remote task",
+            createCoordinatorThread: false,
+          });
+          yield* config.updateExisting({ projectId, coordinatorThreadId });
+
+          // Seed 6 eligible tasks with oversized targetEnvironmentId values ranked ahead of task #7.
+          for (let i = 1; i <= 6; i += 1) {
+            yield* board.createTask({
+              projectId,
+              title: `Oversized remote task ${i}`,
+              priority: 10,
+              targetEnvironmentId: EnvironmentId.make(`env-oversized-${i}-${"z".repeat(140)}`),
+            });
+          }
+
+          // Seed a 7th eligible task with a valid targetEnvironmentId.
+          const seventhTask = yield* board.createTask({
+            projectId,
+            title: "Seventh task with valid target",
+            priority: 20,
+            targetEnvironmentId: validTargetEnvId,
+          });
+
+          const listed = yield* board.listTasks(projectId);
+          expect(listed).toHaveLength(7);
+          expect(listed[6]?.id).toBe(seventhTask.id);
+
+          const ctx = yield* contextBuilder.buildTurnContext({
+            projectId,
+            threadId: coordinatorThreadId,
+          });
+
+          expect(ctx.length).toBeLessThanOrEqual(3_800);
+          expect(ctx).toContain("### Project Board Summary");
+          expect(ctx).toContain(
+            `Remote-targeted tasks (delegate with \`target.environmentId\`; pass Hub \`projectId: ${projectId}\` and \`environmentId: ${hubEnvId}\` so workers access this Hub):`,
+          );
+          expect(ctx).toContain(
+            `- #7 (${seventhTask.id}) [ready → ${validTargetEnvId}]: Seventh task with valid target`,
+          );
+          expect(ctx).toContain("- ...(+6 more)");
+          expect(ctx).not.toContain("env-oversized-");
+        }).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
