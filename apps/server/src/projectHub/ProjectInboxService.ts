@@ -147,6 +147,10 @@ export class ProjectInboxService extends Context.Service<
       projectId: ProjectId,
       batchId: string,
       requeue?: boolean,
+      options?: {
+        readonly includedEventIds?: ReadonlyArray<string>;
+        readonly omittedEventIds?: ReadonlyArray<string>;
+      },
     ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly recoverStuckProcessing: () => Effect.Effect<number, ProjectHubStorageError>;
   }
@@ -319,7 +323,6 @@ const make = Effect.gen(function* () {
                 AND source_id = ${input.sourceId}
                 AND dedupe_key >= ${prefix}
                 AND dedupe_key < ${prefixEnd}
-                AND status IN ('pending', 'processing', 'completed')
               ORDER BY rowid DESC
               LIMIT 1
             `;
@@ -334,7 +337,6 @@ const make = Effect.gen(function* () {
               SELECT id FROM hub_inbox_events
               WHERE project_id = ${input.projectId}
                 AND dedupe_key = ${dedupeKey}
-                AND status IN ('pending', 'processing', 'completed')
               LIMIT 1
             `;
             if (existing[0] !== undefined) {
@@ -409,7 +411,6 @@ const make = Effect.gen(function* () {
               AND source_id = ${input.sourceId}
               AND dedupe_key >= ${prefix}
               AND dedupe_key < ${prefixEnd}
-              AND status IN ('pending', 'processing', 'completed')
             ORDER BY rowid DESC
             LIMIT 1
           `;
@@ -610,8 +611,11 @@ const make = Effect.gen(function* () {
 
   const failBatch: ProjectInboxService["Service"]["failBatch"] = Effect.fn(
     "ProjectInboxService.failBatch",
-  )(function* (projectId, batchId, requeue = false) {
+  )(function* (projectId, batchId, requeue = false, options) {
     const now = yield* nowIso;
+    const includedEventIds = options?.includedEventIds;
+    const omittedEventIds = options?.omittedEventIds ?? [];
+
     if (requeue) {
       yield* db.sql`
         UPDATE hub_inbox_events
@@ -622,7 +626,7 @@ const make = Effect.gen(function* () {
           (cause) => new ProjectHubStorageError({ operation: "inbox.requeueBatch", cause }),
         ),
       );
-    } else {
+    } else if (includedEventIds === undefined && omittedEventIds.length === 0) {
       yield* db.sql`
         UPDATE hub_inbox_events
         SET status = 'failed', processed_at = ${now}
@@ -632,6 +636,47 @@ const make = Effect.gen(function* () {
           (cause) => new ProjectHubStorageError({ operation: "inbox.failBatch", cause }),
         ),
       );
+    } else {
+      yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            for (let i = 0; i < omittedEventIds.length; i += SQL_IN_CHUNK_SIZE) {
+              const chunk = omittedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
+              yield* db.sql`
+                UPDATE hub_inbox_events
+                SET status = 'pending', coalesced_into_batch_id = NULL
+                WHERE project_id = ${projectId}
+                  AND coalesced_into_batch_id = ${batchId}
+                  AND id IN ${db.sql.in(chunk)}
+              `;
+            }
+
+            if (includedEventIds === undefined) {
+              yield* db.sql`
+                UPDATE hub_inbox_events
+                SET status = 'failed', processed_at = ${now}
+                WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
+              `;
+              return;
+            }
+
+            for (let i = 0; i < includedEventIds.length; i += SQL_IN_CHUNK_SIZE) {
+              const chunk = includedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
+              yield* db.sql`
+                UPDATE hub_inbox_events
+                SET status = 'failed', processed_at = ${now}
+                WHERE project_id = ${projectId}
+                  AND coalesced_into_batch_id = ${batchId}
+                  AND id IN ${db.sql.in(chunk)}
+              `;
+            }
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "inbox.failBatch", cause }),
+          ),
+        );
     }
     yield* configService.notifyChange({ projectId, area: "inbox" });
   });
