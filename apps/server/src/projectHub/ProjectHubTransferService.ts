@@ -46,6 +46,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
 import {
   ProjectHubConflictError,
   ProjectHubNotFoundError,
@@ -1754,9 +1755,10 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       seenOutboxIds.add(msg.id);
     }
 
-    const inboxEvents = payload.inboxEvents ?? [];
+    const rawInboxEvents = payload.inboxEvents ?? [];
     const seenInboxIds = new Set<string>();
-    for (const event of inboxEvents) {
+    const inboxEvents: Array<ProjectHubBundleInboxEvent> = [];
+    for (const event of rawInboxEvents) {
       if (seenInboxIds.has(event.id)) {
         return yield* new ProjectHubValidationError({
           field: "inboxEvents.id",
@@ -1764,6 +1766,10 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
         });
       }
       seenInboxIds.add(event.id);
+      if (ProjectInboxService.isWorkerDeliveryMarkerInboxRow(event)) {
+        continue;
+      }
+      inboxEvents.push(event);
     }
 
     const dreamRuns = payload.dreamRuns ?? [];
@@ -2024,13 +2030,22 @@ const make = Effect.gen(function* () {
               WHERE project_id = ${projectId}
               ORDER BY created_at ASC, id ASC
             `;
-            const inboxRows = yield* db.sql<InboxRow>`
+            const rawInboxRows = yield* db.sql<InboxRow>`
               SELECT *
               FROM hub_inbox_events
               WHERE project_id = ${projectId}
                 AND status IN ('pending', 'processing')
+                AND COALESCE(coalesced_into_batch_id, '') NOT IN (${ProjectInboxService.WORKER_DELIVERY_MARKER_BATCH_ID}, ${ProjectInboxService.TRACK_STATE_MARKER_BATCH_ID})
               ORDER BY priority ASC, created_at ASC, id ASC
             `;
+            const inboxRows = rawInboxRows.filter(
+              (row) =>
+                !ProjectInboxService.isWorkerDeliveryMarkerInboxRow({
+                  id: row.id,
+                  coalescedIntoBatchId: row.coalesced_into_batch_id,
+                  dedupeKey: row.dedupe_key,
+                }),
+            );
             const dreamRunRows = schema.hasDreamRunsTable
               ? yield* db.sql<DreamRunRow>`
                   SELECT id, trigger, status, model_selection_json, summary,

@@ -5597,3 +5597,815 @@ it.effect(
       yield* fs.remove(rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "live post_created task-comment routing retries transient indeterminate receipt and marker completion failures without restarting runtime",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-live-retry-r9");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-live-retry-r9");
+      const coordinatorThreadId = ThreadId.make("thread-live-retry-coord");
+      const workerA = ThreadId.make("thread-live-retry-worker-A");
+      const acceptedAt = IsoDateTime.make("2026-11-28T14:30:00.000Z");
+
+      const sendCalls: Array<{
+        readonly threadId: ThreadId;
+        readonly commandId: CommandId;
+        readonly text: string;
+      }> = [];
+      const committedReceipts = new Map<
+        CommandId,
+        { readonly threadId: ThreadId; readonly runId: RunId; readonly sequence: number }
+      >();
+
+      let throwAfterWorkerCommit = false;
+      let failReceiptReads = false;
+      let failCompleteWorkerDelivery = false;
+
+      const receiptUnknownSeen = yield* Deferred.make<void>();
+      const completeFailureSeen = yield* Deferred.make<void>();
+      const post1MentionDelivered = yield* Deferred.make<string>();
+      const post2MentionDelivered = yield* Deferred.make<string>();
+
+      const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+      const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+      const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+      const inboxLayer = Layer.effect(
+        ProjectInboxService.ProjectInboxService,
+        Effect.gen(function* () {
+          const inner = yield* ProjectInboxService.ProjectInboxService;
+          return ProjectInboxService.ProjectInboxService.of({
+            ...inner,
+            completeWorkerDelivery: (input) =>
+              failCompleteWorkerDelivery
+                ? Deferred.succeed(completeFailureSeen, undefined).pipe(
+                    Effect.ignore,
+                    Effect.andThen(
+                      Effect.fail(
+                        new ProjectHubStorageError({
+                          operation: "inbox.completeWorkerDelivery",
+                          cause: new Error("transient SQLITE_BUSY on live completeWorkerDelivery"),
+                        }),
+                      ),
+                    ),
+                  )
+                : inner.completeWorkerDelivery(input),
+          });
+        }),
+      ).pipe(Layer.provideMerge(rawInboxLayer));
+      const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+        Layer.provideMerge(inboxLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const core = Layer.mergeAll(
+        ProjectMemoryService.layer,
+        ProjectArtifactService.layer,
+        ProjectBoardService.layer,
+        ProjectTimerService.layer,
+        ProjectOutboxService.layer,
+        ProjectHubTransferService.layer,
+      ).pipe(Layer.provideMerge(feedersLayer));
+      const contextAndRotation = Layer.mergeAll(
+        ProjectContextBuilder.layer,
+        ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+        ),
+      ).pipe(Layer.provideMerge(core));
+      const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+      const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        getThreadShell: (threadId: ThreadId) =>
+          Effect.succeed({
+            id: threadId,
+            projectId,
+            deletedAt: null,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+          } as unknown as OrchestrationV2ThreadShell),
+        sendToThread: (
+          input: Parameters<
+            ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
+          >[0],
+        ) =>
+          Effect.gen(function* () {
+            sendCalls.push({
+              threadId: input.threadId,
+              commandId: input.commandId,
+              text: input.text,
+            });
+            const existing = committedReceipts.get(input.commandId);
+            if (existing !== undefined) {
+              return { run: { id: existing.runId } } as never;
+            }
+            const sequence = committedReceipts.size + 1;
+            const runId = RunId.make(`run-live-${input.threadId}-${sequence}`);
+            committedReceipts.set(input.commandId, {
+              threadId: input.threadId,
+              runId,
+              sequence,
+            });
+            if (input.threadId === workerA && throwAfterWorkerCommit) {
+              return yield* Effect.fail({
+                _tag: "SqlError",
+                message: "transient post-commit transport error after worker dispatch",
+              } as never);
+            }
+            if (input.threadId === coordinatorThreadId) {
+              if (input.text.includes("live receipt recovery comment")) {
+                yield* Deferred.succeed(post1MentionDelivered, input.text).pipe(Effect.ignore);
+              }
+              if (input.text.includes("live marker completion comment")) {
+                yield* Deferred.succeed(post2MentionDelivered, input.text).pipe(Effect.ignore);
+              }
+            }
+            return { run: { id: runId } } as never;
+          }),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+      const receiptRepoLayer = Layer.succeed(
+        OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+        {
+          insertIfAbsent: () => Effect.succeed(true),
+          upsert: () => Effect.void,
+          getByCommandId: ({ commandId }) => {
+            if (failReceiptReads) {
+              return Deferred.succeed(receiptUnknownSeen, undefined).pipe(
+                Effect.ignore,
+                Effect.andThen(
+                  Effect.fail({
+                    _tag: "SqlError",
+                    message: "transient receipt store error during live routing",
+                  } as never),
+                ),
+              );
+            }
+            const existing = committedReceipts.get(commandId);
+            if (existing === undefined) {
+              return Effect.succeedNone;
+            }
+            return Effect.succeedSome({
+              commandId,
+              aggregateKind: "thread" as const,
+              aggregateId: existing.threadId,
+              commandType: "message.dispatch",
+              acceptedAt,
+              resultSequence: NonNegativeInt.make(existing.sequence),
+              status: "accepted" as const,
+              error: null,
+            });
+          },
+        },
+      );
+
+      const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+        Layer.provide(Layer.mergeAll(threadManagementLayer, receiptRepoLayer, NodeCrypto.layer)),
+      );
+      const env = ProjectHubRuntime.layer.pipe(
+        Layer.provide(defaultDispatcher),
+        Layer.provideMerge(facade),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+          // Start runtime once; startup recovery completes with zero markers and parks.
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          const task = yield* board.createTask({
+            projectId,
+            title: "Task for live retry routing",
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: task.id,
+            claimedByThreadId: workerA,
+          });
+
+          // Part 1: Indeterminate worker receipt during live post_created routing.
+          throwAfterWorkerCommit = true;
+          failReceiptReads = true;
+          const post1 = yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "question",
+            body: "@coordinator live receipt recovery comment",
+          });
+          yield* Deferred.await(receiptUnknownSeen);
+          yield* Effect.yieldNow;
+
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([
+            { projectId, workerThreadId: workerA, postId: post1.id },
+          ]);
+          expect(sendCalls.filter((c) => c.threadId === coordinatorThreadId)).toHaveLength(0);
+
+          // Clear fault and advance TestClock in the SAME running runtime (no restart).
+          throwAfterWorkerCommit = false;
+          failReceiptReads = false;
+          yield* TestClock.adjust("2 seconds");
+          const coordPrompt1 = yield* Deferred.await(post1MentionDelivered);
+          yield* Effect.yieldNow;
+
+          expect(coordPrompt1).toContain("@coordinator live receipt recovery comment");
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+          expect(sendCalls.filter((c) => c.threadId === workerA)).toHaveLength(1);
+
+          // Part 2: Transient completeWorkerDelivery failure during live post_created routing.
+          failCompleteWorkerDelivery = true;
+          const post2 = yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "question",
+            body: "@coordinator live marker completion comment",
+          });
+          yield* Deferred.await(completeFailureSeen);
+          yield* Effect.yieldNow;
+
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([
+            { projectId, workerThreadId: workerA, postId: post2.id },
+          ]);
+
+          // Clear fault and advance TestClock in the SAME running runtime (no restart).
+          failCompleteWorkerDelivery = false;
+          yield* TestClock.adjust("2 seconds");
+          const coordPrompt2 = yield* Deferred.await(post2MentionDelivered);
+          yield* Effect.yieldNow;
+
+          expect(coordPrompt2).toContain("@coordinator live marker completion comment");
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+          expect(sendCalls.filter((c) => c.threadId === workerA)).toHaveLength(2);
+
+          const recent = yield* inbox.listRecent(projectId, 20);
+          const commentEvents = recent.filter(
+            (e) => e.kind === "board_comment" || e.kind === "board_mention",
+          );
+          expect(commentEvents).toHaveLength(2);
+          expect(commentEvents.every((e) => e.kind === "board_mention")).toBe(true);
+          expect(
+            commentEvents.every((e) => !("workerDeliveryFallback" in (e.payload as object))),
+          ).toBe(true);
+        }).pipe(Effect.provide(env)),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "startup recovery groups all pending worker delivery markers per post and reconciles newer committed receipt before rerouting to current claim",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-group-reconcile-r9");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-group-reconcile-r9");
+      const coordinatorThreadId = ThreadId.make("thread-group-reconcile-coord");
+      const workerA = ThreadId.make("thread-group-reconcile-A");
+      const workerB = ThreadId.make("thread-group-reconcile-B");
+      const workerC = ThreadId.make("thread-group-reconcile-C");
+      const acceptedAt = IsoDateTime.make("2026-11-28T14:35:00.000Z");
+
+      const sendCalls: Array<{
+        readonly threadId: ThreadId;
+        readonly commandId: CommandId;
+        readonly text: string;
+      }> = [];
+      const committedReceipts = new Map<
+        CommandId,
+        { readonly threadId: ThreadId; readonly runId: RunId; readonly sequence: number }
+      >();
+      let failWorkerBReceiptOnce = true;
+      const unknownReceiptSeen = yield* Deferred.make<void>();
+      const mentionDeliveredToCoord = yield* Deferred.make<string>();
+
+      const makeLayer = () => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(feedersLayer));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed({
+                id: threadId,
+                projectId,
+                deletedAt: null,
+                archivedAt: null,
+                settledOverride: null,
+                settledAt: null,
+              } as unknown as OrchestrationV2ThreadShell),
+            sendToThread: (
+              input: Parameters<
+                ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
+              >[0],
+            ) =>
+              Effect.gen(function* () {
+                sendCalls.push({
+                  threadId: input.threadId,
+                  commandId: input.commandId,
+                  text: input.text,
+                });
+                const sequence = committedReceipts.size + 1;
+                const runId = RunId.make(`run-group-${input.threadId}-${sequence}`);
+                committedReceipts.set(input.commandId, {
+                  threadId: input.threadId,
+                  runId,
+                  sequence,
+                });
+                if (
+                  input.threadId === coordinatorThreadId &&
+                  input.text.includes("@coordinator multi-attempt comment")
+                ) {
+                  yield* Deferred.succeed(mentionDeliveredToCoord, input.text).pipe(Effect.ignore);
+                }
+                return { run: { id: runId } } as never;
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+
+        const receiptRepoLayer = Layer.succeed(
+          OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+          {
+            insertIfAbsent: () => Effect.succeed(true),
+            upsert: () => Effect.void,
+            getByCommandId: ({ commandId }) => {
+              if (failWorkerBReceiptOnce && commandId.includes(workerB)) {
+                return Deferred.succeed(unknownReceiptSeen, undefined).pipe(
+                  Effect.ignore,
+                  Effect.andThen(
+                    Effect.fail({
+                      _tag: "SqlError",
+                      message: "transient receipt error on worker B",
+                    } as never),
+                  ),
+                );
+              }
+              const existing = committedReceipts.get(commandId);
+              if (existing === undefined) {
+                return Effect.succeedNone;
+              }
+              return Effect.succeedSome({
+                commandId,
+                aggregateKind: "thread" as const,
+                aggregateId: existing.threadId,
+                commandType: "message.dispatch",
+                acceptedAt,
+                resultSequence: NonNegativeInt.make(existing.sequence),
+                status: "accepted" as const,
+                error: null,
+              });
+            },
+          },
+        );
+
+        const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(Layer.mergeAll(threadManagementLayer, receiptRepoLayer, NodeCrypto.layer)),
+        );
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(defaultDispatcher),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1 (pre-crash state): post has BOTH older marker A (not_found) and newer marker B
+      // (committed in receipt repo), while task claim has moved to worker C.
+      const post = yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* config.updateExisting({
+          projectId,
+          coordinatorThreadId,
+          inboxCoalesceMs: 0,
+        });
+
+        const task = yield* board.createTask({
+          projectId,
+          title: "Task moved A -> B (committed) -> C",
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: task.id,
+          claimedByThreadId: workerC,
+        });
+
+        const createdPost = yield* board.post({
+          projectId,
+          taskId: task.id,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "question",
+          body: "@coordinator multi-attempt comment",
+        });
+
+        // Older marker A (no receipt -> not_found), followed by newer marker B (committed receipt).
+        yield* inbox.tryClaimWorkerDelivery({
+          projectId,
+          workerThreadId: workerA,
+          postId: createdPost.id,
+        });
+        yield* inbox.tryClaimWorkerDelivery({
+          projectId,
+          workerThreadId: workerB,
+          postId: createdPost.id,
+        });
+        committedReceipts.set(
+          CommandId.make(`project-hub:worker-comment:${workerB}:${createdPost.id}`),
+          {
+            threadId: workerB,
+            runId: RunId.make("run-worker-B-committed"),
+            sequence: 1,
+          },
+        );
+
+        expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([
+          { projectId, workerThreadId: workerA, postId: createdPost.id },
+          { projectId, workerThreadId: workerB, postId: createdPost.id },
+        ]);
+        return createdPost;
+      }).pipe(Effect.provide(makeLayer()));
+
+      // Phase 2 (startup recovery): first pass sees A=not_found + B=unknown -> must NOT wake C.
+      // Once B's receipt is readable (committed), recovery clears BOTH markers, preserves explicit
+      // @coordinator mention, and wakes C ZERO times.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+          yield* Deferred.await(unknownReceiptSeen);
+          yield* Effect.yieldNow;
+
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([
+            { projectId, workerThreadId: workerA, postId: post.id },
+            { projectId, workerThreadId: workerB, postId: post.id },
+          ]);
+          expect(sendCalls.filter((c) => c.threadId === workerC)).toHaveLength(0);
+
+          failWorkerBReceiptOnce = false;
+          yield* TestClock.adjust("2 seconds");
+          const coordPrompt = yield* Deferred.await(mentionDeliveredToCoord);
+          yield* Effect.yieldNow;
+
+          expect(coordPrompt).toContain("@coordinator multi-attempt comment");
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+          expect(sendCalls.filter((c) => c.threadId === workerC)).toHaveLength(0);
+          expect(sendCalls.filter((c) => c.threadId === workerA)).toHaveLength(0);
+          expect(sendCalls.filter((c) => c.threadId === workerB)).toHaveLength(0);
+
+          const recent = yield* inbox.listRecent(projectId, 20);
+          const commentEvents = recent.filter(
+            (e) => e.kind === "board_comment" || e.kind === "board_mention",
+          );
+          expect(commentEvents).toHaveLength(1);
+          expect(commentEvents[0]?.kind).toBe("board_mention");
+          expect(commentEvents[0]?.sourceId).toBe(post.id);
+          expect(commentEvents[0]?.payload).not.toHaveProperty("workerDeliveryFallback");
+        }).pipe(Effect.provide(makeLayer())),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "stuck processing-only batch and overflow recover across transient completeBatch, requeuePreservedBatch, and config read failures via retry and periodic sweep",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-stuck-config-r9");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-stuck-config-r9");
+      const coordinatorA = ThreadId.make("thread-stuck-config-A");
+      const coordinatorB = ThreadId.make("thread-stuck-config-B");
+      const committedRunId1 = RunId.make("run-stuck-reconciled-1");
+      const overflowRunId1 = RunId.make("run-stuck-overflow-1");
+      const committedRunId2 = RunId.make("run-sweep-reconciled-2");
+      const overflowRunId2 = RunId.make("run-sweep-overflow-2");
+
+      let failCompleteBatch = true;
+      let failRequeuePreservedBatch = true;
+      let failConfigReads = false;
+      let trackPostAdjustConfigError = false;
+      let nextOverflowRunId = overflowRunId1;
+      const committedByCommandId = new Map<
+        CommandId,
+        { readonly threadId: ThreadId; readonly runId: RunId }
+      >();
+      const wakeCalls: Array<{ readonly batchId?: string; readonly prompt: string }> = [];
+
+      const doubleWriteFailureSeen = yield* Deferred.make<void>();
+      const firstConfigErrorSeen = yield* Deferred.make<void>();
+      const postAdjustConfigErrorSeen = yield* Deferred.make<void>();
+      const part1Reconciled = yield* Deferred.make<void>();
+      const part1OverflowDrained = yield* Deferred.make<void>();
+      const part2Reconciled = yield* Deferred.make<void>();
+      const part2OverflowDrained = yield* Deferred.make<void>();
+
+      const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+      const rawConfigLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+      const configLayer = Layer.effect(
+        ProjectHubConfigService.ProjectHubConfigService,
+        Effect.gen(function* () {
+          const inner = yield* ProjectHubConfigService.ProjectHubConfigService;
+          return ProjectHubConfigService.ProjectHubConfigService.of({
+            ...inner,
+            get: (pId) =>
+              failConfigReads && pId === projectId
+                ? Effect.gen(function* () {
+                    yield* Deferred.succeed(firstConfigErrorSeen, undefined).pipe(Effect.ignore);
+                    if (trackPostAdjustConfigError) {
+                      yield* Deferred.succeed(postAdjustConfigErrorSeen, undefined).pipe(
+                        Effect.ignore,
+                      );
+                    }
+                    return yield* new ProjectHubStorageError({
+                      operation: "config.get",
+                      cause: new Error("transient SQLITE_BUSY reading project config"),
+                    });
+                  })
+                : inner.get(pId),
+          });
+        }),
+      ).pipe(Layer.provideMerge(rawConfigLayer));
+      const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+      const inboxLayer = Layer.effect(
+        ProjectInboxService.ProjectInboxService,
+        Effect.gen(function* () {
+          const inner = yield* ProjectInboxService.ProjectInboxService;
+          return ProjectInboxService.ProjectInboxService.of({
+            ...inner,
+            completeBatch: (pId, batchId, runId, completeOptions) =>
+              Effect.gen(function* () {
+                if (failCompleteBatch) {
+                  return yield* new ProjectHubStorageError({
+                    operation: "inbox.completeBatch",
+                    cause: new Error("transient SQLITE_BUSY on completeBatch"),
+                  });
+                }
+                yield* inner.completeBatch(pId, batchId, runId, completeOptions);
+                if (runId === committedRunId1) {
+                  yield* Deferred.succeed(part1Reconciled, undefined).pipe(Effect.ignore);
+                } else if (runId === overflowRunId1) {
+                  yield* Deferred.succeed(part1OverflowDrained, undefined).pipe(Effect.ignore);
+                } else if (runId === committedRunId2) {
+                  yield* Deferred.succeed(part2Reconciled, undefined).pipe(Effect.ignore);
+                } else if (runId === overflowRunId2) {
+                  yield* Deferred.succeed(part2OverflowDrained, undefined).pipe(Effect.ignore);
+                }
+              }),
+            requeuePreservedBatch: (pId, batchId) =>
+              Effect.gen(function* () {
+                if (failRequeuePreservedBatch) {
+                  // Trigger transient config read failures right after both completeBatch and
+                  // requeuePreservedBatch fail, stranding the batch in status='processing'.
+                  failConfigReads = true;
+                  yield* Deferred.succeed(doubleWriteFailureSeen, undefined).pipe(Effect.ignore);
+                  return yield* new ProjectHubStorageError({
+                    operation: "inbox.requeuePreservedBatch",
+                    cause: new Error("transient SQLITE_BUSY on requeuePreservedBatch"),
+                  });
+                }
+                yield* inner.requeuePreservedBatch(pId, batchId);
+              }),
+          });
+        }),
+      ).pipe(Layer.provideMerge(rawInboxLayer));
+      const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+        Layer.provideMerge(inboxLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const core = Layer.mergeAll(
+        ProjectMemoryService.layer,
+        ProjectArtifactService.layer,
+        ProjectBoardService.layer,
+        ProjectTimerService.layer,
+        ProjectOutboxService.layer,
+        ProjectHubTransferService.layer,
+      ).pipe(Layer.provideMerge(feedersLayer));
+      const contextAndRotation = Layer.mergeAll(
+        ProjectContextBuilder.layer,
+        ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+        ),
+      ).pipe(Layer.provideMerge(core));
+      const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+      const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        findCommittedThreadDispatch: (commandId) => {
+          const hit = committedByCommandId.get(commandId);
+          return Effect.succeed(
+            hit !== undefined
+              ? { status: "committed" as const, threadId: hit.threadId, runId: hit.runId }
+              : { status: "not_found" as const },
+          );
+        },
+        wakeCoordinator: ({ batchId, prompt }) =>
+          Effect.sync(() => {
+            wakeCalls.push({ ...(batchId === undefined ? {} : { batchId }), prompt });
+            return { runId: nextOverflowRunId };
+          }),
+      });
+
+      const env = ProjectHubRuntime.layer.pipe(
+        Layer.provide(dispatcher),
+        Layer.provideMerge(facade),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId: coordinatorB,
+            inboxCoalesceMs: 0,
+          });
+
+          const largeBody = "y".repeat(1_300);
+          const totalEvents = 22;
+          for (let i = 0; i < totalEvents; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "board_comment",
+              sourceType: "board",
+              sourceId: `stuck-post-${i}`,
+              dedupeKey: `stuck-post:${i}`,
+              priority: 20 + i,
+              payload: { index: i, body: largeBody },
+            });
+          }
+
+          // Part 1: Pre-committed batch fails BOTH completeBatch and requeuePreservedBatch,
+          // then immediately hits transient configService.get errors while stuck in 'processing'.
+          const claimed1 = yield* inbox.claimPendingBatch(projectId);
+          expect(claimed1?.events).toHaveLength(totalEvents);
+          const batch1Id = claimed1!.batchId;
+          committedByCommandId.set(CommandId.make(`command:project-hub:inbox:${batch1Id}`), {
+            threadId: coordinatorA,
+            runId: committedRunId1,
+          });
+          failRequeuePreservedBatch = false;
+          yield* inbox.requeuePreservedBatch(projectId, batch1Id);
+          failRequeuePreservedBatch = true;
+
+          yield* runtime.start();
+          yield* Deferred.await(doubleWriteFailureSeen);
+          yield* Deferred.await(firstConfigErrorSeen);
+          yield* Effect.yieldNow;
+
+          // All 22 rows are stranded ONLY in 'processing' (0 'pending' rows).
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          expect(yield* inbox.listProcessingBatchIds(projectId)).toEqual([batch1Id]);
+          expect(wakeCalls).toHaveLength(0);
+
+          // Advance past the 1s retry backoff while configService.get is still failing transiently;
+          // drainProjectNowInternal must treat it as retryable (not disabled) and keep the batch stuck.
+          trackPostAdjustConfigError = true;
+          yield* TestClock.adjust("2 seconds");
+          yield* TestClock.adjust("2 seconds");
+          yield* Deferred.await(postAdjustConfigErrorSeen);
+          expect(yield* inbox.listProcessingBatchIds(projectId)).toEqual([batch1Id]);
+          expect(wakeCalls).toHaveLength(0);
+
+          // DB writes & config reads recover; advance TestClock (no restart, no new events).
+          failConfigReads = false;
+          failCompleteBatch = false;
+          failRequeuePreservedBatch = false;
+          yield* TestClock.adjust("5 seconds");
+          yield* TestClock.adjust("5 seconds");
+          yield* Deferred.await(part1Reconciled);
+          yield* Deferred.await(part1OverflowDrained);
+          yield* Effect.yieldNow;
+
+          expect(wakeCalls).toHaveLength(1);
+          expect(wakeCalls[0]?.batchId).not.toBe(batch1Id);
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          expect(yield* inbox.listProcessingBatchIds(projectId)).toEqual([]);
+
+          const part1Events = yield* inbox.listRecent(projectId, 50);
+          expect(
+            part1Events.filter((e) => e.coordinatorRunId === committedRunId1).length,
+          ).toBeGreaterThan(0);
+          expect(
+            part1Events.filter((e) => e.coordinatorRunId === overflowRunId1).length,
+          ).toBeGreaterThan(0);
+
+          // Part 2: An idle project with a processing-only stuck batch directly in SQLite (0 'pending'
+          // rows, zero inbox enqueue signals, drainLoop idle) is discovered and recovered by periodic sweep.
+          nextOverflowRunId = overflowRunId2;
+          const batch2Id = "stuck-processing-sweep-batch-2";
+          committedByCommandId.set(CommandId.make(`command:project-hub:inbox:${batch2Id}`), {
+            threadId: coordinatorA,
+            runId: committedRunId2,
+          });
+          for (let i = 0; i < totalEvents; i += 1) {
+            const payloadJson = JSON.stringify({ index: i, body: largeBody });
+            yield* db.sql`
+              INSERT INTO hub_inbox_events (
+                id,
+                project_id,
+                kind,
+                source_type,
+                source_id,
+                dedupe_key,
+                priority,
+                payload_json,
+                status,
+                coalesced_into_batch_id,
+                created_at
+              ) VALUES (
+                ${`sweep-stuck-row-${i}`},
+                ${projectId},
+                'board_comment',
+                'board',
+                ${`sweep-post-${i}`},
+                ${`sweep-post:${i}`},
+                ${20 + i},
+                ${payloadJson},
+                'processing',
+                ${batch2Id},
+                '2026-11-28T14:40:00.000Z'
+              )
+            `;
+          }
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          expect(yield* inbox.listProcessingBatchIds(projectId)).toEqual([batch2Id]);
+
+          yield* runtime.sweepOnce();
+          yield* Deferred.await(part2Reconciled);
+          yield* Deferred.await(part2OverflowDrained);
+          yield* Effect.yieldNow;
+
+          expect(wakeCalls).toHaveLength(2);
+          expect(wakeCalls[1]?.batchId).not.toBe(batch2Id);
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          expect(yield* inbox.listProcessingBatchIds(projectId)).toEqual([]);
+        }).pipe(Effect.provide(env)),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
