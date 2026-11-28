@@ -13,6 +13,7 @@ import {
   type ProjectBoardTask,
   type ProjectBoardTaskStatus,
   type ProjectHubConfig,
+  type ProjectHubRotateCoordinatorResult,
   type ProjectHubSnapshot,
   type ProjectHubSummary,
   type ProjectHubTimer,
@@ -42,6 +43,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import { type ProjectHubDomainError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -73,12 +75,17 @@ export class ProjectHubService extends Context.Service<
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubConfig["attentionPolicy"] | undefined;
       readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
+      readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly wake: (input: {
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
     }) => Effect.Effect<ProjectInboxEvent, ProjectHubDomainError>;
+    readonly rotateCoordinator: (input: {
+      readonly projectId: ProjectId;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<ProjectHubRotateCoordinatorResult, ProjectHubDomainError>;
     readonly getSnapshot: (
       projectId: ProjectId,
     ) => Effect.Effect<ProjectHubSnapshot, ProjectHubStorageError>;
@@ -272,6 +279,7 @@ const make = Effect.gen(function* () {
   const inbox = yield* ProjectInboxService.ProjectInboxService;
   const timers = yield* ProjectTimerService.ProjectTimerService;
   const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+  const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
 
   // Optional so isolated ProjectHub unit tests run without full Orchestrator V2 layers.
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
@@ -370,6 +378,19 @@ const make = Effect.gen(function* () {
   const updateConfig: ProjectHubService["Service"]["updateConfig"] = Effect.fn(
     "ProjectHubService.updateConfig",
   )(function* (input) {
+    if (input.coordinatorThreadId !== undefined) {
+      return yield* rotation.withProjectLock(
+        input.projectId,
+        Effect.gen(function* () {
+          const existing = yield* configService.get(input.projectId);
+          const updated = yield* configService.updateExisting(input);
+          if (existing !== null && existing.coordinatorThreadId !== updated.coordinatorThreadId) {
+            rotation.clearDeferredRotation(input.projectId);
+          }
+          return updated;
+        }),
+      );
+    }
     return yield* configService.updateExisting(input);
   });
 
@@ -384,6 +405,12 @@ const make = Effect.gen(function* () {
       });
     },
   );
+
+  const rotateCoordinator: ProjectHubService["Service"]["rotateCoordinator"] = Effect.fn(
+    "ProjectHubService.rotateCoordinator",
+  )(function* (input) {
+    return yield* rotation.rotateCoordinator(input);
+  });
 
   const getSnapshot: ProjectHubService["Service"]["getSnapshot"] = Effect.fn(
     "ProjectHubService.getSnapshot",
@@ -469,6 +496,7 @@ const make = Effect.gen(function* () {
     enable,
     updateConfig,
     wake,
+    rotateCoordinator,
     getSnapshot,
     watchSnapshot,
     listSummaries,
@@ -554,6 +582,7 @@ export const layerDisabled = Layer.succeed(
     enable: disabledFail,
     updateConfig: disabledFail,
     wake: disabledFail,
+    rotateCoordinator: disabledFail,
     getSnapshot: Effect.fn("ProjectHubService.disabled.getSnapshot")(function* (projectId) {
       return yield* Effect.succeed(emptySnapshot(projectId));
     }),

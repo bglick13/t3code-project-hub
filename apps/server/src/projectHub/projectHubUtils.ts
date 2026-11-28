@@ -21,9 +21,56 @@ export const nowEpochMs: Effect.Effect<number> = DateTime.now.pipe(
 
 export const isoFromEpochMs = (ms: number): string => DateTime.formatIso(DateTime.makeUnsafe(ms));
 
+const ISO_DATETIME_PATTERN =
+  /^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.\d{1,9})?(?:Z|[+-](\d{2}):(\d{2}))$/;
+
 export const parseIsoEpochMs = (iso: string): number | null => {
-  const parsed = DateTime.make(iso);
-  return parsed._tag === "Some" ? DateTime.toEpochMillis(parsed.value) : null;
+  const trimmed = iso.trim();
+  const match = ISO_DATETIME_PATTERN.exec(trimmed);
+  if (match === null) return null;
+  const year = Number(match[1]);
+  const month = Number(match[2]);
+  const day = Number(match[3]);
+  const hour = Number(match[4]);
+  const minute = Number(match[5]);
+  const second = Number(match[6]);
+  const tzHour = match[7] === undefined ? 0 : Number(match[7]);
+  const tzMinute = match[8] === undefined ? 0 : Number(match[8]);
+  if (
+    month < 1 ||
+    month > 12 ||
+    day < 1 ||
+    day > 31 ||
+    hour > 23 ||
+    minute > 59 ||
+    second > 59 ||
+    tzHour > 23 ||
+    tzMinute > 59
+  ) {
+    return null;
+  }
+  const isLeapYear = (year % 4 === 0 && year % 100 !== 0) || year % 400 === 0;
+  const maxDay =
+    month === 2
+      ? isLeapYear
+        ? 29
+        : 28
+      : month === 4 || month === 6 || month === 9 || month === 11
+        ? 30
+        : 31;
+  if (day > maxDay) {
+    return null;
+  }
+  const parsed = DateTime.make(trimmed);
+  if (parsed._tag !== "Some") return null;
+  const epochMs = DateTime.toEpochMillis(parsed.value);
+  return Number.isFinite(epochMs) ? epochMs : null;
+};
+
+export const normalizeIsoTimestamp = (value: unknown): string | null => {
+  if (typeof value !== "string") return null;
+  const trimmed = value.trim();
+  return parseIsoEpochMs(trimmed) !== null ? trimmed : null;
 };
 
 export const makeUuidGenerator: Effect.Effect<

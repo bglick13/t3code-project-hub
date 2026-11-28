@@ -2105,6 +2105,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:wake",
       tag: WS_METHODS.projectHubWake,
     }),
+    projectHubRotateCoordinator: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:rotate-coordinator",
+      tag: WS_METHODS.projectHubRotateCoordinator,
+    }),
     projectHubMemoryRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:memory-read",
       tag: WS_METHODS.projectHubMemoryRead,

@@ -34,6 +34,8 @@ import {
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxActionInput,
   ProjectHubRequestError,
+  ProjectHubRotateCoordinatorInput,
+  ProjectHubRotateCoordinatorResult,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubSummariesSnapshot,
@@ -702,6 +704,7 @@ export const WS_METHODS = {
   projectHubEnable: "projectHub.enable",
   projectHubUpdateConfig: "projectHub.updateConfig",
   projectHubWake: "projectHub.wake",
+  projectHubRotateCoordinator: "projectHub.rotateCoordinator",
   projectHubMemoryRead: "projectHub.memoryRead",
   projectHubMemoryWrite: "projectHub.memoryWrite",
   projectHubMemoryHistory: "projectHub.memoryHistory",
@@ -2505,6 +2508,12 @@ const WsProjectHubWakeRpc = Rpc.make(WS_METHODS.projectHubWake, {
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubRotateCoordinatorRpc = Rpc.make(WS_METHODS.projectHubRotateCoordinator, {
+  payload: ProjectHubRotateCoordinatorInput,
+  success: ProjectHubRotateCoordinatorResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubMemoryReadRpc = Rpc.make(WS_METHODS.projectHubMemoryRead, {
   payload: ProjectHubMemoryReadInput,
   success: ProjectMemoryFile,
@@ -2990,6 +2999,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubEnableRpc,
   WsProjectHubUpdateConfigRpc,
   WsProjectHubWakeRpc,
+  WsProjectHubRotateCoordinatorRpc,
   WsProjectHubMemoryReadRpc,
   WsProjectHubMemoryWriteRpc,
   WsProjectHubMemoryHistoryRpc,

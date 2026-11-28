@@ -2473,6 +2473,8 @@ export const layerWsRpc = (
           projectHub.updateConfig(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubWake]: (input) =>
           projectHub.wake(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubRotateCoordinator]: (input) =>
+          projectHub.rotateCoordinator(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubMemoryRead]: (input) =>
           projectHub
             .readMemory(input.projectId, input.relPath)

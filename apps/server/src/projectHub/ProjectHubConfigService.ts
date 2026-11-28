@@ -7,6 +7,7 @@ import {
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubQuietHours,
+  type ProjectHubRotationConfig,
   type ProjectHubSummary,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
@@ -26,7 +27,7 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubNotFoundError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
-import { decodeJson, encodeJson, nowIso } from "./projectHubUtils.ts";
+import { decodeJson, encodeJson, normalizeIsoTimestamp, nowIso } from "./projectHubUtils.ts";
 
 export interface ProjectHubChangeSignal {
   readonly projectId: ProjectId;
@@ -40,6 +41,23 @@ const DEFAULT_QUIET_HOURS: ProjectHubQuietHours = {
   startHour: 22,
   endHour: 7,
 };
+
+export interface PendingCoordinatorRotationAttempt {
+  readonly attemptId: string;
+  readonly coordinatorThreadId: ThreadId;
+  readonly trigger: "manual" | "max_turns" | "max_age";
+  readonly reason: string;
+  readonly checkpointRelPath: string;
+  readonly handoffPrompt: string;
+  readonly requestedAt: string;
+  readonly targetRotationCount: number;
+  readonly checkpointWritten: boolean;
+}
+
+interface StoredRotationState {
+  readonly config: ProjectHubRotationConfig;
+  readonly pendingAttempt: PendingCoordinatorRotationAttempt | null;
+}
 
 export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
   mode: "balanced",
@@ -164,6 +182,14 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
   review: null,
 };
 
+const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig = {
+  enabled: true,
+  maxTurnsBeforeRotate: 40,
+  maxHoursBeforeRotate: 24,
+  lastRotatedAt: null,
+  rotationCount: 0,
+};
+
 const DEFAULT_INBOX_COALESCE_MS = 5_000;
 
 interface HubProjectRow {
@@ -175,6 +201,7 @@ interface HubProjectRow {
   readonly worker_model_preferences_json: string | null;
   readonly attention_policy_json: string;
   readonly dream_config_json: string;
+  readonly rotation_config_json?: string | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -245,6 +272,136 @@ interface HubUrgentOutboxRow {
   readonly delivered_at: string | null;
 }
 
+const decodePendingRotationAttempt = (raw: unknown): PendingCoordinatorRotationAttempt | null => {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return null;
+  }
+  const candidate = raw as Record<string, unknown>;
+  const attemptId =
+    typeof candidate.attemptId === "string" && candidate.attemptId.trim().length > 0
+      ? candidate.attemptId.trim()
+      : null;
+  const coordinatorThreadId =
+    typeof candidate.coordinatorThreadId === "string" &&
+    candidate.coordinatorThreadId.trim().length > 0
+      ? (candidate.coordinatorThreadId.trim() as ThreadId)
+      : null;
+  const trigger =
+    candidate.trigger === "manual" ||
+    candidate.trigger === "max_turns" ||
+    candidate.trigger === "max_age"
+      ? candidate.trigger
+      : null;
+  const reason = typeof candidate.reason === "string" ? candidate.reason : null;
+  const checkpointRelPath =
+    typeof candidate.checkpointRelPath === "string" && candidate.checkpointRelPath.trim().length > 0
+      ? candidate.checkpointRelPath.trim()
+      : null;
+  const handoffPrompt =
+    typeof candidate.handoffPrompt === "string" ? candidate.handoffPrompt : null;
+  const requestedAt = normalizeIsoTimestamp(candidate.requestedAt);
+  const targetRotationCount =
+    typeof candidate.targetRotationCount === "number" &&
+    Number.isFinite(candidate.targetRotationCount) &&
+    candidate.targetRotationCount >= 1
+      ? Math.floor(candidate.targetRotationCount)
+      : null;
+  const checkpointWritten =
+    typeof candidate.checkpointWritten === "boolean" ? candidate.checkpointWritten : false;
+
+  if (
+    attemptId === null ||
+    coordinatorThreadId === null ||
+    trigger === null ||
+    reason === null ||
+    checkpointRelPath === null ||
+    handoffPrompt === null ||
+    requestedAt === null ||
+    targetRotationCount === null
+  ) {
+    return null;
+  }
+
+  return {
+    attemptId,
+    coordinatorThreadId,
+    trigger,
+    reason,
+    checkpointRelPath,
+    handoffPrompt,
+    requestedAt,
+    targetRotationCount,
+    checkpointWritten,
+  };
+};
+
+const normalizeRotationConfig = (config: ProjectHubRotationConfig): ProjectHubRotationConfig => ({
+  enabled: config.enabled,
+  maxTurnsBeforeRotate:
+    Number.isFinite(config.maxTurnsBeforeRotate) && config.maxTurnsBeforeRotate >= 1
+      ? Math.floor(config.maxTurnsBeforeRotate)
+      : DEFAULT_ROTATION_CONFIG.maxTurnsBeforeRotate,
+  maxHoursBeforeRotate:
+    Number.isFinite(config.maxHoursBeforeRotate) && config.maxHoursBeforeRotate >= 1
+      ? Math.floor(config.maxHoursBeforeRotate)
+      : DEFAULT_ROTATION_CONFIG.maxHoursBeforeRotate,
+  lastRotatedAt: normalizeIsoTimestamp(config.lastRotatedAt),
+  rotationCount:
+    Number.isFinite(config.rotationCount) && config.rotationCount >= 0
+      ? Math.floor(config.rotationCount)
+      : DEFAULT_ROTATION_CONFIG.rotationCount,
+});
+
+const decodeStoredRotationState = (raw: string | null | undefined): StoredRotationState => {
+  if (raw == null || raw.trim().length === 0) {
+    return { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null };
+  }
+  try {
+    const parsed = decodeJson<Record<string, unknown> | null>(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null };
+    }
+    return {
+      config: {
+        enabled:
+          typeof parsed.enabled === "boolean" ? parsed.enabled : DEFAULT_ROTATION_CONFIG.enabled,
+        maxTurnsBeforeRotate:
+          typeof parsed.maxTurnsBeforeRotate === "number" &&
+          Number.isFinite(parsed.maxTurnsBeforeRotate) &&
+          parsed.maxTurnsBeforeRotate >= 1
+            ? Math.floor(parsed.maxTurnsBeforeRotate)
+            : DEFAULT_ROTATION_CONFIG.maxTurnsBeforeRotate,
+        maxHoursBeforeRotate:
+          typeof parsed.maxHoursBeforeRotate === "number" &&
+          Number.isFinite(parsed.maxHoursBeforeRotate) &&
+          parsed.maxHoursBeforeRotate >= 1
+            ? Math.floor(parsed.maxHoursBeforeRotate)
+            : DEFAULT_ROTATION_CONFIG.maxHoursBeforeRotate,
+        lastRotatedAt: normalizeIsoTimestamp(parsed.lastRotatedAt),
+        rotationCount:
+          typeof parsed.rotationCount === "number" &&
+          Number.isFinite(parsed.rotationCount) &&
+          parsed.rotationCount >= 0
+            ? Math.floor(parsed.rotationCount)
+            : DEFAULT_ROTATION_CONFIG.rotationCount,
+      },
+      pendingAttempt: decodePendingRotationAttempt(parsed.pendingAttempt),
+    };
+  } catch {
+    return { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null };
+  }
+};
+
+const encodeStoredRotationState = (state: StoredRotationState): string =>
+  encodeJson(
+    state.pendingAttempt === null
+      ? state.config
+      : {
+          ...state.config,
+          pendingAttempt: state.pendingAttempt,
+        },
+  );
+
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   projectId: row.project_id as ProjectId,
   enabled: row.enabled === 1,
@@ -257,6 +414,7 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   workerModelPreferences: decodeWorkerModelPreferences(row.worker_model_preferences_json),
   attentionPolicy: decodeAttentionPolicy(row.attention_policy_json),
   dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
+  rotationConfig: decodeStoredRotationState(row.rotation_config_json).config,
   inboxCoalesceMs: Number(row.inbox_coalesce_ms),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -282,6 +440,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
+      readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubStorageError>;
     readonly updateExisting: (input: {
@@ -293,8 +452,36 @@ export class ProjectHubConfigService extends Context.Service<
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
+      readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly getPendingRotationAttempt: (
+      projectId: ProjectId,
+    ) => Effect.Effect<PendingCoordinatorRotationAttempt | null, ProjectHubStorageError>;
+    readonly savePendingRotationAttempt: (input: {
+      readonly projectId: ProjectId;
+      readonly expectedCoordinatorThreadId: ThreadId;
+      readonly attempt: PendingCoordinatorRotationAttempt;
+    }) => Effect.Effect<
+      | { readonly applied: true; readonly attempt: PendingCoordinatorRotationAttempt }
+      | { readonly applied: false },
+      ProjectHubNotFoundError | ProjectHubStorageError
+    >;
+    readonly clearPendingRotationAttempt: (input: {
+      readonly projectId: ProjectId;
+      readonly attemptId: string;
+      readonly expectedCoordinatorThreadId?: ThreadId | null | undefined;
+    }) => Effect.Effect<boolean, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly completeRotationAttempt: (input: {
+      readonly projectId: ProjectId;
+      readonly expectedCoordinatorThreadId: ThreadId;
+      readonly attemptId: string;
+      readonly rotatedAt: string;
+      readonly rotationCount: number;
+    }) => Effect.Effect<
+      { readonly applied: true; readonly config: ProjectHubConfig } | { readonly applied: false },
+      ProjectHubNotFoundError | ProjectHubStorageError
+    >;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
       ProjectHubStorageError
@@ -312,15 +499,19 @@ const make = Effect.gen(function* () {
   const notifyChange: ProjectHubConfigService["Service"]["notifyChange"] = (signal) =>
     PubSub.publish(hub, signal).pipe(Effect.asVoid);
 
+  const getRow = Effect.fn("ProjectHubConfigService.getRow")(function* (projectId: ProjectId) {
+    const rows = yield* sql<HubProjectRow>`
+      SELECT * FROM hub_projects WHERE project_id = ${projectId}
+    `.pipe(
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "config.get", cause })),
+    );
+    return rows[0] ?? null;
+  });
+
   const get: ProjectHubConfigService["Service"]["get"] = Effect.fn("ProjectHubConfigService.get")(
     function* (projectId) {
-      const rows = yield* sql<HubProjectRow>`
-        SELECT * FROM hub_projects WHERE project_id = ${projectId}
-      `.pipe(
-        Effect.mapError((cause) => new ProjectHubStorageError({ operation: "config.get", cause })),
-      );
-      const row = rows[0];
-      return row === undefined ? null : decodeRow(row);
+      const row = yield* getRow(projectId);
+      return row === null ? null : decodeRow(row);
     },
   );
 
@@ -350,13 +541,19 @@ const make = Effect.gen(function* () {
     const saved = yield* sql
       .withTransaction(
         Effect.gen(function* () {
-          const existing = yield* get(input.projectId);
-          if (requireExisting && existing === null) {
+          const existingRow = yield* getRow(input.projectId);
+          if (requireExisting && existingRow === null) {
             return yield* new ProjectHubNotFoundError({
               entity: "ProjectHubConfig",
               id: input.projectId,
             });
           }
+          const existing = existingRow === null ? null : decodeRow(existingRow);
+          const existingRotationState =
+            existingRow === null
+              ? { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null }
+              : decodeStoredRotationState(existingRow.rotation_config_json);
+
           const now = yield* nowIso;
           const enabled = input.enabled ?? existing?.enabled ?? true;
           const goal = input.goal ?? existing?.goal ?? "";
@@ -384,6 +581,22 @@ const make = Effect.gen(function* () {
                 )
               : (existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY);
           const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
+          const rotationConfig =
+            input.rotationConfig !== undefined
+              ? normalizeRotationConfig(input.rotationConfig)
+              : existingRotationState.config;
+          const coordinatorChanged =
+            existing !== null && existing.coordinatorThreadId !== coordinatorThreadId;
+          const nextPendingAttempt =
+            coordinatorChanged ||
+            (existingRotationState.pendingAttempt !== null &&
+              existingRotationState.pendingAttempt.coordinatorThreadId !== coordinatorThreadId)
+              ? null
+              : existingRotationState.pendingAttempt;
+          const rotationConfigJson = encodeStoredRotationState({
+            config: rotationConfig,
+            pendingAttempt: nextPendingAttempt,
+          });
           const inboxCoalesceMs =
             input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
           const createdAt = existing?.createdAt ?? now;
@@ -398,6 +611,7 @@ const make = Effect.gen(function* () {
               worker_model_preferences_json,
               attention_policy_json,
               dream_config_json,
+              rotation_config_json,
               inbox_coalesce_ms,
               created_at,
               updated_at
@@ -410,6 +624,7 @@ const make = Effect.gen(function* () {
               ${workerModelPreferencesJson},
               ${encodeJson(attentionPolicy)},
               ${encodeJson(dreamConfig)},
+              ${rotationConfigJson},
               ${inboxCoalesceMs},
               ${createdAt},
               ${now}
@@ -422,6 +637,7 @@ const make = Effect.gen(function* () {
               worker_model_preferences_json = excluded.worker_model_preferences_json,
               attention_policy_json = excluded.attention_policy_json,
               dream_config_json = excluded.dream_config_json,
+              rotation_config_json = excluded.rotation_config_json,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
               updated_at = excluded.updated_at
           `;
@@ -435,6 +651,7 @@ const make = Effect.gen(function* () {
             workerModelPreferences,
             attentionPolicy,
             dreamConfig,
+            rotationConfig,
             inboxCoalesceMs,
             createdAt,
             updatedAt: now,
@@ -471,6 +688,206 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     return yield* writeMutex.withPermits(1)(upsertLocked(input, true));
   });
+
+  const getPendingRotationAttempt: ProjectHubConfigService["Service"]["getPendingRotationAttempt"] =
+    Effect.fn("ProjectHubConfigService.getPendingRotationAttempt")(function* (projectId) {
+      const row = yield* getRow(projectId);
+      if (row === null) return null;
+      return decodeStoredRotationState(row.rotation_config_json).pendingAttempt;
+    });
+
+  const savePendingRotationAttempt: ProjectHubConfigService["Service"]["savePendingRotationAttempt"] =
+    Effect.fn("ProjectHubConfigService.savePendingRotationAttempt")(function* (input) {
+      return yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const existingRow = yield* getRow(input.projectId);
+              if (existingRow === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: input.projectId,
+                });
+              }
+              if (existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId) {
+                return { applied: false as const };
+              }
+              const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
+              const now = yield* nowIso;
+              const encoded = encodeStoredRotationState({
+                config: latestState.config,
+                pendingAttempt: input.attempt,
+              });
+              const updatedRows = yield* sql<{ readonly project_id: string }>`
+                UPDATE hub_projects
+                SET rotation_config_json = ${encoded},
+                    updated_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+                RETURNING project_id
+              `;
+              if (updatedRows.length === 0) {
+                return { applied: false as const };
+              }
+              return { applied: true as const, attempt: input.attempt };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.savePendingRotationAttempt",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+    });
+
+  const clearPendingRotationAttempt: ProjectHubConfigService["Service"]["clearPendingRotationAttempt"] =
+    Effect.fn("ProjectHubConfigService.clearPendingRotationAttempt")(function* (input) {
+      return yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const existingRow = yield* getRow(input.projectId);
+              if (existingRow === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: input.projectId,
+                });
+              }
+              if (
+                input.expectedCoordinatorThreadId !== undefined &&
+                existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId
+              ) {
+                return false;
+              }
+              const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
+              if (latestState.pendingAttempt?.attemptId !== input.attemptId) {
+                return false;
+              }
+              const now = yield* nowIso;
+              const encoded = encodeStoredRotationState({
+                config: latestState.config,
+                pendingAttempt: null,
+              });
+              const updatedRows =
+                input.expectedCoordinatorThreadId === undefined
+                  ? yield* sql<{ readonly project_id: string }>`
+                      UPDATE hub_projects
+                      SET rotation_config_json = ${encoded},
+                          updated_at = ${now}
+                      WHERE project_id = ${input.projectId}
+                      RETURNING project_id
+                    `
+                  : input.expectedCoordinatorThreadId === null
+                    ? yield* sql<{ readonly project_id: string }>`
+                        UPDATE hub_projects
+                        SET rotation_config_json = ${encoded},
+                            updated_at = ${now}
+                        WHERE project_id = ${input.projectId}
+                          AND coordinator_thread_id IS NULL
+                        RETURNING project_id
+                      `
+                    : yield* sql<{ readonly project_id: string }>`
+                        UPDATE hub_projects
+                        SET rotation_config_json = ${encoded},
+                            updated_at = ${now}
+                        WHERE project_id = ${input.projectId}
+                          AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+                        RETURNING project_id
+                      `;
+              return updatedRows.length > 0;
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.clearPendingRotationAttempt",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+    });
+
+  const completeRotationAttempt: ProjectHubConfigService["Service"]["completeRotationAttempt"] =
+    Effect.fn("ProjectHubConfigService.completeRotationAttempt")(function* (input) {
+      const outcome = yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const existingRow = yield* getRow(input.projectId);
+              if (existingRow === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: input.projectId,
+                });
+              }
+              if (existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId) {
+                return { applied: false as const };
+              }
+              const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
+              const now = yield* nowIso;
+              const nextRotationConfig: ProjectHubRotationConfig = {
+                ...latestState.config,
+                lastRotatedAt:
+                  normalizeIsoTimestamp(input.rotatedAt) ?? latestState.config.lastRotatedAt,
+                rotationCount: Math.max(
+                  latestState.config.rotationCount,
+                  Math.floor(input.rotationCount),
+                ),
+              };
+              const nextPendingAttempt =
+                latestState.pendingAttempt?.attemptId === input.attemptId
+                  ? null
+                  : latestState.pendingAttempt;
+              const encoded = encodeStoredRotationState({
+                config: nextRotationConfig,
+                pendingAttempt: nextPendingAttempt,
+              });
+              const updatedRows = yield* sql<{ readonly project_id: string }>`
+                UPDATE hub_projects
+                SET rotation_config_json = ${encoded},
+                    updated_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+                RETURNING project_id
+              `;
+              if (updatedRows.length === 0) {
+                return { applied: false as const };
+              }
+              return {
+                applied: true as const,
+                config: decodeRow({
+                  ...existingRow,
+                  rotation_config_json: encoded,
+                  updated_at: now,
+                }),
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.completeRotationAttempt",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+
+      if (outcome.applied) {
+        yield* notifyChange({ projectId: input.projectId, area: "config" });
+      }
+      return outcome;
+    });
 
   const listSummaries: ProjectHubConfigService["Service"]["listSummaries"] = Effect.fn(
     "ProjectHubConfigService.listSummaries",
@@ -546,6 +963,10 @@ const make = Effect.gen(function* () {
     listEnabledProjectIds,
     upsert,
     updateExisting,
+    getPendingRotationAttempt,
+    savePendingRotationAttempt,
+    clearPendingRotationAttempt,
+    completeRotationAttempt,
     listSummaries,
     notifyChange,
     changes: Stream.fromPubSub(hub),
