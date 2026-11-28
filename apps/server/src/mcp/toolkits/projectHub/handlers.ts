@@ -7,20 +7,24 @@ import {
   type ProjectId,
   type ProjectMemoryActorKind,
 } from "@t3tools/contracts";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import { type ProjectHubDomainError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
 import {
+  extractBoardMentions,
   hasPotentialPeerMentions,
+  type PeerCallerLimits,
+  type ResolvedPeerTarget,
   resolvePeerMentionTargets,
 } from "../../../projectHub/projectHubPeers.ts";
 import { nowEpochMs } from "../../../projectHub/projectHubUtils.ts";
+import { runtimeModeRank } from "../../delegatedTaskModes.ts";
 import { assertNotLinked, assertSameLink } from "../../linkOrigin.ts";
 import type * as McpInvocationContext from "../../McpInvocationContext.ts";
 import * as McpToolAccess from "../../McpToolAccess.ts";
@@ -129,6 +133,24 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     caller.scope.client?.linked === true || caller.caller?.linkOrigin !== undefined;
   const linkedSender =
     caller.scope.client?.linked === true ? caller.scope.client.senderThread : undefined;
+  if (
+    caller.scope.client?.linked === true &&
+    linkedSender !== undefined &&
+    linkedSender.environmentId === caller.scope.environmentId
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: "Linked sender header cannot claim this environment's local identity.",
+    });
+  }
+  const effectiveLimits: PeerCallerLimits = {
+    runtimeMode:
+      caller.scope.runtimeModeCeiling !== undefined &&
+      runtimeModeRank(caller.scope.runtimeModeCeiling) < runtimeModeRank(caller.limits.runtimeMode)
+        ? caller.scope.runtimeModeCeiling
+        : caller.limits.runtimeMode,
+    interactionMode: caller.limits.interactionMode,
+  };
   const isCoordinator =
     !isPeerLinked && threadId !== null && config.coordinatorThreadId === threadId;
   const memoryActor: ProjectMemoryActorKind = isCoordinator
@@ -155,7 +177,8 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
       linkedLabel ||
       (threadId !== null ? `Thread ${threadId.slice(0, 8)}` : "Client");
   const effectiveThreadId = threadId ?? linkedSender?.threadId ?? null;
-  const senderEnvironmentId = linkedSender?.environmentId ?? null;
+  const authorEnvironmentId =
+    threadId !== null ? caller.scope.environmentId : (linkedSender?.environmentId ?? null);
   return {
     caller,
     hub,
@@ -163,13 +186,63 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     config,
     threadId,
     effectiveThreadId,
-    senderEnvironmentId,
+    authorEnvironmentId,
+    effectiveLimits,
     isCoordinator,
     memoryActor,
     boardAuthor,
     authorLabel,
   };
 });
+
+const resolveRemotePeerProbe = Effect.gen(function* () {
+  const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
+  return Option.isSome(peerLinksOpt) && Option.isSome(peerMcpClientOpt)
+    ? { peerLinks: peerLinksOpt.value, peerMcpClient: peerMcpClientOpt.value }
+    : null;
+});
+
+const assertPeerTargetsAuthorized = Effect.fn("ProjectHubMcp.assertPeerTargetsAuthorized")(
+  function* (input: {
+    readonly caller: Caller;
+    readonly effectiveLimits: PeerCallerLimits;
+    readonly targets: ReadonlyArray<ResolvedPeerTarget>;
+  }) {
+    for (const target of input.targets) {
+      if (target.shell !== null) {
+        yield* assertTargetWithinLimits(input.effectiveLimits, target.shell);
+        yield* assertSameLink(input.caller, target.shell);
+      } else if (target.remoteThread !== null) {
+        yield* assertNotLinked(input.caller, "notify a worker on another linked environment");
+        if (target.remoteThread.linkAccess === "read-only") {
+          return yield* new OrchestratorMcpFailure({
+            code: "capability_denied",
+            message: `Linked environment '${target.remoteThread.environmentId}' was linked with read-only access and cannot receive peer worker notifications.`,
+          });
+        }
+        const remoteTargetModes = {
+          id: target.remoteThread.threadId,
+          runtimeMode: target.remoteThread.runtimeMode,
+          interactionMode: target.remoteThread.interactionMode,
+        };
+        yield* assertTargetWithinLimits(input.effectiveLimits, remoteTargetModes);
+        yield* assertTargetWithinLimits(
+          { runtimeMode: target.remoteThread.linkAccess, interactionMode: "default" },
+          remoteTargetModes,
+        );
+      } else if (
+        target.peer.targetEnvironmentId !== null &&
+        target.peer.targetEnvironmentId !== input.caller.scope.environmentId
+      ) {
+        return yield* new OrchestratorMcpFailure({
+          code: "capability_denied",
+          message: `Remote peer '${target.peer.threadId}' on environment '${target.peer.targetEnvironmentId}' could not be authoritatively verified.`,
+        });
+      }
+    }
+  },
+);
 
 const PROJECT_HUB_WRITE_ACCESS = { what: "change this environment's Project Hub" } as const;
 
@@ -677,10 +750,8 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     (input) => isIn(PROJECT_BOARD_READ_ACTIONS, input.action),
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { hub, projectId, effectiveThreadId } = yield* resolveCallerProject(
-          input.projectId,
-          "read",
-        );
+        const { hub, projectId, effectiveThreadId, authorEnvironmentId } =
+          yield* resolveCallerProject(input.projectId, "read");
         if (input.action === "channels") {
           return {
             channels: yield* hub.board
@@ -704,6 +775,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             peers: yield* hub
               .listPeers(projectId, {
                 excludeThreadId: effectiveThreadId,
+                excludeEnvironmentId: authorEnvironmentId,
                 ...(input.limit === undefined ? {} : { limit: input.limit }),
               })
               .pipe(Effect.mapError(mapDomainError)),
@@ -740,7 +812,8 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             config,
             threadId,
             effectiveThreadId,
-            senderEnvironmentId,
+            authorEnvironmentId,
+            effectiveLimits,
             boardAuthor,
             authorLabel,
             isCoordinator,
@@ -759,6 +832,31 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
           }
           if (input.action === "post") {
             const body = yield* required(input.body, "body");
+            const extractedMentions = extractBoardMentions(body, input.mentions);
+            if (hasPotentialPeerMentions(extractedMentions)) {
+              const [tasks, nowMs, remoteProbe] = yield* Effect.all([
+                hub.board.listTasks(projectId).pipe(Effect.mapError(mapDomainError)),
+                nowEpochMs,
+                resolveRemotePeerProbe,
+              ]);
+              const resolvedTargets = yield* resolvePeerMentionTargets({
+                projectId,
+                config,
+                mentions: extractedMentions,
+                tasks,
+                nowMs,
+                threadManagement: caller.threads,
+                localEnvironmentId: caller.scope.environmentId,
+                remoteProbe,
+                authorThreadId: effectiveThreadId,
+                authorEnvironmentId,
+              });
+              yield* assertPeerTargetsAuthorized({
+                caller,
+                effectiveLimits,
+                targets: resolvedTargets,
+              });
+            }
             return {
               post: yield* hub.board
                 .post({
@@ -773,6 +871,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   body,
                   ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
                   ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
+                  peerDeliveryContext: {
+                    authorEnvironmentId,
+                    callerLimits: effectiveLimits,
+                    enforceCallerLimits: true,
+                  },
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };
@@ -782,7 +885,8 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             if (
               input.targetThreadId !== undefined &&
               effectiveThreadId !== null &&
-              input.targetThreadId === effectiveThreadId
+              input.targetThreadId === effectiveThreadId &&
+              (authorEnvironmentId === null || authorEnvironmentId === caller.scope.environmentId)
             ) {
               return yield* invalid("Cannot notify your own thread.");
             }
@@ -807,10 +911,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               );
             }
 
-            const tasks = yield* hub.board
-              .listTasks(projectId)
-              .pipe(Effect.mapError(mapDomainError));
-            const nowMs = yield* nowEpochMs;
+            const [tasks, nowMs, remoteProbe] = yield* Effect.all([
+              hub.board.listTasks(projectId).pipe(Effect.mapError(mapDomainError)),
+              nowEpochMs,
+              resolveRemotePeerProbe,
+            ]);
             const resolvedTargets = yield* resolvePeerMentionTargets({
               projectId,
               config,
@@ -819,61 +924,31 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               nowMs,
               threadManagement: caller.threads,
               localEnvironmentId: caller.scope.environmentId,
+              remoteProbe,
               authorThreadId: effectiveThreadId,
+              authorEnvironmentId,
             });
             if (resolvedTargets.length === 0) {
               return yield* invalid(
-                "No active sibling worker matched the target in this project (target may be self, settled, archived, expired, or outside this project).",
+                "No active sibling worker matched the target in this project (target may be self, settled, archived, expired, unverifiable remote, or outside this project).",
               );
             }
 
-            const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
-            for (const target of resolvedTargets) {
-              if (target.shell !== null) {
-                yield* assertTargetWithinLimits(caller.limits, target.shell);
-                yield* assertSameLink(caller, target.shell);
-              } else if (
-                target.peer.targetEnvironmentId !== null &&
-                target.peer.targetEnvironmentId !== caller.scope.environmentId
-              ) {
-                yield* assertNotLinked(caller, "notify a worker on another linked environment");
-                if (Option.isSome(peerLinksOpt)) {
-                  const linksEnabled = yield* peerLinksOpt.value.enabled;
-                  if (!linksEnabled) {
-                    return yield* new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message:
-                        "Linked environments is off on this machine, so remote peer worker notifications are unavailable.",
-                    });
-                  }
-                  const linkOpt = yield* peerLinksOpt.value
-                    .get(target.peer.targetEnvironmentId)
-                    .pipe(Effect.orElseSucceed(() => Option.none()));
-                  if (Option.isNone(linkOpt)) {
-                    return yield* invalid(
-                      `Target peer worker lives on unlinked environment '${target.peer.targetEnvironmentId}'.`,
-                    );
-                  }
-                  if (DateTime.isLessThanOrEqualTo(linkOpt.value.expiresAt, yield* DateTime.now)) {
-                    return yield* new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message: `The link to ${linkOpt.value.label} expired; renew it before notifying remote workers there.`,
-                    });
-                  }
-                  if (linkOpt.value.access === "read-only") {
-                    return yield* new OrchestratorMcpFailure({
-                      code: "capability_denied",
-                      message: `Linked environment "${linkOpt.value.label}" was linked with read-only access and cannot receive peer worker notifications.`,
-                    });
-                  }
-                }
-              }
+            yield* assertPeerTargetsAuthorized({
+              caller,
+              effectiveLimits,
+              targets: resolvedTargets,
+            });
+
+            for (let targetIndex = 0; targetIndex < resolvedTargets.length; targetIndex += 1) {
+              const target = resolvedTargets[targetIndex]!;
               if (boardAuthor === "worker" && effectiveThreadId !== null) {
                 const guard = yield* hub.inbox
                   .checkPeerDeliveryGuard({
                     projectId,
                     authorThreadId: effectiveThreadId,
                     workerThreadId: target.peer.threadId,
+                    additionalOutboundCount: targetIndex,
                     nowMs,
                   })
                   .pipe(Effect.mapError(mapDomainError));
@@ -903,6 +978,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 body,
                 ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
                 mentions: postMentions,
+                peerDeliveryContext: {
+                  authorEnvironmentId,
+                  callerLimits: effectiveLimits,
+                  enforceCallerLimits: true,
+                },
               })
               .pipe(Effect.mapError(mapDomainError));
             return {
@@ -937,9 +1017,8 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
                 ...(input.labels === undefined ? {} : { labels: input.labels }),
                 claimedByThreadId: effectiveThreadId,
-                ...(senderEnvironmentId === null
-                  ? {}
-                  : { claimedByEnvironmentId: senderEnvironmentId }),
+                claimedByEnvironmentId: authorEnvironmentId,
+                localEnvironmentId: caller.scope.environmentId,
                 ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
               })
               .pipe(Effect.mapError(mapDomainError));

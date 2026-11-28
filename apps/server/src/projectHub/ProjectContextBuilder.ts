@@ -13,6 +13,8 @@ import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -337,6 +339,8 @@ const make = Effect.gen(function* () {
   const threadManagementOpt = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
   );
+  const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
 
   const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = Effect.fn(
     "ProjectContextBuilder.buildTurnContext",
@@ -414,6 +418,11 @@ const make = Effect.gen(function* () {
       ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
       : null;
 
+    const remoteProbe =
+      Option.isSome(peerLinksOpt) && Option.isSome(peerMcpClientOpt)
+        ? { peerLinks: peerLinksOpt.value, peerMcpClient: peerMcpClientOpt.value }
+        : null;
+
     const activeSiblingPeers = isCoordinator
       ? ([] as ReadonlyArray<ProjectBoardPeer>)
       : yield* listActiveProjectPeers({
@@ -423,7 +432,9 @@ const make = Effect.gen(function* () {
           nowMs: yield* nowEpochMs,
           threadManagement: Option.getOrNull(threadManagementOpt),
           localEnvironmentId: hubEnvironmentId,
+          remoteProbe,
           excludeThreadId: threadId,
+          excludeEnvironmentId: hubEnvironmentId,
           limit: MAX_SIBLING_WORKERS_ROWS + 4,
         }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardPeer>));
 

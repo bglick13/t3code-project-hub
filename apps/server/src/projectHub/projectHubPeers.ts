@@ -1,16 +1,24 @@
 import {
   type EnvironmentId,
   type OrchestrationV2ThreadShell,
+  OrchestratorMcpThreadReadResult,
+  type PeerLink,
   type ProjectBoardPeer,
   type ProjectBoardPeerStatus,
   type ProjectBoardTask,
   type ProjectHubConfig,
   type ProjectId,
+  type ProviderInteractionMode,
+  type RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 
 import type * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import type * as PeerLinks from "../peer/PeerLinks.ts";
+import type * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import { parseIsoEpochMs } from "./projectHubUtils.ts";
 
 const MAX_PEER_MENTIONS_PER_POST = 8;
@@ -18,11 +26,70 @@ export const MAX_PEER_HOP_DEPTH = 4;
 export const MAX_PEER_PAIR_EXCHANGES = 4;
 export const MAX_PEER_OUTBOUND_PER_WINDOW = 12;
 export const PEER_LOOP_WINDOW_MS = 10 * 60_000;
+export const PEER_DELIVERY_COMMAND_PREFIX = "project-hub:peer-mention:";
+export const PEER_DELIVERY_MESSAGE_PREFIX = "project-hub:peer-mention-msg:";
 const DEFAULT_LIST_PEERS_LIMIT = 25;
 const MAX_LIST_PEERS_LIMIT = 50;
 const MAX_UNCLAIMED_THREAD_SCAN = 20;
 
 export type ThreadManagementPort = ThreadManagementService.ThreadManagementService["Service"];
+
+export interface PeerCallerLimits {
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+}
+
+export interface RemotePeerProbe {
+  readonly peerLinks: PeerLinks.PeerLinks["Service"];
+  readonly peerMcpClient: PeerMcpClient.PeerMcpClient["Service"];
+}
+
+export interface VerifiedRemotePeerThread {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly projectId: ProjectId;
+  readonly title: string;
+  readonly branch: string | null;
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+  readonly status: ProjectBoardPeerStatus;
+  readonly delegatedFromEnvironmentId: EnvironmentId | null;
+  readonly linkAccess: PeerLink["access"];
+}
+
+export const extractBoardMentions = (
+  body: string,
+  explicit?: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
+  const found = new Set<string>(
+    (explicit ?? []).map((m) => m.trim().replace(/^@/, "")).filter(Boolean),
+  );
+  const pattern = /(?:^|[\s(])@([a-zA-Z0-9._:#%-]+)/g;
+  for (const match of body.matchAll(pattern)) {
+    const token = match[1]?.replace(/[.:]+$/, "");
+    if (token !== undefined && token.length > 0) found.add(token);
+  }
+  return Array.from(found);
+};
+
+const peerMemberKey = (
+  environmentId: EnvironmentId | null | undefined,
+  threadId: ThreadId,
+  localEnvironmentId: EnvironmentId | null,
+): string => `${environmentId ?? localEnvironmentId ?? "local"}\0${threadId}`;
+
+const isSamePeerMember = (
+  candidateEnvId: EnvironmentId | null | undefined,
+  candidateThreadId: ThreadId,
+  otherEnvId: EnvironmentId | null | undefined,
+  otherThreadId: ThreadId | null | undefined,
+  localEnvironmentId: EnvironmentId | null,
+): boolean => {
+  if (otherThreadId == null || candidateThreadId !== otherThreadId) return false;
+  if (otherEnvId == null) return true;
+  const normalizedCandidateEnv = candidateEnvId ?? localEnvironmentId;
+  return normalizedCandidateEnv === null || normalizedCandidateEnv === otherEnvId;
+};
 
 const isActiveLocalThreadShell = (
   shell: Pick<
@@ -115,27 +182,127 @@ const isRemoteEnvironment = (
   targetEnvironmentId != null &&
   (localEnvironmentId === null || targetEnvironmentId !== localEnvironmentId);
 
+/**
+ * Authoritatively checks remote thread state on its owning environment so an active lease alone
+ * never exposes or wakes a settled, archived, missing, or cross-project remote thread.
+ */
+export const verifyRemotePeerThread = Effect.fn("projectHubPeers.verifyRemotePeerThread")(
+  function* (input: {
+    readonly projectId: ProjectId;
+    readonly targetEnvironmentId: EnvironmentId;
+    readonly workerThreadId: ThreadId;
+    readonly localEnvironmentId: EnvironmentId | null;
+    readonly remoteProbe: RemotePeerProbe | null;
+    readonly nowMs: number;
+  }): Effect.fn.Return<VerifiedRemotePeerThread | null> {
+    if (input.remoteProbe === null) {
+      return null;
+    }
+    const linksEnabled = yield* input.remoteProbe.peerLinks.enabled.pipe(
+      Effect.catchCause(() => Effect.succeed(false)),
+    );
+    if (!linksEnabled) {
+      return null;
+    }
+    const linkOpt = yield* input.remoteProbe.peerLinks
+      .get(input.targetEnvironmentId)
+      .pipe(Effect.catchCause(() => Effect.succeed(Option.none<PeerLink>())));
+    if (Option.isNone(linkOpt)) {
+      return null;
+    }
+    const link = linkOpt.value;
+    if (DateTime.toEpochMillis(link.expiresAt) <= input.nowMs) {
+      return null;
+    }
+
+    const readResult = yield* input.remoteProbe.peerMcpClient
+      .call({
+        environmentId: input.targetEnvironmentId,
+        tool: "t3_thread_read",
+        arguments: {
+          threadId: input.workerThreadId,
+          limit: 1,
+          runLimit: 1,
+        },
+        limits: {
+          runtimeMode: link.access === "read-only" ? "approval-required" : link.access,
+          interactionMode: "default",
+        },
+        success: OrchestratorMcpThreadReadResult,
+      })
+      .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    if (readResult === null || readResult.thread === undefined) {
+      return null;
+    }
+
+    const thread = readResult.thread;
+    if (
+      thread.threadId !== input.workerThreadId ||
+      thread.archived ||
+      thread.settled ||
+      thread.settledAt !== null
+    ) {
+      return null;
+    }
+    const delegatedFromEnv = thread.delegatedFrom?.environmentId ?? null;
+    const belongsToExpectedProjectOrHub =
+      thread.projectId === input.projectId ||
+      (input.localEnvironmentId !== null && delegatedFromEnv === input.localEnvironmentId);
+    if (!belongsToExpectedProjectOrHub) {
+      return null;
+    }
+
+    return {
+      environmentId: input.targetEnvironmentId,
+      threadId: thread.threadId,
+      projectId: thread.projectId,
+      title: thread.title,
+      branch: thread.branch,
+      runtimeMode: thread.runtimeMode,
+      interactionMode: thread.interactionMode,
+      status: "remote",
+      delegatedFromEnvironmentId: delegatedFromEnv,
+      linkAccess: link.access,
+    };
+  },
+);
+
 export interface ResolvedPeerTarget {
   readonly peer: ProjectBoardPeer;
   readonly task: ProjectBoardTask | null;
   readonly shell: OrchestrationV2ThreadShell | null;
+  readonly remoteThread: VerifiedRemotePeerThread | null;
 }
 
-const buildClaimedTaskMap = (
+const buildClaimedTaskIndex = (
   tasks: ReadonlyArray<ProjectBoardTask>,
   coordinatorThreadId: ThreadId | null,
+  localEnvironmentId: EnvironmentId | null,
   nowMs: number,
-): Map<ThreadId, ProjectBoardTask> => {
-  const byThread = new Map<ThreadId, ProjectBoardTask>();
+): {
+  readonly byMember: Map<string, ProjectBoardTask>;
+  readonly byThreadId: Map<ThreadId, Array<ProjectBoardTask>>;
+} => {
+  const byMember = new Map<string, ProjectBoardTask>();
+  const byThreadId = new Map<ThreadId, Array<ProjectBoardTask>>();
   for (const task of tasks) {
     if (!isTaskLeaseActive(task, nowMs)) continue;
     const owner = task.claimedByThreadId;
-    if (owner === null || owner === coordinatorThreadId) continue;
-    if (!byThread.has(owner)) {
-      byThread.set(owner, task);
+    if (owner === null) continue;
+    const remote = isRemoteEnvironment(task.targetEnvironmentId, localEnvironmentId);
+    if (!remote && owner === coordinatorThreadId) continue;
+    const memberKey = peerMemberKey(task.targetEnvironmentId, owner, localEnvironmentId);
+    if (!byMember.has(memberKey)) {
+      byMember.set(memberKey, task);
+      const list = byThreadId.get(owner);
+      if (list === undefined) {
+        byThreadId.set(owner, [task]);
+      } else {
+        list.push(task);
+      }
     }
   }
-  return byThread;
+  return { byMember, byThreadId };
 };
 
 export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProjectPeers")(
@@ -146,35 +313,77 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
     readonly nowMs: number;
     readonly threadManagement: ThreadManagementPort | null;
     readonly localEnvironmentId: EnvironmentId | null;
+    readonly remoteProbe?: RemotePeerProbe | null | undefined;
     readonly excludeThreadId?: ThreadId | null | undefined;
+    readonly excludeEnvironmentId?: EnvironmentId | null | undefined;
     readonly limit?: number | undefined;
   }): Effect.fn.Return<ReadonlyArray<ProjectBoardPeer>> {
     const coordinatorThreadId = input.config?.coordinatorThreadId ?? null;
     const excludeThreadId = input.excludeThreadId ?? null;
+    const excludeEnvironmentId = input.excludeEnvironmentId ?? null;
+    const remoteProbe = input.remoteProbe ?? null;
     const limit = Math.max(
       1,
       Math.min(input.limit ?? DEFAULT_LIST_PEERS_LIMIT, MAX_LIST_PEERS_LIMIT),
     );
-    const claimedByThread = buildClaimedTaskMap(input.tasks, coordinatorThreadId, input.nowMs);
+    const { byMember } = buildClaimedTaskIndex(
+      input.tasks,
+      coordinatorThreadId,
+      input.localEnvironmentId,
+      input.nowMs,
+    );
 
     const peers: Array<ProjectBoardPeer> = [];
-    const seen = new Set<ThreadId>();
+    const seen = new Set<string>();
 
-    for (const [workerThreadId, task] of claimedByThread) {
-      if (workerThreadId === excludeThreadId) continue;
+    for (const [memberKey, task] of byMember) {
+      const workerThreadId = task.claimedByThreadId!;
       const targetEnvId = task.targetEnvironmentId ?? null;
+      if (
+        isSamePeerMember(
+          targetEnvId,
+          workerThreadId,
+          excludeEnvironmentId,
+          excludeThreadId,
+          input.localEnvironmentId,
+        )
+      ) {
+        continue;
+      }
       const remote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
-      const shell = remote
-        ? null
-        : yield* safeGetThreadShell(input.threadManagement, workerThreadId);
-
-      if (!remote && input.threadManagement !== null) {
-        if (!isActiveLocalThreadShell(shell, input.projectId)) {
+      if (remote) {
+        const verified = yield* verifyRemotePeerThread({
+          projectId: input.projectId,
+          targetEnvironmentId: targetEnvId,
+          workerThreadId,
+          localEnvironmentId: input.localEnvironmentId,
+          remoteProbe,
+          nowMs: input.nowMs,
+        });
+        if (verified === null) {
           continue;
         }
+        seen.add(memberKey);
+        peers.push({
+          threadId: workerThreadId,
+          title: verified.title || fallbackPeerTitle(workerThreadId),
+          taskId: task.id,
+          taskSeq: task.seq,
+          taskTitle: task.title,
+          linkedBranch: task.linkedBranch ?? verified.branch ?? null,
+          targetEnvironmentId: targetEnvId,
+          status: "remote",
+          leaseExpiresAt: task.leaseExpiresAt,
+        });
+        continue;
       }
 
-      seen.add(workerThreadId);
+      const shell = yield* safeGetThreadShell(input.threadManagement, workerThreadId);
+      if (input.threadManagement !== null && !isActiveLocalThreadShell(shell, input.projectId)) {
+        continue;
+      }
+
+      seen.add(memberKey);
       peers.push({
         threadId: workerThreadId,
         title: shell?.title || fallbackPeerTitle(workerThreadId),
@@ -183,7 +392,7 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
         taskTitle: task.title,
         linkedBranch: task.linkedBranch ?? shell?.branch ?? null,
         targetEnvironmentId: targetEnvId,
-        status: remote ? "remote" : shell !== null ? shellPeerStatus(shell) : "active",
+        status: shell !== null ? shellPeerStatus(shell) : "active",
         leaseExpiresAt: task.leaseExpiresAt,
       });
     }
@@ -194,10 +403,17 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
       for (const entry of listed) {
         if (peers.length >= limit || scanned >= MAX_UNCLAIMED_THREAD_SCAN) break;
         if (entry.projectId !== input.projectId) continue;
+        const localMemberKey = peerMemberKey(null, entry.id, input.localEnvironmentId);
         if (
           entry.id === coordinatorThreadId ||
-          entry.id === excludeThreadId ||
-          seen.has(entry.id)
+          isSamePeerMember(
+            null,
+            entry.id,
+            excludeEnvironmentId,
+            excludeThreadId,
+            input.localEnvironmentId,
+          ) ||
+          seen.has(localMemberKey)
         ) {
           continue;
         }
@@ -209,7 +425,7 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
         if (!isActiveLocalThreadShell(shell, input.projectId)) {
           continue;
         }
-        seen.add(entry.id);
+        seen.add(localMemberKey);
         peers.push({
           threadId: entry.id,
           title: shell.title || entry.title || fallbackPeerTitle(entry.id),
@@ -237,14 +453,23 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
     readonly nowMs: number;
     readonly threadManagement: ThreadManagementPort | null;
     readonly localEnvironmentId: EnvironmentId | null;
+    readonly remoteProbe?: RemotePeerProbe | null | undefined;
     readonly authorThreadId?: ThreadId | null | undefined;
+    readonly authorEnvironmentId?: EnvironmentId | null | undefined;
     readonly excludeThreadIds?: ReadonlySet<ThreadId> | undefined;
     readonly maxTargets?: number | undefined;
   }): Effect.fn.Return<ReadonlyArray<ResolvedPeerTarget>> {
     const coordinatorThreadId = input.config?.coordinatorThreadId ?? null;
     const authorThreadId = input.authorThreadId ?? null;
+    const authorEnvironmentId = input.authorEnvironmentId ?? null;
+    const remoteProbe = input.remoteProbe ?? null;
     const maxTargets = Math.max(1, input.maxTargets ?? MAX_PEER_MENTIONS_PER_POST);
-    const claimedByThread = buildClaimedTaskMap(input.tasks, coordinatorThreadId, input.nowMs);
+    const { byThreadId: claimedByThreadId } = buildClaimedTaskIndex(
+      input.tasks,
+      coordinatorThreadId,
+      input.localEnvironmentId,
+      input.nowMs,
+    );
     const taskBySeq = new Map<number, ProjectBoardTask>();
     const taskById = new Map<string, ProjectBoardTask>();
     for (const task of input.tasks) {
@@ -253,7 +478,86 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
     }
 
     const targets: Array<ResolvedPeerTarget> = [];
-    const seen = new Set<ThreadId>();
+    const seen = new Set<string>();
+
+    const tryPushClaimedTaskTarget = Effect.fn(
+      "projectHubPeers.resolvePeerMentionTargets.tryPushClaimedTaskTarget",
+    )(function* (task: ProjectBoardTask) {
+      const workerThreadId = task.claimedByThreadId;
+      if (workerThreadId === null) return false;
+      const targetEnvId = task.targetEnvironmentId ?? null;
+      const remote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
+      const memberKey = peerMemberKey(targetEnvId, workerThreadId, input.localEnvironmentId);
+      if (
+        (!remote && workerThreadId === coordinatorThreadId) ||
+        isSamePeerMember(
+          targetEnvId,
+          workerThreadId,
+          authorEnvironmentId,
+          authorThreadId,
+          input.localEnvironmentId,
+        ) ||
+        input.excludeThreadIds?.has(workerThreadId) ||
+        seen.has(memberKey)
+      ) {
+        return false;
+      }
+
+      if (remote) {
+        const verified = yield* verifyRemotePeerThread({
+          projectId: input.projectId,
+          targetEnvironmentId: targetEnvId,
+          workerThreadId,
+          localEnvironmentId: input.localEnvironmentId,
+          remoteProbe,
+          nowMs: input.nowMs,
+        });
+        if (verified === null) {
+          return false;
+        }
+        seen.add(memberKey);
+        targets.push({
+          peer: {
+            threadId: workerThreadId,
+            title: verified.title || fallbackPeerTitle(workerThreadId),
+            taskId: task.id,
+            taskSeq: task.seq,
+            taskTitle: task.title,
+            linkedBranch: task.linkedBranch ?? verified.branch ?? null,
+            targetEnvironmentId: targetEnvId,
+            status: "remote",
+            leaseExpiresAt: task.leaseExpiresAt,
+          },
+          task,
+          shell: null,
+          remoteThread: verified,
+        });
+        return true;
+      }
+
+      const shell = yield* safeGetThreadShell(input.threadManagement, workerThreadId);
+      if (input.threadManagement !== null && !isActiveLocalThreadShell(shell, input.projectId)) {
+        return false;
+      }
+      seen.add(memberKey);
+      targets.push({
+        peer: {
+          threadId: workerThreadId,
+          title: shell?.title || fallbackPeerTitle(workerThreadId),
+          taskId: task.id,
+          taskSeq: task.seq,
+          taskTitle: task.title,
+          linkedBranch: task.linkedBranch ?? shell?.branch ?? null,
+          targetEnvironmentId: targetEnvId,
+          status: shell !== null ? shellPeerStatus(shell) : "active",
+          leaseExpiresAt: task.leaseExpiresAt,
+        },
+        task,
+        shell,
+        remoteThread: null,
+      });
+      return true;
+    });
 
     for (const raw of input.mentions) {
       if (targets.length >= maxTargets) break;
@@ -269,87 +573,33 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
         if (task === undefined || !isTaskLeaseActive(task, input.nowMs)) {
           continue;
         }
-        const workerThreadId = task.claimedByThreadId;
-        if (
-          workerThreadId === null ||
-          workerThreadId === coordinatorThreadId ||
-          workerThreadId === authorThreadId ||
-          input.excludeThreadIds?.has(workerThreadId) ||
-          seen.has(workerThreadId)
-        ) {
-          continue;
-        }
-        const targetEnvId = task.targetEnvironmentId ?? null;
-        const remote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
-        const shell = remote
-          ? null
-          : yield* safeGetThreadShell(input.threadManagement, workerThreadId);
-        if (
-          !remote &&
-          input.threadManagement !== null &&
-          !isActiveLocalThreadShell(shell, input.projectId)
-        ) {
-          continue;
-        }
-        seen.add(workerThreadId);
-        targets.push({
-          peer: {
-            threadId: workerThreadId,
-            title: shell?.title || fallbackPeerTitle(workerThreadId),
-            taskId: task.id,
-            taskSeq: task.seq,
-            taskTitle: task.title,
-            linkedBranch: task.linkedBranch ?? shell?.branch ?? null,
-            targetEnvironmentId: targetEnvId,
-            status: remote ? "remote" : shell !== null ? shellPeerStatus(shell) : "active",
-            leaseExpiresAt: task.leaseExpiresAt,
-          },
-          task,
-          shell,
-        });
+        yield* tryPushClaimedTaskTarget(task);
         continue;
       }
 
       const candidateThreadId = token as ThreadId;
-      if (
-        candidateThreadId === coordinatorThreadId ||
-        candidateThreadId === authorThreadId ||
-        input.excludeThreadIds?.has(candidateThreadId) ||
-        seen.has(candidateThreadId)
-      ) {
+      const claimedTasks = claimedByThreadId.get(candidateThreadId);
+      if (claimedTasks !== undefined && claimedTasks.length > 0) {
+        for (const claimedTask of claimedTasks) {
+          if (targets.length >= maxTargets) break;
+          yield* tryPushClaimedTaskTarget(claimedTask);
+        }
         continue;
       }
 
-      const claimedTask = claimedByThread.get(candidateThreadId) ?? null;
-      const targetEnvId = claimedTask?.targetEnvironmentId ?? null;
-      const remote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
-      if (claimedTask !== null) {
-        const shell = remote
-          ? null
-          : yield* safeGetThreadShell(input.threadManagement, candidateThreadId);
-        if (
-          !remote &&
-          input.threadManagement !== null &&
-          !isActiveLocalThreadShell(shell, input.projectId)
-        ) {
-          continue;
-        }
-        seen.add(candidateThreadId);
-        targets.push({
-          peer: {
-            threadId: candidateThreadId,
-            title: shell?.title || fallbackPeerTitle(candidateThreadId),
-            taskId: claimedTask.id,
-            taskSeq: claimedTask.seq,
-            taskTitle: claimedTask.title,
-            linkedBranch: claimedTask.linkedBranch ?? shell?.branch ?? null,
-            targetEnvironmentId: targetEnvId,
-            status: remote ? "remote" : shell !== null ? shellPeerStatus(shell) : "active",
-            leaseExpiresAt: claimedTask.leaseExpiresAt,
-          },
-          task: claimedTask,
-          shell,
-        });
+      const localMemberKey = peerMemberKey(null, candidateThreadId, input.localEnvironmentId);
+      if (
+        candidateThreadId === coordinatorThreadId ||
+        isSamePeerMember(
+          null,
+          candidateThreadId,
+          authorEnvironmentId,
+          authorThreadId,
+          input.localEnvironmentId,
+        ) ||
+        input.excludeThreadIds?.has(candidateThreadId) ||
+        seen.has(localMemberKey)
+      ) {
         continue;
       }
 
@@ -358,7 +608,7 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
         if (!isActiveLocalThreadShell(shell, input.projectId)) {
           continue;
         }
-        seen.add(candidateThreadId);
+        seen.add(localMemberKey);
         targets.push({
           peer: {
             threadId: candidateThreadId,
@@ -373,6 +623,7 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
           },
           task: null,
           shell,
+          remoteThread: null,
         });
       }
     }

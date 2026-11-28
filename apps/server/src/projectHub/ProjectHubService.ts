@@ -60,6 +60,8 @@ import * as Stream from "effect/Stream";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
@@ -337,6 +339,7 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       options?: {
         readonly excludeThreadId?: ThreadId | null | undefined;
+        readonly excludeEnvironmentId?: EnvironmentId | null | undefined;
         readonly limit?: number | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardPeer>, ProjectHubStorageError>;
@@ -461,6 +464,8 @@ const make = Effect.gen(function* () {
     ThreadManagementService.ThreadManagementService,
   );
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+  const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -2058,6 +2063,10 @@ const make = Effect.gen(function* () {
       if (config === null || !config.enabled) {
         return [];
       }
+      const remoteProbe =
+        Option.isSome(peerLinksOpt) && Option.isSome(peerMcpClientOpt)
+          ? { peerLinks: peerLinksOpt.value, peerMcpClient: peerMcpClientOpt.value }
+          : null;
       return yield* listActiveProjectPeers({
         projectId,
         config,
@@ -2065,7 +2074,9 @@ const make = Effect.gen(function* () {
         nowMs,
         threadManagement: Option.getOrNull(threadManagementOpt),
         localEnvironmentId,
+        remoteProbe,
         excludeThreadId: options?.excludeThreadId,
+        excludeEnvironmentId: options?.excludeEnvironmentId,
         limit: options?.limit,
       });
     }),

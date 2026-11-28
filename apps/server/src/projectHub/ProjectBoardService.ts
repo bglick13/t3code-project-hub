@@ -25,6 +25,12 @@ import {
   ProjectHubStorageError,
   ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
+import { insertPeerFanoutIntentWithinTx } from "./ProjectInboxService.ts";
+import {
+  extractBoardMentions,
+  hasPotentialPeerMentions,
+  type PeerCallerLimits,
+} from "./projectHubPeers.ts";
 import {
   decodeJson,
   encodeJson,
@@ -51,6 +57,12 @@ export const DEFAULT_BOARD_CHANNELS: ReadonlyArray<{
 ];
 const DEFAULT_CHANNELS = DEFAULT_BOARD_CHANNELS;
 
+export interface ProjectBoardPostPeerDeliveryContext {
+  readonly authorEnvironmentId?: EnvironmentId | null | undefined;
+  readonly callerLimits?: PeerCallerLimits | null | undefined;
+  readonly enforceCallerLimits?: boolean | undefined;
+}
+
 export type ProjectBoardDomainEvent =
   | { readonly type: "task_ready"; readonly projectId: ProjectId; readonly task: ProjectBoardTask }
   | {
@@ -75,6 +87,7 @@ export type ProjectBoardDomainEvent =
       readonly type: "post_created";
       readonly projectId: ProjectId;
       readonly post: ProjectBoardPost;
+      readonly peerDeliveryContext?: ProjectBoardPostPeerDeliveryContext | undefined;
     };
 
 interface ChannelRow {
@@ -171,20 +184,7 @@ const decodePost = (row: PostRow): ProjectBoardPost => ({
   createdAt: row.created_at,
 });
 
-export const extractBoardMentions = (
-  body: string,
-  explicit?: ReadonlyArray<string>,
-): ReadonlyArray<string> => {
-  const found = new Set<string>(
-    (explicit ?? []).map((m) => m.trim().replace(/^@/, "")).filter(Boolean),
-  );
-  const pattern = /(?:^|[\s(])@([a-zA-Z0-9._:#%-]+)/g;
-  for (const match of body.matchAll(pattern)) {
-    const token = match[1]?.replace(/[.:]+$/, "");
-    if (token !== undefined && token.length > 0) found.add(token);
-  }
-  return Array.from(found);
-};
+export { extractBoardMentions };
 const extractMentions = extractBoardMentions;
 
 const clampLeaseMs = (leaseMs?: number): number =>
@@ -221,6 +221,7 @@ export class ProjectBoardService extends Context.Service<
       readonly body: string;
       readonly artifactIds?: ReadonlyArray<string> | undefined;
       readonly mentions?: ReadonlyArray<string> | undefined;
+      readonly peerDeliveryContext?: ProjectBoardPostPeerDeliveryContext | undefined;
     }) => Effect.Effect<ProjectBoardPost, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly listPosts: (
       projectId: ProjectId,
@@ -287,6 +288,7 @@ export class ProjectBoardService extends Context.Service<
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly claimedByThreadId?: ThreadId | null | undefined;
       readonly claimedByEnvironmentId?: EnvironmentId | null | undefined;
+      readonly localEnvironmentId?: EnvironmentId | null | undefined;
       readonly leaseMs?: number | undefined;
     }) => Effect.Effect<
       ProjectBoardClaimResult | null,
@@ -545,37 +547,66 @@ const make = Effect.gen(function* () {
       const taskId = input.taskId ?? null;
       const authorThreadId = input.authorThreadId ?? null;
 
-      yield* db.sql`
-        INSERT INTO hub_posts (
-          id,
-          project_id,
-          channel_id,
-          task_id,
-          author_kind,
-          author_thread_id,
-          author_label,
-          kind,
-          body,
-          artifact_ids_json,
-          mentions_json,
-          created_at
-        ) VALUES (
-          ${id},
-          ${input.projectId},
-          ${channel.id},
-          ${taskId},
-          ${input.authorKind},
-          ${authorThreadId},
-          ${input.authorLabel},
-          ${kind},
-          ${input.body},
-          ${encodeJson(artifactIds)},
-          ${encodeJson(mentions)},
-          ${now}
+      const isUserTaskComment = input.authorKind === "user" && taskId !== null;
+      const mentionsPeer = hasPotentialPeerMentions(mentions);
+      const mentionsCoordinator = mentions.some((m) => m.toLowerCase() === "coordinator");
+      const shouldPersistPeerFanoutIntent =
+        input.authorKind !== "system" &&
+        (mentionsPeer ||
+          (!isUserTaskComment && input.authorKind !== "coordinator" && mentionsCoordinator));
+
+      yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* db.sql`
+              INSERT INTO hub_posts (
+                id,
+                project_id,
+                channel_id,
+                task_id,
+                author_kind,
+                author_thread_id,
+                author_label,
+                kind,
+                body,
+                artifact_ids_json,
+                mentions_json,
+                created_at
+              ) VALUES (
+                ${id},
+                ${input.projectId},
+                ${channel.id},
+                ${taskId},
+                ${input.authorKind},
+                ${authorThreadId},
+                ${input.authorLabel},
+                ${kind},
+                ${input.body},
+                ${encodeJson(artifactIds)},
+                ${encodeJson(mentions)},
+                ${now}
+              )
+            `;
+            if (shouldPersistPeerFanoutIntent) {
+              yield* insertPeerFanoutIntentWithinTx(db.sql, {
+                projectId: input.projectId,
+                postId: id,
+                authorThreadId,
+                authorEnvironmentId: input.peerDeliveryContext?.authorEnvironmentId ?? null,
+                callerLimits: input.peerDeliveryContext?.callerLimits ?? null,
+                enforceCallerLimits: input.peerDeliveryContext?.enforceCallerLimits === true,
+                skipCoordinatorMention: input.authorKind === "coordinator" || isUserTaskComment,
+                excludeTaskOwnerFromPeerMentions: isUserTaskComment,
+                createdAt: now,
+              });
+            }
+          }),
         )
-      `.pipe(
-        Effect.mapError((cause) => new ProjectHubStorageError({ operation: "board.post", cause })),
-      );
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "board.post", cause }),
+          ),
+        );
 
       const created: ProjectBoardPost = {
         id,
@@ -591,7 +622,14 @@ const make = Effect.gen(function* () {
         mentions,
         createdAt: now,
       };
-      yield* emitEvent({ type: "post_created", projectId: input.projectId, post: created });
+      yield* emitEvent({
+        type: "post_created",
+        projectId: input.projectId,
+        post: created,
+        ...(input.peerDeliveryContext === undefined
+          ? {}
+          : { peerDeliveryContext: input.peerDeliveryContext }),
+      });
       yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
       return created;
     },
@@ -937,6 +975,18 @@ const make = Effect.gen(function* () {
               ? input.targetEnvironmentId
               : existing.target_environment_id;
           const clearLease = nextStatus !== "claimed";
+          if (
+            !clearLease &&
+            existing.status === "claimed" &&
+            existing.claimed_by_thread_id !== null &&
+            nextTargetEnvironmentId !== existing.target_environment_id
+          ) {
+            return {
+              _tag: "claim_lost" as const,
+              reason:
+                "cannot change targetEnvironmentId on a claimed task without releasing its lease",
+            };
+          }
 
           const updatedRows = force
             ? yield* db.sql<TaskRow>`
@@ -1048,6 +1098,21 @@ const make = Effect.gen(function* () {
     const leaseToken = yield* nextUuid();
     const claimedByThreadId = input.claimedByThreadId ?? null;
     const claimedByEnvironmentId = input.claimedByEnvironmentId ?? null;
+    const localEnvironmentId = input.localEnvironmentId ?? null;
+    const isRemoteClaimer =
+      claimedByEnvironmentId !== null &&
+      (localEnvironmentId === null || claimedByEnvironmentId !== localEnvironmentId);
+
+    const environmentMatchesTask = (taskTargetEnv: string | null): boolean => {
+      if (taskTargetEnv === null) return true;
+      if (claimedByEnvironmentId !== null) {
+        return taskTargetEnv === claimedByEnvironmentId;
+      }
+      if (localEnvironmentId !== null) {
+        return taskTargetEnv === localEnvironmentId;
+      }
+      return true;
+    };
 
     const claimed = yield* db.sql
       .withTransaction(
@@ -1064,7 +1129,16 @@ const make = Effect.gen(function* () {
               return { _tag: "not_found" as const };
             }
             if (target.status !== "ready") {
-              return { _tag: "conflict" as const, status: target.status };
+              return {
+                _tag: "conflict" as const,
+                reason: `task is '${target.status}' and cannot be claimed`,
+              };
+            }
+            if (!environmentMatchesTask(target.target_environment_id)) {
+              return {
+                _tag: "conflict" as const,
+                reason: `task is assigned to environment '${target.target_environment_id}' and cannot be claimed from '${claimedByEnvironmentId ?? localEnvironmentId ?? "unknown"}'`,
+              };
             }
           } else {
             const rows = yield* db.sql<TaskRow>`
@@ -1074,6 +1148,7 @@ const make = Effect.gen(function* () {
             `;
             const requiredLabels = input.labels ?? [];
             target = rows.find((candidate) => {
+              if (!environmentMatchesTask(candidate.target_environment_id)) return false;
               if (requiredLabels.length === 0) return true;
               const candidateLabels = decodeJson<ReadonlyArray<string>>(candidate.labels_json);
               return requiredLabels.every((label) => candidateLabels.includes(label));
@@ -1083,11 +1158,14 @@ const make = Effect.gen(function* () {
             }
           }
 
+          const boundTargetEnvironmentId =
+            target.target_environment_id ?? (isRemoteClaimer ? claimedByEnvironmentId : null);
+
           const updatedRows = yield* db.sql<TaskRow>`
             UPDATE hub_tasks SET
               status = 'claimed',
               claimed_by_thread_id = ${claimedByThreadId},
-              target_environment_id = COALESCE(target_environment_id, ${claimedByEnvironmentId}),
+              target_environment_id = ${boundTargetEnvironmentId},
               lease_token = ${leaseToken},
               lease_expires_at = ${leaseExpiresAt},
               updated_at = ${currentIso}
@@ -1096,7 +1174,10 @@ const make = Effect.gen(function* () {
           `;
           const row = updatedRows[0];
           if (row === undefined) {
-            return { _tag: "conflict" as const, status: "claimed" as const };
+            return {
+              _tag: "conflict" as const,
+              reason: "task is 'claimed' and cannot be claimed",
+            };
           }
           const task = yield* hydrateTaskRow(row);
           return { _tag: "claimed" as const, task };
@@ -1115,7 +1196,7 @@ const make = Effect.gen(function* () {
       return yield* new ProjectHubConflictError({
         entity: "BoardTask",
         id: input.taskId ?? "",
-        reason: `task is '${claimed.status}' and cannot be claimed`,
+        reason: claimed.reason,
       });
     }
     if (claimed._tag === "none") {
