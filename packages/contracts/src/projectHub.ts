@@ -29,12 +29,19 @@ export const ProjectHubDreamConfig = Schema.Struct({
 });
 export type ProjectHubDreamConfig = typeof ProjectHubDreamConfig.Type;
 
+export const ProjectHubWorkerModelPreferences = Schema.Struct({
+  implementation: Schema.NullOr(ModelSelection),
+  review: Schema.NullOr(ModelSelection),
+});
+export type ProjectHubWorkerModelPreferences = typeof ProjectHubWorkerModelPreferences.Type;
+
 export const ProjectHubConfig = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
   goal: Schema.String,
   coordinatorThreadId: Schema.NullOr(ThreadId),
   coordinatorModelSelection: Schema.NullOr(ModelSelection),
+  workerModelPreferences: ProjectHubWorkerModelPreferences,
   attentionPolicy: ProjectHubAttentionPolicy,
   dreamConfig: ProjectHubDreamConfig,
   inboxCoalesceMs: NonNegativeInt,
@@ -389,6 +396,7 @@ export const ProjectHubEnableInput = Schema.Struct({
   projectId: ProjectId,
   goal: Schema.optional(Schema.String),
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferences),
   createCoordinatorThread: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
@@ -399,6 +407,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   goal: Schema.optional(Schema.String),
   coordinatorThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferences),
   attentionPolicy: Schema.optional(ProjectHubAttentionPolicy),
   dreamConfig: Schema.optional(ProjectHubDreamConfig),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),

@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, RunId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -297,6 +297,43 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(ctx).toContain("<t3_project_context>");
       expect(ctx).toContain("Project Coordinator");
       expect(ctx).toContain("Autonomous self-hosting loop");
+      expect(ctx).not.toContain("Preferred Worker Models");
+
+      // Configuring per-role worker model preferences surfaces them for the Coordinator only.
+      yield* config.updateExisting({
+        projectId,
+        workerModelPreferences: {
+          implementation: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          },
+          review: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.2-sol",
+            options: [{ id: "reasoningEffort", value: "high" }],
+          },
+        },
+      });
+
+      const coordinatorCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: coordinatorThreadId,
+      });
+      expect(coordinatorCtx).toContain("### Preferred Worker Models");
+      expect(coordinatorCtx).toContain(
+        '{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"thought_level":"high"}}',
+      );
+      expect(coordinatorCtx).toContain(
+        '{"providerInstanceId":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"high"}}',
+      );
+      expect(coordinatorCtx.length).toBeLessThanOrEqual(3_850);
+
+      const workerCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: ThreadId.make("thread-worker-other"),
+      });
+      expect(workerCtx).not.toContain("### Preferred Worker Models");
 
       // Dedupe coalescing in inbox.
       yield* inbox.enqueue({

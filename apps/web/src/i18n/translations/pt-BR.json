@@ -13442,5 +13442,22 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "b28e540b7d0148a2": "Engenharia / Implementação",
+  "be1f83942b8dd581": "Modelo e nível de raciocínio preferidos para workers de implementação delegados.",
+  "474c6a6fe1a10fc2": "Modelo do worker de implementação",
+  "baa00f8d9878b283": "Redefinir o modelo do worker de implementação para o padrão",
+  "3d2d5bea685ad306": "Revisão de código",
+  "33dc3e2a5e1894db": "Modelo e nível de raciocínio preferidos para workers de revisão de código delegados.",
+  "6dc80a8f761788b2": "Modelo do worker de revisão de código",
+  "93ee347c9caf56b9": "Redefinir o modelo do worker de revisão de código para o padrão",
+  "4ae0f42d9656dff3": "Modelo do worker de implementação redefinido para o padrão",
+  "92c57c2e8746e78b": "Modelo do worker de revisão de código redefinido para o padrão",
+  "253d72f262b2a219": "Modelo do worker de implementação atualizado",
+  "a5a8711a94bd5aa7": "Modelo do worker de revisão de código atualizado",
+  "eaba634d9b236683": "Falha ao atualizar as preferências de modelo dos workers",
+  "e4f57f2f5ac9cb7c": "Herdar padrão",
+  "41916f1fcc9dcf7d": "Preferências de modelo dos workers",
+  "1158c438d5a8dad6": "Escolha os modelos e níveis de raciocínio preferidos para workers delegados de implementação e revisão de código. Deixe em branco para herdar o modelo padrão.",
+  "d647f7590225354a": "Limpar"
 }

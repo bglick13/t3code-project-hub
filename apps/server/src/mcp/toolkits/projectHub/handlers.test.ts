@@ -163,6 +163,36 @@ it.effect(
           .pipe(Stream.unwrap, Stream.runCollect);
         expect(notified?.isFailure).toBe(false);
 
+        yield* hub.updateConfig({
+          projectId,
+          workerModelPreferences: {
+            implementation: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+              options: [{ id: "thought_level", value: "high" }],
+            },
+            review: null,
+          },
+        });
+        const [statusRes] = yield* toolkit
+          .handle("project_hub", { action: "status" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(statusRes?.isFailure).toBe(false);
+        if (statusRes && !statusRes.isFailure) {
+          const status = statusRes.result as {
+            readonly config?: {
+              readonly workerModelPreferences?: {
+                readonly implementation: { readonly model: string } | null;
+                readonly review: { readonly model: string } | null;
+              };
+            } | null;
+          };
+          expect(status.config?.workerModelPreferences?.implementation?.model).toBe(
+            "gemini-4-neon",
+          );
+          expect(status.config?.workerModelPreferences?.review).toBeNull();
+        }
+
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),

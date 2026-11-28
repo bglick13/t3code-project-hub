@@ -13442,5 +13442,22 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "b28e540b7d0148a2": "Ingénierie / Implémentation",
+  "be1f83942b8dd581": "Modèle et niveau de raisonnement préférés pour les workers d'implémentation délégués.",
+  "474c6a6fe1a10fc2": "Modèle de worker d'implémentation",
+  "baa00f8d9878b283": "Réinitialiser le modèle de worker d'implémentation par défaut",
+  "3d2d5bea685ad306": "Revue de code",
+  "33dc3e2a5e1894db": "Modèle et niveau de raisonnement préférés pour les workers de revue de code délégués.",
+  "6dc80a8f761788b2": "Modèle de worker de revue de code",
+  "93ee347c9caf56b9": "Réinitialiser le modèle de worker de revue de code par défaut",
+  "4ae0f42d9656dff3": "Modèle de worker d'implémentation réinitialisé par défaut",
+  "92c57c2e8746e78b": "Modèle de worker de revue de code réinitialisé par défaut",
+  "253d72f262b2a219": "Modèle de worker d'implémentation mis à jour",
+  "a5a8711a94bd5aa7": "Modèle de worker de revue de code mis à jour",
+  "eaba634d9b236683": "Échec de la mise à jour des préférences de modèles des workers",
+  "e4f57f2f5ac9cb7c": "Hériter par défaut",
+  "41916f1fcc9dcf7d": "Préférences de modèles des workers",
+  "1158c438d5a8dad6": "Choisissez les modèles et niveaux de raisonnement préférés pour les workers délégués d'implémentation et de revue de code. Laissez vide pour hériter du modèle par défaut.",
+  "d647f7590225354a": "Effacer"
 }

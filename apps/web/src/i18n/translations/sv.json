@@ -13449,5 +13449,22 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "b28e540b7d0148a2": "Utveckling / Implementation",
+  "be1f83942b8dd581": "Föredragen modell och resonemangsnivå för delegerade implementations-workers.",
+  "474c6a6fe1a10fc2": "Modell för implementations-worker",
+  "baa00f8d9878b283": "Återställ modell för implementations-worker till standard",
+  "3d2d5bea685ad306": "Kodgranskning",
+  "33dc3e2a5e1894db": "Föredragen modell och resonemangsnivå för delegerade kodgransknings-workers.",
+  "6dc80a8f761788b2": "Modell för kodgransknings-worker",
+  "93ee347c9caf56b9": "Återställ modell för kodgransknings-worker till standard",
+  "4ae0f42d9656dff3": "Modell för implementations-worker återställd till standard",
+  "92c57c2e8746e78b": "Modell för kodgransknings-worker återställd till standard",
+  "253d72f262b2a219": "Modell för implementations-worker uppdaterad",
+  "a5a8711a94bd5aa7": "Modell för kodgransknings-worker uppdaterad",
+  "eaba634d9b236683": "Det gick inte att uppdatera modellinställningar för workers",
+  "e4f57f2f5ac9cb7c": "Ärv standard",
+  "41916f1fcc9dcf7d": "Modellinställningar för workers",
+  "1158c438d5a8dad6": "Välj föredragna modeller och resonemangsnivåer för delegerade implementations- och kodgransknings-workers. Lämna oangivet för att ärva standardmodellen.",
+  "d647f7590225354a": "Rensa"
 }

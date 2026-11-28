@@ -13450,5 +13450,22 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "b28e540b7d0148a2": "Engineering / Implementation",
+  "be1f83942b8dd581": "Preferred model and reasoning level for delegated implementation workers.",
+  "474c6a6fe1a10fc2": "Implementation worker model",
+  "baa00f8d9878b283": "Reset implementation worker model to default",
+  "3d2d5bea685ad306": "Code Review",
+  "33dc3e2a5e1894db": "Preferred model and reasoning level for delegated code review workers.",
+  "6dc80a8f761788b2": "Code review worker model",
+  "93ee347c9caf56b9": "Reset code review worker model to default",
+  "4ae0f42d9656dff3": "Implementation worker model reset to default",
+  "92c57c2e8746e78b": "Code review worker model reset to default",
+  "253d72f262b2a219": "Implementation worker model updated",
+  "a5a8711a94bd5aa7": "Code review worker model updated",
+  "eaba634d9b236683": "Failed to update worker model preferences",
+  "e4f57f2f5ac9cb7c": "Inherit default",
+  "41916f1fcc9dcf7d": "Worker Model Preferences",
+  "1158c438d5a8dad6": "Choose preferred models and reasoning levels for delegated implementation and code review workers. Leave unset to inherit the default model.",
+  "d647f7590225354a": "Clear"
 }

@@ -13437,5 +13437,22 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "b28e540b7d0148a2": "Ingeniería / Implementación",
+  "be1f83942b8dd581": "Modelo y nivel de razonamiento preferidos para workers de implementación delegados.",
+  "474c6a6fe1a10fc2": "Modelo de worker de implementación",
+  "baa00f8d9878b283": "Restablecer el modelo de worker de implementación al valor predeterminado",
+  "3d2d5bea685ad306": "Revisión de código",
+  "33dc3e2a5e1894db": "Modelo y nivel de razonamiento preferidos para workers de revisión de código delegados.",
+  "6dc80a8f761788b2": "Modelo de worker de revisión de código",
+  "93ee347c9caf56b9": "Restablecer el modelo de worker de revisión de código al valor predeterminado",
+  "4ae0f42d9656dff3": "Modelo de worker de implementación restablecido al valor predeterminado",
+  "92c57c2e8746e78b": "Modelo de worker de revisión de código restablecido al valor predeterminado",
+  "253d72f262b2a219": "Modelo de worker de implementación actualizado",
+  "a5a8711a94bd5aa7": "Modelo de worker de revisión de código actualizado",
+  "eaba634d9b236683": "No se pudieron actualizar las preferencias de modelos de workers",
+  "e4f57f2f5ac9cb7c": "Heredar predeterminado",
+  "41916f1fcc9dcf7d": "Preferencias de modelos de workers",
+  "1158c438d5a8dad6": "Elige los modelos y niveles de razonamiento preferidos para los workers delegados de implementación y revisión de código. Déjalo sin configurar para heredar el modelo predeterminado.",
+  "d647f7590225354a": "Limpiar"
 }

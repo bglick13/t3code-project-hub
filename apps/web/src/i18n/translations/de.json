@@ -13442,5 +13442,22 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "b28e540b7d0148a2": "Entwicklung / Implementierung",
+  "be1f83942b8dd581": "Bevorzugtes Modell und Reasoning-Level für delegierte Implementierungs-Worker.",
+  "474c6a6fe1a10fc2": "Modell für Implementierungs-Worker",
+  "baa00f8d9878b283": "Modell für Implementierungs-Worker auf Standard zurücksetzen",
+  "3d2d5bea685ad306": "Code-Review",
+  "33dc3e2a5e1894db": "Bevorzugtes Modell und Reasoning-Level für delegierte Code-Review-Worker.",
+  "6dc80a8f761788b2": "Modell für Code-Review-Worker",
+  "93ee347c9caf56b9": "Modell für Code-Review-Worker auf Standard zurücksetzen",
+  "4ae0f42d9656dff3": "Modell für Implementierungs-Worker auf Standard zurückgesetzt",
+  "92c57c2e8746e78b": "Modell für Code-Review-Worker auf Standard zurückgesetzt",
+  "253d72f262b2a219": "Modell für Implementierungs-Worker aktualisiert",
+  "a5a8711a94bd5aa7": "Modell für Code-Review-Worker aktualisiert",
+  "eaba634d9b236683": "Worker-Modellpräferenzen konnten nicht aktualisiert werden",
+  "e4f57f2f5ac9cb7c": "Standard übernehmen",
+  "41916f1fcc9dcf7d": "Worker-Modellpräferenzen",
+  "1158c438d5a8dad6": "Wählen Sie bevorzugte Modelle und Reasoning-Levels für delegierte Implementierungs- und Code-Review-Worker. Leer lassen, um das Standardmodell zu übernehmen.",
+  "d647f7590225354a": "Zurücksetzen"
 }
