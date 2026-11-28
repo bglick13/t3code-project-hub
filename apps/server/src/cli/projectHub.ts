@@ -1,17 +1,20 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import { ProjectId } from "@t3tools/contracts";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as Config from "effect/Config";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as References from "effect/References";
 import * as Schema from "effect/Schema";
-import { Argument, Command, Flag, GlobalFlag } from "effect/cli";
+import { Argument, Command, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
-import { expandHomePath } from "../os-jank.ts";
-import { projectLocationFlags, resolveCliAuthConfig } from "./config.ts";
+import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { projectLocationFlags } from "./config.ts";
 
 const encodePrettyJson = Schema.encodeSync(fromJsonStringPretty(Schema.Unknown));
 
@@ -32,6 +35,13 @@ const preserveCoordinatorThreadFlag = Flag.Boolean("preserve-coordinator-thread"
   Flag.withDefault(false),
 );
 
+const allowDefaultBaseDirFlag = Flag.Boolean("allow-default-base-dir").pipe(
+  Flag.withDescription(
+    "Allow importing into the default T3 Code home (~/.t3 or T3CODE_HOME) without passing --base-dir.",
+  ),
+  Flag.withDefault(false),
+);
+
 const loadTransferModules = () =>
   Effect.promise(() =>
     Promise.all([
@@ -44,12 +54,46 @@ const loadTransferModules = () =>
 const failCliUserError = (message: string) =>
   Effect.fail(new CliError.UserError({ cause: message }));
 
+const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(function* (
+  baseDirFlag: Option.Option<string>,
+) {
+  const path = yield* Path.Path;
+  const trimmedFlag = baseDirFlag.pipe(
+    Option.map((value) => value.trim()),
+    Option.filter((value) => value.length > 0),
+  );
+  const envHome = yield* Config.String("T3CODE_HOME").pipe(
+    Config.option,
+    Config.map(
+      Option.flatMap((value) => {
+        const trimmed = value.trim();
+        return trimmed.length > 0 ? Option.some(trimmed) : Option.none();
+      }),
+    ),
+  );
+  const selectedHome = Option.firstSomeOf([trimmedFlag, envHome]);
+  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(selectedHome));
+  const stateDir = path.join(baseDir, "userdata");
+  const hubRootDir = path.join(stateDir, "project-hub");
+  const hubDbPath = path.join(hubRootDir, "project-hub.sqlite");
+  return {
+    baseDir,
+    stateDir,
+    hubRootDir,
+    hubDbPath,
+    hasExplicitBaseDirFlag: Option.isSome(trimmedFlag),
+  };
+});
+
 const makeTransferLayer = Effect.fn("cli.projectHub.makeTransferLayer")(function* (
   projectHubRootDir: string,
+  options: { readonly readonly: boolean },
 ) {
   const [ProjectHubDb, ProjectHubConfigService, ProjectHubTransferService] =
     yield* loadTransferModules();
-  const dbLayer = ProjectHubDb.layerAtDir(projectHubRootDir);
+  const dbLayer = options.readonly
+    ? ProjectHubDb.layerReadOnlyAtDir(projectHubRootDir)
+    : ProjectHubDb.layerAtDir(projectHubRootDir);
   const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
   const transferLayer = ProjectHubTransferService.layer.pipe(
     Layer.provideMerge(configLayer),
@@ -62,58 +106,67 @@ const makeTransferLayer = Effect.fn("cli.projectHub.makeTransferLayer")(function
   };
 });
 
+const withOptionalQuietLogs = <A, E, R>(
+  effect: Effect.Effect<A, E, R>,
+  quiet: boolean,
+): Effect.Effect<A, E, R> =>
+  quiet ? effect.pipe(Effect.provideService(References.MinimumLogLevel, "Error")) : effect;
+
 const listCommand = Command.make("list", {
   ...projectLocationFlags,
   json: jsonFlag,
 }).pipe(
-  Command.withDescription("List Project Hubs stored in this T3 Code home."),
+  Command.withDescription(
+    "List Project Hubs stored in a T3 Code home (opens project-hub.sqlite read-only).",
+  ),
   Command.withHandler(
     Effect.fn("cli.projectHub.list")(function* (flags) {
-      const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel, {
-        quietLogs: flags.json,
-        prepareDirectories: false,
-      });
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const hubRootDir = path.join(config.stateDir, "project-hub");
-      const hubDbPath = path.join(hubRootDir, "project-hub.sqlite");
+      yield* withOptionalQuietLogs(
+        Effect.gen(function* () {
+          const { hubRootDir, hubDbPath } = yield* resolveHubPaths(flags.baseDir);
+          const fs = yield* FileSystem.FileSystem;
 
-      if (!(yield* fs.exists(hubDbPath))) {
-        if (flags.json) {
-          yield* Console.log(encodePrettyJson({ summaries: [] }));
-        } else {
-          yield* Console.log(`No Project Hub database found at ${hubDbPath}.`);
-        }
-        return;
-      }
+          if (!(yield* fs.exists(hubDbPath))) {
+            if (flags.json) {
+              yield* Console.log(encodePrettyJson({ summaries: [] }));
+            } else {
+              yield* Console.log(`No Project Hub database found at ${hubDbPath}.`);
+            }
+            return;
+          }
 
-      const { ProjectHubConfigService, layer } = yield* makeTransferLayer(hubRootDir);
-      const summaries = yield* Effect.gen(function* () {
-        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
-        return yield* configService.listSummaries();
-      }).pipe(
-        Effect.provide(layer),
-        Effect.catch((error) => failCliUserError(error.message)),
+          const { ProjectHubConfigService, layer } = yield* makeTransferLayer(hubRootDir, {
+            readonly: true,
+          });
+          const summaries = yield* Effect.gen(function* () {
+            const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+            return yield* configService.listSummaries();
+          }).pipe(
+            Effect.provide(layer),
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
+
+          if (flags.json) {
+            yield* Console.log(encodePrettyJson({ summaries }));
+            return;
+          }
+
+          if (summaries.length === 0) {
+            yield* Console.log("No Project Hubs found.");
+            return;
+          }
+
+          for (const summary of summaries) {
+            const status = summary.enabled ? "enabled" : "disabled";
+            const goal =
+              summary.goal.trim().length > 0 ? `: ${summary.goal.trim().slice(0, 80)}` : "";
+            yield* Console.log(
+              `${summary.projectId} [${status}] ready=${summary.readyTaskCount} claimed=${summary.claimedTaskCount} blocked=${summary.blockedTaskCount} coordinator=${summary.coordinatorThreadId ?? "none"}${goal}`,
+            );
+          }
+        }),
+        flags.json,
       );
-
-      if (flags.json) {
-        yield* Console.log(encodePrettyJson({ summaries }));
-        return;
-      }
-
-      if (summaries.length === 0) {
-        yield* Console.log("No Project Hubs found.");
-        return;
-      }
-
-      for (const summary of summaries) {
-        const status = summary.enabled ? "enabled" : "disabled";
-        const goal = summary.goal.trim().length > 0 ? `: ${summary.goal.trim().slice(0, 80)}` : "";
-        yield* Console.log(
-          `${summary.projectId} [${status}] ready=${summary.readyTaskCount} claimed=${summary.claimedTaskCount} blocked=${summary.blockedTaskCount} coordinator=${summary.coordinatorThreadId ?? "none"}${goal}`,
-        );
-      }
     }),
   ),
 );
@@ -129,68 +182,75 @@ const exportCommand = Command.make("export", {
   ),
 }).pipe(
   Command.withDescription(
-    "Export a Project Hub (config, memory, artifacts, board, active timers) into a verified portable bundle.",
+    "Export a Project Hub (config, memory, artifacts, board, timers, outbox, pending inbox) into a SHA-256 verified portable bundle (opens project-hub.sqlite read-only).",
   ),
   Command.withHandler(
     Effect.fn("cli.projectHub.export")(function* (flags) {
-      const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel, {
-        quietLogs: flags.json,
-        prepareDirectories: false,
-      });
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const hubRootDir = path.join(config.stateDir, "project-hub");
-      const hubDbPath = path.join(hubRootDir, "project-hub.sqlite");
+      yield* withOptionalQuietLogs(
+        Effect.gen(function* () {
+          const { hubRootDir, hubDbPath } = yield* resolveHubPaths(flags.baseDir);
+          const fs = yield* FileSystem.FileSystem;
 
-      if (!(yield* fs.exists(hubDbPath))) {
-        return yield* failCliUserError(`No Project Hub database found at ${hubDbPath}.`);
-      }
+          if (!(yield* fs.exists(hubDbPath))) {
+            return yield* failCliUserError(`No Project Hub database found at ${hubDbPath}.`);
+          }
 
-      const expandedOutFile = yield* expandHomePath(flags.outFile);
-      const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir);
-      const result = yield* Effect.gen(function* () {
-        const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-        return yield* transfer.exportProjectHubBundleToFile(
-          ProjectId.make(flags.projectId),
-          expandedOutFile,
-        );
-      }).pipe(
-        Effect.provide(layer),
-        Effect.catch((error) => failCliUserError(error.message)),
-      );
+          const expandedOutFile = yield* expandHomePath(flags.outFile);
+          const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
+            readonly: true,
+          });
+          const result = yield* Effect.gen(function* () {
+            const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+            return yield* transfer.exportProjectHubBundleToFile(
+              ProjectId.make(flags.projectId),
+              expandedOutFile,
+            );
+          }).pipe(
+            Effect.provide(layer),
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
 
-      if (flags.json) {
-        yield* Console.log(
-          encodePrettyJson({
-            outFile: result.outFile,
-            byteSize: result.byteSize,
-            sourceProjectId: result.bundle.sourceProjectId,
-            bundleSha256: result.bundle.bundleSha256,
-            counts: {
-              memoryFiles: result.bundle.payload.memoryFiles.length,
-              memoryRevisions: result.bundle.payload.memoryRevisions.length,
-              artifacts: result.bundle.payload.artifacts.length,
-              artifactVersions: result.bundle.payload.artifactVersions.length,
-              channels: result.bundle.payload.channels.length,
-              tasks: result.bundle.payload.tasks.length,
-              taskDeps: result.bundle.payload.taskDeps.length,
-              posts: result.bundle.payload.posts.length,
-              timers: result.bundle.payload.timers.length,
-            },
-          }),
-        );
-        return;
-      }
+          const { payload } = result.bundle;
+          const outboxCount = payload.outboxMessages?.length ?? 0;
+          const inboxCount = payload.inboxEvents?.length ?? 0;
+          const dreamRunCount = payload.dreamRuns?.length ?? 0;
 
-      const { payload } = result.bundle;
-      yield* Console.log(
-        [
-          `Exported Project Hub '${result.bundle.sourceProjectId}' to ${result.outFile}`,
-          `  Bundle SHA-256: ${result.bundle.bundleSha256}`,
-          `  Size: ${result.byteSize} bytes`,
-          `  Contents: ${payload.memoryFiles.length} memory files (${payload.memoryRevisions.length} revisions), ${payload.artifacts.length} artifacts (${payload.artifactVersions.length} versions), ${payload.channels.length} channels, ${payload.tasks.length} tasks, ${payload.posts.length} posts, ${payload.timers.length} active timers`,
-        ].join("\n"),
+          if (flags.json) {
+            yield* Console.log(
+              encodePrettyJson({
+                outFile: result.outFile,
+                byteSize: result.byteSize,
+                sourceProjectId: result.bundle.sourceProjectId,
+                bundleSha256: result.bundle.bundleSha256,
+                counts: {
+                  memoryFiles: payload.memoryFiles.length,
+                  memoryRevisions: payload.memoryRevisions.length,
+                  artifacts: payload.artifacts.length,
+                  artifactVersions: payload.artifactVersions.length,
+                  channels: payload.channels.length,
+                  tasks: payload.tasks.length,
+                  taskDeps: payload.taskDeps.length,
+                  posts: payload.posts.length,
+                  timers: payload.timers.length,
+                  outboxMessages: outboxCount,
+                  inboxEvents: inboxCount,
+                  dreamRuns: dreamRunCount,
+                },
+              }),
+            );
+            return;
+          }
+
+          yield* Console.log(
+            [
+              `Exported Project Hub '${result.bundle.sourceProjectId}' to ${result.outFile}`,
+              `  Bundle SHA-256 (integrity): ${result.bundle.bundleSha256}`,
+              `  Size: ${result.byteSize} bytes`,
+              `  Contents: ${payload.memoryFiles.length} memory files (${payload.memoryRevisions.length} revisions), ${payload.artifacts.length} artifacts (${payload.artifactVersions.length} versions), ${payload.channels.length} channels, ${payload.tasks.length} tasks, ${payload.posts.length} posts, ${payload.timers.length} timers, ${outboxCount} outbox messages, ${inboxCount} queued inbox events`,
+            ].join("\n"),
+          );
+        }),
+        flags.json,
       );
     }),
   ),
@@ -201,6 +261,7 @@ const importCommand = Command.make("import", {
   json: jsonFlag,
   overwrite: overwriteFlag,
   preserveCoordinatorThread: preserveCoordinatorThreadFlag,
+  allowDefaultBaseDir: allowDefaultBaseDirFlag,
   projectId: Argument.String("projectId").pipe(
     Argument.withDescription("Destination project ID on this environment."),
   ),
@@ -209,48 +270,68 @@ const importCommand = Command.make("import", {
   ),
 }).pipe(
   Command.withDescription(
-    "Verify and atomically import a Project Hub bundle into a project on this environment.",
+    "Verify and atomically import a Project Hub bundle into an offline destination Project Hub (requires --base-dir or --allow-default-base-dir).",
   ),
   Command.withHandler(
     Effect.fn("cli.projectHub.import")(function* (flags) {
-      const logLevel = yield* GlobalFlag.LogLevel;
-      const config = yield* resolveCliAuthConfig(flags, logLevel, {
-        quietLogs: flags.json,
-        prepareDirectories: true,
-      });
-      const path = yield* Path.Path;
-      const hubRootDir = path.join(config.stateDir, "project-hub");
-      const expandedInFile = yield* expandHomePath(flags.inFile);
-      const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir);
+      yield* withOptionalQuietLogs(
+        Effect.gen(function* () {
+          const { hubRootDir, hasExplicitBaseDirFlag } = yield* resolveHubPaths(flags.baseDir);
+          if (!hasExplicitBaseDirFlag && !flags.allowDefaultBaseDir) {
+            return yield* failCliUserError(
+              "Refusing to mutate the default T3 Code home without explicit confirmation. Pass --base-dir <dir> to target a specific T3 Code home, or pass --allow-default-base-dir to import into the default home (stop the destination server first).",
+            );
+          }
 
-      const summary = yield* Effect.gen(function* () {
-        const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-        return yield* transfer.importProjectHubBundleFromFile(
-          ProjectId.make(flags.projectId),
-          expandedInFile,
-          {
-            overwrite: flags.overwrite,
-            preserveCoordinatorThreadId: flags.preserveCoordinatorThread,
-          },
-        );
-      }).pipe(
-        Effect.provide(layer),
-        Effect.catch((error) => failCliUserError(error.message)),
-      );
+          // Validate bundle schema, envelope SHA-256, and per-file checksums BEFORE touching any
+          // destination directory or opening SQLite.
+          const expandedInFile = yield* expandHomePath(flags.inFile);
+          const [, , TransferModule] = yield* loadTransferModules();
+          const validated = yield* TransferModule.validateProjectHubBundleFile(expandedInFile).pipe(
+            Effect.provide(NodeCrypto.layer),
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
 
-      if (flags.json) {
-        yield* Console.log(encodePrettyJson(summary));
-        return;
-      }
+          const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
+            readonly: false,
+          });
+          const summary = yield* Effect.gen(function* () {
+            const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+            return yield* transfer.importProjectHubBundle(
+              ProjectId.make(flags.projectId),
+              validated.bundle,
+              {
+                overwrite: flags.overwrite,
+                preserveCoordinatorThreadId: flags.preserveCoordinatorThread,
+              },
+            );
+          }).pipe(
+            Effect.provide(layer),
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
 
-      yield* Console.log(
-        [
-          `Imported Project Hub '${summary.sourceProjectId}' -> '${summary.targetProjectId}'`,
-          `  Bundle SHA-256: ${summary.bundleSha256}`,
-          `  Coordinator thread: ${summary.coordinatorThreadId ?? "reset (create a fresh Coordinator thread on this host)"}`,
-          `  Contents: ${summary.memoryFileCount} memory files (${summary.memoryRevisionCount} revisions), ${summary.artifactCount} artifacts (${summary.artifactVersionCount} versions), ${summary.channelCount} channels, ${summary.taskCount} tasks (${summary.resetClaimedTasks} claimed leases reset to ready), ${summary.postCount} posts, ${summary.timerCount} active timers`,
-          "  Next: Restart the T3 Code server if it was running, then open Project Hub to create the host's Coordinator thread.",
-        ].join("\n"),
+          if (flags.json) {
+            yield* Console.log(encodePrettyJson(summary));
+            return;
+          }
+
+          const lines = [
+            `Imported Project Hub '${summary.sourceProjectId}' -> '${summary.targetProjectId}'`,
+            `  Bundle SHA-256 (integrity): ${summary.bundleSha256}`,
+            `  Coordinator thread: ${summary.coordinatorThreadId ?? "reset (create a fresh Coordinator thread on this host)"}`,
+            `  Contents: ${summary.memoryFileCount} memory files (${summary.memoryRevisionCount} revisions), ${summary.artifactCount} artifacts (${summary.artifactVersionCount} versions), ${summary.channelCount} channels, ${summary.taskCount} tasks (${summary.resetClaimedTasks} claimed leases reset to ready), ${summary.postCount} posts, ${summary.timerCount} timers, ${summary.outboxMessageCount} outbox messages, ${summary.inboxEventCount} inbox events (${summary.resetProcessingInboxEvents} processing reset to pending)`,
+          ];
+          if (summary.coordinatorLaunchError !== null) {
+            lines.push(
+              `  Coordinator launch warning (${summary.coordinatorLaunchStatus}): ${summary.coordinatorLaunchError}`,
+            );
+          }
+          lines.push(
+            "  Next: Start the destination T3 Code server, then open Project Hub (web/desktop, or mobile once T-201 merges) to create the host's Coordinator thread.",
+          );
+          yield* Console.log(lines.join("\n"));
+        }),
+        flags.json,
       );
     }),
   ),

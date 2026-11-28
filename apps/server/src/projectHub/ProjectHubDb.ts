@@ -391,11 +391,15 @@ const sanitizeProjectDirName = (projectId: string): string =>
 
 const setupSqlPragmas = Effect.fn("ProjectHubDb.setupSqlPragmas")(function* (
   sql: SqlClient.SqlClient,
-  inMemory: boolean,
+  options: { readonly inMemory: boolean; readonly readonly: boolean },
 ) {
   yield* sql`PRAGMA busy_timeout = 5000;`;
+  if (options.readonly) {
+    yield* sql`PRAGMA query_only = ON;`;
+    return;
+  }
   yield* sql`PRAGMA foreign_keys = ON;`;
-  if (!inMemory) {
+  if (!options.inMemory) {
     yield* sql`PRAGMA journal_mode = WAL;`;
     yield* sql`PRAGMA synchronous = NORMAL;`;
     yield* sql.unsafe(`PRAGMA journal_size_limit = ${WAL_SIZE_LIMIT_BYTES};`);
@@ -406,19 +410,24 @@ const setupSqlPragmas = Effect.fn("ProjectHubDb.setupSqlPragmas")(function* (
 const makeProjectHubDb = Effect.fn("ProjectHubDb.make")(function* (options: {
   readonly rootDir: string;
   readonly inMemory: boolean;
+  readonly readonly?: boolean | undefined;
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* fs
-    .makeDirectory(options.rootDir, { recursive: true })
-    .pipe(
-      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "makeRootDir", cause })),
-    );
+  const readonly = options.readonly === true;
+  if (!readonly) {
+    yield* fs
+      .makeDirectory(options.rootDir, { recursive: true })
+      .pipe(
+        Effect.mapError((cause) => new ProjectHubStorageError({ operation: "makeRootDir", cause })),
+      );
+  }
   const dbPath = options.inMemory ? ":memory:" : path.join(options.rootDir, "project-hub.sqlite");
   const sqlLayer = NodeSqliteClient.layer({
     filename: dbPath,
-    readerWorker: !options.inMemory,
-    writerWorker: !options.inMemory,
+    readonly,
+    readerWorker: !options.inMemory && !readonly,
+    writerWorker: !options.inMemory && !readonly,
     spanAttributes: {
       "db.name": "project-hub.sqlite",
       "service.name": "t3code-project-hub",
@@ -428,7 +437,7 @@ const makeProjectHubDb = Effect.fn("ProjectHubDb.make")(function* (options: {
     Effect.mapError((cause) => new ProjectHubStorageError({ operation: "openDb", cause })),
   );
   const sql = Context.get(sqlContext, SqlClient.SqlClient);
-  yield* setupSqlPragmas(sql, options.inMemory).pipe(
+  yield* setupSqlPragmas(sql, { inMemory: options.inMemory, readonly }).pipe(
     Effect.mapError((cause) => new ProjectHubStorageError({ operation: "migrate", cause })),
   );
 
@@ -463,3 +472,6 @@ export const layerMemory = (rootDir: string) =>
 
 export const layerAtDir = (rootDir: string) =>
   Layer.effect(ProjectHubDb, makeProjectHubDb({ rootDir, inMemory: false }));
+
+export const layerReadOnlyAtDir = (rootDir: string) =>
+  Layer.effect(ProjectHubDb, makeProjectHubDb({ rootDir, inMemory: false, readonly: true }));
