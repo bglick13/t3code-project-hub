@@ -222,6 +222,10 @@ export class ProjectBoardService extends Context.Service<
         readonly limit?: number | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardPost>, ProjectHubStorageError>;
+    readonly getPost: (
+      projectId: ProjectId,
+      postId: string,
+    ) => Effect.Effect<ProjectBoardPost, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly createTask: (input: {
       readonly projectId: ProjectId;
       readonly channelName?: string | undefined;
@@ -638,6 +642,21 @@ const make = Effect.gen(function* () {
               ),
             );
     return rows.map(decodePost);
+  });
+
+  const getPost: ProjectBoardService["Service"]["getPost"] = Effect.fn(
+    "ProjectBoardService.getPost",
+  )(function* (projectId, postId) {
+    const rows = yield* db.sql<PostRow>`
+      SELECT * FROM hub_posts WHERE project_id = ${projectId} AND id = ${postId} LIMIT 1
+    `.pipe(
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "board.getPost", cause })),
+    );
+    const row = rows[0];
+    if (row === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardPost", id: postId });
+    }
+    return decodePost(row);
   });
 
   const getTask: ProjectBoardService["Service"]["getTask"] = Effect.fn(
@@ -1398,6 +1417,7 @@ const make = Effect.gen(function* () {
     createChannel,
     post,
     listPosts,
+    getPost,
     createTask,
     listTasks,
     getTask,

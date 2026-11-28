@@ -45,6 +45,7 @@ import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
+import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
@@ -2351,8 +2352,15 @@ it.effect(
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
-        const contextBuilder = ProjectContextBuilder.layer.pipe(Layer.provideMerge(core));
-        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextBuilder));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         return ProjectHubRuntime.layer.pipe(
           Layer.provide(makeDispatcher()),
           Layer.provideMerge(facade),
@@ -2477,7 +2485,7 @@ it.effect(
 );
 
 it.effect(
-  "crash while worker delivery marker is stuck in processing is cleared on startup recovery while completed markers still suppress replay",
+  "startup recovery automatically re-dispatches interrupted worker deliveries without synthetic replay while completed markers stay suppressed",
   () =>
     Effect.gen(function* () {
       const path = yield* Path.Path;
@@ -2489,12 +2497,15 @@ it.effect(
       const coordinatorThreadId = ThreadId.make("thread-crash-coord");
       const workerThreadId = ThreadId.make("thread-crash-worker");
 
+      const firstCompleted = yield* Deferred.make<string>();
+      const recoveredCompleted = yield* Deferred.make<string>();
       const notifyEntered = yield* Deferred.make<{
         readonly commandId: CommandId | undefined;
         readonly messageId: MessageId | undefined;
       }>();
       const neverRelease = yield* Deferred.make<void>();
       let blockNextWorkerNotify = false;
+      let activeCompletedSignal = firstCompleted;
       const deliveredWorkers: Array<{
         readonly workerThreadId: ThreadId;
         readonly prompt: string;
@@ -2532,10 +2543,26 @@ it.effect(
             }),
         });
 
-      const makeDurableLayer = () => {
+      const makeDurableLayer = (onMarkerCompleted?: (postId: string) => Effect.Effect<void>) => {
         const dbLayer = ProjectHubDb.layerAtDir(rootDir);
         const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
-        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const inboxLayer =
+          onMarkerCompleted === undefined
+            ? rawInboxLayer
+            : Layer.effect(
+                ProjectInboxService.ProjectInboxService,
+                Effect.gen(function* () {
+                  const inner = yield* ProjectInboxService.ProjectInboxService;
+                  return ProjectInboxService.ProjectInboxService.of({
+                    ...inner,
+                    completeWorkerDelivery: (input) =>
+                      inner
+                        .completeWorkerDelivery(input)
+                        .pipe(Effect.tap(() => onMarkerCompleted(input.postId))),
+                  });
+                }),
+              ).pipe(Layer.provideMerge(rawInboxLayer));
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
@@ -2543,8 +2570,15 @@ it.effect(
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
-        const contextBuilder = ProjectContextBuilder.layer.pipe(Layer.provideMerge(core));
-        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextBuilder));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         return ProjectHubRuntime.layer.pipe(
           Layer.provide(makeDispatcher()),
           Layer.provideMerge(facade),
@@ -2552,8 +2586,9 @@ it.effect(
         );
       };
 
-      // Phase 1: complete one worker notice, leave a second worker notice stuck in 'processing'
-      // (simulating a crash mid-dispatch), and leave one genuine Coordinator inbox event stuck in 'processing'.
+      // Phase 1: run live runtime, complete one worker notice, leave a second worker notice stuck
+      // in 'processing' (simulating crash mid-dispatch), and leave one genuine Coordinator inbox
+      // event stuck in 'processing'.
       const { completedPost, crashedPost, interruptedIds } = yield* Effect.scoped(
         Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
@@ -2569,6 +2604,8 @@ it.effect(
             coordinatorThreadId,
             inboxCoalesceMs: 0,
           });
+          yield* runtime.start();
+          yield* Effect.yieldNow;
 
           const task = yield* board.createTask({
             projectId,
@@ -2588,11 +2625,7 @@ it.effect(
             kind: "note",
             body: "Completed before crash",
           });
-          yield* runtime.handleBoardEvent({
-            type: "post_created",
-            projectId,
-            post: firstPost,
-          });
+          expect(yield* Deferred.await(firstCompleted)).toBe(firstPost.id);
           expect(deliveredWorkers).toHaveLength(1);
 
           const completedMarkerRows = yield* db.sql<{
@@ -2618,7 +2651,8 @@ it.effect(
           const claimedBatch = yield* inbox.claimPendingBatch(projectId);
           expect(claimedBatch?.events).toHaveLength(1);
 
-          // Second worker notice claims marker as 'processing' BEFORE notifyWorker returns; interrupt mid-flight.
+          // Second worker notice claims marker as 'processing' BEFORE notifyWorker returns; scope exit simulates crash.
+          blockNextWorkerNotify = true;
           const secondPost = yield* board.post({
             projectId,
             taskId: task.id,
@@ -2627,14 +2661,6 @@ it.effect(
             kind: "note",
             body: "Interrupted mid-dispatch",
           });
-          blockNextWorkerNotify = true;
-          const inFlightFiber = yield* Effect.forkScoped(
-            runtime.handleBoardEvent({
-              type: "post_created",
-              projectId,
-              post: secondPost,
-            }),
-          );
           const ids = yield* Deferred.await(notifyEntered);
           expect(ids.commandId).toBe(
             CommandId.make(`project-hub:worker-comment:${workerThreadId}:${secondPost.id}`),
@@ -2654,14 +2680,20 @@ it.effect(
           expect(inFlightMarkerRows[0]?.status).toBe("processing");
           expect(inFlightMarkerRows[0]?.processed_at).toBeNull();
 
-          // Simulate process crash while notifyWorker is in flight.
-          yield* Fiber.interrupt(inFlightFiber);
-
           return { completedPost: firstPost, crashedPost: secondPost, interruptedIds: ids };
-        }).pipe(Effect.provide(makeDurableLayer())),
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer((postId) =>
+              Deferred.succeed(activeCompletedSignal, postId).pipe(Effect.asVoid),
+            ),
+          ),
+        ),
       );
 
-      // Phase 2: full restart — runtime.start() runs recoverStuckProcessing().
+      // Phase 2: full restart — production runtime.start() alone (ZERO synthetic handleBoardEvent calls)
+      // must recover and deliver the interrupted post with the same deterministic IDs, keep the
+      // already-completed post suppressed, and recover the genuine Coordinator inbox event.
+      activeCompletedSignal = recoveredCompleted;
       yield* Effect.scoped(
         Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
@@ -2670,21 +2702,31 @@ it.effect(
 
           yield* runtime.start();
 
-          // Startup recovery must delete the stale 'processing' worker marker without re-queuing it,
-          // keep the 'completed' worker marker intact, and recover the genuine Coordinator inbox event.
-          const crashedMarkerAfterRecovery = yield* db.sql<{ readonly status: string }>`
-            SELECT status FROM hub_inbox_events
+          expect(yield* Deferred.await(recoveredCompleted)).toBe(crashedPost.id);
+          expect(deliveredWorkers).toHaveLength(2);
+          expect(deliveredWorkers[1]?.prompt).toContain("Interrupted mid-dispatch");
+          expect(deliveredWorkers[1]?.commandId).toBe(interruptedIds.commandId);
+          expect(deliveredWorkers[1]?.messageId).toBe(interruptedIds.messageId);
+
+          const crashedMarkerAfterRecovery = yield* db.sql<{
+            readonly status: string;
+            readonly processed_at: string | null;
+          }>`
+            SELECT status, processed_at FROM hub_inbox_events
             WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${crashedPost.id}`}
           `;
-          expect(crashedMarkerAfterRecovery).toEqual([]);
+          expect(crashedMarkerAfterRecovery).toHaveLength(1);
+          expect(crashedMarkerAfterRecovery[0]?.status).toBe("completed");
+          expect(crashedMarkerAfterRecovery[0]?.processed_at).not.toBeNull();
 
           const completedMarkerAfterRecovery = yield* db.sql<{ readonly status: string }>`
             SELECT status FROM hub_inbox_events
             WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${completedPost.id}`}
           `;
           expect(completedMarkerAfterRecovery).toEqual([{ status: "completed" }]);
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
 
-          // Genuine stuck Coordinator event is recovered and drained; no marker ever leaks into Coordinator wakeups.
+          // Genuine stuck Coordinator event is recovered and drained; no worker markers leak into Coordinator wakeups.
           const recoveredPrompt = yield* Deferred.await(recoveredWakeReceived);
           expect(recoveredPrompt).toContain("Genuine stuck coordinator event");
           expect(recoveredPrompt).not.toContain(crashedPost.id);
@@ -2692,44 +2734,276 @@ it.effect(
           const recentInbox = yield* inbox.listRecent(projectId, 10);
           expect(recentInbox).toHaveLength(1);
           expect(recentInbox[0]?.sourceId).toBe("genuine-post");
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer((postId) =>
+              Deferred.succeed(activeCompletedSignal, postId).pipe(Effect.asVoid),
+            ),
+          ),
+        ),
+      );
 
-          // Replaying the already-completed post across restart stays suppressed.
-          yield* runtime.handleBoardEvent({
-            type: "post_created",
-            projectId,
-            post: completedPost,
-          });
-          expect(deliveredWorkers).toHaveLength(1);
+      // Phase 3: another full restart after completion must never re-deliver either completed post.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
 
-          // Replaying the crashed post delivers cleanly with the exact same deterministic commandId/messageId.
-          yield* runtime.handleBoardEvent({
-            type: "post_created",
-            projectId,
-            post: crashedPost,
-          });
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
           expect(deliveredWorkers).toHaveLength(2);
-          expect(deliveredWorkers[1]?.prompt).toContain("Interrupted mid-dispatch");
-          expect(deliveredWorkers[1]?.commandId).toBe(interruptedIds.commandId);
-          expect(deliveredWorkers[1]?.messageId).toBe(interruptedIds.messageId);
+          expect(wokenCoordinatorPrompts).toHaveLength(1);
+        }).pipe(Effect.provide(makeDurableLayer())),
+      );
 
-          const crashedMarkerAfterReplay = yield* db.sql<{
-            readonly status: string;
-            readonly processed_at: string | null;
-          }>`
-            SELECT status, processed_at FROM hub_inbox_events
-            WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${crashedPost.id}`}
-          `;
-          expect(crashedMarkerAfterReplay).toHaveLength(1);
-          expect(crashedMarkerAfterReplay[0]?.status).toBe("completed");
-          expect(crashedMarkerAfterReplay[0]?.processed_at).not.toBeNull();
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
 
-          // A second replay after completion is suppressed.
-          yield* runtime.handleBoardEvent({
-            type: "post_created",
+it.effect(
+  "startup recovery falls back interrupted worker deliveries to Coordinator when task is unclaimed or worker is gone",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-worker-crash-fallback");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-worker-crash-fallback");
+      const coordinatorThreadId = ThreadId.make("thread-fallback-coord");
+      const workerAThreadId = ThreadId.make("thread-fallback-worker-a");
+      const workerBThreadId = ThreadId.make("thread-fallback-worker-b");
+
+      const enteredWorkerA = yield* Deferred.make<void>();
+      const enteredWorkerB = yield* Deferred.make<void>();
+      const neverRelease = yield* Deferred.make<void>();
+      const markerAReleased = yield* Deferred.make<string>();
+      const markerBReleased = yield* Deferred.make<string>();
+      const unclaimedWakeReceived = yield* Deferred.make<string>();
+      const goneWorkerWakeReceived = yield* Deferred.make<string>();
+      let workerBAvailable = true;
+      let workerBRetryAttempts = 0;
+      const wokenCoordinatorPrompts: Array<string> = [];
+      let expectedUnclaimedPostId: string | null = null;
+      let expectedGoneWorkerPostId: string | null = null;
+
+      const makeDispatcher = () =>
+        Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              wokenCoordinatorPrompts.push(prompt);
+              if (expectedUnclaimedPostId !== null && prompt.includes(expectedUnclaimedPostId)) {
+                yield* Deferred.succeed(unclaimedWakeReceived, prompt).pipe(Effect.ignore);
+              }
+              if (expectedGoneWorkerPostId !== null && prompt.includes(expectedGoneWorkerPostId)) {
+                yield* Deferred.succeed(goneWorkerWakeReceived, prompt).pipe(Effect.ignore);
+              }
+              return { runId: RunId.make(`coord-fallback-run-${wokenCoordinatorPrompts.length}`) };
+            }),
+          notifyWorker: ({ workerThreadId }) =>
+            Effect.gen(function* () {
+              if (workerThreadId === workerAThreadId) {
+                yield* Deferred.succeed(enteredWorkerA, undefined).pipe(Effect.ignore);
+                yield* Deferred.await(neverRelease);
+              }
+              if (workerBAvailable) {
+                yield* Deferred.succeed(enteredWorkerB, undefined).pipe(Effect.ignore);
+                yield* Deferred.await(neverRelease);
+              }
+              workerBRetryAttempts += 1;
+              return { delivered: false, runId: null };
+            }),
+        });
+
+      const makeDurableLayer = (onMarkerReleased?: (postId: string) => Effect.Effect<void>) => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const inboxLayer =
+          onMarkerReleased === undefined
+            ? rawInboxLayer
+            : Layer.effect(
+                ProjectInboxService.ProjectInboxService,
+                Effect.gen(function* () {
+                  const inner = yield* ProjectInboxService.ProjectInboxService;
+                  return ProjectInboxService.ProjectInboxService.of({
+                    ...inner,
+                    releaseWorkerDelivery: (input) =>
+                      inner
+                        .releaseWorkerDelivery(input)
+                        .pipe(Effect.tap(() => onMarkerReleased(input.postId))),
+                  });
+                }),
+              ).pipe(Layer.provideMerge(rawInboxLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(makeDispatcher()),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1a: interrupt worker A mid-dispatch, then release task A's claim before restart.
+      const { unclaimedTaskPost } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
             projectId,
-            post: crashedPost,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
           });
-          expect(deliveredWorkers).toHaveLength(2);
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          const taskA = yield* board.createTask({
+            projectId,
+            title: "Task released before restart",
+          });
+          const claimA = yield* board.claimTask({
+            projectId,
+            taskId: taskA.id,
+            claimedByThreadId: workerAThreadId,
+          });
+
+          const postA = yield* board.post({
+            projectId,
+            taskId: taskA.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Comment for task released before restart",
+          });
+          yield* Deferred.await(enteredWorkerA);
+
+          yield* board.releaseLease({
+            projectId,
+            taskId: taskA.id,
+            leaseToken: claimA!.leaseToken,
+          });
+
+          return { unclaimedTaskPost: postA };
+        }).pipe(Effect.provide(makeDurableLayer())),
+      );
+
+      // Phase 2a: fresh runtime starts with ZERO synthetic handleBoardEvent calls -> recovers postA
+      // to Coordinator inbox because taskA is now unclaimed, then interrupts worker B mid-dispatch.
+      expectedUnclaimedPostId = unclaimedTaskPost.id;
+      const { goneWorkerPost } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+
+          expect(yield* Deferred.await(markerAReleased)).toBe(unclaimedTaskPost.id);
+          const unclaimedPrompt = yield* Deferred.await(unclaimedWakeReceived);
+          expect(unclaimedPrompt).toContain("Comment for task released before restart");
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+
+          const recentAfterA = yield* inbox.listRecent(projectId, 10);
+          const unclaimedEv = recentAfterA.find((ev) => ev.sourceId === unclaimedTaskPost.id);
+          expect(unclaimedEv?.kind).toBe("board_comment");
+          expect(unclaimedEv?.payload).toMatchObject({
+            postId: unclaimedTaskPost.id,
+            taskStatus: "ready",
+          });
+
+          const taskB = yield* board.createTask({ projectId, title: "Task whose worker is gone" });
+          yield* board.claimTask({
+            projectId,
+            taskId: taskB.id,
+            claimedByThreadId: workerBThreadId,
+          });
+          const postB = yield* board.post({
+            projectId,
+            taskId: taskB.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Comment for gone worker",
+          });
+          yield* Deferred.await(enteredWorkerB);
+
+          return { goneWorkerPost: postB };
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer((postId) =>
+              Deferred.succeed(markerAReleased, postId).pipe(Effect.asVoid),
+            ),
+          ),
+        ),
+      );
+
+      // Phase 2b: fresh runtime starts with worker B gone (notifyWorker -> delivered: false) and
+      // ZERO synthetic handleBoardEvent calls -> automatically falls back to Coordinator inbox.
+      workerBAvailable = false;
+      expectedGoneWorkerPostId = goneWorkerPost.id;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+
+          expect(yield* Deferred.await(markerBReleased)).toBe(goneWorkerPost.id);
+          const goneWorkerPrompt = yield* Deferred.await(goneWorkerWakeReceived);
+          expect(goneWorkerPrompt).toContain("Comment for gone worker");
+          expect(workerBRetryAttempts).toBe(1);
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+
+          const recentInbox = yield* inbox.listRecent(projectId, 10);
+          const goneWorkerEv = recentInbox.find((ev) => ev.sourceId === goneWorkerPost.id);
+          expect(goneWorkerEv?.kind).toBe("board_comment");
+          expect(goneWorkerEv?.payload).toMatchObject({
+            postId: goneWorkerPost.id,
+            workerDeliveryFallback: true,
+            workerThreadId: workerBThreadId,
+          });
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer((postId) =>
+              Deferred.succeed(markerBReleased, postId).pipe(Effect.asVoid),
+            ),
+          ),
+        ),
+      );
+
+      // Phase 3: subsequent restart sees no leftover processing markers and triggers no extra work.
+      const wakesAfterPhase2 = wokenCoordinatorPrompts.length;
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+          expect(workerBRetryAttempts).toBe(1);
+          expect(wokenCoordinatorPrompts).toHaveLength(wakesAfterPhase2);
         }).pipe(Effect.provide(makeDurableLayer())),
       );
 

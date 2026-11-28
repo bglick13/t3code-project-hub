@@ -51,6 +51,12 @@ export interface InboxEnqueuedSignal {
   readonly priority: number;
 }
 
+export interface InterruptedWorkerDelivery {
+  readonly projectId: ProjectId;
+  readonly workerThreadId: ThreadId;
+  readonly postId: string;
+}
+
 interface InboxRow {
   readonly id: string;
   readonly project_id: string;
@@ -66,6 +72,18 @@ interface InboxRow {
   readonly created_at: string;
   readonly processed_at: string | null;
 }
+
+const parseInterruptedWorkerDeliveryPayload = (
+  payloadJson: string,
+): { readonly workerThreadId?: unknown; readonly postId?: unknown } | null => {
+  try {
+    return decodeJson<{ readonly workerThreadId?: unknown; readonly postId?: unknown }>(
+      payloadJson,
+    );
+  } catch {
+    return null;
+  }
+};
 
 const decodeRow = (row: InboxRow): ProjectInboxEvent => ({
   id: row.id,
@@ -161,6 +179,10 @@ export class ProjectInboxService extends Context.Service<
       },
     ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly recoverStuckProcessing: () => Effect.Effect<number, ProjectHubStorageError>;
+    readonly listInterruptedWorkerDeliveries: () => Effect.Effect<
+      ReadonlyArray<InterruptedWorkerDelivery>,
+      ProjectHubStorageError
+    >;
     readonly tryClaimWorkerDelivery: (input: {
       readonly projectId: ProjectId;
       readonly workerThreadId: ThreadId;
@@ -725,13 +747,8 @@ const make = Effect.gen(function* () {
       return yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
-            // Interrupted pre-completion worker-delivery claims must be cleared so replay retries them,
-            // never re-queued as Coordinator inbox events.
-            yield* db.sql`
-              DELETE FROM hub_inbox_events
-              WHERE status = 'processing'
-                AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
-            `;
+            // Interrupted worker-delivery markers remain in 'processing' until ProjectHubRuntime
+            // finishes recovering them (never re-queued as Coordinator inbox events).
             const rows = yield* db.sql<{ readonly id: string }>`
               UPDATE hub_inbox_events
               SET status = 'pending', coalesced_into_batch_id = NULL
@@ -748,6 +765,49 @@ const make = Effect.gen(function* () {
               new ProjectHubStorageError({ operation: "inbox.recoverStuckProcessing", cause }),
           ),
         );
+    });
+
+  const listInterruptedWorkerDeliveries: ProjectInboxService["Service"]["listInterruptedWorkerDeliveries"] =
+    Effect.fn("ProjectInboxService.listInterruptedWorkerDeliveries")(function* () {
+      const rows = yield* db.sql<{
+        readonly project_id: string;
+        readonly source_id: string | null;
+        readonly payload_json: string;
+      }>`
+        SELECT project_id, source_id, payload_json
+        FROM hub_inbox_events
+        WHERE status = 'processing'
+          AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+        ORDER BY created_at ASC, rowid ASC
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "inbox.listInterruptedWorkerDeliveries",
+              cause,
+            }),
+        ),
+      );
+      const markers: Array<InterruptedWorkerDelivery> = [];
+      for (const row of rows) {
+        const parsed = parseInterruptedWorkerDeliveryPayload(row.payload_json);
+        const workerThreadId =
+          typeof parsed?.workerThreadId === "string" && parsed.workerThreadId.length > 0
+            ? (parsed.workerThreadId as ThreadId)
+            : null;
+        const postId =
+          typeof parsed?.postId === "string" && parsed.postId.length > 0
+            ? parsed.postId
+            : row.source_id;
+        if (workerThreadId !== null && postId !== null && postId.length > 0) {
+          markers.push({
+            projectId: row.project_id as ProjectId,
+            workerThreadId,
+            postId,
+          });
+        }
+      }
+      return markers;
     });
 
   const tryClaimWorkerDelivery: ProjectInboxService["Service"]["tryClaimWorkerDelivery"] =
@@ -845,6 +905,7 @@ const make = Effect.gen(function* () {
     completeBatch,
     failBatch,
     recoverStuckProcessing,
+    listInterruptedWorkerDeliveries,
     tryClaimWorkerDelivery,
     completeWorkerDelivery,
     releaseWorkerDelivery,
