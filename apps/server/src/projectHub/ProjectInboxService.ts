@@ -5,6 +5,7 @@ import {
   type ProjectInboxEventSourceType,
   type ProjectInboxEventStatus,
   type RunId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -19,7 +20,14 @@ import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import { decodeJson, encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
 const TRACK_STATE_MARKER_BATCH_ID = "__track_state_marker__";
+const WORKER_DELIVERY_MARKER_BATCH_ID = "__worker_delivery_marker__";
 const SQL_IN_CHUNK_SIZE = 500;
+
+const workerDeliveryMarkerId = (
+  projectId: ProjectId,
+  workerThreadId: ThreadId,
+  postId: string,
+): string => `worker-delivery:${projectId}:${workerThreadId}:${postId}`;
 
 function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
@@ -153,6 +161,16 @@ export class ProjectInboxService extends Context.Service<
       },
     ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly recoverStuckProcessing: () => Effect.Effect<number, ProjectHubStorageError>;
+    readonly tryClaimWorkerDelivery: (input: {
+      readonly projectId: ProjectId;
+      readonly workerThreadId: ThreadId;
+      readonly postId: string;
+    }) => Effect.Effect<boolean, ProjectHubStorageError>;
+    readonly releaseWorkerDelivery: (input: {
+      readonly projectId: ProjectId;
+      readonly workerThreadId: ThreadId;
+      readonly postId: string;
+    }) => Effect.Effect<void, ProjectHubStorageError>;
   }
 >()("t3/projectHub/ProjectInboxService") {}
 
@@ -466,6 +484,7 @@ const make = Effect.gen(function* () {
       SELECT * FROM hub_inbox_events
       WHERE project_id = ${projectId}
         AND COALESCE(coalesced_into_batch_id, '') != ${TRACK_STATE_MARKER_BATCH_ID}
+        AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
       ORDER BY created_at DESC, rowid DESC
       LIMIT ${safeLimit}
     `.pipe(
@@ -481,7 +500,9 @@ const make = Effect.gen(function* () {
   )(function* (projectId) {
     const rows = yield* db.sql<{ readonly count: number }>`
       SELECT COUNT(*) AS count FROM hub_inbox_events
-      WHERE project_id = ${projectId} AND status = 'pending'
+      WHERE project_id = ${projectId}
+        AND status = 'pending'
+        AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
     `.pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "inbox.countPending", cause }),
@@ -493,7 +514,9 @@ const make = Effect.gen(function* () {
   const listProjectsWithPending: ProjectInboxService["Service"]["listProjectsWithPending"] =
     Effect.fn("ProjectInboxService.listProjectsWithPending")(function* () {
       const rows = yield* db.sql<{ readonly project_id: string }>`
-        SELECT DISTINCT project_id FROM hub_inbox_events WHERE status = 'pending'
+        SELECT DISTINCT project_id FROM hub_inbox_events
+        WHERE status = 'pending'
+          AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
       `.pipe(
         Effect.mapError(
           (cause) =>
@@ -512,14 +535,18 @@ const make = Effect.gen(function* () {
         Effect.gen(function* () {
           const pending = yield* db.sql<InboxRow>`
             SELECT * FROM hub_inbox_events
-            WHERE project_id = ${projectId} AND status = 'pending'
+            WHERE project_id = ${projectId}
+              AND status = 'pending'
+              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
             ORDER BY priority ASC, created_at ASC
           `;
           if (pending.length === 0) return [];
           yield* db.sql`
             UPDATE hub_inbox_events
             SET status = 'processing', coalesced_into_batch_id = ${batchId}
-            WHERE project_id = ${projectId} AND status = 'pending'
+            WHERE project_id = ${projectId}
+              AND status = 'pending'
+              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
           `;
           return pending.map((row) => ({
             ...row,
@@ -704,6 +731,69 @@ const make = Effect.gen(function* () {
       return rows.length;
     });
 
+  const tryClaimWorkerDelivery: ProjectInboxService["Service"]["tryClaimWorkerDelivery"] =
+    Effect.fn("ProjectInboxService.tryClaimWorkerDelivery")(function* (input) {
+      const markerId = workerDeliveryMarkerId(input.projectId, input.workerThreadId, input.postId);
+      const dedupeKey = `worker-post:${input.workerThreadId}:${input.postId}`;
+      const payloadJson = encodeJson({
+        workerThreadId: input.workerThreadId,
+        postId: input.postId,
+      });
+      const now = yield* nowIso;
+      const inserted = yield* db.sql<{ readonly id: string }>`
+        INSERT OR IGNORE INTO hub_inbox_events (
+          id,
+          project_id,
+          kind,
+          source_type,
+          source_id,
+          dedupe_key,
+          priority,
+          payload_json,
+          status,
+          coalesced_into_batch_id,
+          created_at,
+          processed_at
+        ) VALUES (
+          ${markerId},
+          ${input.projectId},
+          'board_comment',
+          'board',
+          ${input.postId},
+          ${dedupeKey},
+          15,
+          ${payloadJson},
+          'completed',
+          ${WORKER_DELIVERY_MARKER_BATCH_ID},
+          ${now},
+          ${now}
+        )
+        RETURNING id
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.tryClaimWorkerDelivery", cause }),
+        ),
+      );
+      return inserted.length > 0;
+    });
+
+  const releaseWorkerDelivery: ProjectInboxService["Service"]["releaseWorkerDelivery"] = Effect.fn(
+    "ProjectInboxService.releaseWorkerDelivery",
+  )(function* (input) {
+    const markerId = workerDeliveryMarkerId(input.projectId, input.workerThreadId, input.postId);
+    yield* db.sql`
+      DELETE FROM hub_inbox_events
+      WHERE id = ${markerId}
+        AND project_id = ${input.projectId}
+        AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.releaseWorkerDelivery", cause }),
+      ),
+    );
+  });
+
   return ProjectInboxService.of({
     enqueued: Stream.fromPubSub(enqueuedPubSub),
     enqueue,
@@ -717,6 +807,8 @@ const make = Effect.gen(function* () {
     completeBatch,
     failBatch,
     recoverStuckProcessing,
+    tryClaimWorkerDelivery,
+    releaseWorkerDelivery,
   });
 });
 
