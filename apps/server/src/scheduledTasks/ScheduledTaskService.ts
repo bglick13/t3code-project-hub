@@ -52,6 +52,7 @@ import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
+import * as ProjectHubEventFeeders from "../projectHub/ProjectHubEventFeeders.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
@@ -500,6 +501,17 @@ export const layer = Layer.effect(
     const scheduler = yield* Scheduler.Scheduler;
     const readWebhookOrigin = yield* ScheduledTaskWebhookOrigin;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const projectHubFeeders = yield* Effect.serviceOption(
+      ProjectHubEventFeeders.ProjectHubEventFeeders,
+    );
+    const feedHubWebhook = (input: ProjectHubEventFeeders.WebhookDeliveryFeedInput) =>
+      Option.isSome(projectHubFeeders)
+        ? projectHubFeeders.value.onWebhookDelivery(input).pipe(Effect.asVoid)
+        : Effect.void;
+    const feedHubTaskCompleted = (input: ProjectHubEventFeeders.ScheduledTaskCompletedFeedInput) =>
+      Option.isSome(projectHubFeeders)
+        ? projectHubFeeders.value.onScheduledTaskCompleted(input).pipe(Effect.asVoid)
+        : Effect.void;
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
     const webhookPolicyBlock =
@@ -915,6 +927,8 @@ export const layer = Layer.effect(
     // thread stays. A paused task always has a NULL next_run_at, so that alone proves nothing.
     const recordRunOutcome = Effect.fn("ScheduledTaskService.recordRunOutcome")(function* (
       taskId: ScheduledTaskId,
+      taskTitle: string,
+      trigger: "scheduled" | "manual" | "webhook",
       startedAtIso: string,
       threadId: ThreadId,
       messageId: MessageId,
@@ -941,6 +955,17 @@ export const layer = Layer.effect(
           RETURNING task_id
         `;
         if (removed.length > 0) yield* notifyChanged;
+        if (trigger !== "webhook")
+          yield* feedHubTaskCompleted({
+            projectId: shell.projectId,
+            taskId,
+            taskTitle,
+            trigger,
+            startedAt: startedAtIso,
+            status: "succeeded",
+            threadId,
+            runId: run.id,
+          });
         return;
       }
       // Only the run's failed errors feed latestRootProviderFailure; a long-lived task
@@ -972,6 +997,18 @@ export const layer = Layer.effect(
         RETURNING task_id
       `;
       if (updated.length > 0) yield* notifyChanged;
+      if (trigger !== "webhook")
+        yield* feedHubTaskCompleted({
+          projectId: shell.projectId,
+          taskId,
+          taskTitle,
+          trigger,
+          startedAt: startedAtIso,
+          status: "failed",
+          threadId,
+          runId: run.id,
+          error,
+        });
     });
 
     const runTask = Effect.fn("ScheduledTaskService.runTask")(function* (
@@ -1230,7 +1267,14 @@ export const layer = Layer.effect(
           );
         if (written) yield* notifyChanged;
         if (written && threadId !== null) {
-          yield* recordRunOutcome(active.id, startedAtIso, threadId, messageId).pipe(
+          yield* recordRunOutcome(
+            active.id,
+            active.title,
+            trigger,
+            startedAtIso,
+            threadId,
+            messageId,
+          ).pipe(
             Effect.catchCause((cause) =>
               Effect.logWarning("Could not record scheduled run outcome", {
                 taskId: active.id,
@@ -1239,6 +1283,17 @@ export const layer = Layer.effect(
             ),
             Effect.forkIn(serviceScope),
           );
+        } else if (written && threadId === null && trigger !== "webhook") {
+          yield* feedHubTaskCompleted({
+            projectId: active.projectId,
+            taskId: active.id,
+            taskTitle: active.title,
+            trigger,
+            startedAt: startedAtIso,
+            status: "failed",
+            threadId: null,
+            error: lastRunError,
+          });
         }
         // The stored row can belong to a replacement, so report this dispatch separately.
         return { task: recorded, threadId, dispatchFailed: !runSucceeded };
@@ -2554,6 +2609,18 @@ export const layer = Layer.effect(
             } as const);
           }
           yield* observe("accepted");
+          yield* feedHubWebhook({
+            projectId: task.projectId,
+            taskId: task.id,
+            taskTitle: task.title,
+            deliveryId,
+            ...(request.relayDeliveryId === undefined
+              ? {}
+              : { relayDeliveryId: request.relayDeliveryId }),
+            receivedAt: iso(receivedAt),
+            signatureVerified: signature !== null,
+            request,
+          });
           const permit = yield* webhookPermit(task.id);
           yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
             permit.withPermits(1),
@@ -2636,6 +2703,7 @@ export const layer = Layer.effect(
                 const frameId = Buffer.from(yield* random.randomBytes(6)).toString("hex");
                 return {
                   task,
+                  request,
                   taskJson: task === snapshot ? null : yield* encodePendingTask(task),
                   rendered: renderWebhookPrompt(task.prompt, request, frameId),
                 };
@@ -2651,7 +2719,7 @@ export const layer = Layer.effect(
                 yield* remove;
                 continue;
               }
-              const { task, taskJson, rendered } = prepared.value;
+              const { task, request, taskJson, rendered } = prepared.value;
               if (rendered.prompt.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
                 yield* markDeliveryFailed(entry.delivery_id, PROMPT_TOO_LONG);
                 yield* releaseFailedDelivery(entry.delivery_id);
@@ -2659,6 +2727,19 @@ export const layer = Layer.effect(
                 if (taskJson !== null)
                   yield* sql`UPDATE scheduled_task_webhook_pending SET task_json = ${taskJson} WHERE delivery_id = ${entry.delivery_id}`;
                 yield* sql`UPDATE scheduled_task_webhook_deliveries SET outcome = 'accepted', error = NULL, rendered_prompt = ${loggedWebhookPrompt(rendered.prompt)}, missing_fields_json = ${encodeMissingFieldsJson(rendered.missing)} WHERE delivery_id = ${entry.delivery_id}`;
+                yield* feedHubWebhook({
+                  projectId: task.projectId,
+                  taskId: task.id,
+                  taskTitle: task.title,
+                  deliveryId: entry.delivery_id,
+                  ...(entry.delivery_id.startsWith("delivery:relay:")
+                    ? { relayDeliveryId: entry.delivery_id.slice("delivery:relay:".length) }
+                    : {}),
+                  receivedAt: iso(yield* localNow),
+                  signatureVerified:
+                    task.schedule.type === "webhook" && task.schedule.signature !== null,
+                  request,
+                });
                 if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;
               }
               yield* remove;
