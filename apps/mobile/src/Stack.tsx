@@ -43,6 +43,7 @@ import { IssueEditScreen } from "./features/issues/IssueEditScreen";
 import { IssueLabelsScreen } from "./features/issues/IssueLabelsScreen";
 import { IssueFilterSearchScreen } from "./features/issues/IssueFilterSearchScreen";
 import { IssueRouteScreen } from "./features/issues/IssueRouteScreen";
+import { ProjectHubRouteScreen } from "./features/project-hub/ProjectHubRouteScreen";
 import {
   RenderErrorBoundary,
   RenderFailureView,
@@ -217,6 +218,7 @@ const ROUTE_TITLES: Readonly<Record<string, string>> = {
   ConnectOnboarding: msg("Set up {product}", { product: "T3 Connect" }),
   Connections: msg("Environments"),
   ConnectionsNew: msg("Add Environment"),
+  ProjectHub: msg("Project Hub"),
 };
 
 // Thread settings keep the Duo's vertical bar so cancel, search, filter and confirm sit in the
@@ -658,6 +660,11 @@ const RootStackConfig = createWorkspaceStackNavigator({
       screen: ThreadRouteScreen,
       linking: { path: "threads/:environmentId?/:threadId?", alias: ["new/draft"] },
       options: pageRoute({ duoMinimize: "onScrollUp" }),
+    }),
+    ProjectHub: createNativeStackScreen({
+      screen: ProjectHubRouteScreen,
+      linking: "project-hub/:environmentId/:projectId",
+      options: pageRoute({ duoMinimize: "never" }),
     }),
     NewTaskProject: createNativeStackScreen({
       screen: NewTaskRouteScreen,

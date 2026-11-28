@@ -39,12 +39,14 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { SettingsScreen } from "./components/SettingsScreen";
 import { SettingsSection } from "./components/SettingsSection";
 import { ListActionRow as SettingsActionRow } from "../../components/ui/ListActionRow";
+import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import { SettingsSwitchRow } from "./components/SettingsSwitchRow";
 import { ProjectRepositoriesSection } from "./ProjectRepositoriesSection";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter, type SettingsTarget } from "./settings-environment-filter";
 import { leaveSettingsPage } from "./settings-navigation";
 import { workspaceHasColumns } from "../layout/workspace/workspace-selection-store";
+import { useSelectWorkspaceDetail } from "../layout/workspace/useSelectWorkspaceDetail";
 import { DEFAULT_SETTINGS_PAGE } from "../layout/workspace/workspace-tab-navigation";
 import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
 import { m } from "../../i18n/messages";
@@ -144,6 +146,7 @@ function ProjectOverviewContent(props: {
   readonly onProjectRemoved: (projectKey: string | null) => void;
 }) {
   const gt = useGT();
+  const selectDetail = useSelectWorkspaceDetail();
   const { isRemoving, setIsRemoving, startRemoval, finishRemoval } = props;
   const representative = props.members[0]!;
   const displayName = deriveProjectGroupLabel({
@@ -324,6 +327,13 @@ function ProjectOverviewContent(props: {
     })();
   };
 
+  const projectHubMember = props.members.find((member) => {
+    const target = props.connectedTargets.find(
+      (entry) => entry.environmentId === member.environmentId,
+    );
+    return isProjectHubSupportedByConfig(target?.serverConfig);
+  });
+
   return (
     <>
       <View className="flex-row items-center gap-4 px-2">
@@ -372,6 +382,22 @@ function ProjectOverviewContent(props: {
             ) : null}
           </View>
         </View>
+        {projectHubMember ? (
+          <SettingsActionRow
+            icon="square.grid.2x2"
+            label={gt("Project Hub")}
+            description={gt("Open coordinator, board, shared memory, and artifacts.")}
+            onPress={() =>
+              selectDetail({
+                name: "ProjectHub",
+                params: {
+                  environmentId: String(projectHubMember.environmentId),
+                  projectId: String(projectHubMember.id),
+                },
+              })
+            }
+          />
+        ) : null}
       </SettingsSection>
 
       {canOrganize ? (
