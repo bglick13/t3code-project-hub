@@ -88,6 +88,9 @@ import * as AttachmentHandlers from "./toolkits/attachment/handlers.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 import { WorkflowToolkit } from "./toolkits/workflow/tools.ts";
 import * as WorkflowHandlers from "./toolkits/workflow/handlers.ts";
+import { ProjectHubToolkit } from "./toolkits/projectHub/tools.ts";
+import * as ProjectHubHandlers from "./toolkits/projectHub/handlers.ts";
+import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import * as ThreadHandlers from "./toolkits/thread/handlers.ts";
 import * as ThreadMetadataMcpService from "./ThreadMetadataMcpService.ts";
 import * as McpSessionRegistry from "./McpSessionRegistry.ts";
@@ -318,6 +321,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
     })),
   );
   const pullRequests = yield* Effect.serviceOption(PullRequestService.PullRequestService);
+  const projectHub = yield* Effect.serviceOption(ProjectHubService.ProjectHubService);
   const projections = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const sessions = yield* Effect.serviceOption(SessionStore.SessionStore);
   // Auth runs once per request, so a response that streams on ends when the outside client's
@@ -358,6 +362,21 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
                 : pullRequests.value.servesProject(thread.projectId),
             ),
             Effect.orElseSucceed(() => undefined),
+          ),
+  });
+  const projectHubOfThread = yield* Cache.make({
+    capacity: 1_000,
+    timeToLive: Duration.seconds(15),
+    lookup: (threadId: ThreadId): Effect.Effect<boolean> =>
+      Option.isNone(projectHub) || Option.isNone(projections)
+        ? Effect.succeed(false)
+        : projections.value.getThreadShell(threadId).pipe(
+            Effect.flatMap((thread) =>
+              thread === null
+                ? Effect.succeed(false)
+                : projectHub.value.isEnabled(thread.projectId),
+            ),
+            Effect.orElseSucceed(() => false),
           ),
   });
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
@@ -404,6 +423,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
             Effect.timeoutOption(FORGE_LOOKUP_WAIT),
             Effect.map(Option.getOrUndefined),
           );
+    const projectHubEnabled =
+      limited.thread === undefined
+        ? Option.isSome(projectHub)
+        : yield* Cache.get(projectHubOfThread, limited.thread.threadId);
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -411,6 +434,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       agentFeedback,
       workflows,
       origin,
+      projectHubEnabled,
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };
@@ -1512,6 +1536,7 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
+const layerProjectHubToolkit = toolkitRegistration(ProjectHubToolkit, ProjectHubHandlers.layer);
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
@@ -1609,6 +1634,7 @@ export const layerTools = Layer.mergeAll(
   layerOrchestratorToolkit,
   layerThreadToolkit,
   layerWorkflowToolkit,
+  layerProjectHubToolkit,
   layerAttachmentToolkit,
   layerProjectRegistration,
   layerFeedbackToolkit,

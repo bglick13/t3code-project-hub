@@ -1,0 +1,172 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type OrchestrationV2ThreadShell,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+import * as NodeOS from "node:os";
+
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectHubDb from "../../../projectHub/ProjectHubDb.ts";
+import * as ProjectHubLayer from "../../../projectHub/ProjectHubLayer.ts";
+import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+import * as McpToolAccess from "../../McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
+import * as ProjectHubHandlers from "./handlers.ts";
+import { ProjectHubToolkit } from "./tools.ts";
+
+const makeTestLayer = (projectId: ProjectId, threadId: ThreadId, suffix: string) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), `t3-project-hub-mcp-${suffix}`);
+      const mockShell: OrchestrationV2ThreadShell = {
+        ...McpToolAccessTestkit.liveThreadShell(threadId),
+        projectId,
+        providerInstanceId: ProviderInstanceId.make("antigravity"),
+        title: "Worker Thread",
+      };
+
+      const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+        getThreadShell: () => Effect.succeed(mockShell),
+      });
+
+      const base = Layer.mergeAll(
+        ProjectHubLayer.layerTest(rootDir),
+        mockThreads,
+        NodeCrypto.layer,
+      );
+      return McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        Layer.provideMerge(base),
+      );
+    }),
+  ).pipe(Layer.provideMerge(NodeServices.layer));
+
+it.effect(
+  "MCP project_memory, project_artifact, project_board, and project_hub tools work end-to-end",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-1");
+      const threadId = ThreadId.make("thread-mcp-1");
+      const env = makeTestLayer(projectId, threadId, "e2e-1");
+
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-1"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "test",
+        projectHubEnabled: true,
+        thread: {
+          threadId,
+          providerSessionId: "sess-1",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({ projectId, goal: "Verify MCP tools", createCoordinatorThread: false });
+
+        const [memWrite] = yield* toolkit
+          .handle("project_memory", {
+            action: "write",
+            relPath: "topics/mcp.md",
+            content: "# MCP Integration\nProvider-agnostic tools.",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memWrite?.isFailure, JSON.stringify(memWrite)).toBe(false);
+
+        const [memSearch] = yield* toolkit
+          .handle("project_memory", {
+            action: "search",
+            query: "Provider-agnostic",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memSearch?.isFailure).toBe(false);
+        if (memSearch && !memSearch.isFailure) {
+          const searchResult = memSearch.result as {
+            readonly hits?: ReadonlyArray<{ readonly relPath: string }>;
+          };
+          expect(searchResult.hits?.some((h) => h.relPath === "topics/mcp.md")).toBe(true);
+        }
+
+        const [artPub] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            slug: "mcp-design",
+            title: "MCP Design",
+            kind: "markdown",
+            content: "# MCP Design v1",
+            pinned: true,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(artPub?.isFailure).toBe(false);
+
+        const [taskCreate] = yield* toolkit
+          .handle("project_board", {
+            action: "create_task",
+            title: "Verify board claim over MCP",
+            labels: ["mcp"],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(taskCreate?.isFailure).toBe(false);
+
+        const [claimed] = yield* toolkit
+          .handle("project_board", {
+            action: "claim_task",
+            labels: ["mcp"],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(claimed?.isFailure).toBe(false);
+        if (claimed && !claimed.isFailure) {
+          const claimResult = claimed.result as {
+            readonly claim?: {
+              readonly task: { readonly id: string };
+              readonly leaseToken: string;
+            } | null;
+          };
+          if (claimResult.claim) {
+            const [done] = yield* toolkit
+              .handle("project_board", {
+                action: "complete_task",
+                taskId: claimResult.claim.task.id,
+                leaseToken: claimResult.claim.leaseToken,
+                resultSummary: "Verified via MCP",
+              })
+              .pipe(Stream.unwrap, Stream.runCollect);
+            expect(done?.isFailure).toBe(false);
+          }
+        }
+
+        const [notified] = yield* toolkit
+          .handle("project_hub", {
+            action: "notify_user",
+            level: "attention",
+            title: "MCP verified",
+            body: "All 4 Project Hub MCP tools passed.",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(notified?.isFailure).toBe(false);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(env),
+      );
+    }),
+);
