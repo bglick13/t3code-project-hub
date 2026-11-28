@@ -17,6 +17,8 @@ export interface MobileAppConfigEnv {
   readonly T3CODE_IOS_PERSONAL_TEAM?: string | undefined;
   readonly T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?: string | undefined;
   readonly T3CODE_MOBILE_UPDATES_ENABLED?: string | undefined;
+  readonly T3CODE_MOBILE_ENABLE_UPDATES?: string | undefined;
+  readonly T3CODE_MOBILE_DISABLE_CLOUD_CONFIG?: string | undefined;
   readonly T3CODE_MOBILE_PERSONAL_OVERLAY?: string | undefined;
   readonly T3CODE_MOBILE_IOS_BUNDLE_ID?: string | undefined;
   readonly T3CODE_MOBILE_APP_NAME?: string | undefined;
@@ -75,6 +77,7 @@ export interface ResolvedMobileAppIdentity {
 export const DEFAULT_APPLE_TEAM_ID = "ARK85ZXQ4Z";
 export const DEFAULT_EXPO_OWNER = "pingdotgg";
 export const DEFAULT_EAS_PROJECT_ID = "d763fcb8-d37c-41ea-a773-b54a0ab4a454";
+export const OFFICIAL_T3_ASC_APP_ID = "6787819824";
 export const DEFAULT_RELYING_PARTY = "clerk.t3.codes";
 export const DEFAULT_HOSTED_APP_HOST = "app.t3.codes";
 export const DEFAULT_MOBILE_VERSION = "2.4.0";
@@ -82,9 +85,29 @@ export const DEFAULT_PERSONAL_HUB_APP_NAME = "Project Hub";
 export const DEFAULT_PERSONAL_HUB_URL_SCHEME = "project-hub";
 export const DEFAULT_PERSONAL_HUB_ICON_PATH = "../../assets/personal-hub/hub-ios-1024.png";
 
+export const MOBILE_CLOUD_CONFIG_ENV_VARS = [
+  "T3CODE_CLERK_PUBLISHABLE_KEY",
+  "T3CODE_CLERK_JWT_TEMPLATE",
+  "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+  "T3CODE_RELAY_URL",
+  "T3CODE_CLOUD_URL",
+  "EXPO_PUBLIC_CLOUD_URL",
+  "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
+  "EXPO_PUBLIC_CLERK_JWT_TEMPLATE",
+  "EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID",
+  "EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID",
+  "EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID",
+  "EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME",
+  "VITE_CLERK_PUBLISHABLE_KEY",
+  "VITE_CLERK_JWT_TEMPLATE",
+  "VITE_CLERK_CLI_OAUTH_CLIENT_ID",
+  "VITE_T3CODE_RELAY_URL",
+] as const;
+
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*$/;
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
+const EAS_PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MARKETING_VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const IOS_BUILD_NUMBER_PATTERN = /^[1-9]\d*$/;
 const ASSOCIATED_DOMAIN_PATTERN =
@@ -101,6 +124,21 @@ const OFFICIAL_T3_BRAND_NAME_PATTERN = /^t3\s*(?:code|connect|tools)\b/i;
 function trimmedOrUndefined(value: string | undefined): string | undefined {
   const trimmed = value?.trim();
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
+}
+
+export function isIconComposerBundlePath(assetPath: string): boolean {
+  return assetPath.trim().toLowerCase().endsWith(".icon");
+}
+
+export function isMobileCloudConfigDisabled(
+  env: Readonly<Record<string, string | undefined>>,
+): boolean {
+  return (
+    parseStrictBooleanEnv(
+      "T3CODE_MOBILE_DISABLE_CLOUD_CONFIG",
+      env.T3CODE_MOBILE_DISABLE_CLOUD_CONFIG,
+    ) === true
+  );
 }
 
 function parseStrictBooleanEnv(name: string, value: string | undefined): boolean | undefined {
@@ -198,16 +236,32 @@ function resolveUpdatesEnabled(
     "T3CODE_MOBILE_UPDATES_ENABLED",
     env.T3CODE_MOBILE_UPDATES_ENABLED,
   );
+  const enableFlag = parseStrictBooleanEnv(
+    "T3CODE_MOBILE_ENABLE_UPDATES",
+    env.T3CODE_MOBILE_ENABLE_UPDATES,
+  );
   const legacyFlag = parseStrictBooleanEnv(
     "T3_MOBILE_UPDATES_ENABLED",
     env.T3_MOBILE_UPDATES_ENABLED,
   );
-  if (primaryFlag !== undefined && legacyFlag !== undefined && primaryFlag !== legacyFlag) {
+  const definedFlags = [
+    ["T3CODE_MOBILE_UPDATES_ENABLED", primaryFlag],
+    ["T3CODE_MOBILE_ENABLE_UPDATES", enableFlag],
+    ["T3_MOBILE_UPDATES_ENABLED", legacyFlag],
+  ].filter((entry): entry is [string, boolean] => entry[1] !== undefined);
+  for (let index = 1; index < definedFlags.length; index += 1) {
+    if (definedFlags[index]![1] !== definedFlags[0]![1]) {
+      throw new Error(
+        `Conflicting values for ${definedFlags[0]![0]} and ${definedFlags[index]![0]}.`,
+      );
+    }
+  }
+  const explicit = definedFlags[0]?.[1];
+  if (explicit === true && isPersonalOverlay && easProjectId === DEFAULT_EAS_PROJECT_ID) {
     throw new Error(
-      "Conflicting values for T3CODE_MOBILE_UPDATES_ENABLED and T3_MOBILE_UPDATES_ENABLED.",
+      `Cannot enable Expo OTA updates in personal overlay mode without a validated personal T3CODE_MOBILE_EAS_PROJECT_ID (refusing official Ping EAS project ${DEFAULT_EAS_PROJECT_ID}).`,
     );
   }
-  const explicit = primaryFlag ?? legacyFlag;
   if (explicit !== undefined) return explicit;
   // Personal TestFlight builds without a dedicated EAS project must not poll upstream Ping OTA channels.
   if (isPersonalOverlay && easProjectId === DEFAULT_EAS_PROJECT_ID) {
@@ -382,6 +436,18 @@ export function resolveMobileAppIdentity(input: {
     "T3CODE_MOBILE_EAS_PROJECT_ID",
     "T3_MOBILE_EAS_PROJECT_ID",
   );
+  if (customEasProjectId.value !== undefined) {
+    if (!EAS_PROJECT_ID_PATTERN.test(customEasProjectId.value)) {
+      throw new Error(
+        `${customEasProjectId.key} must be a valid EAS project UUID (received "${customEasProjectId.value}").`,
+      );
+    }
+    if (isPersonalOverlay && customEasProjectId.value.toLowerCase() === DEFAULT_EAS_PROJECT_ID) {
+      throw new Error(
+        `${customEasProjectId.key} cannot target official Ping EAS project "${DEFAULT_EAS_PROJECT_ID}" in personal overlay mode.`,
+      );
+    }
+  }
   const easProjectId = customEasProjectId.value ?? DEFAULT_EAS_PROJECT_ID;
 
   const isCustomIdentity =
@@ -453,8 +519,21 @@ export function resolveMobileAppIdentity(input: {
     }
   }
 
+  if (
+    customSplashIconPath.value !== undefined &&
+    isIconComposerBundlePath(customSplashIconPath.value)
+  ) {
+    throw new Error(
+      `${customSplashIconPath.key} must be a raster image (such as a .png), not an Apple Icon Composer .icon bundle ("${customSplashIconPath.value}").`,
+    );
+  }
+
   const defaultOverlayIcon = isPersonalOverlay ? DEFAULT_PERSONAL_HUB_ICON_PATH : undefined;
-  const appIcon = customIconPath.value ?? defaultOverlayIcon ?? input.variant.assets?.appIcon;
+  const customRasterIconPath =
+    customIconPath.value !== undefined && !isIconComposerBundlePath(customIconPath.value)
+      ? customIconPath.value
+      : undefined;
+  const appIcon = customRasterIconPath ?? defaultOverlayIcon ?? input.variant.assets?.appIcon;
   const iosIcon =
     customIosIconPath.value ??
     customIconPath.value ??
@@ -462,12 +541,12 @@ export function resolveMobileAppIdentity(input: {
     input.variant.assets?.iosIcon;
   const splashIcon =
     customSplashIconPath.value ??
-    customIconPath.value ??
+    customRasterIconPath ??
     defaultOverlayIcon ??
     input.variant.assets?.splashIcon;
   const androidAdaptiveForeground =
     customAdaptiveIconPath.value ??
-    customIconPath.value ??
+    customRasterIconPath ??
     defaultOverlayIcon ??
     input.variant.assets?.androidAdaptiveForeground;
 

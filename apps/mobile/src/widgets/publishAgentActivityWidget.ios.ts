@@ -1,10 +1,12 @@
 import { requireOptionalNativeModule } from "expo";
+import Constants from "expo-constants";
 
 import { m, type MessageResolver } from "../i18n/messages";
 import {
   agentActivityWidgetTimeline,
   type AgentActivityWidgetSource,
 } from "./agentActivityWidgetTimeline";
+import { resolveWidgetAppIdentity } from "./widgetAppIdentity";
 
 let last: { readonly source: AgentActivityWidgetSource; readonly publishedAt: number } | null =
   null;
@@ -30,5 +32,12 @@ async function updateTimeline(
 ) {
   if (!requireOptionalNativeModule("ExpoWidgets")) return;
   const { default: widget } = await import("./AgentActivityWidget");
-  widget.updateTimeline(agentActivityWidgetTimeline(source, publishedAt, resolve));
+  widget.updateTimeline(
+    agentActivityWidgetTimeline(
+      source,
+      publishedAt,
+      resolve,
+      resolveWidgetAppIdentity(Constants.expoConfig),
+    ),
+  );
 }

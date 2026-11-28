@@ -32,6 +32,7 @@ import type { SettingsPageTarget } from "./components/settings-page-targets";
 import { useSettingsEnvironmentMenu } from "./components/SettingsEnvironmentFilterHeader";
 import { useSettingsEnvironmentFilter } from "./settings-environment-filter";
 import { filterSettingsSections } from "./settings-search";
+import { buildSettingsConnectionRows } from "./SettingsRouteScreen.logic";
 import { usePaneRole } from "../../components/ui/Pane";
 import { useGT, useMessages } from "gt-react-native";
 
@@ -123,23 +124,20 @@ function ConfiguredSettingsRouteScreen() {
 
   return (
     <SettingsList
-      connections={[
-        {
-          id: "account",
-          icon: "person.crop.circle",
-          label: gt("T3 Account"),
+      connections={buildSettingsConnectionRows({
+        cloudConfigured: true,
+        environmentCount: Object.keys(savedConnectionsById).length,
+        labels: {
+          account: gt("T3 Account"),
+          environments: gt("Environments"),
+          notifications: gt("Notifications"),
+        },
+        account: {
           value: accountLabel,
           disabled: !isLoaded,
           onPress: () => navigation.navigate("SettingsAuth"),
         },
-        environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length),
-        {
-          id: "SettingsNotifications",
-          icon: "bell.badge",
-          label: gt("Notifications"),
-          target: "SettingsNotifications",
-        },
-      ]}
+      })}
     />
   );
 }
@@ -149,20 +147,16 @@ function LocalSettingsRouteScreen() {
   const { savedConnectionsById } = useSavedRemoteConnections();
   return (
     <SettingsList
-      connections={[environmentsRow(gt("Environments"), Object.keys(savedConnectionsById).length)]}
+      connections={buildSettingsConnectionRows({
+        cloudConfigured: false,
+        environmentCount: Object.keys(savedConnectionsById).length,
+        labels: {
+          environments: gt("Environments"),
+          notifications: gt("Notifications"),
+        },
+      })}
     />
   );
-}
-
-function environmentsRow(label: string, count: number): SettingsListRow {
-  return {
-    id: "SettingsEnvironments",
-    icon: "desktopcomputer",
-    label,
-    value: `${count}`,
-    valuePosition: "trailing",
-    target: "SettingsEnvironments",
-  };
 }
 
 function SettingsList(props: { readonly connections: readonly SettingsListRow[] }) {

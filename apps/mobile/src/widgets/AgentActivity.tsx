@@ -65,6 +65,9 @@ export interface AgentActivityText {
 
 export interface AgentActivityProps {
   readonly text?: AgentActivityText;
+  readonly urlScheme?: string;
+  readonly appName?: string;
+  readonly showBrandLogo?: boolean;
   readonly title: string;
   readonly subtitle: string;
   readonly activeCount: number;
@@ -174,11 +177,13 @@ function AgentActivity(
   const showCompactGlyph = !attentionRow && !failedRow && !allDone && !environment.isStale;
   const summary = attentionSuffix || activeLabel;
 
-  // Widget taps target the containing app, so its production scheme is safe in every build.
+  // Widget taps target the containing app's configured URL scheme so personal coexistence builds open themselves.
+  const urlScheme = props.urlScheme?.trim() || "t3code";
+  const showBrandLogo = props.showBrandLogo !== false;
   const deepLinkRow = attentionRow ?? row0;
   const deepLink =
     deepLinkRow && deepLinkRow.deepLink.startsWith("/") && !deepLinkRow.deepLink.startsWith("//")
-      ? `t3code://${deepLinkRow.deepLink.slice(1)}`
+      ? `${urlScheme}://${deepLinkRow.deepLink.slice(1)}`
       : null;
   const linkModifiers = deepLink ? [widgetURL(deepLink)] : [];
 
@@ -253,9 +258,17 @@ function AgentActivity(
   // inherits.
   const renderLogo = (height: number, color: Foreground, modifiers: typeof linkModifiers = []) => (
     <HStack
-      modifiers={[frame({ width: height * 1.5, height }), foregroundStyle(color), ...modifiers]}
+      modifiers={[
+        frame({ width: showBrandLogo ? height * 1.5 : height, height }),
+        foregroundStyle(color),
+        ...modifiers,
+      ]}
     >
-      <Image assetName="T3Mark" modifiers={[resizable()]} />
+      {showBrandLogo ? (
+        <Image assetName="T3Mark" modifiers={[resizable()]} />
+      ) : (
+        <Image systemName="square.grid.2x2.fill" modifiers={[resizable()]} />
+      )}
     </HStack>
   );
 
