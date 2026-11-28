@@ -10,9 +10,11 @@ import {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Hex from "effect/encoding/Hex";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
@@ -1711,7 +1713,8 @@ it.effect(
 
         // Phase B: Boot a brand-new ProjectDreamService layer against the seeded SQLite DB.
         // Startup recovery runs inside ProjectDreamService.layer construction and MUST succeed
-        // without throwing a TDZ ReferenceError, rolling back both partial writes & cleaning stray .tmp-*.
+        // without throwing a TDZ ReferenceError, rolling back both partial writes while leaving
+        // unowned stray .tmp-* files untouched (only owned temp handles are unlinked by FD+dev/ino).
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
           const fs = yield* FileSystem.FileSystem;
@@ -1726,8 +1729,12 @@ it.effect(
             Exit.isFailure(yield* Effect.exit(memory.read(projectId, "topics/crashed-partial.md"))),
           ).toBe(true);
 
-          const dirEntries = yield* fs.readDirectory(db.memoryDir(projectId));
-          expect(dirEntries.some((name) => name.includes(".tmp-"))).toBe(false);
+          const unownedStrayTempPath = path.join(
+            db.memoryDir(projectId),
+            ".MEMORY.md.tmp-orphaned-crash",
+          );
+          expect(yield* fs.readFileString(unownedStrayTempPath)).toBe("# stray temp file\n");
+          yield* fs.remove(unownedStrayTempPath, { force: true });
 
           const runs = yield* dreams.listRuns(projectId);
           expect(runs[0]?.id).toBe("crashed-partial-run");
@@ -2155,12 +2162,12 @@ it.effect(
             false,
           );
 
-          // Stray temp file MUST be deleted!
+          // Unowned stray temp file MUST NOT be unlinked by name during orphan sweep!
           expect(
-            (yield* fs.readDirectory(db.memoryDir(projectPostCommit))).some((name) =>
-              name.includes(".tmp-"),
+            yield* fs.readFileString(
+              path.join(db.memoryDir(projectPostCommit), ".MEMORY.md.tmp-post-commit-crash"),
             ),
-          ).toBe(false);
+          ).toBe("stray temp");
 
           // Symlink target outside memoryDir MUST remain completely untouched!
           expect(yield* fs.readFileString(externalTargetPath)).toBe("# Outside secret\n");
@@ -2312,7 +2319,8 @@ it.effect(
           expect(yield* fs.exists(path.join(db.memoryDir(projectId), "topics"))).toBe(false);
           expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decisionsBefore);
 
-          // Direct reconcileProjectDisk also deletes nested orphan files + stray .restore-* files + empty dirs.
+          // Direct reconcileProjectDisk deletes nested orphan files + empty dirs while leaving
+          // unowned .restore-* / .tmp-* temp files untouched.
           const nestedDir = path.join(db.memoryDir(projectId), "topics", "nested", "deep");
           yield* fs.makeDirectory(nestedDir, { recursive: true });
           yield* fs.writeFileString(path.join(nestedDir, "stray-orphan.md"), "# orphan\n");
@@ -2326,8 +2334,10 @@ it.effect(
           expect(yield* fs.exists(path.join(nestedDir, "stray-orphan.md"))).toBe(false);
           expect(yield* fs.exists(path.join(db.memoryDir(projectId), "topics"))).toBe(false);
           expect(
-            yield* fs.exists(path.join(db.memoryDir(projectId), ".decisions.md.restore-999")),
-          ).toBe(false);
+            yield* fs.readFileString(
+              path.join(db.memoryDir(projectId), ".decisions.md.restore-999"),
+            ),
+          ).toBe("# stray restore\n");
           expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decisionsBefore);
         }).pipe(Effect.provide(buildStack(false)));
       }),
@@ -4066,6 +4076,488 @@ it.effect(
           expect(afterIdentical.summary).toBe("Clean summary");
           expect(afterIdentical.pinned).toBe(true);
         }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-9 Finding #1: triggerDream end-to-end preserves pre-existing EEXIST and replaced temp files across persistFailure -> reconcileProjectDisk with pinned temp FD",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r9-temp-pin-",
+        });
+        const projectId = ProjectId.make("proj-r9-temp-pin");
+
+        const queuedUuids: Array<string> = [];
+        let armTempReplaceForFile: string | null = null;
+        let replacementSentinel = "";
+        let replacedTempPath: string | null = null;
+        let replacedTempIno: bigint | null = null;
+        let replaceCount = 0;
+        let replacedTempLstatCalls = 0;
+        const attemptedReplacedRenames: Array<string> = [];
+        const attemptedReplacedRemoves: Array<string> = [];
+        const attemptedEexistRemoves: Array<string> = [];
+        let protectedEexistPath: string | null = null;
+
+        const deterministicRandomLayer = Layer.effect(
+          SecureRandom.SecureRandom,
+          Effect.gen(function* () {
+            const realRandom = yield* SecureRandom.SecureRandom;
+            return {
+              ...realRandom,
+              uuidV4: () => {
+                const next = queuedUuids.shift();
+                return next !== undefined ? Effect.succeed(next) : realRandom.uuidV4();
+              },
+            };
+          }),
+        ).pipe(Layer.provide(NodeCrypto.layer));
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              lstat: (targetPath: string) => {
+                if (
+                  armTempReplaceForFile !== null &&
+                  path.basename(targetPath).startsWith(`.${armTempReplaceForFile}.tmp-`)
+                ) {
+                  const sentinel = replacementSentinel;
+                  armTempReplaceForFile = null;
+                  return Effect.gen(function* () {
+                    const origInfo = yield* realFs.lstat(targetPath);
+                    // Unlink the staged temp path and immediately create a fresh regular file at
+                    // the EXACT same path. Because the staged FileHandle stays OPEN and pinned in
+                    // the kernel inode table, the filesystem cannot recycle origInfo.ino.
+                    yield* realFs.remove(targetPath, { force: true });
+                    yield* realFs.writeFileString(targetPath, sentinel);
+                    const replacedInfo = yield* realFs.lstat(targetPath);
+                    expect(replacedInfo.type).toBe("File");
+                    expect(replacedInfo.ino).not.toEqual(origInfo.ino);
+                    replacedTempPath = targetPath;
+                    replacedTempIno =
+                      replacedInfo.ino._tag === "Some" ? replacedInfo.ino.value : null;
+                    replacedTempLstatCalls = 1;
+                    replaceCount += 1;
+                    return replacedInfo;
+                  });
+                }
+                if (replacedTempPath !== null && targetPath === replacedTempPath) {
+                  replacedTempLstatCalls += 1;
+                }
+                return realFs.lstat(targetPath);
+              },
+              rename: (oldPath: string, newPath: string) => {
+                if (replacedTempPath !== null && oldPath === replacedTempPath) {
+                  attemptedReplacedRenames.push(oldPath);
+                }
+                return realFs.rename(oldPath, newPath);
+              },
+              remove: (...args: Parameters<FileSystem.FileSystem["remove"]>) => {
+                const [targetPath] = args;
+                if (replacedTempPath !== null && targetPath === replacedTempPath) {
+                  attemptedReplacedRemoves.push(targetPath);
+                }
+                if (protectedEexistPath !== null && targetPath === protectedEexistPath) {
+                  attemptedEexistRemoves.push(targetPath);
+                }
+                return realFs.remove(...args);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update MEMORY.md then decisions.md during dream",
+              updates: [
+                {
+                  relPath: "MEMORY.md",
+                  content: "# Dream updated MEMORY.md\n",
+                  summary: "Dream memory index",
+                  pinned: true,
+                },
+                {
+                  relPath: "decisions.md",
+                  content: "# Dream updated decisions.md\n",
+                  summary: "Dream decisions summary",
+                  pinned: false,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer, deterministicRandomLayer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const memoryRoot = db.memoryDir(projectId);
+          const memBefore = yield* memory.read(projectId, "MEMORY.md");
+          const decBefore = yield* memory.read(projectId, "decisions.md");
+
+          // 1. Pre-existing file at the 2nd Dream write's staged temp path causes EEXIST during
+          //    triggerDream -> persistFailure rolls back MEMORY.md AND runs reconcileProjectDisk ->
+          //    pre-existing temp file MUST survive completely untouched!
+          const dreamRunUuid1 = "aaaaaaaa-aaaa-4aaa-8aaa-aaaaaaaaaaa1";
+          const firstWriteUuid1 = "bbbbbbbb-bbbb-4bbb-8bbb-bbbbbbbbbbb1";
+          const eexistWriteUuid = "cccccccc-cccc-4ccc-8ccc-ccccccccccc1";
+          const eexistTempPath = path.join(memoryRoot, `.decisions.md.tmp-${eexistWriteUuid}`);
+          const eexistSentinel = "# Pre-existing EEXIST file during triggerDream (MUST SURVIVE)\n";
+          yield* nodeFs.writeFileString(eexistTempPath, eexistSentinel);
+          protectedEexistPath = eexistTempPath;
+          queuedUuids.push(dreamRunUuid1, firstWriteUuid1, eexistWriteUuid);
+
+          const eexistDream = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(eexistDream.status).toBe("failed");
+          expect(eexistDream.revisions).toEqual([]);
+          expect(attemptedEexistRemoves).toEqual([]);
+          expect(yield* nodeFs.readFileString(eexistTempPath)).toBe(eexistSentinel);
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memBefore.content);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decBefore.content);
+
+          // Also verify dotted and non-dotted temp file patterns survive direct reconcileProjectDisk.
+          const dottedTmpPath = path.join(memoryRoot, ".decisions.md.tmp.external");
+          const plainTmpPath = path.join(memoryRoot, "decisions.md.tmp-external");
+          yield* nodeFs.writeFileString(dottedTmpPath, "# dotted temp\n");
+          yield* nodeFs.writeFileString(plainTmpPath, "# plain temp\n");
+          yield* memory.reconcileProjectDisk(projectId);
+          expect(yield* nodeFs.readFileString(eexistTempPath)).toBe(eexistSentinel);
+          expect(yield* nodeFs.readFileString(dottedTmpPath)).toBe("# dotted temp\n");
+          expect(yield* nodeFs.readFileString(plainTmpPath)).toBe("# plain temp\n");
+          protectedEexistPath = null;
+          yield* nodeFs.remove(eexistTempPath, { force: true });
+          yield* nodeFs.remove(dottedTmpPath, { force: true });
+          yield* nodeFs.remove(plainTmpPath, { force: true });
+
+          // 2. Staged temp file replaced by a different regular file under the same parent during
+          //    triggerDream -> rejected by pre-rename validation AND guarded safeRemoveTempFile ->
+          //    persistFailure rolls back both files AND runs reconcileProjectDisk ->
+          //    replacement regular file MUST survive completely untouched!
+          replacementSentinel = "# Replaced temp file during triggerDream (MUST SURVIVE)\n";
+          armTempReplaceForFile = "decisions.md";
+
+          const replacedDream = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(replacedDream.status).toBe("failed");
+          expect(replacedDream.errorMessage).toContain("memory.commitFile");
+          expect(replacedDream.revisions).toEqual([]);
+          expect(replaceCount).toBe(1);
+          expect(replacedTempLstatCalls).toBeGreaterThanOrEqual(2);
+          expect(attemptedReplacedRenames).toEqual([]);
+          expect(attemptedReplacedRemoves).toEqual([]);
+          expect(replacedTempPath).not.toBeNull();
+          expect(yield* nodeFs.readFileString(replacedTempPath!)).toBe(replacementSentinel);
+          const postReplaceInfo = yield* nodeFs.lstat(replacedTempPath!);
+          expect(postReplaceInfo.ino._tag === "Some" ? postReplaceInfo.ino.value : null).toBe(
+            replacedTempIno,
+          );
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memBefore.content);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decBefore.content);
+          expect(yield* nodeFs.readFileString(path.join(memoryRoot, "decisions.md"))).toBe(
+            decBefore.content,
+          );
+          yield* nodeFs.remove(replacedTempPath!, { force: true });
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-9 Finding #2: legacy pre-v3 T-206 transfer import restores exact pre-Dream summary and pinned on both revertDreamRun and rollbackPartialDreamWrites",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sourceRoot = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r9-prev3-src-",
+        });
+        const destRoot = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r9-prev3-dst-",
+        });
+        const sourceProjectId = ProjectId.make("proj-r9-prev3-src");
+        const destProjectId = ProjectId.make("proj-r9-prev3-dst");
+
+        let failSecondDreamRename = false;
+        const buildTargetStack = () => {
+          const faultFs = Layer.effect(
+            FileSystem.FileSystem,
+            Effect.gen(function* () {
+              const realFs = yield* FileSystem.FileSystem;
+              return {
+                ...realFs,
+                rename: (oldPath: string, newPath: string) => {
+                  if (failSecondDreamRename && newPath.endsWith("legacy-empty.md")) {
+                    failSecondDreamRename = false;
+                    return Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "rename",
+                        pathOrDescriptor: newPath,
+                        description: "simulated partial dream rename failure on 2nd file",
+                      }),
+                    );
+                  }
+                  return realFs.rename(oldPath, newPath);
+                },
+              } satisfies FileSystem.FileSystem;
+            }),
+          );
+          const baseFs = Layer.mergeAll(
+            NodeServices.layer,
+            faultFs.pipe(Layer.provide(NodeServices.layer)),
+          );
+          const dbLayer = ProjectHubDb.layerAtDir(destRoot);
+          const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+          const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+          const core = Layer.mergeAll(
+            ProjectMemoryService.layer,
+            ProjectArtifactService.layer,
+            ProjectBoardService.layer,
+            ProjectTimerService.layer,
+            ProjectOutboxService.layer,
+            ProjectHubTransferService.layer,
+          ).pipe(Layer.provideMerge(inboxLayer));
+          const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Dream flips summary and pinned on imported pre-v3 files",
+                updates: [
+                  {
+                    relPath: "decisions.md",
+                    content: "# Dream Overwritten Decisions\n",
+                    summary: "Dream overwritten summary",
+                    pinned: false,
+                  },
+                  {
+                    relPath: "topics/legacy-empty.md",
+                    content: "# Dream Overwritten Empty-Summary Topic\n",
+                    summary: "Dream added summary",
+                    pinned: true,
+                  },
+                ],
+              }),
+          });
+          const dreamLayer = ProjectDreamService.layer.pipe(
+            Layer.provide(execLayer),
+            Layer.provideMerge(core),
+          );
+          const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+            Layer.provideMerge(dreamLayer),
+          );
+          return ProjectHubService.layer.pipe(
+            Layer.provideMerge(rotationLayer),
+            Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+          );
+        };
+
+        // Step 1: Seed a source hub and export a T-206 bundle, then strip summary/pinned from
+        // payload.memoryRevisions (and recompute canonical bundleSha256) to produce an authentic
+        // legacy pre-v3 T-206 transfer bundle.
+        const legacyPreV3Bundle = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const digester = yield* Digest.Digest;
+
+          yield* hub.enable({ projectId: sourceProjectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId: sourceProjectId,
+            relPath: "decisions.md",
+            content: "# Original Pre-v3 Decisions\nKeep summary and pinned=true.\n",
+            summary: "Original pre-v3 decision summary",
+            pinned: true,
+            actorKind: "user",
+          });
+          yield* memory.write({
+            projectId: sourceProjectId,
+            relPath: "topics/legacy-empty.md",
+            content: "# Original Pre-v3 Empty Summary Topic\n",
+            summary: "",
+            pinned: false,
+            actorKind: "user",
+          });
+
+          const rawBundle = yield* hub.exportBundle(sourceProjectId);
+          const preV3Payload = {
+            ...rawBundle.payload,
+            memoryRevisions: rawBundle.payload.memoryRevisions.map(
+              ({ summary: _s, pinned: _p, ...rest }) => rest,
+            ),
+          };
+          const envelope = {
+            formatVersion: rawBundle.formatVersion,
+            exportedAt: rawBundle.exportedAt,
+            sourceProjectId: rawBundle.sourceProjectId,
+            payload: preV3Payload,
+          };
+          const digest = yield* digester.digest(
+            Digest.sha256,
+            new TextEncoder().encode(ProjectHubTransferService.canonicalJsonStringify(envelope)),
+          );
+          return {
+            ...envelope,
+            bundleSha256: Hex.encode(digest),
+          };
+        }).pipe(
+          Effect.provide(
+            ProjectHubLayer.layerTest(sourceRoot).pipe(
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        );
+
+        // Step 2: Import the legacy pre-v3 bundle into destination DB, confirm hub_memory_revisions
+        // has summary=NULL and pinned=NULL while hub_memory_files retains committed summary/pinned,
+        // then verify BOTH explicit revertDreamRun AND partial-write rollback restore exact metadata.
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.importBundle(destProjectId, legacyPreV3Bundle);
+
+          const importedDec = yield* memory.read(destProjectId, "decisions.md");
+          const importedTopic = yield* memory.read(destProjectId, "topics/legacy-empty.md");
+          expect(importedDec.summary).toBe("Original pre-v3 decision summary");
+          expect(importedDec.pinned).toBe(true);
+          expect(importedTopic.summary).toBe("");
+          expect(importedTopic.pinned).toBe(false);
+
+          const importedRevMeta = yield* db.sql<{
+            readonly rel_path: string;
+            readonly summary: string | null;
+            readonly pinned: number | null;
+          }>`
+            SELECT rel_path, summary, pinned FROM hub_memory_revisions
+            WHERE project_id = ${destProjectId}
+              AND rel_path IN ('decisions.md', 'topics/legacy-empty.md')
+          `;
+          expect(importedRevMeta.length).toBeGreaterThanOrEqual(2);
+          for (const row of importedRevMeta) {
+            expect(row.summary).toBeNull();
+            expect(row.pinned).toBeNull();
+          }
+
+          // Case A: Partial-write rollback (rollbackPartialDreamWrites) when 2nd Dream file fails
+          // rename MUST restore decisions.md's exact pre-Dream summary and pinned=true!
+          failSecondDreamRename = true;
+          const failedRun = yield* dreams.triggerDream({
+            projectId: destProjectId,
+            trigger: "manual",
+          });
+          expect(failedRun.status).toBe("failed");
+          expect(failedRun.revisions).toEqual([]);
+
+          const decAfterRollback = yield* memory.read(destProjectId, "decisions.md");
+          const topicAfterRollback = yield* memory.read(destProjectId, "topics/legacy-empty.md");
+          expect(decAfterRollback.content).toBe(importedDec.content);
+          expect(decAfterRollback.summary).toBe("Original pre-v3 decision summary");
+          expect(decAfterRollback.pinned).toBe(true);
+          expect(topicAfterRollback.content).toBe(importedTopic.content);
+          expect(topicAfterRollback.summary).toBe("");
+          expect(topicAfterRollback.pinned).toBe(false);
+
+          // Reset the latest revision rows back to NULL summary/pinned to exercise Case B directly
+          // against pre-v3 NULL revision rows as well!
+          yield* db.sql`
+            UPDATE hub_memory_revisions
+            SET summary = NULL, pinned = NULL
+            WHERE project_id = ${destProjectId}
+              AND rel_path IN ('decisions.md', 'topics/legacy-empty.md')
+          `;
+
+          // Case B: Successful Dream modifies BOTH files' summary and pinned, persists
+          // beforeSummary & beforePinned in revisions_json, and explicit revertDreamRun restores
+          // exact pre-Dream summary and pinned on BOTH files!
+          const dreamRun = yield* dreams.triggerDream({
+            projectId: destProjectId,
+            trigger: "manual",
+          });
+          expect(dreamRun.status).toBe("completed");
+          expect(dreamRun.revisions).toHaveLength(2);
+          const decRevEntry = dreamRun.revisions.find((r) => r.relPath === "decisions.md");
+          const topicRevEntry = dreamRun.revisions.find(
+            (r) => r.relPath === "topics/legacy-empty.md",
+          );
+          expect(decRevEntry?.beforeSummary).toBe("Original pre-v3 decision summary");
+          expect(decRevEntry?.beforePinned).toBe(true);
+          expect(topicRevEntry?.beforeSummary).toBe("");
+          expect(topicRevEntry?.beforePinned).toBe(false);
+
+          const decDuringDream = yield* memory.read(destProjectId, "decisions.md");
+          const topicDuringDream = yield* memory.read(destProjectId, "topics/legacy-empty.md");
+          expect(decDuringDream.summary).toBe("Dream overwritten summary");
+          expect(decDuringDream.pinned).toBe(false);
+          expect(topicDuringDream.summary).toBe("Dream added summary");
+          expect(topicDuringDream.pinned).toBe(true);
+
+          const reverted = yield* dreams.revertDreamRun({
+            projectId: destProjectId,
+            dreamRunId: dreamRun.id,
+          });
+          expect(reverted.status).toBe("reverted");
+
+          const decAfterRevert = yield* memory.read(destProjectId, "decisions.md");
+          const topicAfterRevert = yield* memory.read(destProjectId, "topics/legacy-empty.md");
+          expect(decAfterRevert.content).toBe(importedDec.content);
+          expect(decAfterRevert.summary).toBe("Original pre-v3 decision summary");
+          expect(decAfterRevert.pinned).toBe(true);
+          expect(topicAfterRevert.content).toBe(importedTopic.content);
+          expect(topicAfterRevert.summary).toBe("");
+          expect(topicAfterRevert.pinned).toBe(false);
+          expect(
+            yield* nodeFs.readFileString(path.join(db.memoryDir(destProjectId), "decisions.md")),
+          ).toBe(importedDec.content);
+          expect(
+            yield* nodeFs.readFileString(
+              path.join(db.memoryDir(destProjectId), "topics/legacy-empty.md"),
+            ),
+          ).toBe(importedTopic.content);
+        }).pipe(Effect.provide(buildTargetStack()));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );

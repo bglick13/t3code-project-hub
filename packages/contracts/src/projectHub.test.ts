@@ -77,7 +77,7 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(decoded.rotationConfig).toEqual(customRotation);
   });
 
-  it("decodes legacy, v8, and v9 ProjectDreamRunRevision entries with optional beforeRevisionId and beforeSha256", () => {
+  it("decodes legacy, v8, v9, and v10 ProjectDreamRunRevision entries with optional before metadata fields", () => {
     const legacy = decodeProjectDreamRunRevision({
       relPath: "decisions.md",
       revisionId: "rev-1",
@@ -86,6 +86,8 @@ describe("ProjectHubConfig wire compatibility", () => {
     });
     expect(legacy.beforeRevisionId).toBeUndefined();
     expect(legacy.beforeSha256).toBeUndefined();
+    expect(legacy.beforeSummary).toBeUndefined();
+    expect(legacy.beforePinned).toBeUndefined();
 
     const withShaOnly = decodeProjectDreamRunRevision({
       relPath: "decisions.md",
@@ -96,6 +98,8 @@ describe("ProjectHubConfig wire compatibility", () => {
     });
     expect(withShaOnly.beforeRevisionId).toBeUndefined();
     expect(withShaOnly.beforeSha256).toBe("a".repeat(64));
+    expect(withShaOnly.beforeSummary).toBeUndefined();
+    expect(withShaOnly.beforePinned).toBeUndefined();
 
     const withRevisionId = decodeProjectDreamRunRevision({
       relPath: "decisions.md",
@@ -107,16 +111,48 @@ describe("ProjectHubConfig wire compatibility", () => {
     });
     expect(withRevisionId.beforeRevisionId).toBe("rev-before-3");
     expect(withRevisionId.beforeSha256).toBe("b".repeat(64));
+    expect(withRevisionId.beforeSummary).toBeUndefined();
+    expect(withRevisionId.beforePinned).toBeUndefined();
 
-    const withNullBeforeRevisionId = decodeProjectDreamRunRevision({
-      relPath: "topics/new.md",
+    const withBeforeMetadata = decodeProjectDreamRunRevision({
+      relPath: "decisions.md",
       revisionId: "rev-4",
+      beforeRevision: 4,
+      beforeRevisionId: "rev-before-4",
+      beforeSha256: "c".repeat(64),
+      beforeSummary: "Original pre-v3 summary",
+      beforePinned: true,
+      afterRevision: 5,
+    });
+    expect(withBeforeMetadata.beforeSummary).toBe("Original pre-v3 summary");
+    expect(withBeforeMetadata.beforePinned).toBe(true);
+
+    const withEmptyAndFalseMetadata = decodeProjectDreamRunRevision({
+      relPath: "notes.md",
+      revisionId: "rev-5",
+      beforeRevision: 1,
+      beforeRevisionId: "rev-before-5",
+      beforeSha256: "d".repeat(64),
+      beforeSummary: "",
+      beforePinned: false,
+      afterRevision: 2,
+    });
+    expect(withEmptyAndFalseMetadata.beforeSummary).toBe("");
+    expect(withEmptyAndFalseMetadata.beforePinned).toBe(false);
+
+    const withNullBeforeFields = decodeProjectDreamRunRevision({
+      relPath: "topics/new.md",
+      revisionId: "rev-6",
       beforeRevision: null,
       beforeRevisionId: null,
       beforeSha256: null,
+      beforeSummary: null,
+      beforePinned: null,
       afterRevision: 1,
     });
-    expect(withNullBeforeRevisionId.beforeRevisionId).toBeNull();
-    expect(withNullBeforeRevisionId.beforeSha256).toBeNull();
+    expect(withNullBeforeFields.beforeRevisionId).toBeNull();
+    expect(withNullBeforeFields.beforeSha256).toBeNull();
+    expect(withNullBeforeFields.beforeSummary).toBeNull();
+    expect(withNullBeforeFields.beforePinned).toBeNull();
   });
 });
