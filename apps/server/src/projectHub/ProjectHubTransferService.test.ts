@@ -572,6 +572,7 @@ it.effect(
         // Part A: Fail ONLY the staged rename (stagingDir -> targetDir) AFTER backup succeeded!
         let failStagingSwap = true;
         let failBackupRestore = false;
+        let failPublishMarker = false;
         let lastWrittenImportState: string | null = null;
         const importStateEvents: Array<string> = [];
         const faultInjectedFsLayer = Layer.succeed(
@@ -579,22 +580,22 @@ it.effect(
           FileSystem.FileSystem.of({
             ...fs,
             writeFileString: (targetPath, content, options) => {
-              if (targetPath.includes(".import-state-")) {
+              if (targetPath.includes(".import-state-") && targetPath.endsWith(".json.tmp")) {
                 lastWrittenImportState = content;
-                importStateEvents.push("writeState");
+                importStateEvents.push("writeTmp");
               }
               return fs.writeFileString(targetPath, content, options);
             },
             open: (targetPath, options) =>
               fs.open(targetPath, options).pipe(
                 Effect.map((file) =>
-                  targetPath.includes(".import-state-")
+                  targetPath.includes(".import-state-") && targetPath.endsWith(".json.tmp")
                     ? {
                         ...file,
                         sync: file.sync.pipe(
                           Effect.tap(() =>
                             Effect.sync(() => {
-                              importStateEvents.push("fsyncState");
+                              importStateEvents.push("fsyncTmp");
                             }),
                           ),
                         ),
@@ -603,8 +604,34 @@ it.effect(
                 ),
               ),
             rename: (oldPath, newPath) => {
-              if (oldPath.includes(".import-staging-") || newPath.includes(".import-backup-")) {
-                importStateEvents.push("rename");
+              if (
+                oldPath.includes(".import-state-") &&
+                oldPath.endsWith(".json.tmp") &&
+                newPath.includes(".import-state-") &&
+                newPath.endsWith(".json")
+              ) {
+                importStateEvents.push("renameToMarker");
+                if (failPublishMarker) {
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "PermissionDenied",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: newPath,
+                      description: "injected marker publish rename failure",
+                    }),
+                  );
+                }
+              } else if (
+                newPath.includes(".import-backup-") &&
+                path.resolve(oldPath) === path.resolve(originalTargetDir)
+              ) {
+                importStateEvents.push("renameTargetDir");
+              } else if (
+                oldPath.includes(".import-staging-") &&
+                path.resolve(newPath) === path.resolve(originalTargetDir)
+              ) {
+                importStateEvents.push("renameStagingToTarget");
               }
               if (
                 failStagingSwap &&
@@ -741,18 +768,44 @@ it.effect(
           expect(preCommitConfig?.updatedAt).not.toBe(parsedUncommittedState.expectedUpdatedAt);
           expect(parsedUncommittedState.priorUpdatedAt).toBe(preCommitConfig?.updatedAt ?? null);
 
-          // Manually restore backup and clean up marker, then run a successful overwrite import
-          // and verify committed hub_projects.updated_at === state.expectedUpdatedAt,
-          // hadExistingTargetDir === true, and fsyncState ran BEFORE the first rename!
+          // Manually restore backup and clean up marker. First verify that a failure while
+          // publishing .import-state-*.json.tmp -> .import-state-*.json cleans up the .tmp and
+          // staging dirs without touching original targetDir.
           yield* fs.rename(parsedUncommittedState.backupDir, parsedUncommittedState.targetDir);
           yield* fs.remove(path.join(destRoot, "projects", stateFileName!), { force: true });
           failStagingSwap = false;
           failBackupRestore = false;
+          failPublishMarker = true;
+          importStateEvents.length = 0;
+
+          const publishFailExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, bundle, { overwrite: true }),
+          );
+          const publishError = expectFailureError(publishFailExit) as ProjectHubStorageError;
+          expect(publishError._tag).toBe("ProjectHubStorageError");
+          expect(publishError.operation).toBe("transfer.import.publishState");
+          expect(importStateEvents).toEqual(["writeTmp", "fsyncTmp", "renameToMarker"]);
+          expect((yield* memory.read(destProjectId, "keep-me.md")).content).toBe(
+            "CRITICAL ORIGINAL MEMORY",
+          );
+          const afterPublishFailEntries = yield* fs.readDirectory(path.join(destRoot, "projects"));
+          expect(afterPublishFailEntries.some((entry) => entry.startsWith(".import-"))).toBe(false);
+
+          // Now run a successful overwrite import and verify strict ordering:
+          // writeTmp -> fsyncTmp -> renameToMarker -> renameTargetDir -> renameStagingToTarget,
+          // and committed hub_projects.updated_at === state.expectedUpdatedAt.
+          failPublishMarker = false;
           lastWrittenImportState = null;
           importStateEvents.length = 0;
 
           yield* transfer.importProjectHubBundle(destProjectId, bundle, { overwrite: true });
-          expect(importStateEvents.slice(0, 3)).toEqual(["writeState", "fsyncState", "rename"]);
+          expect(importStateEvents).toEqual([
+            "writeTmp",
+            "fsyncTmp",
+            "renameToMarker",
+            "renameTargetDir",
+            "renameStagingToTarget",
+          ]);
           expect(lastWrittenImportState).not.toBeNull();
           const parsedCommittedState = JSON.parse(lastWrittenImportState!) as {
             phase: string;
@@ -771,7 +824,8 @@ it.effect(
         }).pipe(Effect.provide(buildFaultEnv()));
 
         // Part C: First-time import into a fresh project records hadExistingTargetDir === false
-        // and priorUpdatedAt === null, and fsyncs the marker before moving stagingDir -> targetDir.
+        // and priorUpdatedAt === null, and atomically publishes the marker (writeTmp -> fsyncTmp ->
+        // renameToMarker) before moving stagingDir -> targetDir (renameTargetDir).
         const freshDestRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-first-dst-" });
         const freshProjectId = ProjectId.make("proj-first-import");
         let firstImportState: string | null = null;
@@ -781,22 +835,22 @@ it.effect(
           FileSystem.FileSystem.of({
             ...fs,
             writeFileString: (targetPath, content, options) => {
-              if (targetPath.includes(".import-state-")) {
+              if (targetPath.includes(".import-state-") && targetPath.endsWith(".json.tmp")) {
                 firstImportState = content;
-                firstImportEvents.push("writeState");
+                firstImportEvents.push("writeTmp");
               }
               return fs.writeFileString(targetPath, content, options);
             },
             open: (targetPath, options) =>
               fs.open(targetPath, options).pipe(
                 Effect.map((file) =>
-                  targetPath.includes(".import-state-")
+                  targetPath.includes(".import-state-") && targetPath.endsWith(".json.tmp")
                     ? {
                         ...file,
                         sync: file.sync.pipe(
                           Effect.tap(() =>
                             Effect.sync(() => {
-                              firstImportEvents.push("fsyncState");
+                              firstImportEvents.push("fsyncTmp");
                             }),
                           ),
                         ),
@@ -805,8 +859,15 @@ it.effect(
                 ),
               ),
             rename: (oldPath, newPath) => {
-              if (oldPath.includes(".import-staging-")) {
-                firstImportEvents.push("rename");
+              if (
+                oldPath.includes(".import-state-") &&
+                oldPath.endsWith(".json.tmp") &&
+                newPath.includes(".import-state-") &&
+                newPath.endsWith(".json")
+              ) {
+                firstImportEvents.push("renameToMarker");
+              } else if (oldPath.includes(".import-staging-")) {
+                firstImportEvents.push("renameTargetDir");
               }
               return fs.rename(oldPath, newPath);
             },
@@ -825,7 +886,12 @@ it.effect(
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
           const cfg = yield* ProjectHubConfigService.ProjectHubConfigService;
           yield* transfer.importProjectHubBundle(freshProjectId, bundle);
-          expect(firstImportEvents).toEqual(["writeState", "fsyncState", "rename"]);
+          expect(firstImportEvents).toEqual([
+            "writeTmp",
+            "fsyncTmp",
+            "renameToMarker",
+            "renameTargetDir",
+          ]);
           expect(firstImportState).not.toBeNull();
           const parsedFirstState = JSON.parse(firstImportState!) as {
             phase: string;
@@ -1671,7 +1737,38 @@ it.effect(
         expect(Exit.isFailure(badBundleExit)).toBe(true);
         expect(yield* fs.exists(path.join(badDestHome, "userdata", "project-hub"))).toBe(false);
 
-        // 3b. Import rejects symlinked <baseDir>/userdata/project-hub BEFORE creating SQLite in target!
+        // 3b & 3c. Complete CLI symlink regression matrix across ALL 3 CLI commands (list, export,
+        //          import) and ALL checked paths starting from a valid initialized Hub SQLite fixture
+        //          so export/list never accidentally fail on a missing-DB error.
+        const expectSymlinkRejection = (
+          exit: Exit.Exit<unknown, unknown>,
+          expectedMessagePart: string,
+        ) => {
+          const failure = expectFailureError(exit) as {
+            readonly message?: unknown;
+            readonly cause?: unknown;
+          };
+          const details = [
+            typeof failure?.message === "string" ? failure.message : "",
+            typeof failure?.cause === "string" ? failure.cause : "",
+            failure instanceof Error ? failure.message : String(failure),
+          ].join(" ");
+          expect(details).toContain(expectedMessagePart);
+        };
+
+        const createValidHubFixture = (prefix: string) =>
+          Effect.gen(function* () {
+            const fixtureHome = yield* fs.makeTempDirectoryScoped({ prefix });
+            const fixtureHubRoot = path.join(fixtureHome, "userdata", "project-hub");
+            yield* fs.makeDirectory(fixtureHubRoot, { recursive: true });
+            yield* fs.copy(macHubRoot, fixtureHubRoot);
+            // Ensure no leftover WAL/SHM sidecars exist before individual symlink cases plant them.
+            yield* fs.remove(path.join(fixtureHubRoot, "project-hub.sqlite-wal"), { force: true });
+            yield* fs.remove(path.join(fixtureHubRoot, "project-hub.sqlite-shm"), { force: true });
+            return { fixtureHome, fixtureHubRoot };
+          });
+
+        // Matrix 0: Symlinked <baseDir>/userdata/project-hub -> external populated hub root.
         const symlinkCliHome = yield* fs.makeTempDirectoryScoped({
           prefix: "t3-hub-cli-symlink-",
         });
@@ -1680,133 +1777,91 @@ it.effect(
         });
         yield* fs.makeDirectory(path.join(symlinkCliHome, "userdata"), { recursive: true });
         yield* fs.symlink(symlinkCliOutside, path.join(symlinkCliHome, "userdata", "project-hub"));
-        const symlinkCliExit = yield* Effect.exit(
-          runCli([
-            "project-hub",
-            "import",
-            destProjectId,
-            bundleFile,
-            "--base-dir",
-            symlinkCliHome,
-            "--json",
-          ]),
+        expectSymlinkRejection(
+          yield* Effect.exit(
+            runCli([
+              "project-hub",
+              "import",
+              destProjectId,
+              bundleFile,
+              "--base-dir",
+              symlinkCliHome,
+              "--json",
+            ]),
+          ),
+          "symlinked ancestor or hub root violates project hub storage containment",
         );
-        expect(Exit.isFailure(symlinkCliExit)).toBe(true);
         expect(yield* fs.exists(path.join(symlinkCliOutside, "project-hub.sqlite"))).toBe(false);
 
-        // 3c. CLI list, export, and import MUST reject symlinked project-hub.sqlite, -wal/-shm,
-        //     projects/, and (for export/import) target <projectId> directory BEFORE opening SQLite!
-        const symlinkDbHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-symdb-" });
-        const symlinkDbHubRoot = path.join(symlinkDbHome, "userdata", "project-hub");
-        const symlinkDbOutside = yield* fs.makeTempDirectoryScoped({
+        const symlinkOutsidePopulated = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-cli-outside-pop-",
+        });
+        yield* fs.copy(macHubRoot, symlinkOutsidePopulated);
+        const symlinkCliPopHome = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-cli-symlink-pop-",
+        });
+        yield* fs.makeDirectory(path.join(symlinkCliPopHome, "userdata"), { recursive: true });
+        yield* fs.symlink(
+          symlinkOutsidePopulated,
+          path.join(symlinkCliPopHome, "userdata", "project-hub"),
+        );
+        expectSymlinkRejection(
+          yield* Effect.exit(
+            runCli(["project-hub", "list", "--base-dir", symlinkCliPopHome, "--json"]),
+          ),
+          "symlinked ancestor or hub root violates project hub storage containment",
+        );
+        expectSymlinkRejection(
+          yield* Effect.exit(
+            runCli([
+              "project-hub",
+              "export",
+              sourceProjectId,
+              path.join(symlinkCliPopHome, "no-export.json"),
+              "--base-dir",
+              symlinkCliPopHome,
+              "--json",
+            ]),
+          ),
+          "symlinked ancestor or hub root violates project hub storage containment",
+        );
+
+        const symlinkOutsideDir = yield* fs.makeTempDirectoryScoped({
           prefix: "t3-hub-cli-symdb-out-",
         });
-        yield* fs.makeDirectory(symlinkDbHubRoot, { recursive: true });
-        const externalSqliteTarget = path.join(symlinkDbOutside, "external.sqlite");
-        // Point project-hub.sqlite to a real external SQLite file (copy of Mac DB) for list/export,
-        // and verify list + export fail cleanly via symlink preflight.
-        yield* fs.copyFile(path.join(macHubRoot, "project-hub.sqlite"), externalSqliteTarget);
-        yield* fs.symlink(externalSqliteTarget, path.join(symlinkDbHubRoot, "project-hub.sqlite"));
 
-        const listSymlinkDbExit = yield* Effect.exit(
-          runCli(["project-hub", "list", "--base-dir", symlinkDbHome, "--json"]),
-        );
-        expect(Exit.isFailure(listSymlinkDbExit)).toBe(true);
+        // Matrix 1: Symlinked project-hub.sqlite (pointing to a real valid initialized SQLite DB
+        //           with real projects/<sourceProjectId>) rejected by list, export, AND import.
+        {
+          const { fixtureHome, fixtureHubRoot } = yield* createValidHubFixture("t3-hub-cli-symdb-");
+          const externalSqliteTarget = path.join(symlinkOutsideDir, "external.sqlite");
+          yield* fs.copyFile(path.join(fixtureHubRoot, "project-hub.sqlite"), externalSqliteTarget);
+          yield* fs.remove(path.join(fixtureHubRoot, "project-hub.sqlite"), { force: true });
+          yield* fs.symlink(externalSqliteTarget, path.join(fixtureHubRoot, "project-hub.sqlite"));
 
-        const exportSymlinkDbExit = yield* Effect.exit(
-          runCli([
-            "project-hub",
-            "export",
-            sourceProjectId,
-            path.join(symlinkDbHome, "should-not-export.json"),
-            "--base-dir",
-            symlinkDbHome,
-            "--json",
-          ]),
-        );
-        expect(Exit.isFailure(exportSymlinkDbExit)).toBe(true);
-        expect(yield* fs.exists(path.join(symlinkDbHome, "should-not-export.json"))).toBe(false);
-
-        // Dangling symlink at project-hub.sqlite for import MUST be rejected before SQLite creates target!
-        const symlinkImportDbHome = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-symdb-imp-",
-        });
-        const symlinkImportDbRoot = path.join(symlinkImportDbHome, "userdata", "project-hub");
-        const uncreatedExternalSqlite = path.join(symlinkDbOutside, "never-created.sqlite");
-        yield* fs.makeDirectory(symlinkImportDbRoot, { recursive: true });
-        yield* fs.symlink(
-          uncreatedExternalSqlite,
-          path.join(symlinkImportDbRoot, "project-hub.sqlite"),
-        );
-        const importSymlinkDbExit = yield* Effect.exit(
-          runCli([
-            "project-hub",
-            "import",
-            destProjectId,
-            bundleFile,
-            "--base-dir",
-            symlinkImportDbHome,
-            "--json",
-          ]),
-        );
-        expect(Exit.isFailure(importSymlinkDbExit)).toBe(true);
-        expect(yield* fs.exists(uncreatedExternalSqlite)).toBe(false);
-
-        // Symlinked project-hub.sqlite-wal MUST also be rejected before opening SQLite!
-        const symlinkWalHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-symwal-" });
-        const symlinkWalRoot = path.join(symlinkWalHome, "userdata", "project-hub");
-        yield* fs.makeDirectory(symlinkWalRoot, { recursive: true });
-        yield* fs.copyFile(
-          path.join(macHubRoot, "project-hub.sqlite"),
-          path.join(symlinkWalRoot, "project-hub.sqlite"),
-        );
-        yield* fs.symlink(
-          path.join(symlinkDbOutside, "external.sqlite-wal"),
-          path.join(symlinkWalRoot, "project-hub.sqlite-wal"),
-        );
-        expect(
-          Exit.isFailure(
+          expectSymlinkRejection(
             yield* Effect.exit(
-              runCli(["project-hub", "list", "--base-dir", symlinkWalHome, "--json"]),
+              runCli(["project-hub", "list", "--base-dir", fixtureHome, "--json"]),
             ),
-          ),
-        ).toBe(true);
-
-        // Symlinked projects/ directory MUST be rejected by CLI list, export, AND import before opening SQLite!
-        const symlinkProjectsHome = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-symproj-",
-        });
-        const symlinkProjectsRoot = path.join(symlinkProjectsHome, "userdata", "project-hub");
-        const externalProjectsTarget = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-extproj-",
-        });
-        yield* fs.makeDirectory(symlinkProjectsRoot, { recursive: true });
-        yield* fs.symlink(externalProjectsTarget, path.join(symlinkProjectsRoot, "projects"));
-
-        expect(
-          Exit.isFailure(
-            yield* Effect.exit(
-              runCli(["project-hub", "list", "--base-dir", symlinkProjectsHome, "--json"]),
-            ),
-          ),
-        ).toBe(true);
-        expect(
-          Exit.isFailure(
+            "symlinked project-hub.sqlite violates project hub storage containment",
+          );
+          const noExportFile = path.join(fixtureHome, "should-not-export.json");
+          expectSymlinkRejection(
             yield* Effect.exit(
               runCli([
                 "project-hub",
                 "export",
                 sourceProjectId,
-                path.join(symlinkProjectsHome, "no-export.json"),
+                noExportFile,
                 "--base-dir",
-                symlinkProjectsHome,
+                fixtureHome,
                 "--json",
               ]),
             ),
-          ),
-        ).toBe(true);
-        expect(
-          Exit.isFailure(
+            "symlinked project-hub.sqlite violates project hub storage containment",
+          );
+          expect(yield* fs.exists(noExportFile)).toBe(false);
+          expectSymlinkRejection(
             yield* Effect.exit(
               runCli([
                 "project-hub",
@@ -1814,58 +1869,258 @@ it.effect(
                 destProjectId,
                 bundleFile,
                 "--base-dir",
-                symlinkProjectsHome,
-                "--json",
-              ]),
-            ),
-          ),
-        ).toBe(true);
-        expect(yield* fs.exists(path.join(symlinkProjectsRoot, "project-hub.sqlite"))).toBe(false);
-
-        // Symlinked target <projectId> directory MUST be rejected by CLI export and import before opening SQLite!
-        const symlinkTargetProjHome = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-symtgt-",
-        });
-        const symlinkTargetProjRoot = path.join(symlinkTargetProjHome, "userdata", "project-hub");
-        yield* fs.makeDirectory(path.join(symlinkTargetProjRoot, "projects"), { recursive: true });
-        yield* fs.symlink(
-          externalProjectsTarget,
-          path.join(symlinkTargetProjRoot, "projects", destProjectId),
-        );
-        expect(
-          Exit.isFailure(
-            yield* Effect.exit(
-              runCli([
-                "project-hub",
-                "import",
-                destProjectId,
-                bundleFile,
-                "--base-dir",
-                symlinkTargetProjHome,
+                fixtureHome,
                 "--overwrite",
                 "--json",
               ]),
             ),
-          ),
-        ).toBe(true);
-        expect(yield* fs.exists(path.join(symlinkTargetProjRoot, "project-hub.sqlite"))).toBe(
-          false,
-        );
-        expect(
-          Exit.isFailure(
+            "symlinked project-hub.sqlite violates project hub storage containment",
+          );
+          expect(yield* fs.exists(path.join(fixtureHubRoot, "projects", destProjectId))).toBe(
+            false,
+          );
+        }
+
+        // Matrix 1b: Dangling symlink at project-hub.sqlite rejected by import before SQLite creates target.
+        {
+          const symlinkImportDbHome = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-symdb-dangling-",
+          });
+          const symlinkImportDbRoot = path.join(symlinkImportDbHome, "userdata", "project-hub");
+          const uncreatedExternalSqlite = path.join(symlinkOutsideDir, "never-created.sqlite");
+          yield* fs.makeDirectory(symlinkImportDbRoot, { recursive: true });
+          yield* fs.symlink(
+            uncreatedExternalSqlite,
+            path.join(symlinkImportDbRoot, "project-hub.sqlite"),
+          );
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                symlinkImportDbHome,
+                "--json",
+              ]),
+            ),
+            "symlinked project-hub.sqlite violates project hub storage containment",
+          );
+          expect(yield* fs.exists(uncreatedExternalSqlite)).toBe(false);
+        }
+
+        // Matrix 2: Symlinked project-hub.sqlite-wal on a valid initialized Hub fixture rejected by
+        //           ALL 3 CLI commands (list, export, import).
+        {
+          const { fixtureHome, fixtureHubRoot } =
+            yield* createValidHubFixture("t3-hub-cli-symwal-");
+          const externalWalTarget = path.join(symlinkOutsideDir, "external.sqlite-wal");
+          yield* fs.symlink(externalWalTarget, path.join(fixtureHubRoot, "project-hub.sqlite-wal"));
+
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli(["project-hub", "list", "--base-dir", fixtureHome, "--json"]),
+            ),
+            "symlinked project-hub.sqlite-wal violates project hub storage containment",
+          );
+          const noExportFile = path.join(fixtureHome, "no-export-wal.json");
+          expectSymlinkRejection(
             yield* Effect.exit(
               runCli([
                 "project-hub",
                 "export",
-                destProjectId,
-                path.join(symlinkTargetProjHome, "no-export.json"),
+                sourceProjectId,
+                noExportFile,
                 "--base-dir",
-                symlinkTargetProjHome,
+                fixtureHome,
                 "--json",
               ]),
             ),
-          ),
-        ).toBe(true);
+            "symlinked project-hub.sqlite-wal violates project hub storage containment",
+          );
+          expect(yield* fs.exists(noExportFile)).toBe(false);
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                fixtureHome,
+                "--json",
+              ]),
+            ),
+            "symlinked project-hub.sqlite-wal violates project hub storage containment",
+          );
+          expect(yield* fs.exists(path.join(fixtureHubRoot, "projects", destProjectId))).toBe(
+            false,
+          );
+        }
+
+        // Matrix 3: Symlinked project-hub.sqlite-shm on a valid initialized Hub fixture rejected by
+        //           ALL 3 CLI commands (list, export, import).
+        {
+          const { fixtureHome, fixtureHubRoot } =
+            yield* createValidHubFixture("t3-hub-cli-symshm-");
+          const externalShmTarget = path.join(symlinkOutsideDir, "external.sqlite-shm");
+          yield* fs.symlink(externalShmTarget, path.join(fixtureHubRoot, "project-hub.sqlite-shm"));
+
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli(["project-hub", "list", "--base-dir", fixtureHome, "--json"]),
+            ),
+            "symlinked project-hub.sqlite-shm violates project hub storage containment",
+          );
+          const noExportFile = path.join(fixtureHome, "no-export-shm.json");
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "export",
+                sourceProjectId,
+                noExportFile,
+                "--base-dir",
+                fixtureHome,
+                "--json",
+              ]),
+            ),
+            "symlinked project-hub.sqlite-shm violates project hub storage containment",
+          );
+          expect(yield* fs.exists(noExportFile)).toBe(false);
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                fixtureHome,
+                "--json",
+              ]),
+            ),
+            "symlinked project-hub.sqlite-shm violates project hub storage containment",
+          );
+          expect(yield* fs.exists(path.join(fixtureHubRoot, "projects", destProjectId))).toBe(
+            false,
+          );
+        }
+
+        // Matrix 4: Symlinked projects/ directory on a valid initialized Hub fixture rejected by
+        //           ALL 3 CLI commands (list, export, import).
+        {
+          const { fixtureHome, fixtureHubRoot } =
+            yield* createValidHubFixture("t3-hub-cli-symproj-");
+          const externalProjectsTarget = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-extproj-",
+          });
+          yield* fs.copy(path.join(fixtureHubRoot, "projects"), externalProjectsTarget);
+          yield* fs.remove(path.join(fixtureHubRoot, "projects"), { recursive: true, force: true });
+          yield* fs.symlink(externalProjectsTarget, path.join(fixtureHubRoot, "projects"));
+
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli(["project-hub", "list", "--base-dir", fixtureHome, "--json"]),
+            ),
+            "symlinked projects directory violates project hub storage containment",
+          );
+          const noExportFile = path.join(fixtureHome, "no-export-projects.json");
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "export",
+                sourceProjectId,
+                noExportFile,
+                "--base-dir",
+                fixtureHome,
+                "--json",
+              ]),
+            ),
+            "symlinked projects directory violates project hub storage containment",
+          );
+          expect(yield* fs.exists(noExportFile)).toBe(false);
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                fixtureHome,
+                "--json",
+              ]),
+            ),
+            "symlinked projects directory violates project hub storage containment",
+          );
+          expect(yield* fs.exists(path.join(externalProjectsTarget, destProjectId))).toBe(false);
+        }
+
+        // Matrix 5: Symlinked target <projectId> directory on a valid initialized Hub fixture
+        //           rejected by export (for sourceProjectId) and import (for destProjectId).
+        {
+          const { fixtureHome, fixtureHubRoot } =
+            yield* createValidHubFixture("t3-hub-cli-symtgt-");
+          const externalSourceProjDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-extsrcproj-",
+          });
+          const externalDestProjDir = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-extdstproj-",
+          });
+          yield* fs.copy(
+            path.join(fixtureHubRoot, "projects", sourceProjectId),
+            externalSourceProjDir,
+          );
+          yield* fs.remove(path.join(fixtureHubRoot, "projects", sourceProjectId), {
+            recursive: true,
+            force: true,
+          });
+          yield* fs.symlink(
+            externalSourceProjDir,
+            path.join(fixtureHubRoot, "projects", sourceProjectId),
+          );
+          yield* fs.symlink(
+            externalDestProjDir,
+            path.join(fixtureHubRoot, "projects", destProjectId),
+          );
+
+          const noExportFile = path.join(fixtureHome, "no-export-target.json");
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "export",
+                sourceProjectId,
+                noExportFile,
+                "--base-dir",
+                fixtureHome,
+                "--json",
+              ]),
+            ),
+            `symlinked project directory '${sourceProjectId}' violates project hub storage containment`,
+          );
+          expect(yield* fs.exists(noExportFile)).toBe(false);
+
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                fixtureHome,
+                "--overwrite",
+                "--json",
+              ]),
+            ),
+            `symlinked project directory '${destProjectId}' violates project hub storage containment`,
+          );
+          expect(yield* fs.readDirectory(externalDestProjDir)).toEqual([]);
+        }
 
         // 4. Valid import succeeds with explicit --base-dir.
         yield* runCli([
