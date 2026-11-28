@@ -14,7 +14,6 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
-import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
@@ -22,6 +21,7 @@ import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { forkParked } from "../serverActivation.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
@@ -34,6 +34,9 @@ const WAKE_WINDOW_MS = 60 * 60_000;
 const TIMER_POLL_INTERVAL = Duration.seconds(15);
 const LEASE_SWEEP_INTERVAL = Duration.seconds(30);
 const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
+const ROTATION_SWEEP_INTERVAL = Duration.minutes(5);
+const ROTATION_RETRY_BASE_MS = 1_000;
+const ROTATION_RETRY_MAX_MS = 30_000;
 
 export interface CoordinatorDispatchPort {
   readonly wakeCoordinator: (input: {
@@ -113,6 +116,7 @@ export class ProjectHubRuntime extends Context.Service<
       readonly firedTimers: number;
       readonly expiredLeases: number;
       readonly flushedOutboxMessages: number;
+      readonly rotatedProjects: number;
     }>;
   }
 >()("t3/projectHub/ProjectHubRuntime") {}
@@ -123,23 +127,22 @@ const make = Effect.gen(function* () {
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const timerService = yield* ProjectTimerService.ProjectTimerService;
   const outboxService = yield* ProjectOutboxService.ProjectOutboxService;
+  const rotationService =
+    yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
   const dispatcher = yield* ProjectHubCoordinatorDispatcher;
 
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
 
-  // One lock per project guarantees single-writer coordinator wakeups.
-  const projectLocks = new Map<ProjectId, Semaphore.Semaphore>();
   const wakeTimestamps = new Map<ProjectId, number[]>();
-
-  const getLock = (projectId: ProjectId): Semaphore.Semaphore => {
-    let lock = projectLocks.get(projectId);
-    if (lock === undefined) {
-      lock = Semaphore.makeUnsafe(1);
-      projectLocks.set(projectId, lock);
-    }
-    return lock;
-  };
+  const rotationRetryAttempts = new Map<ProjectId, number>();
+  let activeScheduleDrain:
+    | ((
+        projectId: ProjectId,
+        delayMs: number,
+        options?: { readonly onlyIfMissing?: boolean },
+      ) => Effect.Effect<void>)
+    | null = null;
 
   const checkCircuitBreaker = (projectId: ProjectId, nowMs: number): boolean => {
     const history = (wakeTimestamps.get(projectId) ?? []).filter(
@@ -157,15 +160,33 @@ const make = Effect.gen(function* () {
     wakeTimestamps.set(projectId, history);
   };
 
-  const drainProjectNow: ProjectHubRuntime["Service"]["drainProjectNow"] = Effect.fn(
-    "ProjectHubRuntime.drainProjectNow",
-  )(function* (projectId) {
-    const lock = getLock(projectId);
-    return yield* lock.withPermits(1)(
+  const scheduleProjectDrain = Effect.fn("ProjectHubRuntime.scheduleProjectDrain")(function* (
+    projectId: ProjectId,
+    delayMs: number,
+    options?: { readonly onlyIfMissing?: boolean },
+  ) {
+    if (activeScheduleDrain !== null) {
+      yield* activeScheduleDrain(projectId, delayMs, options);
+    }
+  });
+
+  const drainProjectNowInternal = Effect.fn("ProjectHubRuntime.drainProjectNowInternal")(function* (
+    projectId: ProjectId,
+  ) {
+    return yield* rotationService.withProjectLock(
+      projectId,
       Effect.gen(function* () {
         const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
         if (config === null || !config.enabled || config.coordinatorThreadId === null) {
-          return false;
+          rotationRetryAttempts.delete(projectId);
+          return { drained: false, retryDelayMs: null as number | null };
+        }
+        const pendingCount = yield* inboxService
+          .countPending(projectId)
+          .pipe(Effect.orElseSucceed(() => 0));
+        if (pendingCount === 0) {
+          rotationRetryAttempts.delete(projectId);
+          return { drained: false, retryDelayMs: null as number | null };
         }
         const nowMs = yield* nowEpochMs;
         if (!checkCircuitBreaker(projectId, nowMs)) {
@@ -178,21 +199,56 @@ const make = Effect.gen(function* () {
               dedupeKey: `circuit-breaker:${projectId}:${Math.floor(nowMs / WAKE_WINDOW_MS)}`,
             })
             .pipe(Effect.ignore);
-          return false;
+          return { drained: false, retryDelayMs: null as number | null };
+        }
+
+        // Rotate before claiming pending inbox rows so queued events remain intact and drain into the fresh session.
+        const rotationOutcome = yield* rotationService.maybeRotateUnlocked(projectId).pipe(
+          Effect.map((result) => ({ ok: true as const, result })),
+          Effect.catch((error) =>
+            Effect.logWarning("ProjectHub pre-dispatch coordinator rotation failed", {
+              projectId,
+              error: String(error),
+            }).pipe(Effect.as({ ok: false as const })),
+          ),
+        );
+        if (!rotationOutcome.ok) {
+          const attempt = (rotationRetryAttempts.get(projectId) ?? 0) + 1;
+          rotationRetryAttempts.set(projectId, attempt);
+          const retryDelayMs = Math.min(
+            ROTATION_RETRY_BASE_MS * 2 ** (attempt - 1),
+            ROTATION_RETRY_MAX_MS,
+          );
+          return { drained: false, retryDelayMs };
+        }
+        rotationRetryAttempts.delete(projectId);
+        if (rotationOutcome.result?.deferred === true) {
+          return { drained: false, retryDelayMs: null as number | null };
+        }
+
+        const latestConfig = yield* configService
+          .get(projectId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          latestConfig === null ||
+          !latestConfig.enabled ||
+          latestConfig.coordinatorThreadId === null
+        ) {
+          return { drained: false, retryDelayMs: null as number | null };
         }
 
         const batch = yield* inboxService
           .claimPendingBatch(projectId)
           .pipe(Effect.orElseSucceed(() => null));
         if (batch === null || batch.events.length === 0) {
-          return false;
+          return { drained: false, retryDelayMs: null as number | null };
         }
 
         const prompt = formatInboxBatchPrompt(batch.events);
         const result = yield* dispatcher
           .wakeCoordinator({
             projectId,
-            coordinatorThreadId: config.coordinatorThreadId,
+            coordinatorThreadId: latestConfig.coordinatorThreadId,
             prompt,
           })
           .pipe(
@@ -205,7 +261,7 @@ const make = Effect.gen(function* () {
           yield* inboxService
             .completeBatch(projectId, batch.batchId, result.runId)
             .pipe(Effect.ignore);
-          return true;
+          return { drained: true, retryDelayMs: null as number | null };
         }
 
         yield* Effect.logWarning("ProjectHub coordinator wake failed", {
@@ -214,9 +270,43 @@ const make = Effect.gen(function* () {
           error: String(result.error),
         });
         yield* inboxService.failBatch(projectId, batch.batchId, false).pipe(Effect.ignore);
-        return false;
+        return { drained: false, retryDelayMs: null as number | null };
       }),
     );
+  });
+
+  const drainProjectNow: ProjectHubRuntime["Service"]["drainProjectNow"] = Effect.fn(
+    "ProjectHubRuntime.drainProjectNow",
+  )(function* (projectId) {
+    const outcome = yield* drainProjectNowInternal(projectId);
+    if (outcome.retryDelayMs !== null) {
+      yield* scheduleProjectDrain(projectId, outcome.retryDelayMs);
+    }
+    return outcome.drained;
+  });
+
+  const sweepRotationsAndScheduleDrains = Effect.fn(
+    "ProjectHubRuntime.sweepRotationsAndScheduleDrains",
+  )(function* (overrideNowIso?: string) {
+    const rotated = yield* rotationService
+      .sweepDueRotations(overrideNowIso)
+      .pipe(Effect.orElseSucceed(() => []));
+    const pendingProjects = yield* inboxService
+      .listProjectsWithPending()
+      .pipe(Effect.orElseSucceed(() => []));
+    const projectsToCheck = new Set<ProjectId>(pendingProjects);
+    for (const entry of rotated) {
+      projectsToCheck.add(entry.projectId);
+    }
+    for (const projectId of projectsToCheck) {
+      const pendingCount = yield* inboxService
+        .countPending(projectId)
+        .pipe(Effect.orElseSucceed(() => 0));
+      if (pendingCount > 0) {
+        yield* scheduleProjectDrain(projectId, 0);
+      }
+    }
+    return rotated;
   });
 
   const sweepOnce: ProjectHubRuntime["Service"]["sweepOnce"] = Effect.fn(
@@ -237,10 +327,12 @@ const make = Effect.gen(function* () {
         rolledUpDigestItems: 0,
       })),
     );
+    const rotated = yield* sweepRotationsAndScheduleDrains(currentIso);
     return {
       firedTimers: fired.length,
       expiredLeases: expired.length,
       flushedOutboxMessages: flushed.deliveredMessages.length,
+      rotatedProjects: rotated.length,
     };
   });
 
@@ -346,36 +438,95 @@ const make = Effect.gen(function* () {
       yield* inboxService.recoverStuckProcessing().pipe(Effect.ignore);
 
       const scheduledDrains = yield* FiberMap.make<ProjectId>();
+      const runningDrains = new Set<ProjectId>();
+      const pendingFollowUpDelays = new Map<ProjectId, number>();
 
-      const scheduleDrain = Effect.fn("ProjectHubRuntime.scheduleDrain")(function* (
+      const scheduleDrainDelay = Effect.fn("ProjectHubRuntime.scheduleDrainDelay")(function* (
         projectId: ProjectId,
-        priority: number,
+        delayMs: number,
+        options?: { readonly onlyIfMissing?: boolean },
       ) {
         const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
         if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
-        const delayMs = priority <= 10 ? 0 : config.inboxCoalesceMs;
-        yield* FiberMap.run(scheduledDrains, projectId, { onlyIfMissing: priority > 10 })(
+        const clampedDelayMs = Math.max(0, Math.floor(delayMs));
+        if (runningDrains.has(projectId)) {
+          const existing = pendingFollowUpDelays.get(projectId);
+          if (existing === undefined || clampedDelayMs < existing) {
+            pendingFollowUpDelays.set(projectId, clampedDelayMs);
+          }
+          return;
+        }
+        yield* FiberMap.run(scheduledDrains, projectId, {
+          onlyIfMissing: options?.onlyIfMissing === true,
+        })(
           Effect.gen(function* () {
-            if (delayMs > 0) {
-              yield* Effect.sleep(Duration.millis(delayMs));
+            let nextDelayMs: number | null = clampedDelayMs;
+            while (nextDelayMs !== null) {
+              if (nextDelayMs > 0) {
+                yield* Effect.sleep(Duration.millis(nextDelayMs));
+              }
+              runningDrains.add(projectId);
+              const outcome = yield* drainProjectNowInternal(projectId).pipe(
+                Effect.ensuring(
+                  Effect.sync(() => {
+                    runningDrains.delete(projectId);
+                  }),
+                ),
+              );
+              const queuedDelay = pendingFollowUpDelays.get(projectId) ?? null;
+              pendingFollowUpDelays.delete(projectId);
+              if (outcome.retryDelayMs !== null && queuedDelay !== null) {
+                nextDelayMs = Math.min(outcome.retryDelayMs, queuedDelay);
+              } else {
+                nextDelayMs = outcome.retryDelayMs ?? queuedDelay;
+              }
             }
-            yield* drainProjectNow(projectId);
           }),
         );
       });
+
+      const scheduleDrainForPriority = Effect.fn("ProjectHubRuntime.scheduleDrainForPriority")(
+        function* (projectId: ProjectId, priority: number) {
+          const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
+          if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
+          const delayMs = priority <= 10 ? 0 : config.inboxCoalesceMs;
+          yield* scheduleDrainDelay(projectId, delayMs, { onlyIfMissing: priority > 10 });
+        },
+      );
+
+      activeScheduleDrain = scheduleDrainDelay;
+      yield* Effect.addFinalizer(() =>
+        Effect.sync(() => {
+          if (activeScheduleDrain === scheduleDrainDelay) {
+            activeScheduleDrain = null;
+          }
+        }),
+      );
+
+      // Manual coordinator rotations -> drain any held pending inbox events immediately.
+      yield* rotationService.onRotationCompleted(({ projectId }) =>
+        Effect.gen(function* () {
+          const pendingCount = yield* inboxService
+            .countPending(projectId)
+            .pipe(Effect.orElseSucceed(() => 0));
+          if (pendingCount > 0) {
+            yield* scheduleDrainDelay(projectId, 0);
+          }
+        }),
+      );
 
       // Kick off any pending events recovered on startup.
       const pendingProjects = yield* inboxService
         .listProjectsWithPending()
         .pipe(Effect.orElseSucceed(() => []));
       for (const projectId of pendingProjects) {
-        yield* scheduleDrain(projectId, 50);
+        yield* scheduleDrainForPriority(projectId, 50);
       }
 
       // 1. Inbox enqueued -> coalesced single-writer wakeup.
       yield* forkParked(
         Stream.runForEach(inboxService.enqueued, ({ projectId, priority }) =>
-          scheduleDrain(projectId, priority),
+          scheduleDrainForPriority(projectId, priority),
         ).pipe(Effect.ignoreCause),
       );
 
@@ -392,7 +543,14 @@ const make = Effect.gen(function* () {
           Stream.runForEach(engine.streamDomainEvents, (event) => {
             if (event.type !== "run.updated") return Effect.void;
             const status = event.payload.status;
-            if (status !== "completed" && status !== "failed") return Effect.void;
+            if (
+              status !== "completed" &&
+              status !== "failed" &&
+              status !== "cancelled" &&
+              status !== "interrupted"
+            ) {
+              return Effect.void;
+            }
             return Effect.gen(function* () {
               const shell = yield* projectionStore
                 .getThreadShell(event.threadId)
@@ -402,8 +560,23 @@ const make = Effect.gen(function* () {
                 .get(shell.projectId)
                 .pipe(Effect.orElseSucceed(() => null));
               if (config === null || !config.enabled) return;
-              // Never self-trigger on the Coordinator's own turns.
-              if (config.coordinatorThreadId === event.threadId) return;
+              // Never self-trigger on the Coordinator's own turns, but flush deferred/threshold rotations
+              // and schedule any pending inbox rows once a turn settles.
+              if (config.coordinatorThreadId === event.threadId) {
+                const rotated = yield* rotationService
+                  .maybeRotateProject(shell.projectId)
+                  .pipe(Effect.orElseSucceed(() => null));
+                if (rotated?.deferred !== true) {
+                  const pendingCount = yield* inboxService
+                    .countPending(shell.projectId)
+                    .pipe(Effect.orElseSucceed(() => 0));
+                  if (pendingCount > 0) {
+                    yield* scheduleDrainDelay(shell.projectId, 0);
+                  }
+                }
+                return;
+              }
+              if (status !== "completed" && status !== "failed") return;
               yield* inboxService
                 .enqueue({
                   projectId: shell.projectId,
@@ -425,7 +598,7 @@ const make = Effect.gen(function* () {
         );
       }
 
-      // 4. Periodic Timer ticker, Lease expiry sweeper & Outbox digest/quiet-hours flusher.
+      // 4. Periodic Timer ticker, Lease expiry sweeper, Outbox digest/quiet-hours flusher, and Coordinator session rotation check.
       yield* forkParked(
         timerService
           .fireDueTimers()
@@ -444,6 +617,13 @@ const make = Effect.gen(function* () {
             Effect.repeat(Schedule.spaced(OUTBOX_FLUSH_INTERVAL)),
             Effect.asVoid,
           ),
+      );
+      yield* forkParked(
+        sweepRotationsAndScheduleDrains().pipe(
+          Effect.ignore,
+          Effect.repeat(Schedule.spaced(ROTATION_SWEEP_INTERVAL)),
+          Effect.asVoid,
+        ),
       );
     },
   );

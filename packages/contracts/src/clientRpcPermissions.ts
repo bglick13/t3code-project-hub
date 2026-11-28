@@ -108,6 +108,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubEnable]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubUpdateConfig]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubWake]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubRotateCoordinator]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubMemoryWrite]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubMemoryRevert]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubArtifactPublish]: AuthOrchestrationOperateScope,

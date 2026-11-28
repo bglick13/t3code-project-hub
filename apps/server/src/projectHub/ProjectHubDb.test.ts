@@ -216,14 +216,16 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4, 5]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("004_OutboxAttentionEngine");
+          expect(migrations[3]?.name).toBe("005_CoordinatorRotationConfig");
 
           const columns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_projects)
         `;
           expect(columns.some((col) => col.name === "worker_model_preferences_json")).toBe(true);
+          expect(columns.some((col) => col.name === "rotation_config_json")).toBe(true);
 
           const outboxColumns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_outbox_messages)

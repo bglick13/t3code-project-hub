@@ -1,0 +1,1386 @@
+import {
+  CommandId,
+  MessageId,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadProjection,
+  type ProjectBoardTask,
+  type ProjectHubConfig,
+  type ProjectHubRotateCoordinatorResult,
+  type ProjectId,
+  type ProjectInboxEvent,
+  type RunId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
+
+import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import {
+  type ProjectHubDomainError,
+  ProjectHubNotEnabledError,
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+  ProjectHubValidationError,
+} from "./ProjectHubErrors.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
+import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import { makeUuidGenerator, nowIso, parseIsoEpochMs } from "./projectHubUtils.ts";
+
+const ROTATION_PROMPT_TAG = "<project_coordinator_session_rotation>";
+const INBOX_BATCH_PROMPT_TAG = "<project_inbox_batch>";
+const ROTATION_COMMAND_ID_PREFIX = "project-hub-rotation:";
+const ROTATION_MESSAGE_ID_PREFIX = "project-hub-rotation-msg:";
+const ACTIVE_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
+  "queued",
+  "preparing",
+  "starting",
+  "running",
+  "waiting",
+]);
+const MS_PER_HOUR = 60 * 60_000;
+const MAX_EXTRACTED_MESSAGES = 16;
+const MAX_RAW_MESSAGE_CHARS = 1_200;
+const MAX_USER_DIRECTIVES = 4;
+const MAX_ASSISTANT_DECISIONS = 5;
+const MAX_OPEN_FOLLOWUPS = 5;
+const MAX_DIRECTIVE_ITEM_CHARS = 220;
+const MAX_DECISION_ITEM_CHARS = 260;
+const MAX_FOLLOWUP_ITEM_CHARS = 220;
+const MAX_CONVERSATION_SUMMARY_CHARS = 2_400;
+
+const BULLET_PREFIX_PATTERN = /^(?:[-•]|\*(?!\*)|\d+[.)])\s+/;
+const DECISION_HEADING_PATTERN =
+  /^(?:decisions?(?:\s*(?:&|and)\s*conclusions?)?|conclusions?|resolved|completed|shipped|agreed|summary|outcomes?|verdicts?)$/i;
+const OPEN_FOLLOWUP_HEADING_PATTERN =
+  /^(?:next(?:\s+step)?s?|todos?|to-?dos?|follow[\s-]?ups?|remaining(?:\s+(?:work|items?|tasks?))?|pending(?:\s+(?:work|items?|tasks?))?|blocked(?:\s+(?:items?|tasks?))?|open\s+(?:item|question|work|issue|task)s?|action\s+items?)$/i;
+const DECISION_LINE_PATTERN =
+  /^(?:(?:[-•]|\*(?!\*)|\d+[.)])\s*)?(?:decisions?|conclusions?|resolved|completed|shipped|agreed|summary|chosen|implemented|outcome|verdict)\b/i;
+const OPEN_FOLLOWUP_LINE_PATTERN =
+  /^\s*[-*•]\s*\[\s*\]|\b(?:next(?:\s+step)?s?|todo|follow[\s-]?ups?|remaining|pending|still\s+need(?:s|ed)?|blocked|open\s+(?:item|question|work|issue|task)s?|waiting\s+(?:on|for)|needs?\s+(?:follow[\s-]?up|review|testing|verification))\b/i;
+
+export const rotationCommandId = (attemptId: string): CommandId =>
+  CommandId.make(`${ROTATION_COMMAND_ID_PREFIX}${attemptId}`);
+
+export const rotationMessageId = (attemptId: string): MessageId =>
+  MessageId.make(`${ROTATION_MESSAGE_ID_PREFIX}${attemptId}`);
+
+const rotationAttemptMarker = (attemptId: string): string =>
+  `<!-- rotation-attempt:${attemptId} -->`;
+
+export interface CoordinatorConversationTurn {
+  readonly role: "user" | "assistant";
+  readonly text: string;
+  readonly createdAt?: string | null;
+}
+
+export interface CoordinatorSessionStats {
+  readonly turnsSinceBoundary: number;
+  readonly hasActiveRun: boolean;
+  readonly sessionStartedAt: string | null;
+  readonly recentMessages?: ReadonlyArray<CoordinatorConversationTurn>;
+  readonly completedAttemptRunId?: RunId | null;
+}
+
+export class CoordinatorSessionRotationPort extends Context.Service<
+  CoordinatorSessionRotationPort,
+  {
+    readonly inspectSession: (input: {
+      readonly projectId: ProjectId;
+      readonly coordinatorThreadId: ThreadId;
+      readonly pendingAttemptId?: string | null;
+    }) => Effect.Effect<CoordinatorSessionStats, ProjectHubStorageError>;
+    readonly resetSession: (input: {
+      readonly projectId: ProjectId;
+      readonly coordinatorThreadId: ThreadId;
+      readonly handoffPrompt: string;
+      readonly attemptId: string;
+    }) => Effect.Effect<{ readonly runId: RunId | null }, ProjectHubStorageError>;
+  }
+>()("t3/projectHub/ProjectCoordinatorRotationService/CoordinatorSessionRotationPort") {}
+
+const isRotationBootRun = (
+  run: OrchestrationV2Run,
+  turnItems: OrchestrationV2ThreadProjection["turnItems"],
+): boolean => {
+  if (run.freshContext !== true) return false;
+  if (run.userMessageId.startsWith(ROTATION_MESSAGE_ID_PREFIX)) {
+    return true;
+  }
+  for (const item of turnItems) {
+    if (item.type !== "user_message") continue;
+    if (item.runId === run.id || item.messageId === run.userMessageId) {
+      if (item.text.trimStart().startsWith(ROTATION_PROMPT_TAG)) {
+        return true;
+      }
+    }
+  }
+  return false;
+};
+
+const isSyntheticCoordinatorPrompt = (text: string, messageId?: string): boolean => {
+  if (messageId !== undefined && messageId.startsWith(ROTATION_MESSAGE_ID_PREFIX)) {
+    return true;
+  }
+  const trimmed = text.trimStart();
+  return trimmed.startsWith(ROTATION_PROMPT_TAG) || trimmed.startsWith(INBOX_BATCH_PROMPT_TAG);
+};
+
+const extractOutgoingConversationTurns = (
+  projection: OrchestrationV2ThreadProjection,
+  conversationRunIds: ReadonlySet<RunId>,
+  boundary: number,
+): ReadonlyArray<CoordinatorConversationTurn> => {
+  const messages = projection.messages ?? [];
+  const messageById = new Map(messages.map((message) => [message.id, message]));
+  const seenMessageIds = new Set<string>();
+  const orderedFromTurnItems: Array<{
+    readonly ordinal: number;
+    readonly turn: CoordinatorConversationTurn;
+  }> = [];
+
+  for (const item of projection.turnItems) {
+    if (item.runId === null || !conversationRunIds.has(item.runId)) continue;
+    if (item.type !== "user_message" && item.type !== "assistant_message") continue;
+
+    const linkedMessage = messageById.get(item.messageId);
+    const resolvedText =
+      item.textOmitted === true || item.text.length === 0
+        ? (linkedMessage?.text ?? item.text)
+        : item.text;
+    const trimmed = resolvedText.trim();
+    if (trimmed.length === 0) continue;
+    if (item.type === "user_message" && isSyntheticCoordinatorPrompt(trimmed, item.messageId)) {
+      continue;
+    }
+
+    seenMessageIds.add(item.messageId);
+    orderedFromTurnItems.push({
+      ordinal: item.ordinal,
+      turn: {
+        role: item.type === "user_message" ? "user" : "assistant",
+        text: trimmed.slice(0, MAX_RAW_MESSAGE_CHARS),
+        createdAt:
+          linkedMessage?.createdAt !== undefined
+            ? DateTime.formatIso(linkedMessage.createdAt)
+            : null,
+      },
+    });
+  }
+
+  orderedFromTurnItems.sort((a, b) => a.ordinal - b.ordinal);
+  const collected: Array<CoordinatorConversationTurn> = orderedFromTurnItems.map(
+    (entry) => entry.turn,
+  );
+
+  for (const message of messages) {
+    if (message.role !== "user" && message.role !== "assistant") continue;
+    if (seenMessageIds.has(message.id)) continue;
+    const belongsToSession =
+      message.runId !== null ? conversationRunIds.has(message.runId) : boundary === 0;
+    if (!belongsToSession) continue;
+
+    const trimmed = message.text.trim();
+    if (trimmed.length === 0) continue;
+    if (message.role === "user" && isSyntheticCoordinatorPrompt(trimmed, message.id)) continue;
+
+    collected.push({
+      role: message.role,
+      text: trimmed.slice(0, MAX_RAW_MESSAGE_CHARS),
+      createdAt: message.createdAt !== undefined ? DateTime.formatIso(message.createdAt) : null,
+    });
+  }
+
+  return collected.slice(-MAX_EXTRACTED_MESSAGES);
+};
+
+export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
+  CoordinatorSessionRotationPort,
+  Effect.gen(function* () {
+    const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+    const threadManagementOpt = yield* Effect.serviceOption(
+      ThreadManagementService.ThreadManagementService,
+    );
+
+    return CoordinatorSessionRotationPort.of({
+      inspectSession: Effect.fn("CoordinatorSessionRotationPort.inspectSession")(function* (input) {
+        if (Option.isNone(projectionStoreOpt)) {
+          return {
+            turnsSinceBoundary: 0,
+            hasActiveRun: false,
+            sessionStartedAt: null,
+            recentMessages: [],
+            completedAttemptRunId: null,
+          };
+        }
+        const projectionStore = projectionStoreOpt.value;
+        const shell = yield* projectionStore
+          .getThreadShell(input.coordinatorThreadId)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({ operation: "coordinator.inspectShell", cause }),
+            ),
+          );
+        if (shell === null || shell.deletedAt !== null) {
+          return {
+            turnsSinceBoundary: 0,
+            hasActiveRun: false,
+            sessionStartedAt: null,
+            recentMessages: [],
+            completedAttemptRunId: null,
+          };
+        }
+
+        const projection = yield* projectionStore
+          .getThreadProjection(input.coordinatorThreadId)
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({ operation: "coordinator.inspectProjection", cause }),
+            ),
+          );
+
+        const hasActiveRun =
+          shell.activeRunId !== null ||
+          projection.runs.some((run) => ACTIVE_RUN_STATUSES.has(run.status));
+        const boundary = contextBoundaryOrdinal(projection);
+        const postBoundaryRuns = projection.runs.filter(
+          (run) =>
+            run.ordinal >= boundary &&
+            run.status !== "queued" &&
+            run.status !== "cancelled" &&
+            run.status !== "rolled_back",
+        );
+        const sessionRuns = postBoundaryRuns.filter(
+          (run) => !isRotationBootRun(run, projection.turnItems),
+        );
+        // Include rotation boot runs when extracting conversation turns so user steering
+        // and assistant decisions produced on the boot run are preserved (the synthetic
+        // rotation prompt itself is filtered out in extractOutgoingConversationTurns).
+        const conversationRunIds = new Set(postBoundaryRuns.map((run) => run.id));
+        const boundaryRun =
+          boundary > 0
+            ? projection.runs.find((run) => run.ordinal === boundary)
+            : (sessionRuns[0] ?? projection.runs[0]);
+        const sessionStartedAt =
+          boundaryRun !== undefined
+            ? DateTime.formatIso(boundaryRun.startedAt ?? boundaryRun.requestedAt)
+            : DateTime.formatIso(projection.thread.createdAt);
+
+        const pendingMessageId =
+          input.pendingAttemptId != null && input.pendingAttemptId.trim().length > 0
+            ? rotationMessageId(input.pendingAttemptId.trim())
+            : null;
+        const completedAttemptRun =
+          pendingMessageId === null
+            ? undefined
+            : projection.runs.find(
+                (run) =>
+                  run.userMessageId === pendingMessageId &&
+                  run.status !== "cancelled" &&
+                  run.status !== "rolled_back",
+              );
+
+        return {
+          turnsSinceBoundary: sessionRuns.length,
+          hasActiveRun,
+          sessionStartedAt,
+          recentMessages: extractOutgoingConversationTurns(
+            projection,
+            conversationRunIds,
+            boundary,
+          ),
+          completedAttemptRunId: completedAttemptRun?.id ?? null,
+        };
+      }),
+
+      resetSession: Effect.fn("CoordinatorSessionRotationPort.resetSession")(function* (input) {
+        if (Option.isNone(threadManagementOpt)) {
+          return { runId: null };
+        }
+        // `freshContext: true` with `mode: "queue"` cleanly detaches the previous provider
+        // session without steering or interrupting an in-flight turn. Deterministic command/message
+        // IDs derived from `attemptId` ensure retries replay the Orchestrator receipt idempotently.
+        const sent = yield* threadManagementOpt.value
+          .sendToThread({
+            projectId: input.projectId,
+            commandId: rotationCommandId(input.attemptId),
+            threadId: input.coordinatorThreadId,
+            messageId: rotationMessageId(input.attemptId),
+            text: input.handoffPrompt,
+            attachments: [],
+            mode: "queue",
+            freshContext: true,
+            createdBy: "system",
+            creationSource: "server",
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({ operation: "coordinator.resetSession", cause }),
+            ),
+          );
+        return { runId: sent.run.id };
+      }),
+    });
+  }),
+);
+
+type RotationTrigger = "manual" | "max_turns" | "max_age";
+
+interface RotationEvaluation {
+  readonly shouldRotate: boolean;
+  readonly trigger: RotationTrigger | null;
+  readonly reason: string;
+}
+
+export function evaluateRotationThreshold(input: {
+  readonly config: ProjectHubConfig;
+  readonly stats: CoordinatorSessionStats;
+  readonly nowIso: string;
+  readonly deferredReason?: string | null;
+}): RotationEvaluation {
+  if (input.deferredReason != null && input.deferredReason.trim().length > 0) {
+    return {
+      shouldRotate: true,
+      trigger: "manual",
+      reason: input.deferredReason.trim(),
+    };
+  }
+  if (
+    !input.config.enabled ||
+    input.config.coordinatorThreadId === null ||
+    !input.config.rotationConfig.enabled
+  ) {
+    return {
+      shouldRotate: false,
+      trigger: null,
+      reason: "Automatic rotation disabled or coordinator thread unavailable.",
+    };
+  }
+
+  const { maxTurnsBeforeRotate, maxHoursBeforeRotate, lastRotatedAt } = input.config.rotationConfig;
+  if (input.stats.turnsSinceBoundary >= maxTurnsBeforeRotate) {
+    return {
+      shouldRotate: true,
+      trigger: "max_turns",
+      reason: `Turn threshold reached (${input.stats.turnsSinceBoundary}/${maxTurnsBeforeRotate} turns).`,
+    };
+  }
+
+  // Only rotate on age once at least one turn has occurred in the current session,
+  // so idle threads do not cycle empty sessions on every interval. Use the newest valid
+  // timestamp among lastRotatedAt and the live Orchestrator context boundary so a manual
+  // /clear resets the age clock cleanly.
+  if (input.stats.turnsSinceBoundary > 0) {
+    const nowMs = parseIsoEpochMs(input.nowIso);
+    const candidateStarts: number[] = [];
+    if (lastRotatedAt !== null) {
+      const rotatedMs = parseIsoEpochMs(lastRotatedAt);
+      if (rotatedMs !== null) candidateStarts.push(rotatedMs);
+    }
+    if (input.stats.sessionStartedAt !== null) {
+      const boundaryMs = parseIsoEpochMs(input.stats.sessionStartedAt);
+      if (boundaryMs !== null) candidateStarts.push(boundaryMs);
+    }
+    const refMs =
+      candidateStarts.length > 0
+        ? Math.max(...candidateStarts)
+        : parseIsoEpochMs(input.config.createdAt);
+
+    if (nowMs !== null && refMs !== null) {
+      const elapsedMs = nowMs - refMs;
+      const maxAgeMs = maxHoursBeforeRotate * MS_PER_HOUR;
+      if (elapsedMs >= maxAgeMs) {
+        const elapsedHours = Math.floor(elapsedMs / MS_PER_HOUR);
+        return {
+          shouldRotate: true,
+          trigger: "max_age",
+          reason: `Session age threshold reached (${elapsedHours}h/${maxHoursBeforeRotate}h).`,
+        };
+      }
+    }
+  }
+
+  return {
+    shouldRotate: false,
+    trigger: null,
+    reason: "Within rotation thresholds.",
+  };
+}
+
+function formatTaskList(tasks: ReadonlyArray<ProjectBoardTask>, limit: number): string {
+  if (tasks.length === 0) return "none";
+  const shown = tasks
+    .slice(0, limit)
+    .map((task) => `#${task.seq} ${task.title}`)
+    .join("; ");
+  const overflow = tasks.length - Math.min(tasks.length, limit);
+  return overflow > 0 ? `${shown} (+${overflow} more)` : shown;
+}
+
+function normalizeInlineText(text: string, maxChars: number): string {
+  const collapsed = text.replace(/\s+/g, " ").trim();
+  if (collapsed.length <= maxChars) return collapsed;
+  return `${collapsed.slice(0, Math.max(1, maxChars - 1)).trimEnd()}…`;
+}
+
+function isBulletLine(trimmed: string): boolean {
+  return BULLET_PREFIX_PATTERN.test(trimmed);
+}
+
+function stripBulletPrefix(trimmed: string): string {
+  return trimmed.replace(BULLET_PREFIX_PATTERN, "").trim();
+}
+
+function stripHeadingDecorators(trimmed: string): string {
+  return trimmed
+    .replace(/^#{1,6}\s+/, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .replace(/:$/, "")
+    .replace(/^[*_]+|[*_]+$/g, "")
+    .trim();
+}
+
+function isStructuralHeading(trimmed: string): boolean {
+  if (trimmed.length === 0 || isBulletLine(trimmed)) return false;
+  if (/^#{1,6}\s+\S/.test(trimmed)) return true;
+  return /^[*_]{0,2}[^*_:\n]+:[*_]{0,2}$/.test(trimmed);
+}
+
+function isRecognizedSectionHeading(candidate: string): boolean {
+  return DECISION_HEADING_PATTERN.test(candidate) || OPEN_FOLLOWUP_HEADING_PATTERN.test(candidate);
+}
+
+function extractInlineSectionPrefix(trimmed: string): string | null {
+  const colonIdx = trimmed.indexOf(":");
+  if (colonIdx <= 0) return null;
+  const prefix = stripHeadingDecorators(trimmed.slice(0, colonIdx));
+  return prefix.length > 0 ? prefix : null;
+}
+
+function extractConversationSectionItems(
+  text: string,
+  headingPattern: RegExp,
+  linePattern: RegExp,
+): ReadonlyArray<string> {
+  const results: Array<string> = [];
+  let collectingSection = false;
+  let collectedInSection = false;
+  let sawBlankAfterContent = false;
+  let activeItemIndex: number | null = null;
+  let standaloneItemIndex: number | null = null;
+
+  const closeSection = () => {
+    collectingSection = false;
+    collectedInSection = false;
+    sawBlankAfterContent = false;
+    activeItemIndex = null;
+  };
+
+  for (const rawLine of text.split(/\r?\n/)) {
+    const trimmed = rawLine.trim();
+    if (trimmed.length === 0) {
+      if (collectingSection && collectedInSection) {
+        sawBlankAfterContent = true;
+      }
+      standaloneItemIndex = null;
+      continue;
+    }
+
+    const isIndented = rawLine.length > rawLine.trimStart().length;
+    const bullet = isBulletLine(trimmed);
+    const isMarkdownHeading = /^#{1,6}\s+\S/.test(trimmed);
+    const headingCandidate = !bullet ? stripHeadingDecorators(trimmed) : "";
+    const structuralHeading = isMarkdownHeading || (!isIndented && isStructuralHeading(trimmed));
+    const isExactBareHeading =
+      !bullet &&
+      !isIndented &&
+      headingCandidate.length > 0 &&
+      headingPattern.test(headingCandidate);
+    const isMatchingStructuralHeading =
+      structuralHeading &&
+      headingCandidate.length > 0 &&
+      (headingPattern.test(headingCandidate) || linePattern.test(headingCandidate));
+    const isOtherRecognizedHeading =
+      !bullet &&
+      !isIndented &&
+      headingCandidate.length > 0 &&
+      !headingPattern.test(headingCandidate) &&
+      isRecognizedSectionHeading(headingCandidate);
+
+    if (isExactBareHeading || isMatchingStructuralHeading) {
+      collectingSection = true;
+      collectedInSection = false;
+      sawBlankAfterContent = false;
+      activeItemIndex = null;
+      standaloneItemIndex = null;
+      continue;
+    }
+
+    if (structuralHeading || isOtherRecognizedHeading) {
+      closeSection();
+      standaloneItemIndex = null;
+      continue;
+    }
+
+    if (collectingSection) {
+      if (bullet) {
+        const content = stripBulletPrefix(trimmed);
+        if (content.length > 0) {
+          results.push(content);
+          activeItemIndex = results.length - 1;
+          collectedInSection = true;
+          sawBlankAfterContent = false;
+        }
+        continue;
+      }
+
+      if (isIndented && activeItemIndex !== null) {
+        results[activeItemIndex] = `${results[activeItemIndex]} ${trimmed}`;
+        sawBlankAfterContent = false;
+        continue;
+      }
+
+      const inlinePrefix = !isIndented ? extractInlineSectionPrefix(trimmed) : null;
+      if (
+        sawBlankAfterContent ||
+        (inlinePrefix !== null && isRecognizedSectionHeading(inlinePrefix))
+      ) {
+        closeSection();
+      } else if (activeItemIndex !== null) {
+        results[activeItemIndex] = `${results[activeItemIndex]} ${trimmed}`;
+        continue;
+      } else {
+        results.push(trimmed);
+        activeItemIndex = results.length - 1;
+        collectedInSection = true;
+        sawBlankAfterContent = false;
+        continue;
+      }
+    }
+
+    if (isIndented && !bullet && standaloneItemIndex !== null) {
+      results[standaloneItemIndex] = `${results[standaloneItemIndex]} ${trimmed}`;
+      continue;
+    }
+
+    standaloneItemIndex = null;
+    if (linePattern.test(trimmed)) {
+      const content = bullet ? stripBulletPrefix(trimmed) : trimmed;
+      if (content.length > 0) {
+        results.push(content);
+        standaloneItemIndex = results.length - 1;
+      }
+    }
+  }
+
+  return results;
+}
+
+function collectNewestUnique(
+  candidatesInOrder: ReadonlyArray<string>,
+  maxChars: number,
+  limit: number,
+): ReadonlyArray<string> {
+  const collected: Array<string> = [];
+  const seen = new Set<string>();
+  for (
+    let index = candidatesInOrder.length - 1;
+    index >= 0 && collected.length < limit;
+    index -= 1
+  ) {
+    const normalized = normalizeInlineText(candidatesInOrder[index]!, maxChars);
+    if (normalized.length === 0) continue;
+    const key = normalized.toLowerCase();
+    if (seen.has(key)) continue;
+    seen.add(key);
+    collected.push(normalized);
+  }
+  collected.reverse();
+  return collected;
+}
+
+function formatOutgoingConversationSummary(
+  recentMessages: ReadonlyArray<CoordinatorConversationTurn>,
+): ReadonlyArray<string> {
+  if (recentMessages.length === 0) return [];
+
+  const userCandidates: Array<string> = [];
+  const decisionCandidates: Array<string> = [];
+  const followUpCandidates: Array<string> = [];
+
+  for (const turn of recentMessages) {
+    if (turn.role === "user") {
+      userCandidates.push(turn.text);
+    } else {
+      const explicitDecisionLines = extractConversationSectionItems(
+        turn.text,
+        DECISION_HEADING_PATTERN,
+        DECISION_LINE_PATTERN,
+      );
+      if (explicitDecisionLines.length > 0) {
+        decisionCandidates.push(...explicitDecisionLines);
+      } else {
+        decisionCandidates.push(turn.text);
+      }
+    }
+
+    const followUpLines = extractConversationSectionItems(
+      turn.text,
+      OPEN_FOLLOWUP_HEADING_PATTERN,
+      OPEN_FOLLOWUP_LINE_PATTERN,
+    );
+    if (followUpLines.length > 0) {
+      followUpCandidates.push(...followUpLines);
+    }
+  }
+
+  const userDirectives = collectNewestUnique(
+    userCandidates,
+    MAX_DIRECTIVE_ITEM_CHARS,
+    MAX_USER_DIRECTIVES,
+  );
+  const assistantDecisions = collectNewestUnique(
+    decisionCandidates,
+    MAX_DECISION_ITEM_CHARS,
+    MAX_ASSISTANT_DECISIONS,
+  );
+  const openFollowUps = collectNewestUnique(
+    followUpCandidates,
+    MAX_FOLLOWUP_ITEM_CHARS,
+    MAX_OPEN_FOLLOWUPS,
+  );
+
+  if (
+    userDirectives.length === 0 &&
+    assistantDecisions.length === 0 &&
+    openFollowUps.length === 0
+  ) {
+    return [];
+  }
+
+  const sections: Array<{ readonly heading: string; readonly items: ReadonlyArray<string> }> = [
+    { heading: "#### Recent User Directives", items: userDirectives },
+    { heading: "#### Assistant Decisions & Conclusions", items: assistantDecisions },
+    { heading: "#### Open Follow-Ups", items: openFollowUps },
+  ];
+
+  const output: Array<string> = ["", "### Outgoing Session Context"];
+  let usedChars = output.join("\n").length;
+
+  for (const section of sections) {
+    if (section.items.length === 0) continue;
+    const headingLine = section.heading;
+    if (usedChars + headingLine.length + 1 >= MAX_CONVERSATION_SUMMARY_CHARS) break;
+
+    const sectionBullets: Array<string> = [];
+    let sectionChars = headingLine.length + 1;
+    for (const item of section.items) {
+      const bullet = `- ${item}`;
+      if (usedChars + sectionChars + bullet.length + 1 > MAX_CONVERSATION_SUMMARY_CHARS) {
+        const remaining = MAX_CONVERSATION_SUMMARY_CHARS - (usedChars + sectionChars) - 4;
+        if (remaining >= 24) {
+          const clipped = `- ${normalizeInlineText(item, remaining)}`;
+          sectionBullets.push(clipped);
+          sectionChars += clipped.length + 1;
+        }
+        break;
+      }
+      sectionBullets.push(bullet);
+      sectionChars += bullet.length + 1;
+    }
+
+    if (sectionBullets.length > 0) {
+      output.push(headingLine, ...sectionBullets);
+      usedChars += sectionChars;
+    }
+  }
+
+  return output.length > 2 ? output : [];
+}
+
+function formatEpisodicCheckpoint(input: {
+  readonly attemptId: string;
+  readonly timestampIso: string;
+  readonly trigger: RotationTrigger;
+  readonly reason: string;
+  readonly rotationNumber: number;
+  readonly stats: CoordinatorSessionStats;
+  readonly readyTasks: ReadonlyArray<ProjectBoardTask>;
+  readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
+  readonly blockedTasks: ReadonlyArray<ProjectBoardTask>;
+  readonly recentInbox: ReadonlyArray<ProjectInboxEvent>;
+  readonly pendingInboxCount: number;
+}): string {
+  const lines = [
+    `## Coordinator Session Rotation (${input.timestampIso})`,
+    rotationAttemptMarker(input.attemptId),
+    "",
+    `- **Trigger:** ${input.trigger}`,
+    `- **Reason:** ${input.reason}`,
+    `- **Rotation #:** ${input.rotationNumber}`,
+    `- **Session turns before reset:** ${input.stats.turnsSinceBoundary}`,
+    `- **Board state:** ${input.readyTasks.length} ready | ${input.claimedTasks.length} claimed | ${input.blockedTasks.length} blocked`,
+    `- **Pending inbox events preserved:** ${input.pendingInboxCount}`,
+    "",
+    "### Active Board Snapshot",
+    `- **Claimed:** ${formatTaskList(input.claimedTasks, 8)}`,
+    `- **Ready:** ${formatTaskList(input.readyTasks, 8)}`,
+    `- **Blocked:** ${formatTaskList(input.blockedTasks, 6)}`,
+  ];
+
+  const conversationLines = formatOutgoingConversationSummary(input.stats.recentMessages ?? []);
+  if (conversationLines.length > 0) {
+    lines.push(...conversationLines);
+  }
+
+  if (input.recentInbox.length > 0) {
+    lines.push("", "### Recent Inbox Events");
+    for (const event of input.recentInbox.slice(0, 8)) {
+      const source = event.sourceId ? `${event.sourceType}:${event.sourceId}` : event.sourceType;
+      lines.push(`- [${event.status}] \`${event.kind}\` (${source}, at ${event.createdAt})`);
+    }
+  }
+
+  return lines.join("\n");
+}
+
+function formatHandoffPrompt(input: {
+  readonly trigger: RotationTrigger;
+  readonly reason: string;
+  readonly rotationNumber: number;
+  readonly checkpointRelPath: string;
+  readonly readyCount: number;
+  readonly claimedCount: number;
+  readonly blockedCount: number;
+  readonly pendingInboxCount: number;
+}): string {
+  const inboxNote =
+    input.pendingInboxCount > 0
+      ? `${input.pendingInboxCount} pending inbox event${input.pendingInboxCount === 1 ? "" : "s"} remain queued and will be delivered into this fresh session next.`
+      : "No pending inbox events are queued right now; acknowledge briefly and remain idle until the next event.";
+  return [
+    ROTATION_PROMPT_TAG,
+    `Your Coordinator session has rotated to a fresh context boundary (rotation #${input.rotationNumber}, trigger: ${input.trigger}, reason: ${input.reason}).`,
+    `Pre-rotation checkpoint saved to \`${input.checkpointRelPath}\`.`,
+    `Re-anchor from \`<t3_project_context>\`, \`MEMORY.md\`, and the active Project Board (${input.readyCount} ready, ${input.claimedCount} claimed, ${input.blockedCount} blocked).`,
+    inboxNote,
+    "</project_coordinator_session_rotation>",
+  ].join("\n");
+}
+
+export interface SweptProjectRotation {
+  readonly projectId: ProjectId;
+  readonly result: ProjectHubRotateCoordinatorResult;
+}
+
+export class ProjectCoordinatorRotationService extends Context.Service<
+  ProjectCoordinatorRotationService,
+  {
+    readonly withProjectLock: <A, E, R>(
+      projectId: ProjectId,
+      effect: Effect.Effect<A, E, R>,
+    ) => Effect.Effect<A, E, R>;
+    readonly rotateCoordinator: (input: {
+      readonly projectId: ProjectId;
+      readonly reason?: string | undefined;
+      readonly nowIso?: string | undefined;
+    }) => Effect.Effect<ProjectHubRotateCoordinatorResult, ProjectHubDomainError>;
+    readonly maybeRotateUnlocked: (
+      projectId: ProjectId,
+      overrideNowIso?: string,
+    ) => Effect.Effect<ProjectHubRotateCoordinatorResult | null, ProjectHubDomainError>;
+    readonly maybeRotateProject: (
+      projectId: ProjectId,
+      overrideNowIso?: string,
+    ) => Effect.Effect<ProjectHubRotateCoordinatorResult | null, ProjectHubDomainError>;
+    readonly sweepDueRotations: (
+      overrideNowIso?: string,
+    ) => Effect.Effect<ReadonlyArray<SweptProjectRotation>>;
+    readonly hasDeferredRotation: (projectId: ProjectId) => boolean;
+    readonly clearDeferredRotation: (projectId: ProjectId) => void;
+    readonly onRotationCompleted: (
+      listener: (event: SweptProjectRotation) => Effect.Effect<void>,
+    ) => Effect.Effect<void, never, Scope.Scope>;
+  }
+>()("t3/projectHub/ProjectCoordinatorRotationService") {}
+
+const make = Effect.gen(function* () {
+  const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
+  const boardService = yield* ProjectBoardService.ProjectBoardService;
+  const inboxService = yield* ProjectInboxService.ProjectInboxService;
+  const rotationPort = yield* CoordinatorSessionRotationPort;
+  const nextUuid = yield* makeUuidGenerator;
+
+  // Shared per-project lock serializes inbox drains, coordinator reassignment, and session rotations.
+  const projectLocks = new Map<ProjectId, Semaphore.Semaphore>();
+  const deferredRotations = new Map<
+    ProjectId,
+    { readonly reason: string; readonly requestedAt: string }
+  >();
+  const rotationCompletedListeners = new Set<
+    (event: SweptProjectRotation) => Effect.Effect<void>
+  >();
+
+  const getLock = (projectId: ProjectId): Semaphore.Semaphore => {
+    let lock = projectLocks.get(projectId);
+    if (lock === undefined) {
+      lock = Semaphore.makeUnsafe(1);
+      projectLocks.set(projectId, lock);
+    }
+    return lock;
+  };
+
+  const withProjectLock: ProjectCoordinatorRotationService["Service"]["withProjectLock"] = (
+    projectId,
+    effect,
+  ) => getLock(projectId).withPermits(1)(effect);
+
+  const appendCheckpointWithRetry = Effect.fn("ProjectCoordinatorRotationService.appendCheckpoint")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly relPath: string;
+      readonly text: string;
+      readonly reason: string;
+      readonly coordinatorThreadId: ThreadId;
+    }) {
+      const attempt = () =>
+        memoryService.append({
+          projectId: input.projectId,
+          relPath: input.relPath,
+          text: input.text,
+          reason: input.reason,
+          actorThreadId: input.coordinatorThreadId,
+          actorKind: "system",
+        });
+      return yield* attempt().pipe(
+        Effect.catchTags({
+          ProjectHubConflictError: () => attempt(),
+        }),
+      );
+    },
+  );
+
+  const checkpointAlreadyContainsAttempt = Effect.fn(
+    "ProjectCoordinatorRotationService.checkpointAlreadyContainsAttempt",
+  )(function* (projectId: ProjectId, relPath: string, attemptId: string) {
+    const existing = yield* memoryService.read(projectId, relPath).pipe(
+      Effect.catchTags({
+        ProjectHubNotFoundError: () => Effect.succeed(null),
+      }),
+    );
+    return existing !== null && existing.content.includes(rotationAttemptMarker(attemptId));
+  });
+
+  const buildCheckpointPayload = Effect.fn(
+    "ProjectCoordinatorRotationService.buildCheckpointPayload",
+  )(function* (input: {
+    readonly projectId: ProjectId;
+    readonly attemptId: string;
+    readonly timestampIso: string;
+    readonly trigger: RotationTrigger;
+    readonly reason: string;
+    readonly rotationNumber: number;
+    readonly stats: CoordinatorSessionStats;
+  }) {
+    const [tasks, recentInbox, pendingInboxCount] = yield* Effect.all([
+      boardService.listTasks(input.projectId),
+      inboxService.listRecent(input.projectId, 12),
+      inboxService.countPending(input.projectId),
+    ]);
+
+    const readyTasks = tasks.filter((task) => task.status === "ready");
+    const claimedTasks = tasks.filter((task) => task.status === "claimed");
+    const blockedTasks = tasks.filter((task) => task.status === "blocked");
+
+    const dateStamp = input.timestampIso.slice(0, 10);
+    const checkpointRelPath = `episodic/${dateStamp}.md`;
+    const checkpointText = formatEpisodicCheckpoint({
+      attemptId: input.attemptId,
+      timestampIso: input.timestampIso,
+      trigger: input.trigger,
+      reason: input.reason,
+      rotationNumber: input.rotationNumber,
+      stats: input.stats,
+      readyTasks,
+      claimedTasks,
+      blockedTasks,
+      recentInbox,
+      pendingInboxCount,
+    });
+    const handoffPrompt = formatHandoffPrompt({
+      trigger: input.trigger,
+      reason: input.reason,
+      rotationNumber: input.rotationNumber,
+      checkpointRelPath,
+      readyCount: readyTasks.length,
+      claimedCount: claimedTasks.length,
+      blockedCount: blockedTasks.length,
+      pendingInboxCount,
+    });
+
+    return { checkpointRelPath, checkpointText, handoffPrompt };
+  });
+
+  const makeStaleCoordinatorResult = Effect.fn(
+    "ProjectCoordinatorRotationService.makeStaleCoordinatorResult",
+  )(function* (projectId: ProjectId) {
+    const latest = yield* configService.get(projectId);
+    const pendingInboxCount = yield* inboxService.countPending(projectId);
+    return {
+      rotated: false,
+      deferred: false,
+      reason: "Coordinator thread changed before rotation completed.",
+      checkpointRelPath: null,
+      runId: null,
+      rotationCount: latest?.rotationConfig.rotationCount ?? 0,
+      lastRotatedAt: latest?.rotationConfig.lastRotatedAt ?? null,
+      pendingInboxCount,
+    } satisfies ProjectHubRotateCoordinatorResult;
+  });
+
+  const isCoordinatorStillAssigned = Effect.fn(
+    "ProjectCoordinatorRotationService.isCoordinatorStillAssigned",
+  )(function* (projectId: ProjectId, expectedCoordinatorThreadId: ThreadId) {
+    const current = yield* configService.get(projectId);
+    return (
+      current !== null &&
+      current.enabled &&
+      current.coordinatorThreadId === expectedCoordinatorThreadId
+    );
+  });
+
+  const executeAttemptUnlocked = Effect.fn(
+    "ProjectCoordinatorRotationService.executeAttemptUnlocked",
+  )(function* (input: {
+    readonly projectId: ProjectId;
+    readonly coordinatorThreadId: ThreadId;
+    readonly attempt: ProjectHubConfigService.PendingCoordinatorRotationAttempt;
+    readonly stats: CoordinatorSessionStats;
+    readonly prebuiltCheckpointText?: string;
+  }) {
+    let attempt = input.attempt;
+
+    if (!attempt.checkpointWritten) {
+      if (!(yield* isCoordinatorStillAssigned(input.projectId, input.coordinatorThreadId))) {
+        return yield* makeStaleCoordinatorResult(input.projectId);
+      }
+
+      const alreadyWritten = yield* checkpointAlreadyContainsAttempt(
+        input.projectId,
+        attempt.checkpointRelPath,
+        attempt.attemptId,
+      );
+      if (!alreadyWritten) {
+        const checkpointText =
+          input.prebuiltCheckpointText ??
+          (yield* buildCheckpointPayload({
+            projectId: input.projectId,
+            attemptId: attempt.attemptId,
+            timestampIso: attempt.requestedAt,
+            trigger: attempt.trigger,
+            reason: attempt.reason,
+            rotationNumber: attempt.targetRotationCount,
+            stats: input.stats,
+          })).checkpointText;
+
+        yield* appendCheckpointWithRetry({
+          projectId: input.projectId,
+          relPath: attempt.checkpointRelPath,
+          text: checkpointText,
+          reason: `Pre-rotation checkpoint (${attempt.trigger})`,
+          coordinatorThreadId: input.coordinatorThreadId,
+        });
+      }
+
+      attempt = { ...attempt, checkpointWritten: true };
+      const saved = yield* configService.savePendingRotationAttempt({
+        projectId: input.projectId,
+        expectedCoordinatorThreadId: input.coordinatorThreadId,
+        attempt,
+      });
+      if (!saved.applied) {
+        return yield* makeStaleCoordinatorResult(input.projectId);
+      }
+    }
+
+    // Re-verify coordinator ownership right before emitting resetSession so a stale retry
+    // cannot reset the old thread after reassignment.
+    if (
+      input.stats.completedAttemptRunId == null &&
+      !(yield* isCoordinatorStillAssigned(input.projectId, input.coordinatorThreadId))
+    ) {
+      return yield* makeStaleCoordinatorResult(input.projectId);
+    }
+
+    const runId =
+      input.stats.completedAttemptRunId != null
+        ? input.stats.completedAttemptRunId
+        : (yield* rotationPort.resetSession({
+            projectId: input.projectId,
+            coordinatorThreadId: input.coordinatorThreadId,
+            handoffPrompt: attempt.handoffPrompt,
+            attemptId: attempt.attemptId,
+          })).runId;
+
+    const completed = yield* configService.completeRotationAttempt({
+      projectId: input.projectId,
+      expectedCoordinatorThreadId: input.coordinatorThreadId,
+      attemptId: attempt.attemptId,
+      rotatedAt: attempt.requestedAt,
+      rotationCount: attempt.targetRotationCount,
+    });
+    if (!completed.applied) {
+      return yield* makeStaleCoordinatorResult(input.projectId);
+    }
+
+    deferredRotations.delete(input.projectId);
+    const preservedPendingCount = yield* inboxService.countPending(input.projectId);
+
+    return {
+      rotated: true,
+      deferred: false,
+      reason: attempt.reason,
+      checkpointRelPath: attempt.checkpointRelPath,
+      runId,
+      rotationCount: completed.config.rotationConfig.rotationCount,
+      lastRotatedAt: completed.config.rotationConfig.lastRotatedAt,
+      pendingInboxCount: preservedPendingCount,
+    } satisfies ProjectHubRotateCoordinatorResult;
+  });
+
+  const startNewRotationUnlocked = Effect.fn(
+    "ProjectCoordinatorRotationService.startNewRotationUnlocked",
+  )(function* (input: {
+    readonly config: ProjectHubConfig;
+    readonly coordinatorThreadId: ThreadId;
+    readonly stats: CoordinatorSessionStats;
+    readonly trigger: RotationTrigger;
+    readonly reason: string;
+    readonly currentIso: string;
+  }) {
+    const projectId = input.config.projectId;
+    const attemptId = yield* nextUuid();
+    const targetRotationCount = input.config.rotationConfig.rotationCount + 1;
+    const { checkpointRelPath, checkpointText, handoffPrompt } = yield* buildCheckpointPayload({
+      projectId,
+      attemptId,
+      timestampIso: input.currentIso,
+      trigger: input.trigger,
+      reason: input.reason,
+      rotationNumber: targetRotationCount,
+      stats: input.stats,
+    });
+
+    const attempt: ProjectHubConfigService.PendingCoordinatorRotationAttempt = {
+      attemptId,
+      coordinatorThreadId: input.coordinatorThreadId,
+      trigger: input.trigger,
+      reason: input.reason,
+      checkpointRelPath,
+      handoffPrompt,
+      requestedAt: input.currentIso,
+      targetRotationCount,
+      checkpointWritten: false,
+    };
+
+    // Persist the durable attempt ID BEFORE writing the checkpoint or resetting the session
+    // so retries reuse the exact same idempotent attempt/command ID without duplicating work.
+    const saved = yield* configService.savePendingRotationAttempt({
+      projectId,
+      expectedCoordinatorThreadId: input.coordinatorThreadId,
+      attempt,
+    });
+    if (!saved.applied) {
+      return yield* makeStaleCoordinatorResult(projectId);
+    }
+
+    return yield* executeAttemptUnlocked({
+      projectId,
+      coordinatorThreadId: input.coordinatorThreadId,
+      attempt,
+      stats: input.stats,
+      prebuiltCheckpointText: checkpointText,
+    });
+  });
+
+  const resumePendingAttemptUnlocked = Effect.fn(
+    "ProjectCoordinatorRotationService.resumePendingAttemptUnlocked",
+  )(function* (input: {
+    readonly config: ProjectHubConfig;
+    readonly coordinatorThreadId: ThreadId;
+    readonly pendingAttempt: ProjectHubConfigService.PendingCoordinatorRotationAttempt;
+  }) {
+    const stats = yield* rotationPort.inspectSession({
+      projectId: input.config.projectId,
+      coordinatorThreadId: input.coordinatorThreadId,
+      pendingAttemptId: input.pendingAttempt.attemptId,
+    });
+    if (!(yield* isCoordinatorStillAssigned(input.config.projectId, input.coordinatorThreadId))) {
+      return yield* makeStaleCoordinatorResult(input.config.projectId);
+    }
+    if (stats.completedAttemptRunId == null && stats.hasActiveRun) {
+      const pendingInboxCount = yield* inboxService.countPending(input.config.projectId);
+      return {
+        rotated: false,
+        deferred: true,
+        reason: input.pendingAttempt.reason,
+        checkpointRelPath: null,
+        runId: null,
+        rotationCount: input.config.rotationConfig.rotationCount,
+        lastRotatedAt: input.config.rotationConfig.lastRotatedAt,
+        pendingInboxCount,
+      } satisfies ProjectHubRotateCoordinatorResult;
+    }
+    return yield* executeAttemptUnlocked({
+      projectId: input.config.projectId,
+      coordinatorThreadId: input.coordinatorThreadId,
+      attempt: input.pendingAttempt,
+      stats,
+    });
+  });
+
+  const rotateCoordinator: ProjectCoordinatorRotationService["Service"]["rotateCoordinator"] =
+    Effect.fn("ProjectCoordinatorRotationService.rotateCoordinator")(function* (input) {
+      const result = yield* withProjectLock(
+        input.projectId,
+        Effect.gen(function* () {
+          const config = yield* configService.get(input.projectId);
+          if (config === null) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "ProjectHubConfig",
+              id: input.projectId,
+            });
+          }
+          if (!config.enabled) {
+            return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+          }
+          if (config.coordinatorThreadId === null) {
+            return yield* new ProjectHubValidationError({
+              field: "coordinatorThreadId",
+              reason: "No coordinator thread is configured for this project.",
+            });
+          }
+
+          const pendingAttempt = yield* configService.getPendingRotationAttempt(input.projectId);
+          if (pendingAttempt !== null) {
+            if (pendingAttempt.coordinatorThreadId === config.coordinatorThreadId) {
+              return yield* resumePendingAttemptUnlocked({
+                config,
+                coordinatorThreadId: config.coordinatorThreadId,
+                pendingAttempt,
+              });
+            }
+            // Coordinator thread changed since the failed attempt; discard the stale attempt so we
+            // never replay an old CommandId receipt against a different thread.
+            yield* configService.clearPendingRotationAttempt({
+              projectId: input.projectId,
+              attemptId: pendingAttempt.attemptId,
+              expectedCoordinatorThreadId: config.coordinatorThreadId,
+            });
+          }
+
+          const currentIso = input.nowIso ?? (yield* nowIso);
+          const reason =
+            input.reason !== undefined && input.reason.trim().length > 0
+              ? input.reason.trim()
+              : "Manual session rotation requested.";
+          const stats = yield* rotationPort.inspectSession({
+            projectId: input.projectId,
+            coordinatorThreadId: config.coordinatorThreadId,
+          });
+
+          if (!(yield* isCoordinatorStillAssigned(input.projectId, config.coordinatorThreadId))) {
+            return yield* makeStaleCoordinatorResult(input.projectId);
+          }
+
+          if (stats.hasActiveRun) {
+            deferredRotations.set(input.projectId, { reason, requestedAt: currentIso });
+            const pendingInboxCount = yield* inboxService.countPending(input.projectId);
+            return {
+              rotated: false,
+              deferred: true,
+              reason,
+              checkpointRelPath: null,
+              runId: null,
+              rotationCount: config.rotationConfig.rotationCount,
+              lastRotatedAt: config.rotationConfig.lastRotatedAt,
+              pendingInboxCount,
+            } satisfies ProjectHubRotateCoordinatorResult;
+          }
+
+          return yield* startNewRotationUnlocked({
+            config,
+            coordinatorThreadId: config.coordinatorThreadId,
+            stats,
+            trigger: "manual",
+            reason,
+            currentIso,
+          });
+        }),
+      );
+
+      if (result.rotated) {
+        const event: SweptProjectRotation = { projectId: input.projectId, result };
+        for (const listener of rotationCompletedListeners) {
+          yield* listener(event).pipe(Effect.ignore);
+        }
+      }
+
+      return result;
+    });
+
+  const maybeRotateUnlocked: ProjectCoordinatorRotationService["Service"]["maybeRotateUnlocked"] =
+    Effect.fn("ProjectCoordinatorRotationService.maybeRotateUnlocked")(
+      function* (projectId, overrideNowIso) {
+        const config = yield* configService.get(projectId);
+        if (config === null || !config.enabled || config.coordinatorThreadId === null) {
+          return null;
+        }
+
+        const pendingAttempt = yield* configService.getPendingRotationAttempt(projectId);
+        if (pendingAttempt !== null) {
+          if (pendingAttempt.coordinatorThreadId === config.coordinatorThreadId) {
+            const resumed = yield* resumePendingAttemptUnlocked({
+              config,
+              coordinatorThreadId: config.coordinatorThreadId,
+              pendingAttempt,
+            });
+            return resumed.rotated || resumed.deferred ? resumed : null;
+          }
+          // Coordinator thread changed since the failed attempt; discard the stale attempt so we
+          // re-evaluate and mint a new attemptId for the newly assigned thread.
+          yield* configService.clearPendingRotationAttempt({
+            projectId,
+            attemptId: pendingAttempt.attemptId,
+            expectedCoordinatorThreadId: config.coordinatorThreadId,
+          });
+        }
+
+        const currentIso = overrideNowIso ?? (yield* nowIso);
+        const stats = yield* rotationPort.inspectSession({
+          projectId,
+          coordinatorThreadId: config.coordinatorThreadId,
+        });
+        if (!(yield* isCoordinatorStillAssigned(projectId, config.coordinatorThreadId))) {
+          return null;
+        }
+        const deferred = deferredRotations.get(projectId);
+        const evaluation = evaluateRotationThreshold({
+          config,
+          stats,
+          nowIso: currentIso,
+          deferredReason: deferred?.reason ?? null,
+        });
+
+        if (!evaluation.shouldRotate || evaluation.trigger === null) {
+          return null;
+        }
+
+        if (stats.hasActiveRun) {
+          if (deferred === undefined) {
+            deferredRotations.set(projectId, {
+              reason: evaluation.reason,
+              requestedAt: currentIso,
+            });
+          }
+          const pendingInboxCount = yield* inboxService.countPending(projectId);
+          return {
+            rotated: false,
+            deferred: true,
+            reason: evaluation.reason,
+            checkpointRelPath: null,
+            runId: null,
+            rotationCount: config.rotationConfig.rotationCount,
+            lastRotatedAt: config.rotationConfig.lastRotatedAt,
+            pendingInboxCount,
+          } satisfies ProjectHubRotateCoordinatorResult;
+        }
+
+        const started = yield* startNewRotationUnlocked({
+          config,
+          coordinatorThreadId: config.coordinatorThreadId,
+          stats,
+          trigger: evaluation.trigger,
+          reason: evaluation.reason,
+          currentIso,
+        });
+        return started.rotated || started.deferred ? started : null;
+      },
+    );
+
+  const maybeRotateProject: ProjectCoordinatorRotationService["Service"]["maybeRotateProject"] =
+    Effect.fn("ProjectCoordinatorRotationService.maybeRotateProject")(
+      function* (projectId, overrideNowIso) {
+        return yield* withProjectLock(projectId, maybeRotateUnlocked(projectId, overrideNowIso));
+      },
+    );
+
+  const sweepDueRotations: ProjectCoordinatorRotationService["Service"]["sweepDueRotations"] =
+    Effect.fn("ProjectCoordinatorRotationService.sweepDueRotations")(function* (overrideNowIso) {
+      const currentIso = overrideNowIso ?? (yield* nowIso);
+      const projectIds = yield* configService
+        .listEnabledProjectIds()
+        .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectId>));
+      const rotated: SweptProjectRotation[] = [];
+
+      for (const projectId of projectIds) {
+        const result = yield* maybeRotateProject(projectId, currentIso).pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("ProjectHub coordinator auto-rotation check failed", {
+              projectId,
+              error: String(error),
+            }).pipe(Effect.as(null)),
+          ),
+        );
+        if (result !== null && result.rotated) {
+          rotated.push({ projectId, result });
+        }
+      }
+
+      return rotated;
+    });
+
+  const hasDeferredRotation = (projectId: ProjectId): boolean => deferredRotations.has(projectId);
+
+  const clearDeferredRotation = (projectId: ProjectId): void => {
+    deferredRotations.delete(projectId);
+  };
+
+  const onRotationCompleted: ProjectCoordinatorRotationService["Service"]["onRotationCompleted"] = (
+    listener,
+  ) =>
+    Effect.acquireRelease(
+      Effect.sync(() => {
+        rotationCompletedListeners.add(listener);
+      }),
+      () =>
+        Effect.sync(() => {
+          rotationCompletedListeners.delete(listener);
+        }),
+    );
+
+  return ProjectCoordinatorRotationService.of({
+    withProjectLock,
+    rotateCoordinator,
+    maybeRotateUnlocked,
+    maybeRotateProject,
+    sweepDueRotations,
+    hasDeferredRotation,
+    clearDeferredRotation,
+    onRotationCompleted,
+  });
+});
+
+export const layer = Layer.effect(ProjectCoordinatorRotationService, make);

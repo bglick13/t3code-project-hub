@@ -83,6 +83,15 @@ export const ProjectHubWorkerModelPreferencesPatch = Schema.Struct({
 export type ProjectHubWorkerModelPreferencesPatch =
   typeof ProjectHubWorkerModelPreferencesPatch.Type;
 
+export const ProjectHubRotationConfig = Schema.Struct({
+  enabled: Schema.Boolean,
+  maxTurnsBeforeRotate: PositiveInt,
+  maxHoursBeforeRotate: PositiveInt,
+  lastRotatedAt: Schema.NullOr(IsoDateTime),
+  rotationCount: NonNegativeInt,
+});
+export type ProjectHubRotationConfig = typeof ProjectHubRotationConfig.Type;
+
 export const ProjectHubConfig = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
@@ -92,6 +101,7 @@ export const ProjectHubConfig = Schema.Struct({
   workerModelPreferences: ProjectHubWorkerModelPreferences,
   attentionPolicy: ProjectHubAttentionPolicy,
   dreamConfig: ProjectHubDreamConfig,
+  rotationConfig: ProjectHubRotationConfig,
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -472,6 +482,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
   attentionPolicy: Schema.optional(ProjectHubAttentionPolicy),
   dreamConfig: Schema.optional(ProjectHubDreamConfig),
+  rotationConfig: Schema.optional(ProjectHubRotationConfig),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubUpdateConfigInput = typeof ProjectHubUpdateConfigInput.Type;
@@ -481,6 +492,24 @@ export const ProjectHubWakeInput = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 export type ProjectHubWakeInput = typeof ProjectHubWakeInput.Type;
+
+export const ProjectHubRotateCoordinatorInput = Schema.Struct({
+  projectId: ProjectId,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubRotateCoordinatorInput = typeof ProjectHubRotateCoordinatorInput.Type;
+
+export const ProjectHubRotateCoordinatorResult = Schema.Struct({
+  rotated: Schema.Boolean,
+  deferred: Schema.Boolean,
+  reason: Schema.String,
+  checkpointRelPath: Schema.NullOr(TrimmedNonEmptyString),
+  runId: Schema.NullOr(RunId),
+  rotationCount: NonNegativeInt,
+  lastRotatedAt: Schema.NullOr(IsoDateTime),
+  pendingInboxCount: NonNegativeInt,
+});
+export type ProjectHubRotateCoordinatorResult = typeof ProjectHubRotateCoordinatorResult.Type;
 
 export const ProjectHubMemoryReadInput = Schema.Struct({
   projectId: ProjectId,

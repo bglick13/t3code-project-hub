@@ -108,6 +108,13 @@ function makeSnapshot(): ProjectHubSnapshot {
         minEvents: 5,
         lastDreamAt: null,
       },
+      rotationConfig: {
+        enabled: true,
+        maxTurnsBeforeRotate: 40,
+        maxHoursBeforeRotate: 24,
+        lastRotatedAt: null,
+        rotationCount: 0,
+      },
       inboxCoalesceMs: 1000,
       createdAt: now,
       updatedAt: now,
