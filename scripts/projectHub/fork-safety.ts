@@ -23,7 +23,9 @@ export const T3_CONNECT_ENV_VARS = [
 ] as const;
 
 const GITHUB_HOSTS: ReadonlySet<string> = new Set(["github.com", "ssh.github.com"]);
+const APPROVED_GITHUB_SCHEMES: ReadonlySet<string> = new Set(["https:", "http:", "ssh:", "git:"]);
 const REPO_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const BARE_OWNER_REPO_PATTERN = /^[A-Za-z0-9._-]+\/[A-Za-z0-9._-]+$/u;
 
 export interface PlannedCommand {
   readonly label: string;
@@ -42,6 +44,7 @@ export interface RemoteSafetyInput {
   readonly forkRemote: string;
   readonly forkPushUrls: ReadonlyArray<string>;
   readonly requireForkRemote: boolean;
+  readonly requireSingleForkPushUrl?: boolean;
   readonly approvedForkRepo?: string;
   readonly approvedForkPushUrls?: ReadonlyArray<string>;
 }
@@ -97,16 +100,37 @@ export function parseGitHubRepoSlug(rawUrl: string): string | undefined {
     } catch {
       return undefined;
     }
+    if (!APPROVED_GITHUB_SCHEMES.has(parsed.protocol.toLowerCase())) {
+      return undefined;
+    }
     const hostname = parsed.hostname.toLowerCase().replace(/\.$/u, "");
     if (!GITHUB_HOSTS.has(hostname)) return undefined;
     return parseOwnerRepoPath(parsed.pathname);
   }
 
-  const scpMatch = /^(?:[^@/\s]+@)?([^:/\s]{2,}):(.+)$/u.exec(trimmed);
+  // Reject git remote helper syntax like `ext::...` before checking SCP syntax.
+  if (trimmed.includes("::")) return undefined;
+
+  const scpMatch = /^(?:[^@:/\s]+@)?([^:/\s]{2,}):(.+)$/u.exec(trimmed);
   if (!scpMatch) return undefined;
   const hostname = scpMatch[1]!.toLowerCase().replace(/\.$/u, "");
   if (!GITHUB_HOSTS.has(hostname)) return undefined;
   return parseOwnerRepoPath(scpMatch[2]!);
+}
+
+export function isBareOwnerRepoSlug(rawSlug: string): boolean {
+  const trimmed = rawSlug.trim();
+  if (!trimmed || /\.git$/iu.test(trimmed)) return false;
+  if (!BARE_OWNER_REPO_PATTERN.test(trimmed)) return false;
+  const [owner, repo] = trimmed.split("/");
+  return (
+    owner !== undefined &&
+    repo !== undefined &&
+    owner !== "." &&
+    owner !== ".." &&
+    repo !== "." &&
+    repo !== ".."
+  );
 }
 
 export function normalizeRepositorySlug(rawSlug: string): string | undefined {
@@ -237,6 +261,12 @@ export function evaluateRemoteSafety(input: RemoteSafetyInput): RemoteSafetyRepo
         `Refusing unapproved push destination on remote "${forkRemote}" (${pushUrl}). Every push destination must target approved fork "${approvedForkRepo}".`,
       );
     }
+  }
+
+  if (input.requireSingleForkPushUrl && forkPushUrls.length > 1) {
+    errors.push(
+      `Fork remote "${forkRemote}" must have exactly one push destination for atomic sync (found ${forkPushUrls.length}: ${JSON.stringify(forkPushUrls)}). Remove extra remote.${forkRemote}.pushurl entries so tip verification and --atomic push target a single repository.`,
+    );
   }
 
   if (upstreamFetchUrl && !isUpstreamRepositoryUrl(upstreamFetchUrl)) {

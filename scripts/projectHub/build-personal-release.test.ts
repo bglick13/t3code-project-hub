@@ -188,6 +188,29 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         const unmanaged = evaluateDesktopUpdaterEnv({}, false);
         assert.equal(unmanaged.ok, true);
         assert.equal(unmanaged.warnings.length, 1);
+
+        // Full GitHub URLs and .git-suffixed slugs are rejected because build-desktop-artifact expects bare owner/repo
+        for (const nonBare of [
+          "https://github.com/bglick13/t3code-project-hub",
+          "https://github.com/bglick13/t3code-project-hub.git",
+          "git@github.com:bglick13/t3code-project-hub.git",
+          "bglick13/t3code-project-hub.git",
+        ]) {
+          const rejected = evaluateDesktopUpdaterEnv(
+            { T3CODE_DESKTOP_UPDATE_REPOSITORY: nonBare },
+            false,
+          );
+          assert.equal(rejected.ok, false, `expected ${nonBare} to be rejected`);
+          assert.match(rejected.errors[0]!, /bare "owner\/repo"/);
+          assert.match(rejected.errors[0]!, /bglick13\/t3code-project-hub/);
+        }
+
+        const rejectedGithubRepoUrl = evaluateDesktopUpdaterEnv(
+          { GITHUB_REPOSITORY: "https://github.com/bglick13/t3code-project-hub" },
+          false,
+        );
+        assert.equal(rejectedGithubRepoUrl.ok, false);
+        assert.match(rejectedGithubRepoUrl.errors[0]!, /bare "owner\/repo"/);
       }),
   );
 
@@ -271,6 +294,41 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         });
         assert.equal(okResult.ok, true);
         assert.deepStrictEqual(okResult.errors, []);
+
+        // Safe-looking base directory whose `userdata` entry symlinks to live ~/.t3/userdata MUST be rejected
+        const poisonedBase = path.join(sandbox, "safe-looking-base");
+        yield* fs.makeDirectory(poisonedBase, { recursive: true });
+        yield* fs.symlink(liveUserdata, path.join(poisonedBase, "userdata"));
+        const poisonedUserdataResult = yield* validateStagingBaseDir(poisonedBase, {
+          cwd: sandbox,
+          homeDir: fakeHome,
+        });
+        assert.equal(poisonedUserdataResult.ok, false);
+        assert.match(poisonedUserdataResult.errors[0]!, /must never point to live/);
+
+        // Dangling <baseDir>/userdata symlink pointing to a not-yet-created ~/.t3/userdata MUST also be rejected
+        const futureHome = path.join(sandbox, "future-home");
+        const danglingBase = path.join(sandbox, "dangling-base");
+        yield* fs.makeDirectory(danglingBase, { recursive: true });
+        yield* fs.symlink(
+          path.join(futureHome, ".t3", "userdata"),
+          path.join(danglingBase, "userdata"),
+        );
+        const danglingResult = yield* validateStagingBaseDir(danglingBase, {
+          cwd: sandbox,
+          homeDir: futureHome,
+        });
+        assert.equal(danglingResult.ok, false);
+        assert.match(danglingResult.errors[0]!, /must never point to live/);
+
+        // Omitting --base-dir (undefined) MUST still validate the default staging base path
+        const poisonedDefaultResult = yield* validateStagingBaseDir(undefined, {
+          cwd: sandbox,
+          homeDir: fakeHome,
+          defaultBaseDir: poisonedBase,
+        });
+        assert.equal(poisonedDefaultResult.ok, false);
+        assert.match(poisonedDefaultResult.errors[0]!, /must never point to live/);
       }),
   );
 
@@ -406,6 +464,31 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           { homeDir: fakeHome },
         );
         assert.equal(safeBaseDirAllowed, true);
+
+        // Omitting --base-dir when the default staging base has a poisoned userdata symlink MUST fail preflight
+        const poisonedDefaultDir = path.join(sandbox, "default-staging");
+        yield* fs.makeDirectory(poisonedDefaultDir, { recursive: true });
+        yield* fs.symlink(
+          path.join(fakeHome, ".t3", "userdata"),
+          path.join(poisonedDefaultDir, "userdata"),
+        );
+        const poisonedDefaultRejected = yield* runBuildPersonalRelease(
+          {
+            target: "devbox-server",
+            tag: "hub-v1.0.0",
+            arch: "arm64",
+            baseDir: undefined,
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+          },
+          repoDir,
+          { homeDir: fakeHome, defaultBaseDir: poisonedDefaultDir },
+        );
+        assert.equal(poisonedDefaultRejected, false);
       }),
   );
 });

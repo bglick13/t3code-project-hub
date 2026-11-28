@@ -290,18 +290,20 @@ export function resolveRehearsalWorktreePath(repoRoot: string, suffix: string): 
 
 export function buildAtomicForkPushArgs(options: {
   readonly forkRemote: string;
+  readonly forkPushUrl?: string;
   readonly mainBranch: string;
   readonly branch: string;
   readonly expectedForkBranchOid: string;
 }): ReadonlyArray<string> {
   const mainRef = `refs/heads/${options.mainBranch}`;
   const branchRef = `refs/heads/${options.branch}`;
+  const pushTarget = options.forkPushUrl ?? options.forkRemote;
   return [
     "push",
     "--atomic",
     "--no-follow-tags",
     `--force-with-lease=${branchRef}:${options.expectedForkBranchOid}`,
-    options.forkRemote,
+    pushTarget,
     `${mainRef}:${mainRef}`,
     `${branchRef}:${branchRef}`,
   ];
@@ -314,6 +316,7 @@ export function planSyncCommands(
     readonly lockfileChanged?: boolean;
     readonly rehearsalDir?: string;
     readonly expectedForkBranchOid?: string;
+    readonly forkPushUrl?: string;
   },
 ): ReadonlyArray<PlannedCommand> {
   const upstreamFullRef = `refs/remotes/${options.upstreamRemote}/${options.upstreamBranch}`;
@@ -409,6 +412,7 @@ export function planSyncCommands(
       command: "git",
       args: buildAtomicForkPushArgs({
         forkRemote: options.forkRemote,
+        ...(context.forkPushUrl ? { forkPushUrl: context.forkPushUrl } : {}),
         mainBranch: options.mainBranch,
         branch: options.branch,
         expectedForkBranchOid: context.expectedForkBranchOid ?? "<pre-rebase-fork-oid>",
@@ -499,7 +503,6 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
         .pipe(Effect.orElseSucceed(() => path.resolve(topLevelResult.stdout.trim())));
       const worktrees = parseGitWorktreeList(worktreeListResult.stdout);
       for (const worktree of worktrees) {
-        if (!worktree.branch) continue;
         const worktreeRealPath = yield* fs
           .realPath(worktree.path)
           .pipe(Effect.orElseSucceed(() => path.resolve(worktree.path)));
@@ -508,10 +511,35 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
           errors.push(
             `Target branch "${options.branch}" is already checked out in another worktree (${worktree.path}).`,
           );
-        } else if (worktree.branch === mainFullRef) {
+          continue;
+        }
+        if (worktree.branch === mainFullRef) {
           errors.push(
             `Main mirror branch "${options.mainBranch}" is checked out in another worktree (${worktree.path}) and cannot be updated safely from this checkout.`,
           );
+          continue;
+        }
+        // A worktree paused mid-rebase appears detached in `worktree list --porcelain`,
+        // but Git still locks the rebasing branch via `<gitdir>/rebase-{merge,apply}/head-name`.
+        if (!(yield* fs.exists(worktree.path))) continue;
+        const wtGitDirResult = yield* runGitCapture(worktree.path, ["rev-parse", "--git-dir"]);
+        if (wtGitDirResult.exitCode !== 0 || !wtGitDirResult.stdout.trim()) continue;
+        const wtGitDir = path.resolve(worktree.path, wtGitDirResult.stdout.trim());
+        for (const rebaseDir of ["rebase-merge", "rebase-apply"] as const) {
+          const headNamePath = path.join(wtGitDir, rebaseDir, "head-name");
+          if (!(yield* fs.exists(headNamePath))) continue;
+          const headName = (yield* fs
+            .readFileString(headNamePath)
+            .pipe(Effect.orElseSucceed(() => ""))).trim();
+          if (headName === branchFullRef) {
+            errors.push(
+              `Target branch "${options.branch}" is currently paused in a rebase in another worktree (${worktree.path}). Finish or abort that rebase before running sync-upstream.`,
+            );
+          } else if (headName === mainFullRef) {
+            errors.push(
+              `Main mirror branch "${options.mainBranch}" is currently paused in a rebase in another worktree (${worktree.path}). Finish or abort that rebase before running sync-upstream.`,
+            );
+          }
         }
       }
     }
@@ -525,14 +553,18 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
 
 export const inspectForkTargetTip = Effect.fn("projectHub.inspectForkTargetTip")(function* (
   repoRoot: string,
-  forkRemote: string,
+  forkTarget: string,
   branch: string,
+  forkRemoteLabel?: string,
 ) {
   const branchFullRef = `refs/heads/${branch}`;
+  const displayTarget = forkRemoteLabel
+    ? `"${forkRemoteLabel}" (${forkTarget})`
+    : `"${forkTarget}"`;
   const lsRemote = yield* runGitCapture(repoRoot, [
     "ls-remote",
     "--heads",
-    forkRemote,
+    forkTarget,
     branchFullRef,
   ]);
   if (lsRemote.exitCode !== 0) {
@@ -541,7 +573,7 @@ export const inspectForkTargetTip = Effect.fn("projectHub.inspectForkTargetTip")
       expectedOid: "",
       error:
         lsRemote.stderr.trim() ||
-        `Failed to query ${forkRemote} for ${branchFullRef} before rebasing.`,
+        `Failed to query ${displayTarget} for ${branchFullRef} before rebasing.`,
     } satisfies ForkTargetTipReport;
   }
 
@@ -560,7 +592,7 @@ export const inspectForkTargetTip = Effect.fn("projectHub.inspectForkTargetTip")
     return {
       ok: false,
       expectedOid: remoteOid,
-      error: `Fork remote "${forkRemote}" branch "${branch}" is at ${remoteOid}, which is not incorporated into local ${branchFullRef}. Fetch "${forkRemote}" and integrate fork-only commits before rebasing or pushing.`,
+      error: `Fork destination ${displayTarget} branch "${branch}" is at ${remoteOid}, which is not incorporated into local ${branchFullRef}. Fetch "${forkRemoteLabel ?? forkTarget}" and integrate fork-only commits before rebasing or pushing.`,
     } satisfies ForkTargetTipReport;
   }
 
@@ -604,139 +636,156 @@ export const rehearseRebaseInTempWorktree = Effect.fn("projectHub.rehearseRebase
     const safeSuffix = options.suffix
       ? `${options.suffix.replace(/[^A-Za-z0-9._-]+/gu, "-")}-`
       : "";
-    const ownedParentDir = yield* fs.makeTempDirectory({
-      directory: parentDir,
-      prefix: `.t3-sync-rehearsal-${safeSuffix}`,
-    });
-    const worktreeDir = path.join(ownedParentDir, "worktree");
 
     let worktreeAdded = false;
     let cleanedUp = false;
 
-    const cleanupOwned = Effect.gen(function* () {
-      if (cleanedUp) return [] as ReadonlyArray<string>;
-      cleanedUp = true;
-      const cleanupErrors: Array<string> = [];
+    const cleanupOwned = (ownedParentDir: string, worktreeDir: string) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (cleanedUp) return [] as ReadonlyArray<string>;
+          cleanedUp = true;
+          const cleanupErrors: Array<string> = [];
 
-      if (worktreeAdded) {
-        const removeResult = yield* git(options.repoRoot, [
-          "worktree",
-          "remove",
-          "--force",
-          worktreeDir,
-        ]).pipe(
-          Effect.catch((cause) =>
-            Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
-          ),
-        );
-        if (removeResult.exitCode !== 0) {
-          cleanupErrors.push(
-            `git worktree remove failed (exit ${removeResult.exitCode}): ${removeResult.stderr.trim() || removeResult.stdout.trim() || "unknown error"}`,
-          );
-        }
-      }
-
-      if (cleanupErrors.length === 0) {
-        const removeDirError = yield* fs
-          .remove(ownedParentDir, { recursive: true, force: true })
-          .pipe(
-            Effect.as<string | undefined>(undefined),
-            Effect.catch((cause) =>
-              Effect.succeed(
-                `Failed to remove owned rehearsal directory ${ownedParentDir}: ${String(cause)}`,
+          const shouldRemoveWorktree =
+            worktreeAdded ||
+            (yield* fs.exists(worktreeDir).pipe(Effect.orElseSucceed(() => false)));
+          if (shouldRemoveWorktree) {
+            const removeResult = yield* git(options.repoRoot, [
+              "worktree",
+              "remove",
+              "--force",
+              worktreeDir,
+            ]).pipe(
+              Effect.catch((cause) =>
+                Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
               ),
-            ),
-          );
-        if (removeDirError) {
-          cleanupErrors.push(removeDirError);
-        }
-      }
-
-      return cleanupErrors;
-    });
-
-    return yield* Effect.gen(function* () {
-      const addResult = yield* git(options.repoRoot, [
-        "worktree",
-        "add",
-        "--detach",
-        worktreeDir,
-        options.branch,
-      ]);
-
-      let outcome: RehearsalOutcome;
-      if (addResult.exitCode !== 0) {
-        outcome = {
-          ok: false,
-          behind: counts.behind,
-          ahead: counts.ahead,
-          conflicts: [],
-          elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
-          detail: addResult.stderr.trim() || "Failed to create temporary rehearsal worktree.",
-        };
-      } else {
-        worktreeAdded = true;
-        const rebaseResult = yield* git(worktreeDir, [
-          "rebase",
-          "--no-update-refs",
-          options.upstreamRef,
-        ]);
-        if (rebaseResult.exitCode === 0) {
-          outcome = {
-            ok: true,
-            behind: counts.behind,
-            ahead: counts.ahead,
-            conflicts: [],
-            elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
-          };
-        } else {
-          const conflictResult = yield* git(worktreeDir, [
-            "diff",
-            "--name-only",
-            "--diff-filter=U",
-          ]);
-          const conflicts = conflictResult.stdout
-            .split(/\r?\n/u)
-            .map((line) => line.trim())
-            .filter(Boolean);
-          const abortResult = yield* git(worktreeDir, ["rebase", "--abort"]).pipe(
-            Effect.catch((cause) =>
-              Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
-            ),
-          );
-          const detailParts = [rebaseResult.stderr.trim() || rebaseResult.stdout.trim()];
-          if (abortResult.exitCode !== 0) {
-            detailParts.push(
-              `git rebase --abort failed (exit ${abortResult.exitCode}): ${abortResult.stderr.trim() || abortResult.stdout.trim() || "unknown error"}`,
             );
+            if (removeResult.exitCode !== 0) {
+              cleanupErrors.push(
+                `git worktree remove failed (exit ${removeResult.exitCode}): ${removeResult.stderr.trim() || removeResult.stdout.trim() || "unknown error"}`,
+              );
+            }
           }
-          outcome = {
-            ok: false,
-            behind: counts.behind,
-            ahead: counts.ahead,
-            conflicts,
+
+          if (cleanupErrors.length === 0) {
+            const removeDirError = yield* fs
+              .remove(ownedParentDir, { recursive: true, force: true })
+              .pipe(
+                Effect.as<string | undefined>(undefined),
+                Effect.catch((cause) =>
+                  Effect.succeed(
+                    `Failed to remove owned rehearsal directory ${ownedParentDir}: ${String(cause)}`,
+                  ),
+                ),
+              );
+            if (removeDirError) {
+              cleanupErrors.push(removeDirError);
+            }
+          }
+
+          return cleanupErrors;
+        }),
+      );
+
+    return yield* Effect.acquireUseRelease(
+      fs.makeTempDirectory({
+        directory: parentDir,
+        prefix: `.t3-sync-rehearsal-${safeSuffix}`,
+      }),
+      (ownedParentDir) =>
+        Effect.gen(function* () {
+          const worktreeDir = path.join(ownedParentDir, "worktree");
+          const addResult = yield* git(options.repoRoot, [
+            "worktree",
+            "add",
+            "--detach",
+            worktreeDir,
+            options.branch,
+          ]);
+
+          let outcome: RehearsalOutcome;
+          if (addResult.exitCode !== 0) {
+            outcome = {
+              ok: false,
+              behind: counts.behind,
+              ahead: counts.ahead,
+              conflicts: [],
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              detail: addResult.stderr.trim() || "Failed to create temporary rehearsal worktree.",
+            };
+          } else {
+            worktreeAdded = true;
+            const rebaseResult = yield* git(worktreeDir, [
+              "rebase",
+              "--no-update-refs",
+              options.upstreamRef,
+            ]);
+            if (rebaseResult.exitCode === 0) {
+              outcome = {
+                ok: true,
+                behind: counts.behind,
+                ahead: counts.ahead,
+                conflicts: [],
+                elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              };
+            } else {
+              const conflictResult = yield* git(worktreeDir, [
+                "diff",
+                "--name-only",
+                "--diff-filter=U",
+              ]);
+              const conflicts = conflictResult.stdout
+                .split(/\r?\n/u)
+                .map((line) => line.trim())
+                .filter(Boolean);
+              const abortResult = yield* git(worktreeDir, ["rebase", "--abort"]).pipe(
+                Effect.catch((cause) =>
+                  Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
+                ),
+              );
+              const detailParts = [rebaseResult.stderr.trim() || rebaseResult.stdout.trim()];
+              if (abortResult.exitCode !== 0) {
+                detailParts.push(
+                  `git rebase --abort failed (exit ${abortResult.exitCode}): ${abortResult.stderr.trim() || abortResult.stdout.trim() || "unknown error"}`,
+                );
+              }
+              outcome = {
+                ok: false,
+                behind: counts.behind,
+                ahead: counts.ahead,
+                conflicts,
+                elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+                detail: detailParts.filter(Boolean).join(" | "),
+              };
+            }
+          }
+
+          const cleanupErrors = yield* cleanupOwned(ownedParentDir, worktreeDir);
+          if (cleanupErrors.length > 0) {
+            const combinedDetail = [outcome.detail, ...cleanupErrors].filter(Boolean).join(" | ");
+            return {
+              ...outcome,
+              ok: false,
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              detail: combinedDetail,
+            } satisfies RehearsalOutcome;
+          }
+
+          return {
+            ...outcome,
             elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
-            detail: detailParts.filter(Boolean).join(" | "),
-          };
-        }
-      }
-
-      const cleanupErrors = yield* cleanupOwned;
-      if (cleanupErrors.length > 0) {
-        const combinedDetail = [outcome.detail, ...cleanupErrors].filter(Boolean).join(" | ");
-        return {
-          ...outcome,
-          ok: false,
-          elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
-          detail: combinedDetail,
-        } satisfies RehearsalOutcome;
-      }
-
-      return {
-        ...outcome,
-        elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
-      } satisfies RehearsalOutcome;
-    }).pipe(Effect.onInterrupt(() => cleanupOwned.pipe(Effect.asVoid)));
+          } satisfies RehearsalOutcome;
+        }),
+      (ownedParentDir) =>
+        cleanupOwned(ownedParentDir, path.join(ownedParentDir, "worktree")).pipe(
+          Effect.flatMap((cleanupErrors) =>
+            cleanupErrors.length > 0
+              ? Console.error(`WARN: Rehearsal cleanup error: ${cleanupErrors.join(" | ")}`)
+              : Effect.void,
+          ),
+        ),
+    );
   },
 );
 
@@ -780,10 +829,13 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     forkRemote: options.forkRemote,
     forkPushUrls: remotes.forkPushUrls,
     requireForkRemote: options.push,
+    requireSingleForkPushUrl: options.push,
     ...(overrides?.approvedForkPushUrls
       ? { approvedForkPushUrls: overrides.approvedForkPushUrls }
       : {}),
   });
+  const validatedForkPushUrl =
+    remoteSafety.ok && remotes.forkPushUrls.length === 1 ? remotes.forkPushUrls[0] : undefined;
 
   for (const warning of remoteSafety.warnings) {
     yield* Console.warn(`WARN: ${warning}`);
@@ -840,7 +892,13 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
       yield* Console.error(`  detail:        ${rehearsal.detail}`);
     }
 
-    const livePlan = planSyncCommands({ ...options, dryRun: false }, { currentBranch });
+    const livePlan = planSyncCommands(
+      { ...options, dryRun: false },
+      {
+        currentBranch,
+        ...(validatedForkPushUrl ? { forkPushUrl: validatedForkPushUrl } : {}),
+      },
+    );
     yield* Console.log("  planned live commands:");
     for (const step of livePlan) {
       yield* Console.log(`    $ ${formatPlannedCommand(step)}`);
@@ -870,7 +928,18 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
 
   let expectedForkBranchOid = "";
   if (options.push) {
-    const forkTip = yield* inspectForkTargetTip(repoRoot, options.forkRemote, options.branch);
+    if (!validatedForkPushUrl) {
+      yield* Console.error(
+        `ERROR: Fork remote "${options.forkRemote}" must have exactly one validated push destination for --push.`,
+      );
+      return false;
+    }
+    const forkTip = yield* inspectForkTargetTip(
+      repoRoot,
+      validatedForkPushUrl,
+      options.branch,
+      options.forkRemote,
+    );
     if (!forkTip.ok) {
       yield* Console.error(`ERROR: ${forkTip.error}`);
       return false;
@@ -972,9 +1041,10 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     }
   }
 
-  if (options.push) {
+  if (options.push && validatedForkPushUrl) {
     const pushArgs = buildAtomicForkPushArgs({
       forkRemote: options.forkRemote,
+      forkPushUrl: validatedForkPushUrl,
       mainBranch: options.mainBranch,
       branch: options.branch,
       expectedForkBranchOid,
@@ -986,7 +1056,7 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     if (pushResult.exitCode !== 0) {
       yield* Console.error(
         pushResult.stderr.trim() ||
-          `Failed to atomically push ${options.mainBranch} and ${options.branch} to ${options.forkRemote}.`,
+          `Failed to atomically push ${options.mainBranch} and ${options.branch} to ${options.forkRemote} (${validatedForkPushUrl}).`,
       );
       return false;
     }
