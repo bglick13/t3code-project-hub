@@ -206,9 +206,9 @@ const exportCommand = Command.make("export", {
           );
           const fs = yield* FileSystem.FileSystem;
           const [, , TransferModule] = yield* loadTransferModules();
-          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir).pipe(
-            Effect.catch((error) => failCliUserError(error.message)),
-          );
+          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir, {
+            projectId: flags.projectId,
+          }).pipe(Effect.catch((error) => failCliUserError(error.message)));
 
           if (!(yield* fs.exists(hubDbPath))) {
             return yield* failCliUserError(`No Project Hub database found at ${hubDbPath}.`);
@@ -313,9 +313,9 @@ const importCommand = Command.make("import", {
             Effect.provide(NodeCrypto.layer),
             Effect.catch((error) => failCliUserError(error.message)),
           );
-          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir).pipe(
-            Effect.catch((error) => failCliUserError(error.message)),
-          );
+          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir, {
+            projectId: flags.projectId,
+          }).pipe(Effect.catch((error) => failCliUserError(error.message)));
 
           const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
             readonly: false,

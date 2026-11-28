@@ -559,9 +559,34 @@ const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
 const isProjectHubValidationError = Schema.is(ProjectHubValidationError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
+const MAX_ARRAY_INDEX = 0xffff_fffe;
+
+const toArrayIndex = (key: string): number | null => {
+  if (key.length === 0 || key.length > 10) return null;
+  if (key.length > 1 && key.charCodeAt(0) === 48) return null;
+  let value = 0;
+  for (let i = 0; i < key.length; i += 1) {
+    const code = key.charCodeAt(i);
+    if (code < 48 || code > 57) return null;
+    value = value * 10 + (code - 48);
+  }
+  return value <= MAX_ARRAY_INDEX ? value : null;
+};
+
+// Match ECMAScript OwnPropertyKeys ordering (canonical array indices numerically ascending first,
+// then remaining string keys by UTF-16 code units) for v1 bundle checksum compatibility.
+const compareCanonicalObjectKeys = (a: string, b: string): number => {
+  const aIdx = toArrayIndex(a);
+  const bIdx = toArrayIndex(b);
+  if (aIdx !== null && bIdx !== null) return aIdx - bIdx;
+  if (aIdx !== null) return -1;
+  if (bIdx !== null) return 1;
+  return a < b ? -1 : a > b ? 1 : 0;
+};
+
 // Serialize directly to canonical JSON without intermediate plain objects so valid nested
 // `"__proto__"` keys are never dropped by object property assignment.
-const canonicalJsonStringify = (value: unknown): string => {
+export const canonicalJsonStringify = (value: unknown): string => {
   if (value === null) return "null";
   if (typeof value === "boolean" || typeof value === "string") {
     return JSON.stringify(value);
@@ -585,7 +610,7 @@ const canonicalJsonStringify = (value: unknown): string => {
     }
     const record = value as Record<string, unknown>;
     const entries: Array<string> = [];
-    for (const key of Object.keys(record).sort()) {
+    for (const key of Object.keys(record).sort(compareCanonicalObjectKeys)) {
       const entry = Object.getOwnPropertyDescriptor(record, key)?.value;
       if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") {
         continue;
@@ -755,8 +780,105 @@ const pathExistsOrSymlink = Effect.fnUntraced(function* (
     .pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })));
 });
 
+const assertSafeHubStorageChildren = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  hubRootDir: string,
+  field: string,
+  projectId?: string,
+) {
+  const resolvedHub = path.resolve(hubRootDir);
+  const hubExists = yield* fs
+    .exists(resolvedHub)
+    .pipe(
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({ operation: "transfer.hubStorage.hubExists", cause }),
+      ),
+    );
+  if (!hubExists) {
+    return;
+  }
+
+  const realHub = yield* fs
+    .realPath(resolvedHub)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "transfer.hubStorage.realHub", cause }),
+      ),
+    );
+
+  const projectsDir = path.join(resolvedHub, "projects");
+  const candidates: Array<{ readonly candidatePath: string; readonly label: string }> = [
+    { candidatePath: path.join(resolvedHub, "project-hub.sqlite"), label: "project-hub.sqlite" },
+    {
+      candidatePath: path.join(resolvedHub, "project-hub.sqlite-wal"),
+      label: "project-hub.sqlite-wal",
+    },
+    {
+      candidatePath: path.join(resolvedHub, "project-hub.sqlite-shm"),
+      label: "project-hub.sqlite-shm",
+    },
+    { candidatePath: projectsDir, label: "projects directory" },
+  ];
+
+  if (projectId !== undefined) {
+    if (projectId.trim().length === 0 || projectId.includes("\0")) {
+      return yield* new ProjectHubValidationError({
+        field: "projectId",
+        reason: "must be a non-empty project identifier",
+      });
+    }
+    const sanitized = ProjectHubDb.sanitizeProjectDirName(projectId);
+    const targetProjectDir = path.resolve(projectsDir, sanitized);
+    if (!isWithinDir(path, projectsDir, targetProjectDir, false)) {
+      return yield* new ProjectHubValidationError({
+        field: "projectId",
+        reason: "resolved project directory escapes the project hub projects directory",
+      });
+    }
+    candidates.push({
+      candidatePath: targetProjectDir,
+      label: `project directory '${sanitized}'`,
+    });
+  }
+
+  for (const { candidatePath, label } of candidates) {
+    if (yield* isSymlink(fs, candidatePath)) {
+      return yield* new ProjectHubValidationError({
+        field,
+        reason: `symlinked ${label} violates project hub storage containment`,
+      });
+    }
+    const exists = yield* fs
+      .exists(candidatePath)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "transfer.hubStorage.exists", cause }),
+        ),
+      );
+    if (!exists) {
+      continue;
+    }
+    const realCandidate = yield* fs
+      .realPath(candidatePath)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "transfer.hubStorage.realCandidate", cause }),
+        ),
+      );
+    if (!isWithinDir(path, realHub, realCandidate, false)) {
+      return yield* new ProjectHubValidationError({
+        field,
+        reason: `resolved ${label} escapes the project hub storage root`,
+      });
+    }
+  }
+});
+
 // Resolve trusted baseDir via realPath once (allowing macOS /var -> /private/var above baseDir),
-// then reject any symlink at stateDir, project-hub root, or any segment in between.
+// then reject any symlink at stateDir, project-hub root, SQLite files, projects/, or target project dir.
 const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   path: Path.Path,
@@ -764,6 +886,7 @@ const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
   stateDir: string,
   hubRootDir: string,
   field: string,
+  projectId?: string,
 ) {
   const resolvedBase = path.resolve(baseDir);
   const resolvedState = path.resolve(stateDir);
@@ -836,14 +959,29 @@ const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
       });
     }
   }
+
+  yield* assertSafeHubStorageChildren(fs, path, resolvedHub, field, projectId);
 });
 
 export const assertSafeHubRootHierarchy = Effect.fn(
   "ProjectHubTransferService.assertSafeHubRootHierarchy",
-)(function* (baseDir: string, stateDir: string, hubRootDir: string) {
+)(function* (
+  baseDir: string,
+  stateDir: string,
+  hubRootDir: string,
+  options?: { readonly projectId?: string | undefined },
+) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  yield* assertSafeHubRootHierarchyImpl(fs, path, baseDir, stateDir, hubRootDir, "hubRoot");
+  yield* assertSafeHubRootHierarchyImpl(
+    fs,
+    path,
+    baseDir,
+    stateDir,
+    hubRootDir,
+    "hubRoot",
+    options?.projectId,
+  );
 });
 
 const assertSafeHubRoot = Effect.fnUntraced(function* (
@@ -863,7 +1001,9 @@ const assertSafeHubRoot = Effect.fnUntraced(function* (
   if (path.basename(resolvedRoot) === "project-hub" && path.basename(parentDir) === "userdata") {
     const baseDir = path.dirname(parentDir);
     yield* assertSafeHubRootHierarchyImpl(fs, path, baseDir, parentDir, resolvedRoot, field);
+    return;
   }
+  yield* assertSafeHubStorageChildren(fs, path, resolvedRoot, field);
 });
 
 const assertRealContainedPath = Effect.fnUntraced(function* (
@@ -2493,8 +2633,9 @@ const make = Effect.gen(function* () {
                 const existingProjectRow = allProjectRows.find(
                   (row) => row.project_id === targetProjectId,
                 );
+                const priorUpdatedAt: string | null = existingProjectRow?.updated_at ?? null;
                 // Generate a strictly distinct updated_at commit fingerprint so .import-state
-                // unambiguously distinguishes pre-commit vs post-commit crash recovery.
+                // unambiguously distinguishes pre-commit vs post-commit process-crash recovery.
                 const nowMs = yield* nowEpochMs;
                 let expectedUpdatedAt = isoFromEpochMs(nowMs);
                 if (
@@ -2933,8 +3074,9 @@ const make = Effect.gen(function* () {
                   });
                 }
 
-                // Persist crash-recovery journal with expectedUpdatedAt before touching targetDir
-                // so recovery checks SQLite hub_projects.updated_at to distinguish pre-commit vs post-commit crash.
+                // Persist and fsync the process-crash recovery marker with hadExistingTargetDir,
+                // priorUpdatedAt, and expectedUpdatedAt before the first rename so every crash point
+                // between marker creation and SQLite commit can be recovered without deleting original data.
                 yield* fs
                   .writeFileString(
                     transferStatePath,
@@ -2945,9 +3087,18 @@ const make = Effect.gen(function* () {
                       targetDir,
                       backupDir,
                       stagingDir,
+                      hadExistingTargetDir: targetExists,
+                      priorUpdatedAt,
                       expectedUpdatedAt,
                       startedAt,
-                      note: "Check hub_projects.updated_at for targetProjectId in project-hub.sqlite: if it equals expectedUpdatedAt, SQLite committed (keep targetDir and delete backupDir/stagingDir/this file); otherwise SQLite rolled back (remove partial targetDir and restore backupDir -> targetDir before starting).",
+                      note: [
+                        "Check hub_projects.updated_at for targetProjectId in project-hub.sqlite:",
+                        "if it equals expectedUpdatedAt, SQLite committed (if stagingDir exists and targetDir is absent, rename stagingDir -> targetDir; then delete backupDir if present and this file).",
+                        "Otherwise SQLite did not commit:",
+                        "if backupDir exists, remove any partial targetDir, restore backupDir -> targetDir, then delete stagingDir (if present) and this file;",
+                        "if backupDir does not exist and hadExistingTargetDir is true, targetDir still holds the original project (NEVER remove targetDir; only delete stagingDir if present and this file);",
+                        "if backupDir does not exist and hadExistingTargetDir is false, delete stagingDir and this file if stagingDir still exists, or remove uncommitted targetDir and this file only if stagingDir is already gone and targetDir exists.",
+                      ].join(" "),
                     })}\n`,
                   )
                   .pipe(
@@ -2960,6 +3111,19 @@ const make = Effect.gen(function* () {
                     ),
                   );
                 wroteTransferState = true;
+                yield* Effect.scoped(
+                  fs
+                    .open(transferStatePath, { flag: "r+" })
+                    .pipe(Effect.flatMap((file) => file.sync)),
+                ).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "transfer.import.fsyncState",
+                        cause,
+                      }),
+                  ),
+                );
 
                 if (targetExists) {
                   yield* fs.rename(targetDir, backupDir).pipe(
