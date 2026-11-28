@@ -1,0 +1,796 @@
+import type {
+  EnvironmentId,
+  ProjectBoardPostKind,
+  ProjectBoardTask,
+  ProjectBoardTaskStatus,
+  ProjectHubSnapshot,
+  ProjectId,
+} from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  AtSignIcon,
+  CheckCircle2Icon,
+  ExternalLinkIcon,
+  HashIcon,
+  MessageSquareIcon,
+  PlusIcon,
+  SendIcon,
+  UnlockIcon,
+  XCircleIcon,
+} from "lucide-react";
+import { useState } from "react";
+
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { ScrollArea } from "../ui/scroll-area";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import {
+  extractMentions,
+  formatHubTimestamp,
+  parseCsvTokens,
+  taskStatusBadgeVariant,
+} from "./projectHubUtils";
+
+type TaskStatusFilter = "all" | ProjectBoardTaskStatus;
+
+const TASK_STATUS_FILTERS: ReadonlyArray<{
+  readonly value: TaskStatusFilter;
+  readonly label: string;
+}> = [
+  { value: "all", label: msg("All", { $context: "board task filter" }) },
+  { value: "ready", label: msg("Ready", { $context: "board task status" }) },
+  { value: "claimed", label: msg("Claimed", { $context: "board task status" }) },
+  { value: "waiting", label: msg("Waiting", { $context: "board task status" }) },
+  { value: "blocked", label: msg("Blocked", { $context: "board task status" }) },
+  { value: "completed", label: msg("Completed", { $context: "board task status" }) },
+  { value: "failed", label: msg("Failed", { $context: "board task status" }) },
+];
+
+const POST_KINDS: ReadonlyArray<{
+  readonly value: ProjectBoardPostKind;
+  readonly label: string;
+}> = [
+  { value: "note", label: msg("Note", { $context: "board post kind" }) },
+  { value: "status", label: msg("Status", { $context: "board post kind" }) },
+  { value: "decision", label: msg("Decision", { $context: "board post kind" }) },
+  { value: "handoff", label: msg("Handoff", { $context: "board post kind" }) },
+  { value: "question", label: msg("Question", { $context: "board post kind" }) },
+  { value: "review", label: msg("Review", { $context: "board post kind" }) },
+];
+
+export function ProjectHubBoardTab({
+  environmentId,
+  projectId,
+  snapshot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly snapshot: ProjectHubSnapshot;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+
+  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
+  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>("all");
+  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+
+  const [showChannelForm, setShowChannelForm] = useState(false);
+  const [channelName, setChannelName] = useState("");
+  const [creatingChannel, setCreatingChannel] = useState(false);
+
+  const [showTaskForm, setShowTaskForm] = useState(false);
+  const [taskTitle, setTaskTitle] = useState("");
+  const [taskDescription, setTaskDescription] = useState("");
+  const [taskPriority, setTaskPriority] = useState("0");
+  const [taskLabels, setTaskLabels] = useState("");
+  const [taskDependsOn, setTaskDependsOn] = useState("");
+  const [creatingTask, setCreatingTask] = useState(false);
+  const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
+
+  const [postKind, setPostKind] = useState<ProjectBoardPostKind>("note");
+  const [postBody, setPostBody] = useState("");
+  const [posting, setPosting] = useState(false);
+
+  const createChannel = useAtomCommand(serverEnvironment.projectHubBoardCreateChannel);
+  const createTask = useAtomCommand(serverEnvironment.projectHubBoardCreateTask);
+  const completeTask = useAtomCommand(serverEnvironment.projectHubBoardCompleteTask);
+  const failTask = useAtomCommand(serverEnvironment.projectHubBoardFailTask);
+  const releaseLease = useAtomCommand(serverEnvironment.projectHubBoardReleaseLease);
+  const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost);
+
+  const activeChannel =
+    selectedChannelId === null
+      ? null
+      : (snapshot.channels.find((ch) => ch.id === selectedChannelId) ?? null);
+  const defaultChannel =
+    activeChannel ??
+    snapshot.channels.find((ch) => ch.name === "general") ??
+    snapshot.channels[0] ??
+    null;
+
+  const taskById = new Map<string, ProjectBoardTask>();
+  for (const task of snapshot.tasks) {
+    taskById.set(task.id, task);
+  }
+  const channelById = new Map(snapshot.channels.map((ch) => [ch.id, ch]));
+
+  const channelTasks =
+    activeChannel === null
+      ? snapshot.tasks
+      : snapshot.tasks.filter((task) => task.channelId === activeChannel.id);
+
+  const filteredTasks =
+    statusFilter === "all"
+      ? channelTasks
+      : channelTasks.filter((task) => task.status === statusFilter);
+
+  const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
+
+  const filteredPosts = snapshot.recentPosts.filter((post) => {
+    if (focusedTask !== null) {
+      return post.taskId === focusedTask.id;
+    }
+    if (activeChannel !== null) {
+      return post.channelId === activeChannel.id;
+    }
+    return true;
+  });
+
+  const handleCreateChannel = async () => {
+    const trimmed = channelName.trim().replace(/^#/, "");
+    if (!trimmed) return;
+    setCreatingChannel(true);
+    const result = await createChannel({
+      environmentId,
+      input: { projectId, name: trimmed },
+    });
+    setCreatingChannel(false);
+    if (result._tag === "Success") {
+      setSelectedChannelId(result.value.id);
+      setChannelName("");
+      setShowChannelForm(false);
+      toastManager.add({
+        type: "success",
+        title: gt("Created #{name}", { name: result.value.name }),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to create channel"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleCreateTask = async () => {
+    const trimmedTitle = taskTitle.trim();
+    if (!trimmedTitle) {
+      toastManager.add({ type: "error", title: gt("Enter a task title") });
+      return;
+    }
+    const labels = parseCsvTokens(taskLabels);
+    const rawDeps = parseCsvTokens(taskDependsOn);
+    const dependsOn = rawDeps.map((token) => {
+      if (token.startsWith("#")) {
+        const seqNum = Number.parseInt(token.slice(1), 10);
+        const matched = snapshot.tasks.find((task) => task.seq === seqNum);
+        return matched ? matched.id : token;
+      }
+      return token;
+    });
+    const priority = Math.max(0, Number.parseInt(taskPriority, 10) || 0);
+
+    setCreatingTask(true);
+    const result = await createTask({
+      environmentId,
+      input: {
+        projectId,
+        ...(defaultChannel ? { channelName: defaultChannel.name } : {}),
+        title: trimmedTitle,
+        description: taskDescription.trim(),
+        priority,
+        ...(labels.length > 0 ? { labels } : {}),
+        ...(dependsOn.length > 0 ? { dependsOn } : {}),
+      },
+    });
+    setCreatingTask(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Created task #{seq}", { seq: result.value.seq }),
+      });
+      setTaskTitle("");
+      setTaskDescription("");
+      setTaskPriority("0");
+      setTaskLabels("");
+      setTaskDependsOn("");
+      setShowTaskForm(false);
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to create task"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleTaskAction = async (taskId: string, action: "complete" | "fail" | "release") => {
+    setBusyTaskId(taskId);
+    const result =
+      action === "complete"
+        ? await completeTask({ environmentId, input: { projectId, taskId } })
+        : action === "fail"
+          ? await failTask({ environmentId, input: { projectId, taskId } })
+          : await releaseLease({ environmentId, input: { projectId, taskId } });
+    setBusyTaskId(null);
+    if (result._tag === "Success") {
+      const label =
+        action === "complete"
+          ? gt("Task marked completed")
+          : action === "fail"
+            ? gt("Task marked failed")
+            : gt("Task lease released");
+      toastManager.add({ type: "success", title: label });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Task update failed"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handlePostSubmit = async () => {
+    const trimmed = postBody.trim();
+    if (!trimmed) return;
+    const mentions = extractMentions(trimmed);
+    const targetChannel = focusedTask
+      ? (channelById.get(focusedTask.channelId) ?? defaultChannel)
+      : defaultChannel;
+
+    setPosting(true);
+    const result = await createPost({
+      environmentId,
+      input: {
+        projectId,
+        ...(targetChannel ? { channelId: targetChannel.id } : { channelName: "general" }),
+        ...(focusedTask ? { taskId: focusedTask.id } : {}),
+        kind: postKind,
+        body: trimmed,
+        ...(mentions.length > 0 ? { mentions } : {}),
+      },
+    });
+    setPosting(false);
+    if (result._tag === "Success") {
+      setPostBody("");
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to post message"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const appendDependencyToken = (task: ProjectBoardTask) => {
+    const existing = parseCsvTokens(taskDependsOn);
+    const seqToken = `#${task.seq}`;
+    if (existing.includes(task.id) || existing.includes(seqToken)) return;
+    setTaskDependsOn([...existing, seqToken].join(", "));
+  };
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-6 py-2.5">
+        <div className="flex flex-wrap items-center gap-1.5">
+          <Button
+            size="xs"
+            variant={selectedChannelId === null ? "secondary" : "ghost"}
+            onClick={() => {
+              setSelectedChannelId(null);
+              setFocusedTaskId(null);
+            }}
+          >
+            <T>All channels</T>
+          </Button>
+          {snapshot.channels.map((channel) => (
+            <Button
+              key={channel.id}
+              size="xs"
+              variant={selectedChannelId === channel.id ? "secondary" : "ghost"}
+              onClick={() => {
+                setSelectedChannelId(channel.id);
+                setFocusedTaskId(null);
+              }}
+            >
+              <HashIcon />
+              {channel.name}
+            </Button>
+          ))}
+          {showChannelForm ? (
+            <div className="flex items-center gap-1">
+              <div className="w-32">
+                <Input
+                  size="compact"
+                  value={channelName}
+                  onChange={(event) => setChannelName(event.target.value)}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void handleCreateChannel();
+                    if (event.key === "Escape") setShowChannelForm(false);
+                  }}
+                  placeholder={gt("channel-name")}
+                  aria-label={gt("New channel name")}
+                />
+              </div>
+              <Button
+                size="xs"
+                disabled={creatingChannel || !channelName.trim()}
+                onClick={() => void handleCreateChannel()}
+              >
+                <T>Add</T>
+              </Button>
+              <Button size="xs" variant="ghost" onClick={() => setShowChannelForm(false)}>
+                <T>Cancel</T>
+              </Button>
+            </div>
+          ) : (
+            <Button size="xs" variant="ghost-muted" onClick={() => setShowChannelForm(true)}>
+              <PlusIcon />
+              <T>Channel</T>
+            </Button>
+          )}
+        </div>
+
+        <Button
+          size="sm"
+          variant={showTaskForm ? "secondary" : "default"}
+          onClick={() => setShowTaskForm((prev) => !prev)}
+        >
+          <PlusIcon />
+          <T>New Task</T>
+        </Button>
+      </div>
+
+      {showTaskForm ? (
+        <div className="border-b border-border bg-card/60 px-6 py-4">
+          <div className="mx-auto flex max-w-4xl flex-col gap-3">
+            <div className="flex items-center justify-between gap-2">
+              <h3 className="text-sm font-semibold text-foreground">
+                {defaultChannel ? (
+                  <T>
+                    New Task in #<Var>{defaultChannel.name}</Var>
+                  </T>
+                ) : (
+                  <T>New Task</T>
+                )}
+              </h3>
+              <Button size="xs" variant="ghost" onClick={() => setShowTaskForm(false)}>
+                <T>Close</T>
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-4">
+              <div className="sm:col-span-3">
+                <Input
+                  size="sm"
+                  value={taskTitle}
+                  onChange={(event) => setTaskTitle(event.target.value)}
+                  placeholder={gt("Task title")}
+                  aria-label={gt("Task title")}
+                />
+              </div>
+              <Input
+                size="sm"
+                type="number"
+                min={0}
+                value={taskPriority}
+                onChange={(event) => setTaskPriority(event.target.value)}
+                placeholder={gt("Priority (0)")}
+                aria-label={gt("Task priority")}
+              />
+            </div>
+            <Textarea
+              rows={2}
+              size="sm"
+              value={taskDescription}
+              onChange={(event) => setTaskDescription(event.target.value)}
+              placeholder={gt("Acceptance criteria, context, or links...")}
+              aria-label={gt("Task description")}
+            />
+            <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-2">
+              <Input
+                size="sm"
+                value={taskLabels}
+                onChange={(event) => setTaskLabels(event.target.value)}
+                placeholder={gt("Labels (comma-separated, e.g. frontend, auth)")}
+                aria-label={gt("Task labels")}
+              />
+              <Input
+                size="sm"
+                value={taskDependsOn}
+                onChange={(event) => setTaskDependsOn(event.target.value)}
+                placeholder={gt("Depends on (comma-separated #seq or task IDs)")}
+                aria-label={gt("Task dependencies")}
+              />
+            </div>
+            {snapshot.tasks.length > 0 ? (
+              <div className="flex flex-wrap items-center gap-1.5">
+                <span className="text-xs text-muted-foreground">
+                  <T>Quick add dependency:</T>
+                </span>
+                {snapshot.tasks.slice(0, 8).map((task) => (
+                  <Button
+                    key={task.id}
+                    size="micro"
+                    variant="outline"
+                    onClick={() => appendDependencyToken(task)}
+                  >
+                    #{task.seq} {task.title.slice(0, 24)}
+                  </Button>
+                ))}
+              </div>
+            ) : null}
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setShowTaskForm(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                size="sm"
+                disabled={creatingTask || !taskTitle.trim()}
+                onClick={() => void handleCreateTask()}
+              >
+                {creatingTask ? <T>Creating...</T> : <T>Create Task</T>}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border lg:grid-cols-12 lg:divide-x lg:divide-y-0">
+        <div className="flex min-h-0 flex-col lg:col-span-7">
+          <div className="flex flex-wrap items-center gap-1 border-b border-border px-4 py-2">
+            {TASK_STATUS_FILTERS.map((filter) => {
+              const count =
+                filter.value === "all"
+                  ? channelTasks.length
+                  : channelTasks.filter((t) => t.status === filter.value).length;
+              return (
+                <Button
+                  key={filter.value}
+                  size="micro"
+                  variant={statusFilter === filter.value ? "secondary" : "ghost"}
+                  onClick={() => setStatusFilter(filter.value)}
+                >
+                  {resolveMessage(filter.label)} ({count})
+                </Button>
+              );
+            })}
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-2.5 p-4">
+              {filteredTasks.length === 0 ? (
+                <p className="py-8 text-center text-xs text-muted-foreground">
+                  <T>No tasks match this filter.</T>
+                </p>
+              ) : (
+                filteredTasks.map((task) => {
+                  const isFocused = focusedTaskId === task.id;
+                  const isBusy = busyTaskId === task.id;
+                  const channel = channelById.get(task.channelId);
+                  return (
+                    <div
+                      key={task.id}
+                      className={
+                        isFocused
+                          ? "flex flex-col gap-2 rounded-lg border border-ring bg-card p-3.5"
+                          : "flex flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+                      }
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                          <span className="font-mono text-xs text-muted-foreground">
+                            #{task.seq}
+                          </span>
+                          <span className="text-sm font-medium text-foreground">{task.title}</span>
+                          <Badge variant={taskStatusBadgeVariant(task.status)} size="sm">
+                            {task.status}
+                          </Badge>
+                          {task.priority > 0 ? (
+                            <Badge variant="outline" size="sm">
+                              {`P${task.priority}`}
+                            </Badge>
+                          ) : null}
+                          {channel && activeChannel === null ? (
+                            <Badge variant="secondary" size="sm">
+                              #{channel.name}
+                            </Badge>
+                          ) : null}
+                        </div>
+                        <Button
+                          size="micro"
+                          variant={isFocused ? "secondary" : "ghost"}
+                          onClick={() => setFocusedTaskId(isFocused ? null : task.id)}
+                        >
+                          <MessageSquareIcon />
+                          {isFocused ? <T>Focused</T> : <T>Discuss</T>}
+                        </Button>
+                      </div>
+
+                      {task.description ? (
+                        <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                          {task.description}
+                        </p>
+                      ) : null}
+
+                      {task.resultSummary ? (
+                        <div className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
+                          <T>
+                            <span className="font-medium">Result:</span>{" "}
+                            <Var>{task.resultSummary}</Var>
+                          </T>
+                        </div>
+                      ) : null}
+
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        {task.labels.map((label) => (
+                          <Badge key={label} variant="outline" size="sm">
+                            {label}
+                          </Badge>
+                        ))}
+                        {task.dependsOn.map((depId) => {
+                          const dep = taskById.get(depId);
+                          const depLabel = dep ? `#${dep.seq}` : depId.slice(0, 8);
+                          return (
+                            <Badge key={depId} variant="secondary" size="sm">
+                              <T>
+                                depends: <Var>{depLabel}</Var>
+                              </T>
+                            </Badge>
+                          );
+                        })}
+                        {task.leaseExpiresAt ? (
+                          <Badge variant="warning" size="sm">
+                            <T>
+                              lease{" "}
+                              <Var>{formatHubTimestamp(task.leaseExpiresAt, resolveMessage)}</Var>
+                            </T>
+                          </Badge>
+                        ) : null}
+                        {task.claimedByThreadId ? (
+                          <Button
+                            size="micro"
+                            variant="outline"
+                            render={
+                              <Link
+                                to="/$environmentId/$threadId"
+                                params={{
+                                  environmentId,
+                                  threadId: task.claimedByThreadId,
+                                }}
+                              />
+                            }
+                          >
+                            <ExternalLinkIcon />
+                            <T>Worker Thread</T>
+                          </Button>
+                        ) : null}
+                      </div>
+
+                      <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            Updated <Var>{formatHubTimestamp(task.updatedAt, resolveMessage)}</Var>
+                          </T>
+                        </span>
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          {task.status === "claimed" ? (
+                            <Button
+                              size="micro"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => void handleTaskAction(task.id, "release")}
+                            >
+                              <UnlockIcon />
+                              <T>Release Lease</T>
+                            </Button>
+                          ) : null}
+                          {task.status !== "completed" && task.status !== "canceled" ? (
+                            <Button
+                              size="micro"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => void handleTaskAction(task.id, "complete")}
+                            >
+                              <CheckCircle2Icon />
+                              <T>Complete</T>
+                            </Button>
+                          ) : null}
+                          {task.status !== "failed" &&
+                          task.status !== "completed" &&
+                          task.status !== "canceled" ? (
+                            <Button
+                              size="micro"
+                              variant="ghost-destructive"
+                              disabled={isBusy}
+                              onClick={() => void handleTaskAction(task.id, "fail")}
+                            >
+                              <XCircleIcon />
+                              <T>Fail</T>
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </ScrollArea>
+        </div>
+
+        <div className="flex min-h-0 flex-col lg:col-span-5">
+          <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
+            <div className="flex min-w-0 items-center gap-1.5">
+              <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate text-xs font-semibold text-foreground">
+                {focusedTask ? (
+                  <T>
+                    Task #<Var>{focusedTask.seq}</Var>: <Var>{focusedTask.title}</Var>
+                  </T>
+                ) : activeChannel ? (
+                  <T>
+                    #<Var>{activeChannel.name}</Var> discussion
+                  </T>
+                ) : (
+                  <T>Recent Board Posts</T>
+                )}
+              </span>
+            </div>
+            {focusedTask ? (
+              <Button size="micro" variant="ghost" onClick={() => setFocusedTaskId(null)}>
+                <T>Show channel</T>
+              </Button>
+            ) : null}
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-2.5 p-4">
+              {filteredPosts.length === 0 ? (
+                <p className="py-8 text-center text-xs text-muted-foreground">
+                  <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
+                </p>
+              ) : (
+                filteredPosts.map((post) => {
+                  const postChannel = channelById.get(post.channelId);
+                  const postTask = post.taskId ? taskById.get(post.taskId) : null;
+                  return (
+                    <div
+                      key={post.id}
+                      className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3"
+                    >
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex flex-wrap items-center gap-1.5">
+                          <span className="text-xs font-semibold text-foreground">
+                            {post.authorLabel}
+                          </span>
+                          <Badge variant="secondary" size="sm">
+                            {post.authorKind}
+                          </Badge>
+                          <Badge variant="outline" size="sm">
+                            {post.kind}
+                          </Badge>
+                          {postChannel && activeChannel === null ? (
+                            <span className="text-xs text-muted-foreground">
+                              #{postChannel.name}
+                            </span>
+                          ) : null}
+                          {postTask && focusedTask === null ? (
+                            <span className="font-mono text-xs text-muted-foreground">
+                              #{postTask.seq}
+                            </span>
+                          ) : null}
+                        </div>
+                        <span className="text-xs text-muted-foreground">
+                          {formatHubTimestamp(post.createdAt, resolveMessage)}
+                        </span>
+                      </div>
+                      <p className="whitespace-pre-wrap text-xs text-foreground">{post.body}</p>
+                      {post.mentions.length > 0 ? (
+                        <div className="flex flex-wrap gap-1">
+                          {post.mentions.map((mention) => (
+                            <Badge key={mention} variant="info" size="sm">
+                              @{mention}
+                            </Badge>
+                          ))}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })
+              )}
+            </div>
+          </ScrollArea>
+
+          <div className="flex flex-col gap-2 border-t border-border bg-card/50 p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="w-32">
+                <Select
+                  value={postKind}
+                  onValueChange={(value) => {
+                    if (value !== null) setPostKind(value as ProjectBoardPostKind);
+                  }}
+                >
+                  <SelectTrigger size="xs" aria-label={gt("Post kind")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {POST_KINDS.map((kind) => (
+                      <SelectItem key={kind.value} value={kind.value}>
+                        {resolveMessage(kind.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <Button
+                size="micro"
+                variant="ghost"
+                onClick={() =>
+                  setPostBody((prev) =>
+                    prev.includes("@coordinator")
+                      ? prev
+                      : prev.length > 0
+                        ? `${prev} @coordinator `
+                        : "@coordinator ",
+                  )
+                }
+              >
+                <AtSignIcon />
+                <T>Mention @coordinator</T>
+              </Button>
+            </div>
+            <Textarea
+              rows={2}
+              size="sm"
+              value={postBody}
+              onChange={(event) => setPostBody(event.target.value)}
+              onKeyDown={(event) => {
+                if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+                  event.preventDefault();
+                  void handlePostSubmit();
+                }
+              }}
+              placeholder={
+                focusedTask
+                  ? gt("Post an update on task #{seq}... (Cmd+Enter to send)", {
+                      seq: focusedTask.seq,
+                    })
+                  : gt("Post to #{channel}... (supports @coordinator)", {
+                      channel: defaultChannel?.name ?? "general",
+                    })
+              }
+              aria-label={gt("Board post body")}
+            />
+            <div className="flex justify-end">
+              <Button
+                size="xs"
+                disabled={posting || !postBody.trim()}
+                onClick={() => void handlePostSubmit()}
+              >
+                <SendIcon />
+                {posting ? <T>Posting...</T> : <T>Post</T>}
+              </Button>
+            </div>
+          </div>
+        </div>
+      </div>
+    </div>
+  );
+}

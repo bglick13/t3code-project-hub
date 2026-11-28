@@ -73,6 +73,7 @@ import {
   ChevronDownIcon,
   FolderIcon,
   FolderPlusIcon,
+  OrbitIcon,
   PlusIcon,
   SettingsIcon,
 } from "lucide-react";
@@ -287,6 +288,7 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
+import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "./projectHub/projectHubUtils";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -1067,6 +1069,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(JSON.stringify(connectedEnvironmentIds)),
+  );
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1298,6 +1303,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
+  const openProjectHub = useStableCallback((group: SidebarProjectSnapshot) => {
+    if (isMobile) setOpenMobile(false);
+    const [entry] = buildSidebarProjectPickerEntries({
+      groups: [group],
+      preferredProjectRef: resolveThreadActionProjectRef({
+        ...newThreadContext,
+        activeThread: newThreadContext.activeThread ?? undefined,
+      }),
+    });
+    const target = entry?.targetProject ?? group;
+    void router.navigate({
+      to: "/project-hub/$environmentId/$projectId",
+      params: {
+        environmentId: target.environmentId,
+        projectId: target.id,
+      },
+    });
+  });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
     if (isMobile) setOpenMobile(false);
     const [entry] = buildSidebarProjectPickerEntries({
@@ -1323,6 +1346,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             [
               { id: "new-thread", label: gt("New thread") },
+              { id: "project-hub", label: gt("Project Hub") },
               { id: "copy-path", label: gt("Copy path") },
               ...(canPinProject(group)
                 ? [
@@ -1341,6 +1365,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         switch (clicked.value) {
           case "new-thread":
             startThreadInProjectFolder(group);
+            return;
+          case "project-hub":
+            openProjectHub(group);
             return;
           case "copy-path":
             copyPathToClipboard(group.workspaceRoot, { path: group.workspaceRoot });
@@ -3125,6 +3152,37 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       ? shortcutLabelForCommand(keybindings, "chat.newLocal")
       : undefined);
   const newThreadInProjectShortcutLabel = shortcutLabelForCommand(keybindings, "chat.newLocal");
+  const preferredHubProjectRef = resolveThreadActionProjectRef({
+    ...newThreadContext,
+    activeThread: newThreadContext.activeThread ?? undefined,
+  });
+  const activeProjectHubGroup =
+    (scopedProjectGroups.length === 1 ? scopedProjectGroups[0] : undefined) ??
+    (preferredHubProjectRef
+      ? projectGroups.find(
+          (group) =>
+            (group.environmentId === preferredHubProjectRef.environmentId &&
+              group.id === preferredHubProjectRef.projectId) ||
+            group.memberProjectRefs.some(
+              (ref) =>
+                ref.environmentId === preferredHubProjectRef.environmentId &&
+                ref.projectId === preferredHubProjectRef.projectId,
+            ),
+        )
+      : undefined) ??
+    projectGroups[0] ??
+    null;
+  let activeProjectHubUnreadCount = 0;
+  if (activeProjectHubGroup) {
+    for (const ref of activeProjectHubGroup.memberProjectRefs) {
+      const summary = projectHubSummaries.get(
+        projectHubSummaryKey(ref.environmentId, ref.projectId),
+      );
+      if (summary?.enabled) {
+        activeProjectHubUnreadCount += summary.unreadOutboxCount;
+      }
+    }
+  }
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
@@ -3135,6 +3193,24 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
+              projectHub={
+                activeProjectHubGroup ? (
+                  <SidebarHeaderIconButton
+                    label={gt("Open Project Hub for {project}", {
+                      project: activeProjectHubGroup.displayName,
+                    })}
+                    onClick={() => openProjectHub(activeProjectHubGroup)}
+                  >
+                    <OrbitIcon className="size-4" />
+                    {activeProjectHubUnreadCount > 0 ? (
+                      <span
+                        aria-hidden="true"
+                        className="absolute right-1 top-1 size-1.5 rounded-full bg-warning"
+                      />
+                    ) : null}
+                  </SidebarHeaderIconButton>
+                ) : null
+              }
               projectScope={
                 <Combobox
                   items={projectScopeItems}
@@ -3348,21 +3424,44 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                   ) : null
                                 }
                                 settings={
-                                  <Button
-                                    size="icon-xs"
-                                    variant="ghost-muted"
-                                    tabIndex={-1}
-                                    aria-hidden="true"
-                                    title={gt("Project settings for {project}", {
-                                      project: project.displayName,
-                                    })}
-                                    onPointerDown={(event) => event.stopPropagation()}
-                                    onClick={(event) => {
-                                      void handleProjectSettings(event, project);
-                                    }}
-                                  >
-                                    <SettingsIcon className="size-3.5" />
-                                  </Button>
+                                  <>
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost-muted"
+                                      tabIndex={-1}
+                                      aria-hidden="true"
+                                      title={gt("Open Project Hub for {project}", {
+                                        project: project.displayName,
+                                      })}
+                                      onPointerDown={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        event.preventDefault();
+                                        event.stopPropagation();
+                                        dispatchProjectScopeMenu({
+                                          type: "open-changed",
+                                          open: false,
+                                        });
+                                        openProjectHub(project);
+                                      }}
+                                    >
+                                      <OrbitIcon className="size-3.5" />
+                                    </Button>
+                                    <Button
+                                      size="icon-xs"
+                                      variant="ghost-muted"
+                                      tabIndex={-1}
+                                      aria-hidden="true"
+                                      title={gt("Project settings for {project}", {
+                                        project: project.displayName,
+                                      })}
+                                      onPointerDown={(event) => event.stopPropagation()}
+                                      onClick={(event) => {
+                                        void handleProjectSettings(event, project);
+                                      }}
+                                    >
+                                      <SettingsIcon className="size-3.5" />
+                                    </Button>
+                                  </>
                                 }
                               />
                             ) : (
@@ -3695,14 +3794,25 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                         for (const folder of projectFolders) {
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
+                          let hubUnreadCount = 0;
+                          for (const ref of folder.group.memberProjectRefs) {
+                            const summary = projectHubSummaries.get(
+                              projectHubSummaryKey(ref.environmentId, ref.projectId),
+                            );
+                            if (summary?.enabled) {
+                              hubUnreadCount += summary.unreadOutboxCount;
+                            }
+                          }
                           items.push(
                             <SidebarProjectFolderHeader
                               key={`project-folder:${folder.group.projectKey}`}
                               group={folder.group}
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
+                              hubUnreadCount={hubUnreadCount}
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
+                              onOpenProjectHub={openProjectHub}
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );

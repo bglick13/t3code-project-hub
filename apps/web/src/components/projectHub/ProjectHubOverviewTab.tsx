@@ -1,0 +1,671 @@
+import type {
+  EnvironmentId,
+  ProjectHubAttentionMode,
+  ProjectHubSnapshot,
+  ProjectHubTimerKind,
+  ProjectHubTimerSchedule,
+  ProjectId,
+} from "@t3tools/contracts";
+import { Link } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  BellIcon,
+  CheckIcon,
+  ClockIcon,
+  ExternalLinkIcon,
+  InboxIcon,
+  PlusIcon,
+  Trash2Icon,
+  XIcon,
+  ZapIcon,
+} from "lucide-react";
+import { useState } from "react";
+
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { ScrollArea } from "../ui/scroll-area";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import {
+  formatHubTimestamp,
+  formatTimerSchedule,
+  inboxStatusBadgeVariant,
+  outboxLevelBadgeVariant,
+} from "./projectHubUtils";
+
+const ATTENTION_MODES: ReadonlyArray<{
+  readonly value: ProjectHubAttentionMode;
+  readonly label: string;
+}> = [
+  { value: "quiet", label: msg("Quiet", { $context: "Project Hub attention mode" }) },
+  { value: "balanced", label: msg("Balanced", { $context: "Project Hub attention mode" }) },
+  { value: "active", label: msg("Active", { $context: "Project Hub attention mode" }) },
+];
+
+type TimerFormMode = "followup" | "interval" | "fixed_time";
+
+export function ProjectHubOverviewTab({
+  environmentId,
+  projectId,
+  snapshot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly snapshot: ProjectHubSnapshot;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const config = snapshot.config;
+  const serverGoal = config?.goal ?? "";
+  const serverAttentionMode: ProjectHubAttentionMode = config?.attentionPolicy.mode ?? "balanced";
+
+  const [syncedGoal, setSyncedGoal] = useState(serverGoal);
+  const [goalDraft, setGoalDraft] = useState(serverGoal);
+  if (syncedGoal !== serverGoal) {
+    setSyncedGoal(serverGoal);
+    setGoalDraft(serverGoal);
+  }
+
+  const [savingGoal, setSavingGoal] = useState(false);
+  const [waking, setWaking] = useState(false);
+  const [showAllOutbox, setShowAllOutbox] = useState(false);
+  const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
+  const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
+
+  const [showTimerForm, setShowTimerForm] = useState(false);
+  const [timerMode, setTimerMode] = useState<TimerFormMode>("followup");
+  const [timerTitle, setTimerTitle] = useState("");
+  const [timerPromptHint, setTimerPromptHint] = useState("");
+  const [timerMinutes, setTimerMinutes] = useState("30");
+  const [timerTimeOfDay, setTimerTimeOfDay] = useState("09:00");
+  const [timerCancelKey, setTimerCancelKey] = useState("");
+  const [creatingTimer, setCreatingTimer] = useState(false);
+
+  const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+  const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake);
+  const markOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkRead);
+  const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
+  const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate);
+  const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel);
+
+  const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
+  const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
+  const blockedTaskCount = snapshot.tasks.filter((task) => task.status === "blocked").length;
+  const pendingInboxCount = snapshot.recentInbox.filter((ev) => ev.status === "pending").length;
+  const memoryFileCount = snapshot.memoryFiles.length;
+  const activeArtifactCount = snapshot.artifacts.filter((a) => a.archivedAt === null).length;
+
+  const visibleOutbox = showAllOutbox
+    ? snapshot.outbox
+    : snapshot.outbox.filter((item) => item.status === "pending" || item.status === "delivered");
+  const unreadOutboxCount = snapshot.outbox.filter(
+    (item) => item.status === "pending" || item.status === "delivered",
+  ).length;
+  const activeTimers = snapshot.timers.filter((timer) => timer.enabled);
+
+  const goalDirty = goalDraft !== serverGoal;
+
+  const handleSaveGoal = async () => {
+    setSavingGoal(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        goal: goalDraft,
+      },
+    });
+    setSavingGoal(false);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Project goal updated") });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to update goal"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleAttentionModeChange = async (mode: ProjectHubAttentionMode) => {
+    if (!config) return;
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        attentionPolicy: {
+          mode,
+          digestIntervalMinutes: config.attentionPolicy.digestIntervalMinutes,
+        },
+      },
+    });
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Attention policy set to {mode}", { mode }),
+      });
+    }
+  };
+
+  const handleWake = async () => {
+    setWaking(true);
+    const result = await wakeCoordinator({
+      environmentId,
+      input: {
+        projectId,
+        reason: "Manual wake from Project Hub UI",
+      },
+    });
+    setWaking(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Coordinator wake queued"),
+        description: gt("The coordinator will process pending context shortly."),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to wake coordinator"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleMarkRead = async (messageId: string) => {
+    setBusyOutboxId(messageId);
+    await markOutboxRead({ environmentId, input: { projectId, messageId } });
+    setBusyOutboxId(null);
+  };
+
+  const handleDismiss = async (messageId: string) => {
+    setBusyOutboxId(messageId);
+    await dismissOutbox({ environmentId, input: { projectId, messageId } });
+    setBusyOutboxId(null);
+  };
+
+  const handleCancelTimer = async (timerId: string) => {
+    setBusyTimerId(timerId);
+    const result = await cancelTimer({ environmentId, input: { projectId, timerId } });
+    setBusyTimerId(null);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Timer canceled") });
+    }
+  };
+
+  const handleCreateTimer = async () => {
+    const trimmedTitle = timerTitle.trim();
+    if (!trimmedTitle) {
+      toastManager.add({ type: "error", title: gt("Enter a timer title") });
+      return;
+    }
+
+    const parsedMinutes = Math.max(1, Number.parseInt(timerMinutes, 10) || 15);
+    let schedule: ProjectHubTimerSchedule;
+    let kind: ProjectHubTimerKind;
+    if (timerMode === "followup") {
+      kind = "followup";
+      schedule = {
+        type: "once",
+        runAt: new Date(Date.now() + parsedMinutes * 60_000).toISOString(),
+      };
+    } else if (timerMode === "interval") {
+      kind = "interval";
+      schedule = {
+        type: "interval",
+        everyMs: parsedMinutes * 60_000,
+      };
+    } else {
+      kind = "fixed_time";
+      schedule = {
+        type: "fixed_time",
+        timeOfDay: timerTimeOfDay.trim() || "09:00",
+      };
+    }
+
+    setCreatingTimer(true);
+    const result = await createTimer({
+      environmentId,
+      input: {
+        projectId,
+        kind,
+        title: trimmedTitle,
+        promptHint: timerPromptHint.trim(),
+        schedule,
+        ...(timerCancelKey.trim() ? { cancelOnEventKey: timerCancelKey.trim() } : {}),
+      },
+    });
+    setCreatingTimer(false);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Timer scheduled") });
+      setTimerTitle("");
+      setTimerPromptHint("");
+      setTimerCancelKey("");
+      setShowTimerForm(false);
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to schedule timer"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const metrics: ReadonlyArray<{
+    readonly key: string;
+    readonly label: string;
+    readonly value: number;
+  }> = [
+    { key: "ready", label: gt("Ready Tasks"), value: readyTaskCount },
+    { key: "claimed", label: gt("Claimed Tasks"), value: claimedTaskCount },
+    { key: "blocked", label: gt("Blocked Tasks"), value: blockedTaskCount },
+    { key: "inbox", label: gt("Pending Inbox"), value: pendingInboxCount },
+    { key: "memory", label: gt("Memory Files"), value: memoryFileCount },
+    { key: "artifacts", label: gt("Artifacts"), value: activeArtifactCount },
+  ];
+
+  return (
+    <ScrollArea className="min-h-0 flex-1">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+        <section
+          aria-label={gt("Project metrics")}
+          className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
+        >
+          {metrics.map((metric) => (
+            <div
+              key={metric.key}
+              className="flex flex-col gap-1 rounded-lg border border-border bg-card p-3.5"
+            >
+              <span className="text-xs text-muted-foreground">{metric.label}</span>
+              <span className="text-2xl font-semibold tabular-nums text-foreground">
+                {metric.value}
+              </span>
+            </div>
+          ))}
+        </section>
+
+        <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div>
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Project Goal & Coordinator</T>
+              </h2>
+              <p className="text-xs text-muted-foreground">
+                <T>Shared objective guiding the always-on coordinator and worker threads.</T>
+              </p>
+            </div>
+            <div className="flex flex-wrap items-center gap-2">
+              <div className="min-w-36 shrink-0">
+                <Select
+                  value={serverAttentionMode}
+                  onValueChange={(value) => {
+                    if (value !== null) {
+                      void handleAttentionModeChange(value as ProjectHubAttentionMode);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt("Attention policy")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {ATTENTION_MODES.map((mode) => (
+                      <SelectItem key={mode.value} value={mode.value}>
+                        {resolveMessage(mode.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+              </div>
+              <Button
+                size="sm"
+                variant="outline"
+                disabled={waking}
+                onClick={() => void handleWake()}
+              >
+                <ZapIcon />
+                {waking ? <T>Waking...</T> : <T>Wake Coordinator</T>}
+              </Button>
+              {config?.coordinatorThreadId ? (
+                <Button
+                  size="sm"
+                  variant="secondary"
+                  render={
+                    <Link
+                      to="/$environmentId/$threadId"
+                      params={{
+                        environmentId,
+                        threadId: config.coordinatorThreadId,
+                      }}
+                    />
+                  }
+                >
+                  <ExternalLinkIcon />
+                  <T>Open Coordinator Thread</T>
+                </Button>
+              ) : null}
+            </div>
+          </div>
+
+          <Textarea
+            rows={3}
+            value={goalDraft}
+            onChange={(event) => setGoalDraft(event.target.value)}
+            placeholder={gt(
+              "Describe what this project is aiming to achieve, milestones, and priorities...",
+            )}
+            aria-label={gt("Project goal")}
+          />
+
+          <div className="flex items-center justify-between gap-2">
+            <span className="text-xs text-muted-foreground">
+              {config?.updatedAt
+                ? gt("Updated {when}", {
+                    when: formatHubTimestamp(config.updatedAt, resolveMessage),
+                  })
+                : ""}
+            </span>
+            <Button
+              size="sm"
+              disabled={!goalDirty || savingGoal}
+              onClick={() => void handleSaveGoal()}
+            >
+              {savingGoal ? <T>Saving...</T> : <T>Save Goal</T>}
+            </Button>
+          </div>
+        </section>
+
+        <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <BellIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Outbox Notifications</T>
+              </h2>
+              {unreadOutboxCount > 0 ? (
+                <Badge variant="warning" size="sm">
+                  <T>
+                    <Var>{unreadOutboxCount}</Var> unread
+                  </T>
+                </Badge>
+              ) : null}
+            </div>
+            <Button size="xs" variant="ghost" onClick={() => setShowAllOutbox((prev) => !prev)}>
+              {showAllOutbox ? (
+                <T>Show unread only</T>
+              ) : (
+                <T>
+                  Show all (<Var>{snapshot.outbox.length}</Var>)
+                </T>
+              )}
+            </Button>
+          </div>
+
+          {visibleOutbox.length === 0 ? (
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              {showAllOutbox ? (
+                <T>No outbox notifications yet.</T>
+              ) : (
+                <T>All caught up. No unread alerts.</T>
+              )}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {visibleOutbox.map((message) => {
+                const isUnread = message.status === "pending" || message.status === "delivered";
+                const isBusy = busyOutboxId === message.id;
+                return (
+                  <div
+                    key={message.id}
+                    className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3 sm:flex-row sm:items-start sm:justify-between"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <Badge variant={outboxLevelBadgeVariant(message.level)} size="sm">
+                          {message.level}
+                        </Badge>
+                        <span className="text-sm font-medium text-foreground">{message.title}</span>
+                        <Badge variant="outline" size="sm">
+                          {message.status}
+                        </Badge>
+                        <span className="text-xs text-muted-foreground">
+                          {formatHubTimestamp(message.createdAt, resolveMessage)}
+                        </span>
+                      </div>
+                      {message.body ? (
+                        <p className="whitespace-pre-wrap text-xs text-muted-foreground">
+                          {message.body}
+                        </p>
+                      ) : null}
+                    </div>
+                    <div className="flex shrink-0 items-center gap-1.5">
+                      {isUnread ? (
+                        <Button
+                          size="xs"
+                          variant="outline"
+                          disabled={isBusy}
+                          onClick={() => void handleMarkRead(message.id)}
+                        >
+                          <CheckIcon />
+                          <T>Mark Read</T>
+                        </Button>
+                      ) : null}
+                      {message.status !== "dismissed" ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={isBusy}
+                          onClick={() => void handleDismiss(message.id)}
+                        >
+                          <XIcon />
+                          <T>Dismiss</T>
+                        </Button>
+                      ) : null}
+                    </div>
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+
+        <div className="grid grid-cols-1 gap-6 lg:grid-cols-2">
+          <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+            <div className="flex items-center justify-between gap-2">
+              <div className="flex items-center gap-2">
+                <ClockIcon className="size-4 text-muted-foreground" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  <T>Active Timers & Follow-ups</T>
+                </h2>
+                <Badge variant="secondary" size="sm">
+                  {activeTimers.length}
+                </Badge>
+              </div>
+              <Button size="xs" variant="outline" onClick={() => setShowTimerForm((prev) => !prev)}>
+                <PlusIcon />
+                {showTimerForm ? <T>Close</T> : <T>Add Timer</T>}
+              </Button>
+            </div>
+
+            {showTimerForm ? (
+              <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background p-3">
+                <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                  <Select
+                    value={timerMode}
+                    onValueChange={(value) => {
+                      if (value !== null) setTimerMode(value as TimerFormMode);
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Timer type")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="followup">
+                        <T>One-shot Follow-up</T>
+                      </SelectItem>
+                      <SelectItem value="interval">
+                        <T>Interval Timer</T>
+                      </SelectItem>
+                      <SelectItem value="fixed_time">
+                        <T>Daily Fixed Time</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                  {timerMode === "fixed_time" ? (
+                    <Input
+                      size="sm"
+                      value={timerTimeOfDay}
+                      onChange={(event) => setTimerTimeOfDay(event.target.value)}
+                      placeholder={gt("HH:MM (e.g. 09:00)")}
+                      aria-label={gt("Time of day")}
+                    />
+                  ) : (
+                    <Input
+                      size="sm"
+                      type="number"
+                      min={1}
+                      value={timerMinutes}
+                      onChange={(event) => setTimerMinutes(event.target.value)}
+                      placeholder={
+                        timerMode === "followup" ? gt("Delay (minutes)") : gt("Every (minutes)")
+                      }
+                      aria-label={gt("Minutes")}
+                    />
+                  )}
+                </div>
+                <Input
+                  size="sm"
+                  value={timerTitle}
+                  onChange={(event) => setTimerTitle(event.target.value)}
+                  placeholder={gt("Timer title (e.g. Check CI status)")}
+                />
+                <Textarea
+                  rows={2}
+                  size="sm"
+                  value={timerPromptHint}
+                  onChange={(event) => setTimerPromptHint(event.target.value)}
+                  placeholder={gt("Prompt hint for the coordinator when this fires...")}
+                />
+                <Input
+                  size="sm"
+                  value={timerCancelKey}
+                  onChange={(event) => setTimerCancelKey(event.target.value)}
+                  placeholder={gt("Optional cancel-on-event key")}
+                />
+                <div className="flex justify-end gap-2">
+                  <Button size="xs" variant="ghost" onClick={() => setShowTimerForm(false)}>
+                    <T>Cancel</T>
+                  </Button>
+                  <Button
+                    size="xs"
+                    disabled={creatingTimer || !timerTitle.trim()}
+                    onClick={() => void handleCreateTimer()}
+                  >
+                    {creatingTimer ? <T>Scheduling...</T> : <T>Schedule Timer</T>}
+                  </Button>
+                </div>
+              </div>
+            ) : null}
+
+            {snapshot.timers.length === 0 ? (
+              <p className="py-4 text-center text-xs text-muted-foreground">
+                <T>No timers configured. Add a follow-up or recurring interval check.</T>
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {snapshot.timers.map((timer) => (
+                  <div
+                    key={timer.id}
+                    className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-col gap-1">
+                      <div className="flex flex-wrap items-center gap-1.5">
+                        <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
+                          {timer.kind}
+                        </Badge>
+                        <span className="truncate text-sm font-medium text-foreground">
+                          {timer.title}
+                        </span>
+                      </div>
+                      {timer.promptHint ? (
+                        <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
+                      ) : null}
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
+                        {timer.nextFireAt && timer.enabled ? (
+                          <span>
+                            <T>
+                              Next:{" "}
+                              <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                        {!timer.enabled ? (
+                          <span>
+                            <T>Disabled</T>
+                          </span>
+                        ) : null}
+                      </div>
+                    </div>
+                    {timer.enabled ? (
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-destructive"
+                        aria-label={gt("Cancel timer {title}", { title: timer.title })}
+                        disabled={busyTimerId === timer.id}
+                        onClick={() => void handleCancelTimer(timer.id)}
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    ) : null}
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+
+          <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+            <div className="flex items-center gap-2">
+              <InboxIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Recent Event Inbox</T>
+              </h2>
+              <Badge variant="secondary" size="sm">
+                {snapshot.recentInbox.length}
+              </Badge>
+            </div>
+
+            {snapshot.recentInbox.length === 0 ? (
+              <p className="py-4 text-center text-xs text-muted-foreground">
+                <T>No inbox events recorded yet.</T>
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {snapshot.recentInbox.slice(0, 20).map((event) => (
+                  <div
+                    key={event.id}
+                    className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-3 py-2"
+                  >
+                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                      <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
+                        {event.status}
+                      </Badge>
+                      <span className="font-mono text-xs text-foreground">{event.kind}</span>
+                      <span className="text-xs text-muted-foreground">({event.sourceType})</span>
+                    </div>
+                    <span className="shrink-0 text-xs text-muted-foreground">
+                      {formatHubTimestamp(event.createdAt, resolveMessage)}
+                    </span>
+                  </div>
+                ))}
+              </div>
+            )}
+          </section>
+        </div>
+      </div>
+    </ScrollArea>
+  );
+}
