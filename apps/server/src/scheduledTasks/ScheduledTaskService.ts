@@ -76,6 +76,7 @@ import {
   decodePendingTask,
   encodePendingTask,
   decodePendingRequest,
+  encodePendingRequest,
   dedupeError,
 } from "./webhookDedupe.ts";
 import { describeFailedWebhookFilter, findFailedWebhookFilter } from "./webhookFilter.ts";
@@ -2722,12 +2723,16 @@ export const layer = Layer.effect(
                 continue;
               }
               const prepared = yield* Effect.gen(function* () {
-                // A running row was already sent, so recovery keeps the prompt it was sent with.
-                const current = entry.state === "dispatching" ? yield* findTask(taskId) : null;
+                const current =
+                  entry.state === "dispatching"
+                    ? yield* findTask(taskId)
+                    : yield* findTask(taskId).pipe(Effect.orElseSucceed(() => null));
                 const snapshot = yield* decodePendingTask(entry.task_json);
-                // The snapshot keeps the identity runTask checks; the prompt is the one saved now.
+                // A running row was already sent, so recovery keeps the prompt it was sent with.
                 const task =
-                  current?.createdAt === snapshot.createdAt && current.prompt !== snapshot.prompt
+                  entry.state === "dispatching" &&
+                  current?.createdAt === snapshot.createdAt &&
+                  current.prompt !== snapshot.prompt
                     ? { ...snapshot, prompt: current.prompt }
                     : snapshot;
                 const request = yield* decodePendingRequest(entry.request_json);
@@ -2778,10 +2783,31 @@ export const layer = Layer.effect(
                     ? currentTask.schedule.signature
                     : null;
                 const excludedHeaderNames = [
-                  request.signatureHeaderName,
-                  snapshotSignature?.header,
-                  currentSignature?.header,
-                ].filter((header): header is string => header !== undefined);
+                  ...new Set(
+                    [
+                      ...(request.excludedHeaderNames ?? []),
+                      request.signatureHeaderName,
+                      snapshotSignature?.header,
+                      currentSignature?.header,
+                    ]
+                      .filter((header): header is string => header !== undefined)
+                      .map((header) => header.trim().toLowerCase())
+                      .filter((header) => header !== ""),
+                  ),
+                ];
+                const persistedExclusions = request.excludedHeaderNames ?? [];
+                const exclusionsChanged =
+                  excludedHeaderNames.length !== persistedExclusions.length ||
+                  excludedHeaderNames.some(
+                    (header, index) => persistedExclusions[index] !== header,
+                  );
+                if (exclusionsChanged) {
+                  const updatedRequestJson = yield* encodePendingRequest({
+                    ...request,
+                    excludedHeaderNames,
+                  }).pipe(Effect.mapError(dedupeError));
+                  yield* sql`UPDATE scheduled_task_webhook_pending SET request_json = ${updatedRequestJson} WHERE delivery_id = ${entry.delivery_id}`;
+                }
                 const signatureHeaderName =
                   request.signatureHeaderName ?? snapshotSignature?.header;
                 const signatureVerified = request.signatureVerified ?? snapshotSignature !== null;

@@ -7,9 +7,9 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
-import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -19,7 +19,7 @@ import * as Stream from "effect/Stream";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
-import { forkParked } from "../serverActivation.ts";
+import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -202,17 +202,19 @@ const make = Effect.gen(function* () {
   let activeScheduleDrain:
     | ((
         projectId: ProjectId,
-        delayMs: number,
-        options?: { readonly onlyIfMissing?: boolean },
+        priority: number,
+        options?: { readonly delayMs?: number; readonly isBreakerWait?: boolean },
       ) => Effect.Effect<void>)
     | null = null;
 
-  const checkCircuitBreaker = (projectId: ProjectId, nowMs: number): boolean => {
+  const getCircuitBreakerCooldownMs = (projectId: ProjectId, nowMs: number): number | null => {
     const history = (wakeTimestamps.get(projectId) ?? []).filter(
       (ts) => nowMs - ts < WAKE_WINDOW_MS,
     );
     wakeTimestamps.set(projectId, history);
-    return history.length < MAX_WAKES_PER_HOUR;
+    if (history.length < MAX_WAKES_PER_HOUR) return null;
+    const oldestTs = Math.min(...history);
+    return Math.max(1, oldestTs + WAKE_WINDOW_MS - nowMs);
   };
 
   const recordWake = (projectId: ProjectId, nowMs: number): void => {
@@ -225,34 +227,43 @@ const make = Effect.gen(function* () {
 
   const scheduleProjectDrain = Effect.fn("ProjectHubRuntime.scheduleProjectDrain")(function* (
     projectId: ProjectId,
-    delayMs: number,
-    options?: { readonly onlyIfMissing?: boolean },
+    priority: number,
+    options?: { readonly delayMs?: number; readonly isBreakerWait?: boolean },
   ) {
     if (activeScheduleDrain !== null) {
-      yield* activeScheduleDrain(projectId, delayMs, options);
+      yield* activeScheduleDrain(projectId, priority, options);
     }
   });
 
   const drainProjectNowInternal = Effect.fn("ProjectHubRuntime.drainProjectNowInternal")(function* (
     projectId: ProjectId,
-  ) {
+  ): Effect.fn.Return<
+    | { readonly status: "drained" }
+    | { readonly status: "empty" }
+    | { readonly status: "disabled" }
+    | { readonly status: "failed" }
+    | { readonly status: "rotation_deferred" }
+    | { readonly status: "rotation_retry"; readonly retryDelayMs: number }
+    | { readonly status: "circuit_breaker"; readonly cooldownRemainingMs: number }
+  > {
     return yield* rotationService.withProjectLock(
       projectId,
       Effect.gen(function* () {
         const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
         if (config === null || !config.enabled || config.coordinatorThreadId === null) {
           rotationRetryAttempts.delete(projectId);
-          return { drained: false, retryDelayMs: null as number | null };
+          return { status: "disabled" as const };
         }
         const pendingCount = yield* inboxService
           .countPending(projectId)
           .pipe(Effect.orElseSucceed(() => 0));
         if (pendingCount === 0) {
           rotationRetryAttempts.delete(projectId);
-          return { drained: false, retryDelayMs: null as number | null };
+          return { status: "empty" as const };
         }
         const nowMs = yield* nowEpochMs;
-        if (!checkCircuitBreaker(projectId, nowMs)) {
+        const cooldownRemainingMs = getCircuitBreakerCooldownMs(projectId, nowMs);
+        if (cooldownRemainingMs !== null) {
           yield* outboxService
             .publish({
               projectId,
@@ -262,7 +273,7 @@ const make = Effect.gen(function* () {
               dedupeKey: `circuit-breaker:${projectId}:${Math.floor(nowMs / WAKE_WINDOW_MS)}`,
             })
             .pipe(Effect.ignore);
-          return { drained: false, retryDelayMs: null as number | null };
+          return { status: "circuit_breaker" as const, cooldownRemainingMs };
         }
 
         // Rotate before claiming pending inbox rows so queued events remain intact and drain into the fresh session.
@@ -282,11 +293,11 @@ const make = Effect.gen(function* () {
             ROTATION_RETRY_BASE_MS * 2 ** (attempt - 1),
             ROTATION_RETRY_MAX_MS,
           );
-          return { drained: false, retryDelayMs };
+          return { status: "rotation_retry" as const, retryDelayMs };
         }
         rotationRetryAttempts.delete(projectId);
         if (rotationOutcome.result?.deferred === true) {
-          return { drained: false, retryDelayMs: null as number | null };
+          return { status: "rotation_deferred" as const };
         }
 
         const latestConfig = yield* configService
@@ -297,46 +308,61 @@ const make = Effect.gen(function* () {
           !latestConfig.enabled ||
           latestConfig.coordinatorThreadId === null
         ) {
-          return { drained: false, retryDelayMs: null as number | null };
+          return { status: "disabled" as const };
         }
 
-        const batch = yield* inboxService
-          .claimPendingBatch(projectId)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (batch === null || batch.events.length === 0) {
-          return { drained: false, retryDelayMs: null as number | null };
-        }
+        const coordinatorThreadId = latestConfig.coordinatorThreadId;
+        return yield* Effect.uninterruptibleMask((restore) =>
+          Effect.gen(function* () {
+            const batch = yield* inboxService
+              .claimPendingBatch(projectId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (batch === null || batch.events.length === 0) {
+              return { status: "empty" as const };
+            }
 
-        const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(batch.events);
-        const result = yield* dispatcher
-          .wakeCoordinator({
-            projectId,
-            coordinatorThreadId: latestConfig.coordinatorThreadId,
-            prompt,
-          })
-          .pipe(
-            Effect.map((ok) => ({ ok: true as const, runId: ok.runId })),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-          );
+            const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(
+              batch.events,
+            );
+            const result = yield* restore(
+              dispatcher.wakeCoordinator({
+                projectId,
+                coordinatorThreadId,
+                prompt,
+              }),
+            ).pipe(
+              Effect.map((ok) => ({ ok: true as const, runId: ok.runId })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+              Effect.onInterrupt(() =>
+                inboxService.failBatch(projectId, batch.batchId, true).pipe(Effect.ignore),
+              ),
+            );
 
-        if (result.ok) {
-          recordWake(projectId, yield* nowEpochMs);
-          yield* inboxService
-            .completeBatch(projectId, batch.batchId, result.runId, {
-              includedEventIds,
-              omittedEventIds,
-            })
-            .pipe(Effect.ignore);
-          return { drained: true, retryDelayMs: null as number | null };
-        }
+            if (result.ok) {
+              recordWake(projectId, yield* nowEpochMs);
+              yield* inboxService
+                .completeBatch(projectId, batch.batchId, result.runId, {
+                  includedEventIds,
+                  omittedEventIds,
+                })
+                .pipe(Effect.ignore);
+              return { status: "drained" as const };
+            }
 
-        yield* Effect.logWarning("ProjectHub coordinator wake failed", {
-          projectId,
-          batchId: batch.batchId,
-          error: String(result.error),
-        });
-        yield* inboxService.failBatch(projectId, batch.batchId, false).pipe(Effect.ignore);
-        return { drained: false, retryDelayMs: null as number | null };
+            yield* Effect.logWarning("ProjectHub coordinator wake failed", {
+              projectId,
+              batchId: batch.batchId,
+              error: String(result.error),
+            });
+            yield* inboxService
+              .failBatch(projectId, batch.batchId, false, {
+                includedEventIds,
+                omittedEventIds,
+              })
+              .pipe(Effect.ignore);
+            return { status: "failed" as const };
+          }),
+        );
       }),
     );
   });
@@ -345,10 +371,20 @@ const make = Effect.gen(function* () {
     "ProjectHubRuntime.drainProjectNow",
   )(function* (projectId) {
     const outcome = yield* drainProjectNowInternal(projectId);
-    if (outcome.retryDelayMs !== null) {
-      yield* scheduleProjectDrain(projectId, outcome.retryDelayMs);
+    if (outcome.status === "rotation_retry") {
+      yield* scheduleProjectDrain(projectId, 50, { delayMs: outcome.retryDelayMs });
+    } else if (outcome.status === "circuit_breaker") {
+      const remaining = yield* inboxService
+        .countPending(projectId)
+        .pipe(Effect.orElseSucceed(() => 0));
+      if (remaining > 0) {
+        yield* scheduleProjectDrain(projectId, 50, {
+          delayMs: outcome.cooldownRemainingMs,
+          isBreakerWait: true,
+        });
+      }
     }
-    return outcome.drained;
+    return outcome.status === "drained";
   });
 
   const sweepRotationsAndScheduleDrains = Effect.fn(
@@ -503,89 +539,254 @@ const make = Effect.gen(function* () {
       // Crash recovery: return any orphaned processing events back to pending.
       yield* inboxService.recoverStuckProcessing().pipe(Effect.ignore);
 
-      const scheduledDrains = yield* FiberMap.make<ProjectId>();
-      const runningDrains = new Set<ProjectId>();
-      const pendingFollowUpDelays = new Map<ProjectId, number>();
+      const runtimeScope = yield* Effect.scope;
+      interface ProjectDrainState {
+        rescheduleRequested: boolean;
+        urgentPending: boolean;
+        requestedDelayMs: number | null;
+        isBreakerWait: boolean;
+        sleepWait: {
+          readonly wake: Deferred.Deferred<"urgent" | "shorter">;
+          readonly deadlineMs: number;
+        } | null;
+      }
+      const drainStates = new Map<ProjectId, ProjectDrainState>();
 
-      const scheduleDrainDelay = Effect.fn("ProjectHubRuntime.scheduleDrainDelay")(function* (
-        projectId: ProjectId,
-        delayMs: number,
-        options?: { readonly onlyIfMissing?: boolean },
+      const notifyExistingDrain = Effect.fn("ProjectHubRuntime.notifyExistingDrain")(function* (
+        state: ProjectDrainState,
+        isUrgent: boolean,
+        explicitDelayMs: number | null,
+        isBreakerWaitRequest: boolean,
       ) {
-        const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
-        if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
-        const clampedDelayMs = Math.max(0, Math.floor(delayMs));
-        if (runningDrains.has(projectId)) {
-          const existing = pendingFollowUpDelays.get(projectId);
-          if (existing === undefined || clampedDelayMs < existing) {
-            pendingFollowUpDelays.set(projectId, clampedDelayMs);
+        state.rescheduleRequested = true;
+        if (isUrgent) {
+          state.urgentPending = true;
+          state.requestedDelayMs = 0;
+          if (state.sleepWait !== null && !state.isBreakerWait) {
+            yield* Deferred.succeed(state.sleepWait.wake, "urgent");
           }
           return;
         }
-        yield* FiberMap.run(scheduledDrains, projectId, {
-          onlyIfMissing: options?.onlyIfMissing === true,
-        })(
-          Effect.gen(function* () {
-            let nextDelayMs: number | null = clampedDelayMs;
-            while (nextDelayMs !== null) {
-              if (nextDelayMs > 0) {
-                yield* Effect.sleep(Duration.millis(nextDelayMs));
+        if (explicitDelayMs !== null && !isBreakerWaitRequest) {
+          state.requestedDelayMs =
+            state.requestedDelayMs === null
+              ? explicitDelayMs
+              : Math.min(state.requestedDelayMs, explicitDelayMs);
+          if (state.sleepWait !== null && !state.isBreakerWait) {
+            const nowMs = yield* nowEpochMs;
+            if (nowMs + explicitDelayMs < state.sleepWait.deadlineMs) {
+              yield* Deferred.succeed(state.sleepWait.wake, "shorter");
+            }
+          }
+        }
+      });
+
+      const scheduleDrain = Effect.fn("ProjectHubRuntime.scheduleDrain")(function* (
+        projectId: ProjectId,
+        priority: number,
+        options?: { readonly delayMs?: number; readonly isBreakerWait?: boolean },
+      ) {
+        const isBreakerWaitRequest = options?.isBreakerWait ?? false;
+        const explicitDelayMs =
+          options?.delayMs !== undefined ? Math.max(0, Math.floor(options.delayMs)) : null;
+        const isUrgent = !isBreakerWaitRequest && (priority <= 10 || explicitDelayMs === 0);
+        const existing = drainStates.get(projectId);
+        if (existing !== undefined) {
+          yield* notifyExistingDrain(existing, isUrgent, explicitDelayMs, isBreakerWaitRequest);
+          return;
+        }
+
+        const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
+        if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
+
+        const raced = drainStates.get(projectId);
+        if (raced !== undefined) {
+          yield* notifyExistingDrain(raced, isUrgent, explicitDelayMs, isBreakerWaitRequest);
+          return;
+        }
+
+        const initialDelayMs = explicitDelayMs ?? (isUrgent ? 0 : config.inboxCoalesceMs);
+        const state: ProjectDrainState = {
+          rescheduleRequested: false,
+          urgentPending: isUrgent,
+          requestedDelayMs: null,
+          isBreakerWait: isBreakerWaitRequest,
+          sleepWait: null,
+        };
+        drainStates.set(projectId, state);
+
+        const drainLoop = Effect.gen(function* () {
+          let nextDelayMs = initialDelayMs;
+          let isBreakerWait = state.isBreakerWait;
+
+          while (true) {
+            state.isBreakerWait = isBreakerWait;
+            let sleepDelayMs = nextDelayMs;
+            while (sleepDelayMs > 0 && (isBreakerWait || !state.urgentPending)) {
+              const wake = yield* Deferred.make<"urgent" | "shorter">();
+              const deadlineMs = (yield* nowEpochMs) + sleepDelayMs;
+              state.sleepWait = { wake, deadlineMs };
+              if (!isBreakerWait && state.urgentPending) {
+                state.sleepWait = null;
+                break;
               }
-              runningDrains.add(projectId);
-              const outcome = yield* drainProjectNowInternal(projectId).pipe(
+              const wakeReason = yield* Effect.raceFirst(
+                Effect.sleep(Duration.millis(sleepDelayMs)).pipe(Effect.as("timeout" as const)),
+                Deferred.await(wake),
+              ).pipe(
                 Effect.ensuring(
                   Effect.sync(() => {
-                    runningDrains.delete(projectId);
+                    if (state.sleepWait?.wake === wake) {
+                      state.sleepWait = null;
+                    }
                   }),
                 ),
               );
-              const queuedDelay = pendingFollowUpDelays.get(projectId) ?? null;
-              pendingFollowUpDelays.delete(projectId);
-              let followUpDelay: number | null = null;
-              if (outcome.retryDelayMs !== null && queuedDelay !== null) {
-                followUpDelay = Math.min(outcome.retryDelayMs, queuedDelay);
-              } else {
-                followUpDelay = outcome.retryDelayMs ?? queuedDelay;
-              }
-              if (outcome.drained) {
-                const remaining = yield* inboxService
-                  .countPending(projectId)
-                  .pipe(Effect.orElseSucceed(() => 0));
-                if (remaining > 0) {
-                  const latestConfig = yield* configService
-                    .get(projectId)
-                    .pipe(Effect.orElseSucceed(() => null));
-                  if (
-                    latestConfig !== null &&
-                    latestConfig.enabled &&
-                    latestConfig.coordinatorThreadId !== null
-                  ) {
-                    followUpDelay =
-                      followUpDelay === null
-                        ? latestConfig.inboxCoalesceMs
-                        : Math.min(followUpDelay, latestConfig.inboxCoalesceMs);
-                  }
+              if (wakeReason === "shorter" && !isBreakerWait && !state.urgentPending) {
+                const updatedDelayMs = state.requestedDelayMs;
+                state.requestedDelayMs = null;
+                if (updatedDelayMs !== null && updatedDelayMs > 0) {
+                  sleepDelayMs = updatedDelayMs;
+                  continue;
                 }
               }
-              nextDelayMs = followUpDelay;
+              break;
             }
-          }),
+
+            state.isBreakerWait = false;
+            state.urgentPending = false;
+            state.requestedDelayMs = null;
+            state.rescheduleRequested = false;
+
+            const outcome = yield* drainProjectNowInternal(projectId);
+
+            if (outcome.status === "disabled") {
+              if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+              return;
+            }
+
+            if (outcome.status === "circuit_breaker") {
+              const remaining = yield* inboxService
+                .countPending(projectId)
+                .pipe(Effect.orElseSucceed(() => 0));
+              if (remaining <= 0 && !state.rescheduleRequested) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
+              const latestConfig = yield* configService
+                .get(projectId)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (
+                latestConfig === null ||
+                !latestConfig.enabled ||
+                latestConfig.coordinatorThreadId === null
+              ) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
+              nextDelayMs = outcome.cooldownRemainingMs;
+              isBreakerWait = true;
+              continue;
+            }
+
+            if (outcome.status === "rotation_retry") {
+              const remaining = yield* inboxService
+                .countPending(projectId)
+                .pipe(Effect.orElseSucceed(() => 0));
+              if (remaining <= 0 && !state.rescheduleRequested) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
+              const latestConfig = yield* configService
+                .get(projectId)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (
+                latestConfig === null ||
+                !latestConfig.enabled ||
+                latestConfig.coordinatorThreadId === null
+              ) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
+              nextDelayMs =
+                state.requestedDelayMs !== null
+                  ? Math.min(outcome.retryDelayMs, state.requestedDelayMs)
+                  : outcome.retryDelayMs;
+              state.requestedDelayMs = null;
+              isBreakerWait = false;
+              continue;
+            }
+
+            if (outcome.status === "rotation_deferred" || outcome.status === "failed") {
+              if (!state.rescheduleRequested) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
+              const latestConfig = yield* configService
+                .get(projectId)
+                .pipe(Effect.orElseSucceed(() => null));
+              if (
+                latestConfig === null ||
+                !latestConfig.enabled ||
+                latestConfig.coordinatorThreadId === null
+              ) {
+                if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+                return;
+              }
+              nextDelayMs = state.urgentPending
+                ? 0
+                : state.requestedDelayMs !== null
+                  ? Math.min(latestConfig.inboxCoalesceMs, state.requestedDelayMs)
+                  : latestConfig.inboxCoalesceMs;
+              state.requestedDelayMs = null;
+              isBreakerWait = false;
+              continue;
+            }
+
+            const remaining = yield* inboxService
+              .countPending(projectId)
+              .pipe(Effect.orElseSucceed(() => 0));
+            if (remaining <= 0 && !state.rescheduleRequested) {
+              if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+              return;
+            }
+            const latestConfig = yield* configService
+              .get(projectId)
+              .pipe(Effect.orElseSucceed(() => null));
+            if (
+              latestConfig === null ||
+              !latestConfig.enabled ||
+              latestConfig.coordinatorThreadId === null
+            ) {
+              if (drainStates.get(projectId) === state) drainStates.delete(projectId);
+              return;
+            }
+            nextDelayMs = state.urgentPending
+              ? 0
+              : state.requestedDelayMs !== null
+                ? Math.min(latestConfig.inboxCoalesceMs, state.requestedDelayMs)
+                : latestConfig.inboxCoalesceMs;
+            state.requestedDelayMs = null;
+            isBreakerWait = false;
+          }
+        }).pipe(
+          Effect.ensuring(
+            Effect.sync(() => {
+              if (drainStates.get(projectId) === state) {
+                drainStates.delete(projectId);
+              }
+            }),
+          ),
+          Effect.ignoreCause,
         );
+
+        yield* Effect.forkIn(runtimeScope)(withoutParentSpan(drainLoop));
       });
 
-      const scheduleDrainForPriority = Effect.fn("ProjectHubRuntime.scheduleDrainForPriority")(
-        function* (projectId: ProjectId, priority: number) {
-          const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
-          if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
-          const delayMs = priority <= 10 ? 0 : config.inboxCoalesceMs;
-          yield* scheduleDrainDelay(projectId, delayMs, { onlyIfMissing: priority > 10 });
-        },
-      );
-
-      activeScheduleDrain = scheduleDrainDelay;
+      activeScheduleDrain = scheduleDrain;
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
-          if (activeScheduleDrain === scheduleDrainDelay) {
+          if (activeScheduleDrain === scheduleDrain) {
             activeScheduleDrain = null;
           }
         }),
@@ -598,7 +799,7 @@ const make = Effect.gen(function* () {
             .countPending(projectId)
             .pipe(Effect.orElseSucceed(() => 0));
           if (pendingCount > 0) {
-            yield* scheduleDrainDelay(projectId, 0);
+            yield* scheduleDrain(projectId, 0);
           }
         }),
       );
@@ -608,13 +809,13 @@ const make = Effect.gen(function* () {
         .listProjectsWithPending()
         .pipe(Effect.orElseSucceed(() => []));
       for (const projectId of pendingProjects) {
-        yield* scheduleDrainForPriority(projectId, 50);
+        yield* scheduleDrain(projectId, 50);
       }
 
       // 1. Inbox enqueued -> coalesced single-writer wakeup.
       yield* forkParked(
         Stream.runForEach(inboxService.enqueued, ({ projectId, priority }) =>
-          scheduleDrainForPriority(projectId, priority),
+          scheduleDrain(projectId, priority),
         ).pipe(Effect.ignoreCause),
       );
 
@@ -668,7 +869,7 @@ const make = Effect.gen(function* () {
                     .countPending(shell.projectId)
                     .pipe(Effect.orElseSucceed(() => 0));
                   if (pendingCount > 0) {
-                    yield* scheduleDrainDelay(shell.projectId, 0);
+                    yield* scheduleDrain(shell.projectId, 0);
                   }
                 }
                 return;
