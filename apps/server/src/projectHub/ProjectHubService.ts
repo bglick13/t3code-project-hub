@@ -468,7 +468,6 @@ const make = Effect.gen(function* () {
   const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
-  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 

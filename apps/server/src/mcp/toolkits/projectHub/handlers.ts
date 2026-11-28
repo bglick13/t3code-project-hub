@@ -133,14 +133,20 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     caller.scope.client?.linked === true || caller.caller?.linkOrigin !== undefined;
   const linkedSender =
     caller.scope.client?.linked === true ? caller.scope.client.senderThread : undefined;
+  const boundLinkedEnvId =
+    caller.scope.client?.linked === true ? caller.scope.client.peerEnvironmentId : undefined;
   if (
     caller.scope.client?.linked === true &&
     linkedSender !== undefined &&
-    linkedSender.environmentId === caller.scope.environmentId
+    (linkedSender.environmentId === caller.scope.environmentId ||
+      (boundLinkedEnvId !== undefined && linkedSender.environmentId !== boundLinkedEnvId))
   ) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: "Linked sender header cannot claim this environment's local identity.",
+      message:
+        linkedSender.environmentId === caller.scope.environmentId
+          ? "Linked sender header cannot claim this environment's local identity."
+          : "Linked sender environmentId does not match the authenticated peer link.",
     });
   }
   const effectiveLimits: PeerCallerLimits = {
@@ -178,7 +184,9 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
       (threadId !== null ? `Thread ${threadId.slice(0, 8)}` : "Client");
   const effectiveThreadId = threadId ?? linkedSender?.threadId ?? null;
   const authorEnvironmentId =
-    threadId !== null ? caller.scope.environmentId : (linkedSender?.environmentId ?? null);
+    threadId !== null
+      ? caller.scope.environmentId
+      : (boundLinkedEnvId ?? linkedSender?.environmentId ?? null);
   return {
     caller,
     hub,
@@ -839,7 +847,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 nowEpochMs,
                 resolveRemotePeerProbe,
               ]);
-              const resolvedTargets = yield* resolvePeerMentionTargets({
+              const resolved = yield* resolvePeerMentionTargets({
                 projectId,
                 config,
                 mentions: extractedMentions,
@@ -851,10 +859,13 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 authorThreadId: effectiveThreadId,
                 authorEnvironmentId,
               });
+              if (resolved.transientErrors.length > 0) {
+                yield* assertNotLinked(caller, "notify a worker on another linked environment");
+              }
               yield* assertPeerTargetsAuthorized({
                 caller,
                 effectiveLimits,
-                targets: resolvedTargets,
+                targets: resolved.targets,
               });
             }
             return {
@@ -882,16 +893,26 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
           }
           if (input.action === "notify_peer") {
             const body = yield* required(input.body, "body");
+            const targetEnvExplicitlyRemote =
+              input.targetEnvironmentId != null &&
+              input.targetEnvironmentId !== caller.scope.environmentId;
+            const targetEnvMatchesAuthor =
+              input.targetEnvironmentId !== undefined
+                ? (input.targetEnvironmentId ?? caller.scope.environmentId) ===
+                  (authorEnvironmentId ?? caller.scope.environmentId)
+                : authorEnvironmentId === null ||
+                  authorEnvironmentId === caller.scope.environmentId;
             if (
               input.targetThreadId !== undefined &&
               effectiveThreadId !== null &&
               input.targetThreadId === effectiveThreadId &&
-              (authorEnvironmentId === null || authorEnvironmentId === caller.scope.environmentId)
+              targetEnvMatchesAuthor
             ) {
               return yield* invalid("Cannot notify your own thread.");
             }
             if (
               input.targetThreadId !== undefined &&
+              !targetEnvExplicitlyRemote &&
               config.coordinatorThreadId !== null &&
               input.targetThreadId === config.coordinatorThreadId
             ) {
@@ -916,7 +937,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               nowEpochMs,
               resolveRemotePeerProbe,
             ]);
-            const resolvedTargets = yield* resolvePeerMentionTargets({
+            const resolved = yield* resolvePeerMentionTargets({
               projectId,
               config,
               mentions: rawMentions,
@@ -927,7 +948,17 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               remoteProbe,
               authorThreadId: effectiveThreadId,
               authorEnvironmentId,
+              ...(input.targetEnvironmentId === undefined
+                ? {}
+                : { targetEnvironmentId: input.targetEnvironmentId }),
             });
+            if (resolved.transientErrors.length > 0) {
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: `Remote peer environment could not be verified right now (${resolved.transientErrors[0]!.reason}). Retry shortly.`,
+              });
+            }
+            const resolvedTargets = resolved.targets;
             if (resolvedTargets.length === 0) {
               return yield* invalid(
                 "No active sibling worker matched the target in this project (target may be self, settled, archived, expired, unverifiable remote, or outside this project).",
@@ -948,6 +979,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                     projectId,
                     authorThreadId: effectiveThreadId,
                     workerThreadId: target.peer.threadId,
+                    targetEnvironmentId: target.peer.targetEnvironmentId,
                     additionalOutboundCount: targetIndex,
                     nowMs,
                   })
@@ -965,6 +997,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               ...resolvedTargets.map((target) => target.peer.threadId),
               ...(preserveCoordinatorMention ? ["coordinator"] : []),
             ];
+            const explicitTargets = resolvedTargets.map((target) => ({
+              threadId: target.peer.threadId,
+              environmentId: target.peer.targetEnvironmentId,
+              ...(target.task !== null ? { taskId: target.task.id } : {}),
+            }));
             const created = yield* hub.board
               .post({
                 projectId,
@@ -982,6 +1019,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   authorEnvironmentId,
                   callerLimits: effectiveLimits,
                   enforceCallerLimits: true,
+                  explicitTargets,
                 },
               })
               .pipe(Effect.mapError(mapDomainError));

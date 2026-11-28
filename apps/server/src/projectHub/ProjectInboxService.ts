@@ -30,6 +30,8 @@ import {
   PEER_DELIVERY_MESSAGE_PREFIX,
   PEER_LOOP_WINDOW_MS,
   type PeerCallerLimits,
+  type PeerDeliveryTarget,
+  REMOTE_PEER_DELIVERY_MESSAGE_PREFIX,
 } from "./projectHubPeers.ts";
 import {
   decodeJson,
@@ -58,24 +60,43 @@ export const isWorkerDeliveryMarkerInboxRow = (row: {
   (row.id?.startsWith(WORKER_DELIVERY_MARKER_ID_PREFIX) ?? false) ||
   (row.dedupeKey?.startsWith(WORKER_DELIVERY_MARKER_DEDUPE_PREFIX) ?? false);
 
+const peerTargetScopeKey = (targetEnvironmentId?: EnvironmentId | null): string =>
+  targetEnvironmentId == null || targetEnvironmentId.length === 0
+    ? "local"
+    : encodeURIComponent(targetEnvironmentId);
+
 const workerDeliveryMarkerId = (
   projectId: ProjectId,
   workerThreadId: ThreadId,
   postId: string,
   deliveryKind: WorkerDeliveryKind = "task_comment",
+  targetEnvironmentId?: EnvironmentId | null,
 ): string =>
   deliveryKind === "peer_mention"
-    ? `${WORKER_DELIVERY_MARKER_ID_PREFIX}peer:${projectId}:${workerThreadId}:${postId}`
+    ? `${WORKER_DELIVERY_MARKER_ID_PREFIX}peer:${projectId}:${peerTargetScopeKey(targetEnvironmentId)}:${workerThreadId}:${postId}`
     : `${WORKER_DELIVERY_MARKER_ID_PREFIX}${projectId}:${workerThreadId}:${postId}`;
 
 const workerDeliveryMarkerDedupeKey = (
   workerThreadId: ThreadId,
   postId: string,
   deliveryKind: WorkerDeliveryKind = "task_comment",
+  targetEnvironmentId?: EnvironmentId | null,
 ): string =>
   deliveryKind === "peer_mention"
-    ? `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}peer:${workerThreadId}:${postId}`
+    ? `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}peer:${peerTargetScopeKey(targetEnvironmentId)}:${workerThreadId}:${postId}`
     : `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}${workerThreadId}:${postId}`;
+
+const inboundRemotePeerDeliveryMarkerId = (
+  projectId: ProjectId,
+  workerThreadId: ThreadId,
+  messageId: MessageId,
+): string =>
+  `${WORKER_DELIVERY_MARKER_ID_PREFIX}remote-peer:${projectId}:${workerThreadId}:${messageId}`;
+
+const inboundRemotePeerDeliveryDedupeKey = (
+  workerThreadId: ThreadId,
+  messageId: MessageId,
+): string => `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}remote-peer:${workerThreadId}:${messageId}`;
 
 const peerFanoutIntentMarkerId = (projectId: ProjectId, postId: string): string =>
   `${WORKER_DELIVERY_MARKER_ID_PREFIX}peer-intent:${projectId}:${postId}`;
@@ -109,6 +130,34 @@ const parsePeerCallerLimits = (raw: unknown): PeerCallerLimits | null => {
   };
 };
 
+const parsePeerDeliveryTargets = (raw: unknown): ReadonlyArray<PeerDeliveryTarget> | undefined => {
+  if (!Array.isArray(raw)) return undefined;
+  const parsed: Array<PeerDeliveryTarget> = [];
+  for (const item of raw) {
+    if (item === null || typeof item !== "object") continue;
+    const candidate = item as {
+      readonly threadId?: unknown;
+      readonly environmentId?: unknown;
+      readonly taskId?: unknown;
+    };
+    if (typeof candidate.threadId !== "string" || candidate.threadId.length === 0) continue;
+    const environmentId =
+      typeof candidate.environmentId === "string" && candidate.environmentId.length > 0
+        ? (candidate.environmentId as EnvironmentId)
+        : null;
+    const taskId =
+      typeof candidate.taskId === "string" && candidate.taskId.length > 0
+        ? candidate.taskId
+        : undefined;
+    parsed.push({
+      threadId: candidate.threadId as ThreadId,
+      environmentId,
+      ...(taskId === undefined ? {} : { taskId }),
+    });
+  }
+  return parsed.length > 0 ? parsed : undefined;
+};
+
 export interface PendingPeerFanoutIntent {
   readonly projectId: ProjectId;
   readonly postId: string;
@@ -116,6 +165,7 @@ export interface PendingPeerFanoutIntent {
   readonly authorEnvironmentId: EnvironmentId | null;
   readonly callerLimits: PeerCallerLimits | null;
   readonly enforceCallerLimits: boolean;
+  readonly explicitTargets?: ReadonlyArray<PeerDeliveryTarget>;
   readonly skipCoordinatorMention: boolean;
   readonly excludeTaskOwnerFromPeerMentions: boolean;
 }
@@ -129,6 +179,7 @@ export const insertPeerFanoutIntentWithinTx = (
     readonly authorEnvironmentId?: EnvironmentId | null | undefined;
     readonly callerLimits?: PeerCallerLimits | null | undefined;
     readonly enforceCallerLimits?: boolean | undefined;
+    readonly explicitTargets?: ReadonlyArray<PeerDeliveryTarget> | undefined;
     readonly skipCoordinatorMention?: boolean | undefined;
     readonly excludeTaskOwnerFromPeerMentions?: boolean | undefined;
     readonly createdAt: string;
@@ -143,6 +194,9 @@ export const insertPeerFanoutIntentWithinTx = (
     authorEnvironmentId: input.authorEnvironmentId ?? null,
     callerLimits: input.callerLimits ?? null,
     enforceCallerLimits: input.enforceCallerLimits === true,
+    ...(input.explicitTargets !== undefined && input.explicitTargets.length > 0
+      ? { explicitTargets: input.explicitTargets }
+      : {}),
     skipCoordinatorMention: input.skipCoordinatorMention === true,
     excludeTaskOwnerFromPeerMentions: input.excludeTaskOwnerFromPeerMentions === true,
   });
@@ -261,6 +315,7 @@ const parseInterruptedWorkerDeliveryPayload = (
   readonly hopDepth?: unknown;
   readonly callerLimits?: unknown;
   readonly enforceCallerLimits?: unknown;
+  readonly explicitTargets?: unknown;
   readonly skipCoordinatorMention?: unknown;
   readonly excludeTaskOwnerFromPeerMentions?: unknown;
 } | null => {
@@ -275,6 +330,7 @@ const parseInterruptedWorkerDeliveryPayload = (
       readonly hopDepth?: unknown;
       readonly callerLimits?: unknown;
       readonly enforceCallerLimits?: unknown;
+      readonly explicitTargets?: unknown;
       readonly skipCoordinatorMention?: unknown;
       readonly excludeTaskOwnerFromPeerMentions?: unknown;
     }>(payloadJson);
@@ -471,6 +527,7 @@ export class ProjectInboxService extends Context.Service<
       readonly workerThreadId: ThreadId;
       readonly postId: string;
       readonly deliveryKind?: WorkerDeliveryKind | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly runId?: RunId | null | undefined;
       readonly staleWorkerThreadIds?: ReadonlyArray<ThreadId>;
       readonly coordinatorEvent?: Omit<EnqueueInboxEventInput, "projectId">;
@@ -486,6 +543,7 @@ export class ProjectInboxService extends Context.Service<
       readonly workerThreadId: ThreadId;
       readonly postId: string;
       readonly deliveryKind?: WorkerDeliveryKind | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
     }) => Effect.Effect<void, ProjectHubStorageError>;
     readonly transitionWorkerDeliveryToCoordinatorFallback: (input: {
       readonly projectId: ProjectId;
@@ -504,15 +562,31 @@ export class ProjectInboxService extends Context.Service<
       readonly workerThreadId: ThreadId;
       readonly postId: string;
       readonly deliveryKind?: WorkerDeliveryKind | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
     }) => Effect.Effect<void, ProjectHubStorageError>;
     readonly checkPeerDeliveryGuard: (input: {
       readonly projectId: ProjectId;
       readonly authorThreadId: ThreadId;
       readonly workerThreadId: ThreadId;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly excludePostId?: string | undefined;
       readonly additionalOutboundCount?: number | undefined;
       readonly nowMs?: number | undefined;
     }) => Effect.Effect<PeerDeliveryGuardResult, ProjectHubStorageError>;
+    readonly recordInboundRemotePeerDelivery: (input: {
+      readonly projectId: ProjectId;
+      readonly workerThreadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly postId: string;
+      readonly authorEnvironmentId?: EnvironmentId | null | undefined;
+      readonly authorThreadId?: ThreadId | null | undefined;
+    }) => Effect.Effect<boolean, ProjectHubStorageError>;
+    readonly attachInboundRemotePeerDeliveryRun: (input: {
+      readonly projectId: ProjectId;
+      readonly workerThreadId: ThreadId;
+      readonly messageId: MessageId;
+      readonly runId: RunId;
+    }) => Effect.Effect<void, ProjectHubStorageError>;
     readonly isPeerDeliveryRun: (input: {
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
@@ -1384,16 +1458,20 @@ const make = Effect.gen(function* () {
               deliveryKind: "peer_mention",
               ...(authorThreadId !== null ? { authorThreadId } : {}),
               ...(authorEnvironmentId !== null ? { authorEnvironmentId } : {}),
-              ...(targetEnvironmentId !== null ? { targetEnvironmentId } : {}),
+              targetEnvironmentId,
               ...(hopDepth !== undefined ? { hopDepth } : {}),
               ...(callerLimits !== null ? { callerLimits } : {}),
               ...(enforceCallerLimits ? { enforceCallerLimits: true } : {}),
             });
           } else {
+            const callerLimits = parsePeerCallerLimits(parsed?.callerLimits);
+            const enforceCallerLimits = parsed?.enforceCallerLimits === true;
             markers.push({
               projectId: row.project_id as ProjectId,
               workerThreadId,
               postId,
+              ...(callerLimits !== null ? { callerLimits } : {}),
+              ...(enforceCallerLimits ? { enforceCallerLimits: true } : {}),
             });
           }
         }
@@ -1432,6 +1510,7 @@ const make = Effect.gen(function* () {
             ? parsed.postId
             : row.source_id;
         if (postId === null || postId.length === 0) continue;
+        const explicitTargets = parsePeerDeliveryTargets(parsed?.explicitTargets);
         intents.push({
           projectId: row.project_id as ProjectId,
           postId,
@@ -1445,6 +1524,7 @@ const make = Effect.gen(function* () {
               : null,
           callerLimits: parsePeerCallerLimits(parsed?.callerLimits),
           enforceCallerLimits: parsed?.enforceCallerLimits === true,
+          ...(explicitTargets === undefined ? {} : { explicitTargets }),
           skipCoordinatorMention: parsed?.skipCoordinatorMention === true,
           excludeTaskOwnerFromPeerMentions: parsed?.excludeTaskOwnerFromPeerMentions === true,
         });
@@ -1593,11 +1673,13 @@ const make = Effect.gen(function* () {
         input.workerThreadId,
         input.postId,
         deliveryKind,
+        input.targetEnvironmentId,
       );
       const dedupeKey = workerDeliveryMarkerDedupeKey(
         input.workerThreadId,
         input.postId,
         deliveryKind,
+        input.targetEnvironmentId,
       );
       const kind: ProjectInboxEventKind =
         deliveryKind === "peer_mention" ? "board_mention" : "board_comment";
@@ -1617,6 +1699,8 @@ const make = Effect.gen(function* () {
           : {
               workerThreadId: input.workerThreadId,
               postId: input.postId,
+              ...(input.callerLimits !== undefined ? { callerLimits: input.callerLimits } : {}),
+              ...(input.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
             },
       );
       const now = yield* nowIso;
@@ -1666,11 +1750,13 @@ const make = Effect.gen(function* () {
       input.workerThreadId,
       input.postId,
       "peer_mention",
+      input.targetEnvironmentId,
     );
     const dedupeKey = workerDeliveryMarkerDedupeKey(
       input.workerThreadId,
       input.postId,
       "peer_mention",
+      input.targetEnvironmentId,
     );
     const nowMs = input.nowMs ?? (yield* nowEpochMs);
     const now = isoFromEpochMs(nowMs);
@@ -1785,6 +1871,7 @@ const make = Effect.gen(function* () {
         input.workerThreadId,
         input.postId,
         deliveryKind,
+        input.targetEnvironmentId,
       );
       const now = yield* nowIso;
       const newEventId = input.coordinatorEvent !== undefined ? yield* nextUuid() : null;
@@ -1874,6 +1961,7 @@ const make = Effect.gen(function* () {
       input.workerThreadId,
       input.postId,
       input.deliveryKind ?? "task_comment",
+      input.targetEnvironmentId,
     );
     const now = yield* nowIso;
     yield* db.sql`
@@ -1960,6 +2048,7 @@ const make = Effect.gen(function* () {
       input.workerThreadId,
       input.postId,
       input.deliveryKind ?? "task_comment",
+      input.targetEnvironmentId,
     );
     yield* db.sql`
       DELETE FROM hub_inbox_events
@@ -2041,6 +2130,7 @@ const make = Effect.gen(function* () {
               input.workerThreadId,
               input.excludePostId,
               "peer_mention",
+              input.targetEnvironmentId,
             )
           : null;
       return yield* evaluatePeerDeliveryGuardWithinTx({
@@ -2051,6 +2141,94 @@ const make = Effect.gen(function* () {
         additionalOutboundCount: input.additionalOutboundCount ?? 0,
         nowMs,
       });
+    });
+
+  const recordInboundRemotePeerDelivery: ProjectInboxService["Service"]["recordInboundRemotePeerDelivery"] =
+    Effect.fn("ProjectInboxService.recordInboundRemotePeerDelivery")(function* (input) {
+      const config = yield* configService
+        .get(input.projectId)
+        .pipe(Effect.orElseSucceed(() => null));
+      if (config === null) {
+        return false;
+      }
+      const markerId = inboundRemotePeerDeliveryMarkerId(
+        input.projectId,
+        input.workerThreadId,
+        input.messageId,
+      );
+      const dedupeKey = inboundRemotePeerDeliveryDedupeKey(input.workerThreadId, input.messageId);
+      const payloadJson = encodeJson({
+        deliveryKind: "remote_peer_mention",
+        workerThreadId: input.workerThreadId,
+        postId: input.postId,
+        messageId: input.messageId,
+        authorThreadId: input.authorThreadId ?? null,
+        authorEnvironmentId: input.authorEnvironmentId ?? null,
+        targetEnvironmentId: null,
+      });
+      const now = yield* nowIso;
+      yield* db.sql`
+        INSERT OR IGNORE INTO hub_inbox_events (
+          id,
+          project_id,
+          kind,
+          source_type,
+          source_id,
+          dedupe_key,
+          priority,
+          payload_json,
+          status,
+          coalesced_into_batch_id,
+          created_at,
+          processed_at
+        ) VALUES (
+          ${markerId},
+          ${input.projectId},
+          'board_mention',
+          'board',
+          ${input.postId},
+          ${dedupeKey},
+          15,
+          ${payloadJson},
+          'completed',
+          ${WORKER_DELIVERY_MARKER_BATCH_ID},
+          ${now},
+          ${now}
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "inbox.recordInboundRemotePeerDelivery",
+              cause,
+            }),
+        ),
+      );
+      return true;
+    });
+
+  const attachInboundRemotePeerDeliveryRun: ProjectInboxService["Service"]["attachInboundRemotePeerDeliveryRun"] =
+    Effect.fn("ProjectInboxService.attachInboundRemotePeerDeliveryRun")(function* (input) {
+      const markerId = inboundRemotePeerDeliveryMarkerId(
+        input.projectId,
+        input.workerThreadId,
+        input.messageId,
+      );
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET coordinator_run_id = COALESCE(${input.runId}, coordinator_run_id)
+        WHERE id = ${markerId}
+          AND project_id = ${input.projectId}
+          AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "inbox.attachInboundRemotePeerDeliveryRun",
+              cause,
+            }),
+        ),
+      );
     });
 
   const isPeerDeliveryRun: ProjectInboxService["Service"]["isPeerDeliveryRun"] = Effect.fn(
@@ -2067,6 +2245,7 @@ const make = Effect.gen(function* () {
             input.threadId,
             postId,
             "peer_mention",
+            null,
           );
           const rows = yield* db.sql<{ readonly id: string }>`
             SELECT id
@@ -2087,6 +2266,29 @@ const make = Effect.gen(function* () {
       }
     }
 
+    if (input.userMessageId.startsWith(REMOTE_PEER_DELIVERY_MESSAGE_PREFIX)) {
+      const markerId = inboundRemotePeerDeliveryMarkerId(
+        input.projectId,
+        input.threadId,
+        input.userMessageId,
+      );
+      const rows = yield* db.sql<{ readonly id: string }>`
+        SELECT id
+        FROM hub_inbox_events
+        WHERE id = ${markerId}
+          AND project_id = ${input.projectId}
+          AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+          AND status = 'completed'
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.isPeerDeliveryRun.remoteMsg", cause }),
+        ),
+      );
+      if (rows.length > 0) return true;
+    }
+
     const byRunRows = yield* db.sql<{ readonly id: string }>`
       SELECT id
       FROM hub_inbox_events
@@ -2095,8 +2297,9 @@ const make = Effect.gen(function* () {
         AND kind = 'board_mention'
         AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
         AND status IN ('processing', 'completed')
-        AND json_extract(payload_json, '$.deliveryKind') = 'peer_mention'
+        AND json_extract(payload_json, '$.deliveryKind') IN ('peer_mention', 'remote_peer_mention')
         AND json_extract(payload_json, '$.workerThreadId') = ${input.threadId}
+        AND json_extract(payload_json, '$.targetEnvironmentId') IS NULL
       LIMIT 1
     `.pipe(
       Effect.mapError(
@@ -2139,6 +2342,8 @@ const make = Effect.gen(function* () {
     transitionWorkerDeliveryToCoordinatorFallback,
     releaseWorkerDelivery,
     checkPeerDeliveryGuard,
+    recordInboundRemotePeerDelivery,
+    attachInboundRemotePeerDeliveryRun,
     isPeerDeliveryRun,
   });
 });

@@ -67,8 +67,17 @@ export interface McpClientCaller {
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
   /** Verified Coordinator provenance forwarded by a linked environment (`T3-Federation-Source`). */
   readonly federationSource?: McpLinkedFederationSource | undefined;
+  /** Authenticated peer-delivery provenance carried by a linked Project Hub (`T3-Peer-Delivery`). */
+  readonly peerDelivery?: McpPeerDeliveryContext | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
+}
+
+export interface McpPeerDeliveryContext {
+  readonly expectedProjectId: ProjectId;
+  readonly postId: string;
+  readonly abortIfSettled: boolean;
+  readonly requireDelegatedFromPeer?: boolean | undefined;
 }
 
 /**
@@ -98,6 +107,13 @@ export const SENDER_THREAD_HEADER = "t3-sender-thread";
  * from a linked client.
  */
 export const FEDERATION_SOURCE_HEADER = "t3-federation-source";
+
+/**
+ * `T3-Peer-Delivery: <expectedProjectId>/<postId>/<abortIfSettled:0|1>/<requireDelegated:0|1>`,
+ * each URI-encoded: authenticated Project Hub peer-delivery provenance carried by a linked peer.
+ * Read only from a linked client.
+ */
+export const PEER_DELIVERY_HEADER = "t3-peer-delivery";
 
 export interface ClientModes {
   readonly runtimeMode: RuntimeMode;

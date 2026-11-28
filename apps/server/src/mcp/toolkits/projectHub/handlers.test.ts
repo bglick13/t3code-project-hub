@@ -6,6 +6,7 @@ import {
   EnvironmentId,
   GitRefName,
   IsoDateTime,
+  MessageId,
   NonNegativeInt,
   OrchestratorMcpFailure,
   ProjectId,
@@ -697,8 +698,40 @@ const makeCrossEnvFixture = (suffix: string) =>
       }),
     );
 
+    const macCoordId = ThreadId.make("thread:mac-coord");
+    const macShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+      [
+        macCoordId,
+        {
+          ...McpToolAccessTestkit.liveThreadShell(macCoordId, { runtimeMode: "full-access" }),
+          projectId: macProjectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Project Coordinator",
+        },
+      ],
+    ]);
+    const macThreadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+      getThreadShell: (id) => Effect.succeed(macShells.get(id) ?? null),
+      listProjectThreads: ({ projectId }) =>
+        Effect.succeed(
+          Array.from(macShells.values())
+            .filter((s) => s.projectId === projectId && s.deletedAt === null)
+            .map((s) => ({
+              id: s.id,
+              projectId: s.projectId,
+              title: s.title,
+              lineage: s.lineage,
+              delegatedFrom: s.delegatedFrom,
+              settledOverride: s.settledOverride,
+              settledAt: s.settledAt,
+              snoozedUntil: s.snoozedUntil,
+              updatedAt: s.updatedAt,
+            })),
+        ),
+    });
+
     const macHubLayer = ProjectHubLayer.layerTest(macRoot).pipe(
-      Layer.provide(macRemoteProbeLayer),
+      Layer.provide(Layer.mergeAll(macRemoteProbeLayer, macThreadsLayer)),
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
     const macHubCtx = yield* Layer.build(macHubLayer);
@@ -708,6 +741,10 @@ const makeCrossEnvFixture = (suffix: string) =>
       goal: "Unified Project Hub on Mac",
       createCoordinatorThread: false,
     });
+    yield* macHub.updateConfig({
+      projectId: macProjectId,
+      coordinatorThreadId: macCoordId,
+    });
     yield* macHub.memory.write({
       projectId: macProjectId,
       relPath: "MEMORY.md",
@@ -716,11 +753,7 @@ const makeCrossEnvFixture = (suffix: string) =>
     });
 
     const macPeerTools = McpHttpServer.layerProjectHubToolkit.pipe(
-      Layer.provide(
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: () => Effect.succeed(null),
-        }),
-      ),
+      Layer.provide(macThreadsLayer),
       Layer.provide(macRemoteProbeLayer),
       Layer.provide(Layer.succeedContext(macHubCtx)),
     );
@@ -792,7 +825,6 @@ const makeCrossEnvFixture = (suffix: string) =>
       workerAutoId,
       workerPlanId,
       workerFencedId,
-      devboxShells,
       callFromDevbox,
       path,
     };
@@ -3490,6 +3522,201 @@ it.effect(
           if (spoofRes?.isFailure && isOrchestratorMcpFailure(spoofRes.result)) {
             expect(spoofRes.result.code).toBe("capability_denied");
           }
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "notify_peer preserves (targetEnvironmentId, targetThreadId) tuples when two environments share the same threadId",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-notify-tuple-" });
+        const hubEnvId = EnvironmentId.make("env-hub-notify-tuple");
+        const remoteEnvId = EnvironmentId.make("env-remote-notify-tuple");
+        const projectId = ProjectId.make("proj-notify-tuple");
+        const coordId = ThreadId.make("thread:coord-notify-tuple");
+        const callerId = ThreadId.make("thread:caller-notify-tuple");
+        const sharedId = ThreadId.make("thread:shared-worker-id");
+
+        const localSent: Array<ThreadId> = [];
+        const remoteSent: Array<{ readonly env: EnvironmentId; readonly threadId: ThreadId }> = [];
+        const remoteDelivered = yield* Deferred.make<void>();
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [coordId, { ...McpToolAccessTestkit.liveThreadShell(coordId), projectId }],
+          [
+            callerId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(callerId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+            },
+          ],
+          [sharedId, { ...McpToolAccessTestkit.liveThreadShell(sharedId), projectId }],
+        ]);
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+          listProjectThreads: () => Effect.succeed([]),
+          sendToThread: (input) => {
+            localSent.push(input.threadId);
+            return Effect.succeed({ run: { id: RunId.make("run:local-shared") } } as never);
+          },
+        });
+        const mockPeerLinks = Layer.mock(PeerLinks.PeerLinks)({
+          enabled: Effect.succeed(true),
+          get: (envId) =>
+            Effect.succeed(
+              envId === remoteEnvId
+                ? Option.some({
+                    environmentId: remoteEnvId,
+                    label: "Remote Box",
+                    urls: ["https://remote.local"],
+                    access: "full-access" as const,
+                    linkedAt: DateTime.makeUnsafe("2026-11-01T00:00:00.000Z"),
+                    expiresAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+                    lastReachedAt: null,
+                    lastError: null,
+                  })
+                : Option.none(),
+            ),
+        });
+        const mockPeerMcp = Layer.mock(PeerMcpClient.PeerMcpClient)({
+          call: (input) => {
+            if (input.tool === "t3_thread_read") {
+              return Effect.succeed({
+                thread: {
+                  threadId: sharedId,
+                  projectId,
+                  title: "Remote Shared Worker",
+                  createdBy: "agent",
+                  creationSource: "mcp",
+                  status: "running",
+                  latestRunId: null,
+                  activeRunId: RunId.make("run-remote-live"),
+                  providerInstanceId: ProviderInstanceId.make("antigravity"),
+                  model: "gemini-4-neon",
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  linkedPullRequest: null,
+                  titleRegeneration: null,
+                  branch: null,
+                  worktreePath: null,
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  runCount: NonNegativeInt.make(1),
+                  itemCount: NonNegativeInt.make(1),
+                  pendingRequestCount: NonNegativeInt.make(0),
+                  archived: false,
+                  settled: false,
+                  settledAt: null,
+                  snoozed: false,
+                  snoozedUntil: null,
+                  createdAt: IsoDateTime.make("2026-11-28T14:00:00.000Z"),
+                  updatedAt: IsoDateTime.make("2026-11-28T15:00:00.000Z"),
+                },
+                recentRuns: [],
+                items: [],
+                nextPosition: null,
+                hasMore: false,
+              } as never);
+            }
+            remoteSent.push({
+              env: input.environmentId,
+              threadId: input.arguments.threadId as ThreadId,
+            });
+            return Deferred.succeed(remoteDelivered, undefined).pipe(
+              Effect.as({
+                threadId: sharedId,
+                messageId: MessageId.make("msg-remote-shared"),
+                runId: RunId.make("run-remote-shared"),
+                status: "queued",
+                delivery: "queued",
+              } as never),
+            );
+          },
+        });
+        const support = Layer.mergeAll(
+          mockThreads,
+          mockPeerLinks,
+          mockPeerMcp,
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(hubEnvId),
+          }),
+          NodeCrypto.layer,
+        );
+        const hubLayer = ProjectHubLayer.layerTest(rootDir).pipe(Layer.provide(support));
+        const dispatcherLayer = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(support),
+        );
+        const runtimeLayer = ProjectHubRuntime.layer.pipe(
+          Layer.provide(Layer.mergeAll(dispatcherLayer, support)),
+          Layer.provideMerge(hubLayer),
+        );
+        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(runtimeLayer),
+          Layer.provideMerge(support),
+        );
+
+        const callerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: hubEnvId,
+          requestNamespace: "thread:caller-notify-tuple",
+          thread: {
+            threadId: callerId,
+            providerSessionId: "sess-caller-tuple",
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1,
+          projectHubEnabled: true,
+        };
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+          const toolkit = yield* ProjectHubToolkit;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordId });
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          const remoteTask = yield* hub.board.createTask({
+            projectId,
+            title: "Remote task on shared thread ID",
+            targetEnvironmentId: remoteEnvId,
+          });
+          yield* hub.board.claimTask({
+            projectId,
+            taskId: remoteTask.id,
+            claimedByThreadId: sharedId,
+            claimedByEnvironmentId: remoteEnvId,
+            localEnvironmentId: hubEnvId,
+            leaseMs: 60_000,
+          });
+
+          // Target the remote task specifically via targetTaskSeq -> ONLY remote (remoteEnvId, sharedId) receives delivery, NOT local sharedId!
+          const [res] = yield* toolkit
+            .handle("project_board", {
+              action: "notify_peer",
+              projectId,
+              targetTaskSeq: remoteTask.seq,
+              body: "Only for the remote worker sharing this threadId",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope),
+            );
+          expect(res?.isFailure, JSON.stringify(res)).toBe(false);
+          yield* Deferred.await(remoteDelivered);
+          yield* Effect.yieldNow;
+
+          expect(remoteSent).toEqual([{ env: remoteEnvId, threadId: sharedId }]);
+          expect(localSent).toEqual([]);
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
