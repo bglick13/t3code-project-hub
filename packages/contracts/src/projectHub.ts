@@ -14,6 +14,8 @@ import {
 import { ModelSelection } from "./modelSelection.ts";
 
 export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
+export const MAX_CROSS_PROJECT_HOP_COUNT = 2;
+export const DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES = true;
 
 export const ProjectHubAttentionMode = Schema.Literals(["quiet", "balanced", "active"]);
 export type ProjectHubAttentionMode = typeof ProjectHubAttentionMode.Type;
@@ -114,6 +116,10 @@ export const ProjectHubConfig = Schema.Struct({
   // Servers predating T-102 omit rotationConfig in snapshots; decode with defaults.
   rotationConfig: ProjectHubRotationConfig.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_ROTATION_CONFIG)),
+  ),
+  // Servers predating T-210 omit allowCrossProjectMessages in snapshots; decode with default true.
+  allowCrossProjectMessages: Schema.Boolean.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES)),
   ),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
@@ -344,6 +350,7 @@ export const ProjectInboxEventKind = Schema.Literals([
   "pr_status_changed",
   "webhook_received",
   "dream_completed",
+  "cross_project_message",
   "manual_wake",
 ]);
 export type ProjectInboxEventKind = typeof ProjectInboxEventKind.Type;
@@ -570,6 +577,7 @@ export const ProjectHubEnableInput = Schema.Struct({
   goal: Schema.optional(Schema.String),
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
+  allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   createCoordinatorThread: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
@@ -584,9 +592,61 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   attentionPolicy: Schema.optional(ProjectHubAttentionPolicy),
   dreamConfig: Schema.optional(ProjectHubDreamConfig),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
+  allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubUpdateConfigInput = typeof ProjectHubUpdateConfigInput.Type;
+
+export const ProjectHubDirectoryEntry = Schema.Struct({
+  projectId: ProjectId,
+  title: Schema.String,
+  workspaceRoot: Schema.NullOr(Schema.String),
+  goal: Schema.String,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  channels: Schema.Array(TrimmedNonEmptyString),
+  allowCrossProjectMessages: Schema.Boolean,
+  environmentId: EnvironmentId,
+  environmentLabel: Schema.optional(Schema.String),
+});
+export type ProjectHubDirectoryEntry = typeof ProjectHubDirectoryEntry.Type;
+
+export const ProjectHubBootstrapArtifactInput = Schema.Struct({
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: Schema.optional(ProjectArtifactKind),
+  content: Schema.String,
+  summary: Schema.optional(Schema.String),
+  tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  pinned: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubBootstrapArtifactInput = typeof ProjectHubBootstrapArtifactInput.Type;
+
+export const ProjectHubBootstrapTaskInput = Schema.Struct({
+  title: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  priority: Schema.optional(NonNegativeInt),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBootstrapTaskInput = typeof ProjectHubBootstrapTaskInput.Type;
+
+export const ProjectHubBootstrapResult = Schema.Struct({
+  config: ProjectHubConfig,
+  seededMemoryPaths: Schema.Array(TrimmedNonEmptyString),
+  publishedArtifacts: Schema.Array(ProjectArtifactMeta),
+  createdTasks: Schema.Array(ProjectBoardTask),
+  handoffEvent: Schema.NullOr(ProjectInboxEvent),
+});
+export type ProjectHubBootstrapResult = typeof ProjectHubBootstrapResult.Type;
+
+export const ProjectHubCrossProjectMessageResult = Schema.Struct({
+  targetProjectId: ProjectId,
+  post: Schema.NullOr(ProjectBoardPost),
+  inboxEvent: Schema.NullOr(ProjectInboxEvent),
+  deduplicated: Schema.Boolean,
+  hopCount: PositiveInt,
+});
+export type ProjectHubCrossProjectMessageResult = typeof ProjectHubCrossProjectMessageResult.Type;
 
 export const ProjectHubWakeInput = Schema.Struct({
   projectId: ProjectId,

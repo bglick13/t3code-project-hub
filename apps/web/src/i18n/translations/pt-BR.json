@@ -13713,5 +13713,13 @@
   ],
   "6184b95b13171ea1": "Diff indisponível (revisão histórica fora da janela obtida).",
   "582f4a638ff1ca67": "Os eventos com este status estão fora da janela de snapshot recente.",
-  "d01b2c4aaa04b572": "Determinístico (sem LLM)"
+  "d01b2c4aaa04b572": "Determinístico (sem LLM)",
+"f56922d39030031d": "Mensagens entre projetos ativadas",
+  "9e3177a49cf28f14": "Mensagens entre projetos desativadas",
+  "a666215abde79a32": "Falha ao atualizar as mensagens entre projetos",
+  "ccdb83d8a478cf67": "Permitir mensagens entre projetos",
+  "8e3b26d205dccfef": "de {source}",
+  "f5599ce6a21cf157": "Permitir mensagens entre projetos",
+  "808bb8e79e3049b3": "Permite que coordenadores de outros projetos publiquem atualizações e ativem o coordenador deste projeto.",
+  "a135af0f1efda8de": "Entre projetos"
 }

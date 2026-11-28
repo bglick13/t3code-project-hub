@@ -13720,5 +13720,13 @@
   ],
   "6184b95b13171ea1": "Diff är inte tillgänglig (historisk revision ligger utanför det hämtade fönstret).",
   "582f4a638ff1ca67": "Händelser med denna status ligger utanför det senaste ögonblicksbildsfönstret.",
-  "d01b2c4aaa04b572": "Deterministisk (utan LLM)"
+  "d01b2c4aaa04b572": "Deterministisk (utan LLM)",
+"f56922d39030031d": "Projektöverskridande meddelanden aktiverade",
+  "9e3177a49cf28f14": "Projektöverskridande meddelanden inaktiverade",
+  "a666215abde79a32": "Kunde inte uppdatera projektöverskridande meddelanden",
+  "ccdb83d8a478cf67": "Tillåt projektöverskridande meddelanden",
+  "8e3b26d205dccfef": "från {source}",
+  "f5599ce6a21cf157": "Tillåt projektöverskridande meddelanden",
+  "808bb8e79e3049b3": "Låt koordinatorer från andra projekt publicera uppdateringar och väcka detta projekts koordinator.",
+  "a135af0f1efda8de": "Projektöverskridande"
 }

@@ -1,4 +1,5 @@
 import {
+  DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
@@ -241,6 +242,7 @@ interface HubProjectRow {
   readonly attention_policy_json: string;
   readonly dream_config_json: string;
   readonly rotation_config_json?: string | null;
+  readonly allow_cross_project_messages?: number | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -454,6 +456,10 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   attentionPolicy: decodeAttentionPolicy(row.attention_policy_json),
   dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
   rotationConfig: decodeStoredRotationState(row.rotation_config_json).config,
+  allowCrossProjectMessages:
+    row.allow_cross_project_messages === undefined || row.allow_cross_project_messages === null
+      ? DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES
+      : row.allow_cross_project_messages !== 0,
   inboxCoalesceMs: Number(row.inbox_coalesce_ms),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -471,6 +477,10 @@ export class ProjectHubConfigService extends Context.Service<
       ReadonlyArray<ProjectId>,
       ProjectHubStorageError
     >;
+    readonly listEnabledConfigs: () => Effect.Effect<
+      ReadonlyArray<ProjectHubConfig>,
+      ProjectHubStorageError
+    >;
     readonly upsert: (input: {
       readonly projectId: ProjectId;
       readonly enabled?: boolean | undefined;
@@ -481,6 +491,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
+      readonly allowCrossProjectMessages?: boolean | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubStorageError>;
     readonly updateExisting: (input: {
@@ -493,6 +504,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
+      readonly allowCrossProjectMessages?: boolean | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly getPendingRotationAttempt: (
@@ -584,6 +596,19 @@ const make = Effect.gen(function* () {
       return rows.map((row) => row.project_id as ProjectId);
     });
 
+  const listEnabledConfigs: ProjectHubConfigService["Service"]["listEnabledConfigs"] = Effect.fn(
+    "ProjectHubConfigService.listEnabledConfigs",
+  )(function* () {
+    const rows = yield* sql<HubProjectRow>`
+      SELECT * FROM hub_projects WHERE enabled = 1 ORDER BY created_at ASC
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "config.listEnabledConfigs", cause }),
+      ),
+    );
+    return rows.map(decodeRow);
+  });
+
   const initialEnabled = yield* listEnabledProjectIds().pipe(
     Effect.catchCause(() => Effect.succeed<ReadonlyArray<ProjectId>>([])),
   );
@@ -654,6 +679,10 @@ const make = Effect.gen(function* () {
             config: rotationConfig,
             pendingAttempt: nextPendingAttempt,
           });
+          const allowCrossProjectMessages =
+            input.allowCrossProjectMessages ??
+            existing?.allowCrossProjectMessages ??
+            DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES;
           const inboxCoalesceMs =
             input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
           const createdAt = existing?.createdAt ?? now;
@@ -669,6 +698,7 @@ const make = Effect.gen(function* () {
               attention_policy_json,
               dream_config_json,
               rotation_config_json,
+              allow_cross_project_messages,
               inbox_coalesce_ms,
               created_at,
               updated_at
@@ -682,6 +712,7 @@ const make = Effect.gen(function* () {
               ${encodeJson(attentionPolicy)},
               ${encodeJson(dreamConfig)},
               ${rotationConfigJson},
+              ${allowCrossProjectMessages ? 1 : 0},
               ${inboxCoalesceMs},
               ${createdAt},
               ${now}
@@ -695,6 +726,7 @@ const make = Effect.gen(function* () {
               attention_policy_json = excluded.attention_policy_json,
               dream_config_json = excluded.dream_config_json,
               rotation_config_json = excluded.rotation_config_json,
+              allow_cross_project_messages = excluded.allow_cross_project_messages,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
               updated_at = excluded.updated_at
           `;
@@ -709,6 +741,7 @@ const make = Effect.gen(function* () {
             attentionPolicy,
             dreamConfig,
             rotationConfig,
+            allowCrossProjectMessages,
             inboxCoalesceMs,
             createdAt,
             updatedAt: now,
@@ -1066,6 +1099,7 @@ const make = Effect.gen(function* () {
     isEnabled,
     isEnabledSync,
     listEnabledProjectIds,
+    listEnabledConfigs,
     upsert,
     updateExisting,
     getPendingRotationAttempt,

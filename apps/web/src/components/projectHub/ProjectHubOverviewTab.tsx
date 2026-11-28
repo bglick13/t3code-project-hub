@@ -46,6 +46,7 @@ import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
@@ -144,6 +145,7 @@ export function ProjectHubOverviewTab({
   }
 
   const [savingGoal, setSavingGoal] = useState(false);
+  const [savingCrossProject, setSavingCrossProject] = useState(false);
   const [busyWorkerRoles, setBusyWorkerRoles] = useState<ReadonlySet<WorkerModelRole>>(
     () => new Set(),
   );
@@ -195,6 +197,34 @@ export function ProjectHubOverviewTab({
   const activeTimers = snapshot.timers.filter((timer) => timer.enabled);
 
   const goalDirty = goalDraft !== serverGoal;
+  const allowCrossProjectMessages = config?.allowCrossProjectMessages ?? true;
+
+  const handleCrossProjectMessagesChange = async (checked: boolean) => {
+    if (!config || !canUpdateConfig) return;
+    setSavingCrossProject(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        allowCrossProjectMessages: checked,
+      },
+    });
+    setSavingCrossProject(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: checked
+          ? gt("Cross-project messages enabled")
+          : gt("Cross-project messages disabled"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to update cross-project messaging"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
 
   const handleSaveGoal = async () => {
     setSavingGoal(true);
@@ -506,6 +536,26 @@ export function ProjectHubOverviewTab({
             >
               {savingGoal ? <T>Saving...</T> : <T>Save Goal</T>}
             </Button>
+          </div>
+
+          <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-3">
+            <div className="flex min-w-0 flex-col gap-0.5">
+              <span className="text-sm font-medium text-foreground">
+                <T>Allow cross-project messages</T>
+              </span>
+              <span className="text-xs text-muted-foreground">
+                <T>
+                  Let Coordinators from other projects post updates and wake this project's
+                  Coordinator.
+                </T>
+              </span>
+            </div>
+            <Switch
+              checked={allowCrossProjectMessages}
+              disabled={savingCrossProject || config === null || !canUpdateConfig}
+              aria-label={gt("Allow cross-project messages")}
+              onCheckedChange={(checked) => void handleCrossProjectMessagesChange(checked)}
+            />
           </div>
         </section>
 
@@ -934,23 +984,47 @@ export function ProjectHubOverviewTab({
               </p>
             ) : (
               <div className="flex flex-col gap-2">
-                {snapshot.recentInbox.slice(0, 20).map((event) => (
-                  <div
-                    key={event.id}
-                    className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-3 py-2"
-                  >
-                    <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
-                      <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
-                        {event.status}
-                      </Badge>
-                      <span className="font-mono text-xs text-foreground">{event.kind}</span>
-                      <span className="text-xs text-muted-foreground">({event.sourceType})</span>
+                {snapshot.recentInbox.slice(0, 20).map((event) => {
+                  const payloadRecord =
+                    event.kind === "cross_project_message" &&
+                    event.payload !== null &&
+                    typeof event.payload === "object" &&
+                    !Array.isArray(event.payload)
+                      ? (event.payload as Readonly<Record<string, unknown>>)
+                      : null;
+                  const rawCrossProjectSource = payloadRecord?.sourceProjectTitle;
+                  const crossProjectSource =
+                    typeof rawCrossProjectSource === "string" &&
+                    rawCrossProjectSource.trim().length > 0
+                      ? rawCrossProjectSource.trim()
+                      : null;
+                  return (
+                    <div
+                      key={event.id}
+                      className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background px-3 py-2"
+                    >
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                        <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
+                          {event.status}
+                        </Badge>
+                        {event.kind === "cross_project_message" ? (
+                          <Badge variant="info" size="sm">
+                            <T>Cross-project</T>
+                          </Badge>
+                        ) : null}
+                        <span className="font-mono text-xs text-foreground">{event.kind}</span>
+                        <span className="text-xs text-muted-foreground">
+                          {crossProjectSource
+                            ? gt("from {source}", { source: crossProjectSource })
+                            : `(${event.sourceType})`}
+                        </span>
+                      </div>
+                      <span className="shrink-0 text-xs text-muted-foreground">
+                        {formatHubTimestamp(event.createdAt, resolveMessage)}
+                      </span>
                     </div>
-                    <span className="shrink-0 text-xs text-muted-foreground">
-                      {formatHubTimestamp(event.createdAt, resolveMessage)}
-                    </span>
-                  </div>
-                ))}
+                  );
+                })}
               </div>
             )}
           </section>

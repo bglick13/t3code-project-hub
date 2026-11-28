@@ -60,6 +60,18 @@ export class ProjectHubNotEnabledError extends Schema.TaggedError<ProjectHubNotE
   }
 }
 
+export class ProjectHubCrossProjectDeniedError extends Schema.TaggedError<ProjectHubCrossProjectDeniedError>()(
+  "ProjectHubCrossProjectDeniedError",
+  {
+    projectId: Schema.String,
+    reason: Schema.String,
+  },
+) {
+  override get message(): string {
+    return `Cross-project message denied for project '${this.projectId}': ${this.reason}`;
+  }
+}
+
 export class ProjectHubStorageError extends Schema.TaggedError<ProjectHubStorageError>()(
   "ProjectHubStorageError",
   {
@@ -78,4 +90,5 @@ export type ProjectHubDomainError =
   | ProjectHubClaimLostError
   | ProjectHubValidationError
   | ProjectHubNotEnabledError
+  | ProjectHubCrossProjectDeniedError
   | ProjectHubStorageError;

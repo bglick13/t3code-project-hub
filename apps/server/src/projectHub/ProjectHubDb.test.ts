@@ -279,7 +279,7 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
           expect(migrations[3]?.name).toBe("004_OutboxAttentionEngine");
@@ -533,7 +533,7 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number }>`
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
           expect(existing.targetEnvironmentId).toBe(EnvironmentId.make("env-devbox"));
@@ -862,6 +862,85 @@ it.effect(
           expect(restoredDec.content).toBe("# Legacy Decisions v1\n");
           expect(restoredDec.summary).toBe("Custom pre-upgrade decisions");
           expect(restoredDec.pinned).toBe(false);
+        }).pipe(Effect.provide(upgradedLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "migration v7 adds allow_cross_project_messages defaulting to true and persists opt-out",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-m7-" });
+        const dbPath = path.join(rootDir, "project-hub.sqlite");
+        const projectId = ProjectId.make("proj-m7");
+
+        // Seed a pre-v7 database without allow_cross_project_messages.
+        const rawSqlLayer = NodeSqliteClient.layer({ filename: dbPath });
+        const rawCtx = yield* Layer.build(rawSqlLayer);
+        const rawSql = Context.get(rawCtx, SqlClient.SqlClient);
+        yield* rawSql`
+          CREATE TABLE hub_schema_migrations (
+            version INTEGER PRIMARY KEY,
+            name TEXT NOT NULL,
+            applied_at TEXT NOT NULL
+          )
+        `;
+        yield* rawSql`
+          CREATE TABLE hub_projects (
+            project_id TEXT PRIMARY KEY,
+            enabled INTEGER NOT NULL DEFAULT 1,
+            goal TEXT NOT NULL DEFAULT '',
+            coordinator_thread_id TEXT,
+            coordinator_model_json TEXT,
+            worker_model_preferences_json TEXT,
+            attention_policy_json TEXT NOT NULL,
+            dream_config_json TEXT NOT NULL,
+            rotation_config_json TEXT,
+            inbox_coalesce_ms INTEGER NOT NULL DEFAULT 5000,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* rawSql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at) VALUES
+            (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z'),
+            (2, '002_WorkerModelPreferences', '2026-01-01T00:00:00.000Z'),
+            (3, '003_ProjectDreamRuns', '2026-01-01T00:00:00.000Z'),
+            (4, '004_OutboxAttentionEngine', '2026-01-01T00:00:00.000Z'),
+            (5, '005_CoordinatorRotationConfig', '2026-01-01T00:00:00.000Z'),
+            (6, '006_BoardTaskTargetEnvironment', '2026-01-01T00:00:00.000Z')
+        `;
+        yield* rawSql`
+          INSERT INTO hub_projects (
+            project_id, enabled, goal, coordinator_thread_id, coordinator_model_json,
+            worker_model_preferences_json, attention_policy_json, dream_config_json,
+            rotation_config_json, inbox_coalesce_ms, created_at, updated_at
+          ) VALUES (
+            ${projectId}, 1, 'Legacy Goal', NULL, NULL, NULL,
+            '{"mode":"balanced","digestIntervalMinutes":60}',
+            '{"enabled":false,"modelSelection":null,"idleMinutes":30,"minEvents":5,"lastDreamAt":null}',
+            NULL, 5000, '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+          )
+        `;
+
+        const upgradedLayer = ProjectHubConfigService.layer.pipe(
+          Layer.provideMerge(ProjectHubDb.layerAtDir(rootDir)),
+        );
+        yield* Effect.gen(function* () {
+          const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const legacy = yield* configService.get(projectId);
+          expect(legacy?.allowCrossProjectMessages).toBe(true);
+
+          const optedOut = yield* configService.updateExisting({
+            projectId,
+            allowCrossProjectMessages: false,
+          });
+          expect(optedOut.allowCrossProjectMessages).toBe(false);
+          expect((yield* configService.get(projectId))?.allowCrossProjectMessages).toBe(false);
         }).pipe(Effect.provide(upgradedLayer));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

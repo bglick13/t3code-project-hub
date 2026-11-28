@@ -1524,7 +1524,8 @@ export const layerWsRpc = (
               ? ("conflict" as const)
               : error._tag === "ProjectHubClaimLostError"
                 ? ("claim_lost" as const)
-                : error._tag === "ProjectHubValidationError"
+                : error._tag === "ProjectHubValidationError" ||
+                    error._tag === "ProjectHubCrossProjectDeniedError"
                   ? ("invalid_request" as const)
                   : error._tag === "ProjectHubNotEnabledError"
                     ? ("not_enabled" as const)

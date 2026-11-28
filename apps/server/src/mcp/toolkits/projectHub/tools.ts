@@ -15,7 +15,12 @@ import {
   ProjectBoardTask,
   ProjectBoardTaskStatus,
   ProjectDreamRun,
+  ProjectHubBootstrapArtifactInput,
+  ProjectHubBootstrapResult,
+  ProjectHubBootstrapTaskInput,
   ProjectHubConfig,
+  ProjectHubCrossProjectMessageResult,
+  ProjectHubDirectoryEntry,
   ProjectHubTimer,
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
@@ -49,6 +54,7 @@ export const PROJECT_HUB_READ_ACTIONS = [
   "list_timers",
   "list_outbox",
   "list_dreams",
+  "list_hubs",
 ] as const;
 
 const sharedDeps = [
@@ -187,9 +193,9 @@ const ProjectBoardTool = Tool.make("project_board", {
   .annotate(Tool.Destructive, true)
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
-const ProjectHubControlTool = Tool.make("project_hub", {
+export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & always-on controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?), trigger_dream (reason?).",
+    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -198,8 +204,13 @@ const ProjectHubControlTool = Tool.make("project_hub", {
       "cancel_timer",
       "notify_user",
       "trigger_dream",
+      "bootstrap_project",
+      "message_project",
     ]),
     projectId: Schema.optional(ProjectId),
+    targetProjectId: Schema.optional(ProjectId),
+    targetEnvironmentId: Schema.optional(EnvironmentId),
+    includeLinkedEnvironments: Schema.optional(Schema.Boolean),
     timerId: Schema.optional(TrimmedNonEmptyString),
     kind: Schema.optional(ProjectHubTimerKind),
     title: Schema.optional(TrimmedNonEmptyString),
@@ -213,6 +224,22 @@ const ProjectHubControlTool = Tool.make("project_hub", {
     relatedArtifactId: Schema.optional(Schema.NullOr(Schema.String)),
     reason: Schema.optional(Schema.String),
     limit: Schema.optional(PositiveInt),
+    goal: Schema.optional(Schema.String),
+    instructions: Schema.optional(Schema.String),
+    memory: Schema.optional(Schema.String),
+    allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+    channels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    artifacts: Schema.optional(Schema.Array(ProjectHubBootstrapArtifactInput)),
+    tasks: Schema.optional(Schema.Array(ProjectHubBootstrapTaskInput)),
+    createCoordinatorThread: Schema.optional(Schema.Boolean),
+    handoffPrompt: Schema.optional(Schema.String),
+    channelName: Schema.optional(TrimmedNonEmptyString),
+    subject: Schema.optional(TrimmedNonEmptyString),
+    postKind: Schema.optional(ProjectBoardPostKind),
+    hopCount: Schema.optional(PositiveInt),
+    sourceProjectId: Schema.optional(ProjectId),
+    sourceProjectTitle: Schema.optional(Schema.String),
+    sourceEnvironmentId: Schema.optional(EnvironmentId),
   }),
   success: Schema.Struct({
     config: Schema.optional(Schema.NullOr(ProjectHubConfig)),
@@ -224,6 +251,9 @@ const ProjectHubControlTool = Tool.make("project_hub", {
     outboxMessage: Schema.optional(ProjectOutboxMessage),
     dreamRun: Schema.optional(ProjectDreamRun),
     dreamRuns: Schema.optional(Schema.Array(ProjectDreamRun)),
+    hubs: Schema.optional(Schema.Array(ProjectHubDirectoryEntry)),
+    bootstrap: Schema.optional(ProjectHubBootstrapResult),
+    crossProjectMessage: Schema.optional(ProjectHubCrossProjectMessageResult),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,

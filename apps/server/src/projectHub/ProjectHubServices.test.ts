@@ -6738,3 +6738,173 @@ it.effect(
       yield* fs.remove(rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "T-210 cross-project federation: listHubs, bootstrapProject, sendCrossProjectMessage, hop limit, opt-out, and runtime wakeup",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = yield* fs.makeTempDirectory({ prefix: "t3-hub-t210-svc-" });
+      const wakes: Array<{ readonly projectId: ProjectId; readonly prompt: string }> = [];
+      const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        wakeCoordinator: (input) => {
+          wakes.push({ projectId: input.projectId, prompt: input.prompt });
+          return Effect.succeed({ runId: RunId.make(`run:wake:${wakes.length}`) });
+        },
+      });
+      const env = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+        const projA = ProjectId.make("proj-alpha");
+        const projB = ProjectId.make("proj-beta");
+        const coordA = ThreadId.make("thread-coord-alpha");
+        const coordB = ThreadId.make("thread-coord-beta");
+
+        yield* hub.enable({
+          projectId: projA,
+          goal: "Alpha Core",
+          createCoordinatorThread: false,
+        });
+        yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+
+        // One-shot bootstrap for Project B (simulating Claude Projects migration).
+        const bootstrapped = yield* hub.bootstrapProject({
+          projectId: projB,
+          goal: "Beta Mobile App",
+          instructions: "# Beta Instructions\nAlways verify offline sync.\n",
+          memory: "# Beta Memory\nMigrated from Claude Projects.\n",
+          channels: ["#friction"],
+          artifacts: [
+            {
+              slug: "claude-handoff",
+              title: "Claude Projects Handoff",
+              content: "## Architecture\nOffline-first SQLite.",
+              tags: ["migration", "claude-projects"],
+              pinned: true,
+            },
+          ],
+          tasks: [
+            {
+              title: "Audit mobile offline queue",
+              description: "Check retry backoff",
+              channelName: "tasks",
+              priority: 10,
+              labels: ["migration"],
+            },
+          ],
+          createCoordinatorThread: false,
+          handoffPrompt: "Welcome! Review INSTRUCTIONS.md, MEMORY.md, and pinned claude-handoff.",
+          sourceProjectId: projA,
+          sourceProjectTitle: "Alpha Core",
+          sourceThreadId: coordA,
+        });
+        yield* hub.updateConfig({ projectId: projB, coordinatorThreadId: coordB });
+
+        expect(bootstrapped.config.enabled).toBe(true);
+        expect(bootstrapped.config.goal).toBe("Beta Mobile App");
+        expect(bootstrapped.config.allowCrossProjectMessages).toBe(true);
+        expect(bootstrapped.seededMemoryPaths).toEqual(["INSTRUCTIONS.md", "MEMORY.md"]);
+        expect(bootstrapped.publishedArtifacts).toHaveLength(1);
+        expect(bootstrapped.publishedArtifacts[0]?.slug).toBe("claude-handoff");
+        expect(bootstrapped.publishedArtifacts[0]?.pinned).toBe(true);
+        expect(bootstrapped.createdTasks).toHaveLength(1);
+        expect(bootstrapped.createdTasks[0]?.title).toBe("Audit mobile offline queue");
+        expect(bootstrapped.handoffEvent?.kind).toBe("cross_project_message");
+
+        // Hub discovery lists both enabled Hubs with channels & allowCrossProjectMessages.
+        const hubs = yield* hub.listHubs({ environmentId: EnvironmentId.make("env-local") });
+        expect(hubs.map((h) => h.projectId)).toEqual([projA, projB]);
+        const betaEntry = hubs.find((h) => h.projectId === projB);
+        expect(betaEntry?.channels).toContain("friction");
+        expect(betaEntry?.allowCrossProjectMessages).toBe(true);
+        expect(betaEntry?.environmentId).toBe("env-local");
+
+        // Cross-project #friction message posts to #friction AND enqueues deduplicated inbox event.
+        const msgResult = yield* hub.sendCrossProjectMessage({
+          targetProjectId: projB,
+          sourceProjectId: projA,
+          sourceProjectTitle: "Alpha Core",
+          sourceThreadId: coordA,
+          channelName: "#friction",
+          subject: "Slow worktree bootstrap",
+          body: "Detected 15s stall when initializing worktree hooks.",
+          dedupeKey: "friction-stall-1",
+          hopCount: 1,
+        });
+        expect(msgResult.deduplicated).toBe(false);
+        expect(msgResult.hopCount).toBe(1);
+        expect(msgResult.post).not.toBeNull();
+        expect(msgResult.post?.body).toContain("Slow worktree bootstrap");
+        expect(msgResult.inboxEvent?.kind).toBe("cross_project_message");
+
+        // Duplicate delivery with same dedupeKey is deduplicated without double-posting.
+        const dupResult = yield* hub.sendCrossProjectMessage({
+          targetProjectId: projB,
+          sourceProjectId: projA,
+          sourceProjectTitle: "Alpha Core",
+          sourceThreadId: coordA,
+          channelName: "#friction",
+          subject: "Slow worktree bootstrap",
+          body: "Detected 15s stall when initializing worktree hooks.",
+          dedupeKey: "friction-stall-1",
+          hopCount: 1,
+        });
+        expect(dupResult.deduplicated).toBe(true);
+        expect(dupResult.post).toBeNull();
+        expect(dupResult.inboxEvent).toBeNull();
+
+        // Drain Project B's inbox -> Coordinator B wakes with cross_project_message & anti-loop guidance.
+        const drained = yield* runtime.drainProjectNow(projB);
+        expect(drained).toBe(true);
+        expect(wakes).toHaveLength(1);
+        expect(wakes[0]?.projectId).toBe(projB);
+        expect(wakes[0]?.prompt).toContain("[cross_project_message]");
+        expect(wakes[0]?.prompt).toContain("Slow worktree bootstrap");
+        expect(wakes[0]?.prompt).toContain("hopCount");
+
+        // Hop 2 is allowed; hop 3 is rejected (anti-loop guard).
+        const hop2 = yield* hub.sendCrossProjectMessage({
+          targetProjectId: projA,
+          sourceProjectId: projB,
+          sourceProjectTitle: "Beta Mobile App",
+          sourceThreadId: coordB,
+          body: "Acknowledged; tracking in Beta #1.",
+          hopCount: 2,
+        });
+        expect(hop2.hopCount).toBe(2);
+        expect(hop2.deduplicated).toBe(false);
+
+        const hop3Exit = yield* Effect.exit(
+          hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha Core",
+            sourceThreadId: coordA,
+            body: "Should be rejected at hop 3",
+            hopCount: 3,
+          }),
+        );
+        expect(hop3Exit._tag).toBe("Failure");
+
+        // Opt-out rejection when allowCrossProjectMessages is false.
+        yield* hub.updateConfig({ projectId: projB, allowCrossProjectMessages: false });
+        const optedOutExit = yield* Effect.exit(
+          hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha Core",
+            sourceThreadId: coordA,
+            body: "Should be rejected by opt-out",
+          }),
+        );
+        expect(optedOutExit._tag).toBe("Failure");
+      }).pipe(Effect.provide(env));
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

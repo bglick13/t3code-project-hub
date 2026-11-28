@@ -13721,5 +13721,13 @@
   ],
   "6184b95b13171ea1": "Diff unavailable (historical revision outside fetched window).",
   "582f4a638ff1ca67": "Events with this status are outside the recent snapshot window.",
-  "d01b2c4aaa04b572": "Deterministic (no LLM)"
+  "d01b2c4aaa04b572": "Deterministic (no LLM)",
+"f56922d39030031d": "Cross-project messages enabled",
+  "9e3177a49cf28f14": "Cross-project messages disabled",
+  "a666215abde79a32": "Failed to update cross-project messaging",
+  "ccdb83d8a478cf67": "Allow cross-project messages",
+  "8e3b26d205dccfef": "from {source}",
+  "f5599ce6a21cf157": "Allow cross-project messages",
+  "808bb8e79e3049b3": "Let Coordinators from other projects post updates and wake this project's Coordinator.",
+  "a135af0f1efda8de": "Cross-project"
 }

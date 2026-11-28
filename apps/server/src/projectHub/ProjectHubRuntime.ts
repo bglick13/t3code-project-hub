@@ -366,9 +366,15 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
     `You have ${events.length} coalesced project event${events.length === 1 ? "" : "s"} to process:`,
     "",
   ];
+  const hasCrossProjectMessage = events.some((event) => event.kind === "cross_project_message");
   const footerLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
+    ...(hasCrossProjectMessage
+      ? [
+          "For `cross_project_message` events: triage locally; only send a follow-up via `project_hub` `message_project` with `hopCount = incoming hopCount + 1` when `hopCount < 2` (never bounce back when `hopCount >= 2`).",
+        ]
+      : []),
     "</project_inbox_batch>",
   ];
   const header = headerLines.join("\n");

@@ -13713,5 +13713,13 @@
   ],
   "6184b95b13171ea1": "Diff nicht verfügbar (historische Revision liegt außerhalb des abgerufenen Fensters).",
   "582f4a638ff1ca67": "Ereignisse mit diesem Status liegen außerhalb des aktuellen Snapshot-Fensters.",
-  "d01b2c4aaa04b572": "Deterministisch (ohne LLM)"
+  "d01b2c4aaa04b572": "Deterministisch (ohne LLM)",
+"f56922d39030031d": "Projektübergreifende Nachrichten aktiviert",
+  "9e3177a49cf28f14": "Projektübergreifende Nachrichten deaktiviert",
+  "a666215abde79a32": "Projektübergreifende Nachrichten konnten nicht aktualisiert werden",
+  "ccdb83d8a478cf67": "Projektübergreifende Nachrichten zulassen",
+  "8e3b26d205dccfef": "von {source}",
+  "f5599ce6a21cf157": "Projektübergreifende Nachrichten zulassen",
+  "808bb8e79e3049b3": "Ermöglicht Koordinatoren anderer Projekte, Updates zu posten und den Koordinator dieses Projekts aufzuwecken.",
+  "a135af0f1efda8de": "Projektübergreifend"
 }
