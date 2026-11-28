@@ -941,6 +941,12 @@ it.effect(
           });
           expect(optedOut.allowCrossProjectMessages).toBe(false);
           expect((yield* configService.get(projectId))?.allowCrossProjectMessages).toBe(false);
+
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const tables = yield* db.sql<{ readonly name: string }>`
+            SELECT name FROM sqlite_master WHERE type = 'table' AND name = 'hub_bootstrap_receipts'
+          `;
+          expect(tables.map((t) => t.name)).toEqual(["hub_bootstrap_receipts"]);
         }).pipe(Effect.provide(upgradedLayer));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

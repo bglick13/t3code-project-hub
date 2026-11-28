@@ -195,7 +195,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, dedupeKey?, targetEnvironmentId?).",
+    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -237,9 +237,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     subject: Schema.optional(TrimmedNonEmptyString),
     postKind: Schema.optional(ProjectBoardPostKind),
     hopCount: Schema.optional(PositiveInt),
-    sourceProjectId: Schema.optional(ProjectId),
-    sourceProjectTitle: Schema.optional(Schema.String),
-    sourceEnvironmentId: Schema.optional(EnvironmentId),
+    replyToEventId: Schema.optional(TrimmedNonEmptyString),
   }),
   success: Schema.Struct({
     config: Schema.optional(Schema.NullOr(ProjectHubConfig)),

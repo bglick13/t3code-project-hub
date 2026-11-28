@@ -7,6 +7,7 @@ import {
   OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ThreadId,
   type OrchestrationV2LinkOrigin,
   type OrchestrationV2ThreadShell,
@@ -2233,6 +2234,435 @@ it.effect(
           body: "Should be blocked by read-only link",
         });
         expect(toolFailureOf(readOnlyMsg)).toMatchObject({ code: "capability_denied" });
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+it.effect(
+  "T-210 R1 MCP regressions: narrowed/plan local Coordinator ceiling, standalone OAuth rejection, spoofed provenance ignored, route parity across environmentId and targetEnvironmentId, and server-side hop enforcement",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-t210-r1-mcp-" });
+
+        const projA = ProjectId.make("proj-r1-mcp-a");
+        const projB = ProjectId.make("proj-r1-mcp-b");
+        const projAutoDest = ProjectId.make("proj-r1-mcp-auto-dest");
+        const projFresh = ProjectId.make("proj-r1-mcp-fresh");
+
+        const coordFull = ThreadId.make("thread:r1-coord-full");
+        const coordAuto = ThreadId.make("thread:r1-coord-auto");
+        const coordPlan = ThreadId.make("thread:r1-coord-plan");
+        const coordBFull = ThreadId.make("thread:r1-coord-b-full");
+        const coordDestAuto = ThreadId.make("thread:r1-coord-dest-auto");
+        const activeRunHop2 = RunId.make("run:r1-active-hop2");
+        const activeRunHop1 = RunId.make("run:r1-active-hop1");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordFull,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordFull, {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                activeRunId: activeRunHop2,
+              }),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Full Coordinator",
+            },
+          ],
+          [
+            coordAuto,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordAuto, {
+                runtimeMode: "auto",
+                interactionMode: "default",
+              }),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Auto Narrowed Coordinator",
+            },
+          ],
+          [
+            coordPlan,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordPlan, {
+                runtimeMode: "full-access",
+                interactionMode: "plan",
+              }),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Plan Coordinator",
+            },
+          ],
+          [
+            coordBFull,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordBFull, {
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+              projectId: projB,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Beta Full Coordinator",
+            },
+          ],
+          [
+            coordDestAuto,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordDestAuto, {
+                runtimeMode: "auto",
+                interactionMode: "default",
+              }),
+              projectId: projAutoDest,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Auto Destination Coordinator",
+            },
+          ],
+        ]);
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeedSome({
+              id,
+              title: id === projA ? "Alpha Verified Title" : `Project ${id}`,
+              workspaceRoot: `/repos/${id}`,
+              deletedAt: null,
+              defaultModelSelection: {
+                instanceId: ProviderInstanceId.make("antigravity"),
+                model: "gemini-4-neon",
+              },
+            } as never),
+          listShells: () => Effect.succeed([] as never),
+        });
+
+        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(
+            ProjectHubLayer.layerTest(rootDir).pipe(Layer.provide(projectServiceMock)),
+          ),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              projectServiceMock,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        const threadScopeOf = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: EnvironmentId.make("env-r1-local"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `r1:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        const standaloneOAuthScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-r1-local"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "r1:oauth",
+          projectHubEnabled: true,
+          thread: undefined,
+          client: {
+            sessionId: "oauth-standalone-full",
+            label: "Standalone Full-Access OAuth Client",
+            access: "full-access",
+            linked: false,
+          },
+        };
+
+        const unverifiedPeerScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-r1-local"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "r1:peer-no-fed",
+          projectHubEnabled: true,
+          thread: undefined,
+          client: {
+            sessionId: "peer-without-fed-header",
+            label: "Peer Without Federation Header",
+            access: "full-access",
+            linked: true,
+          },
+        };
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const toolkit = yield* ProjectHubToolkit;
+
+          yield* hub.enable({ projectId: projA, goal: "Alpha", createCoordinatorThread: false });
+          yield* hub.enable({ projectId: projB, goal: "Beta", createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId: projB, coordinatorThreadId: coordBFull });
+          yield* hub.enable({
+            projectId: projAutoDest,
+            goal: "Auto Dest",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId: projAutoDest, coordinatorThreadId: coordDestAuto });
+
+          const callWithScope = (
+            scope: McpInvocationContext.McpInvocationScope,
+            params: Record<string, unknown>,
+          ) =>
+            toolkit.handle("project_hub", params as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((chunk) => chunk[0]),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+            );
+
+          // Finding 1a: narrowed (auto) local Coordinator cannot bootstrap a full-access Hub
+          // or message a broader full-access destination Coordinator, but CAN message an auto destination Coordinator.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordAuto });
+
+          const autoBootstrap = yield* callWithScope(threadScopeOf(coordAuto), {
+            action: "bootstrap_project",
+            projectId: projFresh,
+            goal: "Should be blocked for auto coordinator",
+          });
+          expect(autoBootstrap?.isFailure).toBe(true);
+          if (autoBootstrap?.isFailure && isOrchestratorMcpFailure(autoBootstrap.result)) {
+            expect(autoBootstrap.result.code).toBe("capability_denied");
+          }
+          expect(yield* hub.getConfig(projFresh)).toBeNull();
+
+          const autoMsgBroader = yield* callWithScope(threadScopeOf(coordAuto), {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "Should be blocked by broader full-access target",
+          });
+          expect(autoMsgBroader?.isFailure).toBe(true);
+          if (autoMsgBroader?.isFailure && isOrchestratorMcpFailure(autoMsgBroader.result)) {
+            expect(autoMsgBroader.result.code).toBe("runtime_mode_escalation_denied");
+          }
+
+          const autoMsgSameMode = yield* callWithScope(threadScopeOf(coordAuto), {
+            action: "message_project",
+            targetProjectId: projAutoDest,
+            body: "Allowed to same-mode auto coordinator",
+          });
+          expect(autoMsgSameMode?.isFailure, JSON.stringify(autoMsgSameMode)).toBe(false);
+
+          // Finding 1b: plan-mode local Coordinator cannot bootstrap OR message any destination Coordinator.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordPlan });
+
+          const planBootstrap = yield* callWithScope(threadScopeOf(coordPlan), {
+            action: "bootstrap_project",
+            projectId: projFresh,
+            goal: "Blocked in plan mode",
+          });
+          expect(planBootstrap?.isFailure).toBe(true);
+          if (planBootstrap?.isFailure && isOrchestratorMcpFailure(planBootstrap.result)) {
+            expect(planBootstrap.result.code).toBe("capability_denied");
+          }
+
+          const planMsg = yield* callWithScope(threadScopeOf(coordPlan), {
+            action: "message_project",
+            targetProjectId: projAutoDest,
+            body: "Blocked in plan mode",
+          });
+          expect(planMsg?.isFailure).toBe(true);
+          if (planMsg?.isFailure && isOrchestratorMcpFailure(planMsg.result)) {
+            expect(planMsg.result.code).toBe("capability_denied");
+          }
+
+          // Finding 2a: standalone full-access OAuth client and unverified peer callers are rejected.
+          for (const scope of [standaloneOAuthScope, unverifiedPeerScope]) {
+            for (const params of [
+              { action: "list_hubs" },
+              { action: "bootstrap_project", projectId: projFresh, goal: "Blocked" },
+              { action: "message_project", targetProjectId: projB, body: "Blocked" },
+            ]) {
+              const res = yield* callWithScope(scope, params);
+              expect(res?.isFailure).toBe(true);
+              if (res?.isFailure && isOrchestratorMcpFailure(res.result)) {
+                expect(res.result.code).toBe("capability_denied");
+              }
+            }
+          }
+
+          // Finding 2b: caller-spoofed provenance fields are ignored/overridden by verified sender context.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordFull });
+          const spoofedRes = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "Spoof attempt",
+            sourceProjectId: "proj-spoofed",
+            sourceProjectTitle: "Spoofed Origin",
+            sourceEnvironmentId: "env-spoofed",
+          });
+          expect(spoofedRes?.isFailure, JSON.stringify(spoofedRes)).toBe(false);
+          if (spoofedRes && !spoofedRes.isFailure) {
+            const payload = (
+              spoofedRes.result as {
+                readonly crossProjectMessage?: {
+                  readonly inboxEvent?: { readonly payload: Record<string, unknown> } | null;
+                };
+              }
+            ).crossProjectMessage?.inboxEvent?.payload;
+            expect(payload).toMatchObject({
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha Verified Title",
+              sourceEnvironmentId: "env-r1-local",
+              sourceThreadId: coordFull,
+            });
+          }
+
+          // Finding 6b: active turn triggered by hop-2 inbound event rejects reply even when hopCount is omitted or 1.
+          const inboundHop2 = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projA,
+            sourceProjectId: projB,
+            sourceProjectTitle: "Beta",
+            sourceThreadId: coordBFull,
+            body: "Hop 2 inbound report",
+            hopCount: 2,
+          });
+          // Associate inboundHop2 with coordFull's activeRunHop2 (as completeBatch does on wake).
+          yield* db.sql`
+            UPDATE hub_inbox_events
+            SET status = 'completed', coordinator_run_id = ${activeRunHop2}
+            WHERE id = ${inboundHop2.inboxEvent!.id}
+          `;
+
+          const omittedHopReply = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "Trying to bounce back with omitted hopCount",
+          });
+          expect(omittedHopReply?.isFailure).toBe(true);
+          if (omittedHopReply?.isFailure && isOrchestratorMcpFailure(omittedHopReply.result)) {
+            expect(omittedHopReply.result.code).toBe("invalid_request");
+            expect(omittedHopReply.result.message).toContain("hopCount (3)");
+          }
+
+          const staleHop1Reply = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "Trying to reset hopCount to 1",
+            hopCount: 1,
+          });
+          expect(staleHop1Reply?.isFailure).toBe(true);
+          if (staleHop1Reply?.isFailure && isOrchestratorMcpFailure(staleHop1Reply.result)) {
+            expect(staleHop1Reply.result.code).toBe("invalid_request");
+            expect(staleHop1Reply.result.message).toContain("hopCount (3)");
+          }
+
+          // Finding 6c: active turn triggered by hop-1 inbound event auto-advances omitted hopCount to 2.
+          shells.set(coordFull, {
+            ...shells.get(coordFull)!,
+            activeRunId: activeRunHop1,
+          });
+          const inboundHop1 = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projA,
+            sourceProjectId: projB,
+            sourceProjectTitle: "Beta",
+            sourceThreadId: coordBFull,
+            body: "Hop 1 inbound report",
+            hopCount: 1,
+          });
+          yield* db.sql`
+            UPDATE hub_inbox_events
+            SET status = 'completed', coordinator_run_id = ${activeRunHop1}
+            WHERE id = ${inboundHop1.inboxEvent!.id}
+          `;
+          const autoAdvancedReply = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "Acknowledged hop-1 report without explicit hopCount",
+          });
+          expect(autoAdvancedReply?.isFailure, JSON.stringify(autoAdvancedReply)).toBe(false);
+          if (autoAdvancedReply && !autoAdvancedReply.isFailure) {
+            const msg = (
+              autoAdvancedReply.result as {
+                readonly crossProjectMessage?: { readonly hopCount: number };
+              }
+            ).crossProjectMessage;
+            expect(msg?.hopCount).toBe(2);
+          }
+
+          // Finding 6d: in a later unrelated turn, replyToEventId referencing hop-2 event is rejected at hop 3.
+          shells.set(coordFull, {
+            ...shells.get(coordFull)!,
+            activeRunId: RunId.make("run:r1-later-turn"),
+          });
+          const replyToHop2 = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "message_project",
+            targetProjectId: projB,
+            replyToEventId: inboundHop2.inboxEvent!.id,
+            body: "Late reply referencing hop-2 event",
+            hopCount: 1,
+          });
+          expect(replyToHop2?.isFailure).toBe(true);
+          if (replyToHop2?.isFailure && isOrchestratorMcpFailure(replyToHop2.result)) {
+            expect(replyToHop2.result.code).toBe("invalid_request");
+            expect(replyToHop2.result.message).toContain("hopCount (3)");
+          }
+        }).pipe(Effect.provide(env));
+
+        // Finding 2c: both remote routes (`environmentId` and `targetEnvironmentId`) produce identical provenance.
+        const fx = yield* makeCrossEnvFixture("t210-route-parity");
+        yield* fx.devboxHub.enable({
+          projectId: fx.devboxProjectId,
+          goal: "Devbox Hub",
+          createCoordinatorThread: false,
+        });
+        yield* fx.devboxHub.updateConfig({
+          projectId: fx.devboxProjectId,
+          coordinatorThreadId: fx.devboxCoordId,
+        });
+        yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
+
+        const viaTargetEnv = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "message_project",
+          targetEnvironmentId: fx.macDesc.environmentId,
+          targetProjectId: fx.macProjectId,
+          channelName: "friction",
+          subject: "Route targetEnvironmentId",
+          body: "Sent via targetEnvironmentId",
+        });
+        expect(viaTargetEnv.isError, JSON.stringify(viaTargetEnv.content)).toBe(false);
+
+        const viaGenericEnv = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          action: "message_project",
+          targetProjectId: fx.macProjectId,
+          channelName: "friction",
+          subject: "Route environmentId",
+          body: "Sent via generic environmentId",
+        });
+        expect(viaGenericEnv.isError, JSON.stringify(viaGenericEnv.content)).toBe(false);
+
+        const macEvents = (yield* fx.macHub.inbox.listRecent(fx.macProjectId, 10)).filter(
+          (e) => e.kind === "cross_project_message",
+        );
+        expect(macEvents).toHaveLength(2);
+        const byBody = new Map(
+          macEvents.map((e) => [
+            (e.payload as { readonly body: string }).body,
+            e.payload as Record<string, unknown>,
+          ]),
+        );
+        const targetEnvPayload = byBody.get("Sent via targetEnvironmentId")!;
+        const genericEnvPayload = byBody.get("Sent via generic environmentId")!;
+        expect(genericEnvPayload.sourceProjectId).toBe(targetEnvPayload.sourceProjectId);
+        expect(genericEnvPayload.sourceProjectId).toBe(fx.devboxProjectId);
+        expect(genericEnvPayload.sourceProjectTitle).toBe(targetEnvPayload.sourceProjectTitle);
+        expect(genericEnvPayload.sourceEnvironmentId).toBe(targetEnvPayload.sourceEnvironmentId);
+        expect(genericEnvPayload.sourceEnvironmentId).toBe(fx.devboxDesc.environmentId);
+        expect(genericEnvPayload.sourceThreadId).toBe(targetEnvPayload.sourceThreadId);
+        expect(genericEnvPayload.sourceThreadId).toBe(fx.devboxCoordId);
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
 );

@@ -311,6 +311,7 @@ export const make = Effect.gen(function* () {
       shellOlderSettled: true,
       agentFeedback: true,
       projectHub: true,
+      projectHubFederation: true,
     },
   };
 

@@ -480,6 +480,15 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             ADD COLUMN allow_cross_project_messages INTEGER NOT NULL DEFAULT 1
           `;
         }
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_bootstrap_receipts (
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            bootstrap_key TEXT NOT NULL,
+            result_json TEXT NOT NULL,
+            created_at TEXT NOT NULL,
+            PRIMARY KEY (project_id, bootstrap_key)
+          )
+        `;
         const appliedAt = yield* nowIso;
         yield* sql`
           INSERT INTO hub_schema_migrations (version, name, applied_at)

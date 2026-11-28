@@ -1,6 +1,7 @@
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  MAX_CROSS_PROJECT_HOP_COUNT,
   MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
@@ -356,6 +357,70 @@ function formatWorkerTaskCommentNotice(input: {
   ].join("\n");
 }
 
+function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: number): string {
+  const payload =
+    event.payload !== null && typeof event.payload === "object" && !Array.isArray(event.payload)
+      ? (event.payload as Readonly<Record<string, unknown>>)
+      : {};
+  const fromProjectId =
+    typeof payload.sourceProjectId === "string" && payload.sourceProjectId.length > 0
+      ? payload.sourceProjectId
+      : (event.sourceId ?? "unknown");
+  const fromProjectTitle =
+    typeof payload.sourceProjectTitle === "string" && payload.sourceProjectTitle.trim().length > 0
+      ? payload.sourceProjectTitle.trim()
+      : null;
+  const fromEnvironmentId =
+    typeof payload.sourceEnvironmentId === "string" && payload.sourceEnvironmentId.length > 0
+      ? payload.sourceEnvironmentId
+      : null;
+  const channelName =
+    typeof payload.channelName === "string" && payload.channelName.length > 0
+      ? payload.channelName
+      : null;
+  const hopCount =
+    typeof payload.hopCount === "number" &&
+    Number.isInteger(payload.hopCount) &&
+    payload.hopCount >= 1
+      ? payload.hopCount
+      : 1;
+  const subject =
+    typeof payload.subject === "string" && payload.subject.trim().length > 0
+      ? payload.subject.trim().slice(0, 200)
+      : null;
+  const rawBody =
+    typeof payload.body === "string"
+      ? payload.body
+      : typeof payload.prompt === "string"
+        ? payload.prompt
+        : encodeJson(event.payload);
+  const bootstrapTag = payload.bootstrap === true ? ", bootstrap=true" : "";
+
+  const metaParts = [
+    `eventId=${event.id}`,
+    `fromProjectId=${fromProjectId}`,
+    ...(fromProjectTitle
+      ? [`fromProjectTitle=${JSON.stringify(fromProjectTitle.slice(0, 120))}`]
+      : []),
+    ...(fromEnvironmentId ? [`fromEnvironmentId=${fromEnvironmentId}`] : []),
+    ...(channelName ? [`channel=#${channelName}`] : []),
+    `hopCount=${hopCount}`,
+    `maxHops=${MAX_CROSS_PROJECT_HOP_COUNT}`,
+    `at=${event.createdAt}${bootstrapTag}`,
+  ];
+  const prefix = `- [cross_project_message] (${metaParts.join(", ")}): `;
+  const subjectPrefix = subject ? `subject=${JSON.stringify(subject)} | ` : "";
+  const bodyBudget = Math.min(
+    MAX_BATCH_EVENT_PAYLOAD_CHARS,
+    Math.max(40, maxLineChars - prefix.length - subjectPrefix.length),
+  );
+  const boundedBody =
+    rawBody.length <= bodyBudget
+      ? rawBody
+      : `${rawBody.slice(0, Math.max(0, bodyBudget - 14))}...[truncated]`;
+  return `${prefix}${subjectPrefix}${boundedBody}`;
+}
+
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   readonly prompt: string;
   readonly includedEventIds: ReadonlyArray<string>;
@@ -372,7 +437,7 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
     ...(hasCrossProjectMessage
       ? [
-          "For `cross_project_message` events: triage locally; only send a follow-up via `project_hub` `message_project` with `hopCount = incoming hopCount + 1` when `hopCount < 2` (never bounce back when `hopCount >= 2`).",
+          `For \`cross_project_message\` events: triage locally; only send a follow-up via \`project_hub\` \`message_project\` with \`replyToEventId\` and \`hopCount = incoming hopCount + 1\` when \`hopCount < ${MAX_CROSS_PROJECT_HOP_COUNT}\` (never bounce back when \`hopCount >= ${MAX_CROSS_PROJECT_HOP_COUNT}\`).`,
         ]
       : []),
     "</project_inbox_batch>",
@@ -392,16 +457,21 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
 
   for (let i = 0; i < events.length; i += 1) {
     const event = events[i]!;
-    const safeSourceId =
-      event.sourceId && event.sourceId.length > MAX_BATCH_SOURCE_ID_CHARS
-        ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
-        : event.sourceId;
-    const rawPayload = encodeJson(event.payload);
-    const boundedPayload =
-      rawPayload.length <= MAX_BATCH_EVENT_PAYLOAD_CHARS
-        ? rawPayload
-        : `${rawPayload.slice(0, MAX_BATCH_EVENT_PAYLOAD_CHARS - 14)}...[truncated]`;
-    const line = `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload}`;
+    const line =
+      event.kind === "cross_project_message"
+        ? formatCrossProjectEventLine(event, maxBodyChars)
+        : (() => {
+            const safeSourceId =
+              event.sourceId && event.sourceId.length > MAX_BATCH_SOURCE_ID_CHARS
+                ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
+                : event.sourceId;
+            const rawPayload = encodeJson(event.payload);
+            const boundedPayload =
+              rawPayload.length <= MAX_BATCH_EVENT_PAYLOAD_CHARS
+                ? rawPayload
+                : `${rawPayload.slice(0, MAX_BATCH_EVENT_PAYLOAD_CHARS - 14)}...[truncated]`;
+            return `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload}`;
+          })();
     const lineCost = (eventLines.length > 0 ? 1 : 0) + line.length;
 
     if (usedChars + lineCost <= maxBodyChars) {
@@ -412,7 +482,10 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
     }
 
     if (eventLines.length === 0 && maxBodyChars > 20) {
-      const clipped = `${line.slice(0, maxBodyChars - 14)}...[truncated]`;
+      const clipped =
+        event.kind === "cross_project_message"
+          ? formatCrossProjectEventLine(event, maxBodyChars)
+          : `${line.slice(0, maxBodyChars - 14)}...[truncated]`;
       eventLines.push(clipped);
       includedEventIds.push(event.id);
       for (let j = i + 1; j < events.length; j += 1) {
