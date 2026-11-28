@@ -97,6 +97,59 @@ export function reduceMemorySearchClear<THit>(): MemorySearchState<THit> {
 
 export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
 
+export type BoardHighlightScrollAction =
+  | { readonly action: "reset" }
+  | { readonly action: "wait" }
+  | { readonly action: "scroll"; readonly postId: string; readonly index: number };
+
+/**
+ * Reports whether scoped board history for the active channel/task filter has settled
+ * (either succeeded or errored). Unscoped ("All") views require no scoped fetch and are
+ * immediately settled.
+ */
+export function isScopedBoardHistorySettled(input: {
+  readonly activeScopeKey: string | null;
+  readonly loadedScopeKey: string | null;
+  readonly activeFetchNonce: number;
+  readonly loadedFetchNonce: number | null;
+}): boolean {
+  if (input.activeScopeKey === null) return true;
+  return (
+    input.loadedScopeKey === input.activeScopeKey &&
+    input.loadedFetchNonce === input.activeFetchNonce
+  );
+}
+
+/**
+ * Decides whether the Board feed should reset its scroll lock, wait for in-flight post
+ * resolution / scoped history, or scroll once to the highlighted post's settled index.
+ */
+export function resolveBoardHighlightScrollAction(input: {
+  readonly highlightedPostId: string | null;
+  readonly pendingPostResolutionId: string | null;
+  readonly scopedHistorySettled: boolean;
+  readonly highlightedIndex: number;
+  readonly lastScrolledPostId: string | null;
+}): BoardHighlightScrollAction {
+  if (input.highlightedPostId === null) {
+    return { action: "reset" };
+  }
+  if (input.pendingPostResolutionId !== null || !input.scopedHistorySettled) {
+    return { action: "wait" };
+  }
+  if (input.highlightedIndex < 0) {
+    return { action: "wait" };
+  }
+  if (input.lastScrolledPostId === input.highlightedPostId) {
+    return { action: "wait" };
+  }
+  return {
+    action: "scroll",
+    postId: input.highlightedPostId,
+    index: input.highlightedIndex,
+  };
+}
+
 export type ResolveBoardPostResult =
   | {
       readonly status: "found";

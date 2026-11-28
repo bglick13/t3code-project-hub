@@ -40,6 +40,8 @@ import {
 } from "./projectHubLayout";
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  isScopedBoardHistorySettled,
+  resolveBoardHighlightScrollAction,
   resolveBoardPostById,
   resolveScopedBoardPosts,
 } from "./projectHubRequestState";
@@ -290,9 +292,13 @@ export function ProjectHubBoardTab(props: {
     scopedScopeKey !== null && scopedState?.scopeKey === scopedScopeKey ? scopedState : null;
   const scopedPosts = matchingScopedState?.posts ?? null;
   const scopedPostsError = matchingScopedState?.error ?? null;
-  const loadingScopedPosts =
-    scopedScopeKey !== null &&
-    (matchingScopedState === null || matchingScopedState.loadedNonce !== scopedFetchNonce);
+  const scopedHistorySettled = isScopedBoardHistorySettled({
+    activeScopeKey: scopedScopeKey,
+    loadedScopeKey: scopedState?.scopeKey ?? null,
+    activeFetchNonce: scopedFetchNonce,
+    loadedFetchNonce: scopedState?.loadedNonce ?? null,
+  });
+  const loadingScopedPosts = !scopedHistorySettled;
   const pinnedResolvedPost =
     highlightedPostId !== null && pinnedPost?.id === highlightedPostId ? pinnedPost : null;
   const missingPostNotice =
@@ -330,21 +336,29 @@ export function ProjectHubBoardTab(props: {
       ? feedItems.findIndex((item) => item.kind === "post" && item.post.id === highlightedPostId)
       : -1;
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the virtualized board list to a deep-linked post once present.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the virtualized board list to a deep-linked post once resolution and scoped history settle.
   useEffect(() => {
-    if (highlightedPostId === null) {
+    const decision = resolveBoardHighlightScrollAction({
+      highlightedPostId,
+      pendingPostResolutionId,
+      scopedHistorySettled,
+      highlightedIndex,
+      lastScrolledPostId: scrolledPostRef.current,
+    });
+    if (decision.action === "reset") {
       scrolledPostRef.current = null;
       return;
     }
-    if (highlightedIndex < 0) return;
-    if (scrolledPostRef.current === highlightedPostId) return;
-    scrolledPostRef.current = highlightedPostId;
+    if (decision.action !== "scroll") {
+      return;
+    }
+    scrolledPostRef.current = decision.postId;
     listRef.current?.scrollToIndex({
-      index: highlightedIndex,
+      index: decision.index,
       animated: true,
       viewPosition: 0.25,
     });
-  }, [highlightedPostId, highlightedIndex]);
+  }, [highlightedPostId, pendingPostResolutionId, scopedHistorySettled, highlightedIndex]);
 
   const handleTaskAction = async (
     taskId: string,
@@ -692,7 +706,10 @@ export function ProjectHubBoardTab(props: {
                   label={gt("Retry")}
                   icon="arrow.clockwise"
                   size="small"
-                  onPress={() => setScopedFetchNonce((prev) => prev + 1)}
+                  onPress={() => {
+                    scrolledPostRef.current = null;
+                    setScopedFetchNonce((prev) => prev + 1);
+                  }}
                 />
               </View>
             ) : null}
