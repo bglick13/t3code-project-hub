@@ -974,6 +974,8 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               targets: resolvedTargets,
             });
 
+            const normalizedAuthorEnvId =
+              authorEnvironmentId === caller.scope.environmentId ? null : authorEnvironmentId;
             for (let targetIndex = 0; targetIndex < resolvedTargets.length; targetIndex += 1) {
               const target = resolvedTargets[targetIndex]!;
               if (boardAuthor === "worker" && effectiveThreadId !== null) {
@@ -981,6 +983,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   .checkPeerDeliveryGuard({
                     projectId,
                     authorThreadId: effectiveThreadId,
+                    authorEnvironmentId: normalizedAuthorEnvId,
                     workerThreadId: target.peer.threadId,
                     targetEnvironmentId: target.peer.targetEnvironmentId,
                     additionalOutboundCount: targetIndex,
@@ -1019,8 +1022,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
                 mentions: postMentions,
                 peerDeliveryContext: {
-                  authorEnvironmentId:
-                    authorEnvironmentId === caller.scope.environmentId ? null : authorEnvironmentId,
+                  authorEnvironmentId: normalizedAuthorEnvId,
                   callerLimits: effectiveLimits,
                   enforceCallerLimits: true,
                   explicitTargets,

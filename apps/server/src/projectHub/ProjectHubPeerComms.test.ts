@@ -3430,3 +3430,178 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "T-209 R4 Finding 1: interrupted peer recipient recovery suppresses duplicate mention on user task comments and carries caller dispatchModeLimit onto non-task coordinator mentions",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-r4-peer-coord-" });
+        const projectId = ProjectId.make("proj-r4-peer-coord");
+        const coordId = ThreadId.make("thread:coord-r4-full");
+        const workerA = ThreadId.make("thread:worker-r4-a");
+        const workerB = ThreadId.make("thread:worker-r4-b");
+
+        const coordWakes: Array<{
+          readonly prompt: string;
+          readonly dispatchModeLimit?: ProjectHubRuntime.DispatchModeLimit;
+        }> = [];
+        const workerSends: Array<ThreadId> = [];
+
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (threadId) => {
+            if (threadId === coordId) {
+              return Effect.succeed({
+                id: coordId,
+                projectId,
+                title: "Full-Access Coordinator",
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                deletedAt: null,
+                archivedAt: null,
+                settledAt: null,
+                settledOverride: null,
+              } as never);
+            }
+            if (threadId === workerA || threadId === workerB) {
+              return Effect.succeed({
+                id: threadId,
+                projectId,
+                title: `Worker ${threadId}`,
+                runtimeMode: "auto",
+                interactionMode: "default",
+                deletedAt: null,
+                archivedAt: null,
+                settledAt: null,
+                settledOverride: null,
+              } as never);
+            }
+            return Effect.succeed(null);
+          },
+        });
+
+        const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: (input) => {
+            coordWakes.push({
+              prompt: input.prompt,
+              ...(input.dispatchModeLimit === undefined
+                ? {}
+                : { dispatchModeLimit: input.dispatchModeLimit }),
+            });
+            return Effect.succeed({ runId: RunId.make(`run:coord-${coordWakes.length}`) });
+          },
+          notifyWorker: (input) => {
+            workerSends.push(input.workerThreadId);
+            return Effect.succeed({
+              delivered: true as const,
+              runId: RunId.make(`run:worker-${workerSends.length}`),
+            });
+          },
+        });
+
+        const hubLayer = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+          Layer.provide(mockThreads),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordId });
+          const task = yield* hub.board.createTask({
+            projectId,
+            title: "Task with capped comment and peer mention",
+          });
+
+          // (a) User task comment mentioning both workerB and @coordinator with auto ceiling:
+          // simulate crash leaving an interrupted peer_mention marker for workerB.
+          const taskCommentPost = yield* hub.board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "Auto OAuth User",
+            body: `Please check @${workerB} and @coordinator`,
+            mentions: [workerB, "coordinator"],
+            peerDeliveryContext: {
+              callerLimits: { runtimeMode: "auto", interactionMode: "default" },
+              enforceCallerLimits: true,
+            },
+          });
+          // Mark fanout intent done and leave a pending peer_mention marker as if crashed mid-delivery.
+          yield* hub.inbox.completePeerFanoutIntent(projectId, taskCommentPost.id);
+          const reservedTaskPeer = yield* hub.inbox.reservePeerDelivery({
+            projectId,
+            workerThreadId: workerB,
+            targetEnvironmentId: null,
+            postId: taskCommentPost.id,
+            authorThreadId: null,
+            authorEnvironmentId: null,
+            enforceGuard: false,
+            callerLimits: { runtimeMode: "auto", interactionMode: "default" },
+            enforceCallerLimits: true,
+          });
+          expect(reservedTaskPeer.status).toBe("claimed");
+
+          // (b) Non-task worker post mentioning workerB and @coordinator with auto ceiling:
+          const generalPost = yield* hub.board.post({
+            projectId,
+            authorKind: "worker",
+            authorThreadId: workerA,
+            authorLabel: "Auto Worker A",
+            body: `General update @${workerB} @coordinator`,
+            mentions: [workerB, "coordinator"],
+            peerDeliveryContext: {
+              callerLimits: { runtimeMode: "auto", interactionMode: "default" },
+              enforceCallerLimits: true,
+            },
+          });
+          yield* hub.inbox.completePeerFanoutIntent(projectId, generalPost.id);
+          const reservedGeneralPeer = yield* hub.inbox.reservePeerDelivery({
+            projectId,
+            workerThreadId: workerB,
+            targetEnvironmentId: null,
+            postId: generalPost.id,
+            authorThreadId: workerA,
+            authorEnvironmentId: null,
+            enforceGuard: false,
+            callerLimits: { runtimeMode: "auto", interactionMode: "default" },
+            enforceCallerLimits: true,
+          });
+          expect(reservedGeneralPeer.status).toBe("claimed");
+
+          // Startup recovery processes both interrupted peer_mention markers.
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          const recentEvents = yield* hub.inbox.listRecent(projectId, 20);
+          // (a) User task comment MUST NOT have a second `mention:${taskCommentPost.id}` event.
+          expect(
+            recentEvents.find((e) => e.dedupeKey === `mention:${taskCommentPost.id}`),
+          ).toBeUndefined();
+
+          // (b) Non-task post's `mention:${generalPost.id}` MUST carry dispatchModeLimit: auto/default
+          //     and draining against the full-access Coordinator MUST NOT wake it.
+          const generalMentionEvent = recentEvents.find(
+            (e) => e.dedupeKey === `mention:${generalPost.id}`,
+          );
+          expect(generalMentionEvent).toBeDefined();
+          expect(generalMentionEvent?.payload).toMatchObject({
+            dispatchModeLimit: {
+              maxRuntimeMode: "auto",
+              maxInteractionMode: "default",
+            },
+          });
+
+          yield* runtime.drainProjectNow(projectId);
+          expect(coordWakes).toHaveLength(0);
+          expect((yield* hub.inbox.getEventById(projectId, generalMentionEvent!.id))?.status).toBe(
+            "failed",
+          );
+        }).pipe(Effect.provide(hubLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
