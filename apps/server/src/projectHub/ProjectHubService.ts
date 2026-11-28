@@ -1,5 +1,6 @@
 import {
   CommandId,
+  DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
@@ -44,9 +45,12 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -59,7 +63,9 @@ import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
+  ProjectHubConflictError,
   ProjectHubCrossProjectDeniedError,
   type ProjectHubDomainError,
   ProjectHubNotEnabledError,
@@ -72,14 +78,54 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
-import { makeUuidGenerator } from "./projectHubUtils.ts";
+import {
+  decodeJson,
+  encodeJson,
+  makeSha256Hasher,
+  makeUuidGenerator,
+  nowIso,
+} from "./projectHubUtils.ts";
 
 const CROSS_PROJECT_CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+
+const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
+const isProjectHubCrossProjectDeniedError = Schema.is(ProjectHubCrossProjectDeniedError);
+const isProjectHubNotEnabledError = Schema.is(ProjectHubNotEnabledError);
+const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
+const isProjectHubValidationError = Schema.is(ProjectHubValidationError);
+const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+
+const isProjectHubDomainError = (error: unknown): error is ProjectHubDomainError =>
+  isProjectHubConflictError(error) ||
+  isProjectHubCrossProjectDeniedError(error) ||
+  isProjectHubNotEnabledError(error) ||
+  isProjectHubNotFoundError(error) ||
+  isProjectHubValidationError(error) ||
+  isProjectHubStorageError(error);
 
 const normalizeCrossProjectChannelName = (raw: string): string | null => {
   const normalized = raw.replace(/^#+/, "").trim().toLowerCase();
   return CROSS_PROJECT_CHANNEL_NAME_PATTERN.test(normalized) ? normalized : null;
 };
+
+export interface ProjectHubSnapshotOptions {
+  readonly includeCrossProjectEvents?: boolean | undefined;
+}
+
+const projectInboxForSnapshot = (
+  events: ReadonlyArray<ProjectInboxEvent>,
+  options?: ProjectHubSnapshotOptions,
+): ReadonlyArray<ProjectInboxEvent> =>
+  options?.includeCrossProjectEvents === false
+    ? events.map((event) =>
+        event.kind === "cross_project_message"
+          ? {
+              ...event,
+              kind: "manual_wake" as const,
+            }
+          : event,
+      )
+    : events;
 
 export class ProjectHubService extends Context.Service<
   ProjectHubService,
@@ -124,8 +170,10 @@ export class ProjectHubService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
       readonly handoffPrompt?: string | undefined;
+      readonly bootstrapKey?: string | undefined;
       readonly sourceProjectId?: ProjectId | undefined;
       readonly sourceProjectTitle?: string | undefined;
+      readonly sourceEnvironmentId?: EnvironmentId | undefined;
       readonly sourceThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<ProjectHubBootstrapResult, ProjectHubDomainError>;
     readonly sendCrossProjectMessage: (input: {
@@ -155,9 +203,11 @@ export class ProjectHubService extends Context.Service<
     }) => Effect.Effect<ProjectHubRotateCoordinatorResult, ProjectHubDomainError>;
     readonly getSnapshot: (
       projectId: ProjectId,
+      options?: ProjectHubSnapshotOptions,
     ) => Effect.Effect<ProjectHubSnapshot, ProjectHubStorageError>;
     readonly watchSnapshot: (
       projectId: ProjectId,
+      options?: ProjectHubSnapshotOptions,
     ) => Stream.Stream<ProjectHubSnapshot, ProjectHubStorageError>;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
@@ -366,6 +416,9 @@ export class ProjectHubService extends Context.Service<
 >()("t3/projectHub/ProjectHubService") {}
 
 const make = Effect.gen(function* () {
+  const db = yield* ProjectHubDb.ProjectHubDb;
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const memory = yield* ProjectMemoryService.ProjectMemoryService;
   const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
@@ -386,6 +439,7 @@ const make = Effect.gen(function* () {
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nextUuid = yield* makeUuidGenerator;
+  const sha256Hex = yield* makeSha256Hasher;
 
   const snapshotRevisionRef = yield* Ref.make(0);
 
@@ -506,22 +560,22 @@ const make = Effect.gen(function* () {
     return yield* configService.updateExisting(input);
   });
 
-  const ensureChannelExists = Effect.fn("ProjectHubService.ensureChannelExists")(function* (
+  const assertLiveProject = Effect.fn("ProjectHubService.assertLiveProject")(function* (
     projectId: ProjectId,
-    channelName: string,
-    description: string,
+    operation: string,
   ) {
-    const existingChannels = yield* board.listChannels(projectId);
-    if (existingChannels.some((channel) => channel.name === channelName)) {
+    if (Option.isNone(projectServiceOpt)) {
       return;
     }
-    yield* board
-      .createChannel({
-        projectId,
-        name: channelName,
-        description,
-      })
-      .pipe(Effect.catchTags({ ProjectHubConflictError: () => Effect.void }), Effect.asVoid);
+    const projectOpt = yield* projectServiceOpt.value
+      .getById(projectId)
+      .pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })));
+    if (Option.isNone(projectOpt) || projectOpt.value.deletedAt != null) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "Project",
+        id: projectId,
+      });
+    }
   });
 
   const listHubs: ProjectHubService["Service"]["listHubs"] = Effect.fn(
@@ -540,10 +594,16 @@ const make = Effect.gen(function* () {
       ProjectId,
       { readonly title: string; readonly workspaceRoot: string }
     >();
+    let filterToLiveProjects = false;
     if (enabledConfigs.length > 0 && Option.isSome(projectServiceOpt)) {
+      filterToLiveProjects = true;
       const shells = yield* projectServiceOpt.value
         .listShells({ projectIds: enabledConfigs.map((cfg) => cfg.projectId) })
-        .pipe(Effect.orElseSucceed(() => []));
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "listHubs.listShells", cause }),
+          ),
+        );
       for (const shell of shells) {
         shellsById.set(shell.id, {
           title: shell.title,
@@ -552,7 +612,11 @@ const make = Effect.gen(function* () {
       }
     }
 
-    return yield* Effect.forEach(enabledConfigs, (cfg) =>
+    const liveConfigs = filterToLiveProjects
+      ? enabledConfigs.filter((cfg) => shellsById.has(cfg.projectId))
+      : enabledConfigs;
+
+    return yield* Effect.forEach(liveConfigs, (cfg) =>
       Effect.gen(function* () {
         const channels = yield* board.listChannels(cfg.projectId);
         const shell = shellsById.get(cfg.projectId);
@@ -573,22 +637,24 @@ const make = Effect.gen(function* () {
   const bootstrapProject: ProjectHubService["Service"]["bootstrapProject"] = Effect.fn(
     "ProjectHubService.bootstrapProject",
   )(function* (input) {
-    if (Option.isSome(projectServiceOpt)) {
-      const projectOpt = yield* projectServiceOpt.value
-        .getById(input.projectId)
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "bootstrap.lookupProject", cause }),
-          ),
-        );
-      if (Option.isNone(projectOpt)) {
-        return yield* new ProjectHubNotFoundError({
-          entity: "Project",
-          id: input.projectId,
-        });
-      }
+    yield* assertLiveProject(input.projectId, "bootstrap.lookupProject");
+
+    // Validate the full payload upfront before mutating any DB, filesystem, or thread state.
+    const allowCrossProjectMessages =
+      input.allowCrossProjectMessages ?? DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES;
+    const trimmedHandoff = input.handoffPrompt?.trim() ?? "";
+    if (
+      !allowCrossProjectMessages &&
+      trimmedHandoff.length > 0 &&
+      input.sourceProjectId !== undefined
+    ) {
+      return yield* new ProjectHubCrossProjectDeniedError({
+        projectId: input.projectId,
+        reason: "Cannot enqueue a cross-project handoff when allowCrossProjectMessages is false.",
+      });
     }
 
+    const requestedChannelSet = new Set<string>();
     const normalizedChannels: Array<string> = [];
     for (const rawChannel of input.channels ?? []) {
       const normalized = normalizeCrossProjectChannelName(rawChannel);
@@ -598,145 +664,795 @@ const make = Effect.gen(function* () {
           reason: `Invalid channel name '${rawChannel}' (use lowercase alphanumeric, '-' or '_').`,
         });
       }
-      normalizedChannels.push(normalized);
+      if (!requestedChannelSet.has(normalized)) {
+        requestedChannelSet.add(normalized);
+        normalizedChannels.push(normalized);
+      }
     }
 
-    const normalizedTaskChannels: Array<{
-      readonly task: ProjectHubBootstrapTaskInput;
-      readonly channelName: string | undefined;
+    const normalizedTasks: Array<{
+      readonly title: string;
+      readonly description: string;
+      readonly channelName: string;
+      readonly priority: number;
+      readonly labels: ReadonlyArray<string>;
     }> = [];
     for (const task of input.tasks ?? []) {
-      if (task.channelName === undefined) {
-        normalizedTaskChannels.push({ task, channelName: undefined });
-        continue;
-      }
-      const normalized = normalizeCrossProjectChannelName(task.channelName);
-      if (normalized === null) {
+      const trimmedTitle = task.title.trim();
+      if (trimmedTitle.length === 0) {
         return yield* new ProjectHubValidationError({
-          field: "tasks.channelName",
-          reason: `Invalid channel name '${task.channelName}' (use lowercase alphanumeric, '-' or '_').`,
+          field: "tasks.title",
+          reason: "Task title must not be empty.",
         });
       }
-      normalizedTaskChannels.push({ task, channelName: normalized });
-    }
-
-    const config = yield* enable({
-      projectId: input.projectId,
-      ...(input.goal === undefined ? {} : { goal: input.goal }),
-      ...(input.coordinatorModelSelection === undefined
-        ? {}
-        : { coordinatorModelSelection: input.coordinatorModelSelection }),
-      ...(input.allowCrossProjectMessages === undefined
-        ? {}
-        : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
-      createCoordinatorThread: input.createCoordinatorThread ?? true,
-    });
-
-    for (const channelName of normalizedChannels) {
-      yield* ensureChannelExists(
-        input.projectId,
+      let channelName = "tasks";
+      if (task.channelName !== undefined) {
+        const normalized = normalizeCrossProjectChannelName(task.channelName);
+        if (normalized === null) {
+          return yield* new ProjectHubValidationError({
+            field: "tasks.channelName",
+            reason: `Invalid channel name '${task.channelName}' (use lowercase alphanumeric, '-' or '_').`,
+          });
+        }
+        channelName = normalized;
+      }
+      if (task.priority !== undefined && (!Number.isInteger(task.priority) || task.priority < 0)) {
+        return yield* new ProjectHubValidationError({
+          field: "tasks.priority",
+          reason: "Task priority must be a non-negative integer.",
+        });
+      }
+      const priority = Math.max(0, Math.min(task.priority ?? 50, 1000));
+      const labels = Array.from(new Set((task.labels ?? []).map((l) => l.trim()).filter(Boolean)));
+      normalizedTasks.push({
+        title: trimmedTitle,
+        description: task.description ?? "",
         channelName,
-        channelName === "friction"
-          ? "Cross-project friction reports, bugs, and ergonomics feedback"
-          : `Project channel #${channelName}`,
-      );
+        priority,
+        labels,
+      });
     }
 
-    const seededMemoryPaths: Array<string> = [];
-    if (input.instructions !== undefined) {
-      yield* memory.write({
-        projectId: input.projectId,
-        relPath: "INSTRUCTIONS.md",
-        content: input.instructions,
-        summary: "Project-wide instructions seeded during Hub bootstrap",
-        pinned: true,
-        reason: "Bootstrap INSTRUCTIONS.md",
-        actorKind: "coordinator",
-        actorThreadId: input.sourceThreadId ?? null,
+    if (
+      input.instructions !== undefined &&
+      Buffer.byteLength(input.instructions, "utf8") > ProjectMemoryService.MAX_MEMORY_FILE_BYTES
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "instructions",
+        reason: `exceeds maximum memory file size of ${ProjectMemoryService.MAX_MEMORY_FILE_BYTES} bytes`,
       });
-      seededMemoryPaths.push("INSTRUCTIONS.md");
     }
-    if (input.memory !== undefined) {
-      yield* memory.write({
-        projectId: input.projectId,
-        relPath: "MEMORY.md",
-        content: input.memory,
-        summary: "Project memory index seeded during Hub bootstrap",
-        pinned: true,
-        reason: "Bootstrap MEMORY.md",
-        actorKind: "coordinator",
-        actorThreadId: input.sourceThreadId ?? null,
+    if (
+      input.memory !== undefined &&
+      Buffer.byteLength(input.memory, "utf8") > ProjectMemoryService.MAX_MEMORY_FILE_BYTES
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "memory",
+        reason: `exceeds maximum memory file size of ${ProjectMemoryService.MAX_MEMORY_FILE_BYTES} bytes`,
       });
-      seededMemoryPaths.push("MEMORY.md");
     }
 
-    const publishedArtifacts: Array<ProjectArtifactMeta> = [];
+    const seenArtifactSlugs = new Set<string>();
+    const validatedArtifacts: Array<{
+      readonly slug: string;
+      readonly title: string;
+      readonly kind: ProjectArtifactKind;
+      readonly mimeType: string;
+      readonly preparedContent: string;
+      readonly byteSize: number;
+      readonly summary: string;
+      readonly tags: ReadonlyArray<string>;
+      readonly pinned: boolean;
+    }> = [];
     for (const artifactInput of input.artifacts ?? []) {
-      const published = yield* artifacts.publish({
-        projectId: input.projectId,
+      const validated = yield* artifacts.validatePublishInput({
         slug: artifactInput.slug,
         title: artifactInput.title,
         kind: artifactInput.kind ?? "markdown",
         content: artifactInput.content,
-        ...(artifactInput.summary === undefined ? {} : { summary: artifactInput.summary }),
-        ...(artifactInput.tags === undefined ? {} : { tags: artifactInput.tags }),
-        pinned: artifactInput.pinned ?? true,
-        changeNote: "Seeded during Project Hub bootstrap",
-        sourceThreadId: input.sourceThreadId ?? null,
       });
-      publishedArtifacts.push(published.artifact);
-    }
-
-    const createdTasks: Array<ProjectBoardTask> = [];
-    for (const { task, channelName } of normalizedTaskChannels) {
-      if (channelName !== undefined) {
-        yield* ensureChannelExists(input.projectId, channelName, `Project channel #${channelName}`);
+      if (seenArtifactSlugs.has(validated.slug)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifacts.slug",
+          reason: `Duplicate artifact slug '${validated.slug}' in bootstrap payload.`,
+        });
       }
-      const created = yield* board.createTask({
-        projectId: input.projectId,
-        ...(channelName === undefined ? {} : { channelName }),
-        title: task.title,
-        ...(task.description === undefined ? {} : { description: task.description }),
-        ...(task.priority === undefined ? {} : { priority: task.priority }),
-        ...(task.labels === undefined ? {} : { labels: task.labels }),
-        createdByThreadId: input.sourceThreadId ?? null,
+      seenArtifactSlugs.add(validated.slug);
+      validatedArtifacts.push({
+        ...validated,
+        summary: artifactInput.summary ?? "",
+        tags: Array.from(new Set((artifactInput.tags ?? []).map((t) => t.trim()).filter(Boolean))),
+        pinned: artifactInput.pinned ?? true,
       });
-      createdTasks.push(created);
     }
 
-    const trimmedHandoff = input.handoffPrompt?.trim() ?? "";
-    const handoffEvent =
-      trimmedHandoff.length > 0
-        ? yield* inbox.enqueue({
-            projectId: input.projectId,
-            kind: input.sourceProjectId !== undefined ? "cross_project_message" : "manual_wake",
-            sourceType: "system",
-            sourceId: input.sourceProjectId ?? null,
-            priority: 5,
-            payload: {
-              bootstrap: true,
-              prompt: trimmedHandoff,
-              ...(input.sourceProjectId === undefined
-                ? {}
-                : { sourceProjectId: input.sourceProjectId }),
-              ...(input.sourceProjectTitle === undefined
-                ? {}
-                : { sourceProjectTitle: input.sourceProjectTitle }),
-              ...(input.sourceThreadId === undefined
-                ? {}
-                : { sourceThreadId: input.sourceThreadId }),
-              hopCount: 1,
-            },
-          })
-        : null;
+    const rawBootstrapKey = input.bootstrapKey?.trim();
+    const bootstrapKey =
+      rawBootstrapKey !== undefined && rawBootstrapKey.length > 0 ? rawBootstrapKey : null;
 
-    return {
-      config,
-      seededMemoryPaths,
-      publishedArtifacts,
-      createdTasks,
-      handoffEvent,
-    } satisfies ProjectHubBootstrapResult;
+    const ensureCoordinatorAfterCommit = Effect.fn("ProjectHubService.bootstrap.ensureCoordinator")(
+      function* (
+        currentConfig: ProjectHubConfig,
+        modelSelection: ModelSelection | null,
+      ): Effect.fn.Return<ProjectHubConfig, ProjectHubDomainError> {
+        if (
+          currentConfig.coordinatorThreadId !== null ||
+          input.createCoordinatorThread === false ||
+          Option.isNone(threadLaunchOpt) ||
+          modelSelection === null
+        ) {
+          return currentConfig;
+        }
+        const commandId =
+          bootstrapKey !== null
+            ? CommandId.make(`hub-bootstrap:${input.projectId}:${bootstrapKey}`)
+            : CommandId.make(yield* nextUuid());
+        const launched = yield* threadLaunchOpt.value
+          .launch({
+            commandId,
+            projectId: input.projectId,
+            title: "Project Coordinator",
+            titleRenamed: true,
+            modelSelection,
+            runtimeMode: "full-access",
+            interactionMode: "default",
+            workspaceStrategy: { type: "root" },
+            createdBy: "user",
+            creationSource: "web",
+          })
+          .pipe(Effect.orElseSucceed(() => null));
+        if (launched === null) {
+          return currentConfig;
+        }
+        return yield* configService.updateExisting({
+          projectId: input.projectId,
+          coordinatorThreadId: launched.threadId,
+        });
+      },
+    );
+
+    return yield* rotation.withProjectLock(
+      input.projectId,
+      Effect.gen(function* () {
+        if (bootstrapKey !== null) {
+          const receiptRows = yield* db.sql<{ readonly result_json: string }>`
+            SELECT result_json FROM hub_bootstrap_receipts
+            WHERE project_id = ${input.projectId} AND bootstrap_key = ${bootstrapKey}
+            LIMIT 1
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "bootstrap.readReceipt", cause }),
+            ),
+          );
+          if (receiptRows[0] !== undefined) {
+            const storedResult = decodeJson<ProjectHubBootstrapResult>(receiptRows[0].result_json);
+            const currentConfig =
+              (yield* configService.get(input.projectId)) ?? storedResult.config;
+            const modelSelection = yield* pickDefaultModelSelection(
+              input.projectId,
+              input.coordinatorModelSelection ?? currentConfig.coordinatorModelSelection,
+            );
+            const finalConfig = yield* ensureCoordinatorAfterCommit(currentConfig, modelSelection);
+            yield* memory.reconcileProjectDisk(input.projectId);
+            return {
+              ...storedResult,
+              config: finalConfig,
+            } satisfies ProjectHubBootstrapResult;
+          }
+        }
+
+        const existingConfig = yield* configService.get(input.projectId);
+        if (existingConfig !== null) {
+          if (!existingConfig.allowCrossProjectMessages) {
+            return yield* new ProjectHubCrossProjectDeniedError({
+              projectId: input.projectId,
+              reason:
+                "Target project has disabled incoming cross-project messages and already has a configured Project Hub.",
+            });
+          }
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectHub",
+            id: input.projectId,
+            reason:
+              "Project Hub is already configured for this project; bootstrap_project only initializes unconfigured Hubs.",
+          });
+        }
+
+        const modelSelection = yield* pickDefaultModelSelection(
+          input.projectId,
+          input.coordinatorModelSelection,
+        );
+        const now = yield* nowIso;
+        const goal = input.goal ?? "";
+        const sourceThreadId = input.sourceThreadId ?? null;
+
+        // Prepare channels: defaults + requested channels + task channels (deduplicated).
+        const channelDefs: Array<{
+          readonly id: string;
+          readonly name: string;
+          readonly description: string;
+        }> = [];
+        const channelNamesSeen = new Set<string>();
+        for (const def of ProjectBoardService.DEFAULT_BOARD_CHANNELS) {
+          channelNamesSeen.add(def.name);
+          channelDefs.push({ id: yield* nextUuid(), name: def.name, description: def.description });
+        }
+        for (const name of normalizedChannels) {
+          if (channelNamesSeen.has(name)) continue;
+          channelNamesSeen.add(name);
+          channelDefs.push({
+            id: yield* nextUuid(),
+            name,
+            description:
+              name === "friction"
+                ? "Cross-project friction reports, bugs, and ergonomics feedback"
+                : `Project channel #${name}`,
+          });
+        }
+        for (const task of normalizedTasks) {
+          if (channelNamesSeen.has(task.channelName)) continue;
+          channelNamesSeen.add(task.channelName);
+          channelDefs.push({
+            id: yield* nextUuid(),
+            name: task.channelName,
+            description: `Project channel #${task.channelName}`,
+          });
+        }
+        const channelIdByName = new Map(channelDefs.map((c) => [c.name, c.id]));
+
+        // Prepare memory files (INSTRUCTIONS.md, MEMORY.md, decisions.md).
+        const seededMemoryPaths: Array<string> = [];
+        if (input.instructions !== undefined) seededMemoryPaths.push("INSTRUCTIONS.md");
+        if (input.memory !== undefined) seededMemoryPaths.push("MEMORY.md");
+
+        const memorySeeds = [
+          {
+            relPath: "INSTRUCTIONS.md",
+            content: input.instructions ?? ProjectMemoryService.defaultInstructionsContent(goal),
+            summary:
+              input.instructions !== undefined
+                ? "Project-wide instructions seeded during Hub bootstrap"
+                : "Static project mission and operating rules",
+            pinned: true,
+            reason:
+              input.instructions !== undefined
+                ? "Bootstrap INSTRUCTIONS.md"
+                : "Initial Project Hub seed",
+            actorKind: (input.instructions !== undefined
+              ? "coordinator"
+              : "system") satisfies ProjectMemoryActorKind,
+            actorThreadId: input.instructions !== undefined ? sourceThreadId : null,
+          },
+          {
+            relPath: "MEMORY.md",
+            content: input.memory ?? ProjectMemoryService.defaultMemoryContent(goal),
+            summary:
+              input.memory !== undefined
+                ? "Project memory index seeded during Hub bootstrap"
+                : "Compact pointer index to project knowledge",
+            pinned: true,
+            reason: input.memory !== undefined ? "Bootstrap MEMORY.md" : "Initial Project Hub seed",
+            actorKind: (input.memory !== undefined
+              ? "coordinator"
+              : "system") satisfies ProjectMemoryActorKind,
+            actorThreadId: input.memory !== undefined ? sourceThreadId : null,
+          },
+          {
+            relPath: "decisions.md",
+            content: ProjectMemoryService.DEFAULT_DECISIONS_CONTENT,
+            summary: "Chronological architectural decision log",
+            pinned: false,
+            reason: "Initial Project Hub seed",
+            actorKind: "system" satisfies ProjectMemoryActorKind,
+            actorThreadId: null,
+          },
+        ];
+        const preparedMemories = yield* Effect.forEach(memorySeeds, (seed) =>
+          Effect.gen(function* () {
+            const revisionId = yield* nextUuid();
+            const sha256 = yield* sha256Hex(seed.content);
+            const byteSize = Buffer.byteLength(seed.content, "utf8");
+            return { ...seed, revisionId, sha256, byteSize };
+          }),
+        );
+
+        // Prepare artifacts and stage blobs to disk (cleaned up if DB commit fails).
+        const preparedArtifacts = yield* Effect.forEach(validatedArtifacts, (art) =>
+          Effect.gen(function* () {
+            const artifactId = yield* nextUuid();
+            const versionId = yield* nextUuid();
+            const sha256 = yield* sha256Hex(art.preparedContent);
+            const storageRelPath = `${artifactId}/v1.${ProjectArtifactService.EXT_BY_KIND[art.kind]}`;
+            const absPath = path.join(db.artifactsDir(input.projectId), storageRelPath);
+            return { ...art, artifactId, versionId, sha256, storageRelPath, absPath };
+          }),
+        );
+
+        const writtenBlobPaths: Array<string> = [];
+        const cleanupWrittenBlobs = () =>
+          Effect.forEach(
+            writtenBlobPaths,
+            (blobPath) =>
+              fs
+                .remove(blobPath, { force: true })
+                .pipe(
+                  Effect.andThen(
+                    fs.remove(path.dirname(blobPath), { recursive: false, force: false }),
+                  ),
+                  Effect.ignore,
+                ),
+            { discard: true },
+          );
+
+        const staged = yield* Effect.forEach(
+          preparedArtifacts,
+          (art) =>
+            Effect.gen(function* () {
+              yield* fs
+                .makeDirectory(path.dirname(art.absPath), { recursive: true })
+                .pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({ operation: "bootstrap.artifact.mkdir", cause }),
+                  ),
+                );
+              yield* fs.writeFileString(art.absPath, art.preparedContent).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({
+                      operation: "bootstrap.artifact.writeBlob",
+                      cause,
+                    }),
+                ),
+              );
+              writtenBlobPaths.push(art.absPath);
+            }),
+          { discard: true },
+        ).pipe(Effect.tapError(() => cleanupWrittenBlobs()));
+        void staged;
+
+        // Prepare tasks and optional handoff event.
+        const preparedTasks = yield* Effect.forEach(normalizedTasks, (task, index) =>
+          Effect.gen(function* () {
+            const id = yield* nextUuid();
+            const channelId = channelIdByName.get(task.channelName)!;
+            const seq = index + 1;
+            const record: ProjectBoardTask = {
+              id,
+              projectId: input.projectId,
+              channelId,
+              seq,
+              title: task.title,
+              description: task.description,
+              status: "ready",
+              priority: task.priority,
+              labels: task.labels,
+              dependsOn: [],
+              claimedByThreadId: null,
+              leaseExpiresAt: null,
+              resultSummary: null,
+              resultArtifactIds: [],
+              linkedPrUrl: null,
+              linkedBranch: null,
+              targetEnvironmentId: null,
+              createdByThreadId: sourceThreadId,
+              createdAt: now,
+              updatedAt: now,
+              completedAt: null,
+            };
+            return record;
+          }),
+        );
+
+        const handoffEventId = trimmedHandoff.length > 0 ? yield* nextUuid() : null;
+        const handoffPayload =
+          trimmedHandoff.length > 0
+            ? {
+                bootstrap: true,
+                hopCount: 1,
+                ...(input.sourceProjectId === undefined
+                  ? {}
+                  : { sourceProjectId: input.sourceProjectId }),
+                ...(input.sourceProjectTitle === undefined
+                  ? {}
+                  : { sourceProjectTitle: input.sourceProjectTitle }),
+                ...(input.sourceEnvironmentId === undefined
+                  ? {}
+                  : { sourceEnvironmentId: input.sourceEnvironmentId }),
+                ...(input.sourceThreadId === undefined
+                  ? {}
+                  : { sourceThreadId: input.sourceThreadId }),
+                prompt: trimmedHandoff,
+              }
+            : null;
+        const handoffEventRecord: ProjectInboxEvent | null =
+          handoffEventId !== null && handoffPayload !== null
+            ? {
+                id: handoffEventId,
+                projectId: input.projectId,
+                kind: input.sourceProjectId !== undefined ? "cross_project_message" : "manual_wake",
+                sourceType: "system",
+                sourceId: input.sourceProjectId ?? null,
+                dedupeKey:
+                  bootstrapKey !== null ? `bootstrap:${input.projectId}:${bootstrapKey}` : null,
+                priority: 5,
+                payload: handoffPayload,
+                status: "pending",
+                coalescedIntoBatchId: null,
+                coordinatorRunId: null,
+                createdAt: now,
+                processedAt: null,
+              }
+            : null;
+
+        const initialConfig: ProjectHubConfig = {
+          projectId: input.projectId,
+          enabled: true,
+          goal,
+          coordinatorThreadId: null,
+          coordinatorModelSelection: modelSelection,
+          workerModelPreferences: ProjectHubConfigService.DEFAULT_WORKER_MODEL_PREFERENCES,
+          attentionPolicy: ProjectHubConfigService.DEFAULT_ATTENTION_POLICY,
+          dreamConfig: ProjectHubConfigService.DEFAULT_DREAM_CONFIG,
+          rotationConfig: ProjectHubConfigService.DEFAULT_ROTATION_CONFIG,
+          allowCrossProjectMessages,
+          inboxCoalesceMs: ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS,
+          createdAt: now,
+          updatedAt: now,
+        };
+
+        const publishedArtifacts: Array<ProjectArtifactMeta> = preparedArtifacts.map((art) => ({
+          id: art.artifactId,
+          projectId: input.projectId,
+          slug: art.slug,
+          title: art.title,
+          kind: art.kind,
+          mimeType: art.mimeType,
+          summary: art.summary,
+          tags: art.tags,
+          pinned: art.pinned,
+          currentVersion: 1,
+          sourceThreadId,
+          sourceRunId: null,
+          sourcePath: null,
+          createdAt: now,
+          updatedAt: now,
+          archivedAt: null,
+        }));
+
+        const committedResult: ProjectHubBootstrapResult = {
+          config: initialConfig,
+          seededMemoryPaths,
+          publishedArtifacts,
+          createdTasks: preparedTasks,
+          handoffEvent: handoffEventRecord,
+        };
+
+        // Commit ALL DB seeds atomically in a single SQLite transaction.
+        const txOutcome = yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              if (bootstrapKey !== null) {
+                const existingReceipt = yield* db.sql<{ readonly result_json: string }>`
+                  SELECT result_json FROM hub_bootstrap_receipts
+                  WHERE project_id = ${input.projectId} AND bootstrap_key = ${bootstrapKey}
+                  LIMIT 1
+                `;
+                if (existingReceipt[0] !== undefined) {
+                  return {
+                    replayed: true as const,
+                    result: decodeJson<ProjectHubBootstrapResult>(existingReceipt[0].result_json),
+                  };
+                }
+              }
+
+              const existingRows = yield* db.sql<{
+                readonly project_id: string;
+                readonly allow_cross_project_messages: number | null;
+              }>`
+                SELECT project_id, allow_cross_project_messages
+                FROM hub_projects
+                WHERE project_id = ${input.projectId}
+                LIMIT 1
+              `;
+              if (existingRows[0] !== undefined) {
+                if (existingRows[0].allow_cross_project_messages === 0) {
+                  return yield* new ProjectHubCrossProjectDeniedError({
+                    projectId: input.projectId,
+                    reason:
+                      "Target project has disabled incoming cross-project messages and already has a configured Project Hub.",
+                  });
+                }
+                return yield* new ProjectHubConflictError({
+                  entity: "ProjectHub",
+                  id: input.projectId,
+                  reason:
+                    "Project Hub is already configured for this project; bootstrap_project only initializes unconfigured Hubs.",
+                });
+              }
+
+              yield* db.sql`
+                INSERT INTO hub_projects (
+                  project_id,
+                  enabled,
+                  goal,
+                  coordinator_thread_id,
+                  coordinator_model_json,
+                  worker_model_preferences_json,
+                  attention_policy_json,
+                  dream_config_json,
+                  rotation_config_json,
+                  allow_cross_project_messages,
+                  inbox_coalesce_ms,
+                  created_at,
+                  updated_at
+                ) VALUES (
+                  ${input.projectId},
+                  1,
+                  ${goal},
+                  ${null},
+                  ${modelSelection === null ? null : encodeJson(modelSelection)},
+                  ${null},
+                  ${encodeJson(ProjectHubConfigService.DEFAULT_ATTENTION_POLICY)},
+                  ${encodeJson(ProjectHubConfigService.DEFAULT_DREAM_CONFIG)},
+                  ${encodeJson(ProjectHubConfigService.DEFAULT_ROTATION_CONFIG)},
+                  ${allowCrossProjectMessages ? 1 : 0},
+                  ${ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS},
+                  ${now},
+                  ${now}
+                )
+              `;
+
+              for (const channel of channelDefs) {
+                yield* db.sql`
+                  INSERT INTO hub_channels (id, project_id, name, description, created_at)
+                  VALUES (${channel.id}, ${input.projectId}, ${channel.name}, ${channel.description}, ${now})
+                `;
+              }
+
+              for (const mem of preparedMemories) {
+                yield* db.sql`
+                  INSERT INTO hub_memory_files (
+                    project_id,
+                    rel_path,
+                    revision,
+                    sha256,
+                    byte_size,
+                    summary,
+                    pinned,
+                    updated_by_thread_id,
+                    updated_by_actor,
+                    updated_at
+                  ) VALUES (
+                    ${input.projectId},
+                    ${mem.relPath},
+                    1,
+                    ${mem.sha256},
+                    ${mem.byteSize},
+                    ${mem.summary},
+                    ${mem.pinned ? 1 : 0},
+                    ${mem.actorThreadId},
+                    ${mem.actorKind},
+                    ${now}
+                  )
+                `;
+                yield* db.sql`
+                  INSERT INTO hub_memory_revisions (
+                    id,
+                    project_id,
+                    rel_path,
+                    revision,
+                    content,
+                    summary,
+                    pinned,
+                    reason,
+                    actor_thread_id,
+                    actor_kind,
+                    created_at
+                  ) VALUES (
+                    ${mem.revisionId},
+                    ${input.projectId},
+                    ${mem.relPath},
+                    1,
+                    ${mem.content},
+                    ${mem.summary},
+                    ${mem.pinned ? 1 : 0},
+                    ${mem.reason},
+                    ${mem.actorThreadId},
+                    ${mem.actorKind},
+                    ${now}
+                  )
+                `;
+                yield* db.sql`
+                  INSERT INTO hub_memory_fts (project_id, rel_path, content)
+                  VALUES (${input.projectId}, ${mem.relPath}, ${mem.content})
+                `;
+              }
+
+              for (const art of preparedArtifacts) {
+                yield* db.sql`
+                  INSERT INTO hub_artifacts (
+                    id,
+                    project_id,
+                    slug,
+                    title,
+                    kind,
+                    mime_type,
+                    summary,
+                    tags_json,
+                    pinned,
+                    current_version,
+                    source_thread_id,
+                    source_run_id,
+                    source_path,
+                    created_at,
+                    updated_at,
+                    archived_at
+                  ) VALUES (
+                    ${art.artifactId},
+                    ${input.projectId},
+                    ${art.slug},
+                    ${art.title},
+                    ${art.kind},
+                    ${art.mimeType},
+                    ${art.summary},
+                    ${encodeJson(art.tags)},
+                    ${art.pinned ? 1 : 0},
+                    1,
+                    ${sourceThreadId},
+                    ${null},
+                    ${null},
+                    ${now},
+                    ${now},
+                    ${null}
+                  )
+                `;
+                yield* db.sql`
+                  INSERT INTO hub_artifact_versions (
+                    id,
+                    artifact_id,
+                    version,
+                    sha256,
+                    byte_size,
+                    storage_rel_path,
+                    change_note,
+                    created_by_thread_id,
+                    created_by_run_id,
+                    created_at
+                  ) VALUES (
+                    ${art.versionId},
+                    ${art.artifactId},
+                    1,
+                    ${art.sha256},
+                    ${art.byteSize},
+                    ${art.storageRelPath},
+                    'Seeded during Project Hub bootstrap',
+                    ${sourceThreadId},
+                    ${null},
+                    ${now}
+                  )
+                `;
+              }
+
+              for (const task of preparedTasks) {
+                yield* db.sql`
+                  INSERT INTO hub_tasks (
+                    id,
+                    project_id,
+                    channel_id,
+                    seq,
+                    title,
+                    description,
+                    status,
+                    priority,
+                    labels_json,
+                    target_environment_id,
+                    created_by_thread_id,
+                    created_at,
+                    updated_at
+                  ) VALUES (
+                    ${task.id},
+                    ${input.projectId},
+                    ${task.channelId},
+                    ${task.seq},
+                    ${task.title},
+                    ${task.description},
+                    ${task.status},
+                    ${task.priority},
+                    ${encodeJson(task.labels)},
+                    ${null},
+                    ${sourceThreadId},
+                    ${now},
+                    ${now}
+                  )
+                `;
+              }
+
+              if (handoffEventRecord !== null) {
+                yield* db.sql`
+                  INSERT INTO hub_inbox_events (
+                    id,
+                    project_id,
+                    kind,
+                    source_type,
+                    source_id,
+                    dedupe_key,
+                    priority,
+                    payload_json,
+                    status,
+                    created_at
+                  ) VALUES (
+                    ${handoffEventRecord.id},
+                    ${input.projectId},
+                    ${handoffEventRecord.kind},
+                    ${handoffEventRecord.sourceType},
+                    ${handoffEventRecord.sourceId},
+                    ${handoffEventRecord.dedupeKey},
+                    ${handoffEventRecord.priority},
+                    ${encodeJson(handoffEventRecord.payload)},
+                    'pending',
+                    ${now}
+                  )
+                `;
+              }
+
+              if (bootstrapKey !== null) {
+                yield* db.sql`
+                  INSERT INTO hub_bootstrap_receipts (
+                    project_id,
+                    bootstrap_key,
+                    result_json,
+                    created_at
+                  ) VALUES (
+                    ${input.projectId},
+                    ${bootstrapKey},
+                    ${encodeJson(committedResult)},
+                    ${now}
+                  )
+                `;
+              }
+
+              return { replayed: false as const, result: committedResult };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubDomainError(cause)
+                ? cause
+                : new ProjectHubStorageError({ operation: "bootstrap.commitTx", cause }),
+            ),
+            Effect.tapError(() => cleanupWrittenBlobs()),
+          );
+
+        if (txOutcome.replayed) {
+          yield* cleanupWrittenBlobs();
+        }
+
+        // Refresh in-memory enabled cache, materialize memory files to disk, then launch Coordinator.
+        yield* configService.isEnabled(input.projectId);
+        yield* memory.reconcileProjectDisk(input.projectId);
+
+        const baseConfig = (yield* configService.get(input.projectId)) ?? txOutcome.result.config;
+        const finalConfig = yield* ensureCoordinatorAfterCommit(baseConfig, modelSelection);
+
+        if (!txOutcome.replayed) {
+          yield* configService.notifyChange({ projectId: input.projectId, area: "config" });
+          yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
+          yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+          if (publishedArtifacts.length > 0) {
+            yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
+          }
+          if (handoffEventRecord !== null) {
+            yield* inbox.notifyEnqueued(input.projectId, handoffEventRecord.priority);
+          }
+        }
+
+        return {
+          ...txOutcome.result,
+          config: finalConfig,
+        } satisfies ProjectHubBootstrapResult;
+      }),
+    );
   });
 
   const sendCrossProjectMessage: ProjectHubService["Service"]["sendCrossProjectMessage"] =
@@ -774,25 +1490,18 @@ const make = Effect.gen(function* () {
         }
       }
 
-      const targetConfig = yield* configService.get(input.targetProjectId);
-      if (targetConfig === null || !targetConfig.enabled) {
-        return yield* new ProjectHubNotEnabledError({ projectId: input.targetProjectId });
-      }
-      if (!targetConfig.allowCrossProjectMessages) {
-        return yield* new ProjectHubCrossProjectDeniedError({
-          projectId: input.targetProjectId,
-          reason: "Target project has disabled incoming cross-project messages.",
-        });
-      }
+      yield* assertLiveProject(input.targetProjectId, "crossProjectMessage.lookupProject");
 
       const trimmedSubject = input.subject?.trim();
       const explicitDedupeKey = input.dedupeKey?.trim();
       const dedupeKey =
         explicitDedupeKey && explicitDedupeKey.length > 0
           ? `cross-project:${input.sourceProjectId}:${explicitDedupeKey}`
-          : `cross-project:${input.sourceProjectId}:${normalizedChannel ?? "inbox"}:${trimmedSubject ?? ""}:${trimmedBody.slice(0, 120)}`;
+          : null;
 
+      // Keep routing metadata ahead of body so any fallback serialization preserves hopCount.
       const payload = {
+        hopCount,
         sourceProjectId: input.sourceProjectId,
         sourceProjectTitle: input.sourceProjectTitle,
         sourceThreadId: input.sourceThreadId,
@@ -802,31 +1511,187 @@ const make = Effect.gen(function* () {
         ...(normalizedChannel === null ? {} : { channelName: normalizedChannel }),
         ...(trimmedSubject ? { subject: trimmedSubject } : {}),
         body: trimmedBody,
-        hopCount,
       };
+      const payloadJson = encodeJson(payload);
+      const priority = Math.max(0, Math.min(input.priority ?? 20, 1000));
+      const now = yield* nowIso;
+      const inboxEventId = yield* nextUuid();
+      const postId = normalizedChannel !== null ? yield* nextUuid() : null;
+      const channelCandidateId = normalizedChannel !== null ? yield* nextUuid() : null;
+      const postKind = input.kind ?? "handoff";
+      const authorLabel = `Coordinator (${input.sourceProjectTitle})`;
+      const formattedBody =
+        normalizedChannel !== null
+          ? [
+              ...(trimmedSubject ? [`**${trimmedSubject}**`, ""] : []),
+              trimmedBody,
+              "",
+              `_Cross-project message from ${input.sourceProjectTitle} (\`${input.sourceProjectId}\`, hop ${hopCount}/${MAX_CROSS_PROJECT_HOP_COUNT})_`,
+            ].join("\n")
+          : null;
+      const mentions =
+        formattedBody !== null ? ProjectBoardService.extractBoardMentions(formattedBody) : [];
 
-      const inboxEvent =
-        explicitDedupeKey && explicitDedupeKey.length > 0
-          ? yield* inbox.enqueueIfUnseen({
+      const txResult = yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const targetRows = yield* db.sql<{
+              readonly enabled: number;
+              readonly allow_cross_project_messages: number | null;
+            }>`
+              SELECT enabled, allow_cross_project_messages
+              FROM hub_projects
+              WHERE project_id = ${input.targetProjectId}
+              LIMIT 1
+            `;
+            const targetRow = targetRows[0];
+            if (targetRow === undefined || targetRow.enabled === 0) {
+              return yield* new ProjectHubNotEnabledError({ projectId: input.targetProjectId });
+            }
+            if (targetRow.allow_cross_project_messages === 0) {
+              return yield* new ProjectHubCrossProjectDeniedError({
+                projectId: input.targetProjectId,
+                reason: "Target project has disabled incoming cross-project messages.",
+              });
+            }
+
+            if (dedupeKey !== null) {
+              const existing = yield* db.sql<{ readonly id: string }>`
+                SELECT id FROM hub_inbox_events
+                WHERE project_id = ${input.targetProjectId}
+                  AND dedupe_key = ${dedupeKey}
+                  AND status IN ('pending', 'processing', 'completed')
+                LIMIT 1
+              `;
+              if (existing[0] !== undefined) {
+                return { deduplicated: true as const, post: null, inboxEvent: null };
+              }
+            }
+
+            let createdPost: ProjectBoardPost | null = null;
+            if (
+              normalizedChannel !== null &&
+              postId !== null &&
+              channelCandidateId !== null &&
+              formattedBody !== null
+            ) {
+              const channelDescription =
+                normalizedChannel === "friction"
+                  ? "Cross-project friction reports, bugs, and ergonomics feedback"
+                  : `Cross-project channel #${normalizedChannel}`;
+              yield* db.sql`
+                INSERT OR IGNORE INTO hub_channels (id, project_id, name, description, created_at)
+                VALUES (${channelCandidateId}, ${input.targetProjectId}, ${normalizedChannel}, ${channelDescription}, ${now})
+              `;
+              const channelRows = yield* db.sql<{ readonly id: string }>`
+                SELECT id FROM hub_channels
+                WHERE project_id = ${input.targetProjectId} AND name = ${normalizedChannel}
+                LIMIT 1
+              `;
+              const resolvedChannelId = channelRows[0]?.id ?? channelCandidateId;
+              yield* db.sql`
+                INSERT INTO hub_posts (
+                  id,
+                  project_id,
+                  channel_id,
+                  task_id,
+                  author_kind,
+                  author_thread_id,
+                  author_label,
+                  kind,
+                  body,
+                  artifact_ids_json,
+                  mentions_json,
+                  created_at
+                ) VALUES (
+                  ${postId},
+                  ${input.targetProjectId},
+                  ${resolvedChannelId},
+                  ${null},
+                  'coordinator',
+                  ${null},
+                  ${authorLabel},
+                  ${postKind},
+                  ${formattedBody},
+                  '[]',
+                  ${encodeJson(mentions)},
+                  ${now}
+                )
+              `;
+              createdPost = {
+                id: postId,
+                projectId: input.targetProjectId,
+                channelId: resolvedChannelId,
+                taskId: null,
+                authorKind: "coordinator",
+                authorThreadId: null,
+                authorLabel,
+                kind: postKind,
+                body: formattedBody,
+                artifactIds: [],
+                mentions,
+                createdAt: now,
+              };
+            }
+
+            yield* db.sql`
+              INSERT INTO hub_inbox_events (
+                id,
+                project_id,
+                kind,
+                source_type,
+                source_id,
+                dedupe_key,
+                priority,
+                payload_json,
+                status,
+                created_at
+              ) VALUES (
+                ${inboxEventId},
+                ${input.targetProjectId},
+                'cross_project_message',
+                'system',
+                ${input.sourceProjectId},
+                ${dedupeKey},
+                ${priority},
+                ${payloadJson},
+                'pending',
+                ${now}
+              )
+            `;
+
+            const createdInboxEvent: ProjectInboxEvent = {
+              id: inboxEventId,
               projectId: input.targetProjectId,
               kind: "cross_project_message",
               sourceType: "system",
               sourceId: input.sourceProjectId,
               dedupeKey,
-              priority: input.priority ?? 20,
+              priority,
               payload,
-            })
-          : yield* inbox.enqueue({
-              projectId: input.targetProjectId,
-              kind: "cross_project_message",
-              sourceType: "system",
-              sourceId: input.sourceProjectId,
-              dedupeKey,
-              priority: input.priority ?? 20,
-              payload,
-            });
+              status: "pending",
+              coalescedIntoBatchId: null,
+              coordinatorRunId: null,
+              createdAt: now,
+              processedAt: null,
+            };
 
-      if (inboxEvent === null) {
+            return {
+              deduplicated: false as const,
+              post: createdPost,
+              inboxEvent: createdInboxEvent,
+            };
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            isProjectHubDomainError(cause)
+              ? cause
+              : new ProjectHubStorageError({ operation: "crossProjectMessage.commitTx", cause }),
+          ),
+        );
+
+      if (txResult.deduplicated) {
         return {
           targetProjectId: input.targetProjectId,
           post: null,
@@ -836,36 +1701,15 @@ const make = Effect.gen(function* () {
         } satisfies ProjectHubCrossProjectMessageResult;
       }
 
-      let post: ProjectBoardPost | null = null;
-      if (normalizedChannel !== null) {
-        yield* ensureChannelExists(
-          input.targetProjectId,
-          normalizedChannel,
-          normalizedChannel === "friction"
-            ? "Cross-project friction reports, bugs, and ergonomics feedback"
-            : `Cross-project channel #${normalizedChannel}`,
-        );
-        const formattedBody = [
-          ...(trimmedSubject ? [`**${trimmedSubject}**`, ""] : []),
-          trimmedBody,
-          "",
-          `_Cross-project message from ${input.sourceProjectTitle} (\`${input.sourceProjectId}\`, hop ${hopCount}/${MAX_CROSS_PROJECT_HOP_COUNT})_`,
-        ].join("\n");
-        post = yield* board.post({
-          projectId: input.targetProjectId,
-          channelName: normalizedChannel,
-          authorKind: "coordinator",
-          authorThreadId: null,
-          authorLabel: `Coordinator (${input.sourceProjectTitle})`,
-          kind: input.kind ?? "handoff",
-          body: formattedBody,
-        });
+      if (txResult.post !== null) {
+        yield* board.notifyPostCreated(txResult.post);
       }
+      yield* inbox.notifyEnqueued(input.targetProjectId, txResult.inboxEvent.priority);
 
       return {
         targetProjectId: input.targetProjectId,
-        post,
-        inboxEvent,
+        post: txResult.post,
+        inboxEvent: txResult.inboxEvent,
         deduplicated: false,
         hopCount,
       } satisfies ProjectHubCrossProjectMessageResult;
@@ -913,7 +1757,7 @@ const make = Effect.gen(function* () {
 
   const getSnapshot: ProjectHubService["Service"]["getSnapshot"] = Effect.fn(
     "ProjectHubService.getSnapshot",
-  )(function* (projectId) {
+  )(function* (projectId, options) {
     const config = yield* configService.get(projectId);
     const revision = yield* Ref.updateAndGet(snapshotRevisionRef, (n) => n + 1);
     const circuitBreaker = Option.isSome(circuitBreakerOpt)
@@ -972,7 +1816,7 @@ const make = Effect.gen(function* () {
       artifacts: artifactList,
       timers: timerList,
       outbox: outboxList,
-      recentInbox,
+      recentInbox: projectInboxForSnapshot(recentInbox, options),
       inboxCounts,
       recentDreamRuns,
       circuitBreaker,
@@ -980,12 +1824,12 @@ const make = Effect.gen(function* () {
     };
   });
 
-  const watchSnapshot: ProjectHubService["Service"]["watchSnapshot"] = (projectId) =>
+  const watchSnapshot: ProjectHubService["Service"]["watchSnapshot"] = (projectId, options) =>
     Stream.concat(
-      Stream.fromEffect(getSnapshot(projectId)),
+      Stream.fromEffect(getSnapshot(projectId, options)),
       configService.changes.pipe(
         Stream.filter((signal) => signal.projectId === projectId),
-        Stream.mapEffect(() => getSnapshot(projectId)),
+        Stream.mapEffect(() => getSnapshot(projectId, options)),
       ),
     );
 

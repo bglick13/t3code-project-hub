@@ -29,7 +29,40 @@ import {
 } from "./ProjectHubErrors.ts";
 import { makeSha256Hasher, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
-const MAX_MEMORY_FILE_BYTES = 256 * 1024;
+export const MAX_MEMORY_FILE_BYTES = 256 * 1024;
+export const defaultInstructionsContent = (goal?: string): string =>
+  [
+    "# Project Instructions",
+    "",
+    goal && goal.trim().length > 0
+      ? `## Goal\n${goal.trim()}`
+      : "## Goal\nDescribe the overarching project mission, invariants, and conventions here.",
+    "",
+    "## Operating Rules",
+    "- Keep `MEMORY.md` concise (pointer index to topic files and decisions).",
+    "- Record architectural decisions in `decisions.md` with rationale.",
+    "- Publish reusable specs, plans, and dashboards to the Project Artifacts library.",
+    "- Coordinate parallel work through Project Board tasks and claims.",
+    "",
+  ].join("\n");
+
+export const defaultMemoryContent = (goal?: string): string =>
+  [
+    "# Project Memory Index",
+    "",
+    "Keep this file lean so it stays prompt-cache friendly across threads. Link to deeper topic files under `topics/`.",
+    "",
+    "## Key Files",
+    "- `INSTRUCTIONS.md`: Project mission & standing rules",
+    "- `decisions.md`: Recorded architectural & product decisions",
+    "",
+    "## Current Focus",
+    goal && goal.trim().length > 0 ? `- ${goal.trim()}` : "- Project initialized.",
+    "",
+  ].join("\n");
+
+export const DEFAULT_DECISIONS_CONTENT =
+  "# Architectural & Product Decisions\n\nRecord durable decisions with date and rationale.\n";
 const ALLOWED_EXTENSIONS = new Set([".md", ".txt", ".json"]);
 const TEMP_FILE_OPEN_FLAGS =
   NodeFS.constants.O_CREAT |
@@ -2438,20 +2471,7 @@ const make = Effect.gen(function* () {
       yield* write({
         projectId,
         relPath: "INSTRUCTIONS.md",
-        content: [
-          "# Project Instructions",
-          "",
-          goal && goal.trim().length > 0
-            ? `## Goal\n${goal.trim()}`
-            : "## Goal\nDescribe the overarching project mission, invariants, and conventions here.",
-          "",
-          "## Operating Rules",
-          "- Keep `MEMORY.md` concise (pointer index to topic files and decisions).",
-          "- Record architectural decisions in `decisions.md` with rationale.",
-          "- Publish reusable specs, plans, and dashboards to the Project Artifacts library.",
-          "- Coordinate parallel work through Project Board tasks and claims.",
-          "",
-        ].join("\n"),
+        content: defaultInstructionsContent(goal),
         summary: "Static project mission and operating rules",
         pinned: true,
         reason: "Initial Project Hub seed",
@@ -2463,19 +2483,7 @@ const make = Effect.gen(function* () {
       yield* write({
         projectId,
         relPath: "MEMORY.md",
-        content: [
-          "# Project Memory Index",
-          "",
-          "Keep this file lean so it stays prompt-cache friendly across threads. Link to deeper topic files under `topics/`.",
-          "",
-          "## Key Files",
-          "- `INSTRUCTIONS.md`: Project mission & standing rules",
-          "- `decisions.md`: Recorded architectural & product decisions",
-          "",
-          "## Current Focus",
-          goal && goal.trim().length > 0 ? `- ${goal.trim()}` : "- Project initialized.",
-          "",
-        ].join("\n"),
+        content: defaultMemoryContent(goal),
         summary: "Compact pointer index to project knowledge",
         pinned: true,
         reason: "Initial Project Hub seed",
@@ -2487,8 +2495,7 @@ const make = Effect.gen(function* () {
       yield* write({
         projectId,
         relPath: "decisions.md",
-        content:
-          "# Architectural & Product Decisions\n\nRecord durable decisions with date and rationale.\n",
+        content: DEFAULT_DECISIONS_CONTENT,
         summary: "Chronological architectural decision log",
         pinned: false,
         reason: "Initial Project Hub seed",

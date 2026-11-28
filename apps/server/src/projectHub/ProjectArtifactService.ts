@@ -44,7 +44,7 @@ const DEFAULT_MIME_BY_KIND: Record<ProjectArtifactKind, string> = {
   file_ref: "text/plain",
 };
 
-const EXT_BY_KIND: Record<ProjectArtifactKind, string> = {
+export const EXT_BY_KIND: Record<ProjectArtifactKind, string> = {
   markdown: "md",
   html: "html",
   json: "json",
@@ -133,6 +133,23 @@ export class ProjectArtifactService extends Context.Service<
       artifactIdOrSlug: string,
       version?: number | undefined,
     ) => Effect.Effect<ProjectArtifactContent, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly validatePublishInput: (input: {
+      readonly slug: string;
+      readonly title: string;
+      readonly kind: ProjectArtifactKind;
+      readonly mimeType?: string | undefined;
+      readonly content: string;
+    }) => Effect.Effect<
+      {
+        readonly slug: string;
+        readonly title: string;
+        readonly kind: ProjectArtifactKind;
+        readonly mimeType: string;
+        readonly preparedContent: string;
+        readonly byteSize: number;
+      },
+      ProjectHubValidationError
+    >;
     readonly publish: (input: {
       readonly projectId: ProjectId;
       readonly slug: string;
@@ -252,14 +269,21 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const publish: ProjectArtifactService["Service"]["publish"] = Effect.fn(
-    "ProjectArtifactService.publish",
+  const validatePublishInput: ProjectArtifactService["Service"]["validatePublishInput"] = Effect.fn(
+    "ProjectArtifactService.validatePublishInput",
   )(function* (input) {
     const slug = input.slug.trim().toLowerCase();
     if (!SLUG_PATTERN.test(slug)) {
       return yield* new ProjectHubValidationError({
         field: "slug",
         reason: "must match /^[a-z0-9][a-z0-9._-]{0,127}$/",
+      });
+    }
+    const title = input.title.trim();
+    if (title.length === 0) {
+      return yield* new ProjectHubValidationError({
+        field: "title",
+        reason: "must not be empty",
       });
     }
     let preparedContent = input.content;
@@ -299,6 +323,29 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const mimeType = input.mimeType ?? DEFAULT_MIME_BY_KIND[input.kind];
+    return {
+      slug,
+      title,
+      kind: input.kind,
+      mimeType,
+      preparedContent,
+      byteSize,
+    };
+  });
+
+  const publish: ProjectArtifactService["Service"]["publish"] = Effect.fn(
+    "ProjectArtifactService.publish",
+  )(function* (input) {
+    const validated = yield* validatePublishInput({
+      slug: input.slug,
+      title: input.title,
+      kind: input.kind,
+      ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
+      content: input.content,
+    });
+    const { slug, preparedContent, byteSize, mimeType } = validated;
+
     const existingRows = yield* db.sql<ArtifactRow>`
       SELECT * FROM hub_artifacts
       WHERE project_id = ${input.projectId} AND slug = ${slug}
@@ -313,7 +360,6 @@ const make = Effect.gen(function* () {
     const artifactId = existing?.id ?? (yield* nextUuid());
     const nextVersion = existing === undefined ? 1 : Number(existing.current_version) + 1;
     const versionId = yield* nextUuid();
-    const mimeType = input.mimeType ?? DEFAULT_MIME_BY_KIND[input.kind];
     const summary = input.summary ?? existing?.summary ?? "";
     const tags = Array.from(
       new Set(
@@ -582,6 +628,7 @@ const make = Effect.gen(function* () {
   return ProjectArtifactService.of({
     list,
     read,
+    validatePublishInput,
     publish,
     pin,
     archive,

@@ -5,6 +5,7 @@ import {
   McpCapabilityUnavailableError,
   OrchestratorMcpFailure,
   PreviewAutomationUnavailableError,
+  type ProjectId,
   type ProviderInstanceId,
   type ProviderInteractionMode,
   type OrchestrationV2LinkedSender,
@@ -37,6 +38,13 @@ export interface McpThreadCaller {
   readonly subagent?: boolean;
 }
 
+export interface McpLinkedFederationSource {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly coordinatorThreadId: ThreadId;
+  readonly projectTitle: string;
+}
+
 export interface McpClientCaller {
   readonly sessionId: string;
   readonly label: string;
@@ -55,6 +63,8 @@ export interface McpClientCaller {
   readonly narrowedTo?: ClientModes | undefined;
   /** A linked environment's thread this request is made for (`T3-Sender-Thread`). */
   readonly senderThread?: OrchestrationV2LinkedSender | undefined;
+  /** Verified Coordinator provenance forwarded by a linked environment (`T3-Federation-Source`). */
+  readonly federationSource?: McpLinkedFederationSource | undefined;
   /** An outside client's thread links go through this hosted app, as Copy thread's do. */
   readonly hostedAppUrl?: string | undefined;
 }
@@ -79,6 +89,13 @@ export const LINK_EXPIRES_AT_HEADER = "t3-link-expires-at";
  * it. Read only from a linked client.
  */
 export const SENDER_THREAD_HEADER = "t3-sender-thread";
+
+/**
+ * `T3-Federation-Source: <environmentId>/<projectId>/<coordinatorThreadId>/<projectTitle>`,
+ * each URI-encoded: verified Coordinator provenance for cross-project Hub federation. Read only
+ * from a linked client.
+ */
+export const FEDERATION_SOURCE_HEADER = "t3-federation-source";
 
 export interface ClientModes {
   readonly runtimeMode: RuntimeMode;

@@ -49,6 +49,8 @@ export class PeerMcpClient extends Context.Service<
       readonly limits: PeerCallLimits;
       /** The thread here the call is made for, sent as `T3-Sender-Thread`. */
       readonly sender?: OrchestrationV2LinkedSender;
+      /** Verified Coordinator provenance for cross-project Hub federation (`T3-Federation-Source`). */
+      readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -211,6 +213,21 @@ const make = Effect.gen(function* () {
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
             };
+      const federationSourceHeader =
+        input.federationSource === undefined
+          ? {}
+          : {
+              [McpInvocationContext.FEDERATION_SOURCE_HEADER]: [
+                input.federationSource.environmentId,
+                input.federationSource.projectId,
+                input.federationSource.coordinatorThreadId,
+                Array.from(input.federationSource.projectTitle)
+                  .slice(0, SENDER_TITLE_MAX_LENGTH)
+                  .join(""),
+              ]
+                .map((part) => encodeURIComponent(part.toWellFormed()))
+                .join("/"),
+            };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
@@ -225,6 +242,7 @@ const make = Effect.gen(function* () {
           {
             ...limitHeader,
             ...senderHeader,
+            ...federationSourceHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,
           },

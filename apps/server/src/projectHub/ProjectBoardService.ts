@@ -40,12 +40,16 @@ const DEFAULT_LEASE_MS = 10 * 60_000;
 const MIN_LEASE_MS = 1;
 const MAX_LEASE_MS = 60 * 60_000;
 
-const DEFAULT_CHANNELS: ReadonlyArray<{ readonly name: string; readonly description: string }> = [
+export const DEFAULT_BOARD_CHANNELS: ReadonlyArray<{
+  readonly name: string;
+  readonly description: string;
+}> = [
   { name: "general", description: "Project-wide updates, announcements, and discussions" },
   { name: "tasks", description: "Structured work queue, task claims, and handoffs" },
   { name: "decisions", description: "Architectural decisions and trade-off discussions" },
   { name: "reviews", description: "Code reviews, verification notes, and sign-offs" },
 ];
+const DEFAULT_CHANNELS = DEFAULT_BOARD_CHANNELS;
 
 export type ProjectBoardDomainEvent =
   | { readonly type: "task_ready"; readonly projectId: ProjectId; readonly task: ProjectBoardTask }
@@ -167,7 +171,10 @@ const decodePost = (row: PostRow): ProjectBoardPost => ({
   createdAt: row.created_at,
 });
 
-const extractMentions = (body: string, explicit?: ReadonlyArray<string>): ReadonlyArray<string> => {
+export const extractBoardMentions = (
+  body: string,
+  explicit?: ReadonlyArray<string>,
+): ReadonlyArray<string> => {
   const found = new Set<string>(
     (explicit ?? []).map((m) => m.trim().replace(/^@/, "")).filter(Boolean),
   );
@@ -178,6 +185,7 @@ const extractMentions = (body: string, explicit?: ReadonlyArray<string>): Readon
   }
   return Array.from(found);
 };
+const extractMentions = extractBoardMentions;
 
 const clampLeaseMs = (leaseMs?: number): number =>
   Math.max(MIN_LEASE_MS, Math.min(leaseMs ?? DEFAULT_LEASE_MS, MAX_LEASE_MS));
@@ -186,6 +194,7 @@ export class ProjectBoardService extends Context.Service<
   ProjectBoardService,
   {
     readonly events: Stream.Stream<ProjectBoardDomainEvent>;
+    readonly notifyPostCreated: (post: ProjectBoardPost) => Effect.Effect<void>;
     readonly seedDefaultChannels: (
       projectId: ProjectId,
     ) => Effect.Effect<ReadonlyArray<ProjectBoardChannel>, ProjectHubStorageError>;
@@ -1416,8 +1425,14 @@ const make = Effect.gen(function* () {
     return recovered;
   });
 
+  const notifyPostCreated: ProjectBoardService["Service"]["notifyPostCreated"] = (post) =>
+    emitEvent({ type: "post_created", projectId: post.projectId, post }).pipe(
+      Effect.andThen(configService.notifyChange({ projectId: post.projectId, area: "board" })),
+    );
+
   return ProjectBoardService.of({
     events: Stream.fromPubSub(eventPubSub),
+    notifyPostCreated,
     seedDefaultChannels,
     listChannels,
     createChannel,

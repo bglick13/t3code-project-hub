@@ -44,6 +44,27 @@ import {
 
 /** Private constructors only enforce types; the token also blocks runtime construction. */
 const builtHere: unique symbol = Symbol("t3/mcp/McpToolAccess/builtHere");
+const forwardingPlanBrand: unique symbol = Symbol("t3/mcp/McpToolAccess/forwardingPlan");
+
+export interface ForwardingPlan<P = unknown> {
+  readonly [forwardingPlanBrand]: true;
+  readonly params?: P;
+  readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+}
+
+export const forwardWith = <P>(plan: {
+  readonly params?: P;
+  readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+}): ForwardingPlan<P> => ({
+  [forwardingPlanBrand]: true,
+  ...plan,
+});
+
+const isForwardingPlan = (value: unknown): value is ForwardingPlan<Record<string, unknown>> =>
+  typeof value === "object" &&
+  value !== null &&
+  forwardingPlanBrand in value &&
+  (value as { readonly [forwardingPlanBrand]?: unknown })[forwardingPlanBrand] === true;
 
 const refuseOutsideConstruction = (token: symbol) => {
   if (token !== builtHere) {
@@ -66,6 +87,7 @@ let declare: <P, A, E, R>(
  */
 type RemoteCheck<P, E = OrchestratorMcpFailure, R = Effect.Services<typeof writingCaller>> = (
   params: P,
+  target: EnvironmentId,
 ) => Effect.Effect<unknown, E, R>;
 let remoteCheckOf: <Handler>(
   declaration: Declaration<Handler>,
@@ -328,8 +350,8 @@ export const either = <P, A, E, R, A2, E2, R2>(
   return declare<P, A | A2, E | E2, R | R2>(
     (params: P): Effect.Effect<A | A2, E | E2, R | R2> =>
       useFirst(params) ? checkedHandler(first)(params) : checkedHandler(second)(params),
-    (params) =>
-      remotes[useFirst(params) ? 0 : 1]?.(params) ??
+    (params, target) =>
+      remotes[useFirst(params) ? 0 : 1]?.(params, target) ??
       Effect.fail(
         new OrchestratorMcpFailure({
           code: "invalid_request",
@@ -345,14 +367,17 @@ export const either = <P, A, E, R, A2, E2, R2>(
  */
 export const beforeForwarding = <P, A, E, R, E2, R2>(
   declaration: Declaration<(params: P) => Effect.Effect<A, E, R>>,
-  check: (params: P) => Effect.Effect<unknown, E2, R2>,
+  check: (params: P, target: EnvironmentId) => Effect.Effect<unknown, E2, R2>,
 ): Declaration<(params: P) => Effect.Effect<A, E | E2, R | R2>> => {
   const prev = remoteCheckOf(declaration) as
     | RemoteCheck<P, E | OrchestratorMcpFailure, R | Effect.Services<typeof writingCaller>>
     | undefined;
   return declare<P, A, E | E2, R | R2>(
     checkedHandler(declaration) as (params: P) => Effect.Effect<A, E | E2, R | R2>,
-    prev === undefined ? undefined : (params: P) => Effect.andThen(prev(params), check(params)),
+    prev === undefined
+      ? undefined
+      : (params: P, target: EnvironmentId) =>
+          Effect.andThen(prev(params, target), check(params, target)),
     forwardedOf(declaration) as Forwarded<P, A, E | E2, R | R2> | undefined,
   );
 };
@@ -528,12 +553,22 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           return yield* here(params);
         }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        yield* (remote as RemoteCheck<typeof params>)(params);
+        const plan = yield* (remote as RemoteCheck<typeof params>)(params, target);
         if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const result = yield* forwarding.value.call(scope, tool, target, {
-          ...params,
-          environmentId,
-        });
+        const forwardPlan = isForwardingPlan(plan) ? plan : undefined;
+        const forwardedParams = forwardPlan?.params ?? params;
+        const result = yield* forwarding.value.call(
+          scope,
+          tool,
+          target,
+          {
+            ...forwardedParams,
+            environmentId,
+          },
+          forwardPlan?.federationSource === undefined
+            ? undefined
+            : { federationSource: forwardPlan.federationSource },
+        );
         return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }

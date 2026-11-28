@@ -2465,7 +2465,11 @@ export const layerWsRpc = (
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
         [WS_METHODS.projectHubSubscribe]: (input) =>
-          projectHub.watchSnapshot(input.projectId).pipe(Stream.mapError(toProjectHubRequestError)),
+          projectHub
+            .watchSnapshot(input.projectId, {
+              includeCrossProjectEvents: input.includeCrossProjectEvents === true,
+            })
+            .pipe(Stream.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubSummariesSubscribe]: (_input) =>
           projectHub.watchSummaries.pipe(Stream.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubEnable]: (input) =>

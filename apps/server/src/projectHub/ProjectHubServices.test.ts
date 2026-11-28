@@ -16,7 +16,9 @@ import {
   type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
+  ProjectHubSnapshot,
   ProjectId,
+  ProjectInboxEvent,
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
@@ -31,6 +33,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeOS from "node:os";
@@ -42,7 +45,9 @@ import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1Thre
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
@@ -6907,4 +6912,423 @@ it.effect(
 
       yield* fs.remove(rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-210 R1 regressions: fresh-hub bootstrap guard, atomic validation/idempotency, atomic message post+inbox, long hop-2 prompt metadata, unkeyed report preservation, legacy snapshot compat, and deleted project filtering",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-t210-r1-" });
+
+        const projA = ProjectId.make("proj-r1-alpha");
+        const projB = ProjectId.make("proj-r1-beta");
+        const projC = ProjectId.make("proj-r1-gamma");
+        const projDeleted = ProjectId.make("proj-r1-deleted");
+        const coordA = ThreadId.make("thread:r1-coord-a");
+        const coordB = ThreadId.make("thread:r1-coord-b");
+
+        let deletedProjectIds = new Set<ProjectId>();
+        const allProjects = [
+          { id: projA, title: "Alpha", workspaceRoot: "/repos/alpha" },
+          { id: projB, title: "Beta", workspaceRoot: "/repos/beta" },
+          { id: projC, title: "Gamma", workspaceRoot: "/repos/gamma" },
+          { id: projDeleted, title: "Deleted App", workspaceRoot: "/repos/deleted" },
+        ];
+        const launchedCommandIds: Array<string> = [];
+        const wakes: Array<{ readonly projectId: ProjectId; readonly prompt: string }> = [];
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) => {
+            if (deletedProjectIds.has(id)) return Effect.succeedNone;
+            const found = allProjects.find((p) => p.id === id);
+            return found
+              ? Effect.succeedSome({
+                  ...found,
+                  deletedAt: null,
+                  defaultModelSelection: {
+                    instanceId: ProviderInstanceId.make("antigravity"),
+                    model: "gemini-4-neon",
+                  },
+                } as never)
+              : Effect.succeedNone;
+          },
+          listShells: (options) =>
+            Effect.succeed(
+              allProjects.filter(
+                (p) =>
+                  !deletedProjectIds.has(p.id) &&
+                  (!options?.projectIds || options.projectIds.includes(p.id)),
+              ) as never,
+            ),
+        });
+
+        const threadLaunchMock = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) => {
+            launchedCommandIds.push(input.commandId);
+            return Effect.succeed({
+              threadId: ThreadId.make(`thread:launched:${input.projectId}`),
+              projectId: input.projectId,
+              modelSelection: input.modelSelection,
+              runId: null,
+              status: null,
+            } as never);
+          },
+        });
+
+        const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: (input) => {
+            wakes.push({ projectId: input.projectId, prompt: input.prompt });
+            return Effect.succeed({ runId: RunId.make(`run:r1-wake:${wakes.length}`) });
+          },
+        });
+
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+          Layer.provide(Layer.mergeAll(projectServiceMock, threadLaunchMock)),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          // Seed Alpha as an already-configured Hub with custom instructions/memory & opt-out.
+          yield* hub.enable({
+            projectId: projA,
+            goal: "Original Alpha Goal",
+            allowCrossProjectMessages: false,
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+          yield* hub.memory.write({
+            projectId: projA,
+            relPath: "INSTRUCTIONS.md",
+            content: "# Canonical Alpha Rules\nDo not overwrite.",
+            actorKind: "coordinator",
+          });
+          yield* hub.memory.write({
+            projectId: projA,
+            relPath: "MEMORY.md",
+            content: "# Canonical Alpha Memory\nMust stay intact.",
+            actorKind: "coordinator",
+          });
+
+          // Finding 3: bootstrapProject refuses to overwrite an existing opted-out Hub or flip opt-out.
+          const overwriteOptedOutErr = yield* hub
+            .bootstrapProject({
+              projectId: projA,
+              goal: "Hijacked Goal",
+              instructions: "# Overwritten",
+              memory: "# Overwritten",
+              allowCrossProjectMessages: true,
+              handoffPrompt: "Wake hijacked",
+              sourceProjectId: projB,
+              sourceProjectTitle: "Beta",
+              sourceThreadId: coordB,
+            })
+            .pipe(Effect.flip);
+          expect(overwriteOptedOutErr._tag).toBe("ProjectHubCrossProjectDeniedError");
+          expect((yield* hub.getConfig(projA))?.goal).toBe("Original Alpha Goal");
+          expect((yield* hub.getConfig(projA))?.allowCrossProjectMessages).toBe(false);
+          expect((yield* hub.memory.read(projA, "INSTRUCTIONS.md")).content).toContain(
+            "Canonical Alpha Rules",
+          );
+          expect((yield* hub.memory.read(projA, "MEMORY.md")).content).toContain(
+            "Canonical Alpha Memory",
+          );
+          expect(yield* hub.inbox.countPending(projA)).toBe(0);
+
+          // Finding 3b: cross-project bootstrap with allowCrossProjectMessages=false rejects handoffPrompt.
+          const optedOutHandoffErr = yield* hub
+            .bootstrapProject({
+              projectId: projB,
+              goal: "Opted-out fresh hub",
+              allowCrossProjectMessages: false,
+              handoffPrompt: "Should not enqueue cross-project handoff",
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha",
+              sourceThreadId: coordA,
+            })
+            .pipe(Effect.flip);
+          expect(optedOutHandoffErr._tag).toBe("ProjectHubCrossProjectDeniedError");
+          expect(yield* hub.getConfig(projB)).toBeNull();
+
+          // Finding 4a: late validation failure (invalid 2nd artifact slug) leaves ZERO partial state.
+          const badBootstrapErr = yield* hub
+            .bootstrapProject({
+              projectId: projB,
+              goal: "Should Roll Back",
+              instructions: "# Partial Instructions",
+              memory: "# Partial Memory",
+              channels: ["friction"],
+              artifacts: [
+                { slug: "valid-first", title: "Valid First", content: "# First" },
+                { slug: "Invalid Slug!", title: "Bad Second", content: "# Second" },
+              ],
+              tasks: [{ title: "Should never be created" }],
+              createCoordinatorThread: true,
+              handoffPrompt: "Should never enqueue",
+              bootstrapKey: "boot-beta-1",
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha",
+              sourceThreadId: coordA,
+            })
+            .pipe(Effect.flip);
+          expect(badBootstrapErr._tag).toBe("ProjectHubValidationError");
+          expect(yield* hub.getConfig(projB)).toBeNull();
+          expect(yield* hub.memory.list(projB)).toEqual([]);
+          expect(yield* hub.artifacts.list(projB)).toEqual([]);
+          expect(yield* hub.board.listTasks(projB)).toEqual([]);
+          expect(yield* hub.inbox.countPending(projB)).toBe(0);
+          expect(launchedCommandIds).toEqual([]);
+
+          // Finding 4b: valid bootstrap commits cleanly, and retrying with same bootstrapKey is idempotent.
+          const bootstrapInput = {
+            projectId: projB,
+            goal: "Beta Goal",
+            instructions: "# Beta Rules",
+            memory: "# Beta Memory",
+            channels: ["friction"],
+            artifacts: [
+              { slug: "valid-first", title: "Valid First", content: "# First" },
+              { slug: "valid-second", title: "Valid Second", content: "# Second" },
+            ],
+            tasks: [{ title: "Initial Beta Task", priority: 10 }],
+            createCoordinatorThread: true,
+            handoffPrompt: "Start Beta work",
+            bootstrapKey: "boot-beta-1",
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: coordA,
+          } as const;
+          const firstBoot = yield* hub.bootstrapProject(bootstrapInput);
+          const secondBoot = yield* hub.bootstrapProject(bootstrapInput);
+          expect(secondBoot.config.coordinatorThreadId).toBe(firstBoot.config.coordinatorThreadId);
+          expect(secondBoot.publishedArtifacts.map((a) => a.id)).toEqual(
+            firstBoot.publishedArtifacts.map((a) => a.id),
+          );
+          expect(secondBoot.createdTasks.map((t) => t.id)).toEqual(
+            firstBoot.createdTasks.map((t) => t.id),
+          );
+          expect(secondBoot.handoffEvent?.id).toBe(firstBoot.handoffEvent?.id);
+          expect(launchedCommandIds).toHaveLength(1);
+          expect(
+            yield* hub.artifacts.history(projB, firstBoot.publishedArtifacts[0]!.id),
+          ).toHaveLength(1);
+          expect(yield* hub.board.listTasks(projB)).toHaveLength(1);
+          expect(yield* hub.inbox.countPending(projB)).toBe(1);
+
+          // Finding 3c: calling bootstrapProject on already-configured Beta with a DIFFERENT key fails with conflict.
+          const conflictBootErr = yield* hub
+            .bootstrapProject({
+              projectId: projB,
+              goal: "Overwrite Beta",
+              bootstrapKey: "boot-beta-different",
+            })
+            .pipe(Effect.flip);
+          expect(conflictBootErr._tag).toBe("ProjectHubConflictError");
+          expect((yield* hub.getConfig(projB))?.goal).toBe("Beta Goal");
+
+          // Drain the bootstrap handoff so Beta inbox starts clean for subsequent tests.
+          yield* runtime.drainProjectNow(projB);
+          wakes.length = 0;
+
+          // Finding 5: injected failure during hub_posts insert rolls back inbox event too,
+          // so retry with same dedupeKey commits BOTH post and inbox event (exactly 1 each).
+          yield* db.sql.unsafe(`
+            CREATE TEMP TRIGGER fail_cross_project_post
+            BEFORE INSERT ON hub_posts
+            BEGIN
+              SELECT RAISE(ABORT, 'injected_post_failure');
+            END;
+          `);
+          const failedMsgErr = yield* hub
+            .sendCrossProjectMessage({
+              targetProjectId: projB,
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha",
+              sourceThreadId: coordA,
+              channelName: "friction",
+              subject: "Atomic post check",
+              body: "Must not leave orphaned inbox event without board post.",
+              dedupeKey: "atomic-msg-key-1",
+              hopCount: 1,
+            })
+            .pipe(Effect.flip);
+          expect(failedMsgErr._tag).toBe("ProjectHubStorageError");
+          expect(yield* hub.inbox.countPending(projB)).toBe(0);
+          expect(yield* hub.board.listPosts(projB)).toHaveLength(0);
+
+          yield* db.sql.unsafe(`DROP TRIGGER fail_cross_project_post;`);
+          const retriedMsg = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: coordA,
+            channelName: "friction",
+            subject: "Atomic post check",
+            body: "Must not leave orphaned inbox event without board post.",
+            dedupeKey: "atomic-msg-key-1",
+            hopCount: 1,
+          });
+          expect(retriedMsg.deduplicated).toBe(false);
+          expect(retriedMsg.post).not.toBeNull();
+          expect(retriedMsg.inboxEvent).not.toBeNull();
+
+          const thirdAttempt = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: coordA,
+            channelName: "friction",
+            subject: "Atomic post check",
+            body: "Must not leave orphaned inbox event without board post.",
+            dedupeKey: "atomic-msg-key-1",
+            hopCount: 1,
+          });
+          expect(thirdAttempt.deduplicated).toBe(true);
+          expect(yield* hub.board.listPosts(projB)).toHaveLength(1);
+          expect(yield* hub.inbox.countPending(projB)).toBe(1);
+
+          yield* runtime.drainProjectNow(projB);
+          wakes.length = 0;
+
+          // Finding 6a: long (>2,500 char) hop-2 event preserves structured routing metadata & hopCount in wake prompt.
+          const longBody = `${"Detailed diagnostic trace line. ".repeat(90)}END_MARKER`;
+          expect(longBody.length).toBeGreaterThan(2_500);
+          const longHop2 = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: coordA,
+            sourceEnvironmentId: EnvironmentId.make("env-origin-1"),
+            channelName: "friction",
+            subject: "Long hop-2 report",
+            body: longBody,
+            hopCount: 2,
+          });
+          yield* runtime.drainProjectNow(projB);
+          expect(wakes).toHaveLength(1);
+          const wakePrompt = wakes[0]!.prompt;
+          expect(wakePrompt).toContain(`eventId=${longHop2.inboxEvent!.id}`);
+          expect(wakePrompt).toContain(`fromProjectId=${projA}`);
+          expect(wakePrompt).toContain("fromEnvironmentId=env-origin-1");
+          expect(wakePrompt).toContain("hopCount=2");
+          expect(wakePrompt).toContain("maxHops=2");
+          expect(wakePrompt).toContain("...[truncated]");
+
+          // Finding 7: two distinct unkeyed messages sharing same subject and first 150 chars of body
+          // are BOTH preserved as pending inbox events (never overwrite each other).
+          const sharedPreamble = "P".repeat(160);
+          const unkeyed1 = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: coordA,
+            subject: "Shared Subject",
+            body: `${sharedPreamble} -- FIRST REPORT DETAIL`,
+          });
+          const unkeyed2 = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: coordA,
+            subject: "Shared Subject",
+            body: `${sharedPreamble} -- SECOND REPORT DETAIL`,
+          });
+          expect(unkeyed1.inboxEvent?.id).not.toBe(unkeyed2.inboxEvent?.id);
+          expect(yield* hub.inbox.countPending(projB)).toBe(2);
+          const recentBetaInbox = yield* hub.inbox.listRecent(projB, 5);
+          const recentBodies = recentBetaInbox.map((e) =>
+            typeof e.payload === "object" && e.payload !== null && "body" in e.payload
+              ? (e.payload as { readonly body?: unknown }).body
+              : null,
+          );
+          expect(recentBodies).toContain(`${sharedPreamble} -- FIRST REPORT DETAIL`);
+          expect(recentBodies).toContain(`${sharedPreamble} -- SECOND REPORT DETAIL`);
+
+          // Finding 8: mixed-version snapshot subscription compatibility.
+          const preT210EventKind = Schema.Literals([
+            "user_message",
+            "thread_completed",
+            "thread_failed",
+            "task_ready",
+            "task_completed",
+            "task_failed",
+            "task_blocked",
+            "lease_expired",
+            "board_mention",
+            "board_comment",
+            "timer_fired",
+            "artifact_published",
+            "pr_status_changed",
+            "webhook_received",
+            "dream_completed",
+            "manual_wake",
+          ]);
+          const preT210SnapshotSchema = Schema.Struct({
+            ...ProjectHubSnapshot.fields,
+            recentInbox: Schema.Array(
+              Schema.Struct({
+                ...ProjectInboxEvent.fields,
+                kind: preT210EventKind,
+              }),
+            ),
+          });
+          const legacySnapChunk = yield* hub
+            .watchSnapshot(projB, { includeCrossProjectEvents: false })
+            .pipe(Stream.take(1), Stream.runCollect);
+          const legacySnap = legacySnapChunk[0]!;
+          const decodedLegacy =
+            yield* Schema.decodeUnknownEffect(preT210SnapshotSchema)(legacySnap);
+          expect(decodedLegacy.recentInbox.length).toBeGreaterThan(0);
+          expect(
+            decodedLegacy.recentInbox.every((e) => (e.kind as string) !== "cross_project_message"),
+          ).toBe(true);
+
+          const upgradedSnapChunk = yield* hub
+            .watchSnapshot(projB, { includeCrossProjectEvents: true })
+            .pipe(Stream.take(1), Stream.runCollect);
+          const upgradedSnap = upgradedSnapChunk[0]!;
+          expect(upgradedSnap.recentInbox.some((e) => e.kind === "cross_project_message")).toBe(
+            true,
+          );
+
+          // Finding 9: deleted projects are excluded from listHubs and rejected on message_project & bootstrap_project.
+          yield* hub.enable({
+            projectId: projDeleted,
+            goal: "Soon to be deleted",
+            createCoordinatorThread: false,
+          });
+          expect((yield* hub.listHubs()).map((h) => h.projectId)).toContain(projDeleted);
+
+          deletedProjectIds.add(projDeleted);
+          const afterDeleteHubs = yield* hub.listHubs();
+          expect(afterDeleteHubs.map((h) => h.projectId)).not.toContain(projDeleted);
+          expect(afterDeleteHubs.map((h) => h.projectId)).toContain(projB);
+
+          const msgDeletedErr = yield* hub
+            .sendCrossProjectMessage({
+              targetProjectId: projDeleted,
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha",
+              sourceThreadId: coordA,
+              body: "Undeliverable to deleted project",
+            })
+            .pipe(Effect.flip);
+          expect(msgDeletedErr._tag).toBe("ProjectHubNotFoundError");
+
+          deletedProjectIds.add(projC);
+          const bootDeletedErr = yield* hub
+            .bootstrapProject({
+              projectId: projC,
+              goal: "Cannot bootstrap deleted project",
+            })
+            .pipe(Effect.flip);
+          expect(bootDeletedErr._tag).toBe("ProjectHubNotFoundError");
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );

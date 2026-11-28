@@ -646,20 +646,25 @@ export const subscribeProjectHub = (
   subscribeDynamicMapped(
     WS_METHODS.projectHubSubscribe,
     () => Effect.succeed(input),
-    (session, _input, stream) =>
+    (session, resolvedInput, _stream) =>
       Stream.unwrap(
         session.initialConfig.pipe(
           Effect.mapError(mapInitialConfigDefect),
-          Effect.map((config) =>
-            config.environment.capabilities.projectHub === true
-              ? stream.pipe(
-                  Stream.map((snapshot): ProjectHubSubscriptionState => ({
-                    status: "supported",
-                    snapshot,
-                  })),
-                )
-              : Stream.succeed<ProjectHubSubscriptionState>({ status: "unsupported" }),
-          ),
+          Effect.map((config) => {
+            if (config.environment.capabilities.projectHub !== true) {
+              return Stream.succeed<ProjectHubSubscriptionState>({ status: "unsupported" });
+            }
+            const subscribeInput =
+              config.environment.capabilities.projectHubFederation === true
+                ? { ...resolvedInput, includeCrossProjectEvents: true }
+                : resolvedInput;
+            return session.client[WS_METHODS.projectHubSubscribe](subscribeInput).pipe(
+              Stream.map((snapshot): ProjectHubSubscriptionState => ({
+                status: "supported",
+                snapshot,
+              })),
+            );
+          }),
         ),
       ),
   );

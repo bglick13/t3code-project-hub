@@ -917,4 +917,72 @@ describe("Project Hub capability-gated subscriptions", () => {
         expect(observed[2]).toEqual({ status: "supported", snapshot: snap2 });
       }),
   );
+
+  it.effect(
+    "opts into includeCrossProjectEvents only when server advertises capabilities.projectHubFederation",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const projectId = ProjectId.make("proj-fed-cap");
+        const receivedInputs: Array<unknown> = [];
+        const legacySnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+        const federatedSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+        const makeClient = (queue: Queue.Queue<ProjectHubSnapshot>) =>
+          ({
+            [WS_METHODS.projectHubSubscribe]: (input: unknown) => {
+              receivedInputs.push(input);
+              return Stream.fromQueue(queue);
+            },
+          }) as unknown as WsRpcProtocolClient;
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(makeClient(legacySnapshots)),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { projectHub: true } },
+            } as ServerConfig),
+          }),
+        );
+
+        const firstSeen = yield* Deferred.make<void>();
+        const secondSeen = yield* Deferred.make<void>();
+        let seen = 0;
+        const fiber = yield* subscribeProjectHub({ projectId }).pipe(
+          Stream.runForEach(() =>
+            Effect.gen(function* () {
+              seen += 1;
+              if (seen === 1) yield* Deferred.succeed(firstSeen, undefined);
+              if (seen === 2) yield* Deferred.succeed(secondSeen, undefined);
+            }),
+          ),
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+
+        yield* Queue.offer(legacySnapshots, makeProjectHubSnapshot(projectId, 1));
+        yield* Deferred.await(firstSeen);
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(makeClient(federatedSnapshots)),
+            initialConfig: Effect.succeed({
+              environment: {
+                capabilities: { projectHub: true, projectHubFederation: true },
+              },
+            } as ServerConfig),
+          }),
+        );
+        yield* Queue.offer(federatedSnapshots, makeProjectHubSnapshot(projectId, 2));
+        yield* Deferred.await(secondSeen);
+        yield* Fiber.interrupt(fiber);
+
+        expect(receivedInputs).toEqual([
+          { projectId },
+          { projectId, includeCrossProjectEvents: true },
+        ]);
+      }),
+  );
 });

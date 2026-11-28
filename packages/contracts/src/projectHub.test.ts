@@ -7,6 +7,8 @@ import {
   ProjectDreamRunRevision,
   ProjectHubConfig,
   ProjectHubSnapshot,
+  ProjectHubSubscribeInput,
+  ProjectInboxEvent,
 } from "./projectHub.ts";
 
 const decodeProjectHubConfig = Schema.decodeUnknownSync(ProjectHubConfig);
@@ -194,5 +196,68 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(withNullBeforeFields.beforeSha256).toBeNull();
     expect(withNullBeforeFields.beforeSummary).toBeNull();
     expect(withNullBeforeFields.beforePinned).toBeNull();
+  });
+
+  it("supports legacy and upgraded ProjectHubSubscribeInput shapes for cross-project snapshot compatibility", () => {
+    const decodeSubscribe = Schema.decodeUnknownSync(ProjectHubSubscribeInput);
+    expect(decodeSubscribe({ projectId: "proj-legacy-109" })).toEqual({
+      projectId: "proj-legacy-109",
+    });
+    expect(
+      decodeSubscribe({ projectId: "proj-legacy-109", includeCrossProjectEvents: true }),
+    ).toEqual({
+      projectId: "proj-legacy-109",
+      includeCrossProjectEvents: true,
+    });
+
+    const preT210EventKind = Schema.Literals([
+      "user_message",
+      "thread_completed",
+      "thread_failed",
+      "task_ready",
+      "task_completed",
+      "task_failed",
+      "task_blocked",
+      "lease_expired",
+      "board_mention",
+      "board_comment",
+      "timer_fired",
+      "artifact_published",
+      "pr_status_changed",
+      "webhook_received",
+      "dream_completed",
+      "manual_wake",
+    ]);
+    const preT210EventSchema = Schema.Struct({
+      ...ProjectInboxEvent.fields,
+      kind: preT210EventKind,
+    });
+    const baseEvent = {
+      id: "evt-fed-1",
+      projectId: "proj-legacy-109",
+      sourceType: "system",
+      sourceId: "proj-alpha",
+      dedupeKey: null,
+      priority: 20,
+      payload: { sourceProjectId: "proj-alpha", hopCount: 1, body: "Hello" },
+      status: "pending",
+      coalescedIntoBatchId: null,
+      coordinatorRunId: null,
+      createdAt: "2026-11-28T00:00:00.000Z",
+      processedAt: null,
+    };
+
+    expect(() =>
+      Schema.decodeUnknownSync(preT210EventSchema)({
+        ...baseEvent,
+        kind: "cross_project_message",
+      }),
+    ).toThrow();
+    expect(
+      Schema.decodeUnknownSync(preT210EventSchema)({
+        ...baseEvent,
+        kind: "manual_wake",
+      }).payload,
+    ).toEqual(baseEvent.payload);
   });
 });

@@ -186,7 +186,7 @@ const decodeAttentionPolicy = (raw: string | null | undefined): ProjectHubAttent
   }
 };
 
-const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
+export const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
   enabled: false,
   modelSelection: null,
   idleMinutes: 30,
@@ -223,14 +223,15 @@ const mergeDreamConfig = (
   };
 };
 
-const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
+export const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
   implementation: null,
   review: null,
 };
 
-const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig = DEFAULT_PROJECT_HUB_ROTATION_CONFIG;
+export const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig =
+  DEFAULT_PROJECT_HUB_ROTATION_CONFIG;
 
-const DEFAULT_INBOX_COALESCE_MS = 5_000;
+export const DEFAULT_INBOX_COALESCE_MS = 5_000;
 
 interface HubProjectRow {
   readonly project_id: string;

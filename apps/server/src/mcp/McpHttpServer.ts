@@ -22,8 +22,10 @@ import { HttpBody, HttpRouter, HttpServerRequest, HttpServerResponse } from "eff
 import {
   AuthSessionId,
   DeviceToolError,
+  EnvironmentId,
   OrchestratorMcpFailure,
   PreviewAutomationError,
+  ProjectId,
   ProviderInteractionMode,
   type RunId,
   RuntimeMode,
@@ -291,6 +293,57 @@ const withSenderThread = (
     : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
+const decodeFederationSource = Schema.decodeUnknownOption(
+  Schema.Struct({
+    environmentId: EnvironmentId,
+    projectId: ProjectId,
+    coordinatorThreadId: ThreadId,
+    projectTitle: Schema.String,
+  }),
+);
+
+/** Records verified Coordinator provenance from a linked environment; ignored for non-linked clients. */
+const withFederationSource = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope => {
+  const header = request.headers[McpInvocationContext.FEDERATION_SOURCE_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  const [environmentId, projectId, coordinatorThreadId, projectTitle, ...rest] = header
+    .trim()
+    .split("/");
+  if (
+    environmentId === undefined ||
+    projectId === undefined ||
+    coordinatorThreadId === undefined ||
+    projectTitle === undefined ||
+    rest.length > 0
+  ) {
+    return invocation;
+  }
+  let decoded: Option.Option<McpInvocationContext.McpLinkedFederationSource>;
+  try {
+    decoded = decodeFederationSource({
+      environmentId: decodeURIComponent(environmentId),
+      projectId: decodeURIComponent(projectId),
+      coordinatorThreadId: decodeURIComponent(coordinatorThreadId),
+      projectTitle: decodeURIComponent(projectTitle),
+    });
+  } catch {
+    return invocation;
+  }
+  if (Option.isNone(decoded)) return invocation;
+  const senderThread = invocation.client.senderThread;
+  if (
+    senderThread !== undefined &&
+    (senderThread.environmentId !== decoded.value.environmentId ||
+      senderThread.threadId !== decoded.value.coordinatorThreadId)
+  ) {
+    return invocation;
+  }
+  return { ...invocation, client: { ...invocation.client, federationSource: decoded.value } };
+};
+
 // The Linked environments beta is off here: links wait until it is on again.
 const linkedEnvironmentsOff = HttpServerResponse.jsonUnsafe(
   {
@@ -413,7 +466,10 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(withSenderThread(invocation, request), request);
+    const asked = withModeLimit(
+      withFederationSource(withSenderThread(invocation, request), request),
+      request,
+    );
     if (asked === undefined) return invalidModeLimit;
     const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;

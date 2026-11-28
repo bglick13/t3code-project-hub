@@ -108,6 +108,21 @@ const parseInterruptedWorkerDeliveryPayload = (
   }
 };
 
+const parseCrossProjectHopCount = (payloadJson: string): number => {
+  try {
+    const parsed = decodeJson<unknown>(payloadJson);
+    if (parsed !== null && typeof parsed === "object" && !Array.isArray(parsed)) {
+      const candidate = (parsed as { readonly hopCount?: unknown }).hopCount;
+      if (typeof candidate === "number" && Number.isInteger(candidate) && candidate >= 1) {
+        return candidate;
+      }
+    }
+  } catch {
+    return 1;
+  }
+  return 1;
+};
+
 const decodeRow = (row: InboxRow): ProjectInboxEvent => ({
   id: row.id,
   projectId: row.project_id as ProjectId,
@@ -128,6 +143,15 @@ export class ProjectInboxService extends Context.Service<
   ProjectInboxService,
   {
     readonly enqueued: Stream.Stream<InboxEnqueuedSignal>;
+    readonly notifyEnqueued: (projectId: ProjectId, priority: number) => Effect.Effect<void>;
+    readonly getEventById: (
+      projectId: ProjectId,
+      eventId: string,
+    ) => Effect.Effect<ProjectInboxEvent | null, ProjectHubStorageError>;
+    readonly getMaxActiveCrossProjectHopCount: (
+      projectId: ProjectId,
+      activeRunId: RunId | null,
+    ) => Effect.Effect<number | null, ProjectHubStorageError>;
     readonly enqueue: (
       input: EnqueueInboxEventInput,
     ) => Effect.Effect<ProjectInboxEvent, ProjectHubStorageError>;
@@ -1340,8 +1364,68 @@ const make = Effect.gen(function* () {
     );
   });
 
+  const notifyEnqueued: ProjectInboxService["Service"]["notifyEnqueued"] = (projectId, priority) =>
+    PubSub.publish(enqueuedPubSub, { projectId, priority }).pipe(
+      Effect.andThen(configService.notifyChange({ projectId, area: "inbox" })),
+    );
+
+  const getEventById: ProjectInboxService["Service"]["getEventById"] = Effect.fn(
+    "ProjectInboxService.getEventById",
+  )(function* (projectId, eventId) {
+    const rows = yield* db.sql<InboxRow>`
+      SELECT * FROM hub_inbox_events
+      WHERE project_id = ${projectId}
+        AND id = ${eventId}
+        AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.getEventById", cause }),
+      ),
+    );
+    return rows[0] === undefined ? null : decodeRow(rows[0]);
+  });
+
+  const getMaxActiveCrossProjectHopCount: ProjectInboxService["Service"]["getMaxActiveCrossProjectHopCount"] =
+    Effect.fn("ProjectInboxService.getMaxActiveCrossProjectHopCount")(
+      function* (projectId, activeRunId) {
+        const rows =
+          activeRunId !== null
+            ? yield* db.sql<{ readonly payload_json: string }>`
+              SELECT payload_json FROM hub_inbox_events
+              WHERE project_id = ${projectId}
+                AND kind = 'cross_project_message'
+                AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+                AND (status = 'processing' OR coordinator_run_id = ${activeRunId})
+            `
+            : yield* db.sql<{ readonly payload_json: string }>`
+              SELECT payload_json FROM hub_inbox_events
+              WHERE project_id = ${projectId}
+                AND kind = 'cross_project_message'
+                AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+                AND status = 'processing'
+            `;
+        let maxHop: number | null = null;
+        for (const row of rows) {
+          const hop = parseCrossProjectHopCount(row.payload_json);
+          maxHop = maxHop === null ? hop : Math.max(maxHop, hop);
+        }
+        return maxHop;
+      },
+      Effect.mapError(
+        (cause) =>
+          new ProjectHubStorageError({
+            operation: "inbox.getMaxActiveCrossProjectHopCount",
+            cause,
+          }),
+      ),
+    );
+
   return ProjectInboxService.of({
     enqueued: Stream.fromPubSub(enqueuedPubSub),
+    notifyEnqueued,
+    getEventById,
+    getMaxActiveCrossProjectHopCount,
     enqueue,
     enqueueIfUnseen,
     enqueueTrackTransitionIfChanged,
