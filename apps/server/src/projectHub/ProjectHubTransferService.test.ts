@@ -2340,3 +2340,238 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "T-206 export and import exclude internal worker-delivery markers while preserving genuine Coordinator board_mention and fallback board_comment rows",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-worker-marker-src-",
+        });
+        const destFreshRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-worker-marker-dst-fresh-",
+        });
+        const destLegacyRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-worker-marker-dst-legacy-",
+        });
+        const sourceProjectId = ProjectId.make("proj-worker-marker-src");
+        const destProjectId = ProjectId.make("proj-worker-marker-dst");
+        const workerThreadId = ThreadId.make("thread:mac:worker-comment-1");
+
+        const {
+          bundle,
+          workerMarkerPostId,
+          mentionEvent,
+          fallbackCommentEvent,
+          processingCommentEvent,
+        } = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+          yield* hub.enable({
+            projectId: sourceProjectId,
+            goal: "Verify worker marker transfer semantics",
+            createCoordinatorThread: false,
+          });
+          const task = yield* board.createTask({
+            projectId: sourceProjectId,
+            title: "Claimed worker task with comment",
+          });
+          yield* board.claimTask({
+            projectId: sourceProjectId,
+            taskId: task.id,
+            claimedByThreadId: workerThreadId,
+          });
+          const post = yield* board.post({
+            projectId: sourceProjectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Check edge case before merging",
+          });
+
+          // 1. Internal in-flight worker delivery marker (status='processing', coalesced_into_batch_id='__worker_delivery_marker__').
+          const claimedMarker = yield* inbox.tryClaimWorkerDelivery({
+            projectId: sourceProjectId,
+            workerThreadId,
+            postId: post.id,
+          });
+          expect(claimedMarker).toBe(true);
+
+          // 2. Genuine processing Coordinator fallback board_comment (claimed in a batch).
+          const processingComment = yield* inbox.enqueue({
+            projectId: sourceProjectId,
+            kind: "board_comment",
+            sourceType: "board",
+            sourceId: "post-processing-fallback",
+            dedupeKey: "board-post:post-processing-fallback",
+            priority: 15,
+            payload: {
+              postId: "post-processing-fallback",
+              taskId: task.id,
+              workerDeliveryFallback: true,
+              workerThreadId,
+              body: "Coordinator fallback in-flight batch",
+            },
+          });
+          yield* inbox.claimPendingBatch(sourceProjectId);
+
+          // 3. Genuine pending Coordinator board_mention.
+          const mention = yield* inbox.enqueue({
+            projectId: sourceProjectId,
+            kind: "board_mention",
+            sourceType: "board",
+            sourceId: "post-mention-1",
+            dedupeKey: "mention:post-mention-1",
+            priority: 10,
+            payload: {
+              postId: "post-mention-1",
+              taskId: task.id,
+              body: "@coordinator please prioritize",
+            },
+          });
+
+          // 4. Genuine pending Coordinator fallback board_comment.
+          const fallbackComment = yield* inbox.enqueue({
+            projectId: sourceProjectId,
+            kind: "board_comment",
+            sourceType: "board",
+            sourceId: "post-pending-fallback",
+            dedupeKey: "board-post:post-pending-fallback",
+            priority: 15,
+            payload: {
+              postId: "post-pending-fallback",
+              taskId: task.id,
+              workerDeliveryFallback: true,
+              workerThreadId,
+              body: "Worker settled; routed to Coordinator",
+            },
+          });
+
+          const exportedBundle = yield* hub.exportBundle(sourceProjectId);
+          return {
+            bundle: exportedBundle,
+            workerMarkerPostId: post.id,
+            mentionEvent: mention,
+            fallbackCommentEvent: fallbackComment,
+            processingCommentEvent: processingComment,
+          };
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        // Part A: Fresh export omits internal worker-delivery marker, keeps all 3 Coordinator rows.
+        const exportedInbox = bundle.payload.inboxEvents ?? [];
+        expect(exportedInbox.map((e) => e.id).sort()).toEqual(
+          [mentionEvent.id, fallbackCommentEvent.id, processingCommentEvent.id].sort(),
+        );
+        expect(
+          exportedInbox.some((e) => ProjectInboxService.isWorkerDeliveryMarkerInboxRow(e)),
+        ).toBe(false);
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          const summary = yield* hub.importBundle(destProjectId, bundle);
+          expect(summary.inboxEventCount).toBe(3);
+          expect(summary.resetProcessingInboxEvents).toBe(1);
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+
+          const allRows = yield* db.sql<{
+            readonly id: string;
+            readonly kind: string;
+            readonly status: string;
+            readonly coalesced_into_batch_id: string | null;
+          }>`
+            SELECT id, kind, status, coalesced_into_batch_id
+            FROM hub_inbox_events
+            WHERE project_id = ${destProjectId}
+            ORDER BY id ASC
+          `;
+          expect(allRows).toHaveLength(3);
+          expect(allRows.every((r) => r.status === "pending")).toBe(true);
+          expect(allRows.every((r) => r.coalesced_into_batch_id === null)).toBe(true);
+          expect(allRows.map((r) => r.id).sort()).toEqual(
+            [mentionEvent.id, fallbackCommentEvent.id, processingCommentEvent.id].sort(),
+          );
+        }).pipe(Effect.provide(makeIsolatedEnv(destFreshRoot)));
+
+        // Part B: Legacy bundle containing internal worker-delivery markers drops them on import
+        // instead of converting them into pending Coordinator inbox rows.
+        const legacyPayload = {
+          ...bundle.payload,
+          inboxEvents: [
+            ...(bundle.payload.inboxEvents ?? []),
+            {
+              id: `worker-delivery:${sourceProjectId}:${workerThreadId}:${workerMarkerPostId}`,
+              kind: "board_comment" as const,
+              sourceType: "board" as const,
+              sourceId: workerMarkerPostId,
+              dedupeKey: `worker-post:${workerThreadId}:${workerMarkerPostId}`,
+              priority: 15,
+              payload: { workerThreadId, postId: workerMarkerPostId },
+              status: "processing" as const,
+              coalescedIntoBatchId: ProjectInboxService.WORKER_DELIVERY_MARKER_BATCH_ID,
+              coordinatorRunId: null,
+              createdAt: bundle.exportedAt,
+              processedAt: null,
+            },
+            {
+              id: "legacy-prefixed-batch-worker-marker",
+              kind: "board_comment" as const,
+              sourceType: "board" as const,
+              sourceId: workerMarkerPostId,
+              dedupeKey: null,
+              priority: 15,
+              payload: { workerThreadId, postId: workerMarkerPostId },
+              status: "processing" as const,
+              coalescedIntoBatchId: `worker-delivery:${workerThreadId}:${workerMarkerPostId}`,
+              coordinatorRunId: null,
+              createdAt: bundle.exportedAt,
+              processedAt: null,
+            },
+          ],
+        };
+        const legacyEnvelope = {
+          formatVersion: bundle.formatVersion,
+          exportedAt: bundle.exportedAt,
+          sourceProjectId: bundle.sourceProjectId,
+          payload: legacyPayload,
+        };
+        const legacyBundleSha256 = yield* computeCanonicalEnvelopeSha256(legacyEnvelope);
+        const legacyBundle = {
+          ...legacyEnvelope,
+          bundleSha256: legacyBundleSha256,
+        };
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          const summary = yield* hub.importBundle(destProjectId, legacyBundle);
+          expect(summary.inboxEventCount).toBe(3);
+          expect(summary.resetProcessingInboxEvents).toBe(1);
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+
+          const importedRows = yield* db.sql<{
+            readonly id: string;
+            readonly kind: string;
+            readonly status: string;
+          }>`
+            SELECT id, kind, status
+            FROM hub_inbox_events
+            WHERE project_id = ${destProjectId}
+          `;
+          expect(importedRows).toHaveLength(3);
+          expect(importedRows.map((r) => r.id).sort()).toEqual(
+            [mentionEvent.id, fallbackCommentEvent.id, processingCommentEvent.id].sort(),
+          );
+        }).pipe(Effect.provide(makeIsolatedEnv(destLegacyRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

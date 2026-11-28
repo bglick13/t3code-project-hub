@@ -19,15 +19,27 @@ import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import { decodeJson, encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
-const TRACK_STATE_MARKER_BATCH_ID = "__track_state_marker__";
-const WORKER_DELIVERY_MARKER_BATCH_ID = "__worker_delivery_marker__";
+export const TRACK_STATE_MARKER_BATCH_ID = "__track_state_marker__";
+export const WORKER_DELIVERY_MARKER_BATCH_ID = "__worker_delivery_marker__";
+const WORKER_DELIVERY_MARKER_ID_PREFIX = "worker-delivery:";
+const WORKER_DELIVERY_MARKER_DEDUPE_PREFIX = "worker-post:";
 const SQL_IN_CHUNK_SIZE = 500;
+
+export const isWorkerDeliveryMarkerInboxRow = (row: {
+  readonly id?: string | null;
+  readonly coalescedIntoBatchId?: string | null;
+  readonly dedupeKey?: string | null;
+}): boolean =>
+  row.coalescedIntoBatchId === WORKER_DELIVERY_MARKER_BATCH_ID ||
+  (row.coalescedIntoBatchId?.startsWith(WORKER_DELIVERY_MARKER_ID_PREFIX) ?? false) ||
+  (row.id?.startsWith(WORKER_DELIVERY_MARKER_ID_PREFIX) ?? false) ||
+  (row.dedupeKey?.startsWith(WORKER_DELIVERY_MARKER_DEDUPE_PREFIX) ?? false);
 
 const workerDeliveryMarkerId = (
   projectId: ProjectId,
   workerThreadId: ThreadId,
   postId: string,
-): string => `worker-delivery:${projectId}:${workerThreadId}:${postId}`;
+): string => `${WORKER_DELIVERY_MARKER_ID_PREFIX}${projectId}:${workerThreadId}:${postId}`;
 
 function prefixUpperBound(prefix: string): string {
   return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
@@ -157,6 +169,13 @@ export class ProjectInboxService extends Context.Service<
       ReadonlyArray<ProjectId>,
       ProjectHubStorageError
     >;
+    readonly listProjectsWithProcessingBatches: () => Effect.Effect<
+      ReadonlyArray<ProjectId>,
+      ProjectHubStorageError
+    >;
+    readonly listProcessingBatchIds: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<string>, ProjectHubStorageError>;
     readonly claimPendingBatch: (projectId: ProjectId) => Effect.Effect<
       {
         readonly batchId: string;
@@ -191,6 +210,10 @@ export class ProjectInboxService extends Context.Service<
       ReadonlyArray<InterruptedWorkerDelivery>,
       ProjectHubStorageError
     >;
+    readonly findCompletedWorkerDelivery: (
+      projectId: ProjectId,
+      postId: string,
+    ) => Effect.Effect<ThreadId | null, ProjectHubStorageError>;
     readonly tryClaimWorkerDelivery: (input: {
       readonly projectId: ProjectId;
       readonly workerThreadId: ThreadId;
@@ -600,6 +623,43 @@ const make = Effect.gen(function* () {
       return rows.map((row) => row.project_id as ProjectId);
     });
 
+  const listProjectsWithProcessingBatches: ProjectInboxService["Service"]["listProjectsWithProcessingBatches"] =
+    Effect.fn("ProjectInboxService.listProjectsWithProcessingBatches")(function* () {
+      const rows = yield* db.sql<{ readonly project_id: string }>`
+        SELECT DISTINCT project_id FROM hub_inbox_events
+        WHERE status = 'processing'
+          AND coalesced_into_batch_id IS NOT NULL
+          AND coalesced_into_batch_id NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "inbox.listProjectsWithProcessingBatches",
+              cause,
+            }),
+        ),
+      );
+      return rows.map((row) => row.project_id as ProjectId);
+    });
+
+  const listProcessingBatchIds: ProjectInboxService["Service"]["listProcessingBatchIds"] =
+    Effect.fn("ProjectInboxService.listProcessingBatchIds")(function* (projectId) {
+      const rows = yield* db.sql<{ readonly coalesced_into_batch_id: string }>`
+        SELECT DISTINCT coalesced_into_batch_id FROM hub_inbox_events
+        WHERE project_id = ${projectId}
+          AND status = 'processing'
+          AND coalesced_into_batch_id IS NOT NULL
+          AND coalesced_into_batch_id NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+        ORDER BY created_at ASC, rowid ASC
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.listProcessingBatchIds", cause }),
+        ),
+      );
+      return rows.map((row) => row.coalesced_into_batch_id);
+    });
+
   const claimPendingBatch: ProjectInboxService["Service"]["claimPendingBatch"] = Effect.fn(
     "ProjectInboxService.claimPendingBatch",
   )(function* (projectId) {
@@ -915,10 +975,38 @@ const make = Effect.gen(function* () {
       return markers;
     });
 
+  const findCompletedWorkerDelivery: ProjectInboxService["Service"]["findCompletedWorkerDelivery"] =
+    Effect.fn("ProjectInboxService.findCompletedWorkerDelivery")(function* (projectId, postId) {
+      const rows = yield* db.sql<{ readonly payload_json: string }>`
+        SELECT payload_json
+        FROM hub_inbox_events
+        WHERE project_id = ${projectId}
+          AND source_id = ${postId}
+          AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+          AND status = 'completed'
+        ORDER BY processed_at DESC, rowid DESC
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "inbox.findCompletedWorkerDelivery",
+              cause,
+            }),
+        ),
+      );
+      const row = rows[0];
+      if (row === undefined) return null;
+      const parsed = parseInterruptedWorkerDeliveryPayload(row.payload_json);
+      return typeof parsed?.workerThreadId === "string" && parsed.workerThreadId.length > 0
+        ? (parsed.workerThreadId as ThreadId)
+        : null;
+    });
+
   const tryClaimWorkerDelivery: ProjectInboxService["Service"]["tryClaimWorkerDelivery"] =
     Effect.fn("ProjectInboxService.tryClaimWorkerDelivery")(function* (input) {
       const markerId = workerDeliveryMarkerId(input.projectId, input.workerThreadId, input.postId);
-      const dedupeKey = `worker-post:${input.workerThreadId}:${input.postId}`;
+      const dedupeKey = `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}${input.workerThreadId}:${input.postId}`;
       const payloadJson = encodeJson({
         workerThreadId: input.workerThreadId,
         postId: input.postId,
@@ -995,6 +1083,14 @@ const make = Effect.gen(function* () {
                   AND status = 'processing'
               `;
             }
+            yield* db.sql`
+              DELETE FROM hub_inbox_events
+              WHERE project_id = ${input.projectId}
+                AND source_id = ${input.postId}
+                AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+                AND status = 'processing'
+                AND id != ${markerId}
+            `;
             if (input.coordinatorEvent === undefined) {
               return { row: null as InboxRow | null, shouldNotify: false };
             }
@@ -1117,12 +1213,15 @@ const make = Effect.gen(function* () {
     listRecent,
     countPending,
     listProjectsWithPending,
+    listProjectsWithProcessingBatches,
+    listProcessingBatchIds,
     claimPendingBatch,
     completeBatch,
     requeuePreservedBatch,
     failBatch,
     recoverStuckProcessing,
     listInterruptedWorkerDeliveries,
+    findCompletedWorkerDelivery,
     tryClaimWorkerDelivery,
     completeWorkerDelivery,
     transitionWorkerDeliveryToCoordinatorFallback,

@@ -462,6 +462,11 @@ const make = Effect.gen(function* () {
   const rotationRetryAttempts = new Map<ProjectId, number>();
   const reconcileRetryAttempts = new Map<ProjectId, number>();
   const stuckBatchIds = new Map<ProjectId, Set<string>>();
+  const inFlightTaskComments = new Set<string>();
+  const pendingLiveTaskCommentRetries = new Map<
+    string,
+    { readonly projectId: ProjectId; readonly post: ProjectBoardPost }
+  >();
   let activeScheduleDrain:
     | ((
         projectId: ProjectId,
@@ -469,6 +474,39 @@ const make = Effect.gen(function* () {
         options?: { readonly delayMs?: number; readonly isBreakerWait?: boolean },
       ) => Effect.Effect<void>)
     | null = null;
+  let isProjectDrainActive: (projectId: ProjectId) => boolean = () => false;
+  let activeScheduleWorkerDeliveryRecovery: (() => Effect.Effect<void>) | null = null;
+
+  const taskCommentKey = (projectId: ProjectId, postId: string): string =>
+    `${projectId}\0${postId}`;
+
+  const trackStuckBatchId = (projectId: ProjectId, batchId: string): void => {
+    let set = stuckBatchIds.get(projectId);
+    if (set === undefined) {
+      set = new Set();
+      stuckBatchIds.set(projectId, set);
+    }
+    set.add(batchId);
+  };
+
+  const readProjectConfig = (projectId: ProjectId) =>
+    configService.get(projectId).pipe(
+      Effect.map((config) => ({ ok: true as const, config })),
+      Effect.catch((error) =>
+        Effect.logWarning("ProjectHub failed to read project config", {
+          projectId,
+          error: String(error),
+        }).pipe(Effect.as({ ok: false as const, error })),
+      ),
+    );
+
+  const scheduleWorkerDeliveryRecovery = Effect.fn(
+    "ProjectHubRuntime.scheduleWorkerDeliveryRecovery",
+  )(function* () {
+    if (activeScheduleWorkerDeliveryRecovery !== null) {
+      yield* activeScheduleWorkerDeliveryRecovery();
+    }
+  });
 
   const lookupCommittedDispatch = (
     commandId: CommandId,
@@ -544,7 +582,14 @@ const make = Effect.gen(function* () {
           return Math.min(RECONCILE_RETRY_BASE_MS * 2 ** (attempt - 1), RECONCILE_RETRY_MAX_MS);
         };
 
-        const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
+        const configResult = yield* readProjectConfig(projectId);
+        if (!configResult.ok) {
+          return {
+            status: "reconcile_retry" as const,
+            retryDelayMs: nextReconcileRetryDelayMs(),
+          };
+        }
+        const config = configResult.config;
         if (config === null || !config.enabled || config.coordinatorThreadId === null) {
           rotationRetryAttempts.delete(projectId);
           reconcileRetryAttempts.delete(projectId);
@@ -579,10 +624,22 @@ const make = Effect.gen(function* () {
           }
         }
 
-        const pendingCount = yield* inboxService
-          .countPending(projectId)
-          .pipe(Effect.orElseSucceed(() => 0));
-        if (pendingCount === 0) {
+        const pendingCountResult = yield* inboxService.countPending(projectId).pipe(
+          Effect.map((count) => ({ ok: true as const, count })),
+          Effect.catch((error) =>
+            Effect.logWarning("ProjectHub failed to count pending inbox events", {
+              projectId,
+              error: String(error),
+            }).pipe(Effect.as({ ok: false as const, count: 0 })),
+          ),
+        );
+        if (!pendingCountResult.ok) {
+          return {
+            status: "reconcile_retry" as const,
+            retryDelayMs: nextReconcileRetryDelayMs(),
+          };
+        }
+        if (pendingCountResult.count === 0) {
           rotationRetryAttempts.delete(projectId);
           reconcileRetryAttempts.delete(projectId);
           return { status: "empty" as const };
@@ -626,9 +683,14 @@ const make = Effect.gen(function* () {
           return { status: "rotation_deferred" as const };
         }
 
-        const latestConfig = yield* configService
-          .get(projectId)
-          .pipe(Effect.orElseSucceed(() => null));
+        const latestConfigResult = yield* readProjectConfig(projectId);
+        if (!latestConfigResult.ok) {
+          return {
+            status: "reconcile_retry" as const,
+            retryDelayMs: nextReconcileRetryDelayMs(),
+          };
+        }
+        const latestConfig = latestConfigResult.config;
         if (
           latestConfig === null ||
           !latestConfig.enabled ||
@@ -641,9 +703,22 @@ const make = Effect.gen(function* () {
         const coordinatorThreadId = latestConfig.coordinatorThreadId;
         return yield* Effect.uninterruptibleMask((restore) =>
           Effect.gen(function* () {
-            const batch = yield* inboxService
-              .claimPendingBatch(projectId)
-              .pipe(Effect.orElseSucceed(() => null));
+            const batchResult = yield* inboxService.claimPendingBatch(projectId).pipe(
+              Effect.map((claimed) => ({ ok: true as const, batch: claimed })),
+              Effect.catch((error) =>
+                Effect.logWarning("ProjectHub failed to claim pending inbox batch", {
+                  projectId,
+                  error: String(error),
+                }).pipe(Effect.as({ ok: false as const, batch: null })),
+              ),
+            );
+            if (!batchResult.ok) {
+              return {
+                status: "reconcile_retry" as const,
+                retryDelayMs: nextReconcileRetryDelayMs(),
+              };
+            }
+            const batch = batchResult.batch;
             if (batch === null || batch.events.length === 0) {
               reconcileRetryAttempts.delete(projectId);
               return { status: "empty" as const };
@@ -666,12 +741,7 @@ const make = Effect.gen(function* () {
                   }).pipe(
                     Effect.andThen(
                       Effect.sync(() => {
-                        let set = stuckBatchIds.get(projectId);
-                        if (set === undefined) {
-                          set = new Set();
-                          stuckBatchIds.set(projectId, set);
-                        }
-                        set.add(batch.batchId);
+                        trackStuckBatchId(projectId, batch.batchId);
                       }),
                     ),
                   ),
@@ -716,7 +786,13 @@ const make = Effect.gen(function* () {
               }),
             ).pipe(
               Effect.onInterrupt(() =>
-                inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(Effect.ignore),
+                inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(
+                  Effect.catch(() =>
+                    Effect.sync(() => {
+                      trackStuckBatchId(projectId, batch.batchId);
+                    }),
+                  ),
+                ),
               ),
             );
             if (alreadyCommitted.status === "committed") {
@@ -739,7 +815,13 @@ const make = Effect.gen(function* () {
               Effect.map((ok) => ({ ok: true as const, runId: ok.runId })),
               Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
               Effect.onInterrupt(() =>
-                inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(Effect.ignore),
+                inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(
+                  Effect.catch(() =>
+                    Effect.sync(() => {
+                      trackStuckBatchId(projectId, batch.batchId);
+                    }),
+                  ),
+                ),
               ),
             );
 
@@ -774,7 +856,21 @@ const make = Effect.gen(function* () {
                 includedEventIds,
                 omittedEventIds,
               })
-              .pipe(Effect.ignore);
+              .pipe(
+                Effect.catch((failError) =>
+                  Effect.logWarning("ProjectHub failBatch failed", {
+                    projectId,
+                    batchId: batch.batchId,
+                    error: String(failError),
+                  }).pipe(
+                    Effect.andThen(
+                      Effect.sync(() => {
+                        trackStuckBatchId(projectId, batch.batchId);
+                      }),
+                    ),
+                  ),
+                ),
+              );
             reconcileRetryAttempts.delete(projectId);
             return { status: "failed" as const };
           }),
@@ -812,14 +908,43 @@ const make = Effect.gen(function* () {
     const pendingProjects = yield* inboxService
       .listProjectsWithPending()
       .pipe(Effect.orElseSucceed(() => []));
+    const processingProjects = yield* inboxService
+      .listProjectsWithProcessingBatches()
+      .pipe(Effect.orElseSucceed(() => []));
+    const processingProjectSet = new Set<ProjectId>(processingProjects);
     const projectsToCheck = new Set<ProjectId>(pendingProjects);
+    for (const projectId of processingProjectSet) {
+      projectsToCheck.add(projectId);
+    }
+    for (const [projectId, batches] of stuckBatchIds) {
+      if (batches.size > 0) {
+        projectsToCheck.add(projectId);
+      }
+    }
     for (const entry of rotated) {
       projectsToCheck.add(entry.projectId);
     }
     for (const projectId of projectsToCheck) {
+      const hasInMemoryStuck = (stuckBatchIds.get(projectId)?.size ?? 0) > 0;
+      const isIdleProject = !isProjectDrainActive(projectId);
+      if (processingProjectSet.has(projectId) && isIdleProject) {
+        const dbProcessingBatchIds = yield* inboxService
+          .listProcessingBatchIds(projectId)
+          .pipe(Effect.orElseSucceed(() => []));
+        for (const batchId of dbProcessingBatchIds) {
+          trackStuckBatchId(projectId, batchId);
+        }
+      }
+      const hasStuckBatch = (stuckBatchIds.get(projectId)?.size ?? 0) > 0;
+      if (hasStuckBatch) {
+        if (isIdleProject || !hasInMemoryStuck) {
+          yield* scheduleProjectDrain(projectId, isIdleProject ? 0 : 50);
+        }
+        continue;
+      }
       const pendingCount = yield* inboxService
         .countPending(projectId)
-        .pipe(Effect.orElseSucceed(() => 0));
+        .pipe(Effect.orElseSucceed(() => 1));
       if (pendingCount > 0) {
         yield* scheduleProjectDrain(projectId, 0);
       }
@@ -897,327 +1022,375 @@ const make = Effect.gen(function* () {
     function* (input: {
       readonly projectId: ProjectId;
       readonly post: ProjectBoardPost;
-      readonly existingClaimWorkerThreadId?: ThreadId;
+      readonly existingClaimWorkerThreadIds?: ReadonlyArray<ThreadId>;
     }): Effect.fn.Return<{
       readonly enqueuedPriority: number | null;
       readonly needsRetry?: boolean;
     }> {
-      const existingWorkerThreadId = input.existingClaimWorkerThreadId;
-      const configResult = yield* configService.get(input.projectId).pipe(
-        Effect.map((config) => ({ ok: true as const, config })),
-        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-      );
-      if (!configResult.ok) {
-        yield* Effect.logWarning("ProjectHub task comment routing failed to read config", {
-          projectId: input.projectId,
-          postId: input.post.id,
-          error: String(configResult.error),
-        });
-        return { enqueuedPriority: null as number | null, needsRetry: true };
-      }
-      const config = configResult.config;
-      if (config === null || !config.enabled) {
-        if (existingWorkerThreadId !== undefined) {
-          yield* inboxService
-            .releaseWorkerDelivery({
-              projectId: input.projectId,
-              workerThreadId: existingWorkerThreadId,
-              postId: input.post.id,
-            })
-            .pipe(Effect.ignore);
-        }
-        return { enqueuedPriority: null as number | null };
-      }
-
-      if (input.post.authorKind !== "user" || input.post.taskId === null) {
-        if (existingWorkerThreadId !== undefined) {
-          yield* inboxService
-            .releaseWorkerDelivery({
-              projectId: input.projectId,
-              workerThreadId: existingWorkerThreadId,
-              postId: input.post.id,
-            })
-            .pipe(Effect.ignore);
-        }
-        return { enqueuedPriority: null as number | null };
-      }
-
-      const mentionsCoordinator = input.post.mentions.some(
-        (m) => m.toLowerCase() === "coordinator",
-      );
-
-      const taskResult = yield* boardService.getTask(input.projectId, input.post.taskId).pipe(
-        Effect.map((task) => ({ ok: true as const, task: task as ProjectBoardTask | null })),
-        Effect.catchTags({
-          ProjectHubNotFoundError: () =>
-            Effect.succeed({ ok: true as const, task: null as ProjectBoardTask | null }),
+      const commentKey = taskCommentKey(input.projectId, input.post.id);
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          inFlightTaskComments.add(commentKey);
         }),
-        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-      );
-      if (!taskResult.ok) {
-        yield* Effect.logWarning("ProjectHub task comment routing failed to read task", {
-          projectId: input.projectId,
-          postId: input.post.id,
-          taskId: input.post.taskId,
-          error: String(taskResult.error),
-        });
-        return { enqueuedPriority: null as number | null, needsRetry: true };
-      }
-      const task = taskResult.task;
-      const nowMs = yield* nowEpochMs;
-      const leaseExpiresMs =
-        task === null || task.leaseExpiresAt === null ? null : parseIsoEpochMs(task.leaseExpiresAt);
-      const isLeaseExpired = leaseExpiresMs !== null && leaseExpiresMs <= nowMs;
-      const workerThreadId =
-        task !== null &&
-        task.status === "claimed" &&
-        !isLeaseExpired &&
-        task.claimedByThreadId !== null &&
-        task.claimedByThreadId !== config.coordinatorThreadId
-          ? task.claimedByThreadId
-          : null;
-
-      const staleWorkerThreadIds =
-        existingWorkerThreadId !== undefined && existingWorkerThreadId !== workerThreadId
-          ? [existingWorkerThreadId]
-          : [];
-
-      const buildCoordinatorEvent = (options?: {
-        readonly workerDeliveryFallback?: {
-          readonly workerThreadId: ThreadId;
-          readonly leaseExpired?: boolean;
-        };
-      }) =>
-        buildTaskCommentCoordinatorEvent({
-          post: input.post,
-          task,
-          mentionsCoordinator,
-          ...(options?.workerDeliveryFallback !== undefined
-            ? { workerDeliveryFallback: options.workerDeliveryFallback }
-            : {}),
-        });
-
-      if (workerThreadId !== null && task !== null) {
-        const reusingExistingClaim = existingWorkerThreadId === workerThreadId;
-        let delivered = false;
-        let alreadyHandledByExistingMarker = false;
-        let claimedThisAttempt = reusingExistingClaim;
-
-        if (dispatcher.notifyWorker !== undefined) {
-          let shouldDispatch = true;
-          if (!reusingExistingClaim) {
-            const claimResult = yield* inboxService
-              .tryClaimWorkerDelivery({
-                projectId: input.projectId,
-                workerThreadId,
-                postId: input.post.id,
-              })
-              .pipe(
-                Effect.map((claimed) => ({ ok: true as const, claimed })),
-                Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-              );
-
-            if (claimResult.ok && !claimResult.claimed) {
-              delivered = true;
-              alreadyHandledByExistingMarker = true;
-              shouldDispatch = false;
-            } else if (claimResult.ok && claimResult.claimed) {
-              claimedThisAttempt = true;
-            } else if (!claimResult.ok) {
-              yield* Effect.logWarning("ProjectHub worker delivery marker claim failed", {
-                projectId: input.projectId,
-                taskId: task.id,
-                workerThreadId,
-                postId: input.post.id,
-                error: String(claimResult.error),
-              });
-            }
-          }
-
-          if (shouldDispatch) {
-            const prompt = formatWorkerTaskCommentNotice({ task, post: input.post });
-            const workerCmdId = workerDeliveryCommandId(workerThreadId, input.post.id);
-            const result = yield* dispatcher
-              .notifyWorker({
-                projectId: input.projectId,
-                workerThreadId,
-                prompt,
-                commandId: workerCmdId,
-                messageId: workerDeliveryMessageId(workerThreadId, input.post.id),
-              })
-              .pipe(
-                Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
-                Effect.catch((error) => Effect.succeed({ ok: false, error })),
-              );
-            delivered = result.ok;
-            if (!delivered && result.error !== null) {
-              const committedAfterError = yield* lookupCommittedDispatch(workerCmdId, {
-                projectId: input.projectId,
-                taskId: task.id,
-                workerThreadId,
-                postId: input.post.id,
-                phase: "worker_notify_error",
-              });
-              if (committedAfterError.status === "committed") {
-                delivered = true;
-              } else if (committedAfterError.status === "unknown") {
-                return { enqueuedPriority: null as number | null, needsRetry: true };
-              }
-            }
-            if (delivered) {
-              if (claimedThisAttempt) {
-                const coordinatorEvent = mentionsCoordinator ? buildCoordinatorEvent() : undefined;
-                const completion = yield* inboxService
-                  .completeWorkerDelivery({
+        () =>
+          Effect.gen(function* () {
+            const existingWorkerThreadIds = Array.from(
+              new Set(input.existingClaimWorkerThreadIds ?? []),
+            );
+            const existingWorkerSet = new Set<ThreadId>(existingWorkerThreadIds);
+            const releaseAllExistingMarkers = Effect.fn(
+              "ProjectHubRuntime.releaseAllExistingMarkers",
+            )(function* () {
+              let allReleased = true;
+              for (const workerThreadId of existingWorkerThreadIds) {
+                const released = yield* inboxService
+                  .releaseWorkerDelivery({
                     projectId: input.projectId,
                     workerThreadId,
                     postId: input.post.id,
-                    ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
-                    ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
                   })
                   .pipe(
-                    Effect.map((res) => ({ ok: true as const, res })),
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  );
+                if (!released) {
+                  allReleased = false;
+                }
+              }
+              return allReleased;
+            });
+
+            const configResult = yield* configService.get(input.projectId).pipe(
+              Effect.map((config) => ({ ok: true as const, config })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (!configResult.ok) {
+              yield* Effect.logWarning("ProjectHub task comment routing failed to read config", {
+                projectId: input.projectId,
+                postId: input.post.id,
+                error: String(configResult.error),
+              });
+              return { enqueuedPriority: null as number | null, needsRetry: true };
+            }
+            const config = configResult.config;
+            if (config === null || !config.enabled) {
+              const allReleased = yield* releaseAllExistingMarkers();
+              return {
+                enqueuedPriority: null as number | null,
+                ...(!allReleased ? { needsRetry: true } : {}),
+              };
+            }
+
+            if (input.post.authorKind !== "user" || input.post.taskId === null) {
+              const allReleased = yield* releaseAllExistingMarkers();
+              return {
+                enqueuedPriority: null as number | null,
+                ...(!allReleased ? { needsRetry: true } : {}),
+              };
+            }
+
+            const mentionsCoordinator = input.post.mentions.some(
+              (m) => m.toLowerCase() === "coordinator",
+            );
+
+            const taskResult = yield* boardService.getTask(input.projectId, input.post.taskId).pipe(
+              Effect.map((task) => ({ ok: true as const, task: task as ProjectBoardTask | null })),
+              Effect.catchTags({
+                ProjectHubNotFoundError: () =>
+                  Effect.succeed({ ok: true as const, task: null as ProjectBoardTask | null }),
+              }),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (!taskResult.ok) {
+              yield* Effect.logWarning("ProjectHub task comment routing failed to read task", {
+                projectId: input.projectId,
+                postId: input.post.id,
+                taskId: input.post.taskId,
+                error: String(taskResult.error),
+              });
+              return { enqueuedPriority: null as number | null, needsRetry: true };
+            }
+            const task = taskResult.task;
+            const nowMs = yield* nowEpochMs;
+            const leaseExpiresMs =
+              task === null || task.leaseExpiresAt === null
+                ? null
+                : parseIsoEpochMs(task.leaseExpiresAt);
+            const isLeaseExpired = leaseExpiresMs !== null && leaseExpiresMs <= nowMs;
+            const workerThreadId =
+              task !== null &&
+              task.status === "claimed" &&
+              !isLeaseExpired &&
+              task.claimedByThreadId !== null &&
+              task.claimedByThreadId !== config.coordinatorThreadId
+                ? task.claimedByThreadId
+                : null;
+
+            const staleWorkerThreadIds = existingWorkerThreadIds.filter(
+              (id) => id !== workerThreadId,
+            );
+
+            const buildCoordinatorEvent = (options?: {
+              readonly workerDeliveryFallback?: {
+                readonly workerThreadId: ThreadId;
+                readonly leaseExpired?: boolean;
+              };
+            }) =>
+              buildTaskCommentCoordinatorEvent({
+                post: input.post,
+                task,
+                mentionsCoordinator,
+                ...(options?.workerDeliveryFallback !== undefined
+                  ? { workerDeliveryFallback: options.workerDeliveryFallback }
+                  : {}),
+              });
+
+            if (workerThreadId !== null && task !== null) {
+              const reusingExistingClaim = existingWorkerSet.has(workerThreadId);
+              let delivered = false;
+              let alreadyHandledByExistingMarker = false;
+              let claimedThisAttempt = reusingExistingClaim;
+
+              if (dispatcher.notifyWorker !== undefined) {
+                let shouldDispatch = true;
+                if (!reusingExistingClaim) {
+                  const claimResult = yield* inboxService
+                    .tryClaimWorkerDelivery({
+                      projectId: input.projectId,
+                      workerThreadId,
+                      postId: input.post.id,
+                    })
+                    .pipe(
+                      Effect.map((claimed) => ({ ok: true as const, claimed })),
+                      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                    );
+
+                  if (claimResult.ok && !claimResult.claimed) {
+                    delivered = true;
+                    alreadyHandledByExistingMarker = true;
+                    shouldDispatch = false;
+                  } else if (claimResult.ok && claimResult.claimed) {
+                    claimedThisAttempt = true;
+                  } else if (!claimResult.ok) {
+                    yield* Effect.logWarning("ProjectHub worker delivery marker claim failed", {
+                      projectId: input.projectId,
+                      taskId: task.id,
+                      workerThreadId,
+                      postId: input.post.id,
+                      error: String(claimResult.error),
+                    });
+                  }
+                }
+
+                if (shouldDispatch) {
+                  const prompt = formatWorkerTaskCommentNotice({ task, post: input.post });
+                  const workerCmdId = workerDeliveryCommandId(workerThreadId, input.post.id);
+                  const result = yield* dispatcher
+                    .notifyWorker({
+                      projectId: input.projectId,
+                      workerThreadId,
+                      prompt,
+                      commandId: workerCmdId,
+                      messageId: workerDeliveryMessageId(workerThreadId, input.post.id),
+                    })
+                    .pipe(
+                      Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
+                      Effect.catch((error) => Effect.succeed({ ok: false, error })),
+                    );
+                  delivered = result.ok;
+                  if (!delivered && result.error !== null) {
+                    const committedAfterError = yield* lookupCommittedDispatch(workerCmdId, {
+                      projectId: input.projectId,
+                      taskId: task.id,
+                      workerThreadId,
+                      postId: input.post.id,
+                      phase: "worker_notify_error",
+                    });
+                    if (committedAfterError.status === "committed") {
+                      delivered = true;
+                    } else if (committedAfterError.status === "unknown") {
+                      return { enqueuedPriority: null as number | null, needsRetry: true };
+                    }
+                  }
+                  if (delivered) {
+                    if (claimedThisAttempt) {
+                      const coordinatorEvent = mentionsCoordinator
+                        ? buildCoordinatorEvent()
+                        : undefined;
+                      const completion = yield* inboxService
+                        .completeWorkerDelivery({
+                          projectId: input.projectId,
+                          workerThreadId,
+                          postId: input.post.id,
+                          ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
+                          ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
+                        })
+                        .pipe(
+                          Effect.map((res) => ({ ok: true as const, res })),
+                          Effect.catch((error) =>
+                            Effect.logWarning(
+                              "ProjectHub worker delivery marker completion failed",
+                              {
+                                projectId: input.projectId,
+                                taskId: task.id,
+                                workerThreadId,
+                                postId: input.post.id,
+                                error: String(error),
+                              },
+                            ).pipe(Effect.as({ ok: false as const })),
+                          ),
+                        );
+                      return {
+                        enqueuedPriority:
+                          completion.ok &&
+                          completion.res.enqueuedCoordinatorEvent &&
+                          coordinatorEvent !== undefined
+                            ? coordinatorEvent.priority
+                            : null,
+                        ...(!completion.ok ? { needsRetry: true } : {}),
+                      };
+                    }
+                  } else if (result.error !== null) {
+                    yield* Effect.logWarning("ProjectHub worker task comment delivery failed", {
+                      projectId: input.projectId,
+                      taskId: task.id,
+                      workerThreadId,
+                      error: String(result.error),
+                    });
+                  }
+                }
+              }
+
+              if (delivered) {
+                if (alreadyHandledByExistingMarker || !mentionsCoordinator) {
+                  let allReleased = true;
+                  for (const staleWorkerThreadId of staleWorkerThreadIds) {
+                    const released = yield* inboxService
+                      .releaseWorkerDelivery({
+                        projectId: input.projectId,
+                        workerThreadId: staleWorkerThreadId,
+                        postId: input.post.id,
+                      })
+                      .pipe(
+                        Effect.as(true),
+                        Effect.orElseSucceed(() => false),
+                      );
+                    if (!released) {
+                      allReleased = false;
+                    }
+                  }
+                  return {
+                    enqueuedPriority: null as number | null,
+                    ...(!allReleased ? { needsRetry: true } : {}),
+                  };
+                }
+                const mentionEvent = buildCoordinatorEvent();
+                const transitioned = yield* inboxService
+                  .transitionWorkerDeliveryToCoordinatorFallback({
+                    projectId: input.projectId,
+                    postId: input.post.id,
+                    workerThreadIds: staleWorkerThreadIds,
+                    fallbackEvent: mentionEvent,
+                  })
+                  .pipe(
+                    Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
                     Effect.catch((error) =>
-                      Effect.logWarning("ProjectHub worker delivery marker completion failed", {
+                      Effect.logWarning("ProjectHub coordinator mention enqueue failed", {
                         projectId: input.projectId,
                         taskId: task.id,
-                        workerThreadId,
                         postId: input.post.id,
                         error: String(error),
-                      }).pipe(Effect.as({ ok: false as const })),
+                      }).pipe(Effect.as({ ok: false as const, enqueued: false })),
                     ),
                   );
                 return {
-                  enqueuedPriority:
-                    completion.ok &&
-                    completion.res.enqueuedCoordinatorEvent &&
-                    coordinatorEvent !== undefined
-                      ? coordinatorEvent.priority
-                      : null,
-                  ...(!completion.ok ? { needsRetry: true } : {}),
+                  enqueuedPriority: transitioned.enqueued ? mentionEvent.priority : null,
+                  ...(!transitioned.ok ? { needsRetry: true } : {}),
                 };
               }
-            } else if (result.error !== null) {
-              yield* Effect.logWarning("ProjectHub worker task comment delivery failed", {
-                projectId: input.projectId,
-                taskId: task.id,
-                workerThreadId,
-                error: String(result.error),
+
+              const fallbackEvent = buildCoordinatorEvent({
+                workerDeliveryFallback: { workerThreadId },
               });
-            }
-          }
-        }
-
-        if (delivered) {
-          if (alreadyHandledByExistingMarker || !mentionsCoordinator) {
-            for (const staleWorkerThreadId of staleWorkerThreadIds) {
-              yield* inboxService
-                .releaseWorkerDelivery({
+              const markersToRelease = [
+                ...(claimedThisAttempt ? [workerThreadId] : []),
+                ...staleWorkerThreadIds,
+              ];
+              const transitioned = yield* inboxService
+                .transitionWorkerDeliveryToCoordinatorFallback({
                   projectId: input.projectId,
-                  workerThreadId: staleWorkerThreadId,
                   postId: input.post.id,
+                  workerThreadIds: markersToRelease,
+                  fallbackEvent,
                 })
-                .pipe(Effect.ignore);
+                .pipe(
+                  Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
+                  Effect.catch((error) =>
+                    Effect.logWarning("ProjectHub coordinator fallback transition failed", {
+                      projectId: input.projectId,
+                      taskId: task.id,
+                      postId: input.post.id,
+                      error: String(error),
+                    }).pipe(Effect.as({ ok: false as const, enqueued: false })),
+                  ),
+                );
+              return {
+                enqueuedPriority: transitioned.enqueued ? fallbackEvent.priority : null,
+                ...(!transitioned.ok ? { needsRetry: true } : {}),
+              };
             }
-            return { enqueuedPriority: null as number | null };
-          }
-          const mentionEvent = buildCoordinatorEvent();
-          const transitioned = yield* inboxService
-            .transitionWorkerDeliveryToCoordinatorFallback({
-              projectId: input.projectId,
-              postId: input.post.id,
-              workerThreadIds: staleWorkerThreadIds,
-              fallbackEvent: mentionEvent,
-            })
-            .pipe(
-              Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
-              Effect.catch((error) =>
-                Effect.logWarning("ProjectHub coordinator mention enqueue failed", {
-                  projectId: input.projectId,
-                  taskId: task.id,
-                  postId: input.post.id,
-                  error: String(error),
-                }).pipe(Effect.as({ ok: false as const, enqueued: false })),
-              ),
+
+            const fallbackEvent = buildCoordinatorEvent(
+              isLeaseExpired && task?.claimedByThreadId != null
+                ? {
+                    workerDeliveryFallback: {
+                      workerThreadId: task.claimedByThreadId,
+                      leaseExpired: true,
+                    },
+                  }
+                : undefined,
             );
-          return {
-            enqueuedPriority: transitioned.enqueued ? mentionEvent.priority : null,
-            ...(!transitioned.ok ? { needsRetry: true } : {}),
-          };
-        }
-
-        const fallbackEvent = buildCoordinatorEvent({
-          workerDeliveryFallback: { workerThreadId },
-        });
-        const markersToRelease = [
-          ...(claimedThisAttempt ? [workerThreadId] : []),
-          ...staleWorkerThreadIds,
-        ];
-        const transitioned = yield* inboxService
-          .transitionWorkerDeliveryToCoordinatorFallback({
-            projectId: input.projectId,
-            postId: input.post.id,
-            workerThreadIds: markersToRelease,
-            fallbackEvent,
-          })
-          .pipe(
-            Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
-            Effect.catch((error) =>
-              Effect.logWarning("ProjectHub coordinator fallback transition failed", {
+            const transitioned = yield* inboxService
+              .transitionWorkerDeliveryToCoordinatorFallback({
                 projectId: input.projectId,
-                taskId: task.id,
                 postId: input.post.id,
-                error: String(error),
-              }).pipe(Effect.as({ ok: false as const, enqueued: false })),
-            ),
-          );
-        return {
-          enqueuedPriority: transitioned.enqueued ? fallbackEvent.priority : null,
-          ...(!transitioned.ok ? { needsRetry: true } : {}),
-        };
-      }
-
-      const fallbackEvent = buildCoordinatorEvent(
-        isLeaseExpired && task?.claimedByThreadId != null
-          ? {
-              workerDeliveryFallback: {
-                workerThreadId: task.claimedByThreadId,
-                leaseExpired: true,
-              },
-            }
-          : undefined,
+                workerThreadIds: staleWorkerThreadIds,
+                fallbackEvent,
+              })
+              .pipe(
+                Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
+                Effect.catch((error) =>
+                  Effect.logWarning("ProjectHub task comment coordinator enqueue failed", {
+                    projectId: input.projectId,
+                    postId: input.post.id,
+                    error: String(error),
+                  }).pipe(Effect.as({ ok: false as const, enqueued: false })),
+                ),
+              );
+            return {
+              enqueuedPriority: transitioned.enqueued ? fallbackEvent.priority : null,
+              ...(!transitioned.ok ? { needsRetry: true } : {}),
+            };
+          }),
+        () =>
+          Effect.sync(() => {
+            inFlightTaskComments.delete(commentKey);
+          }),
       );
-      const transitioned = yield* inboxService
-        .transitionWorkerDeliveryToCoordinatorFallback({
-          projectId: input.projectId,
-          postId: input.post.id,
-          workerThreadIds: staleWorkerThreadIds,
-          fallbackEvent,
-        })
-        .pipe(
-          Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
-          Effect.catch((error) =>
-            Effect.logWarning("ProjectHub task comment coordinator enqueue failed", {
-              projectId: input.projectId,
-              postId: input.post.id,
-              error: String(error),
-            }).pipe(Effect.as({ ok: false as const, enqueued: false })),
-          ),
-        );
-      return {
-        enqueuedPriority: transitioned.enqueued ? fallbackEvent.priority : null,
-        ...(!transitioned.ok ? { needsRetry: true } : {}),
-      };
     },
   );
 
-  const recoverInterruptedWorkerDelivery = Effect.fn(
-    "ProjectHubRuntime.recoverInterruptedWorkerDelivery",
-  )(function* (marker: ProjectInboxService.InterruptedWorkerDelivery): Effect.fn.Return<{
+  const recoverInterruptedWorkerDeliveryGroup = Effect.fn(
+    "ProjectHubRuntime.recoverInterruptedWorkerDeliveryGroup",
+  )(function* (group: {
+    readonly projectId: ProjectId;
+    readonly postId: string;
+    readonly workerThreadIds: ReadonlyArray<ThreadId>;
+  }): Effect.fn.Return<{
     readonly enqueuedPriority: number | null;
     readonly needsRetry: boolean;
   }> {
-    const postResult = yield* boardService.getPost(marker.projectId, marker.postId).pipe(
+    const postResult = yield* boardService.getPost(group.projectId, group.postId).pipe(
       Effect.map((post) => ({ ok: true as const, post: post as ProjectBoardPost | null })),
       Effect.catchTags({
         ProjectHubNotFoundError: () =>
@@ -1226,36 +1399,78 @@ const make = Effect.gen(function* () {
       Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
     );
     if (!postResult.ok) {
-      yield* Effect.logWarning("ProjectHub startup worker-delivery recovery failed to load post", {
-        projectId: marker.projectId,
-        workerThreadId: marker.workerThreadId,
-        postId: marker.postId,
+      yield* Effect.logWarning("ProjectHub worker-delivery recovery failed to load post", {
+        projectId: group.projectId,
+        workerThreadIds: group.workerThreadIds,
+        postId: group.postId,
         error: String(postResult.error),
       });
       return { enqueuedPriority: null, needsRetry: true };
     }
     if (postResult.post === null) {
-      const released = yield* inboxService.releaseWorkerDelivery(marker).pipe(
-        Effect.as(true),
-        Effect.orElseSucceed(() => false),
-      );
-      return { enqueuedPriority: null, needsRetry: !released };
+      let allReleased = true;
+      for (const workerThreadId of group.workerThreadIds) {
+        const released = yield* inboxService
+          .releaseWorkerDelivery({
+            projectId: group.projectId,
+            workerThreadId,
+            postId: group.postId,
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+        if (!released) {
+          allReleased = false;
+        }
+      }
+      return { enqueuedPriority: null, needsRetry: !allReleased };
     }
     const post = postResult.post;
 
-    // Reconcile the original worker's deterministic receipt BEFORE inspecting the current task claim
-    // or re-routing to a new worker / Coordinator fallback.
-    const workerCmdId = workerDeliveryCommandId(marker.workerThreadId, marker.postId);
-    const committedReceipt = yield* lookupCommittedDispatch(workerCmdId, {
-      projectId: marker.projectId,
-      workerThreadId: marker.workerThreadId,
-      postId: marker.postId,
-      phase: "worker_delivery_recovery",
-    });
-    if (committedReceipt.status === "unknown") {
-      return { enqueuedPriority: null, needsRetry: true };
+    // Reconcile EVERY pending worker attempt for this (projectId, postId) BEFORE inspecting the
+    // current task claim or re-routing so an older not_found attempt cannot wake a new worker
+    // ahead of a newer attempt that already committed.
+    let committedWorkerThreadId: ThreadId | null = null;
+    let hasUnknown = false;
+    for (const workerThreadId of group.workerThreadIds) {
+      const workerCmdId = workerDeliveryCommandId(workerThreadId, group.postId);
+      const receipt = yield* lookupCommittedDispatch(workerCmdId, {
+        projectId: group.projectId,
+        workerThreadId,
+        postId: group.postId,
+        phase: "worker_delivery_recovery",
+      });
+      if (receipt.status === "committed") {
+        committedWorkerThreadId = workerThreadId;
+      } else if (receipt.status === "unknown") {
+        hasUnknown = true;
+      }
     }
-    if (committedReceipt.status === "committed") {
+
+    if (committedWorkerThreadId === null && !hasUnknown) {
+      const completedResult = yield* inboxService
+        .findCompletedWorkerDelivery(group.projectId, group.postId)
+        .pipe(
+          Effect.map((workerThreadId) => ({ ok: true as const, workerThreadId })),
+          Effect.catch((error) =>
+            Effect.logWarning(
+              "ProjectHub worker-delivery recovery failed to check completed markers",
+              {
+                projectId: group.projectId,
+                postId: group.postId,
+                error: String(error),
+              },
+            ).pipe(Effect.as({ ok: false as const, workerThreadId: null as ThreadId | null })),
+          ),
+        );
+      if (!completedResult.ok) {
+        return { enqueuedPriority: null, needsRetry: true };
+      }
+      committedWorkerThreadId = completedResult.workerThreadId;
+    }
+
+    if (committedWorkerThreadId !== null) {
       const mentionsCoordinator =
         post.authorKind === "user" &&
         post.taskId !== null &&
@@ -1263,24 +1478,24 @@ const make = Effect.gen(function* () {
       let coordinatorEvent: ReturnType<typeof buildTaskCommentCoordinatorEvent> | undefined =
         undefined;
       if (mentionsCoordinator) {
-        const configResult = yield* configService.get(marker.projectId).pipe(
+        const configResult = yield* configService.get(group.projectId).pipe(
           Effect.map((config) => ({ ok: true as const, config })),
           Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
         );
         if (!configResult.ok) {
           yield* Effect.logWarning(
-            "ProjectHub startup worker-delivery reconciliation failed to read config",
+            "ProjectHub worker-delivery reconciliation failed to read config",
             {
-              projectId: marker.projectId,
-              workerThreadId: marker.workerThreadId,
-              postId: marker.postId,
+              projectId: group.projectId,
+              workerThreadId: committedWorkerThreadId,
+              postId: group.postId,
               error: String(configResult.error),
             },
           );
           return { enqueuedPriority: null, needsRetry: true };
         }
         if (configResult.config !== null && configResult.config.enabled) {
-          const taskResult = yield* boardService.getTask(marker.projectId, post.taskId!).pipe(
+          const taskResult = yield* boardService.getTask(group.projectId, post.taskId!).pipe(
             Effect.map((task) => ({ ok: true as const, task: task as ProjectBoardTask | null })),
             Effect.catchTags({
               ProjectHubNotFoundError: () =>
@@ -1290,11 +1505,11 @@ const make = Effect.gen(function* () {
           );
           if (!taskResult.ok) {
             yield* Effect.logWarning(
-              "ProjectHub startup worker-delivery reconciliation failed to read task",
+              "ProjectHub worker-delivery reconciliation failed to read task",
               {
-                projectId: marker.projectId,
-                workerThreadId: marker.workerThreadId,
-                postId: marker.postId,
+                projectId: group.projectId,
+                workerThreadId: committedWorkerThreadId,
+                postId: group.postId,
                 taskId: post.taskId,
                 error: String(taskResult.error),
               },
@@ -1308,22 +1523,27 @@ const make = Effect.gen(function* () {
           });
         }
       }
+      const staleWorkerThreadIds = group.workerThreadIds.filter(
+        (id) => id !== committedWorkerThreadId,
+      );
       const completion = yield* inboxService
         .completeWorkerDelivery({
-          projectId: marker.projectId,
-          workerThreadId: marker.workerThreadId,
-          postId: marker.postId,
+          projectId: group.projectId,
+          workerThreadId: committedWorkerThreadId,
+          postId: group.postId,
+          ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
           ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
         })
         .pipe(
           Effect.map((res) => ({ ok: true as const, res })),
           Effect.catch((error) =>
             Effect.logWarning(
-              "ProjectHub startup worker-delivery reconciliation failed to complete marker",
+              "ProjectHub worker-delivery reconciliation failed to complete markers",
               {
-                projectId: marker.projectId,
-                workerThreadId: marker.workerThreadId,
-                postId: marker.postId,
+                projectId: group.projectId,
+                workerThreadId: committedWorkerThreadId,
+                staleWorkerThreadIds,
+                postId: group.postId,
                 error: String(error),
               },
             ).pipe(Effect.as({ ok: false as const })),
@@ -1341,10 +1561,14 @@ const make = Effect.gen(function* () {
       };
     }
 
+    if (hasUnknown) {
+      return { enqueuedPriority: null, needsRetry: true };
+    }
+
     const routed = yield* routeUserTaskComment({
-      projectId: marker.projectId,
+      projectId: group.projectId,
       post,
-      existingClaimWorkerThreadId: marker.workerThreadId,
+      existingClaimWorkerThreadIds: group.workerThreadIds,
     });
     return {
       enqueuedPriority: routed.enqueuedPriority,
@@ -1423,10 +1647,23 @@ const make = Effect.gen(function* () {
           break;
         }
         if (event.post.authorKind === "user" && event.post.taskId !== null) {
-          yield* routeUserTaskComment({
+          const commentKey = taskCommentKey(event.projectId, event.post.id);
+          const routed = yield* routeUserTaskComment({
             projectId: event.projectId,
             post: event.post,
           });
+          if (routed.enqueuedPriority !== null) {
+            yield* scheduleProjectDrain(event.projectId, routed.enqueuedPriority);
+          }
+          if (routed.needsRetry === true) {
+            pendingLiveTaskCommentRetries.set(commentKey, {
+              projectId: event.projectId,
+              post: event.post,
+            });
+            yield* scheduleWorkerDeliveryRecovery();
+          } else {
+            pendingLiveTaskCommentRetries.delete(commentKey);
+          }
           break;
         }
         const config = yield* configService
@@ -1562,6 +1799,7 @@ const make = Effect.gen(function* () {
         } | null;
       }
       const drainStates = new Map<ProjectId, ProjectDrainState>();
+      const checkDrainActive = (projectId: ProjectId): boolean => drainStates.has(projectId);
 
       const notifyExistingDrain = Effect.fn("ProjectHubRuntime.notifyExistingDrain")(function* (
         state: ProjectDrainState,
@@ -1607,8 +1845,14 @@ const make = Effect.gen(function* () {
           return;
         }
 
-        const config = yield* configService.get(projectId).pipe(Effect.orElseSucceed(() => null));
-        if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
+        const configResult = yield* readProjectConfig(projectId);
+        const config = configResult.ok ? configResult.config : null;
+        if (
+          configResult.ok &&
+          (config === null || !config.enabled || config.coordinatorThreadId === null)
+        ) {
+          return;
+        }
 
         const raced = drainStates.get(projectId);
         if (raced !== undefined) {
@@ -1616,7 +1860,9 @@ const make = Effect.gen(function* () {
           return;
         }
 
-        const initialDelayMs = explicitDelayMs ?? (isUrgent ? 0 : config.inboxCoalesceMs);
+        const initialDelayMs =
+          explicitDelayMs ??
+          (config === null ? RECONCILE_RETRY_BASE_MS : isUrgent ? 0 : config.inboxCoalesceMs);
         const state: ProjectDrainState = {
           rescheduleRequested: false,
           urgentPending: isUrgent,
@@ -1669,6 +1915,26 @@ const make = Effect.gen(function* () {
             state.requestedDelayMs = null;
             state.rescheduleRequested = false;
 
+            const hasPendingOrStuckWork = Effect.fn("ProjectHubRuntime.hasPendingOrStuckWork")(
+              function* () {
+                if ((stuckBatchIds.get(projectId)?.size ?? 0) > 0) {
+                  return true;
+                }
+                const pendingResult = yield* inboxService.countPending(projectId).pipe(
+                  Effect.map((count) => ({ ok: true as const, count })),
+                  Effect.orElseSucceed(() => ({ ok: false as const, count: 0 })),
+                );
+                if (!pendingResult.ok || pendingResult.count > 0) {
+                  return true;
+                }
+                const processingResult = yield* inboxService.listProcessingBatchIds(projectId).pipe(
+                  Effect.map((batchIds) => ({ ok: true as const, count: batchIds.length })),
+                  Effect.orElseSucceed(() => ({ ok: false as const, count: 0 })),
+                );
+                return !processingResult.ok || processingResult.count > 0;
+              },
+            );
+
             const outcome = yield* drainProjectNowInternal(projectId);
 
             if (outcome.status === "disabled") {
@@ -1677,20 +1943,17 @@ const make = Effect.gen(function* () {
             }
 
             if (outcome.status === "circuit_breaker") {
-              const remaining = yield* inboxService
-                .countPending(projectId)
-                .pipe(Effect.orElseSucceed(() => 0));
-              if (remaining <= 0 && !state.rescheduleRequested) {
+              const hasWork = yield* hasPendingOrStuckWork();
+              if (!hasWork && !state.rescheduleRequested) {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
               }
-              const latestConfig = yield* configService
-                .get(projectId)
-                .pipe(Effect.orElseSucceed(() => null));
+              const latestConfigResult = yield* readProjectConfig(projectId);
               if (
-                latestConfig === null ||
-                !latestConfig.enabled ||
-                latestConfig.coordinatorThreadId === null
+                latestConfigResult.ok &&
+                (latestConfigResult.config === null ||
+                  !latestConfigResult.config.enabled ||
+                  latestConfigResult.config.coordinatorThreadId === null)
               ) {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
@@ -1701,29 +1964,23 @@ const make = Effect.gen(function* () {
             }
 
             if (outcome.status === "rotation_retry" || outcome.status === "reconcile_retry") {
-              const remaining = yield* inboxService
-                .countPending(projectId)
-                .pipe(Effect.orElseSucceed(() => 0));
-              const hasStuckBatch = (stuckBatchIds.get(projectId)?.size ?? 0) > 0;
-              if (remaining <= 0 && !hasStuckBatch && !state.rescheduleRequested) {
+              const hasWork = yield* hasPendingOrStuckWork();
+              if (!hasWork && !state.rescheduleRequested) {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
               }
-              const latestConfig = yield* configService
-                .get(projectId)
-                .pipe(Effect.orElseSucceed(() => null));
+              const latestConfigResult = yield* readProjectConfig(projectId);
               if (
-                latestConfig === null ||
-                !latestConfig.enabled ||
-                latestConfig.coordinatorThreadId === null
+                latestConfigResult.ok &&
+                (latestConfigResult.config === null ||
+                  !latestConfigResult.config.enabled ||
+                  latestConfigResult.config.coordinatorThreadId === null)
               ) {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
               }
-              nextDelayMs =
-                state.requestedDelayMs !== null
-                  ? Math.min(outcome.retryDelayMs, state.requestedDelayMs)
-                  : outcome.retryDelayMs;
+              nextDelayMs = outcome.retryDelayMs;
+              state.urgentPending = false;
               state.requestedDelayMs = null;
               isBreakerWait = false;
               continue;
@@ -1734,22 +1991,24 @@ const make = Effect.gen(function* () {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
               }
-              const latestConfig = yield* configService
-                .get(projectId)
-                .pipe(Effect.orElseSucceed(() => null));
+              const latestConfigResult = yield* readProjectConfig(projectId);
+              const latestConfig = latestConfigResult.ok ? latestConfigResult.config : null;
               if (
-                latestConfig === null ||
-                !latestConfig.enabled ||
-                latestConfig.coordinatorThreadId === null
+                latestConfigResult.ok &&
+                (latestConfig === null ||
+                  !latestConfig.enabled ||
+                  latestConfig.coordinatorThreadId === null)
               ) {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
               }
+              const coalesceMs =
+                latestConfig !== null ? latestConfig.inboxCoalesceMs : RECONCILE_RETRY_BASE_MS;
               nextDelayMs = state.urgentPending
                 ? 0
                 : state.requestedDelayMs !== null
-                  ? Math.min(latestConfig.inboxCoalesceMs, state.requestedDelayMs)
-                  : latestConfig.inboxCoalesceMs;
+                  ? Math.min(coalesceMs, state.requestedDelayMs)
+                  : coalesceMs;
               state.requestedDelayMs = null;
               isBreakerWait = false;
               continue;
@@ -1758,29 +2017,32 @@ const make = Effect.gen(function* () {
             // Both `drained` and `failed` settle claimed rows (and return any omitted overflow rows
             // to `pending`); continue draining whenever pending work remains or a reschedule arrived,
             // while consecutive failures remain bounded by `recordWake` + the hourly circuit breaker.
-            const remaining = yield* inboxService
-              .countPending(projectId)
-              .pipe(Effect.orElseSucceed(() => 0));
-            if (remaining <= 0 && !state.rescheduleRequested) {
+            const hasWork = yield* hasPendingOrStuckWork();
+            if (!hasWork && !state.rescheduleRequested) {
               if (drainStates.get(projectId) === state) drainStates.delete(projectId);
               return;
             }
-            const latestConfig = yield* configService
-              .get(projectId)
-              .pipe(Effect.orElseSucceed(() => null));
+            const latestConfigResult = yield* readProjectConfig(projectId);
+            const latestConfig = latestConfigResult.ok ? latestConfigResult.config : null;
             if (
-              latestConfig === null ||
-              !latestConfig.enabled ||
-              latestConfig.coordinatorThreadId === null
+              latestConfigResult.ok &&
+              (latestConfig === null ||
+                !latestConfig.enabled ||
+                latestConfig.coordinatorThreadId === null)
             ) {
               if (drainStates.get(projectId) === state) drainStates.delete(projectId);
               return;
             }
-            nextDelayMs = state.urgentPending
-              ? 0
-              : state.requestedDelayMs !== null
-                ? Math.min(latestConfig.inboxCoalesceMs, state.requestedDelayMs)
-                : latestConfig.inboxCoalesceMs;
+            const coalesceMs =
+              latestConfig !== null ? latestConfig.inboxCoalesceMs : RECONCILE_RETRY_BASE_MS;
+            nextDelayMs =
+              latestConfig === null
+                ? RECONCILE_RETRY_BASE_MS
+                : state.urgentPending
+                  ? 0
+                  : state.requestedDelayMs !== null
+                    ? Math.min(coalesceMs, state.requestedDelayMs)
+                    : coalesceMs;
             state.requestedDelayMs = null;
             isBreakerWait = false;
           }
@@ -1798,11 +2060,32 @@ const make = Effect.gen(function* () {
         yield* Effect.forkIn(runtimeScope)(withoutParentSpan(drainLoop));
       });
 
+      let workerRecoveryWake: Deferred.Deferred<void> | null = null;
+      let workerRecoveryRequested = false;
+
+      const triggerWorkerDeliveryRecovery = Effect.fn(
+        "ProjectHubRuntime.triggerWorkerDeliveryRecovery",
+      )(function* () {
+        workerRecoveryRequested = true;
+        const wake = workerRecoveryWake;
+        if (wake !== null) {
+          yield* Deferred.succeed(wake, undefined).pipe(Effect.ignore);
+        }
+      });
+
       activeScheduleDrain = scheduleDrain;
+      isProjectDrainActive = checkDrainActive;
+      activeScheduleWorkerDeliveryRecovery = triggerWorkerDeliveryRecovery;
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           if (activeScheduleDrain === scheduleDrain) {
             activeScheduleDrain = null;
+          }
+          if (isProjectDrainActive === checkDrainActive) {
+            isProjectDrainActive = () => false;
+          }
+          if (activeScheduleWorkerDeliveryRecovery === triggerWorkerDeliveryRecovery) {
+            activeScheduleWorkerDeliveryRecovery = null;
           }
         }),
       );
@@ -1819,11 +2102,28 @@ const make = Effect.gen(function* () {
         }),
       );
 
-      // Kick off any pending events recovered on startup.
+      // Kick off any pending or stuck processing events recovered on startup.
       const pendingProjects = yield* inboxService
         .listProjectsWithPending()
         .pipe(Effect.orElseSucceed(() => []));
-      for (const projectId of pendingProjects) {
+      const processingProjects = yield* inboxService
+        .listProjectsWithProcessingBatches()
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const projectId of processingProjects) {
+        const dbProcessingBatchIds = yield* inboxService
+          .listProcessingBatchIds(projectId)
+          .pipe(Effect.orElseSucceed(() => []));
+        for (const batchId of dbProcessingBatchIds) {
+          trackStuckBatchId(projectId, batchId);
+        }
+      }
+      const startupDrainProjects = new Set<ProjectId>([...pendingProjects, ...processingProjects]);
+      for (const [projectId, batches] of stuckBatchIds) {
+        if (batches.size > 0) {
+          startupDrainProjects.add(projectId);
+        }
+      }
+      for (const projectId of startupDrainProjects) {
         yield* scheduleDrain(projectId, 50);
       }
 
@@ -1839,49 +2139,144 @@ const make = Effect.gen(function* () {
         Stream.runForEach(boardService.events, handleBoardEvent).pipe(Effect.ignoreCause),
       );
 
-      // 2b. Crash recovery: reclaim expired leases first so stale workers are never woken during replay,
-      // and retry with backoff if receipt or storage lookups fail transiently.
+      // 2b. Single-flight wakeable worker-delivery recovery loop: runs immediately on startup
+      // (after reclaiming expired leases) and stays parked until woken by live post_created
+      // routing failures, retrying with bounded exponential backoff until resolved.
+      const runWorkerDeliveryRecoveryPass = Effect.fn(
+        "ProjectHubRuntime.runWorkerDeliveryRecoveryPass",
+      )(function* () {
+        const interruptedResult = yield* inboxService.listInterruptedWorkerDeliveries().pipe(
+          Effect.map((markers) => ({ ok: true as const, markers })),
+          Effect.catch((error) =>
+            Effect.logWarning("ProjectHub worker-delivery listing failed", {
+              error: String(error),
+            }).pipe(Effect.as({ ok: false as const })),
+          ),
+        );
+        let needsRetry = !interruptedResult.ok;
+        const handledKeys = new Set<string>();
+        if (interruptedResult.ok) {
+          const groups = new Map<
+            string,
+            {
+              readonly projectId: ProjectId;
+              readonly postId: string;
+              readonly workerThreadIds: Array<ThreadId>;
+            }
+          >();
+          for (const marker of interruptedResult.markers) {
+            const key = taskCommentKey(marker.projectId, marker.postId);
+            let group = groups.get(key);
+            if (group === undefined) {
+              group = {
+                projectId: marker.projectId,
+                postId: marker.postId,
+                workerThreadIds: [],
+              };
+              groups.set(key, group);
+            }
+            if (!group.workerThreadIds.includes(marker.workerThreadId)) {
+              group.workerThreadIds.push(marker.workerThreadId);
+            }
+          }
+
+          for (const [key, group] of groups) {
+            if (inFlightTaskComments.has(key)) {
+              handledKeys.add(key);
+              continue;
+            }
+            handledKeys.add(key);
+            const recovered = yield* recoverInterruptedWorkerDeliveryGroup(group).pipe(
+              Effect.catchCause(() =>
+                Effect.succeed({
+                  enqueuedPriority: null as number | null,
+                  needsRetry: true,
+                }),
+              ),
+            );
+            if (recovered.enqueuedPriority !== null) {
+              yield* scheduleDrain(group.projectId, recovered.enqueuedPriority);
+            }
+            if (recovered.needsRetry) {
+              needsRetry = true;
+            } else {
+              pendingLiveTaskCommentRetries.delete(key);
+            }
+          }
+
+          for (const [key, entry] of Array.from(pendingLiveTaskCommentRetries.entries())) {
+            if (handledKeys.has(key) || inFlightTaskComments.has(key)) {
+              continue;
+            }
+            const routed = yield* routeUserTaskComment({
+              projectId: entry.projectId,
+              post: entry.post,
+            }).pipe(
+              Effect.catchCause(() =>
+                Effect.succeed({
+                  enqueuedPriority: null as number | null,
+                  needsRetry: true,
+                }),
+              ),
+            );
+            if (routed.enqueuedPriority !== null) {
+              yield* scheduleDrain(entry.projectId, routed.enqueuedPriority);
+            }
+            if (routed.needsRetry === true) {
+              needsRetry = true;
+            } else {
+              pendingLiveTaskCommentRetries.delete(key);
+            }
+          }
+        }
+        return needsRetry;
+      });
+
       yield* forkParked(
         Effect.gen(function* () {
           yield* boardService.sweepExpiredLeases().pipe(Effect.ignore);
           let retryAttempt = 0;
+          let firstPass = true;
           while (true) {
-            const interruptedResult = yield* inboxService.listInterruptedWorkerDeliveries().pipe(
-              Effect.map((markers) => ({ ok: true as const, markers })),
-              Effect.catch((error) =>
-                Effect.logWarning("ProjectHub startup worker-delivery listing failed", {
-                  error: String(error),
-                }).pipe(Effect.as({ ok: false as const })),
-              ),
-            );
-            let needsRetry = !interruptedResult.ok;
-            if (interruptedResult.ok) {
-              for (const marker of interruptedResult.markers) {
-                const recovered = yield* recoverInterruptedWorkerDelivery(marker).pipe(
-                  Effect.catchCause(() =>
-                    Effect.succeed({
-                      enqueuedPriority: null as number | null,
-                      needsRetry: true,
-                    }),
-                  ),
+            if (!firstPass) {
+              if (retryAttempt > 0) {
+                const retryDelayMs = Math.min(
+                  RECONCILE_RETRY_BASE_MS * 2 ** (retryAttempt - 1),
+                  RECONCILE_RETRY_MAX_MS,
                 );
-                if (recovered.enqueuedPriority !== null) {
-                  yield* scheduleDrain(marker.projectId, recovered.enqueuedPriority);
+                yield* Effect.sleep(Duration.millis(retryDelayMs));
+              } else {
+                if (!workerRecoveryRequested) {
+                  const wake = yield* Deferred.make<void>();
+                  workerRecoveryWake = wake;
+                  if (!workerRecoveryRequested) {
+                    yield* Deferred.await(wake).pipe(
+                      Effect.ensuring(
+                        Effect.sync(() => {
+                          if (workerRecoveryWake === wake) {
+                            workerRecoveryWake = null;
+                          }
+                        }),
+                      ),
+                    );
+                  } else {
+                    workerRecoveryWake = null;
+                  }
                 }
-                if (recovered.needsRetry) {
-                  needsRetry = true;
-                }
+                workerRecoveryRequested = false;
+                retryAttempt = 1;
+                yield* Effect.sleep(Duration.millis(RECONCILE_RETRY_BASE_MS));
               }
             }
-            if (!needsRetry) {
-              return;
+            firstPass = false;
+            workerRecoveryRequested = false;
+
+            const passNeedsRetry = yield* runWorkerDeliveryRecoveryPass();
+            if (passNeedsRetry) {
+              retryAttempt = retryAttempt === 0 ? 1 : retryAttempt + 1;
+            } else {
+              retryAttempt = 0;
             }
-            retryAttempt += 1;
-            const retryDelayMs = Math.min(
-              RECONCILE_RETRY_BASE_MS * 2 ** (retryAttempt - 1),
-              RECONCILE_RETRY_MAX_MS,
-            );
-            yield* Effect.sleep(Duration.millis(retryDelayMs));
           }
         }).pipe(Effect.ignoreCause),
       );
