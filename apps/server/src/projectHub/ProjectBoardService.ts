@@ -1,0 +1,1260 @@
+import {
+  type ProjectBoardAuthorKind,
+  type ProjectBoardChannel,
+  type ProjectBoardClaimResult,
+  type ProjectBoardPost,
+  type ProjectBoardPostKind,
+  type ProjectBoardTask,
+  type ProjectBoardTaskStatus,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
+import {
+  ProjectHubClaimLostError,
+  ProjectHubConflictError,
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+  ProjectHubValidationError,
+} from "./ProjectHubErrors.ts";
+import {
+  decodeJson,
+  encodeJson,
+  isoFromEpochMs,
+  makeUuidGenerator,
+  nowEpochMs,
+  nowIso,
+  parseIsoEpochMs,
+} from "./projectHubUtils.ts";
+
+const CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const DEFAULT_LEASE_MS = 10 * 60_000;
+const MIN_LEASE_MS = 1;
+const MAX_LEASE_MS = 60 * 60_000;
+
+const DEFAULT_CHANNELS: ReadonlyArray<{ readonly name: string; readonly description: string }> = [
+  { name: "general", description: "Project-wide updates, announcements, and discussions" },
+  { name: "tasks", description: "Structured work queue, task claims, and handoffs" },
+  { name: "decisions", description: "Architectural decisions and trade-off discussions" },
+  { name: "reviews", description: "Code reviews, verification notes, and sign-offs" },
+];
+
+export type ProjectBoardDomainEvent =
+  | { readonly type: "task_ready"; readonly projectId: ProjectId; readonly task: ProjectBoardTask }
+  | {
+      readonly type: "task_completed";
+      readonly projectId: ProjectId;
+      readonly task: ProjectBoardTask;
+      readonly unblockedTasks: ReadonlyArray<ProjectBoardTask>;
+    }
+  | { readonly type: "task_failed"; readonly projectId: ProjectId; readonly task: ProjectBoardTask }
+  | {
+      readonly type: "task_blocked";
+      readonly projectId: ProjectId;
+      readonly task: ProjectBoardTask;
+    }
+  | {
+      readonly type: "lease_expired";
+      readonly projectId: ProjectId;
+      readonly task: ProjectBoardTask;
+      readonly previousThreadId: ThreadId | null;
+    }
+  | {
+      readonly type: "post_created";
+      readonly projectId: ProjectId;
+      readonly post: ProjectBoardPost;
+    };
+
+interface ChannelRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly name: string;
+  readonly description: string;
+  readonly created_at: string;
+}
+
+interface TaskRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly channel_id: string;
+  readonly seq: number;
+  readonly title: string;
+  readonly description: string;
+  readonly status: ProjectBoardTaskStatus;
+  readonly priority: number;
+  readonly labels_json: string;
+  readonly claimed_by_thread_id: string | null;
+  readonly lease_token: string | null;
+  readonly lease_expires_at: string | null;
+  readonly result_summary: string | null;
+  readonly result_artifact_ids_json: string;
+  readonly linked_pr_url: string | null;
+  readonly linked_branch: string | null;
+  readonly created_by_thread_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+  readonly completed_at: string | null;
+}
+
+interface PostRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly channel_id: string;
+  readonly task_id: string | null;
+  readonly author_kind: ProjectBoardAuthorKind;
+  readonly author_thread_id: string | null;
+  readonly author_label: string;
+  readonly kind: ProjectBoardPostKind;
+  readonly body: string;
+  readonly artifact_ids_json: string;
+  readonly mentions_json: string;
+  readonly created_at: string;
+}
+
+const decodeChannel = (row: ChannelRow): ProjectBoardChannel => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  name: row.name,
+  description: row.description,
+  createdAt: row.created_at,
+});
+
+const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoardTask => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  channelId: row.channel_id,
+  seq: Number(row.seq),
+  title: row.title,
+  description: row.description,
+  status: row.status,
+  priority: Number(row.priority),
+  labels: decodeJson<ReadonlyArray<string>>(row.labels_json),
+  dependsOn,
+  claimedByThreadId: row.claimed_by_thread_id as ThreadId | null,
+  leaseExpiresAt: row.lease_expires_at,
+  resultSummary: row.result_summary,
+  resultArtifactIds: decodeJson<ReadonlyArray<string>>(row.result_artifact_ids_json),
+  linkedPrUrl: row.linked_pr_url,
+  linkedBranch: row.linked_branch,
+  createdByThreadId: row.created_by_thread_id as ThreadId | null,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+  completedAt: row.completed_at,
+});
+
+const decodePost = (row: PostRow): ProjectBoardPost => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  channelId: row.channel_id,
+  taskId: row.task_id,
+  authorKind: row.author_kind,
+  authorThreadId: row.author_thread_id as ThreadId | null,
+  authorLabel: row.author_label,
+  kind: row.kind,
+  body: row.body,
+  artifactIds: decodeJson<ReadonlyArray<string>>(row.artifact_ids_json),
+  mentions: decodeJson<ReadonlyArray<string>>(row.mentions_json),
+  createdAt: row.created_at,
+});
+
+const extractMentions = (body: string, explicit?: ReadonlyArray<string>): ReadonlyArray<string> => {
+  const found = new Set<string>(
+    (explicit ?? []).map((m) => m.trim().replace(/^@/, "")).filter(Boolean),
+  );
+  const pattern = /(?:^|[\s(])@([a-zA-Z0-9._:-]+)/g;
+  for (const match of body.matchAll(pattern)) {
+    const token = match[1];
+    if (token !== undefined && token.length > 0) found.add(token);
+  }
+  return Array.from(found);
+};
+
+const clampLeaseMs = (leaseMs?: number): number =>
+  Math.max(MIN_LEASE_MS, Math.min(leaseMs ?? DEFAULT_LEASE_MS, MAX_LEASE_MS));
+
+export class ProjectBoardService extends Context.Service<
+  ProjectBoardService,
+  {
+    readonly events: Stream.Stream<ProjectBoardDomainEvent>;
+    readonly seedDefaultChannels: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardChannel>, ProjectHubStorageError>;
+    readonly listChannels: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardChannel>, ProjectHubStorageError>;
+    readonly createChannel: (input: {
+      readonly projectId: ProjectId;
+      readonly name: string;
+      readonly description?: string | undefined;
+    }) => Effect.Effect<
+      ProjectBoardChannel,
+      ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
+    >;
+    readonly post: (input: {
+      readonly projectId: ProjectId;
+      readonly channelId?: string | undefined;
+      readonly channelName?: string | undefined;
+      readonly taskId?: string | null | undefined;
+      readonly authorKind: ProjectBoardAuthorKind;
+      readonly authorThreadId?: ThreadId | null | undefined;
+      readonly authorLabel: string;
+      readonly kind?: ProjectBoardPostKind | undefined;
+      readonly body: string;
+      readonly artifactIds?: ReadonlyArray<string> | undefined;
+      readonly mentions?: ReadonlyArray<string> | undefined;
+    }) => Effect.Effect<ProjectBoardPost, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly listPosts: (
+      projectId: ProjectId,
+      options?: {
+        readonly channelId?: string | undefined;
+        readonly taskId?: string | undefined;
+        readonly limit?: number | undefined;
+      },
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardPost>, ProjectHubStorageError>;
+    readonly createTask: (input: {
+      readonly projectId: ProjectId;
+      readonly channelName?: string | undefined;
+      readonly title: string;
+      readonly description?: string | undefined;
+      readonly priority?: number | undefined;
+      readonly labels?: ReadonlyArray<string> | undefined;
+      readonly dependsOn?: ReadonlyArray<string> | undefined;
+      readonly createdByThreadId?: ThreadId | null | undefined;
+    }) => Effect.Effect<
+      ProjectBoardTask,
+      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+    >;
+    readonly listTasks: (
+      projectId: ProjectId,
+      options?: {
+        readonly status?: ProjectBoardTaskStatus | undefined;
+        readonly label?: string | undefined;
+        readonly channelId?: string | undefined;
+      },
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
+    readonly getTask: (
+      projectId: ProjectId,
+      taskId: string,
+    ) => Effect.Effect<ProjectBoardTask, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly updateTask: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId: string;
+      readonly title?: string | undefined;
+      readonly description?: string | undefined;
+      readonly status?: ProjectBoardTaskStatus | undefined;
+      readonly priority?: number | undefined;
+      readonly labels?: ReadonlyArray<string> | undefined;
+      readonly linkedPrUrl?: string | null | undefined;
+      readonly linkedBranch?: string | null | undefined;
+      readonly leaseToken?: string | undefined;
+    }) => Effect.Effect<
+      ProjectBoardTask,
+      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+    >;
+    readonly claimTask: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId?: string | undefined;
+      readonly labels?: ReadonlyArray<string> | undefined;
+      readonly claimedByThreadId?: ThreadId | null | undefined;
+      readonly leaseMs?: number | undefined;
+    }) => Effect.Effect<
+      ProjectBoardClaimResult | null,
+      ProjectHubNotFoundError | ProjectHubConflictError | ProjectHubStorageError
+    >;
+    readonly renewLease: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId: string;
+      readonly leaseToken: string;
+      readonly leaseMs?: number | undefined;
+    }) => Effect.Effect<
+      ProjectBoardClaimResult,
+      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+    >;
+    readonly releaseLease: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId: string;
+      readonly leaseToken?: string | undefined;
+      readonly force?: boolean | undefined;
+    }) => Effect.Effect<
+      ProjectBoardTask,
+      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+    >;
+    readonly completeTask: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId: string;
+      readonly leaseToken?: string | undefined;
+      readonly force?: boolean | undefined;
+      readonly resultSummary?: string | undefined;
+      readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
+      readonly linkedPrUrl?: string | null | undefined;
+      readonly linkedBranch?: string | null | undefined;
+    }) => Effect.Effect<
+      {
+        readonly task: ProjectBoardTask;
+        readonly unblockedTasks: ReadonlyArray<ProjectBoardTask>;
+      },
+      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+    >;
+    readonly failTask: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId: string;
+      readonly leaseToken?: string | undefined;
+      readonly force?: boolean | undefined;
+      readonly resultSummary?: string | undefined;
+      readonly blocked?: boolean | undefined;
+    }) => Effect.Effect<
+      ProjectBoardTask,
+      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+    >;
+    readonly sweepExpiredLeases: (
+      nowIso?: string | undefined,
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
+  }
+>()("t3/projectHub/ProjectBoardService") {}
+
+const make = Effect.gen(function* () {
+  const db = yield* ProjectHubDb.ProjectHubDb;
+  const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const eventPubSub = yield* PubSub.unbounded<ProjectBoardDomainEvent>();
+  const nextUuid = yield* makeUuidGenerator;
+
+  const emitEvent = (event: ProjectBoardDomainEvent) =>
+    PubSub.publish(eventPubSub, event).pipe(Effect.asVoid);
+
+  const loadDepsMap = Effect.fn("ProjectBoardService.loadDepsMap")(function* (
+    taskIds: ReadonlyArray<string>,
+  ) {
+    const map = new Map<string, string[]>();
+    if (taskIds.length === 0) return map;
+    const rows = yield* db.sql<{
+      readonly task_id: string;
+      readonly depends_on_task_id: string;
+    }>`SELECT task_id, depends_on_task_id FROM hub_task_deps`;
+    const idSet = new Set(taskIds);
+    for (const row of rows) {
+      if (!idSet.has(row.task_id)) continue;
+      const list = map.get(row.task_id) ?? [];
+      list.push(row.depends_on_task_id);
+      map.set(row.task_id, list);
+    }
+    return map;
+  });
+
+  const hydrateTaskRow = Effect.fn("ProjectBoardService.hydrateTaskRow")(function* (row: TaskRow) {
+    const deps = yield* db.sql<{ readonly depends_on_task_id: string }>`
+      SELECT depends_on_task_id FROM hub_task_deps WHERE task_id = ${row.id}
+    `;
+    return decodeTask(
+      row,
+      deps.map((d) => d.depends_on_task_id),
+    );
+  });
+
+  const listChannels: ProjectBoardService["Service"]["listChannels"] = Effect.fn(
+    "ProjectBoardService.listChannels",
+  )(function* (projectId) {
+    const rows = yield* db.sql<ChannelRow>`
+      SELECT * FROM hub_channels WHERE project_id = ${projectId} ORDER BY created_at ASC, name ASC
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.listChannels", cause }),
+      ),
+    );
+    return rows.map(decodeChannel);
+  });
+
+  const seedDefaultChannels: ProjectBoardService["Service"]["seedDefaultChannels"] = Effect.fn(
+    "ProjectBoardService.seedDefaultChannels",
+  )(function* (projectId) {
+    const now = yield* nowIso;
+    for (const def of DEFAULT_CHANNELS) {
+      const id = yield* nextUuid();
+      yield* db.sql`
+        INSERT OR IGNORE INTO hub_channels (id, project_id, name, description, created_at)
+        VALUES (${id}, ${projectId}, ${def.name}, ${def.description}, ${now})
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.seedChannels", cause }),
+        ),
+      );
+    }
+    return yield* listChannels(projectId);
+  });
+
+  const resolveChannel = Effect.fn("ProjectBoardService.resolveChannel")(function* (
+    projectId: ProjectId,
+    options: { readonly channelId?: string; readonly channelName?: string },
+  ) {
+    if (options.channelId !== undefined) {
+      const rows = yield* db.sql<ChannelRow>`
+        SELECT * FROM hub_channels
+        WHERE project_id = ${projectId} AND id = ${options.channelId}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.resolveChannel", cause }),
+        ),
+      );
+      const found = rows[0];
+      if (found === undefined) {
+        return yield* new ProjectHubNotFoundError({
+          entity: "BoardChannel",
+          id: options.channelId,
+        });
+      }
+      return decodeChannel(found);
+    }
+
+    const targetName = (options.channelName ?? "general").trim().toLowerCase();
+    let rows = yield* db.sql<ChannelRow>`
+      SELECT * FROM hub_channels
+      WHERE project_id = ${projectId} AND name = ${targetName}
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.resolveChannelByName", cause }),
+      ),
+    );
+    if (rows[0] === undefined && DEFAULT_CHANNELS.some((c) => c.name === targetName)) {
+      yield* seedDefaultChannels(projectId);
+      rows = yield* db.sql<ChannelRow>`
+        SELECT * FROM hub_channels
+        WHERE project_id = ${projectId} AND name = ${targetName}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "board.resolveChannelAfterSeed", cause }),
+        ),
+      );
+    }
+    const found = rows[0];
+    if (found === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardChannel", id: targetName });
+    }
+    return decodeChannel(found);
+  });
+
+  const createChannel: ProjectBoardService["Service"]["createChannel"] = Effect.fn(
+    "ProjectBoardService.createChannel",
+  )(function* (input) {
+    const name = input.name.trim().toLowerCase();
+    if (!CHANNEL_NAME_PATTERN.test(name)) {
+      return yield* new ProjectHubValidationError({
+        field: "name",
+        reason: "must match /^[a-z0-9][a-z0-9_-]{0,47}$/",
+      });
+    }
+    const existing = yield* db.sql<ChannelRow>`
+      SELECT * FROM hub_channels WHERE project_id = ${input.projectId} AND name = ${name} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.createChannel.check", cause }),
+      ),
+    );
+    if (existing[0] !== undefined) {
+      return yield* new ProjectHubConflictError({
+        entity: "BoardChannel",
+        id: name,
+        reason: "channel already exists",
+      });
+    }
+    const now = yield* nowIso;
+    const id = yield* nextUuid();
+    const description = input.description ?? "";
+    yield* db.sql`
+      INSERT INTO hub_channels (id, project_id, name, description, created_at)
+      VALUES (${id}, ${input.projectId}, ${name}, ${description}, ${now})
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.createChannel.insert", cause }),
+      ),
+    );
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return { id, projectId: input.projectId, name, description, createdAt: now };
+  });
+
+  const post: ProjectBoardService["Service"]["post"] = Effect.fn("ProjectBoardService.post")(
+    function* (input) {
+      let channelId = input.channelId;
+      if (channelId === undefined && input.taskId != null) {
+        const taskRows = yield* db.sql<TaskRow>`
+          SELECT * FROM hub_tasks
+          WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "board.post.taskLookup", cause }),
+          ),
+        );
+        const taskRow = taskRows[0];
+        if (taskRow === undefined) {
+          return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+        }
+        channelId = taskRow.channel_id;
+      }
+
+      const channel = yield* resolveChannel(input.projectId, {
+        ...(channelId === undefined ? {} : { channelId }),
+        ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+      });
+
+      const id = yield* nextUuid();
+      const now = yield* nowIso;
+      const kind = input.kind ?? "note";
+      const artifactIds = Array.from(new Set(input.artifactIds ?? []));
+      const mentions = extractMentions(input.body, input.mentions);
+      const taskId = input.taskId ?? null;
+      const authorThreadId = input.authorThreadId ?? null;
+
+      yield* db.sql`
+        INSERT INTO hub_posts (
+          id,
+          project_id,
+          channel_id,
+          task_id,
+          author_kind,
+          author_thread_id,
+          author_label,
+          kind,
+          body,
+          artifact_ids_json,
+          mentions_json,
+          created_at
+        ) VALUES (
+          ${id},
+          ${input.projectId},
+          ${channel.id},
+          ${taskId},
+          ${input.authorKind},
+          ${authorThreadId},
+          ${input.authorLabel},
+          ${kind},
+          ${input.body},
+          ${encodeJson(artifactIds)},
+          ${encodeJson(mentions)},
+          ${now}
+        )
+      `.pipe(
+        Effect.mapError((cause) => new ProjectHubStorageError({ operation: "board.post", cause })),
+      );
+
+      const created: ProjectBoardPost = {
+        id,
+        projectId: input.projectId,
+        channelId: channel.id,
+        taskId,
+        authorKind: input.authorKind,
+        authorThreadId,
+        authorLabel: input.authorLabel,
+        kind,
+        body: input.body,
+        artifactIds,
+        mentions,
+        createdAt: now,
+      };
+      yield* emitEvent({ type: "post_created", projectId: input.projectId, post: created });
+      yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+      return created;
+    },
+  );
+
+  const listPosts: ProjectBoardService["Service"]["listPosts"] = Effect.fn(
+    "ProjectBoardService.listPosts",
+  )(function* (projectId, options) {
+    const limit = Math.max(1, Math.min(options?.limit ?? 50, 200));
+    const rows =
+      options?.taskId !== undefined
+        ? yield* db.sql<PostRow>`
+            SELECT * FROM hub_posts
+            WHERE project_id = ${projectId} AND task_id = ${options.taskId}
+            ORDER BY created_at ASC
+            LIMIT ${limit}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
+            ),
+          )
+        : options?.channelId !== undefined
+          ? yield* db.sql<PostRow>`
+              SELECT * FROM hub_posts
+              WHERE project_id = ${projectId} AND channel_id = ${options.channelId}
+              ORDER BY created_at DESC
+              LIMIT ${limit}
+            `.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({ operation: "board.listPosts.channel", cause }),
+              ),
+            )
+          : yield* db.sql<PostRow>`
+              SELECT * FROM hub_posts
+              WHERE project_id = ${projectId}
+              ORDER BY created_at DESC
+              LIMIT ${limit}
+            `.pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "board.listPosts", cause }),
+              ),
+            );
+    return rows.map(decodePost);
+  });
+
+  const getTask: ProjectBoardService["Service"]["getTask"] = Effect.fn(
+    "ProjectBoardService.getTask",
+  )(function* (projectId, taskId) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${projectId} AND id = ${taskId} LIMIT 1
+    `.pipe(
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "board.getTask", cause })),
+    );
+    const row = rows[0];
+    if (row === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: taskId });
+    }
+    return yield* hydrateTaskRow(row).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.getTask.deps", cause }),
+      ),
+    );
+  });
+
+  const listTasks: ProjectBoardService["Service"]["listTasks"] = Effect.fn(
+    "ProjectBoardService.listTasks",
+  )(function* (projectId, options) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks
+      WHERE project_id = ${projectId}
+      ORDER BY priority ASC, seq ASC
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.listTasks", cause }),
+      ),
+    );
+    const depsMap = yield* loadDepsMap(rows.map((r) => r.id)).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.listTasks.deps", cause }),
+      ),
+    );
+    return rows
+      .map((row) => decodeTask(row, depsMap.get(row.id) ?? []))
+      .filter((task) => {
+        if (options?.status !== undefined && task.status !== options.status) return false;
+        if (options?.channelId !== undefined && task.channelId !== options.channelId) return false;
+        if (options?.label !== undefined && !task.labels.includes(options.label)) return false;
+        return true;
+      });
+  });
+
+  const createTask: ProjectBoardService["Service"]["createTask"] = Effect.fn(
+    "ProjectBoardService.createTask",
+  )(function* (input) {
+    const channel = yield* resolveChannel(input.projectId, {
+      channelName: input.channelName ?? "tasks",
+    });
+    const dependsOn = Array.from(new Set(input.dependsOn ?? []));
+    const depRows = new Map<string, TaskRow>();
+    for (const depId of dependsOn) {
+      const found = yield* db.sql<TaskRow>`
+        SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${depId} LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.createTask.dep", cause }),
+        ),
+      );
+      if (found[0] === undefined) {
+        return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: depId });
+      }
+      depRows.set(depId, found[0]);
+    }
+
+    const hasIncompleteDep = dependsOn.some((depId) => depRows.get(depId)?.status !== "completed");
+    const status: ProjectBoardTaskStatus = hasIncompleteDep ? "waiting" : "ready";
+    const id = yield* nextUuid();
+    const now = yield* nowIso;
+    const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
+    const labels = Array.from(new Set((input.labels ?? []).map((l) => l.trim()).filter(Boolean)));
+    const description = input.description ?? "";
+    const createdByThreadId = input.createdByThreadId ?? null;
+
+    const seq = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const seqRows = yield* db.sql<{ readonly next_seq: number }>`
+            SELECT COALESCE(MAX(seq), 0) + 1 AS next_seq
+            FROM hub_tasks
+            WHERE project_id = ${input.projectId}
+          `;
+          const nextSeq = Number(seqRows[0]?.next_seq ?? 1);
+          yield* db.sql`
+            INSERT INTO hub_tasks (
+              id,
+              project_id,
+              channel_id,
+              seq,
+              title,
+              description,
+              status,
+              priority,
+              labels_json,
+              created_by_thread_id,
+              created_at,
+              updated_at
+            ) VALUES (
+              ${id},
+              ${input.projectId},
+              ${channel.id},
+              ${nextSeq},
+              ${input.title},
+              ${description},
+              ${status},
+              ${priority},
+              ${encodeJson(labels)},
+              ${createdByThreadId},
+              ${now},
+              ${now}
+            )
+          `;
+          for (const depId of dependsOn) {
+            yield* db.sql`
+              INSERT INTO hub_task_deps (task_id, depends_on_task_id)
+              VALUES (${id}, ${depId})
+            `;
+          }
+          return nextSeq;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.createTaskTx", cause }),
+        ),
+      );
+
+    const task: ProjectBoardTask = {
+      id,
+      projectId: input.projectId,
+      channelId: channel.id,
+      seq,
+      title: input.title,
+      description,
+      status,
+      priority,
+      labels,
+      dependsOn,
+      claimedByThreadId: null,
+      leaseExpiresAt: null,
+      resultSummary: null,
+      resultArtifactIds: [],
+      linkedPrUrl: null,
+      linkedBranch: null,
+      createdByThreadId,
+      createdAt: now,
+      updatedAt: now,
+      completedAt: null,
+    };
+
+    if (status === "ready") {
+      yield* emitEvent({ type: "task_ready", projectId: input.projectId, task });
+    }
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return task;
+  });
+
+  const assertLeaseValid = (row: TaskRow, leaseToken: string | undefined, nowMs: number) => {
+    if (leaseToken === undefined || row.lease_token !== leaseToken) {
+      return Effect.fail(
+        new ProjectHubClaimLostError({
+          taskId: row.id,
+          reason: "lease token does not match the active claim",
+        }),
+      );
+    }
+    const expiresMs = row.lease_expires_at === null ? null : parseIsoEpochMs(row.lease_expires_at);
+    if (expiresMs !== null && expiresMs <= nowMs) {
+      return Effect.fail(
+        new ProjectHubClaimLostError({
+          taskId: row.id,
+          reason: "lease has already expired",
+        }),
+      );
+    }
+    return Effect.void;
+  };
+
+  const updateTask: ProjectBoardService["Service"]["updateTask"] = Effect.fn(
+    "ProjectBoardService.updateTask",
+  )(function* (input) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.updateTask.lookup", cause }),
+      ),
+    );
+    const existing = rows[0];
+    if (existing === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+    }
+    const nowMs = yield* nowEpochMs;
+    if (input.leaseToken !== undefined) {
+      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    }
+    const nextTitle = input.title ?? existing.title;
+    const nextDescription = input.description ?? existing.description;
+    const nextStatus = input.status ?? existing.status;
+    const nextPriority = input.priority ?? Number(existing.priority);
+    const nextLabels =
+      input.labels === undefined
+        ? decodeJson<ReadonlyArray<string>>(existing.labels_json)
+        : Array.from(new Set(input.labels.map((l) => l.trim()).filter(Boolean)));
+    const nextLinkedPrUrl =
+      input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
+    const nextLinkedBranch =
+      input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
+    const clearLease = nextStatus !== "claimed";
+    const currentIso = isoFromEpochMs(nowMs);
+
+    yield* db.sql`
+      UPDATE hub_tasks SET
+        title = ${nextTitle},
+        description = ${nextDescription},
+        status = ${nextStatus},
+        priority = ${nextPriority},
+        labels_json = ${encodeJson(nextLabels)},
+        linked_pr_url = ${nextLinkedPrUrl},
+        linked_branch = ${nextLinkedBranch},
+        claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
+        lease_token = ${clearLease ? null : existing.lease_token},
+        lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+        updated_at = ${currentIso}
+      WHERE id = ${existing.id}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.updateTask.save", cause }),
+      ),
+    );
+
+    const updated = yield* getTask(input.projectId, existing.id);
+    if (nextStatus === "blocked" && existing.status !== "blocked") {
+      yield* emitEvent({ type: "task_blocked", projectId: input.projectId, task: updated });
+    }
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return updated;
+  });
+
+  const claimTask: ProjectBoardService["Service"]["claimTask"] = Effect.fn(
+    "ProjectBoardService.claimTask",
+  )(function* (input) {
+    const leaseMs = clampLeaseMs(input.leaseMs);
+    const nowMs = yield* nowEpochMs;
+    const currentIso = isoFromEpochMs(nowMs);
+    const leaseExpiresAt = isoFromEpochMs(nowMs + leaseMs);
+    const leaseToken = yield* nextUuid();
+    const claimedByThreadId = input.claimedByThreadId ?? null;
+
+    const claimed = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          let target: TaskRow | undefined;
+          if (input.taskId !== undefined) {
+            const rows = yield* db.sql<TaskRow>`
+              SELECT * FROM hub_tasks
+              WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+              LIMIT 1
+            `;
+            target = rows[0];
+            if (target === undefined) {
+              return { _tag: "not_found" as const };
+            }
+            if (target.status !== "ready") {
+              return { _tag: "conflict" as const, status: target.status };
+            }
+          } else {
+            const rows = yield* db.sql<TaskRow>`
+              SELECT * FROM hub_tasks
+              WHERE project_id = ${input.projectId} AND status = 'ready'
+              ORDER BY priority ASC, seq ASC
+            `;
+            const requiredLabels = input.labels ?? [];
+            target = rows.find((candidate) => {
+              if (requiredLabels.length === 0) return true;
+              const candidateLabels = decodeJson<ReadonlyArray<string>>(candidate.labels_json);
+              return requiredLabels.every((label) => candidateLabels.includes(label));
+            });
+            if (target === undefined) {
+              return { _tag: "none" as const };
+            }
+          }
+
+          const updatedRows = yield* db.sql<TaskRow>`
+            UPDATE hub_tasks SET
+              status = 'claimed',
+              claimed_by_thread_id = ${claimedByThreadId},
+              lease_token = ${leaseToken},
+              lease_expires_at = ${leaseExpiresAt},
+              updated_at = ${currentIso}
+            WHERE id = ${target.id} AND status = 'ready'
+            RETURNING *
+          `;
+          const row = updatedRows[0];
+          if (row === undefined) {
+            return { _tag: "conflict" as const, status: "claimed" as const };
+          }
+          const task = yield* hydrateTaskRow(row);
+          return { _tag: "claimed" as const, task };
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.claimTaskTx", cause }),
+        ),
+      );
+
+    if (claimed._tag === "not_found") {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId ?? "" });
+    }
+    if (claimed._tag === "conflict") {
+      return yield* new ProjectHubConflictError({
+        entity: "BoardTask",
+        id: input.taskId ?? "",
+        reason: `task is '${claimed.status}' and cannot be claimed`,
+      });
+    }
+    if (claimed._tag === "none") {
+      return null;
+    }
+
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return {
+      task: claimed.task,
+      leaseToken,
+      leaseExpiresAt,
+    };
+  });
+
+  const renewLease: ProjectBoardService["Service"]["renewLease"] = Effect.fn(
+    "ProjectBoardService.renewLease",
+  )(function* (input) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.renewLease.lookup", cause }),
+      ),
+    );
+    const existing = rows[0];
+    if (existing === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+    }
+    const nowMs = yield* nowEpochMs;
+    if (existing.status !== "claimed") {
+      return yield* new ProjectHubClaimLostError({
+        taskId: existing.id,
+        reason: `task status is '${existing.status}', not 'claimed'`,
+      });
+    }
+    yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    const leaseExpiresAt = isoFromEpochMs(nowMs + clampLeaseMs(input.leaseMs));
+    const currentIso = isoFromEpochMs(nowMs);
+    yield* db.sql`
+      UPDATE hub_tasks SET lease_expires_at = ${leaseExpiresAt}, updated_at = ${currentIso}
+      WHERE id = ${existing.id} AND lease_token = ${input.leaseToken}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.renewLease.save", cause }),
+      ),
+    );
+    const task = yield* getTask(input.projectId, existing.id);
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return { task, leaseToken: input.leaseToken, leaseExpiresAt };
+  });
+
+  const releaseLease: ProjectBoardService["Service"]["releaseLease"] = Effect.fn(
+    "ProjectBoardService.releaseLease",
+  )(function* (input) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.releaseLease.lookup", cause }),
+      ),
+    );
+    const existing = rows[0];
+    if (existing === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+    }
+    const nowMs = yield* nowEpochMs;
+    if (existing.status === "claimed" && input.force !== true) {
+      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    }
+    const currentIso = isoFromEpochMs(nowMs);
+    yield* db.sql`
+      UPDATE hub_tasks SET
+        status = 'ready',
+        claimed_by_thread_id = NULL,
+        lease_token = NULL,
+        lease_expires_at = NULL,
+        updated_at = ${currentIso}
+      WHERE id = ${existing.id}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.releaseLease.save", cause }),
+      ),
+    );
+    const task = yield* getTask(input.projectId, existing.id);
+    yield* emitEvent({ type: "task_ready", projectId: input.projectId, task });
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return task;
+  });
+
+  const completeTask: ProjectBoardService["Service"]["completeTask"] = Effect.fn(
+    "ProjectBoardService.completeTask",
+  )(function* (input) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.completeTask.lookup", cause }),
+      ),
+    );
+    const existing = rows[0];
+    if (existing === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+    }
+    const nowMs = yield* nowEpochMs;
+    if (existing.status === "claimed" && input.force !== true) {
+      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    }
+    const currentIso = isoFromEpochMs(nowMs);
+    const resultSummary = input.resultSummary ?? existing.result_summary;
+    const resultArtifactIds =
+      input.resultArtifactIds === undefined
+        ? decodeJson<ReadonlyArray<string>>(existing.result_artifact_ids_json)
+        : Array.from(new Set(input.resultArtifactIds));
+    const linkedPrUrl =
+      input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
+    const linkedBranch =
+      input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
+
+    const unblockedIds = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* db.sql`
+            UPDATE hub_tasks SET
+              status = 'completed',
+              claimed_by_thread_id = NULL,
+              lease_token = NULL,
+              lease_expires_at = NULL,
+              result_summary = ${resultSummary},
+              result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
+              linked_pr_url = ${linkedPrUrl},
+              linked_branch = ${linkedBranch},
+              updated_at = ${currentIso},
+              completed_at = ${currentIso}
+            WHERE id = ${existing.id}
+          `;
+
+          const dependentRows = yield* db.sql<{ readonly task_id: string }>`
+            SELECT d.task_id
+            FROM hub_task_deps d
+            INNER JOIN hub_tasks t ON t.id = d.task_id
+            WHERE d.depends_on_task_id = ${existing.id} AND t.status = 'waiting'
+          `;
+          const promoted: string[] = [];
+          for (const dep of dependentRows) {
+            const remaining = yield* db.sql<{ readonly count: number }>`
+              SELECT COUNT(*) AS count
+              FROM hub_task_deps d
+              INNER JOIN hub_tasks parent ON parent.id = d.depends_on_task_id
+              WHERE d.task_id = ${dep.task_id} AND parent.status != 'completed'
+            `;
+            if (Number(remaining[0]?.count ?? 0) === 0) {
+              yield* db.sql`
+                UPDATE hub_tasks SET status = 'ready', updated_at = ${currentIso}
+                WHERE id = ${dep.task_id} AND status = 'waiting'
+              `;
+              promoted.push(dep.task_id);
+            }
+          }
+          return promoted;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.completeTaskTx", cause }),
+        ),
+      );
+
+    const task = yield* getTask(input.projectId, existing.id);
+    const unblockedTasks: ProjectBoardTask[] = [];
+    for (const id of unblockedIds) {
+      unblockedTasks.push(yield* getTask(input.projectId, id));
+    }
+
+    yield* emitEvent({
+      type: "task_completed",
+      projectId: input.projectId,
+      task,
+      unblockedTasks,
+    });
+    for (const unblocked of unblockedTasks) {
+      yield* emitEvent({ type: "task_ready", projectId: input.projectId, task: unblocked });
+    }
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+
+    return { task, unblockedTasks };
+  });
+
+  const failTask: ProjectBoardService["Service"]["failTask"] = Effect.fn(
+    "ProjectBoardService.failTask",
+  )(function* (input) {
+    const rows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.failTask.lookup", cause }),
+      ),
+    );
+    const existing = rows[0];
+    if (existing === undefined) {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+    }
+    const nowMs = yield* nowEpochMs;
+    if (existing.status === "claimed" && input.force !== true) {
+      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    }
+    const nextStatus: ProjectBoardTaskStatus = input.blocked === true ? "blocked" : "failed";
+    const currentIso = isoFromEpochMs(nowMs);
+    yield* db.sql`
+      UPDATE hub_tasks SET
+        status = ${nextStatus},
+        claimed_by_thread_id = NULL,
+        lease_token = NULL,
+        lease_expires_at = NULL,
+        result_summary = ${input.resultSummary ?? existing.result_summary},
+        updated_at = ${currentIso}
+      WHERE id = ${existing.id}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.failTask.save", cause }),
+      ),
+    );
+    const task = yield* getTask(input.projectId, existing.id);
+    yield* emitEvent({
+      type: nextStatus === "blocked" ? "task_blocked" : "task_failed",
+      projectId: input.projectId,
+      task,
+    });
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return task;
+  });
+
+  const sweepExpiredLeases: ProjectBoardService["Service"]["sweepExpiredLeases"] = Effect.fn(
+    "ProjectBoardService.sweepExpiredLeases",
+  )(function* (overrideNowIso) {
+    const currentIso = overrideNowIso ?? (yield* nowIso);
+    const expiredRows = yield* db.sql<TaskRow>`
+      SELECT * FROM hub_tasks
+      WHERE status = 'claimed'
+        AND lease_expires_at IS NOT NULL
+        AND lease_expires_at <= ${currentIso}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.sweepExpiredLeases", cause }),
+      ),
+    );
+
+    const recovered: ProjectBoardTask[] = [];
+    for (const row of expiredRows) {
+      const previousThreadId = row.claimed_by_thread_id as ThreadId | null;
+      const updatedRows = yield* db.sql<TaskRow>`
+        UPDATE hub_tasks SET
+          status = 'ready',
+          claimed_by_thread_id = NULL,
+          lease_token = NULL,
+          lease_expires_at = NULL,
+          updated_at = ${currentIso}
+        WHERE id = ${row.id} AND status = 'claimed' AND lease_token = ${row.lease_token}
+        RETURNING *
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "board.sweepExpiredLeases.update", cause }),
+        ),
+      );
+      const updatedRow = updatedRows[0];
+      if (updatedRow === undefined) continue;
+      const task = yield* hydrateTaskRow(updatedRow).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "board.sweepExpiredLeases.hydrate", cause }),
+        ),
+      );
+      recovered.push(task);
+
+      const postId = yield* nextUuid();
+      yield* db.sql`
+        INSERT INTO hub_posts (
+          id, project_id, channel_id, task_id,
+          author_kind, author_thread_id, author_label, kind, body,
+          artifact_ids_json, mentions_json, created_at
+        ) VALUES (
+          ${postId},
+          ${task.projectId},
+          ${task.channelId},
+          ${task.id},
+          'system',
+          NULL,
+          'System',
+          'system_event',
+          ${`Task #${task.seq} lease expired${previousThreadId ? ` (was claimed by ${previousThreadId})` : ""}; returned to ready queue.`},
+          '[]',
+          '["coordinator"]',
+          ${currentIso}
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "board.sweepExpiredLeases.post", cause }),
+        ),
+      );
+
+      yield* emitEvent({
+        type: "lease_expired",
+        projectId: task.projectId,
+        task,
+        previousThreadId,
+      });
+      yield* configService.notifyChange({ projectId: task.projectId, area: "board" });
+    }
+    return recovered;
+  });
+
+  return ProjectBoardService.of({
+    events: Stream.fromPubSub(eventPubSub),
+    seedDefaultChannels,
+    listChannels,
+    createChannel,
+    post,
+    listPosts,
+    createTask,
+    listTasks,
+    getTask,
+    updateTask,
+    claimTask,
+    renewLease,
+    releaseLease,
+    completeTask,
+    failTask,
+    sweepExpiredLeases,
+  });
+});
+
+export const layer = Layer.effect(ProjectBoardService, make);

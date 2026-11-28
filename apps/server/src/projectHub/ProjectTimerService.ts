@@ -1,0 +1,367 @@
+import {
+  type ProjectHubTimer,
+  type ProjectHubTimerKind,
+  type ProjectHubTimerSchedule,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
+import {
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+  ProjectHubValidationError,
+} from "./ProjectHubErrors.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
+import {
+  decodeJson,
+  encodeJson,
+  isoFromEpochMs,
+  makeUuidGenerator,
+  nowEpochMs,
+  nowIso,
+  parseIsoEpochMs,
+} from "./projectHubUtils.ts";
+
+const TIME_OF_DAY_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
+
+interface TimerRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly kind: ProjectHubTimerKind;
+  readonly title: string;
+  readonly prompt_hint: string;
+  readonly schedule_json: string;
+  readonly cancel_on_event_key: string | null;
+  readonly enabled: number;
+  readonly next_fire_at: string | null;
+  readonly last_fired_at: string | null;
+  readonly created_by_thread_id: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+const decodeRow = (row: TimerRow): ProjectHubTimer => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  kind: row.kind,
+  title: row.title,
+  promptHint: row.prompt_hint,
+  schedule: decodeJson<ProjectHubTimerSchedule>(row.schedule_json),
+  cancelOnEventKey: row.cancel_on_event_key,
+  enabled: row.enabled === 1,
+  nextFireAt: row.next_fire_at,
+  lastFiredAt: row.last_fired_at,
+  createdByThreadId: row.created_by_thread_id as ThreadId | null,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const computeNextFireAt = (
+  schedule: ProjectHubTimerSchedule,
+  fromMs: number,
+): Effect.Effect<string, ProjectHubValidationError> => {
+  switch (schedule.type) {
+    case "once": {
+      const parsed = parseIsoEpochMs(schedule.runAt);
+      if (parsed === null) {
+        return Effect.fail(
+          new ProjectHubValidationError({
+            field: "schedule.runAt",
+            reason: "must be a valid ISO-8601 timestamp",
+          }),
+        );
+      }
+      return Effect.succeed(isoFromEpochMs(parsed));
+    }
+    case "interval": {
+      if (schedule.everyMs < 1_000) {
+        return Effect.fail(
+          new ProjectHubValidationError({
+            field: "schedule.everyMs",
+            reason: "must be at least 1000 ms",
+          }),
+        );
+      }
+      return Effect.succeed(isoFromEpochMs(fromMs + schedule.everyMs));
+    }
+    case "fixed_time": {
+      const match = TIME_OF_DAY_PATTERN.exec(schedule.timeOfDay.trim());
+      if (match === null) {
+        return Effect.fail(
+          new ProjectHubValidationError({
+            field: "schedule.timeOfDay",
+            reason: "must match HH:MM (24-hour)",
+          }),
+        );
+      }
+      const hours = Number(match[1]);
+      const minutes = Number(match[2]);
+      const allowedWeekdays =
+        schedule.weekdays === undefined || schedule.weekdays.length === 0
+          ? null
+          : new Set(schedule.weekdays);
+      const base = DateTime.toPartsUtc(DateTime.makeUnsafe(fromMs));
+      for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
+        const dayStart = DateTime.add(
+          DateTime.makeUnsafe({
+            year: base.year,
+            month: base.month,
+            day: base.day,
+            hours,
+            minutes,
+            seconds: 0,
+            millis: 0,
+          }),
+          { days: dayOffset },
+        );
+        const candidateMs = DateTime.toEpochMillis(dayStart);
+        if (candidateMs <= fromMs) continue;
+        if (
+          allowedWeekdays !== null &&
+          !allowedWeekdays.has(DateTime.getPartUtc(dayStart, "weekDay"))
+        ) {
+          continue;
+        }
+        return Effect.succeed(DateTime.formatIso(dayStart));
+      }
+      return Effect.fail(
+        new ProjectHubValidationError({
+          field: "schedule.weekdays",
+          reason: "must include at least one valid weekday (0..6)",
+        }),
+      );
+    }
+  }
+};
+
+export class ProjectTimerService extends Context.Service<
+  ProjectTimerService,
+  {
+    readonly create: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectHubTimerKind;
+      readonly title: string;
+      readonly promptHint: string;
+      readonly schedule: ProjectHubTimerSchedule;
+      readonly cancelOnEventKey?: string | null | undefined;
+      readonly createdByThreadId?: ThreadId | null | undefined;
+    }) => Effect.Effect<ProjectHubTimer, ProjectHubValidationError | ProjectHubStorageError>;
+    readonly list: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<ProjectHubTimer>, ProjectHubStorageError>;
+    readonly cancel: (
+      projectId: ProjectId,
+      timerId: string,
+    ) => Effect.Effect<void, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly cancelByEventKey: (
+      projectId: ProjectId,
+      eventKey: string,
+    ) => Effect.Effect<number, ProjectHubStorageError>;
+    readonly fireDueTimers: (
+      nowIso?: string | undefined,
+    ) => Effect.Effect<ReadonlyArray<ProjectHubTimer>, ProjectHubStorageError>;
+  }
+>()("t3/projectHub/ProjectTimerService") {}
+
+const make = Effect.gen(function* () {
+  const db = yield* ProjectHubDb.ProjectHubDb;
+  const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const inboxService = yield* ProjectInboxService.ProjectInboxService;
+  const nextUuid = yield* makeUuidGenerator;
+
+  const create: ProjectTimerService["Service"]["create"] = Effect.fn("ProjectTimerService.create")(
+    function* (input) {
+      const nowMs = yield* nowEpochMs;
+      const nextFireAt = yield* computeNextFireAt(input.schedule, nowMs);
+      const id = yield* nextUuid();
+      const currentIso = isoFromEpochMs(nowMs);
+      const cancelOnEventKey = input.cancelOnEventKey ?? null;
+      const createdByThreadId = input.createdByThreadId ?? null;
+
+      yield* db.sql`
+        INSERT INTO hub_timers (
+          id,
+          project_id,
+          kind,
+          title,
+          prompt_hint,
+          schedule_json,
+          cancel_on_event_key,
+          enabled,
+          next_fire_at,
+          last_fired_at,
+          created_by_thread_id,
+          created_at,
+          updated_at
+        ) VALUES (
+          ${id},
+          ${input.projectId},
+          ${input.kind},
+          ${input.title},
+          ${input.promptHint},
+          ${encodeJson(input.schedule)},
+          ${cancelOnEventKey},
+          1,
+          ${nextFireAt},
+          NULL,
+          ${createdByThreadId},
+          ${currentIso},
+          ${currentIso}
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "timer.create", cause }),
+        ),
+      );
+
+      yield* configService.notifyChange({ projectId: input.projectId, area: "timers" });
+      return {
+        id,
+        projectId: input.projectId,
+        kind: input.kind,
+        title: input.title,
+        promptHint: input.promptHint,
+        schedule: input.schedule,
+        cancelOnEventKey,
+        enabled: true,
+        nextFireAt,
+        lastFiredAt: null,
+        createdByThreadId,
+        createdAt: currentIso,
+        updatedAt: currentIso,
+      };
+    },
+  );
+
+  const list: ProjectTimerService["Service"]["list"] = Effect.fn("ProjectTimerService.list")(
+    function* (projectId) {
+      const rows = yield* db.sql<TimerRow>`
+        SELECT * FROM hub_timers
+        WHERE project_id = ${projectId}
+        ORDER BY enabled DESC, next_fire_at ASC
+      `.pipe(
+        Effect.mapError((cause) => new ProjectHubStorageError({ operation: "timer.list", cause })),
+      );
+      return rows.map(decodeRow);
+    },
+  );
+
+  const cancel: ProjectTimerService["Service"]["cancel"] = Effect.fn("ProjectTimerService.cancel")(
+    function* (projectId, timerId) {
+      const currentIso = yield* nowIso;
+      const updated = yield* db.sql<{ readonly id: string }>`
+        UPDATE hub_timers
+        SET enabled = 0, next_fire_at = NULL, updated_at = ${currentIso}
+        WHERE project_id = ${projectId} AND id = ${timerId}
+        RETURNING id
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "timer.cancel", cause }),
+        ),
+      );
+      if (updated.length === 0) {
+        return yield* new ProjectHubNotFoundError({ entity: "ProjectHubTimer", id: timerId });
+      }
+      yield* configService.notifyChange({ projectId, area: "timers" });
+    },
+  );
+
+  const cancelByEventKey: ProjectTimerService["Service"]["cancelByEventKey"] = Effect.fn(
+    "ProjectTimerService.cancelByEventKey",
+  )(function* (projectId, eventKey) {
+    const currentIso = yield* nowIso;
+    const rows = yield* db.sql<{ readonly id: string }>`
+      UPDATE hub_timers
+      SET enabled = 0, next_fire_at = NULL, updated_at = ${currentIso}
+      WHERE project_id = ${projectId} AND enabled = 1 AND cancel_on_event_key = ${eventKey}
+      RETURNING id
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "timer.cancelByEventKey", cause }),
+      ),
+    );
+    if (rows.length > 0) {
+      yield* configService.notifyChange({ projectId, area: "timers" });
+    }
+    return rows.length;
+  });
+
+  const fireDueTimers: ProjectTimerService["Service"]["fireDueTimers"] = Effect.fn(
+    "ProjectTimerService.fireDueTimers",
+  )(function* (overrideNowIso) {
+    const currentIso = overrideNowIso ?? (yield* nowIso);
+    const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
+    const dueRows = yield* db.sql<TimerRow>`
+      SELECT * FROM hub_timers
+      WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ${currentIso}
+      ORDER BY next_fire_at ASC
+    `.pipe(
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "timer.fireDue", cause })),
+    );
+
+    const fired: ProjectHubTimer[] = [];
+    for (const row of dueRows) {
+      const timer = decodeRow(row);
+      const nextAfterFire =
+        timer.schedule.type === "once"
+          ? null
+          : yield* computeNextFireAt(timer.schedule, nowMs).pipe(Effect.orElseSucceed(() => null));
+      const stillEnabled = nextAfterFire !== null;
+
+      yield* db.sql`
+        UPDATE hub_timers
+        SET
+          enabled = ${stillEnabled ? 1 : 0},
+          last_fired_at = ${currentIso},
+          next_fire_at = ${nextAfterFire},
+          updated_at = ${currentIso}
+        WHERE id = ${timer.id}
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "timer.fireDue.update", cause }),
+        ),
+      );
+
+      yield* inboxService.enqueue({
+        projectId: timer.projectId,
+        kind: "timer_fired",
+        sourceType: "timer",
+        sourceId: timer.id,
+        dedupeKey: `timer:${timer.id}:${timer.nextFireAt ?? currentIso}`,
+        priority: timer.kind === "followup" ? 25 : 60,
+        payload: {
+          timerId: timer.id,
+          kind: timer.kind,
+          title: timer.title,
+          promptHint: timer.promptHint,
+        },
+      });
+
+      yield* configService.notifyChange({ projectId: timer.projectId, area: "timers" });
+      fired.push({
+        ...timer,
+        enabled: stillEnabled,
+        lastFiredAt: currentIso,
+        nextFireAt: nextAfterFire,
+        updatedAt: currentIso,
+      });
+    }
+    return fired;
+  });
+
+  return ProjectTimerService.of({
+    create,
+    list,
+    cancel,
+    cancelByEventKey,
+    fireDueTimers,
+  });
+});
+
+export const layer = Layer.effect(ProjectTimerService, make);
