@@ -7,6 +7,7 @@ import { buildProjectThreadStartTurnInput } from "../../lib/projectThreadStartTu
 import { useWorktreeSetup } from "./use-worktree-setup";
 import { worktreeSetupAgentStarted } from "@t3tools/client-runtime/worktree-setup";
 import { AppBar } from "../../components/ui/AppBar";
+import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import {
   StackActions,
   useNavigation,
@@ -181,6 +182,7 @@ type ThreadRouteScreenRouteProps = StaticScreenProps<{
 
 interface ThreadRouteScreenProps extends ThreadRouteScreenRouteProps {
   readonly inspectorPresentation?: ThreadInspectorPresentation;
+  readonly embeddedInSplitPane?: boolean;
   readonly onReturnToThread?: () => void;
   readonly renderInspector?: () => ReactNode;
 }
@@ -286,6 +288,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (routeConnectionState !== "connected" && errorBeforeConnected !== detailError) {
     setErrorBeforeConnected(detailError);
   }
+  const hideOwnHeader =
+    props.inspectorPresentation !== undefined || props.embeddedInSplitPane === true;
   const withInspectorHeader = (content: ReactNode) =>
     props.inspectorPresentation ? (
       <InspectorHeaderShownContext value>
@@ -295,6 +299,8 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
         />
         {content}
       </InspectorHeaderShownContext>
+    ) : props.embeddedInSplitPane ? (
+      <InspectorHeaderShownContext value>{content}</InspectorHeaderShownContext>
     ) : (
       content
     );
@@ -306,7 +312,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (selectedThread !== null && selectedThreadKey === routeThreadKey) {
     // ThreadRouteContent draws its own inspector header so it can show the sync status.
     return (
-      <InspectorHeaderShownContext value={props.inspectorPresentation !== undefined}>
+      <InspectorHeaderShownContext value={hideOwnHeader}>
         <ThreadRouteContent {...props} selectedThreadDetailState={selectedThreadDetailState} />
       </InspectorHeaderShownContext>
     );
@@ -336,6 +342,7 @@ function LiveThreadRouteController(props: ThreadRouteScreenProps) {
   if (
     routeName === "Thread" &&
     !props.inspectorPresentation &&
+    !props.embeddedInSplitPane &&
     threadRouteOpensDraft({
       connectionState: routeConnectionState,
       detailStatus: selectedThreadDetailState.status,
@@ -1029,10 +1036,22 @@ function ThreadRouteContent(
   }
 
   const serverConfig = routeEnvironmentRuntime?.serverConfig ?? null;
+  const projectHubSupported = isProjectHubSupportedByConfig(serverConfig);
+  const handleOpenProjectHub =
+    projectHubSupported && selectedThread.projectId
+      ? () =>
+          selectDetail({
+            name: "ProjectHub",
+            params: {
+              environmentId: String(selectedThread.environmentId),
+              projectId: String(selectedThread.projectId),
+            },
+          })
+      : undefined;
   return (
     <>
       {inspectorHeader}
-      {!props.inspectorPresentation && inspectorContent ? (
+      {!props.inspectorPresentation && !props.embeddedInSplitPane && inspectorContent ? (
         <Inspector
           // A route's own inspector (files) opens once per thread; going back keeps the user's choice.
           revealKey={
@@ -1050,7 +1069,7 @@ function ThreadRouteContent(
       />
       <ThreadScreenBinding
         header={
-          props.inspectorPresentation ? null : (
+          props.inspectorPresentation || props.embeddedInSplitPane ? null : (
             <ThreadHeader
               title={selectedThread.title}
               subtitle={threadStatusLabel ?? headerSubtitle}
@@ -1058,6 +1077,7 @@ function ThreadRouteContent(
               hasThreadCwd={selectedThreadCwd !== null}
               inspectorMode={inspectorMode}
               onOpenFilesInspector={handleOpenFilesInspector}
+              onOpenProjectHub={handleOpenProjectHub}
               onReturnToThread={props.onReturnToThread}
             />
           )

@@ -1,0 +1,57 @@
+import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
+
+import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
+import { resolveNativeMarkdownTypography } from "../../lib/appearancePreferences";
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
+import {
+  SelectableMarkdownText,
+  type NativeMarkdownTextStyle,
+} from "../../native/SelectableMarkdownText";
+import { useLiveThreadLinkLabels } from "../../state/entities";
+
+function useProjectHubMarkdownStyle(compact: boolean): NativeMarkdownTextStyle {
+  const { nativeTextStyle } = useMarkdownPreviewStyles();
+  if (!compact) return nativeTextStyle;
+  const compactTypography = resolveNativeMarkdownTypography(
+    Math.max(12, nativeTextStyle.fontSize - 2),
+  );
+  return {
+    ...nativeTextStyle,
+    fontSize: compactTypography.fontSize,
+    lineHeight: compactTypography.lineHeight,
+    headingFontSizes: compactTypography.headingFontSizes,
+  };
+}
+
+export function ProjectHubMarkdown(props: {
+  readonly environmentId: EnvironmentId;
+  readonly markdown: string;
+  readonly compact?: boolean;
+  readonly onOpenThreadLink?: (threadId: ThreadId) => void;
+}) {
+  const textStyle = useProjectHubMarkdownStyle(props.compact === true);
+  const labeledMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
+
+  const handleLinkPress = (href: string) => {
+    const parsedThread = parseThreadLinkHref(href);
+    if (
+      parsedThread &&
+      props.onOpenThreadLink &&
+      (parsedThread.environmentId === null || parsedThread.environmentId === props.environmentId)
+    ) {
+      props.onOpenThreadLink(parsedThread.threadId);
+      return;
+    }
+    void tryOpenWebLink(href, "markdown-link");
+  };
+
+  return (
+    <SelectableMarkdownText
+      markdown={labeledMarkdown}
+      textStyle={textStyle}
+      preserveSoftBreaks
+      onLinkPress={handleLinkPress}
+    />
+  );
+}
