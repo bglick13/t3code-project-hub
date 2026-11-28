@@ -66,8 +66,7 @@ const POST_KINDS: ReadonlyArray<{
   { value: "review", label: msg("Review", { $context: "board post kind" }) },
 ];
 
-const BOARD_MARKDOWN_BASE_CLASS =
-  "max-w-full text-xs leading-relaxed [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_blockquote]:my-1.5 [&_pre]:my-1.5 [&_.chat-markdown-codeblock]:my-1.5 [&_.chat-markdown-table-container]:my-1.5 [&_h1]:my-2 [&_h1]:text-sm [&_h2]:my-1.5 [&_h2]:text-xs [&_h3]:my-1.5 [&_h3]:text-xs [&_h4]:my-1.5 [&_h4]:text-xs [&_h5]:my-1.5 [&_h5]:text-xs [&_h6]:my-1.5 [&_h6]:text-xs";
+const BOARD_MARKDOWN_BASE_CLASS = "project-hub-board-markdown max-w-full text-xs leading-relaxed";
 const BOARD_MARKDOWN_FOREGROUND_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-foreground`;
 const BOARD_MARKDOWN_MUTED_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-muted-foreground`;
 
@@ -498,16 +497,18 @@ export function ProjectHubBoardTab({
                       data-board-task-id={task.id}
                       className={
                         isFocused
-                          ? "flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-ring bg-card p-3.5"
-                          : "flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-card p-3.5"
+                          ? "flex min-w-0 flex-col gap-2 rounded-lg border border-ring bg-card p-3.5"
+                          : "flex min-w-0 flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
                       }
                     >
-                      <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-wrap items-start justify-between gap-2">
                         <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
                           <span className="font-mono text-xs text-muted-foreground">
                             #{task.seq}
                           </span>
-                          <span className="text-sm font-medium text-foreground">{task.title}</span>
+                          <span className="min-w-0 max-w-full wrap-anywhere text-sm font-medium text-foreground">
+                            {task.title}
+                          </span>
                           <Badge variant={taskStatusBadgeVariant(task.status)} size="sm">
                             {task.status}
                           </Badge>
@@ -533,14 +534,16 @@ export function ProjectHubBoardTab({
                       </div>
 
                       {task.description ? (
-                        <ChatMarkdown
-                          text={task.description}
-                          cwd={workspaceRoot}
-                          environmentId={environmentId}
-                          lineBreaks
-                          headingLevelOffset={3}
-                          className={BOARD_MARKDOWN_MUTED_CLASS}
-                        />
+                        <div className="min-w-0 overflow-hidden">
+                          <ChatMarkdown
+                            text={task.description}
+                            cwd={workspaceRoot}
+                            environmentId={environmentId}
+                            lineBreaks
+                            headingLevelOffset={3}
+                            className={BOARD_MARKDOWN_MUTED_CLASS}
+                          />
+                        </div>
                       ) : null}
 
                       {task.resultSummary ? (
@@ -548,14 +551,16 @@ export function ProjectHubBoardTab({
                           <T>
                             <span className="font-medium">Result:</span>{" "}
                             <Var>
-                              <ChatMarkdown
-                                text={task.resultSummary}
-                                cwd={workspaceRoot}
-                                environmentId={environmentId}
-                                lineBreaks
-                                headingLevelOffset={3}
-                                className={BOARD_MARKDOWN_FOREGROUND_CLASS}
-                              />
+                              <div className="min-w-0 overflow-hidden">
+                                <ChatMarkdown
+                                  text={task.resultSummary}
+                                  cwd={workspaceRoot}
+                                  environmentId={environmentId}
+                                  lineBreaks
+                                  headingLevelOffset={3}
+                                  className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+                                />
+                              </div>
                             </Var>
                           </T>
                         </div>
@@ -697,11 +702,11 @@ export function ProjectHubBoardTab({
                     <div
                       key={post.id}
                       data-board-post-id={post.id}
-                      className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-md border border-border/70 bg-card p-3"
+                      className="flex min-w-0 flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3"
                     >
-                      <div className="flex flex-wrap items-center justify-between gap-1.5">
-                        <div className="flex flex-wrap items-center gap-1.5">
-                          <span className="text-xs font-semibold text-foreground">
+                      <div className="flex min-w-0 flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                          <span className="min-w-0 max-w-full wrap-anywhere text-xs font-semibold text-foreground">
                             {post.authorLabel}
                           </span>
                           <Badge variant="secondary" size="sm">
@@ -721,18 +726,20 @@ export function ProjectHubBoardTab({
                             </span>
                           ) : null}
                         </div>
-                        <span className="text-xs text-muted-foreground">
+                        <span className="shrink-0 text-xs text-muted-foreground">
                           {formatHubTimestamp(post.createdAt, resolveMessage)}
                         </span>
                       </div>
-                      <ChatMarkdown
-                        text={post.body}
-                        cwd={workspaceRoot}
-                        environmentId={environmentId}
-                        lineBreaks
-                        headingLevelOffset={3}
-                        className={BOARD_MARKDOWN_FOREGROUND_CLASS}
-                      />
+                      <div className="min-w-0 overflow-hidden">
+                        <ChatMarkdown
+                          text={post.body}
+                          cwd={workspaceRoot}
+                          environmentId={environmentId}
+                          lineBreaks
+                          headingLevelOffset={3}
+                          className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+                        />
+                      </div>
                       {post.mentions.length > 0 ? (
                         <div className="flex flex-wrap gap-1">
                           {post.mentions.map((mention) => (

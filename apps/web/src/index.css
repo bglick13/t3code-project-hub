@@ -2388,6 +2388,77 @@ code {
   --app-scrollbar-thumb-hover: color-mix(in srgb, var(--muted-foreground) 80%, transparent);
 }
 
+/* Compact density for Board task/post cards; unlayered so it overrides base chat-markdown rules. */
+.chat-markdown.project-hub-board-markdown p,
+.chat-markdown.project-hub-board-markdown ul,
+.chat-markdown.project-hub-board-markdown ol,
+.chat-markdown.project-hub-board-markdown blockquote,
+.chat-markdown.project-hub-board-markdown pre,
+.chat-markdown.project-hub-board-markdown .chat-markdown-codeblock,
+.chat-markdown.project-hub-board-markdown .chat-markdown-table-container {
+  margin: 0.375rem 0;
+}
+
+.chat-markdown.project-hub-board-markdown .chat-markdown-codeblock pre {
+  margin: 0;
+}
+
+.chat-markdown.project-hub-board-markdown pre {
+  padding: 0.5rem 0.65rem;
+}
+
+.chat-markdown.project-hub-board-markdown .chat-markdown-shiki :is(.shiki, .diffs),
+.chat-markdown.project-hub-board-markdown .chat-markdown-codeblock pre,
+.chat-markdown.project-hub-board-markdown pre code {
+  font-size: 0.75rem;
+  line-height: 1.45;
+}
+
+.chat-markdown.project-hub-board-markdown :is(h1, h2, h3, h4, h5, h6) {
+  margin: 0.5rem 0 0.25rem;
+  line-height: 1.35;
+}
+
+.chat-markdown.project-hub-board-markdown h1 {
+  font-size: 0.875rem;
+}
+
+.chat-markdown.project-hub-board-markdown :is(h2, h3, h4, h5, h6) {
+  font-size: 0.75rem;
+}
+
+.chat-markdown.project-hub-board-markdown li + li {
+  margin-top: 0.125rem;
+}
+
+.chat-markdown.project-hub-board-markdown table {
+  font-size: 0.75rem;
+}
+
+.chat-markdown.project-hub-board-markdown :is(th, td) {
+  padding: 0.3rem 0.5rem;
+}
+
+.chat-markdown.project-hub-board-markdown thead th {
+  padding-block: 0.35rem;
+}
+
+.chat-markdown.project-hub-board-markdown :is(th, td):first-child {
+  padding-inline-start: 0;
+}
+
+.chat-markdown.project-hub-board-markdown :is(th, td):last-child {
+  padding-inline-end: 0;
+}
+
+.chat-markdown.project-hub-board-markdown > :first-child {
+  margin-top: 0;
+}
+
+.chat-markdown.project-hub-board-markdown > :last-child {
+  margin-bottom: 0;
+}
+
 :root {
   --diff-addition: var(--success);
   --diff-deletion: var(--destructive);
