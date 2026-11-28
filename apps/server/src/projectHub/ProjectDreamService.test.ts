@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -32,6 +33,7 @@ import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import { isoFromEpochMs, parseIsoEpochMs } from "./projectHubUtils.ts";
 
@@ -1383,4 +1385,409 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("monotonic-revisions"))),
+);
+
+it.effect(
+  "Finding #1: rejects case-insensitive path collisions and makes multi-file dream reverts atomic against concurrent writes",
+  () =>
+    Effect.gen(function* () {
+      const env = makeTestEnv("case-collision-and-atomic-revert", {
+        dreamExecutor: {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update MEMORY.md, decisions.md, and create topic",
+              updates: [
+                {
+                  relPath: "MEMORY.md",
+                  content: "# Memory Index (Dream)\n",
+                  summary: "Dream index",
+                  pinned: false,
+                },
+                {
+                  relPath: "decisions.md",
+                  content: "# Decisions\n\n- Dream consolidated entry\n",
+                },
+                {
+                  relPath: "topics/atomic-revert.md",
+                  content: "# Atomic Revert Topic\n",
+                },
+              ],
+            }),
+        },
+      });
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+        const projectId = ProjectId.make("proj-case-atomic");
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        const memoryInitial = yield* memory.read(projectId, "MEMORY.md");
+        const decisionsInitial = yield* memory.read(projectId, "decisions.md");
+
+        // Case-variant write against MEMORY.md must fail with ProjectHubConflictError even with expectedRevision: 0.
+        const lowerCollisionWithRev0 = yield* Effect.exit(
+          memory.write({
+            projectId,
+            relPath: "memory.md",
+            content: "bypass attempt",
+            expectedRevision: 0,
+            actorKind: "worker",
+          }),
+        );
+        expect(Exit.isFailure(lowerCollisionWithRev0)).toBe(true);
+        const lowerCollisionUnconditional = yield* Effect.exit(
+          memory.write({
+            projectId,
+            relPath: "memory.md",
+            content: "bypass attempt 2",
+            actorKind: "worker",
+          }),
+        );
+        expect(Exit.isFailure(lowerCollisionUnconditional)).toBe(true);
+        expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memoryInitial.content);
+        expect((yield* memory.read(projectId, "MEMORY.md")).revision).toBe(memoryInitial.revision);
+
+        // Mixed-case topic collision must also be rejected on write and append.
+        yield* memory.write({
+          projectId,
+          relPath: "topics/Auth.md",
+          content: "# Auth\nOriginal\n",
+          actorKind: "user",
+        });
+        const topicCollision = yield* Effect.exit(
+          memory.append({
+            projectId,
+            relPath: "topics/auth.md",
+            text: "Should collide",
+            actorKind: "worker",
+          }),
+        );
+        expect(Exit.isFailure(topicCollision)).toBe(true);
+        expect((yield* memory.read(projectId, "topics/Auth.md")).content).toBe(
+          "# Auth\nOriginal\n",
+        );
+
+        // Multi-file dream run followed by a concurrent revert + write race must be strictly atomic.
+        const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        expect(run.status).toBe("completed");
+        expect(run.changedPaths).toEqual(["MEMORY.md", "decisions.md", "topics/atomic-revert.md"]);
+
+        // Hold memory write lock briefly so both revertDreamRun and concurrent memory.write queue up together.
+        const lockHeld = yield* Deferred.make<void>();
+        const releaseLock = yield* Deferred.make<void>();
+        const holderFiber = yield* Effect.forkChild(
+          memory.withWriteLock(() =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(lockHeld, undefined);
+              yield* Deferred.await(releaseLock);
+            }),
+          ),
+        );
+        yield* Deferred.await(lockHeld);
+
+        const revertFiber = yield* Effect.forkChild(
+          Effect.exit(dreams.revertDreamRun({ projectId, dreamRunId: run.id })),
+        );
+        const writeFiber = yield* Effect.forkChild(
+          memory.write({
+            projectId,
+            relPath: "decisions.md",
+            content: "# Decisions\n\n- Concurrent edit during revert\n",
+            actorKind: "worker",
+          }),
+        );
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseLock, undefined);
+
+        yield* Fiber.join(holderFiber);
+        const [revertExit, concurrentWrite] = yield* Effect.all([
+          Fiber.join(revertFiber),
+          Fiber.join(writeFiber),
+        ]);
+        expect(concurrentWrite.content).toContain("Concurrent edit during revert");
+
+        const latestRun = (yield* dreams.listRuns(projectId))[0];
+        if (Exit.isSuccess(revertExit)) {
+          // Revert won atomically before the concurrent write: all files reverted cleanly, then write applied.
+          expect(latestRun?.status).toBe("reverted");
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memoryInitial.content);
+          expect(
+            Exit.isFailure(yield* Effect.exit(memory.read(projectId, "topics/atomic-revert.md"))),
+          ).toBe(true);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toContain(
+            "Concurrent edit during revert",
+          );
+        } else {
+          // Concurrent write won before revert: revert failed cleanly with ZERO partial mutations!
+          expect(latestRun?.status).toBe("completed");
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(
+            "# Memory Index (Dream)\n",
+          );
+          expect((yield* memory.read(projectId, "topics/atomic-revert.md")).content).toBe(
+            "# Atomic Revert Topic\n",
+          );
+          expect((yield* memory.read(projectId, "decisions.md")).content).toContain(
+            "Concurrent edit during revert",
+          );
+        }
+        expect(decisionsInitial.revision).toBeGreaterThan(0);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "Finding #3: staged temp writes never mutate live disk files on DB failure and startup recovery rolls back crashed partial dream writes",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+      const projectId = ProjectId.make("proj-staged-crash");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const originalMemory = yield* memory.read(projectId, "MEMORY.md");
+      const absMemoryPath = path.join(db.memoryDir(projectId), "MEMORY.md");
+
+      // 1. Force hub_memory_revisions INSERT to fail inside writeTx -> live file on disk must stay untouched & temp file cleaned up.
+      yield* db.sql`
+        CREATE TRIGGER fail_memory_revision_insert
+        BEFORE INSERT ON hub_memory_revisions
+        WHEN NEW.rel_path = 'MEMORY.md'
+        BEGIN
+          SELECT RAISE(ABORT, 'simulated db tx failure');
+        END
+      `;
+      const failedWriteExit = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "MEMORY.md",
+          content: "# Corrupted write that failed DB commit\n",
+          expectedRevision: originalMemory.revision,
+          actorKind: "dream",
+        }),
+      );
+      expect(Exit.isFailure(failedWriteExit)).toBe(true);
+      yield* db.sql`DROP TRIGGER fail_memory_revision_insert`;
+
+      expect(yield* fs.readFileString(absMemoryPath)).toBe(originalMemory.content);
+      expect((yield* memory.read(projectId, "MEMORY.md")).revision).toBe(originalMemory.revision);
+      const dirEntries = yield* fs.readDirectory(db.memoryDir(projectId));
+      expect(dirEntries.some((name) => name.includes(".tmp-"))).toBe(false);
+
+      // 2. Simulate a hard crash mid-dream after partial revisions were already recorded on a 'running' row.
+      const partialMemWrite = yield* memory.write({
+        projectId,
+        relPath: "MEMORY.md",
+        content: "# Partial dream write before crash\n",
+        summary: "Partial dream summary",
+        pinned: false,
+        expectedRevision: originalMemory.revision,
+        actorKind: "dream",
+      });
+      const partialCreatedWrite = yield* memory.write({
+        projectId,
+        relPath: "topics/crashed-partial.md",
+        content: "# Created before crash\n",
+        expectedRevision: 0,
+        actorKind: "dream",
+      });
+
+      const crashedRevisions = [
+        {
+          relPath: "MEMORY.md",
+          revisionId: partialMemWrite.revisionId,
+          beforeRevision: originalMemory.revision,
+          afterRevision: partialMemWrite.revision,
+        },
+        {
+          relPath: "topics/crashed-partial.md",
+          revisionId: partialCreatedWrite.revisionId,
+          beforeRevision: null,
+          afterRevision: partialCreatedWrite.revision,
+        },
+      ];
+      yield* db.sql`
+        INSERT INTO hub_dream_runs (
+          id, project_id, trigger, status, model_selection_json,
+          summary, changed_paths_json, revisions_json, error_message,
+          started_at, completed_at, reverted_at
+        ) VALUES (
+          'crashed-partial-run', ${projectId}, 'manual', 'running', NULL,
+          '', ${JSON.stringify(["MEMORY.md", "topics/crashed-partial.md"])}, ${JSON.stringify(crashedRevisions)}, NULL,
+          '2026-01-01T00:00:00.000Z', NULL, NULL
+        )
+      `;
+
+      const recovered = yield* dreams.recoverStuckRunning();
+      expect(recovered).toBe(1);
+
+      // Both partial dream mutations must be rolled back on startup recovery!
+      const restoredMem = yield* memory.read(projectId, "MEMORY.md");
+      expect(restoredMem.content).toBe(originalMemory.content);
+      expect(restoredMem.summary).toBe(originalMemory.summary);
+      expect(restoredMem.pinned).toBe(originalMemory.pinned);
+      expect(
+        Exit.isFailure(yield* Effect.exit(memory.read(projectId, "topics/crashed-partial.md"))),
+      ).toBe(true);
+
+      const runs = yield* dreams.listRuns(projectId);
+      expect(runs[0]?.id).toBe("crashed-partial-run");
+      expect(runs[0]?.status).toBe("failed");
+      expect(runs[0]?.changedPaths).toEqual([]);
+      expect(runs[0]?.revisions).toEqual([]);
+      expect(runs[0]?.errorMessage).toBe("Interrupted by server restart");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("staged-and-crash-recovery"))),
+);
+
+it.effect(
+  "Finding #5: dream drain never drops a wakeup arriving right as the previous drain exits",
+  () =>
+    Effect.gen(function* () {
+      const call2AboutToExit = yield* Deferred.make<void>();
+      const releaseCall2Exit = yield* Deferred.make<void>();
+      const dream2Completed = yield* Deferred.make<void>();
+      let dreamRunCount = 0;
+      let processCalls = 0;
+
+      const env = Layer.unwrap(
+        Effect.gen(function* () {
+          const path = yield* Path.Path;
+          const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-dream-exit-race");
+
+          const dbLayer = ProjectHubDb.layerMemory(rootDir);
+          const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+          const memoryLayer = ProjectMemoryService.layer.pipe(Layer.provideMerge(configLayer));
+          const artifactLayer = ProjectArtifactService.layer.pipe(Layer.provideMerge(configLayer));
+          const boardLayer = ProjectBoardService.layer.pipe(Layer.provideMerge(configLayer));
+          const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+          const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(configLayer));
+
+          const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: (input) =>
+              Effect.gen(function* () {
+                dreamRunCount += 1;
+                if (dreamRunCount === 2) {
+                  yield* Deferred.succeed(dream2Completed, undefined);
+                }
+                return { summary: `Dream #${dreamRunCount} (${input.reason ?? ""})`, updates: [] };
+              }),
+          });
+
+          const baseCore = Layer.mergeAll(
+            dbLayer,
+            configLayer,
+            memoryLayer,
+            artifactLayer,
+            boardLayer,
+            inboxLayer,
+            outboxLayer,
+            ProjectTimerService.layer.pipe(Layer.provideMerge(inboxLayer)),
+          );
+          const realDreamLayer = ProjectDreamService.layer.pipe(
+            Layer.provideMerge(Layer.mergeAll(baseCore, execLayer)),
+          );
+
+          // Wrap processQueuedDreamsForProject so Call #2 pauses right before returning [] while
+          // a second one-shot dream timer fires and emits its wakeup signal.
+          const instrumentedDreamLayer = Layer.effect(
+            ProjectDreamService.ProjectDreamService,
+            Effect.gen(function* () {
+              const real = yield* ProjectDreamService.ProjectDreamService;
+              return ProjectDreamService.ProjectDreamService.of({
+                ...real,
+                processQueuedDreamsForProject: (projectId, overrideNowIso) =>
+                  Effect.gen(function* () {
+                    processCalls += 1;
+                    const callNum = processCalls;
+                    const result = yield* real.processQueuedDreamsForProject(
+                      projectId,
+                      overrideNowIso,
+                    );
+                    if (callNum === 2) {
+                      expect(result).toHaveLength(0);
+                      yield* Deferred.succeed(call2AboutToExit, undefined);
+                      yield* Deferred.await(releaseCall2Exit);
+                    }
+                    return result;
+                  }),
+              });
+            }),
+          ).pipe(Layer.provide(realDreamLayer));
+
+          const stack = Layer.mergeAll(
+            baseCore,
+            instrumentedDreamLayer,
+            ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
+          );
+          return ProjectHubRuntime.layer.pipe(Layer.provideMerge(stack));
+        }),
+      ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const timers = yield* ProjectTimerService.ProjectTimerService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          const projectId = ProjectId.make("proj-exit-race");
+          yield* configService.upsert({ projectId, enabled: true, goal: "Exit race test" });
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          // Queue and fire one-shot Dream #1 -> Drain #1 processes it, then enters Call #2 and pauses before returning [].
+          yield* timers.create({
+            projectId,
+            kind: "dream",
+            title: "One-shot dream 1",
+            promptHint: "first",
+            schedule: { type: "once", runAt: "2020-01-01T00:00:00.000Z" },
+          });
+          yield* timers.fireDueTimers("2020-01-01T00:01:00.000Z");
+
+          yield* Deferred.await(call2AboutToExit);
+
+          // Queue and fire one-shot Dream #2 RIGHT AS Drain #1 is about to break & exit!
+          yield* timers.create({
+            projectId,
+            kind: "dream",
+            title: "One-shot dream 2",
+            promptHint: "second",
+            schedule: { type: "once", runAt: "2020-01-01T00:02:00.000Z" },
+          });
+          yield* timers.fireDueTimers("2020-01-01T00:03:00.000Z");
+
+          // Let the PubSub consumer deliver the wakeup while Call #2 is still in flight.
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+
+          // Release Call #2 to return [] -> Drain #1 MUST notice the pending wakeup and drain Dream #2!
+          yield* Deferred.succeed(releaseCall2Exit, undefined);
+          yield* Deferred.await(dream2Completed);
+          yield* Effect.yieldNow;
+
+          const runs = yield* dreams.listRuns(projectId);
+          expect(runs).toHaveLength(2);
+          expect(runs.every((r) => r.status === "completed")).toBe(true);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }),
+      ).pipe(Effect.provide(env));
+    }),
 );

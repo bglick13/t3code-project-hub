@@ -338,11 +338,12 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             ON hub_dream_runs(project_id, started_at DESC)
         `;
 
-        const memoryRevisionsTable = yield* sql<{ readonly name: string }>`
+        const memoryTables = yield* sql<{ readonly name: string }>`
           SELECT name FROM sqlite_master
-          WHERE type = 'table' AND name = 'hub_memory_revisions'
+          WHERE type = 'table' AND name IN ('hub_memory_revisions', 'hub_memory_files')
         `;
-        if (memoryRevisionsTable.length > 0) {
+        const memoryTableNames = new Set(memoryTables.map((row) => row.name));
+        if (memoryTableNames.has("hub_memory_revisions")) {
           const revColumns = yield* sql<{ readonly name: string }>`
             PRAGMA table_info(hub_memory_revisions)
           `;
@@ -351,6 +352,40 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
           }
           if (!revColumns.some((column) => column.name === "pinned")) {
             yield* sql`ALTER TABLE hub_memory_revisions ADD COLUMN pinned INTEGER`;
+          }
+          if (memoryTableNames.has("hub_memory_files")) {
+            yield* sql`
+              UPDATE hub_memory_revisions
+              SET
+                summary = COALESCE(
+                  summary,
+                  (
+                    SELECT f.summary
+                    FROM hub_memory_files f
+                    WHERE f.project_id = hub_memory_revisions.project_id
+                      AND f.rel_path = hub_memory_revisions.rel_path
+                      AND f.revision = hub_memory_revisions.revision
+                  )
+                ),
+                pinned = COALESCE(
+                  pinned,
+                  (
+                    SELECT f.pinned
+                    FROM hub_memory_files f
+                    WHERE f.project_id = hub_memory_revisions.project_id
+                      AND f.rel_path = hub_memory_revisions.rel_path
+                      AND f.revision = hub_memory_revisions.revision
+                  )
+                )
+              WHERE (summary IS NULL OR pinned IS NULL)
+                AND EXISTS (
+                  SELECT 1
+                  FROM hub_memory_files f
+                  WHERE f.project_id = hub_memory_revisions.project_id
+                    AND f.rel_path = hub_memory_revisions.rel_path
+                    AND f.revision = hub_memory_revisions.revision
+                )
+            `;
           }
         }
 

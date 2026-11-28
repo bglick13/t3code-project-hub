@@ -14,10 +14,12 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -1813,7 +1815,10 @@ const make = Effect.gen(function* () {
       }
       const drainStates = new Map<ProjectId, ProjectDrainState>();
       const checkDrainActive = (projectId: ProjectId): boolean => drainStates.has(projectId);
-      const dreamWorkers = yield* FiberMap.make<ProjectId>();
+      const dreamWorkers = yield* FiberMap.make<number>();
+      const activeDreamDrains = new Map<ProjectId, number>();
+      const pendingDreamDrains = new Set<ProjectId>();
+      let nextDreamDrainId = 0;
 
       const notifyExistingDrain = Effect.fn("ProjectHubRuntime.notifyExistingDrain")(function* (
         state: ProjectDrainState,
@@ -2116,20 +2121,52 @@ const make = Effect.gen(function* () {
         }),
       );
 
-      const scheduleDreamDrain = Effect.fn("ProjectHubRuntime.scheduleDreamDrain")(function* (
-        projectId: ProjectId,
-      ) {
-        yield* FiberMap.run(dreamWorkers, projectId, { onlyIfMissing: true })(
-          Effect.gen(function* () {
+      // Serializes per-project dream drains while coalescing wakeups that arrive during exit so
+      // a newly queued one-shot dream can never be stranded.
+      const scheduleDreamDrain = (projectId: ProjectId): Effect.Effect<void> =>
+        Effect.suspend(() => {
+          if (activeDreamDrains.has(projectId)) {
+            pendingDreamDrains.add(projectId);
+            return Effect.void;
+          }
+          const drainId = ++nextDreamDrainId;
+          activeDreamDrains.set(projectId, drainId);
+          pendingDreamDrains.delete(projectId);
+
+          const runDrain = Effect.gen(function* () {
             while (true) {
+              pendingDreamDrains.delete(projectId);
               const processed = yield* dreamService
                 .processQueuedDreamsForProject(projectId)
                 .pipe(Effect.orElseSucceed(() => []));
-              if (processed.length === 0) break;
+              if (processed.length > 0) {
+                continue;
+              }
+              if (pendingDreamDrains.delete(projectId)) {
+                continue;
+              }
+              if (activeDreamDrains.get(projectId) === drainId) {
+                activeDreamDrains.delete(projectId);
+              }
+              break;
             }
-          }),
-        );
-      });
+          }).pipe(
+            Effect.onExit((exit) =>
+              Effect.suspend(() => {
+                if (activeDreamDrains.get(projectId) === drainId) {
+                  activeDreamDrains.delete(projectId);
+                }
+                const interrupted = Exit.isFailure(exit) && Cause.hasInterruptsOnly(exit.cause);
+                if (!interrupted && pendingDreamDrains.delete(projectId)) {
+                  return scheduleDreamDrain(projectId);
+                }
+                return Effect.void;
+              }),
+            ),
+          );
+
+          return FiberMap.run(dreamWorkers, drainId)(runDrain);
+        });
 
       // Kick off any pending or stuck processing events and queued dream runs recovered on startup.
       const pendingProjects = yield* inboxService

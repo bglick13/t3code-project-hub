@@ -738,6 +738,7 @@ describe("Project Hub capability-gated subscriptions", () => {
     timers: [],
     outbox: [],
     recentInbox: [],
+    recentDreamRuns: [],
     revision,
   });
 

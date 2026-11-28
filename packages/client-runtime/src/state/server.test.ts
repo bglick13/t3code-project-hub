@@ -2009,6 +2009,7 @@ describe("projectHubLive capability transitions", () => {
     timers: [],
     outbox: [],
     recentInbox: [],
+    recentDreamRuns: [],
     revision,
   });
 

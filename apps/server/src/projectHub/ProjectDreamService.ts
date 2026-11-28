@@ -651,25 +651,60 @@ const make = Effect.gen(function* () {
   const recoverStuckRunning: ProjectDreamService["Service"]["recoverStuckRunning"] = Effect.fn(
     "ProjectDreamService.recoverStuckRunning",
   )(function* () {
-    const recoveredAt = yield* nowIso;
-    const rows = yield* db.sql<{ readonly id: string; readonly project_id: string }>`
-      UPDATE hub_dream_runs
-      SET
-        status = 'failed',
-        error_message = COALESCE(error_message, 'Interrupted by server restart'),
-        completed_at = COALESCE(completed_at, ${recoveredAt})
+    const runningRows = yield* db.sql<DreamRunRow>`
+      SELECT * FROM hub_dream_runs
       WHERE status = 'running'
-      RETURNING id, project_id
+      ORDER BY started_at DESC
     `.pipe(
       Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "dream.recoverStuckRunning", cause }),
+        (cause) =>
+          new ProjectHubStorageError({ operation: "dream.recoverStuckRunning.list", cause }),
       ),
     );
-    const affectedProjects = new Set(rows.map((row) => row.project_id as ProjectId));
+    if (runningRows.length === 0) {
+      return 0;
+    }
+
+    const recoveredAt = yield* nowIso;
+    const affectedProjects = new Set<ProjectId>();
+    let recoveredCount = 0;
+
+    for (const row of runningRows) {
+      const run = decodeDreamRun(row);
+      if (activeProjects.has(run.projectId)) {
+        continue;
+      }
+      const remainingRevisions =
+        run.revisions.length > 0
+          ? yield* rollbackPartialDreamWrites(run.projectId, run.id, run.revisions)
+          : [];
+      const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
+      const updated = yield* db.sql<{ readonly id: string }>`
+        UPDATE hub_dream_runs
+        SET
+          status = 'failed',
+          changed_paths_json = ${encodeJson(remainingPaths)},
+          revisions_json = ${encodeJson(remainingRevisions)},
+          error_message = COALESCE(error_message, 'Interrupted by server restart'),
+          completed_at = COALESCE(completed_at, ${recoveredAt})
+        WHERE id = ${run.id} AND status = 'running'
+        RETURNING id
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "dream.recoverStuckRunning.update", cause }),
+        ),
+      );
+      if (updated.length > 0) {
+        recoveredCount += 1;
+        affectedProjects.add(run.projectId);
+      }
+    }
+
     for (const projectId of affectedProjects) {
       yield* configService.notifyChange({ projectId, area: "dreams" });
     }
-    return rows.length;
+    return recoveredCount;
   });
 
   // Recover any stale running rows left behind by a previous process crash on layer startup.
@@ -1138,6 +1173,9 @@ const make = Effect.gen(function* () {
         }
 
         // Validate and canonicalize every path before mutating any file; protect INSTRUCTIONS.md case-insensitively.
+        const existingPathByLower = new Map(
+          memoryMetas.map((meta) => [meta.relPath.toLowerCase(), meta.relPath]),
+        );
         const dedupedUpdates = new Map<
           string,
           { readonly relPath: string; readonly update: ProjectDreamMemoryUpdate }
@@ -1151,8 +1189,10 @@ const make = Effect.gen(function* () {
             return yield* persistFailure(checked.error.message);
           }
           if (checked.value.kind === "blocked_instructions") continue;
-          dedupedUpdates.set(checked.value.relPath.toLowerCase(), {
-            relPath: checked.value.relPath,
+          const lower = checked.value.relPath.toLowerCase();
+          const canonicalRelPath = existingPathByLower.get(lower) ?? checked.value.relPath;
+          dedupedUpdates.set(lower, {
+            relPath: canonicalRelPath,
             update,
           });
         }
@@ -1175,55 +1215,88 @@ const make = Effect.gen(function* () {
           const beforeRevision = beforeRevisions.get(relPath) ?? null;
           const expectedRevision = beforeRevision ?? 0;
 
-          const writeResult = yield* memoryService
-            .write({
-              projectId: input.projectId,
-              relPath,
-              content: finalContent,
-              expectedRevision,
-              ...(update.summary === undefined ? {} : { summary: update.summary }),
-              ...(update.pinned === undefined ? {} : { pinned: update.pinned }),
-              reason: update.reason ?? `Dream consolidation (${dreamRunId})`,
-              actorKind: "dream",
-            })
-            .pipe(
-              Effect.map((written) => ({ ok: true as const, written })),
-              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-            );
+          // Keep write + in-memory/DB progress recording uninterruptible so no completed file write
+          // can escape rollback tracking on fiber interruption or process crash.
+          const writeOutcome = yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              const writeResult = yield* memoryService
+                .write({
+                  projectId: input.projectId,
+                  relPath,
+                  content: finalContent,
+                  expectedRevision,
+                  ...(update.summary === undefined ? {} : { summary: update.summary }),
+                  ...(update.pinned === undefined ? {} : { pinned: update.pinned }),
+                  reason: update.reason ?? `Dream consolidation (${dreamRunId})`,
+                  actorKind: "dream",
+                })
+                .pipe(
+                  Effect.map((written) => ({ ok: true as const, written })),
+                  Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                );
 
-          if (!writeResult.ok) {
-            return yield* persistFailure(writeResult.error.message);
+              if (!writeResult.ok) {
+                return writeResult;
+              }
+
+              const { written } = writeResult;
+              changedPaths.push(written.relPath);
+              appliedRevisions.push({
+                relPath: written.relPath,
+                revisionId: written.revisionId,
+                beforeRevision,
+                afterRevision: written.revision,
+              });
+
+              const recordExit = yield* db.sql`
+                UPDATE hub_dream_runs
+                SET
+                  changed_paths_json = ${encodeJson(changedPaths)},
+                  revisions_json = ${encodeJson(appliedRevisions)}
+                WHERE id = ${dreamRunId} AND status = 'running'
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "dream.recordPartialRevision", cause }),
+                ),
+                Effect.map(() => ({ ok: true as const, written })),
+                Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+              );
+
+              return recordExit;
+            }),
+          );
+
+          if (!writeOutcome.ok) {
+            return yield* persistFailure(writeOutcome.error.message);
           }
-
-          const { written } = writeResult;
-          changedPaths.push(written.relPath);
-          appliedRevisions.push({
-            relPath: written.relPath,
-            revisionId: written.revisionId,
-            beforeRevision,
-            afterRevision: written.revision,
-          });
         }
 
         const completedAt = input.nowIso ?? (yield* nowIso);
         const summary = executionResult.output.summary.trim() || "Memory consolidation completed.";
         const revisionIds = appliedRevisions.map((entry) => entry.revisionId);
 
-        yield* db.sql`
-          UPDATE hub_dream_runs
-          SET
-            status = 'completed',
-            summary = ${summary},
-            changed_paths_json = ${encodeJson(changedPaths)},
-            revisions_json = ${encodeJson(appliedRevisions)},
-            completed_at = ${completedAt}
-          WHERE id = ${dreamRunId}
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "dream.markCompleted", cause }),
+        yield* Effect.uninterruptible(
+          db.sql`
+            UPDATE hub_dream_runs
+            SET
+              status = 'completed',
+              summary = ${summary},
+              changed_paths_json = ${encodeJson(changedPaths)},
+              revisions_json = ${encodeJson(appliedRevisions)},
+              completed_at = ${completedAt}
+            WHERE id = ${dreamRunId}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "dream.markCompleted", cause }),
+            ),
+            Effect.tap(() =>
+              Effect.sync(() => {
+                finalized = true;
+              }),
+            ),
           ),
         );
-        finalized = true;
 
         // Advance lastDreamAt to the input-gather watermark atomically so concurrent config edits stick.
         yield* configService.setDreamLastRunAt(input.projectId, watermarkAt);
@@ -1398,117 +1471,171 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     yield* acquireProjectSlot(input.projectId, "revert");
 
-    return yield* Effect.gen(function* () {
-      const rows = yield* db.sql<DreamRunRow>`
-        SELECT * FROM hub_dream_runs
-        WHERE project_id = ${input.projectId} AND id = ${input.dreamRunId}
-        LIMIT 1
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "dream.revert.lookup", cause }),
-        ),
-      );
-      const row = rows[0];
-      if (row === undefined) {
-        return yield* new ProjectHubNotFoundError({
-          entity: "ProjectDreamRun",
-          id: input.dreamRunId,
-        });
-      }
-      const run = decodeDreamRun(row);
-      if (run.status === "reverted") {
-        return yield* new ProjectHubConflictError({
-          entity: "ProjectDreamRun",
-          id: input.dreamRunId,
-          reason: "Dream run has already been reverted.",
-        });
-      }
-      if (run.status !== "completed") {
-        return yield* new ProjectHubValidationError({
-          field: "dreamRunId",
-          reason: `Cannot revert a dream run with status '${run.status}'.`,
-        });
-      }
-
-      // Pre-flight check EVERY affected file before mutating any file so later edits are never destroyed.
-      const currentFiles = yield* memoryService.list(input.projectId);
-      const currentByPath = new Map(currentFiles.map((file) => [file.relPath, file]));
-      for (const entry of run.revisions) {
-        const current = currentByPath.get(entry.relPath);
-        if (current === undefined) {
-          return yield* new ProjectHubConflictError({
-            entity: "ProjectDreamRun",
-            id: input.dreamRunId,
-            reason: `Cannot revert dream run: '${entry.relPath}' was deleted after revision ${entry.afterRevision}.`,
-          });
-        }
-        if (current.revision !== entry.afterRevision) {
-          return yield* new ProjectHubConflictError({
-            entity: "ProjectDreamRun",
-            id: input.dreamRunId,
-            reason: `Cannot revert dream run: '${entry.relPath}' moved from revision ${entry.afterRevision} to revision ${current.revision}.`,
-          });
-        }
-        if (entry.beforeRevision !== null) {
-          const targetRows = yield* db.sql<{ readonly id: string }>`
-            SELECT id FROM hub_memory_revisions
-            WHERE project_id = ${input.projectId}
-              AND rel_path = ${entry.relPath}
-              AND revision = ${entry.beforeRevision}
+    return yield* memoryService
+      .withWriteLock((lockedMemory) =>
+        Effect.gen(function* () {
+          const rows = yield* db.sql<DreamRunRow>`
+            SELECT * FROM hub_dream_runs
+            WHERE project_id = ${input.projectId} AND id = ${input.dreamRunId}
             LIMIT 1
           `.pipe(
             Effect.mapError(
-              (cause) =>
-                new ProjectHubStorageError({ operation: "dream.revert.preflightRevision", cause }),
+              (cause) => new ProjectHubStorageError({ operation: "dream.revert.lookup", cause }),
             ),
           );
-          if (targetRows.length === 0) {
+          const row = rows[0];
+          if (row === undefined) {
             return yield* new ProjectHubNotFoundError({
-              entity: "MemoryRevision",
-              id: `${entry.relPath}@${entry.beforeRevision}`,
+              entity: "ProjectDreamRun",
+              id: input.dreamRunId,
             });
           }
-        }
-      }
+          const run = decodeDreamRun(row);
+          if (run.status === "reverted") {
+            return yield* new ProjectHubConflictError({
+              entity: "ProjectDreamRun",
+              id: input.dreamRunId,
+              reason: "Dream run has already been reverted.",
+            });
+          }
+          if (run.status !== "completed") {
+            return yield* new ProjectHubValidationError({
+              field: "dreamRunId",
+              reason: `Cannot revert a dream run with status '${run.status}'.`,
+            });
+          }
 
-      const revertReason = input.reason ?? `Reverted dream run ${input.dreamRunId}`;
-      for (const entry of run.revisions) {
-        if (entry.beforeRevision !== null) {
-          yield* memoryService.revert({
-            projectId: input.projectId,
-            relPath: entry.relPath,
-            targetRevision: entry.beforeRevision,
-            expectedRevision: entry.afterRevision,
-            reason: revertReason,
-            actorKind: "user",
+          // Pre-flight check EVERY affected file while holding ProjectMemoryService's write lock
+          // so no concurrent write can interleave between validation and the multi-file revert.
+          const currentFiles = yield* lockedMemory.list(input.projectId);
+          const currentByPath = new Map(currentFiles.map((file) => [file.relPath, file]));
+          for (const entry of run.revisions) {
+            const current = currentByPath.get(entry.relPath);
+            if (current === undefined) {
+              return yield* new ProjectHubConflictError({
+                entity: "ProjectDreamRun",
+                id: input.dreamRunId,
+                reason: `Cannot revert dream run: '${entry.relPath}' was deleted after revision ${entry.afterRevision}.`,
+              });
+            }
+            if (current.revision !== entry.afterRevision) {
+              return yield* new ProjectHubConflictError({
+                entity: "ProjectDreamRun",
+                id: input.dreamRunId,
+                reason: `Cannot revert dream run: '${entry.relPath}' moved from revision ${entry.afterRevision} to revision ${current.revision}.`,
+              });
+            }
+            if (entry.beforeRevision !== null) {
+              const targetRows = yield* db.sql<{ readonly id: string }>`
+                SELECT id FROM hub_memory_revisions
+                WHERE project_id = ${input.projectId}
+                  AND rel_path = ${entry.relPath}
+                  AND revision = ${entry.beforeRevision}
+                LIMIT 1
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({
+                      operation: "dream.revert.preflightRevision",
+                      cause,
+                    }),
+                ),
+              );
+              if (targetRows.length === 0) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "MemoryRevision",
+                  id: `${entry.relPath}@${entry.beforeRevision}`,
+                });
+              }
+            }
+          }
+
+          const revertReason = input.reason ?? `Reverted dream run ${input.dreamRunId}`;
+          const appliedSteps: Array<
+            | {
+                readonly kind: "reverted";
+                readonly entry: ProjectDreamRunRevision;
+                readonly newRevision: number;
+              }
+            | {
+                readonly kind: "removed";
+                readonly entry: ProjectDreamRunRevision;
+              }
+          > = [];
+          let committed = false;
+
+          const rollbackAppliedSteps = Effect.gen(function* () {
+            for (const step of [...appliedSteps].reverse()) {
+              yield* lockedMemory
+                .revert({
+                  projectId: input.projectId,
+                  relPath: step.entry.relPath,
+                  targetRevision: step.entry.afterRevision,
+                  expectedRevision: step.kind === "reverted" ? step.newRevision : 0,
+                  reason: `Rolled back failed revert of dream run ${input.dreamRunId}`,
+                  actorKind: "system",
+                })
+                .pipe(Effect.ignore);
+            }
           });
-        } else {
-          yield* memoryService.remove({
-            projectId: input.projectId,
-            relPath: entry.relPath,
-            expectedRevision: entry.afterRevision,
-          });
-        }
-      }
 
-      const revertedAt = yield* nowIso;
-      yield* db.sql`
-        UPDATE hub_dream_runs
-        SET status = 'reverted', reverted_at = ${revertedAt}
-        WHERE id = ${input.dreamRunId}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "dream.revert.update", cause }),
-        ),
-      );
-      yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
+          const revertedAt = yield* Effect.uninterruptible(
+            Effect.gen(function* () {
+              for (const entry of run.revisions) {
+                if (entry.beforeRevision !== null) {
+                  const written = yield* lockedMemory.revert({
+                    projectId: input.projectId,
+                    relPath: entry.relPath,
+                    targetRevision: entry.beforeRevision,
+                    expectedRevision: entry.afterRevision,
+                    reason: revertReason,
+                    actorKind: "user",
+                  });
+                  appliedSteps.push({
+                    kind: "reverted",
+                    entry,
+                    newRevision: written.revision,
+                  });
+                } else {
+                  yield* lockedMemory.remove({
+                    projectId: input.projectId,
+                    relPath: entry.relPath,
+                    expectedRevision: entry.afterRevision,
+                  });
+                  appliedSteps.push({ kind: "removed", entry });
+                }
+              }
 
-      return {
-        ...run,
-        status: "reverted",
-        revertedAt,
-      } satisfies ProjectDreamRun;
-    }).pipe(Effect.ensuring(releaseProjectSlot(input.projectId)));
+              const timestamp = yield* nowIso;
+              yield* db.sql`
+                UPDATE hub_dream_runs
+                SET status = 'reverted', reverted_at = ${timestamp}
+                WHERE id = ${input.dreamRunId}
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "dream.revert.update", cause }),
+                ),
+              );
+              committed = true;
+              return timestamp;
+            }).pipe(
+              Effect.onExit((exit) =>
+                !committed && Exit.isFailure(exit) ? rollbackAppliedSteps : Effect.void,
+              ),
+            ),
+          );
+
+          yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
+
+          return {
+            ...run,
+            status: "reverted",
+            revertedAt,
+          } satisfies ProjectDreamRun;
+        }),
+      )
+      .pipe(Effect.ensuring(releaseProjectSlot(input.projectId)));
   });
 
   const sweepIdleDreams: ProjectDreamService["Service"]["sweepIdleDreams"] = Effect.fn(
