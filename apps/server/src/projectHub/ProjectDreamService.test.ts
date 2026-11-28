@@ -133,6 +133,7 @@ it.effect(
         [5, "005_CoordinatorRotationConfig"],
         [6, "006_BoardTaskTargetEnvironment"],
         [7, "007_CrossProjectMessaging"],
+        [8, "008_BootstrapReceiptOwnership"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`

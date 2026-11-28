@@ -237,9 +237,14 @@ const authorizeCrossProjectCaller = Effect.fn("ProjectHubMcp.authorizeCrossProje
       };
     }
 
-    const federationSource =
-      caller.scope.client?.linked === true ? caller.scope.client.federationSource : undefined;
-    if (federationSource === undefined) {
+    const linkedClient = caller.scope.client?.linked === true ? caller.scope.client : undefined;
+    const boundPeerEnvironmentId = linkedClient?.peerEnvironmentId;
+    const federationSource = linkedClient?.federationSource;
+    if (
+      boundPeerEnvironmentId === undefined ||
+      federationSource === undefined ||
+      federationSource.environmentId !== boundPeerEnvironmentId
+    ) {
       return yield* new OrchestratorMcpFailure({
         code: "capability_denied",
         message: `Only a Project Hub Coordinator thread (or a verified peer-forwarded Coordinator) may invoke \`project_hub ${action}\`.`,
@@ -409,6 +414,14 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
         input.targetProjectId ?? input.projectId,
         "projectId",
       );
+      const hasHandoffPrompt = (input.handoffPrompt?.trim().length ?? 0) > 0;
+      const hopCount = hasHandoffPrompt
+        ? yield* resolveCrossProjectHopCount({
+            auth,
+            requestedHopCount: input.hopCount,
+            replyToEventId: input.replyToEventId,
+          })
+        : undefined;
       return {
         auth,
         federationSource,
@@ -428,6 +441,7 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
             ? {}
             : { createCoordinatorThread: input.createCoordinatorThread }),
           ...(input.handoffPrompt === undefined ? {} : { handoffPrompt: input.handoffPrompt }),
+          ...(hopCount === undefined ? {} : { hopCount }),
           ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
         } satisfies ProjectHubToolInput,
       };
@@ -975,6 +989,14 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 input.targetProjectId ?? input.projectId,
                 "projectId",
               );
+              const hasHandoffPrompt = (input.handoffPrompt?.trim().length ?? 0) > 0;
+              const hopCount = hasHandoffPrompt
+                ? yield* resolveCrossProjectHopCount({
+                    auth,
+                    requestedHopCount: input.hopCount,
+                    replyToEventId: input.replyToEventId,
+                  })
+                : undefined;
               const sourceProjectId = auth.sourceProjectId;
               const sourceProjectTitle =
                 auth.kind === "peer"
@@ -1002,6 +1024,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.handoffPrompt === undefined
                     ? {}
                     : { handoffPrompt: input.handoffPrompt }),
+                  ...(hopCount === undefined ? {} : { hopCount }),
+                  dispatchModeLimit: {
+                    maxRuntimeMode: auth.caller.limits.runtimeMode,
+                    maxInteractionMode: auth.caller.limits.interactionMode,
+                  },
                   ...(input.dedupeKey === undefined || input.dedupeKey === null
                     ? {}
                     : { bootstrapKey: input.dedupeKey }),
@@ -1106,6 +1133,10 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   body,
                   ...(input.postKind === undefined ? {} : { kind: input.postKind }),
                   hopCount,
+                  dispatchModeLimit: {
+                    maxRuntimeMode: auth.caller.limits.runtimeMode,
+                    maxInteractionMode: auth.caller.limits.interactionMode,
+                  },
                   ...(input.dedupeKey === undefined || input.dedupeKey === null
                     ? {}
                     : { dedupeKey: input.dedupeKey }),

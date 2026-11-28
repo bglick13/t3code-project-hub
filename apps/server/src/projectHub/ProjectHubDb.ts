@@ -484,6 +484,9 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
           CREATE TABLE IF NOT EXISTS hub_bootstrap_receipts (
             project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
             bootstrap_key TEXT NOT NULL,
+            source_environment_id TEXT,
+            source_project_id TEXT,
+            create_coordinator_thread INTEGER NOT NULL DEFAULT 1,
             result_json TEXT NOT NULL,
             created_at TEXT NOT NULL,
             PRIMARY KEY (project_id, bootstrap_key)
@@ -493,6 +496,37 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
         yield* sql`
           INSERT INTO hub_schema_migrations (version, name, applied_at)
           VALUES (7, '007_CrossProjectMessaging', ${appliedAt})
+        `;
+      }),
+    );
+  }
+
+  if (!appliedVersions.has(8)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_bootstrap_receipts)
+        `;
+        if (!columns.some((column) => column.name === "source_environment_id")) {
+          yield* sql`
+            ALTER TABLE hub_bootstrap_receipts ADD COLUMN source_environment_id TEXT
+          `;
+        }
+        if (!columns.some((column) => column.name === "source_project_id")) {
+          yield* sql`
+            ALTER TABLE hub_bootstrap_receipts ADD COLUMN source_project_id TEXT
+          `;
+        }
+        if (!columns.some((column) => column.name === "create_coordinator_thread")) {
+          yield* sql`
+            ALTER TABLE hub_bootstrap_receipts
+            ADD COLUMN create_coordinator_thread INTEGER NOT NULL DEFAULT 1
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (8, '008_BootstrapReceiptOwnership', ${appliedAt})
         `;
       }),
     );

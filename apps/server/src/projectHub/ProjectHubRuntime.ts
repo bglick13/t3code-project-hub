@@ -1,6 +1,7 @@
 import {
   CommandId,
   isOrchestrationV2WorkActive,
+  isRuntimeModeAbove,
   MAX_CROSS_PROJECT_HOP_COUNT,
   MessageId,
   type OrchestrationV2ConversationMessage,
@@ -11,7 +12,9 @@ import {
   type ProjectBoardTask,
   type ProjectId,
   type ProjectInboxEvent,
+  ProviderInteractionMode,
   type RunId,
+  RuntimeMode,
   type ThreadId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
@@ -25,6 +28,7 @@ import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
+import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -127,6 +131,77 @@ export type CommittedThreadDispatchLookup =
   | { readonly status: "not_found" }
   | { readonly status: "unknown"; readonly cause: unknown };
 
+export interface DispatchModeLimit {
+  readonly maxRuntimeMode: RuntimeMode;
+  readonly maxInteractionMode: ProviderInteractionMode;
+}
+
+export interface CoordinatorModeSnapshot {
+  readonly runtimeMode: RuntimeMode;
+  readonly interactionMode: ProviderInteractionMode;
+}
+
+const decodeDispatchModeLimit = Schema.decodeUnknownOption(
+  Schema.Struct({
+    maxRuntimeMode: RuntimeMode,
+    maxInteractionMode: ProviderInteractionMode,
+  }),
+);
+
+const FAIL_CLOSED_DISPATCH_MODE_LIMIT: DispatchModeLimit = {
+  maxRuntimeMode: "approval-required",
+  maxInteractionMode: "plan",
+};
+
+const extractDispatchModeLimit = (event: ProjectInboxEvent): DispatchModeLimit | null => {
+  if (event.payload === null || typeof event.payload !== "object" || Array.isArray(event.payload)) {
+    return null;
+  }
+  const raw = (event.payload as { readonly dispatchModeLimit?: unknown }).dispatchModeLimit;
+  if (raw === undefined) {
+    return null;
+  }
+  const decoded = decodeDispatchModeLimit(raw);
+  return Option.isSome(decoded) ? decoded.value : FAIL_CLOSED_DISPATCH_MODE_LIMIT;
+};
+
+const isModeWithinDispatchLimit = (
+  coordinatorMode: CoordinatorModeSnapshot | null,
+  limit: DispatchModeLimit,
+): boolean => {
+  if (limit.maxRuntimeMode === "full-access" && limit.maxInteractionMode === "default") {
+    return true;
+  }
+  if (coordinatorMode === null) {
+    return false;
+  }
+  if (isRuntimeModeAbove(coordinatorMode.runtimeMode, limit.maxRuntimeMode)) {
+    return false;
+  }
+  if (limit.maxInteractionMode === "plan" && coordinatorMode.interactionMode !== "plan") {
+    return false;
+  }
+  return true;
+};
+
+const narrowestDispatchModeLimit = (
+  limits: ReadonlyArray<DispatchModeLimit>,
+): DispatchModeLimit | undefined => {
+  if (limits.length === 0) return undefined;
+  let maxRuntimeMode: RuntimeMode = limits[0]!.maxRuntimeMode;
+  let maxInteractionMode: ProviderInteractionMode = limits[0]!.maxInteractionMode;
+  for (let i = 1; i < limits.length; i += 1) {
+    const candidate = limits[i]!;
+    if (isRuntimeModeAbove(maxRuntimeMode, candidate.maxRuntimeMode)) {
+      maxRuntimeMode = candidate.maxRuntimeMode;
+    }
+    if (candidate.maxInteractionMode === "plan") {
+      maxInteractionMode = "plan";
+    }
+  }
+  return { maxRuntimeMode, maxInteractionMode };
+};
+
 export interface CoordinatorDispatchPort {
   readonly wakeCoordinator: (input: {
     readonly projectId: ProjectId;
@@ -135,7 +210,11 @@ export interface CoordinatorDispatchPort {
     readonly batchId?: string;
     readonly commandId?: CommandId;
     readonly messageId?: MessageId;
+    readonly dispatchModeLimit?: DispatchModeLimit;
   }) => Effect.Effect<{ readonly runId: RunId | null }, ProjectHubStorageError>;
+  readonly getCoordinatorMode?: (
+    coordinatorThreadId: ThreadId,
+  ) => Effect.Effect<CoordinatorModeSnapshot | null, ProjectHubStorageError>;
   readonly findCommittedThreadDispatch?: (
     commandId: CommandId,
   ) => Effect.Effect<CommittedThreadDispatchLookup, ProjectHubStorageError>;
@@ -216,6 +295,32 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
     };
 
     return ProjectHubCoordinatorDispatcher.of({
+      getCoordinatorMode: Effect.fn("ProjectHubCoordinatorDispatcher.getCoordinatorMode")(
+        function* (
+          coordinatorThreadId,
+        ): Effect.fn.Return<CoordinatorModeSnapshot | null, ProjectHubStorageError> {
+          const shell = yield* Effect.gen(function* () {
+            if (Option.isSome(threadManagementOpt)) {
+              return yield* threadManagementOpt.value.getThreadShell(coordinatorThreadId);
+            }
+            if (Option.isSome(projectionStoreOpt)) {
+              return yield* projectionStoreOpt.value.getThreadShell(coordinatorThreadId);
+            }
+            return null;
+          }).pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "coordinator.readMode", cause }),
+            ),
+          );
+          if (shell === null || shell.deletedAt !== null) {
+            return null;
+          }
+          return {
+            runtimeMode: shell.runtimeMode,
+            interactionMode: shell.interactionMode,
+          };
+        },
+      ),
       findCommittedThreadDispatch: Effect.fn(
         "ProjectHubCoordinatorDispatcher.findCommittedThreadDispatch",
       )(function* (commandId): Effect.fn.Return<CommittedThreadDispatchLookup> {
@@ -262,6 +367,26 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
         function* (input) {
           if (Option.isNone(threadManagementOpt)) {
             return { runId: null };
+          }
+          if (input.dispatchModeLimit !== undefined) {
+            const shell = yield* threadManagementOpt.value
+              .getThreadShell(input.coordinatorThreadId)
+              .pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "coordinator.wake.readMode", cause }),
+                ),
+              );
+            const currentMode =
+              shell === null || shell.deletedAt !== null
+                ? null
+                : { runtimeMode: shell.runtimeMode, interactionMode: shell.interactionMode };
+            if (!isModeWithinDispatchLimit(currentMode, input.dispatchModeLimit)) {
+              return yield* new ProjectHubStorageError({
+                operation: "coordinator.wake.modeCeiling",
+                cause: `Destination Coordinator ${input.coordinatorThreadId} mode exceeds sender ceiling ${input.dispatchModeLimit.maxRuntimeMode}/${input.dispatchModeLimit.maxInteractionMode}.`,
+              });
+            }
           }
           const commandId =
             input.commandId ??
@@ -544,6 +669,9 @@ const make = Effect.gen(function* () {
 
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const threadManagementOpt = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
   const circuitBreakerOpt = yield* Effect.serviceOption(
     ProjectCircuitBreakerService.ProjectCircuitBreakerService,
   );
@@ -589,6 +717,40 @@ const make = Effect.gen(function* () {
         }).pipe(Effect.as({ ok: false as const, error })),
       ),
     );
+
+  const readCoordinatorMode = Effect.fn("ProjectHubRuntime.readCoordinatorMode")(function* (
+    coordinatorThreadId: ThreadId,
+  ): Effect.fn.Return<
+    | { readonly ok: true; readonly mode: CoordinatorModeSnapshot | null }
+    | { readonly ok: false; readonly error: unknown }
+  > {
+    return yield* Effect.gen(function* () {
+      if (dispatcher.getCoordinatorMode !== undefined) {
+        return yield* dispatcher.getCoordinatorMode(coordinatorThreadId);
+      }
+      if (Option.isSome(threadManagementOpt)) {
+        const shell = yield* threadManagementOpt.value.getThreadShell(coordinatorThreadId);
+        return shell === null || shell.deletedAt !== null
+          ? null
+          : { runtimeMode: shell.runtimeMode, interactionMode: shell.interactionMode };
+      }
+      if (Option.isSome(projectionStoreOpt)) {
+        const shell = yield* projectionStoreOpt.value.getThreadShell(coordinatorThreadId);
+        return shell === null || shell.deletedAt !== null
+          ? null
+          : { runtimeMode: shell.runtimeMode, interactionMode: shell.interactionMode };
+      }
+      return null;
+    }).pipe(
+      Effect.map((mode) => ({ ok: true as const, mode })),
+      Effect.catch((error) =>
+        Effect.logWarning("ProjectHub failed to read Coordinator runtime mode", {
+          coordinatorThreadId,
+          error: String(error),
+        }).pipe(Effect.as({ ok: false as const, error })),
+      ),
+    );
+  });
 
   const scheduleWorkerDeliveryRecovery = Effect.fn(
     "ProjectHubRuntime.scheduleWorkerDeliveryRecovery",
@@ -822,9 +984,6 @@ const make = Effect.gen(function* () {
               return { status: "empty" as const };
             }
 
-            const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(
-              batch.events,
-            );
             const commandId = coordinatorBatchCommandId(batch.batchId);
             const messageId = coordinatorBatchMessageId(batch.batchId);
 
@@ -850,14 +1009,20 @@ const make = Effect.gen(function* () {
                 }),
               );
 
-            const settleCommittedBatch = (committed: {
-              readonly threadId: ThreadId;
-              readonly runId: RunId | null;
-            }) =>
+            const settleCommittedBatch = (
+              committed: {
+                readonly threadId: ThreadId;
+                readonly runId: RunId | null;
+              },
+              ids: {
+                readonly includedEventIds: ReadonlyArray<string>;
+                readonly omittedEventIds: ReadonlyArray<string>;
+              },
+            ) =>
               inboxService
                 .completeBatch(projectId, batch.batchId, committed.runId, {
-                  includedEventIds,
-                  omittedEventIds,
+                  includedEventIds: ids.includedEventIds,
+                  omittedEventIds: ids.omittedEventIds,
                 })
                 .pipe(
                   Effect.map(() => {
@@ -894,11 +1059,100 @@ const make = Effect.gen(function* () {
               ),
             );
             if (alreadyCommitted.status === "committed") {
-              return yield* settleCommittedBatch(alreadyCommitted);
+              const allIds = formatInboxBatchPrompt(batch.events);
+              return yield* settleCommittedBatch(alreadyCommitted, allIds);
             }
             if (alreadyCommitted.status === "unknown") {
               return yield* requeueForReconcileRetry();
             }
+
+            // Enforce per-event sender mode ceilings against the destination Coordinator's
+            // current runtime/interaction mode so a broadened or rotated Coordinator is never
+            // woken by a narrowed federated event, without dropping eligible events in the batch.
+            const eventsWithLimits = batch.events.map((event) => ({
+              event,
+              limit: extractDispatchModeLimit(event),
+            }));
+            const hasNarrowedCeiling = eventsWithLimits.some(
+              ({ limit }) =>
+                limit !== null &&
+                (limit.maxRuntimeMode !== "full-access" || limit.maxInteractionMode !== "default"),
+            );
+            let eligibleEvents: ReadonlyArray<ProjectInboxEvent> = batch.events;
+            let effectiveDispatchModeLimit: DispatchModeLimit | undefined = undefined;
+            if (hasNarrowedCeiling) {
+              const coordinatorModeResult = yield* restore(
+                readCoordinatorMode(coordinatorThreadId),
+              ).pipe(
+                Effect.onInterrupt(() =>
+                  inboxService.requeuePreservedBatch(projectId, batch.batchId).pipe(
+                    Effect.catch(() =>
+                      Effect.sync(() => {
+                        trackStuckBatchId(projectId, batch.batchId);
+                      }),
+                    ),
+                  ),
+                ),
+              );
+              if (!coordinatorModeResult.ok) {
+                return yield* requeueForReconcileRetry();
+              }
+              const nextEligible: Array<ProjectInboxEvent> = [];
+              const deniedEventIds: Array<string> = [];
+              for (const entry of eventsWithLimits) {
+                if (
+                  entry.limit === null ||
+                  isModeWithinDispatchLimit(coordinatorModeResult.mode, entry.limit)
+                ) {
+                  nextEligible.push(entry.event);
+                } else {
+                  deniedEventIds.push(entry.event.id);
+                }
+              }
+              if (deniedEventIds.length > 0) {
+                yield* Effect.logWarning(
+                  "ProjectHub cross-project event denied by sender mode ceiling at dispatch time",
+                  {
+                    projectId,
+                    batchId: batch.batchId,
+                    coordinatorThreadId,
+                    coordinatorMode: coordinatorModeResult.mode,
+                    deniedEventIds,
+                  },
+                );
+                const failedDenied = yield* inboxService
+                  .failBatch(projectId, batch.batchId, false, {
+                    includedEventIds: deniedEventIds,
+                  })
+                  .pipe(
+                    Effect.as(true),
+                    Effect.catch((failError) =>
+                      Effect.logWarning("ProjectHub failed to mark ceiling-denied inbox events", {
+                        projectId,
+                        batchId: batch.batchId,
+                        deniedEventIds,
+                        error: String(failError),
+                      }).pipe(Effect.as(false)),
+                    ),
+                  );
+                if (!failedDenied) {
+                  return yield* requeueForReconcileRetry();
+                }
+              }
+              eligibleEvents = nextEligible;
+              if (eligibleEvents.length === 0) {
+                reconcileRetryAttempts.delete(projectId);
+                return { status: "failed" as const };
+              }
+            }
+
+            const { prompt, includedEventIds, omittedEventIds } =
+              formatInboxBatchPrompt(eligibleEvents);
+            const includedIdSet = new Set(includedEventIds);
+            const includedLimits = eventsWithLimits
+              .filter(({ event, limit }) => limit !== null && includedIdSet.has(event.id))
+              .map(({ limit }) => limit!);
+            effectiveDispatchModeLimit = narrowestDispatchModeLimit(includedLimits);
 
             const result = yield* restore(
               dispatcher.wakeCoordinator({
@@ -908,6 +1162,9 @@ const make = Effect.gen(function* () {
                 batchId: batch.batchId,
                 commandId,
                 messageId,
+                ...(effectiveDispatchModeLimit === undefined
+                  ? {}
+                  : { dispatchModeLimit: effectiveDispatchModeLimit }),
               }),
             ).pipe(
               Effect.map((ok) => ({ ok: true as const, runId: ok.runId })),
@@ -925,10 +1182,13 @@ const make = Effect.gen(function* () {
 
             if (result.ok) {
               yield* recordWake(projectId, yield* nowEpochMs);
-              return yield* settleCommittedBatch({
-                threadId: coordinatorThreadId,
-                runId: result.runId,
-              });
+              return yield* settleCommittedBatch(
+                {
+                  threadId: coordinatorThreadId,
+                  runId: result.runId,
+                },
+                { includedEventIds, omittedEventIds },
+              );
             }
 
             const committedAfterError = yield* lookupCommittedDispatch(commandId, {
@@ -937,7 +1197,10 @@ const make = Effect.gen(function* () {
               phase: "post_wake_error",
             });
             if (committedAfterError.status === "committed") {
-              return yield* settleCommittedBatch(committedAfterError);
+              return yield* settleCommittedBatch(committedAfterError, {
+                includedEventIds,
+                omittedEventIds,
+              });
             }
             if (committedAfterError.status === "unknown") {
               return yield* requeueForReconcileRetry();

@@ -649,6 +649,7 @@ const makeCrossEnvFixture = (suffix: string) =>
     );
     const devboxHubCtx = yield* Layer.build(devboxHubLayer);
     const devboxHub = Context.get(devboxHubCtx, ProjectHubService.ProjectHubService);
+    const devboxDb = Context.get(devboxHubCtx, ProjectHubDb.ProjectHubDb);
     const devboxThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (id) => Effect.succeed(devboxShells.get(id) ?? null),
     });
@@ -696,8 +697,11 @@ const makeCrossEnvFixture = (suffix: string) =>
       devboxProjectId,
       macHub,
       devboxHub,
+      devboxDb,
+      devboxShells,
       macPeer,
       devboxLinks: Context.get(linking, PeerLinks.PeerLinks),
+      macCoordId: ThreadId.make("thread:mac-coord"),
       devboxCoordId,
       workerFullId,
       workerAutoId,
@@ -2609,6 +2613,58 @@ it.effect(
             expect(replyToHop2.result.code).toBe("invalid_request");
             expect(replyToHop2.result.message).toContain("hopCount (3)");
           }
+
+          // R2 Finding 5a (local): Coordinator handling a hop-2 cross_project_message cannot
+          // call bootstrap_project with handoffPrompt (rejected upfront at hop 3 with ZERO destination mutations).
+          shells.set(coordFull, {
+            ...shells.get(coordFull)!,
+            activeRunId: activeRunHop2,
+          });
+          const localHop2Boot = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "bootstrap_project",
+            projectId: projFresh,
+            goal: "Should not be created at hop 3",
+            handoffPrompt: "Wake fresh hub at hop 3",
+            createCoordinatorThread: false,
+          });
+          expect(localHop2Boot?.isFailure).toBe(true);
+          if (localHop2Boot?.isFailure && isOrchestratorMcpFailure(localHop2Boot.result)) {
+            expect(localHop2Boot.result.code).toBe("invalid_request");
+            expect(localHop2Boot.result.message).toContain("hopCount (3)");
+          }
+          expect(yield* hub.getConfig(projFresh)).toBeNull();
+
+          // R2 Finding 5b (local): Coordinator handling a hop-1 cross_project_message CAN
+          // call bootstrap_project with handoffPrompt, and hopCount: 2 + dispatchModeLimit are persisted.
+          shells.set(coordFull, {
+            ...shells.get(coordFull)!,
+            activeRunId: activeRunHop1,
+          });
+          const localHop1Boot = yield* callWithScope(threadScopeOf(coordFull), {
+            action: "bootstrap_project",
+            projectId: projFresh,
+            goal: "Created from hop-1 turn",
+            handoffPrompt: "Continue hop-1 chain at hop 2",
+            createCoordinatorThread: false,
+          });
+          expect(localHop1Boot?.isFailure, JSON.stringify(localHop1Boot)).toBe(false);
+          if (localHop1Boot && !localHop1Boot.isFailure) {
+            const payload = (
+              localHop1Boot.result as {
+                readonly bootstrap?: {
+                  readonly handoffEvent?: { readonly payload: Record<string, unknown> } | null;
+                };
+              }
+            ).bootstrap?.handoffEvent?.payload;
+            expect(payload).toMatchObject({
+              bootstrap: true,
+              hopCount: 2,
+              dispatchModeLimit: {
+                maxRuntimeMode: "full-access",
+                maxInteractionMode: "default",
+              },
+            });
+          }
         }).pipe(Effect.provide(env));
 
         // Finding 2c: both remote routes (`environmentId` and `targetEnvironmentId`) produce identical provenance.
@@ -2663,6 +2719,82 @@ it.effect(
         expect(genericEnvPayload.sourceEnvironmentId).toBe(fx.devboxDesc.environmentId);
         expect(genericEnvPayload.sourceThreadId).toBe(targetEnvPayload.sourceThreadId);
         expect(genericEnvPayload.sourceThreadId).toBe(fx.devboxCoordId);
+
+        // R2 Finding 5c (remote-forwarded): Devbox Coordinator handling a hop-2 inbound event
+        // cannot forward bootstrap_project with handoffPrompt to Mac (rejected upfront with ZERO Mac mutations),
+        // while a hop-1 turn forwards hopCount: 2 to Mac and persists it in Mac's inbox event.
+        const macFreshHop2 = ProjectId.make("proj-mac-fresh-hop2");
+        const macFreshHop1 = ProjectId.make("proj-mac-fresh-hop1");
+        const devboxActiveRun = fx.devboxShells.get(fx.devboxCoordId)!.activeRunId!;
+        const devboxInboundHop2 = yield* fx.devboxHub.sendCrossProjectMessage({
+          targetProjectId: fx.devboxProjectId,
+          sourceProjectId: fx.macProjectId,
+          sourceProjectTitle: "Mac Origin",
+          sourceThreadId: fx.macCoordId,
+          body: "Hop 2 event delivered to devbox coordinator",
+          hopCount: 2,
+        });
+        yield* fx.devboxDb.sql`
+          UPDATE hub_inbox_events
+          SET status = 'completed', coordinator_run_id = ${devboxActiveRun}
+          WHERE id = ${devboxInboundHop2.inboxEvent!.id}
+        `;
+        const remoteHop2Boot = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "bootstrap_project",
+          targetEnvironmentId: fx.macDesc.environmentId,
+          targetProjectId: macFreshHop2,
+          goal: "Blocked remote hop-3 bootstrap",
+          handoffPrompt: "Must not mutate Mac at hop 3",
+          createCoordinatorThread: false,
+        });
+        expect(remoteHop2Boot.isError).toBe(true);
+        const remoteHop2Text =
+          remoteHop2Boot.content[0]?.type === "text" ? remoteHop2Boot.content[0].text : "";
+        expect(remoteHop2Text).toContain("hopCount (3)");
+        expect(yield* fx.macHub.getConfig(macFreshHop2)).toBeNull();
+
+        // Now switch Devbox Coordinator to a fresh turn triggered by a hop-1 cross-project event.
+        const devboxRunHop1 = RunId.make("run:devbox-hop1-turn");
+        fx.devboxShells.set(fx.devboxCoordId, {
+          ...fx.devboxShells.get(fx.devboxCoordId)!,
+          activeRunId: devboxRunHop1,
+        });
+        const devboxInboundHop1 = yield* fx.devboxHub.sendCrossProjectMessage({
+          targetProjectId: fx.devboxProjectId,
+          sourceProjectId: fx.macProjectId,
+          sourceProjectTitle: "Mac Origin",
+          sourceThreadId: fx.macCoordId,
+          body: "Hop 1 event delivered to devbox coordinator",
+          hopCount: 1,
+        });
+        yield* fx.devboxDb.sql`
+          UPDATE hub_inbox_events
+          SET status = 'completed', coordinator_run_id = ${devboxRunHop1}
+          WHERE id = ${devboxInboundHop1.inboxEvent!.id}
+        `;
+        const remoteHop1Boot = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "bootstrap_project",
+          targetEnvironmentId: fx.macDesc.environmentId,
+          targetProjectId: macFreshHop1,
+          goal: "Remote hop-2 bootstrap",
+          handoffPrompt: "Continue hop-1 chain remotely on Mac",
+          createCoordinatorThread: false,
+        });
+        expect(remoteHop1Boot.isError, JSON.stringify(remoteHop1Boot.content)).toBe(false);
+        const macBootInbox = (yield* fx.macHub.inbox.listRecent(macFreshHop1, 5)).filter(
+          (e) => e.kind === "cross_project_message",
+        );
+        expect(macBootInbox).toHaveLength(1);
+        expect(macBootInbox[0]!.payload).toMatchObject({
+          bootstrap: true,
+          hopCount: 2,
+          sourceEnvironmentId: fx.devboxDesc.environmentId,
+          sourceProjectId: fx.devboxProjectId,
+          dispatchModeLimit: {
+            maxRuntimeMode: "full-access",
+            maxInteractionMode: "default",
+          },
+        });
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
 );

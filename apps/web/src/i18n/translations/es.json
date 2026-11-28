@@ -13709,7 +13709,7 @@
   "6184b95b13171ea1": "Diff no disponible (la revisión histórica está fuera de la ventana obtenida).",
   "582f4a638ff1ca67": "Los eventos con este estado están fuera de la ventana de instantánea reciente.",
   "d01b2c4aaa04b572": "Determinista (sin LLM)",
-"f56922d39030031d": "Mensajes entre proyectos activados",
+  "f56922d39030031d": "Mensajes entre proyectos activados",
   "9e3177a49cf28f14": "Mensajes entre proyectos desactivados",
   "a666215abde79a32": "Error al actualizar los mensajes entre proyectos",
   "ccdb83d8a478cf67": "Permitir mensajes entre proyectos",

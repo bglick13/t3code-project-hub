@@ -288,9 +288,15 @@ const withSenderThread = (
   } catch {
     return invocation;
   }
-  return Option.isNone(decoded)
-    ? invocation
-    : { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
+  if (Option.isNone(decoded)) return invocation;
+  const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
+  if (
+    boundPeerEnvironmentId !== undefined &&
+    decoded.value.environmentId !== boundPeerEnvironmentId
+  ) {
+    return invocation;
+  }
+  return { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
 };
 
 const decodeFederationSource = Schema.decodeUnknownOption(
@@ -302,13 +308,29 @@ const decodeFederationSource = Schema.decodeUnknownOption(
   }),
 );
 
-/** Records verified Coordinator provenance from a linked environment; ignored for non-linked clients. */
+const invalidFederationSource = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_federation_source",
+    message:
+      "T3-Federation-Source requires an authenticated peer link bound to a verified source environment ID.",
+  },
+  { status: 403, headers: { "cache-control": "no-store" } },
+);
+
+/**
+ * Binds Coordinator federation provenance to the authenticated peer link session's verified
+ * environmentId. Returns undefined (HTTP 403) if a non-peer client sends T3-Federation-Source,
+ * the peer session lacks a verified peerEnvironmentId, or header provenance mismatches it.
+ */
 const withFederationSource = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,
-): McpInvocationContext.McpInvocationScope => {
+): McpInvocationContext.McpInvocationScope | undefined => {
   const header = request.headers[McpInvocationContext.FEDERATION_SOURCE_HEADER];
-  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  if (header === undefined) return invocation;
+  if (invocation.client?.linked !== true) return undefined;
+  const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
+  if (boundPeerEnvironmentId === undefined) return undefined;
   const [environmentId, projectId, coordinatorThreadId, projectTitle, ...rest] = header
     .trim()
     .split("/");
@@ -319,7 +341,7 @@ const withFederationSource = (
     projectTitle === undefined ||
     rest.length > 0
   ) {
-    return invocation;
+    return undefined;
   }
   let decoded: Option.Option<McpInvocationContext.McpLinkedFederationSource>;
   try {
@@ -330,18 +352,28 @@ const withFederationSource = (
       projectTitle: decodeURIComponent(projectTitle),
     });
   } catch {
-    return invocation;
+    return undefined;
   }
-  if (Option.isNone(decoded)) return invocation;
+  if (Option.isNone(decoded)) return undefined;
+  if (decoded.value.environmentId !== boundPeerEnvironmentId) return undefined;
   const senderThread = invocation.client.senderThread;
   if (
     senderThread !== undefined &&
-    (senderThread.environmentId !== decoded.value.environmentId ||
+    (senderThread.environmentId !== boundPeerEnvironmentId ||
       senderThread.threadId !== decoded.value.coordinatorThreadId)
   ) {
-    return invocation;
+    return undefined;
   }
-  return { ...invocation, client: { ...invocation.client, federationSource: decoded.value } };
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      federationSource: {
+        ...decoded.value,
+        environmentId: boundPeerEnvironmentId,
+      },
+    },
+  };
 };
 
 // The Linked environments beta is off here: links wait until it is on again.
@@ -466,14 +498,13 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(
-      withFederationSource(withSenderThread(invocation, request), request),
-      request,
-    );
+    const asked = withModeLimit(withSenderThread(invocation, request), request);
     if (asked === undefined) return invalidModeLimit;
-    const limited = McpInvocationContext.withRuntimeModeCeiling(asked, runtimeModeCeiling);
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
-    if (limited.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+    if (asked.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
+    const federated = withFederationSource(asked, request);
+    if (federated === undefined) return invalidFederationSource;
+    const limited = McpInvocationContext.withRuntimeModeCeiling(federated, runtimeModeCeiling);
     const origin = Option.getOrUndefined(Option.map(requestUrl(request), (url) => url.origin));
     const forge =
       limited.thread === undefined

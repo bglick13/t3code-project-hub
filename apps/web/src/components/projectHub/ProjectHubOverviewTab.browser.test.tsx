@@ -1,4 +1,10 @@
-import { EnvironmentId, ProjectId, type ProjectHubSnapshot } from "@t3tools/contracts";
+import {
+  DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
+  EnvironmentId,
+  ProjectId,
+  type ProjectHubSnapshot,
+} from "@t3tools/contracts";
 import type { ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -9,6 +15,25 @@ import "../../index.css";
 const ENV_ID = EnvironmentId.make("env-overview");
 const PROJECT_ID = ProjectId.make("proj-overview");
 const updateConfigSpy = vi.fn();
+let mockProjectHubFederationCapability: boolean | undefined = true;
+
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useServerConfigs: (() =>
+    new Map([
+      [
+        ENV_ID,
+        {
+          environment: {
+            capabilities:
+              mockProjectHubFederationCapability === undefined
+                ? {}
+                : { projectHubFederation: mockProjectHubFederationCapability },
+          },
+        },
+      ],
+    ])) as never,
+}));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -116,11 +141,14 @@ function makeSnapshot(allowCrossProjectMessages: boolean): ProjectHubSnapshot {
       },
     ],
     recentDreamRuns: [],
+    inboxCounts: { ...DEFAULT_PROJECT_INBOX_STATUS_COUNTS, pending: 1 },
+    circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
     revision: 1,
   };
 }
 
-it("toggles allowCrossProjectMessages and renders incoming cross_project_message badge", async () => {
+it("toggles allowCrossProjectMessages and renders incoming cross_project_message badge when server supports federation", async () => {
+  mockProjectHubFederationCapability = true;
   updateConfigSpy.mockClear();
   await using _screen = await render(
     <ProjectHubOverviewTab
@@ -146,4 +174,21 @@ it("toggles allowCrossProjectMessages and renders incoming cross_project_message
       },
     }),
   );
+});
+
+it("hides allowCrossProjectMessages switch against pre-T-210 servers lacking capabilities.projectHubFederation", async () => {
+  for (const capability of [undefined, false] as const) {
+    mockProjectHubFederationCapability = capability;
+    await using _screen = await render(
+      <ProjectHubOverviewTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={makeSnapshot(true)}
+      />,
+    );
+
+    await expect
+      .element(page.getByRole("switch", { name: "Allow cross-project messages" }))
+      .not.toBeInTheDocument();
+  }
 });

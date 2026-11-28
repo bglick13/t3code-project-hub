@@ -71,6 +71,8 @@ import { OrchestratorToolkit } from "./toolkits/orchestrator/tools.ts";
 import { PreviewToolkit } from "./toolkits/preview/tools.ts";
 import { PreviewControlsToolkit } from "./toolkits/previewControls/tools.ts";
 import { ProjectToolkit } from "./toolkits/project/tools.ts";
+import * as ProjectHubLayer from "../projectHub/ProjectHubLayer.ts";
+import * as ProjectHubService from "../projectHub/ProjectHubService.ts";
 import { ThreadToolkit } from "./toolkits/thread/tools.ts";
 
 const environmentId = EnvironmentId.make("environment-mcp-test");
@@ -2593,4 +2595,238 @@ it.effect("lists optional tools to a deferring client only after tool_search loa
       ]);
     }),
   ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "T-210 R2 Finding 2: McpHttpServer auth boundary binds T3-Federation-Source to authenticated peer link and rejects standalone or spoofed tokens",
+  () => {
+    const authLayer = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+      Layer.provideMerge(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+      Layer.provideMerge(Sqlite.layerMemory),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-federation-auth-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hubRootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-fed-hub-" });
+        const auth = yield* EnvironmentAuth.EnvironmentAuth;
+
+        const targetProjectId = ProjectId.make("proj-fed-http-target");
+        const sourceProjectId = ProjectId.make("proj-fed-http-source");
+        const sourceCoordThreadId = ThreadId.make("thread:fed-http-coord");
+        const peerEnvA = EnvironmentId.make("env-paired-peer-a");
+        const spoofedEnv = EnvironmentId.make("env-spoofed-peer-b");
+
+        const standaloneOAuth = yield* auth.issueMcpClientSession({
+          label: "Standalone OAuth Client",
+          access: "full-access",
+          peerLink: false,
+          client: { deviceType: "bot" },
+        });
+        const legacyUnboundPeer = yield* auth.issueMcpClientSession({
+          label: "Legacy Unbound Peer Link",
+          access: "full-access",
+          peerLink: true,
+          client: { deviceType: "bot" },
+        });
+        const boundPeerFull = yield* auth.issueMcpClientSession({
+          label: "T3 Code · Paired Peer A",
+          access: "full-access",
+          peerLink: true,
+          peerEnvironmentId: peerEnvA,
+          client: { deviceType: "bot" },
+        });
+        const boundPeerAuto = yield* auth.issueMcpClientSession({
+          label: "T3 Code · Narrowed Peer A",
+          access: "auto",
+          peerLink: true,
+          peerEnvironmentId: peerEnvA,
+          client: { deviceType: "bot" },
+        });
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed({
+              _tag: "Some",
+              value: {
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+                deletedAt: null,
+              },
+            } as never),
+          listShells: (options) =>
+            Effect.succeed(
+              [{ id: targetProjectId, title: "Target Hub", workspaceRoot: "/repos/target" }].filter(
+                (p) => !options?.projectIds || options.projectIds.includes(p.id),
+              ) as never,
+            ),
+        });
+        const hubLayer = ProjectHubLayer.layerTest(hubRootDir).pipe(
+          Layer.provide(projectServiceMock),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const hubContext = yield* Layer.build(hubLayer);
+        const hub = Context.get(hubContext, ProjectHubService.ProjectHubService);
+        yield* hub.enable({
+          projectId: targetProjectId,
+          goal: "HTTP Auth Boundary Target Hub",
+          createCoordinatorThread: false,
+        });
+
+        const projectHubToolkitLayer = McpHttpServer.layerProjectHubToolkit.pipe(
+          Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+          Layer.provide(projectServiceMock),
+          Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+        );
+
+        yield* HttpRouter.serve(
+          McpHttpServer.layerMcpTransport(projectHubToolkitLayer).pipe(
+            Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+            Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+            Layer.provide(ServerSettings.layerTest({ linkedEnvironmentsEnabled: true })),
+          ),
+          { disableListenLog: true, disableLogger: true },
+        ).pipe(Layer.build);
+
+        const httpClient = yield* HttpClient.HttpClient;
+        const makeFederationHeader = (envId: EnvironmentId) =>
+          [envId, sourceProjectId, sourceCoordThreadId, "Alpha Source"]
+            .map((part) => encodeURIComponent(part))
+            .join("/");
+
+        const initialize = (token: string, extraHeaders: Record<string, string> = {}) =>
+          httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              ...extraHeaders,
+            },
+            body: HttpBody.text(
+              `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"fed-auth-test","version":"1.0.0"}}}`,
+              "application/json",
+            ),
+          });
+
+        const callProjectHub = (
+          token: string,
+          sessionId: string,
+          args: Record<string, unknown>,
+          extraHeaders: Record<string, string> = {},
+        ) =>
+          httpClient.post("/mcp", {
+            headers: {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+              "mcp-session-id": sessionId,
+              "mcp-protocol-version": "2025-06-18",
+              ...extraHeaders,
+            },
+            body: HttpBody.text(
+              JSON.stringify({
+                jsonrpc: "2.0",
+                id: 2,
+                method: "tools/call",
+                params: { name: "project_hub", arguments: args },
+              }),
+              "application/json",
+            ),
+          });
+
+        // (a) Standalone OAuth token sending T3-Federation-Source is rejected with HTTP 403 at McpHttpServer.
+        const standaloneInit = yield* initialize(standaloneOAuth.token);
+        expect(standaloneInit.status).toBe(200);
+        const standaloneSessionId = standaloneInit.headers["mcp-session-id"]!;
+        const standaloneWithFed = yield* callProjectHub(
+          standaloneOAuth.token,
+          standaloneSessionId,
+          { action: "message_project", targetProjectId, body: "Spoofed from standalone OAuth" },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(standaloneWithFed.status).toBe(403);
+        expect(yield* standaloneWithFed.text).toContain("invalid_federation_source");
+
+        // (b1) Legacy unbound peer link without server-bound peerEnvironmentId is rejected with HTTP 403.
+        const legacyInit = yield* initialize(legacyUnboundPeer.token);
+        expect(legacyInit.status).toBe(200);
+        const legacyWithFed = yield* callProjectHub(
+          legacyUnboundPeer.token,
+          legacyInit.headers["mcp-session-id"]!,
+          { action: "list_hubs" },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(legacyWithFed.status).toBe(403);
+        expect(yield* legacyWithFed.text).toContain("invalid_federation_source");
+
+        // (b2) Authenticated peer link bound to peerEnvA CANNOT spoof sourceEnvironmentId = spoofedEnv.
+        const peerFullInit = yield* initialize(boundPeerFull.token);
+        expect(peerFullInit.status).toBe(200);
+        const peerFullSessionId = peerFullInit.headers["mcp-session-id"]!;
+        const spoofedRes = yield* callProjectHub(
+          boundPeerFull.token,
+          peerFullSessionId,
+          { action: "message_project", targetProjectId, body: "Spoofed peer env" },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(spoofedEnv) },
+        );
+        expect(spoofedRes.status).toBe(403);
+        expect(yield* spoofedRes.text).toContain("invalid_federation_source");
+        expect(yield* hub.inbox.countPending(targetProjectId)).toBe(0);
+
+        // (c1) Legitimately paired full-access peer link with matching bound peerEnvA succeeds with
+        //      server-bound sourceEnvironmentId persisted in the destination inbox event.
+        const legitRes = yield* callProjectHub(
+          boundPeerFull.token,
+          peerFullSessionId,
+          {
+            action: "message_project",
+            targetProjectId,
+            body: "Legit paired peer message",
+          },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(legitRes.status).toBe(200);
+        const legitText = yield* legitRes.text;
+        expect(legitText).not.toContain('"isError":true');
+        const inboxEvents = yield* hub.inbox.listRecent(targetProjectId, 5);
+        expect(inboxEvents).toHaveLength(1);
+        expect(inboxEvents[0]!.payload).toMatchObject({
+          sourceEnvironmentId: peerEnvA,
+          sourceProjectId,
+          sourceThreadId: sourceCoordThreadId,
+          body: "Legit paired peer message",
+          dispatchModeLimit: {
+            maxRuntimeMode: "full-access",
+            maxInteractionMode: "default",
+          },
+        });
+
+        // (c2) Legitimately paired peer link with narrower `auto` mode ceiling cannot perform
+        //      cross-project federation writes (enforced peer link mode ceiling).
+        const peerAutoInit = yield* initialize(boundPeerAuto.token);
+        expect(peerAutoInit.status).toBe(200);
+        const narrowedWriteRes = yield* callProjectHub(
+          boundPeerAuto.token,
+          peerAutoInit.headers["mcp-session-id"]!,
+          {
+            action: "message_project",
+            targetProjectId,
+            body: "Must be blocked by peer link auto ceiling",
+          },
+          { [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA) },
+        );
+        expect(narrowedWriteRes.status).toBe(200);
+        const narrowedText = yield* narrowedWriteRes.text;
+        expect(narrowedText).toContain("capability_denied");
+        expect(yield* hub.inbox.countPending(targetProjectId)).toBe(1);
+      }),
+    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+  },
 );
