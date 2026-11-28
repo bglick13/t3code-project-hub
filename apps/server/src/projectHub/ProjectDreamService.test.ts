@@ -1817,106 +1817,135 @@ it.effect(
 );
 
 it.effect(
-  "Finding #1a: revertDreamRun is atomic across SQLite + disk and cleanly retryable after transient disk or status-update failures",
+  "Finding #1a: SQLite commits first in revertDreamRun (zero live disk swaps on SQL failure) and startup reconciliation heals post-commit disk failures",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
         const nodeFs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
         const rootDir = yield* nodeFs.makeTempDirectoryScoped({
-          prefix: "t3-project-hub-dream-r3-revert-",
+          prefix: "t3-project-hub-dream-r4-revert-",
+        });
+        const externalDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r4-external-",
         });
 
+        const liveRenameCalls: string[] = [];
+        const liveRemoveCalls: string[] = [];
         let failRenameSuffix: string | null = null;
         let failRemoveSuffix: string | null = null;
 
-        const faultInjectingFs = Layer.effect(
-          FileSystem.FileSystem,
-          Effect.gen(function* () {
-            const realFs = yield* FileSystem.FileSystem;
-            return {
-              ...realFs,
-              rename: (oldPath: string, newPath: string) => {
-                if (failRenameSuffix !== null && newPath.endsWith(failRenameSuffix)) {
-                  failRenameSuffix = null;
-                  return Effect.fail(
-                    PlatformError.systemError({
-                      _tag: "Unknown",
-                      module: "FileSystem",
-                      method: "rename",
-                      pathOrDescriptor: newPath,
-                      description: "transient fail-once rename error",
-                    }),
-                  );
-                }
-                return realFs.rename(oldPath, newPath);
-              },
-              remove: (targetPath, options) => {
-                if (failRemoveSuffix !== null && targetPath.endsWith(failRemoveSuffix)) {
-                  failRemoveSuffix = null;
-                  return Effect.fail(
-                    PlatformError.systemError({
-                      _tag: "Unknown",
-                      module: "FileSystem",
-                      method: "remove",
-                      pathOrDescriptor: targetPath,
-                      description: "transient fail-once remove error",
-                    }),
-                  );
-                }
-                return realFs.remove(targetPath, options);
-              },
-            } satisfies FileSystem.FileSystem;
-          }),
-        );
+        const isTempFileName = (targetPath: string): boolean => {
+          const base = path.basename(targetPath);
+          return base.startsWith(".") && (base.includes(".tmp-") || base.includes(".restore-"));
+        };
 
-        const baseFs = Layer.mergeAll(
-          NodeServices.layer,
-          faultInjectingFs.pipe(Layer.provide(NodeServices.layer)),
-        );
-        const dbLayer = ProjectHubDb.layerMemory(rootDir);
-        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
-        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
-        const core = Layer.mergeAll(
-          ProjectMemoryService.layer,
-          ProjectArtifactService.layer,
-          ProjectBoardService.layer,
-          ProjectTimerService.layer,
-          ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
-        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
-          consolidate: () =>
-            Effect.succeed({
-              summary: "Dream updates MEMORY.md, decisions.md, and creates topic",
-              updates: [
-                {
-                  relPath: "MEMORY.md",
-                  content: "# Dream Memory Content\n",
-                  summary: "Dream index",
-                  pinned: false,
+        const buildStack = (withFaultFs: boolean) => {
+          const faultInjectingFs = Layer.effect(
+            FileSystem.FileSystem,
+            Effect.gen(function* () {
+              const realFs = yield* FileSystem.FileSystem;
+              return {
+                ...realFs,
+                rename: (oldPath: string, newPath: string) => {
+                  if (!isTempFileName(newPath)) {
+                    liveRenameCalls.push(newPath);
+                  }
+                  if (failRenameSuffix !== null && newPath.endsWith(failRenameSuffix)) {
+                    return Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "rename",
+                        pathOrDescriptor: newPath,
+                        description: "simulated post-commit rename error",
+                      }),
+                    );
+                  }
+                  return realFs.rename(oldPath, newPath);
                 },
-                {
-                  relPath: "decisions.md",
-                  content: "# Dream Decisions Content\n",
-                  summary: "Dream decisions",
-                  pinned: true,
+                remove: (targetPath, options) => {
+                  if (!isTempFileName(targetPath)) {
+                    liveRemoveCalls.push(targetPath);
+                  }
+                  if (failRemoveSuffix !== null && targetPath.endsWith(failRemoveSuffix)) {
+                    return Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "remove",
+                        pathOrDescriptor: targetPath,
+                        description: "simulated post-commit remove error",
+                      }),
+                    );
+                  }
+                  return realFs.remove(targetPath, options);
                 },
-                {
-                  relPath: "topics/created-retry.md",
-                  content: "# Dream Created Topic\n",
-                },
-              ],
+              } satisfies FileSystem.FileSystem;
             }),
-        });
-        const dreamLayer = ProjectDreamService.layer.pipe(
-          Layer.provide(execLayer),
-          Layer.provideMerge(core),
-        );
-        const testLayer = ProjectHubService.layer.pipe(
-          Layer.provideMerge(dreamLayer),
-          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
-        );
+          );
 
+          const baseFs = withFaultFs
+            ? Layer.mergeAll(
+                NodeServices.layer,
+                faultInjectingFs.pipe(Layer.provide(NodeServices.layer)),
+              )
+            : NodeServices.layer;
+          const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+          const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+          const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+          const core = Layer.mergeAll(
+            ProjectMemoryService.layer,
+            ProjectArtifactService.layer,
+            ProjectBoardService.layer,
+            ProjectTimerService.layer,
+            ProjectOutboxService.layer,
+          ).pipe(Layer.provideMerge(inboxLayer));
+          const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Dream updates MEMORY.md, decisions.md, and creates topic",
+                updates: [
+                  {
+                    relPath: "MEMORY.md",
+                    content: "# Dream Memory Content\n",
+                    summary: "Dream index",
+                    pinned: false,
+                  },
+                  {
+                    relPath: "decisions.md",
+                    content: "# Dream Decisions Content\n",
+                    summary: "Dream decisions",
+                    pinned: true,
+                  },
+                  {
+                    relPath: "topics/created-retry.md",
+                    content: "# Dream Created Topic\n",
+                  },
+                ],
+              }),
+          });
+          const dreamLayer = ProjectDreamService.layer.pipe(
+            Layer.provide(execLayer),
+            Layer.provideMerge(core),
+          );
+          return ProjectHubService.layer.pipe(
+            Layer.provideMerge(dreamLayer),
+            Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+          );
+        };
+
+        const projectSqlFail = ProjectId.make("proj-revert-sql-first");
+        const projectPostCommit = ProjectId.make("proj-revert-post-commit");
+        let instructionsBeforePost!: string;
+        let memBeforePost!: string;
+        let decBeforePost!: string;
+        const externalTargetPath = path.join(externalDir, "outside-secret.md");
+        yield* nodeFs.writeFileString(externalTargetPath, "# Outside secret\n");
+
+        // Phase A: Verify (1) SQL status-update failure performs ZERO live disk swaps/unlinks and
+        // retries cleanly, and (2) post-commit disk rename/unlink failures propagate cleanly while
+        // SQLite already has the authoritative reverted state.
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
           const fs = yield* FileSystem.FileSystem;
@@ -1924,87 +1953,20 @@ it.effect(
           const memory = yield* ProjectMemoryService.ProjectMemoryService;
           const dreams = yield* ProjectDreamService.ProjectDreamService;
 
-          // Case (a): Transient fail-once error on the 2nd file's disk rename AND 3rd file's disk remove,
-          // followed by clean retry of revertDreamRun.
-          const projectA = ProjectId.make("proj-revert-retry-disk");
-          yield* hub.enable({ projectId: projectA, createCoordinatorThread: false });
-          const memBeforeA = yield* memory.read(projectA, "MEMORY.md");
-          const decBeforeA = yield* memory.read(projectA, "decisions.md");
+          // Case 1: SQL status-update failure inside applyRevertBatch -> ZERO live disk mutations!
+          yield* hub.enable({ projectId: projectSqlFail, createCoordinatorThread: false });
+          const memBeforeSql = yield* memory.read(projectSqlFail, "MEMORY.md");
+          const decBeforeSql = yield* memory.read(projectSqlFail, "decisions.md");
 
-          const runA = yield* dreams.triggerDream({ projectId: projectA, trigger: "manual" });
-          expect(runA.status).toBe("completed");
-          const memDreamA = yield* memory.read(projectA, "MEMORY.md");
-          const decDreamA = yield* memory.read(projectA, "decisions.md");
-          const topicDreamA = yield* memory.read(projectA, "topics/created-retry.md");
-
-          // Fail-once on 2nd file's disk rename (decisions.md).
-          failRenameSuffix = "decisions.md";
-          const failedRenameRevert = yield* Effect.exit(
-            dreams.revertDreamRun({ projectId: projectA, dreamRunId: runA.id }),
-          );
-          expect(Exit.isFailure(failedRenameRevert)).toBe(true);
-
-          // ZERO partial state: SQLite revisions untouched (no rev 4 bump!), disk bytes restored!
-          expect((yield* memory.read(projectA, "MEMORY.md")).revision).toBe(memDreamA.revision);
-          expect((yield* memory.read(projectA, "decisions.md")).revision).toBe(decDreamA.revision);
-          expect((yield* memory.read(projectA, "topics/created-retry.md")).revision).toBe(
-            topicDreamA.revision,
-          );
-          expect(yield* fs.readFileString(path.join(db.memoryDir(projectA), "MEMORY.md"))).toBe(
-            memDreamA.content,
-          );
-          expect(yield* fs.readFileString(path.join(db.memoryDir(projectA), "decisions.md"))).toBe(
-            decDreamA.content,
-          );
-          expect((yield* dreams.listRuns(projectA))[0]?.status).toBe("completed");
-
-          // Also test fail-once on 3rd file's disk unlink (topics/created-retry.md).
-          failRemoveSuffix = "created-retry.md";
-          const failedRemoveRevert = yield* Effect.exit(
-            dreams.revertDreamRun({ projectId: projectA, dreamRunId: runA.id }),
-          );
-          expect(Exit.isFailure(failedRemoveRevert)).toBe(true);
-
-          // Still ZERO partial state: files 1 & 2 restored to dream bytes on disk, revisions unchanged!
-          expect((yield* memory.read(projectA, "MEMORY.md")).revision).toBe(memDreamA.revision);
-          expect((yield* memory.read(projectA, "decisions.md")).revision).toBe(decDreamA.revision);
-          expect(yield* fs.readFileString(path.join(db.memoryDir(projectA), "MEMORY.md"))).toBe(
-            memDreamA.content,
-          );
-          expect(yield* fs.readFileString(path.join(db.memoryDir(projectA), "decisions.md"))).toBe(
-            decDreamA.content,
-          );
-          expect(
-            yield* fs.readFileString(path.join(db.memoryDir(projectA), "topics/created-retry.md")),
-          ).toBe(topicDreamA.content);
-          expect((yield* dreams.listRuns(projectA))[0]?.status).toBe("completed");
-
-          // Clean retry now succeeds completely!
-          const retriedA = yield* dreams.revertDreamRun({
-            projectId: projectA,
-            dreamRunId: runA.id,
+          const runSql = yield* dreams.triggerDream({
+            projectId: projectSqlFail,
+            trigger: "manual",
           });
-          expect(retriedA.status).toBe("reverted");
-          expect(retriedA.revertedAt).not.toBeNull();
-          expect((yield* memory.read(projectA, "MEMORY.md")).content).toBe(memBeforeA.content);
-          expect((yield* memory.read(projectA, "MEMORY.md")).pinned).toBe(memBeforeA.pinned);
-          expect((yield* memory.read(projectA, "decisions.md")).content).toBe(decBeforeA.content);
-          expect(
-            Exit.isFailure(yield* Effect.exit(memory.read(projectA, "topics/created-retry.md"))),
-          ).toBe(true);
-
-          // Case (b): Failure on hub_dream_runs status update inside the single SQLite transaction.
-          const projectB = ProjectId.make("proj-revert-retry-sql");
-          yield* hub.enable({ projectId: projectB, createCoordinatorThread: false });
-          const memBeforeB = yield* memory.read(projectB, "MEMORY.md");
-          const decBeforeB = yield* memory.read(projectB, "decisions.md");
-
-          const runB = yield* dreams.triggerDream({ projectId: projectB, trigger: "manual" });
-          expect(runB.status).toBe("completed");
-          const memDreamB = yield* memory.read(projectB, "MEMORY.md");
-          const decDreamB = yield* memory.read(projectB, "decisions.md");
-          const topicDreamB = yield* memory.read(projectB, "topics/created-retry.md");
-          const memHistoryCountBefore = (yield* memory.history(projectB, "MEMORY.md")).length;
+          expect(runSql.status).toBe("completed");
+          const memDreamSql = yield* memory.read(projectSqlFail, "MEMORY.md");
+          const decDreamSql = yield* memory.read(projectSqlFail, "decisions.md");
+          const topicDreamSql = yield* memory.read(projectSqlFail, "topics/created-retry.md");
+          const memHistoryCountBefore = (yield* memory.history(projectSqlFail, "MEMORY.md")).length;
 
           yield* db.sql`
             CREATE TRIGGER fail_dream_revert_status_update
@@ -2014,42 +1976,329 @@ it.effect(
               SELECT RAISE(ABORT, 'simulated dream revert status failure');
             END
           `;
+          liveRenameCalls.length = 0;
+          liveRemoveCalls.length = 0;
           const failedSqlRevert = yield* Effect.exit(
-            dreams.revertDreamRun({ projectId: projectB, dreamRunId: runB.id }),
+            dreams.revertDreamRun({ projectId: projectSqlFail, dreamRunId: runSql.id }),
           );
           yield* db.sql`DROP TRIGGER fail_dream_revert_status_update`;
           expect(Exit.isFailure(failedSqlRevert)).toBe(true);
 
-          // SQLite rolled back ALL memory changes AND onExit restored ALL disk files (including created topic)!
-          expect((yield* memory.read(projectB, "MEMORY.md")).revision).toBe(memDreamB.revision);
-          expect((yield* memory.history(projectB, "MEMORY.md")).length).toBe(memHistoryCountBefore);
-          expect((yield* memory.read(projectB, "decisions.md")).revision).toBe(decDreamB.revision);
-          expect((yield* memory.read(projectB, "topics/created-retry.md")).revision).toBe(
-            topicDreamB.revision,
-          );
-          expect(yield* fs.readFileString(path.join(db.memoryDir(projectB), "MEMORY.md"))).toBe(
-            memDreamB.content,
-          );
-          expect(yield* fs.readFileString(path.join(db.memoryDir(projectB), "decisions.md"))).toBe(
-            decDreamB.content,
-          );
-          expect(
-            yield* fs.readFileString(path.join(db.memoryDir(projectB), "topics/created-retry.md")),
-          ).toBe(topicDreamB.content);
-          expect((yield* dreams.listRuns(projectB))[0]?.status).toBe("completed");
+          // ZERO live disk renames or unlinks occurred before SQLite committed!
+          expect(liveRenameCalls).toEqual([]);
+          expect(liveRemoveCalls).toEqual([]);
 
-          // Clean retry after clearing the DB failure succeeds!
-          const retriedB = yield* dreams.revertDreamRun({
-            projectId: projectB,
-            dreamRunId: runB.id,
-          });
-          expect(retriedB.status).toBe("reverted");
-          expect((yield* memory.read(projectB, "MEMORY.md")).content).toBe(memBeforeB.content);
-          expect((yield* memory.read(projectB, "decisions.md")).content).toBe(decBeforeB.content);
+          // Both SQLite and disk files remain completely untouched and stray .tmp-* files are gone.
+          expect((yield* memory.read(projectSqlFail, "MEMORY.md")).revision).toBe(
+            memDreamSql.revision,
+          );
+          expect((yield* memory.history(projectSqlFail, "MEMORY.md")).length).toBe(
+            memHistoryCountBefore,
+          );
+          expect((yield* memory.read(projectSqlFail, "decisions.md")).revision).toBe(
+            decDreamSql.revision,
+          );
+          expect((yield* memory.read(projectSqlFail, "topics/created-retry.md")).revision).toBe(
+            topicDreamSql.revision,
+          );
           expect(
-            Exit.isFailure(yield* Effect.exit(memory.read(projectB, "topics/created-retry.md"))),
+            yield* fs.readFileString(path.join(db.memoryDir(projectSqlFail), "MEMORY.md")),
+          ).toBe(memDreamSql.content);
+          expect(
+            yield* fs.readFileString(path.join(db.memoryDir(projectSqlFail), "decisions.md")),
+          ).toBe(decDreamSql.content);
+          expect(
+            yield* fs.readFileString(
+              path.join(db.memoryDir(projectSqlFail), "topics/created-retry.md"),
+            ),
+          ).toBe(topicDreamSql.content);
+          expect(
+            (yield* fs.readDirectory(db.memoryDir(projectSqlFail))).some((name) =>
+              name.includes(".tmp-"),
+            ),
+          ).toBe(false);
+          expect((yield* dreams.listRuns(projectSqlFail))[0]?.status).toBe("completed");
+
+          // Clean retry after clearing the DB failure succeeds 100%!
+          const retriedSql = yield* dreams.revertDreamRun({
+            projectId: projectSqlFail,
+            dreamRunId: runSql.id,
+          });
+          expect(retriedSql.status).toBe("reverted");
+          expect(retriedSql.revertedAt).not.toBeNull();
+          expect((yield* memory.read(projectSqlFail, "MEMORY.md")).content).toBe(
+            memBeforeSql.content,
+          );
+          expect((yield* memory.read(projectSqlFail, "MEMORY.md")).pinned).toBe(
+            memBeforeSql.pinned,
+          );
+          expect((yield* memory.read(projectSqlFail, "decisions.md")).content).toBe(
+            decBeforeSql.content,
+          );
+          expect(
+            Exit.isFailure(
+              yield* Effect.exit(memory.read(projectSqlFail, "topics/created-retry.md")),
+            ),
           ).toBe(true);
-        }).pipe(Effect.provide(testLayer));
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectSqlFail), "topics/created-retry.md")),
+          ).toBe(false);
+
+          // Case 2: Post-commit disk rename & unlink failures during revertDreamRun!
+          yield* hub.enable({ projectId: projectPostCommit, createCoordinatorThread: false });
+          instructionsBeforePost = (yield* memory.read(projectPostCommit, "INSTRUCTIONS.md"))
+            .content;
+          memBeforePost = (yield* memory.read(projectPostCommit, "MEMORY.md")).content;
+          decBeforePost = (yield* memory.read(projectPostCommit, "decisions.md")).content;
+
+          const runPost = yield* dreams.triggerDream({
+            projectId: projectPostCommit,
+            trigger: "manual",
+          });
+          expect(runPost.status).toBe("completed");
+
+          // Fail BOTH post-commit rename (decisions.md) AND post-commit remove (created-retry.md).
+          failRenameSuffix = "decisions.md";
+          failRemoveSuffix = "created-retry.md";
+          const failedDiskRevert = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId: projectPostCommit, dreamRunId: runPost.id }),
+          );
+          failRenameSuffix = null;
+          failRemoveSuffix = null;
+
+          // Disk error MUST propagate cleanly (never silently swallowed).
+          expect(Exit.isFailure(failedDiskRevert)).toBe(true);
+
+          // SQLite ALREADY committed atomically: run is 'reverted', decisions reverted, topic deleted.
+          const postRuns = yield* dreams.listRuns(projectPostCommit);
+          expect(postRuns[0]?.status).toBe("reverted");
+          expect(postRuns[0]?.revertedAt).not.toBeNull();
+          expect(
+            Exit.isFailure(
+              yield* Effect.exit(memory.read(projectPostCommit, "topics/created-retry.md")),
+            ),
+          ).toBe(true);
+
+          // Disk is still out-of-sync right now: decisions.md stale + topics/created-retry.md orphan!
+          expect(
+            yield* fs.readFileString(path.join(db.memoryDir(projectPostCommit), "decisions.md")),
+          ).toBe("# Dream Decisions Content\n");
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectPostCommit), "topics/created-retry.md")),
+          ).toBe(true);
+
+          // Also simulate a missing live file, a stray .tmp-* file, and a symlink escape in memory/.
+          yield* fs.remove(path.join(db.memoryDir(projectPostCommit), "INSTRUCTIONS.md"), {
+            force: true,
+          });
+          yield* fs.writeFileString(
+            path.join(db.memoryDir(projectPostCommit), ".MEMORY.md.tmp-post-commit-crash"),
+            "stray temp",
+          );
+          yield* fs.symlink(
+            externalTargetPath,
+            path.join(db.memoryDir(projectPostCommit), "escape-link.md"),
+          );
+        }).pipe(Effect.provide(buildStack(true)));
+
+        // Phase B: Boot a brand-new ProjectDreamService layer (ZERO 'running' dream rows!).
+        // Startup reconcileAllProjectsDisk() MUST heal stale/missing/orphan/temp files across ALL
+        // projects while safely skipping symlinks!
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          expect((yield* memory.read(projectPostCommit, "MEMORY.md")).content).toBe(memBeforePost);
+          expect((yield* memory.read(projectPostCommit, "decisions.md")).content).toBe(
+            decBeforePost,
+          );
+          expect((yield* memory.read(projectPostCommit, "INSTRUCTIONS.md")).content).toBe(
+            instructionsBeforePost,
+          );
+          expect(
+            yield* fs.readFileString(path.join(db.memoryDir(projectPostCommit), "decisions.md")),
+          ).toBe(decBeforePost);
+          expect(
+            yield* fs.readFileString(path.join(db.memoryDir(projectPostCommit), "INSTRUCTIONS.md")),
+          ).toBe(instructionsBeforePost);
+
+          // Orphan Dream-created file and its empty topics/ subdirectory MUST be deleted!
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectPostCommit), "topics/created-retry.md")),
+          ).toBe(false);
+          expect(yield* fs.exists(path.join(db.memoryDir(projectPostCommit), "topics"))).toBe(
+            false,
+          );
+
+          // Stray temp file MUST be deleted!
+          expect(
+            (yield* fs.readDirectory(db.memoryDir(projectPostCommit))).some((name) =>
+              name.includes(".tmp-"),
+            ),
+          ).toBe(false);
+
+          // Symlink target outside memoryDir MUST remain completely untouched!
+          expect(yield* fs.readFileString(externalTargetPath)).toBe("# Outside secret\n");
+        }).pipe(Effect.provide(buildStack(false)));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Finding #3b: failed fs.remove during Dream rollback strands an orphan file whose SQLite row was deleted and reconcileProjectDisk / startup recovery deletes it cleanly",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r4-orphan-",
+        });
+        const projectId = ProjectId.make("proj-orphan-rollback");
+
+        let failDecisionsRename = false;
+        let blockOrphanRemove = true;
+
+        const buildStack = (withFaultFs: boolean) => {
+          const faultFs = Layer.effect(
+            FileSystem.FileSystem,
+            Effect.gen(function* () {
+              const realFs = yield* FileSystem.FileSystem;
+              return {
+                ...realFs,
+                rename: (oldPath: string, newPath: string) => {
+                  if (failDecisionsRename && newPath.endsWith("decisions.md")) {
+                    failDecisionsRename = false;
+                    return Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "rename",
+                        pathOrDescriptor: newPath,
+                        description: "simulated dream rename failure",
+                      }),
+                    );
+                  }
+                  return realFs.rename(oldPath, newPath);
+                },
+                remove: (targetPath, options) => {
+                  if (blockOrphanRemove && targetPath.endsWith("orphan-rollback.md")) {
+                    return Effect.fail(
+                      PlatformError.systemError({
+                        _tag: "Unknown",
+                        module: "FileSystem",
+                        method: "remove",
+                        pathOrDescriptor: targetPath,
+                        description: "simulated rollback remove failure",
+                      }),
+                    );
+                  }
+                  return realFs.remove(targetPath, options);
+                },
+              } satisfies FileSystem.FileSystem;
+            }),
+          );
+
+          const baseFs = withFaultFs
+            ? Layer.mergeAll(NodeServices.layer, faultFs.pipe(Layer.provide(NodeServices.layer)))
+            : NodeServices.layer;
+          const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+          const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+          const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+          const core = Layer.mergeAll(
+            ProjectMemoryService.layer,
+            ProjectArtifactService.layer,
+            ProjectBoardService.layer,
+            ProjectTimerService.layer,
+            ProjectOutboxService.layer,
+          ).pipe(Layer.provideMerge(inboxLayer));
+          const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Create orphan topic then update decisions",
+                updates: [
+                  {
+                    relPath: "topics/orphan-rollback.md",
+                    content: "# Created before rollback failure\n",
+                  },
+                  {
+                    relPath: "decisions.md",
+                    content: "# Failing second dream write\n",
+                  },
+                ],
+              }),
+          });
+          const dreamLayer = ProjectDreamService.layer.pipe(
+            Layer.provide(execLayer),
+            Layer.provideMerge(core),
+          );
+          return ProjectHubService.layer.pipe(
+            Layer.provideMerge(dreamLayer),
+            Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+          );
+        };
+
+        let decisionsBefore!: string;
+
+        // Phase A: Dream creates topics/orphan-rollback.md, fails on decisions.md rename, then
+        // rollback deletes topics/orphan-rollback.md from SQLite while fs.remove fails, stranding
+        // the orphan file on disk.
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          decisionsBefore = (yield* memory.read(projectId, "decisions.md")).content;
+
+          failDecisionsRename = true;
+          const failedRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(failedRun.status).toBe("failed");
+
+          // SQLite row for topics/orphan-rollback.md was deleted, yet the orphan file is stranded on disk!
+          expect(
+            Exit.isFailure(yield* Effect.exit(memory.read(projectId, "topics/orphan-rollback.md"))),
+          ).toBe(true);
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectId), "topics/orphan-rollback.md")),
+          ).toBe(true);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decisionsBefore);
+        }).pipe(Effect.provide(buildStack(true)));
+
+        // Phase B: Boot a fresh ProjectDreamService layer -> startup reconcileAllProjectsDisk()
+        // deletes the stranded orphan file AND removes the empty topics/ subdirectory!
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectId), "topics/orphan-rollback.md")),
+          ).toBe(false);
+          expect(yield* fs.exists(path.join(db.memoryDir(projectId), "topics"))).toBe(false);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decisionsBefore);
+
+          // Direct reconcileProjectDisk also deletes nested orphan files + stray .restore-* files + empty dirs.
+          const nestedDir = path.join(db.memoryDir(projectId), "topics", "nested", "deep");
+          yield* fs.makeDirectory(nestedDir, { recursive: true });
+          yield* fs.writeFileString(path.join(nestedDir, "stray-orphan.md"), "# orphan\n");
+          yield* fs.writeFileString(
+            path.join(db.memoryDir(projectId), ".decisions.md.restore-999"),
+            "# stray restore\n",
+          );
+
+          yield* memory.reconcileProjectDisk(projectId);
+
+          expect(yield* fs.exists(path.join(nestedDir, "stray-orphan.md"))).toBe(false);
+          expect(yield* fs.exists(path.join(db.memoryDir(projectId), "topics"))).toBe(false);
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectId), ".decisions.md.restore-999")),
+          ).toBe(false);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decisionsBefore);
+        }).pipe(Effect.provide(buildStack(false)));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
