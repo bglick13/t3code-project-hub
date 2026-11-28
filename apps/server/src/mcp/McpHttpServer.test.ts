@@ -2780,6 +2780,24 @@ it.effect(
         expect(yield* spoofedRes.text).toContain("invalid_federation_source");
         expect(yield* hub.inbox.countPending(targetProjectId)).toBe(0);
 
+        // (b3) Valid T3-Federation-Source paired with a mismatched T3-Sender-Thread environment
+        //      must NOT be silently accepted after withSenderThread drops the mismatched sender.
+        const mismatchedSenderHeader = [spoofedEnv, sourceCoordThreadId, "Spoofed Sender"]
+          .map((part) => encodeURIComponent(part))
+          .join("/");
+        const mismatchedSenderRes = yield* callProjectHub(
+          boundPeerFull.token,
+          peerFullSessionId,
+          { action: "message_project", targetProjectId, body: "Mismatched sender header" },
+          {
+            [McpInvocationContext.FEDERATION_SOURCE_HEADER]: makeFederationHeader(peerEnvA),
+            [McpInvocationContext.SENDER_THREAD_HEADER]: mismatchedSenderHeader,
+          },
+        );
+        expect(mismatchedSenderRes.status).toBe(403);
+        expect(yield* mismatchedSenderRes.text).toContain("invalid_federation_source");
+        expect(yield* hub.inbox.countPending(targetProjectId)).toBe(0);
+
         // (c1) Legitimately paired full-access peer link with matching bound peerEnvA succeeds with
         //      server-bound sourceEnvironmentId persisted in the destination inbox event.
         const legitRes = yield* callProjectHub(

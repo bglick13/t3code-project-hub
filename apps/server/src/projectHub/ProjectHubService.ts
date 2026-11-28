@@ -1173,6 +1173,9 @@ const make = Effect.gen(function* () {
             { discard: true },
           );
 
+        let txEntered = false;
+        let txCommitted = false;
+
         const txOutcome = yield* Effect.gen(function* () {
           for (const art of preparedArtifacts) {
             ownedBlobPaths.push(art.absPath);
@@ -1196,6 +1199,7 @@ const make = Effect.gen(function* () {
           }
 
           // Commit ALL DB seeds atomically in a single SQLite transaction.
+          txEntered = true;
           const outcome = yield* db.sql
             .withTransaction(
               Effect.gen(function* () {
@@ -1516,12 +1520,33 @@ const make = Effect.gen(function* () {
               ),
             );
 
+          txCommitted = true;
           if (outcome.replayed) {
             yield* cleanupOwnedBlobs();
           }
           return outcome;
         }).pipe(
-          Effect.onExit((exit) => (Exit.isFailure(exit) ? cleanupOwnedBlobs() : Effect.void)),
+          Effect.onExit((exit) => {
+            if (!Exit.isFailure(exit) || txCommitted || ownedBlobPaths.length === 0) {
+              return Effect.void;
+            }
+            if (!txEntered || preparedArtifacts.length === 0) {
+              return cleanupOwnedBlobs();
+            }
+            // If cancellation arrived during an uninterruptible SQLite COMMIT, check whether the
+            // staged artifact versions durably committed before deleting any blob files.
+            const sentinelVersionId = preparedArtifacts[0]!.versionId;
+            return Effect.uninterruptible(
+              db.sql<{ readonly id: string }>`
+                SELECT id FROM hub_artifact_versions
+                WHERE id = ${sentinelVersionId}
+                LIMIT 1
+              `.pipe(
+                Effect.flatMap((rows) => (rows.length > 0 ? Effect.void : cleanupOwnedBlobs())),
+                Effect.ignore,
+              ),
+            );
+          }),
         );
 
         // Refresh in-memory enabled cache, materialize memory files to disk, then launch Coordinator.

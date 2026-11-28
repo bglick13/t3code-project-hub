@@ -41,6 +41,7 @@ import * as NodeOS from "node:os";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import { DispatchModeLimit as OrchestrationDispatchModeLimit } from "../orchestration-v2/DispatchModeLimit.ts";
 import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -55,6 +56,7 @@ import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
@@ -7708,6 +7710,218 @@ it.effect(
           );
           expect(readBack.content).toBe("# Committed");
         }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-210 R3 regressions: production wakeCoordinator provides OrchestrationDispatchModeLimit to sendToThread and commit-time interruption preserves committed artifact blobs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* realFs.makeTempDirectoryScoped({ prefix: "t3-hub-t210-r3-" });
+        const projLive = ProjectId.make("proj-r3-live-dispatch");
+        const projCommitInt = ProjectId.make("proj-r3-commit-interrupt");
+        const coordThreadId = ThreadId.make("thread:r3-live-coord");
+
+        // 1. Production ProjectHubCoordinatorDispatcher.layerLive provides OrchestrationDispatchModeLimit to sendToThread.
+        const observedLimits: Array<
+          { readonly runtimeMode: string; readonly interactionMode: string } | undefined
+        > = [];
+        let simulateUnderLockRefusal = false;
+
+        const threadManagementMock = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (threadId) =>
+            Effect.succeed({
+              id: threadId,
+              projectId: projLive,
+              runtimeMode: "auto",
+              interactionMode: "default",
+              deletedAt: null,
+              archivedAt: null,
+              settledAt: null,
+              settledOverride: null,
+            } as never),
+          sendToThread: () =>
+            Effect.gen(function* () {
+              const limit = yield* OrchestrationDispatchModeLimit;
+              observedLimits.push(
+                limit === undefined
+                  ? undefined
+                  : {
+                      runtimeMode: limit.runtimeMode,
+                      interactionMode: limit.interactionMode,
+                    },
+              );
+              if (simulateUnderLockRefusal) {
+                return yield* Effect.fail(new Error("exceeded_dispatch_mode_limit") as never);
+              }
+              return { run: { id: RunId.make("run:r3-guarded") } } as never;
+            }),
+        });
+
+        const liveDispatcherLayer = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(threadManagementMock),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const dispatcher = yield* ProjectHubRuntime.ProjectHubCoordinatorDispatcher;
+
+          // Narrowed wake passes OrchestrationDispatchModeLimit into sendToThread.
+          const sent = yield* dispatcher.wakeCoordinator({
+            projectId: projLive,
+            coordinatorThreadId: coordThreadId,
+            prompt: "Guarded federated wake",
+            dispatchModeLimit: { maxRuntimeMode: "auto", maxInteractionMode: "default" },
+          });
+          expect(sent.runId).toBe(RunId.make("run:r3-guarded"));
+          expect(observedLimits[0]).toEqual({
+            runtimeMode: "auto",
+            interactionMode: "default",
+          });
+
+          // Under-lock refusal (e.g. thread or active steering turn broadened after shell read) fails cleanly.
+          simulateUnderLockRefusal = true;
+          const refusedErr = yield* dispatcher
+            .wakeCoordinator({
+              projectId: projLive,
+              coordinatorThreadId: coordThreadId,
+              prompt: "Race broadened turn",
+              dispatchModeLimit: { maxRuntimeMode: "auto", maxInteractionMode: "default" },
+            })
+            .pipe(Effect.flip);
+          expect(refusedErr._tag).toBe("ProjectHubStorageError");
+          expect(observedLimits[1]).toEqual({
+            runtimeMode: "auto",
+            interactionMode: "default",
+          });
+
+          // Unrestricted wake omits OrchestrationDispatchModeLimit.
+          simulateUnderLockRefusal = false;
+          yield* dispatcher.wakeCoordinator({
+            projectId: projLive,
+            coordinatorThreadId: coordThreadId,
+            prompt: "Unrestricted wake",
+          });
+          expect(observedLimits[2]).toBeUndefined();
+        }).pipe(Effect.provide(liveDispatcherLayer));
+
+        // 2. Interruption arriving while SQLite COMMIT finishes preserves committed artifact blobs on disk.
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed({
+              _tag: "Some",
+              value: {
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+                deletedAt: null,
+              },
+            } as never),
+          listShells: () => Effect.succeed([] as never),
+        });
+
+        const commitFinished = yield* Deferred.make<void>();
+        const holdAfterCommit = yield* Deferred.make<void>();
+        const baseDbLayer = ProjectHubDb.layerAtDir(rootDir).pipe(
+          Layer.provide(NodeServices.layer),
+        );
+        const interruptAtCommitDbLayer = Layer.effect(
+          ProjectHubDb.ProjectHubDb,
+          Effect.gen(function* () {
+            const inner = yield* ProjectHubDb.ProjectHubDb;
+            let interceptedFirstTx = false;
+            const wrappedSql = Object.assign(
+              (...args: Parameters<typeof inner.sql>) => inner.sql(...args),
+              inner.sql,
+              {
+                withTransaction: <A, E, R>(effect: Effect.Effect<A, E, R>) =>
+                  inner.sql.withTransaction(effect).pipe(
+                    Effect.tap(() => {
+                      if (interceptedFirstTx) return Effect.void;
+                      interceptedFirstTx = true;
+                      return Deferred.succeed(commitFinished, undefined).pipe(
+                        Effect.andThen(Deferred.await(holdAfterCommit)),
+                      );
+                    }),
+                  ),
+              },
+            );
+            return { ...inner, sql: wrappedSql };
+          }),
+        ).pipe(Layer.provide(baseDbLayer));
+
+        const configLayer = ProjectHubConfigService.layer.pipe(
+          Layer.provideMerge(interruptAtCommitDbLayer),
+        );
+        const inboxLayer = ProjectInboxService.layer.pipe(
+          Layer.provideMerge(configLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const baseServices = Layer.mergeAll(
+          ProjectCircuitBreakerService.layer,
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(feedersLayer), Layer.provide(NodeCrypto.layer));
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(baseServices),
+        );
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(dreamLayer));
+        const commitInterruptEnv = ProjectHubService.layer.pipe(
+          Layer.provideMerge(contextAndRotation),
+          Layer.provide(projectServiceMock),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          const fiber = yield* Effect.forkChild(
+            hub.bootstrapProject({
+              projectId: projCommitInt,
+              goal: "Survive commit-time interruption",
+              artifacts: [
+                { slug: "durable-spec", title: "Durable Spec", content: "# Committed Content" },
+              ],
+              createCoordinatorThread: false,
+            }),
+          );
+          yield* Deferred.await(commitFinished);
+          yield* Fiber.interrupt(fiber);
+          const exit = yield* Fiber.await(fiber);
+          expect(Exit.isFailure(exit)).toBe(true);
+
+          // SQLite committed the artifact version before interruption exited withTransaction,
+          // so the cleanup finalizer MUST preserve the committed blob on disk.
+          const listed = yield* hub.artifacts.list(projCommitInt);
+          expect(listed).toHaveLength(1);
+          const readBack = yield* hub.artifacts.read(projCommitInt, listed[0]!.id);
+          expect(readBack.content).toBe("# Committed Content");
+
+          const artifactDir = path.join(db.artifactsDir(projCommitInt), listed[0]!.id);
+          const filesOnDisk = yield* realFs.readDirectory(artifactDir);
+          expect(filesOnDisk).toHaveLength(1);
+        }).pipe(Effect.provide(commitInterruptEnv));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
