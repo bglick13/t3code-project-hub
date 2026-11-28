@@ -386,7 +386,7 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
   }
 });
 
-const sanitizeProjectDirName = (projectId: string): string =>
+export const sanitizeProjectDirName = (projectId: string): string =>
   projectId.replace(/[^a-zA-Z0-9._-]/g, "_");
 
 const setupSqlPragmas = Effect.fn("ProjectHubDb.setupSqlPragmas")(function* (

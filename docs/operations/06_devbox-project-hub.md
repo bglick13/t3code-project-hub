@@ -38,7 +38,7 @@ Enable lingering once so the user manager keeps running with no SSH session open
 sudo loginctl enable-linger "$USER"
 ```
 
-Choose **one** of the two systemd setups below based on whether you are running a local fork build or a published upstream release, and use its unit name consistently in the cutover/upgrade commands:
+Choose **one** of the two systemd setups below based on whether you are running a local fork build or a published upstream release. The fork Project Hub cutover and upgrade commands in Sections 3 and 4 target **Option A (`t3code-project-hub.service`)** exclusively:
 
 ### Option A (`t3code-project-hub.service`, required for local `fork/feat/project-hub` builds)
 
@@ -98,9 +98,9 @@ systemctl --user status t3code-project-hub.service
 journalctl --user -u t3code-project-hub.service -f
 ```
 
-### Option B (`t3code.service`, upstream / published release builds only)
+### Option B (`t3code.service`, upstream / published release builds only — not for fork Hub cutover)
 
-Once Project Hub is shipped in an official published T3 Code release (not a local `fork/feat/project-hub` build), you can use T3 Code's built-in service manager, which installs a pinned release runtime under `~/.t3/runtime/versions/`, writes `~/.config/systemd/user/t3code.service` with cgroup/OOM protection, and configures T3 Connect or LAN/tailnet access via `t3 up`:
+Once Project Hub is shipped in an official published T3 Code release (not a local `fork/feat/project-hub` build), you can use T3 Code's built-in service manager, which installs a pinned release runtime under `~/.t3/runtime/versions/`, writes `~/.config/systemd/user/t3code.service` with cgroup/OOM protection, and configures T3 Connect or LAN/tailnet access via `t3 up`. Do not use `t3code.service` with the `~/.local/share/t3-fork/current-bin.mjs` cutover commands in Section 3:
 
 ```sh
 t3 service install
@@ -113,7 +113,7 @@ t3 up
 > **Important preconditions:**
 >
 > 1. **Prevent split-brain:** Stop or quiesce the Mac T3 Code server (or disable the Mac project's Project Hub) **before** taking the final cutover export, and keep only **one** active Coordinator (the Devbox) after cutover. Export verifies every memory file and artifact blob against its SQLite snapshot SHA-256/byte size and fails loudly if the source Hub mutates mid-export.
-> 2. **Destination offline during import:** The destination (Devbox) T3 Code server **must be stopped** while running `t3 project-hub import` so SQLite and staged directory swap/rollback remain atomic and unambiguous.
+> 2. **Destination offline during import:** The destination (Devbox) T3 Code server **must be stopped** while running `t3 project-hub import` so SQLite and staged directory swap/rollback remain consistent for process-crash recovery.
 
 ### Step A — Quiesce Mac and export bundle
 
@@ -132,67 +132,80 @@ scp /tmp/t3code-hub-bundle.json devbox:/tmp/t3code-hub-bundle.json
 
 Keep the Mac project's Project Hub disabled (or keep the Mac Coordinator stopped) so only the Devbox Coordinator runs once cutover completes.
 
-### Step B — Stop Devbox server, back up, and import
+### Step B — Stop Devbox fork service, back up, and import
 
-On the devbox, set `UNIT` to match whichever unit you installed (`t3code-project-hub.service` for Option A fork builds, or `t3code.service` for Option B published releases):
+First, on the devbox, look up (or register) the destination `projectId` for your repo checkout using the fork bundle:
 
 ```sh
-UNIT=t3code-project-hub.service # or: UNIT=t3code.service
-
-# 1. Register or look up the destination projectId for your repo checkout
 node ~/.local/share/t3-fork/current-bin.mjs project list --base-dir ~/.t3 --json
 # If not registered yet:
-node ~/.local/share/t3-fork/current-bin.mjs project add /path/to/repo --base-dir ~/.t3 --json
+# node ~/.local/share/t3-fork/current-bin.mjs project add /path/to/repo --base-dir ~/.t3 --json
+```
 
-# 2. REQUIRED: Stop the devbox service cleanly before backup & import
+Then run the guarded cutover sequence against the fork systemd unit (`t3code-project-hub.service`). `set -euo pipefail` and `&&` chaining ensure that a failed `import` never restarts the daemon or deletes `/tmp/t3code-hub-bundle.json`:
+
+```bash
+set -euo pipefail
+
+DEVBOX_PROJECT_ID="<DEVBOX_PROJECT_ID>"
+UNIT="t3code-project-hub.service"
+BIN="$HOME/.local/share/t3-fork/current-bin.mjs"
+BUNDLE="/tmp/t3code-hub-bundle.json"
+
+# 1. REQUIRED: Stop the fork devbox service cleanly before backup & import
 systemctl --user stop "$UNIT"
 
-# 3. Back up any existing devbox project-hub directory while stopped (DB + projects/ files; leaves statev2.sqlite untouched)
-if [ -d ~/.t3/userdata/project-hub ]; then
-  cp -a ~/.t3/userdata/project-hub ~/.t3/userdata/project-hub.bak-$(date +%Y%m%d%H%M%S)
+# 2. Back up any existing devbox project-hub directory while stopped (DB + projects/ files; leaves statev2.sqlite untouched)
+if [ -d "$HOME/.t3/userdata/project-hub" ]; then
+  cp -a "$HOME/.t3/userdata/project-hub" "$HOME/.t3/userdata/project-hub.bak-$(date +%Y%m%d%H%M%S)"
 fi
 
-# 4. Import the bundle (requires explicit --base-dir <dir> or --allow-default-base-dir)
+# 3. Import the bundle (requires explicit --base-dir <dir> or --allow-default-base-dir)
 #    Resets coordinatorThreadId to null, claimed task leases to ready, and processing inbox rows to pending.
 #    Fails closed if the destination DB schema lacks tables/columns needed by non-empty bundle data
 #    (pass --allow-lossy-downgrade only if you explicitly accept dropping newer-schema fields).
-node ~/.local/share/t3-fork/current-bin.mjs project-hub import <DEVBOX_PROJECT_ID> /tmp/t3code-hub-bundle.json --base-dir ~/.t3
-
-# 5. Start the devbox service and remove the temporary bundle
-systemctl --user start "$UNIT"
-rm -f /tmp/t3code-hub-bundle.json
+#    Only restart the service and remove the transfer bundle if import succeeds.
+node "$BIN" project-hub import "$DEVBOX_PROJECT_ID" "$BUNDLE" --base-dir "$HOME/.t3" \
+  && systemctl --user start "$UNIT" \
+  && rm -f "$BUNDLE"
 ```
 
 Pass `--overwrite` to `project-hub import` only when intentionally replacing an existing Project Hub on the destination project (both DB row and on-disk directory are checked).
 
-**Unambiguous crash recovery:** If a hard crash (`SIGKILL` / power loss) interrupts an import while the service is stopped, inspect `~/.t3/userdata/project-hub/projects/.import-state-*.json` (`phase: "pending_sql"`, `targetProjectId`, `expectedUpdatedAt`, `targetDir`, `backupDir`, `stagingDir`) and query SQLite before restarting `"$UNIT"`:
+**Process-crash recovery:** Before the first directory rename, `project-hub import` writes and `fsync`s `~/.t3/userdata/project-hub/projects/.import-state-<uuid>.json` (`phase: "pending_sql"`, `targetProjectId`, `hadExistingTargetDir`, `priorUpdatedAt`, `expectedUpdatedAt`, `targetDir`, `backupDir`, `stagingDir`). This guarantees unambiguous **process-crash recovery** (for example, `SIGKILL` or an unexpected process exit while `t3code-project-hub.service` is stopped; note that hardware power-loss atomicity additionally depends on host filesystem and directory sync barriers). Before restarting `t3code-project-hub.service`, inspect the marker file and query SQLite:
 
 ```sh
 sqlite3 ~/.t3/userdata/project-hub/project-hub.sqlite \
   "SELECT updated_at FROM hub_projects WHERE project_id = '<DEVBOX_PROJECT_ID>';"
 ```
 
-- If `updated_at` **equals** `expectedUpdatedAt`: SQLite committed the import. Keep `targetDir` and delete `backupDir`, `stagingDir`, and the `.import-state-*.json` file.
-- If `updated_at` **does not equal** `expectedUpdatedAt` (or no row exists): SQLite rolled back. Remove any partial `targetDir`, restore `backupDir -> targetDir` (if `backupDir` exists), and delete `stagingDir` and the `.import-state-*.json` file.
+- **If `updated_at` equals `expectedUpdatedAt` (SQLite committed):**
+  - If `stagingDir` still exists and `targetDir` is absent, move `stagingDir -> targetDir`.
+  - Delete `backupDir` (if present) and the `.import-state-*.json` marker.
+- **If `updated_at` does NOT equal `expectedUpdatedAt` (or no row exists — SQLite did NOT commit):**
+  - **If `backupDir` exists:** remove any partial/staged `targetDir` first, restore `backupDir -> targetDir`, then delete `stagingDir` (if present) and the `.import-state-*.json` marker.
+  - **If `backupDir` does NOT exist AND `hadExistingTargetDir` is `true`:** the crash occurred before `targetDir -> backupDir`, so `targetDir` still holds the original project — **NEVER remove `targetDir`**; only delete `stagingDir` (if present) and the `.import-state-*.json` marker.
+  - **If `backupDir` does NOT exist AND `hadExistingTargetDir` is `false` (first-time import):** if `stagingDir` still exists, only delete `stagingDir` and the `.import-state-*.json` marker (do not touch `targetDir`); only if `stagingDir` is gone AND `targetDir` exists was `stagingDir -> targetDir` completed before rollback, in which case remove the uncommitted `targetDir` and the `.import-state-*.json` marker.
 
 ### Step C — Create the Devbox Coordinator thread
 
-After starting the service, open the devbox project's **Project Hub** tab from the web or desktop client (and from mobile once T-201 merges) and click **Create Coordinator** so the always-on Coordinator thread lives natively on the devbox.
+After starting `t3code-project-hub.service`, open the devbox project's **Project Hub** tab from the web or desktop client (and from mobile once T-201 merges) and click **Create Coordinator** so the always-on Coordinator thread lives natively on the devbox.
 
 ## 4. Safe upgrade and rollback on the devbox
 
 Because `~/.t3/userdata/statev2.sqlite`, `environment-id`, and `secrets/` are never altered by Project Hub:
 
 1. **Upgrade (offline consistent backup required):**
-   - **Stop the service first** (`systemctl --user stop "$UNIT"`) before taking the backup so SQLite (`project-hub.sqlite` + WAL/SHM) and `projects/` files are captured at the exact same consistent point in time (do not copy `projects/` separately while the server is running):
-     ```sh
-     UNIT=t3code-project-hub.service
+   - **Stop the fork service first** (`systemctl --user stop t3code-project-hub.service`) before taking the backup so SQLite (`project-hub.sqlite` + WAL/SHM) and `projects/` files are captured at the exact same consistent point in time (do not copy `projects/` separately while the server is running):
+     ```bash
+     set -euo pipefail
+     UNIT="t3code-project-hub.service"
      BACKUP_DIR="$HOME/.t3/userdata/project-hub.bak-$(date +%Y%m%d%H%M%S)"
      systemctl --user stop "$UNIT"
-     cp -a ~/.t3/userdata/project-hub "$BACKUP_DIR"
+     cp -a "$HOME/.t3/userdata/project-hub" "$BACKUP_DIR"
      ```
-   - Fetch and build the new `fork/feat/project-hub` commit, repoint `~/.local/share/t3-fork/current-bin.mjs`, and run `systemctl --user start "$UNIT"`.
-2. **Rollback:** stop `"$UNIT"`, repoint `~/.local/share/t3-fork/current-bin.mjs` to the previous build (or switch back to a published upstream `t3` release), restore `"$BACKUP_DIR"` if needed, and start `"$UNIT"`. Same-host upgrades and rollbacks preserve the Devbox's `environment-id`, Tailscale/T3 Connect pairing, and `t3code-peer-link` sessions with zero re-pairing. (Note: migrating _initially_ from laptop to a newly provisioned Devbox pairs your Mac/iPhone clients to the new Devbox environment identity once via `t3 pair`.)
+   - Fetch and build the new `fork/feat/project-hub` commit, repoint `~/.local/share/t3-fork/current-bin.mjs`, and run `systemctl --user start t3code-project-hub.service`.
+2. **Rollback:** stop `t3code-project-hub.service`, repoint `~/.local/share/t3-fork/current-bin.mjs` to the previous build (or switch back to a published upstream `t3` release), restore `"$BACKUP_DIR"` if needed, and start `t3code-project-hub.service`. Same-host upgrades and rollbacks preserve the Devbox's `environment-id`, Tailscale/T3 Connect pairing, and `t3code-peer-link` sessions with zero re-pairing. (Note: migrating _initially_ from laptop to a newly provisioned Devbox pairs your Mac/iPhone clients to the new Devbox environment identity once via `t3 pair`.)
 
 ## 5. Laptop-closed continuity verification
 
