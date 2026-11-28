@@ -48,7 +48,6 @@ export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
   dedupeWindowMinutes: DEFAULT_DEDUPE_WINDOW_MINUTES,
 };
 
-const MAX_URGENT_ALERTS_PER_SUMMARY = 10;
 const MAX_URGENT_BODY_PREVIEW_CHARS = 500;
 
 const VALID_ATTENTION_MODES: ReadonlySet<string> = new Set<ProjectHubAttentionMode>([
@@ -237,6 +236,7 @@ const mergeWorkerModelPreferences = (
 };
 
 interface HubUrgentOutboxRow {
+  readonly seq: number;
   readonly id: string;
   readonly project_id: string;
   readonly title: string;
@@ -498,10 +498,10 @@ const make = Effect.gen(function* () {
     const urgentByProject = new Map<string, Array<ProjectOutboxUrgentAlert>>();
     if (rows.some((row) => Number(row.urgent_unread_count) > 0)) {
       const urgentRows = yield* sql<HubUrgentOutboxRow>`
-        SELECT id, project_id, title, body, created_at, delivered_at
+        SELECT rowid AS seq, id, project_id, title, body, created_at, delivered_at
         FROM hub_outbox_messages
         WHERE status = 'delivered' AND level = 'urgent'
-        ORDER BY COALESCE(delivered_at, created_at) DESC, id DESC
+        ORDER BY COALESCE(delivered_at, created_at) ASC, rowid ASC
       `.pipe(
         Effect.mapError(
           (cause) =>
@@ -510,9 +510,9 @@ const make = Effect.gen(function* () {
       );
       for (const urgentRow of urgentRows) {
         const list = urgentByProject.get(urgentRow.project_id) ?? [];
-        if (list.length >= MAX_URGENT_ALERTS_PER_SUMMARY) continue;
         list.push({
           id: urgentRow.id,
+          seq: Number(urgentRow.seq),
           title: urgentRow.title,
           body:
             urgentRow.body.length > MAX_URGENT_BODY_PREVIEW_CHARS

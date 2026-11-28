@@ -219,9 +219,9 @@ const make = Effect.gen(function* () {
                   WHERE project_id = ${input.projectId}
                     AND dedupe_key = ${dedupeKey}
                     AND (
-                      status IN ('pending', 'delivered')
+                      status = 'pending'
                       OR (
-                        (status IN ('read', 'dismissed') OR digest_batch_id IS NOT NULL)
+                        (status IN ('delivered', 'read', 'dismissed') OR digest_batch_id IS NOT NULL)
                         AND COALESCE(read_at, delivered_at, created_at) >= ${windowStartIso}
                       )
                     )
