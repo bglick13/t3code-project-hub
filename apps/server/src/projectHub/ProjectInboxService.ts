@@ -1,0 +1,339 @@
+import {
+  type ProjectId,
+  type ProjectInboxEvent,
+  type ProjectInboxEventKind,
+  type ProjectInboxEventSourceType,
+  type ProjectInboxEventStatus,
+  type RunId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import * as Stream from "effect/Stream";
+
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
+import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import { decodeJson, encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
+
+export interface InboxEnqueuedSignal {
+  readonly projectId: ProjectId;
+  readonly priority: number;
+}
+
+interface InboxRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly kind: ProjectInboxEventKind;
+  readonly source_type: ProjectInboxEventSourceType;
+  readonly source_id: string | null;
+  readonly dedupe_key: string | null;
+  readonly priority: number;
+  readonly payload_json: string;
+  readonly status: ProjectInboxEventStatus;
+  readonly coalesced_into_batch_id: string | null;
+  readonly coordinator_run_id: string | null;
+  readonly created_at: string;
+  readonly processed_at: string | null;
+}
+
+const decodeRow = (row: InboxRow): ProjectInboxEvent => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  kind: row.kind,
+  sourceType: row.source_type,
+  sourceId: row.source_id,
+  dedupeKey: row.dedupe_key,
+  priority: Number(row.priority),
+  payload: decodeJson<Schema.Json>(row.payload_json),
+  status: row.status,
+  coalescedIntoBatchId: row.coalesced_into_batch_id,
+  coordinatorRunId: row.coordinator_run_id as RunId | null,
+  createdAt: row.created_at,
+  processedAt: row.processed_at,
+});
+
+export class ProjectInboxService extends Context.Service<
+  ProjectInboxService,
+  {
+    readonly enqueued: Stream.Stream<InboxEnqueuedSignal>;
+    readonly enqueue: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectInboxEventKind;
+      readonly sourceType: ProjectInboxEventSourceType;
+      readonly sourceId?: string | null;
+      readonly dedupeKey?: string | null;
+      readonly priority?: number;
+      readonly payload: Schema.Json;
+    }) => Effect.Effect<ProjectInboxEvent, ProjectHubStorageError>;
+    readonly listRecent: (
+      projectId: ProjectId,
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<ProjectInboxEvent>, ProjectHubStorageError>;
+    readonly countPending: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
+    readonly listProjectsWithPending: () => Effect.Effect<
+      ReadonlyArray<ProjectId>,
+      ProjectHubStorageError
+    >;
+    readonly claimPendingBatch: (projectId: ProjectId) => Effect.Effect<
+      {
+        readonly batchId: string;
+        readonly events: ReadonlyArray<ProjectInboxEvent>;
+      } | null,
+      ProjectHubStorageError
+    >;
+    readonly completeBatch: (
+      projectId: ProjectId,
+      batchId: string,
+      coordinatorRunId?: RunId | null,
+    ) => Effect.Effect<void, ProjectHubStorageError>;
+    readonly failBatch: (
+      projectId: ProjectId,
+      batchId: string,
+      requeue?: boolean,
+    ) => Effect.Effect<void, ProjectHubStorageError>;
+    readonly recoverStuckProcessing: () => Effect.Effect<number, ProjectHubStorageError>;
+  }
+>()("t3/projectHub/ProjectInboxService") {}
+
+const make = Effect.gen(function* () {
+  const db = yield* ProjectHubDb.ProjectHubDb;
+  const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const enqueuedPubSub = yield* PubSub.unbounded<InboxEnqueuedSignal>();
+  const nextUuid = yield* makeUuidGenerator;
+
+  const enqueue: ProjectInboxService["Service"]["enqueue"] = Effect.fn(
+    "ProjectInboxService.enqueue",
+  )(function* (input) {
+    const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
+    const dedupeKey = input.dedupeKey ?? null;
+    const sourceId = input.sourceId ?? null;
+    const payloadJson = encodeJson(input.payload);
+    const now = yield* nowIso;
+    const newId = yield* nextUuid();
+
+    const row = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          if (dedupeKey !== null) {
+            const existing = yield* db.sql<InboxRow>`
+              SELECT * FROM hub_inbox_events
+              WHERE project_id = ${input.projectId}
+                AND dedupe_key = ${dedupeKey}
+                AND status = 'pending'
+              LIMIT 1
+            `;
+            if (existing[0] !== undefined) {
+              const nextPriority = Math.min(Number(existing[0].priority), priority);
+              const updated = yield* db.sql<InboxRow>`
+                UPDATE hub_inbox_events
+                SET payload_json = ${payloadJson}, priority = ${nextPriority}
+                WHERE id = ${existing[0].id}
+                RETURNING *
+              `;
+              return updated[0]!;
+            }
+          }
+          const inserted = yield* db.sql<InboxRow>`
+            INSERT INTO hub_inbox_events (
+              id,
+              project_id,
+              kind,
+              source_type,
+              source_id,
+              dedupe_key,
+              priority,
+              payload_json,
+              status,
+              created_at
+            ) VALUES (
+              ${newId},
+              ${input.projectId},
+              ${input.kind},
+              ${input.sourceType},
+              ${sourceId},
+              ${dedupeKey},
+              ${priority},
+              ${payloadJson},
+              'pending',
+              ${now}
+            )
+            RETURNING *
+          `;
+          return inserted[0]!;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.enqueue", cause }),
+        ),
+      );
+
+    const decoded = decodeRow(row);
+    yield* PubSub.publish(enqueuedPubSub, {
+      projectId: input.projectId,
+      priority: decoded.priority,
+    });
+    yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
+    return decoded;
+  });
+
+  const listRecent: ProjectInboxService["Service"]["listRecent"] = Effect.fn(
+    "ProjectInboxService.listRecent",
+  )(function* (projectId, limit = 50) {
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    const rows = yield* db.sql<InboxRow>`
+      SELECT * FROM hub_inbox_events
+      WHERE project_id = ${projectId}
+      ORDER BY created_at DESC
+      LIMIT ${safeLimit}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.listRecent", cause }),
+      ),
+    );
+    return rows.map(decodeRow);
+  });
+
+  const countPending: ProjectInboxService["Service"]["countPending"] = Effect.fn(
+    "ProjectInboxService.countPending",
+  )(function* (projectId) {
+    const rows = yield* db.sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM hub_inbox_events
+      WHERE project_id = ${projectId} AND status = 'pending'
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.countPending", cause }),
+      ),
+    );
+    return Number(rows[0]?.count ?? 0);
+  });
+
+  const listProjectsWithPending: ProjectInboxService["Service"]["listProjectsWithPending"] =
+    Effect.fn("ProjectInboxService.listProjectsWithPending")(function* () {
+      const rows = yield* db.sql<{ readonly project_id: string }>`
+        SELECT DISTINCT project_id FROM hub_inbox_events WHERE status = 'pending'
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.listProjectsWithPending", cause }),
+        ),
+      );
+      return rows.map((row) => row.project_id as ProjectId);
+    });
+
+  const claimPendingBatch: ProjectInboxService["Service"]["claimPendingBatch"] = Effect.fn(
+    "ProjectInboxService.claimPendingBatch",
+  )(function* (projectId) {
+    const batchId = yield* nextUuid();
+    const rows = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const pending = yield* db.sql<InboxRow>`
+            SELECT * FROM hub_inbox_events
+            WHERE project_id = ${projectId} AND status = 'pending'
+            ORDER BY priority ASC, created_at ASC
+          `;
+          if (pending.length === 0) return [];
+          yield* db.sql`
+            UPDATE hub_inbox_events
+            SET status = 'processing', coalesced_into_batch_id = ${batchId}
+            WHERE project_id = ${projectId} AND status = 'pending'
+          `;
+          return pending.map((row) => ({
+            ...row,
+            status: "processing" as const,
+            coalesced_into_batch_id: batchId,
+          }));
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.claimPendingBatch", cause }),
+        ),
+      );
+
+    if (rows.length === 0) return null;
+    yield* configService.notifyChange({ projectId, area: "inbox" });
+    return {
+      batchId,
+      events: rows.map(decodeRow),
+    };
+  });
+
+  const completeBatch: ProjectInboxService["Service"]["completeBatch"] = Effect.fn(
+    "ProjectInboxService.completeBatch",
+  )(function* (projectId, batchId, coordinatorRunId = null) {
+    const now = yield* nowIso;
+    yield* db.sql`
+      UPDATE hub_inbox_events
+      SET status = 'completed', coordinator_run_id = ${coordinatorRunId}, processed_at = ${now}
+      WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.completeBatch", cause }),
+      ),
+    );
+    yield* configService.notifyChange({ projectId, area: "inbox" });
+  });
+
+  const failBatch: ProjectInboxService["Service"]["failBatch"] = Effect.fn(
+    "ProjectInboxService.failBatch",
+  )(function* (projectId, batchId, requeue = false) {
+    const now = yield* nowIso;
+    if (requeue) {
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET status = 'pending', coalesced_into_batch_id = NULL
+        WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.requeueBatch", cause }),
+        ),
+      );
+    } else {
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET status = 'failed', processed_at = ${now}
+        WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.failBatch", cause }),
+        ),
+      );
+    }
+    yield* configService.notifyChange({ projectId, area: "inbox" });
+  });
+
+  const recoverStuckProcessing: ProjectInboxService["Service"]["recoverStuckProcessing"] =
+    Effect.fn("ProjectInboxService.recoverStuckProcessing")(function* () {
+      const rows = yield* db.sql<{ readonly id: string }>`
+        UPDATE hub_inbox_events
+        SET status = 'pending', coalesced_into_batch_id = NULL
+        WHERE status = 'processing'
+        RETURNING id
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.recoverStuckProcessing", cause }),
+        ),
+      );
+      return rows.length;
+    });
+
+  return ProjectInboxService.of({
+    enqueued: Stream.fromPubSub(enqueuedPubSub),
+    enqueue,
+    listRecent,
+    countPending,
+    listProjectsWithPending,
+    claimPendingBatch,
+    completeBatch,
+    failBatch,
+    recoverStuckProcessing,
+  });
+});
+
+export const layer = Layer.effect(ProjectInboxService, make);

@@ -1,0 +1,293 @@
+import {
+  type ModelSelection,
+  type ProjectHubAttentionPolicy,
+  type ProjectHubConfig,
+  type ProjectHubDreamConfig,
+  type ProjectHubSummary,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import * as Context from "effect/Context";
+import * as Effect from "effect/Effect";
+import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
+import * as Stream from "effect/Stream";
+
+import * as ProjectHubDb from "./ProjectHubDb.ts";
+import { ProjectHubNotFoundError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import { decodeJson, encodeJson, nowIso } from "./projectHubUtils.ts";
+
+export interface ProjectHubChangeSignal {
+  readonly projectId: ProjectId;
+  readonly area: "config" | "memory" | "artifacts" | "board" | "inbox" | "timers" | "outbox";
+}
+
+const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
+  mode: "balanced",
+  digestIntervalMinutes: 60,
+};
+
+const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
+  enabled: false,
+  modelSelection: null,
+  idleMinutes: 30,
+  minEvents: 5,
+  lastDreamAt: null,
+};
+
+const DEFAULT_INBOX_COALESCE_MS = 5_000;
+
+interface HubProjectRow {
+  readonly project_id: string;
+  readonly enabled: number;
+  readonly goal: string;
+  readonly coordinator_thread_id: string | null;
+  readonly coordinator_model_json: string | null;
+  readonly attention_policy_json: string;
+  readonly dream_config_json: string;
+  readonly inbox_coalesce_ms: number;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface HubSummaryRow {
+  readonly project_id: string;
+  readonly enabled: number;
+  readonly goal: string;
+  readonly coordinator_thread_id: string | null;
+  readonly unread_outbox_count: number;
+  readonly ready_task_count: number;
+  readonly claimed_task_count: number;
+  readonly blocked_task_count: number;
+  readonly pending_inbox_count: number;
+}
+
+const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
+  projectId: row.project_id as ProjectId,
+  enabled: row.enabled === 1,
+  goal: row.goal,
+  coordinatorThreadId: row.coordinator_thread_id as ThreadId | null,
+  coordinatorModelSelection:
+    row.coordinator_model_json === null
+      ? null
+      : decodeJson<ModelSelection>(row.coordinator_model_json),
+  attentionPolicy: decodeJson<ProjectHubAttentionPolicy>(row.attention_policy_json),
+  dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
+  inboxCoalesceMs: Number(row.inbox_coalesce_ms),
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+export class ProjectHubConfigService extends Context.Service<
+  ProjectHubConfigService,
+  {
+    readonly get: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
+    readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
+    readonly listEnabledProjectIds: () => Effect.Effect<
+      ReadonlyArray<ProjectId>,
+      ProjectHubStorageError
+    >;
+    readonly upsert: (input: {
+      readonly projectId: ProjectId;
+      readonly enabled?: boolean | undefined;
+      readonly goal?: string | undefined;
+      readonly coordinatorThreadId?: ThreadId | null | undefined;
+      readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
+      readonly dreamConfig?: ProjectHubDreamConfig | undefined;
+      readonly inboxCoalesceMs?: number | undefined;
+    }) => Effect.Effect<ProjectHubConfig, ProjectHubStorageError>;
+    readonly updateExisting: (input: {
+      readonly projectId: ProjectId;
+      readonly enabled?: boolean | undefined;
+      readonly goal?: string | undefined;
+      readonly coordinatorThreadId?: ThreadId | null | undefined;
+      readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
+      readonly dreamConfig?: ProjectHubDreamConfig | undefined;
+      readonly inboxCoalesceMs?: number | undefined;
+    }) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly listSummaries: () => Effect.Effect<
+      ReadonlyArray<ProjectHubSummary>,
+      ProjectHubStorageError
+    >;
+    readonly notifyChange: (signal: ProjectHubChangeSignal) => Effect.Effect<void>;
+    readonly changes: Stream.Stream<ProjectHubChangeSignal>;
+  }
+>()("t3/projectHub/ProjectHubConfigService") {}
+
+const make = Effect.gen(function* () {
+  const { sql } = yield* ProjectHubDb.ProjectHubDb;
+  const hub = yield* PubSub.unbounded<ProjectHubChangeSignal>();
+
+  const notifyChange: ProjectHubConfigService["Service"]["notifyChange"] = (signal) =>
+    PubSub.publish(hub, signal).pipe(Effect.asVoid);
+
+  const get: ProjectHubConfigService["Service"]["get"] = Effect.fn("ProjectHubConfigService.get")(
+    function* (projectId) {
+      const rows = yield* sql<HubProjectRow>`
+        SELECT * FROM hub_projects WHERE project_id = ${projectId}
+      `.pipe(
+        Effect.mapError((cause) => new ProjectHubStorageError({ operation: "config.get", cause })),
+      );
+      const row = rows[0];
+      return row === undefined ? null : decodeRow(row);
+    },
+  );
+
+  const isEnabled: ProjectHubConfigService["Service"]["isEnabled"] = Effect.fn(
+    "ProjectHubConfigService.isEnabled",
+  )(function* (projectId) {
+    const config = yield* get(projectId);
+    return config !== null && config.enabled;
+  });
+
+  const listEnabledProjectIds: ProjectHubConfigService["Service"]["listEnabledProjectIds"] =
+    Effect.fn("ProjectHubConfigService.listEnabledProjectIds")(function* () {
+      const rows = yield* sql<{ readonly project_id: string }>`
+        SELECT project_id FROM hub_projects WHERE enabled = 1 ORDER BY created_at ASC
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "config.listEnabled", cause }),
+        ),
+      );
+      return rows.map((row) => row.project_id as ProjectId);
+    });
+
+  const upsert: ProjectHubConfigService["Service"]["upsert"] = Effect.fn(
+    "ProjectHubConfigService.upsert",
+  )(function* (input) {
+    const existing = yield* get(input.projectId);
+    const now = yield* nowIso;
+    const enabled = input.enabled ?? existing?.enabled ?? true;
+    const goal = input.goal ?? existing?.goal ?? "";
+    const coordinatorThreadId =
+      input.coordinatorThreadId !== undefined
+        ? input.coordinatorThreadId
+        : (existing?.coordinatorThreadId ?? null);
+    const coordinatorModelSelection =
+      input.coordinatorModelSelection !== undefined
+        ? input.coordinatorModelSelection
+        : (existing?.coordinatorModelSelection ?? null);
+    const attentionPolicy =
+      input.attentionPolicy ?? existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
+    const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
+    const inboxCoalesceMs =
+      input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
+    const createdAt = existing?.createdAt ?? now;
+
+    yield* sql`
+      INSERT INTO hub_projects (
+        project_id,
+        enabled,
+        goal,
+        coordinator_thread_id,
+        coordinator_model_json,
+        attention_policy_json,
+        dream_config_json,
+        inbox_coalesce_ms,
+        created_at,
+        updated_at
+      ) VALUES (
+        ${input.projectId},
+        ${enabled ? 1 : 0},
+        ${goal},
+        ${coordinatorThreadId},
+        ${coordinatorModelSelection === null ? null : encodeJson(coordinatorModelSelection)},
+        ${encodeJson(attentionPolicy)},
+        ${encodeJson(dreamConfig)},
+        ${inboxCoalesceMs},
+        ${createdAt},
+        ${now}
+      )
+      ON CONFLICT(project_id) DO UPDATE SET
+        enabled = excluded.enabled,
+        goal = excluded.goal,
+        coordinator_thread_id = excluded.coordinator_thread_id,
+        coordinator_model_json = excluded.coordinator_model_json,
+        attention_policy_json = excluded.attention_policy_json,
+        dream_config_json = excluded.dream_config_json,
+        inbox_coalesce_ms = excluded.inbox_coalesce_ms,
+        updated_at = excluded.updated_at
+    `.pipe(
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "config.upsert", cause })),
+    );
+
+    const saved: ProjectHubConfig = {
+      projectId: input.projectId,
+      enabled,
+      goal,
+      coordinatorThreadId,
+      coordinatorModelSelection,
+      attentionPolicy,
+      dreamConfig,
+      inboxCoalesceMs,
+      createdAt,
+      updatedAt: now,
+    };
+    yield* notifyChange({ projectId: input.projectId, area: "config" });
+    return saved;
+  });
+
+  const updateExisting: ProjectHubConfigService["Service"]["updateExisting"] = Effect.fn(
+    "ProjectHubConfigService.updateExisting",
+  )(function* (input) {
+    const existing = yield* get(input.projectId);
+    if (existing === null) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectHubConfig",
+        id: input.projectId,
+      });
+    }
+    return yield* upsert(input);
+  });
+
+  const listSummaries: ProjectHubConfigService["Service"]["listSummaries"] = Effect.fn(
+    "ProjectHubConfigService.listSummaries",
+  )(function* () {
+    const rows = yield* sql<HubSummaryRow>`
+      SELECT
+        p.project_id,
+        p.enabled,
+        p.goal,
+        p.coordinator_thread_id,
+        (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status IN ('pending', 'delivered') AND o.level IN ('attention', 'urgent')) AS unread_outbox_count,
+        (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'ready') AS ready_task_count,
+        (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'claimed') AS claimed_task_count,
+        (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'blocked') AS blocked_task_count,
+        (SELECT COUNT(*) FROM hub_inbox_events i WHERE i.project_id = p.project_id AND i.status = 'pending') AS pending_inbox_count
+      FROM hub_projects p
+      ORDER BY p.updated_at DESC
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "config.listSummaries", cause }),
+      ),
+    );
+    return rows.map((row): ProjectHubSummary => ({
+      projectId: row.project_id as ProjectId,
+      enabled: row.enabled === 1,
+      goal: row.goal,
+      coordinatorThreadId: row.coordinator_thread_id as ThreadId | null,
+      unreadOutboxCount: Number(row.unread_outbox_count),
+      readyTaskCount: Number(row.ready_task_count),
+      claimedTaskCount: Number(row.claimed_task_count),
+      blockedTaskCount: Number(row.blocked_task_count),
+      pendingInboxCount: Number(row.pending_inbox_count),
+    }));
+  });
+
+  return ProjectHubConfigService.of({
+    get,
+    isEnabled,
+    listEnabledProjectIds,
+    upsert,
+    updateExisting,
+    listSummaries,
+    notifyChange,
+    changes: Stream.fromPubSub(hub),
+  });
+});
+
+export const layer = Layer.effect(ProjectHubConfigService, make);
