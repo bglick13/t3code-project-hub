@@ -6409,3 +6409,271 @@ it.effect(
       yield* fs.remove(rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "recovery pass defers live task-comment retries arriving after durable-marker snapshot to the next pass so worker A's committed receipt reconciles without notifying worker B",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-defer-live-retry-s5");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-defer-live-retry-s5");
+      const coordinatorThreadId = ThreadId.make("thread-defer-live-retry-coord");
+      const workerA = ThreadId.make("thread-defer-live-retry-A");
+      const workerB = ThreadId.make("thread-defer-live-retry-B");
+      const acceptedAt = IsoDateTime.make("2026-11-28T15:00:00.000Z");
+
+      const sendCalls: Array<{
+        readonly threadId: ThreadId;
+        readonly commandId: CommandId;
+        readonly text: string;
+      }> = [];
+      const committedReceipts = new Map<
+        CommandId,
+        { readonly threadId: ThreadId; readonly runId: RunId; readonly sequence: number }
+      >();
+
+      let pauseNextListing = true;
+      let throwAfterWorkerCommit = false;
+      let failReceiptReads = false;
+
+      const firstListingSnapshotTaken = yield* Deferred.make<void>();
+      const allowFirstListingToReturn = yield* Deferred.make<void>();
+      const receiptUnknownSeen = yield* Deferred.make<void>();
+      const mentionDeliveredToCoord = yield* Deferred.make<string>();
+
+      const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+      const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+      const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+      const inboxLayer = Layer.effect(
+        ProjectInboxService.ProjectInboxService,
+        Effect.gen(function* () {
+          const inner = yield* ProjectInboxService.ProjectInboxService;
+          return ProjectInboxService.ProjectInboxService.of({
+            ...inner,
+            listInterruptedWorkerDeliveries: () =>
+              Effect.gen(function* () {
+                const markers = yield* inner.listInterruptedWorkerDeliveries();
+                if (pauseNextListing) {
+                  pauseNextListing = false;
+                  yield* Deferred.succeed(firstListingSnapshotTaken, undefined).pipe(Effect.ignore);
+                  yield* Deferred.await(allowFirstListingToReturn);
+                }
+                return markers;
+              }),
+          });
+        }),
+      ).pipe(Layer.provideMerge(rawInboxLayer));
+      const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+        Layer.provideMerge(inboxLayer),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const core = Layer.mergeAll(
+        ProjectMemoryService.layer,
+        ProjectArtifactService.layer,
+        ProjectBoardService.layer,
+        ProjectTimerService.layer,
+        ProjectOutboxService.layer,
+        ProjectHubTransferService.layer,
+      ).pipe(Layer.provideMerge(feedersLayer));
+      const contextAndRotation = Layer.mergeAll(
+        ProjectContextBuilder.layer,
+        ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+        ),
+      ).pipe(Layer.provideMerge(core));
+      const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+      const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
+        getThreadShell: (threadId: ThreadId) =>
+          Effect.succeed({
+            id: threadId,
+            projectId,
+            deletedAt: null,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+          } as unknown as OrchestrationV2ThreadShell),
+        sendToThread: (
+          input: Parameters<
+            ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
+          >[0],
+        ) =>
+          Effect.gen(function* () {
+            sendCalls.push({
+              threadId: input.threadId,
+              commandId: input.commandId,
+              text: input.text,
+            });
+            const existing = committedReceipts.get(input.commandId);
+            if (existing !== undefined) {
+              return { run: { id: existing.runId } } as never;
+            }
+            const sequence = committedReceipts.size + 1;
+            const runId = RunId.make(`run-s5-${input.threadId}-${sequence}`);
+            committedReceipts.set(input.commandId, {
+              threadId: input.threadId,
+              runId,
+              sequence,
+            });
+            if (input.threadId === workerA && throwAfterWorkerCommit) {
+              return yield* Effect.fail({
+                _tag: "SqlError",
+                message: "transient post-commit transport error after worker A dispatch",
+              } as never);
+            }
+            if (
+              input.threadId === coordinatorThreadId &&
+              input.text.includes("live retry after snapshot")
+            ) {
+              yield* Deferred.succeed(mentionDeliveredToCoord, input.text).pipe(Effect.ignore);
+            }
+            return { run: { id: runId } } as never;
+          }),
+      } as unknown as ThreadManagementService.ThreadManagementService["Service"]);
+
+      const receiptRepoLayer = Layer.succeed(
+        OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+        {
+          insertIfAbsent: () => Effect.succeed(true),
+          upsert: () => Effect.void,
+          getByCommandId: ({ commandId }) => {
+            if (failReceiptReads) {
+              return Deferred.succeed(receiptUnknownSeen, undefined).pipe(
+                Effect.ignore,
+                Effect.andThen(
+                  Effect.fail({
+                    _tag: "SqlError",
+                    message: "transient receipt error during live routing",
+                  } as never),
+                ),
+              );
+            }
+            const existing = committedReceipts.get(commandId);
+            if (existing === undefined) {
+              return Effect.succeedNone;
+            }
+            return Effect.succeedSome({
+              commandId,
+              aggregateKind: "thread" as const,
+              aggregateId: existing.threadId,
+              commandType: "message.dispatch",
+              acceptedAt,
+              resultSequence: NonNegativeInt.make(existing.sequence),
+              status: "accepted" as const,
+              error: null,
+            });
+          },
+        },
+      );
+
+      const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+        Layer.provide(Layer.mergeAll(threadManagementLayer, receiptRepoLayer, NodeCrypto.layer)),
+      );
+      const env = ProjectHubRuntime.layer.pipe(
+        Layer.provide(defaultDispatcher),
+        Layer.provideMerge(facade),
+        Layer.provide(NodeCrypto.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+
+          const task = yield* board.createTask({
+            projectId,
+            title: "Task reassigned mid-recovery-pass A -> B",
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: task.id,
+            claimedByThreadId: workerA,
+          });
+
+          // Start runtime; first recovery pass snapshots empty durable markers and pauses before returning.
+          yield* runtime.start();
+          yield* Deferred.await(firstListingSnapshotTaken);
+          yield* Effect.yieldNow;
+
+          // While pass 1 is paused after its durable-marker snapshot, a live comment commits to worker A
+          // with an indeterminate receipt lookup (leaving worker A's durable marker + queueing a live retry).
+          throwAfterWorkerCommit = true;
+          failReceiptReads = true;
+          const post = yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "question",
+            body: "@coordinator live retry after snapshot",
+          });
+          yield* Deferred.await(receiptUnknownSeen);
+          yield* Effect.yieldNow;
+
+          // Reassign the task from worker A to worker B and clear transient faults before pass 1 resumes.
+          yield* board.updateTask({
+            projectId,
+            taskId: task.id,
+            status: "ready",
+            force: true,
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: task.id,
+            claimedByThreadId: workerB,
+          });
+          throwAfterWorkerCommit = false;
+          failReceiptReads = false;
+
+          // Resume pass 1: the newly entered live retry MUST be deferred to pass 2 rather than
+          // re-routed directly to worker B in pass 1 before worker A's durable marker is read.
+          yield* Deferred.succeed(allowFirstListingToReturn, undefined).pipe(Effect.ignore);
+          yield* Effect.yieldNow;
+
+          expect(sendCalls.filter((c) => c.threadId === workerA)).toHaveLength(1);
+          expect(sendCalls.filter((c) => c.threadId === workerB)).toHaveLength(0);
+          expect(sendCalls.filter((c) => c.threadId === coordinatorThreadId)).toHaveLength(0);
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([
+            { projectId, workerThreadId: workerA, postId: post.id },
+          ]);
+
+          // Advance TestClock so pass 2 runs: durable markers are re-read, worker A's committed receipt
+          // is reconciled, the explicit @coordinator mention is delivered, and worker B is NEVER notified.
+          yield* TestClock.adjust("2 seconds");
+          const coordPrompt = yield* Deferred.await(mentionDeliveredToCoord);
+          yield* Effect.yieldNow;
+
+          expect(coordPrompt).toContain("@coordinator live retry after snapshot");
+          expect(sendCalls.filter((c) => c.threadId === workerA)).toHaveLength(1);
+          expect(sendCalls.filter((c) => c.threadId === workerB)).toHaveLength(0);
+          expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+
+          const recent = yield* inbox.listRecent(projectId, 20);
+          const commentEvents = recent.filter(
+            (e) => e.kind === "board_comment" || e.kind === "board_mention",
+          );
+          expect(commentEvents).toHaveLength(1);
+          expect(commentEvents[0]?.kind).toBe("board_mention");
+          expect(commentEvents[0]?.sourceId).toBe(post.id);
+          expect(commentEvents[0]?.payload).not.toHaveProperty("workerDeliveryFallback");
+        }).pipe(Effect.provide(env)),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

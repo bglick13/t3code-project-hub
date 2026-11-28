@@ -2145,6 +2145,9 @@ const make = Effect.gen(function* () {
       const runWorkerDeliveryRecoveryPass = Effect.fn(
         "ProjectHubRuntime.runWorkerDeliveryRecoveryPass",
       )(function* () {
+        // Snapshot live retries before reading durable markers so retries added afterward are
+        // deferred to the next pass where their durable markers are visible for reconciliation.
+        const liveRetriesSnapshot = Array.from(pendingLiveTaskCommentRetries.entries());
         const interruptedResult = yield* inboxService.listInterruptedWorkerDeliveries().pipe(
           Effect.map((markers) => ({ ok: true as const, markers })),
           Effect.catch((error) =>
@@ -2204,8 +2207,12 @@ const make = Effect.gen(function* () {
             }
           }
 
-          for (const [key, entry] of Array.from(pendingLiveTaskCommentRetries.entries())) {
-            if (handledKeys.has(key) || inFlightTaskComments.has(key)) {
+          for (const [key, entry] of liveRetriesSnapshot) {
+            if (
+              handledKeys.has(key) ||
+              inFlightTaskComments.has(key) ||
+              !pendingLiveTaskCommentRetries.has(key)
+            ) {
               continue;
             }
             const routed = yield* routeUserTaskComment({
