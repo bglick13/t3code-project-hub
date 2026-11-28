@@ -153,6 +153,7 @@ function makeSnapshot(): ProjectHubSnapshot {
         lastRotatedAt: null,
         rotationCount: 0,
       },
+      allowCrossProjectMessages: true,
       inboxCoalesceMs: 5000,
       createdAt: now,
       updatedAt: now,

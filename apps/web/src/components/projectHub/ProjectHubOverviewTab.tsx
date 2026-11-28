@@ -34,6 +34,7 @@ import {
   providerInstanceEntriesFor,
   resolveProjectDefaultProviderModelSelection,
 } from "../../providerInstances";
+import { useServerConfigs } from "../../state/entities";
 import { useEnvironmentProviders } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
@@ -123,6 +124,8 @@ export function ProjectHubOverviewTab({
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
   );
+  const supportsProjectHubFederation =
+    useServerConfigs().get(environmentId)?.environment.capabilities.projectHubFederation === true;
   const providersByEnvironment = useEnvironmentProviders();
   const rawProviders = providersByEnvironment.get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
   const providers = resolveProvidersForCwd(rawProviders, workspaceRoot ?? null);
@@ -538,25 +541,27 @@ export function ProjectHubOverviewTab({
             </Button>
           </div>
 
-          <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-3">
-            <div className="flex min-w-0 flex-col gap-0.5">
-              <span className="text-sm font-medium text-foreground">
-                <T>Allow cross-project messages</T>
-              </span>
-              <span className="text-xs text-muted-foreground">
-                <T>
-                  Let Coordinators from other projects post updates and wake this project's
-                  Coordinator.
-                </T>
-              </span>
+          {supportsProjectHubFederation ? (
+            <div className="flex items-center justify-between gap-3 border-t border-border/70 pt-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-sm font-medium text-foreground">
+                  <T>Allow cross-project messages</T>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  <T>
+                    Let Coordinators from other projects post updates and wake this project's
+                    Coordinator.
+                  </T>
+                </span>
+              </div>
+              <Switch
+                checked={allowCrossProjectMessages}
+                disabled={savingCrossProject || config === null || !canUpdateConfig}
+                aria-label={gt("Allow cross-project messages")}
+                onCheckedChange={(checked) => void handleCrossProjectMessagesChange(checked)}
+              />
             </div>
-            <Switch
-              checked={allowCrossProjectMessages}
-              disabled={savingCrossProject || config === null || !canUpdateConfig}
-              aria-label={gt("Allow cross-project messages")}
-              onCheckedChange={(checked) => void handleCrossProjectMessagesChange(checked)}
-            />
-          </div>
+          ) : null}
         </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">

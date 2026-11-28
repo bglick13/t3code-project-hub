@@ -7332,3 +7332,382 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "T-210 R2 Finding 1: enforces sender mode ceiling at inbox dispatch time including mixed batches",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-t210-r2-f1-" });
+
+        const projA = ProjectId.make("proj-r2-f1-a");
+        const projB = ProjectId.make("proj-r2-f1-b");
+        const coordA = ThreadId.make("thread:r2-f1-coord-a");
+        const coordB = ThreadId.make("thread:r2-f1-coord-b");
+
+        let destCoordinatorMode: ProjectHubRuntime.CoordinatorModeSnapshot = {
+          runtimeMode: "auto",
+          interactionMode: "default",
+        };
+        const wakes: Array<{
+          readonly projectId: ProjectId;
+          readonly prompt: string;
+          readonly dispatchModeLimit?: ProjectHubRuntime.DispatchModeLimit;
+        }> = [];
+        const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          getCoordinatorMode: (threadId) =>
+            Effect.succeed(threadId === coordB ? destCoordinatorMode : null),
+          wakeCoordinator: (input) => {
+            wakes.push({
+              projectId: input.projectId,
+              prompt: input.prompt,
+              ...(input.dispatchModeLimit === undefined
+                ? {}
+                : { dispatchModeLimit: input.dispatchModeLimit }),
+            });
+            return Effect.succeed({ runId: RunId.make(`run:r2-f1:${wakes.length}`) });
+          },
+        });
+
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({
+            projectId: projB,
+            goal: "Beta destination",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId: projB, coordinatorThreadId: coordB });
+
+          // 1. Narrowed auto Coordinator enqueues a federated message while destination is auto,
+          //    then destination broadens to full-access BEFORE drain/dispatch.
+          const narrowedOnly = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha Auto",
+            sourceThreadId: coordA,
+            body: "Narrowed auto message must not wake full-access coordinator",
+            dispatchModeLimit: { maxRuntimeMode: "auto", maxInteractionMode: "default" },
+          });
+          expect(narrowedOnly.inboxEvent).not.toBeNull();
+
+          destCoordinatorMode = { runtimeMode: "full-access", interactionMode: "default" };
+          const drainedOnlyNarrowed = yield* runtime.drainProjectNow(projB);
+          expect(drainedOnlyNarrowed).toBe(false);
+          expect(wakes).toHaveLength(0);
+          const deniedRow = yield* hub.inbox.getEventById(projB, narrowedOnly.inboxEvent!.id);
+          expect(deniedRow?.status).toBe("failed");
+
+          // 2. Mixed batch: narrowed federated event + unrestricted manual_wake while destination is full-access.
+          //    Only the unrestricted event wakes the Coordinator; the narrowed federated event is excluded and failed.
+          const narrowedMixed = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha Auto",
+            sourceThreadId: coordA,
+            body: "NARROWED_MIXED_SECRET_BODY",
+            dispatchModeLimit: { maxRuntimeMode: "auto", maxInteractionMode: "default" },
+          });
+          const unrestrictedMixed = yield* hub.wake({
+            projectId: projB,
+            reason: "UNRESTRICTED_USER_WAKE",
+          });
+
+          const drainedMixed = yield* runtime.drainProjectNow(projB);
+          expect(drainedMixed).toBe(true);
+          expect(wakes).toHaveLength(1);
+          expect(wakes[0]!.prompt).toContain("UNRESTRICTED_USER_WAKE");
+          expect(wakes[0]!.prompt).not.toContain("NARROWED_MIXED_SECRET_BODY");
+          expect((yield* hub.inbox.getEventById(projB, narrowedMixed.inboxEvent!.id))?.status).toBe(
+            "failed",
+          );
+          expect((yield* hub.inbox.getEventById(projB, unrestrictedMixed.id))?.status).toBe(
+            "completed",
+          );
+
+          // 3. When destination stays at auto/default, narrowed auto federated event succeeds and wakes it.
+          destCoordinatorMode = { runtimeMode: "auto", interactionMode: "default" };
+          wakes.length = 0;
+          const matchingAuto = yield* hub.sendCrossProjectMessage({
+            targetProjectId: projB,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha Auto",
+            sourceThreadId: coordA,
+            body: "ALLOWED_AUTO_EVENT",
+            dispatchModeLimit: { maxRuntimeMode: "auto", maxInteractionMode: "default" },
+          });
+          const drainedAuto = yield* runtime.drainProjectNow(projB);
+          expect(drainedAuto).toBe(true);
+          expect(wakes).toHaveLength(1);
+          expect(wakes[0]!.prompt).toContain("ALLOWED_AUTO_EVENT");
+          expect(wakes[0]!.dispatchModeLimit).toEqual({
+            maxRuntimeMode: "auto",
+            maxInteractionMode: "default",
+          });
+          expect((yield* hub.inbox.getEventById(projB, matchingAuto.inboxEvent!.id))?.status).toBe(
+            "completed",
+          );
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-210 R2 Findings 3 & 4: bootstrap receipt ownership/launch-intent guards and staged-blob cleanup on partial write & fiber interruption",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const realFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* realFs.makeTempDirectoryScoped({ prefix: "t3-hub-t210-r2-f34-" });
+
+        const projA = ProjectId.make("proj-r2-src-a");
+        const projOther = ProjectId.make("proj-r2-src-other");
+        const projReceiptTarget = ProjectId.make("proj-r2-receipt-target");
+        const projNoCoord = ProjectId.make("proj-r2-no-coord");
+        const projPartialWrite = ProjectId.make("proj-r2-partial-write");
+        const projInterrupted = ProjectId.make("proj-r2-interrupted");
+        const projCommitted = ProjectId.make("proj-r2-committed");
+        const envA = EnvironmentId.make("env-r2-a");
+        const envB = EnvironmentId.make("env-r2-b");
+
+        const launchedCommandIds: Array<string> = [];
+        const threadLaunchMock = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) => {
+            launchedCommandIds.push(input.commandId);
+            return Effect.succeed({
+              threadId: ThreadId.make(`thread:launched:${launchedCommandIds.length}`),
+              projectId: input.projectId,
+              modelSelection: input.modelSelection,
+              runId: null,
+              status: null,
+            } as never);
+          },
+        });
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed({
+              _tag: "Some",
+              value: {
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+                deletedAt: null,
+                defaultModelSelection: {
+                  instanceId: ProviderInstanceId.make("antigravity"),
+                  model: "gemini-4-neon",
+                },
+              },
+            } as never),
+          listShells: () => Effect.succeed([] as never),
+        });
+
+        // Wrap FileSystem so we can deterministically inject (a) partial write failure and (b) mid-staging fiber interruption.
+        let writeBehavior: "normal" | "partial-fail" | "hang-second" = "normal";
+        let hangWriteCount = 0;
+        const reachedSecondWrite = yield* Deferred.make<void>();
+        const releaseSecondWrite = yield* Deferred.make<void>();
+
+        const wrappedFsLayer = Layer.succeed(FileSystem.FileSystem, {
+          ...realFs,
+          writeFileString: (filePath, data, options) => {
+            if (writeBehavior === "partial-fail" && filePath.includes("artifacts")) {
+              return realFs
+                .writeFileString(filePath, data.slice(0, 8), options)
+                .pipe(
+                  Effect.andThen(
+                    Effect.fail(new Error("ENOSPC: simulated partial write failure") as never),
+                  ),
+                );
+            }
+            if (writeBehavior === "hang-second" && filePath.includes("artifacts")) {
+              hangWriteCount += 1;
+              if (hangWriteCount === 2) {
+                return realFs
+                  .writeFileString(filePath, data.slice(0, 4), options)
+                  .pipe(
+                    Effect.andThen(Deferred.succeed(reachedSecondWrite, undefined)),
+                    Effect.andThen(Deferred.await(releaseSecondWrite)),
+                  );
+              }
+            }
+            return realFs.writeFileString(filePath, data, options);
+          },
+        });
+
+        const env = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(Layer.mergeAll(projectServiceMock, threadLaunchMock)),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer, wrappedFsLayer)),
+        );
+
+        const listFilesRecursive = (dir: string): Effect.Effect<ReadonlyArray<string>> =>
+          Effect.gen(function* () {
+            const exists = yield* realFs.exists(dir).pipe(Effect.orElseSucceed(() => false));
+            if (!exists) return [];
+            const entries = yield* realFs
+              .readDirectory(dir)
+              .pipe(Effect.orElseSucceed((): ReadonlyArray<string> => []));
+            const results: Array<string> = [];
+            for (const entry of entries) {
+              const full = path.join(dir, entry);
+              const info = yield* realFs.stat(full).pipe(Effect.orElseSucceed(() => null));
+              if (info?.type === "Directory") {
+                results.push(...(yield* listFilesRecursive(full)));
+              } else if (info !== null) {
+                results.push(full);
+              }
+            }
+            return results;
+          });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          // Finding 3a: receipt is scoped to (sourceEnvironmentId, sourceProjectId); another source
+          // reusing the same bootstrapKey is rejected with ProjectHubConflictError and sees zero metadata.
+          const ownerResult = yield* hub.bootstrapProject({
+            projectId: projReceiptTarget,
+            goal: "Owner seeded goal",
+            artifacts: [{ slug: "secret-spec", title: "Secret Spec", content: "# Owner Spec" }],
+            tasks: [{ title: "Owner initial task" }],
+            handoffPrompt: "Confidential owner handoff",
+            bootstrapKey: "shared-key-1",
+            sourceEnvironmentId: envA,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: ThreadId.make("thread:owner-a"),
+          });
+          expect(ownerResult.handoffEvent).not.toBeNull();
+
+          const diffProjectErr = yield* hub
+            .bootstrapProject({
+              projectId: projReceiptTarget,
+              goal: "Hijack attempt",
+              bootstrapKey: "shared-key-1",
+              sourceEnvironmentId: envA,
+              sourceProjectId: projOther,
+              sourceProjectTitle: "Other",
+              sourceThreadId: ThreadId.make("thread:other"),
+            })
+            .pipe(Effect.flip);
+          expect(diffProjectErr._tag).toBe("ProjectHubConflictError");
+
+          const diffEnvErr = yield* hub
+            .bootstrapProject({
+              projectId: projReceiptTarget,
+              goal: "Cross-env hijack attempt",
+              bootstrapKey: "shared-key-1",
+              sourceEnvironmentId: envB,
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha Spoofed Env",
+              sourceThreadId: ThreadId.make("thread:owner-a"),
+            })
+            .pipe(Effect.flip);
+          expect(diffEnvErr._tag).toBe("ProjectHubConflictError");
+
+          // Same owner replaying succeeds idempotently.
+          const ownerReplay = yield* hub.bootstrapProject({
+            projectId: projReceiptTarget,
+            goal: "Owner seeded goal",
+            bootstrapKey: "shared-key-1",
+            sourceEnvironmentId: envA,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: ThreadId.make("thread:owner-a"),
+          });
+          expect(ownerReplay.handoffEvent?.id).toBe(ownerResult.handoffEvent?.id);
+
+          // Finding 3b: replaying a receipt created with createCoordinatorThread: false while passing
+          // createCoordinatorThread: true MUST NOT launch a Coordinator.
+          const launchCountBefore = launchedCommandIds.length;
+          const noCoordFirst = yield* hub.bootstrapProject({
+            projectId: projNoCoord,
+            goal: "Headless Hub",
+            createCoordinatorThread: false,
+            bootstrapKey: "no-coord-key-1",
+            sourceEnvironmentId: envA,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: ThreadId.make("thread:owner-a"),
+          });
+          expect(noCoordFirst.config.coordinatorThreadId).toBeNull();
+          expect(launchedCommandIds).toHaveLength(launchCountBefore);
+
+          const noCoordReplay = yield* hub.bootstrapProject({
+            projectId: projNoCoord,
+            goal: "Headless Hub",
+            createCoordinatorThread: true,
+            bootstrapKey: "no-coord-key-1",
+            sourceEnvironmentId: envA,
+            sourceProjectId: projA,
+            sourceProjectTitle: "Alpha",
+            sourceThreadId: ThreadId.make("thread:owner-a"),
+          });
+          expect(noCoordReplay.config.coordinatorThreadId).toBeNull();
+          expect(launchedCommandIds).toHaveLength(launchCountBefore);
+          expect((yield* hub.getConfig(projNoCoord))?.coordinatorThreadId).toBeNull();
+
+          // Finding 4a: partial write failure removes the partially written blob file from disk.
+          writeBehavior = "partial-fail";
+          const partialErr = yield* hub
+            .bootstrapProject({
+              projectId: projPartialWrite,
+              goal: "Should clean partial blob",
+              artifacts: [
+                { slug: "partial-doc", title: "Partial Doc", content: "# Partial Content" },
+              ],
+              createCoordinatorThread: false,
+            })
+            .pipe(Effect.flip);
+          expect(partialErr._tag).toBe("ProjectHubStorageError");
+          expect(yield* listFilesRecursive(db.artifactsDir(projPartialWrite))).toEqual([]);
+          expect(yield* hub.getConfig(projPartialWrite)).toBeNull();
+
+          // Finding 4b: fiber interruption mid-staging removes ALL staged blobs (both completed 1st and partial 2nd).
+          writeBehavior = "hang-second";
+          hangWriteCount = 0;
+          const fiber = yield* Effect.forkChild(
+            hub.bootstrapProject({
+              projectId: projInterrupted,
+              goal: "Should clean on interrupt",
+              artifacts: [
+                { slug: "first-doc", title: "First Doc", content: "# First" },
+                { slug: "second-doc", title: "Second Doc", content: "# Second" },
+              ],
+              createCoordinatorThread: false,
+            }),
+          );
+          yield* Deferred.await(reachedSecondWrite);
+          yield* Fiber.interrupt(fiber);
+          const interruptExit = yield* Fiber.await(fiber);
+          expect(Exit.isFailure(interruptExit)).toBe(true);
+          expect(yield* listFilesRecursive(db.artifactsDir(projInterrupted))).toEqual([]);
+          expect(yield* hub.getConfig(projInterrupted)).toBeNull();
+
+          // Finding 4c: committed bootstrap preserves per-attempt blobs on disk and remains readable.
+          writeBehavior = "normal";
+          const committed = yield* hub.bootstrapProject({
+            projectId: projCommitted,
+            goal: "Committed Hub",
+            artifacts: [{ slug: "committed-doc", title: "Committed Doc", content: "# Committed" }],
+            createCoordinatorThread: false,
+          });
+          const committedFiles = yield* listFilesRecursive(db.artifactsDir(projCommitted));
+          expect(committedFiles).toHaveLength(1);
+          expect(path.basename(committedFiles[0]!)).toMatch(/^v1-.+\.md$/);
+          const readBack = yield* hub.artifacts.read(
+            projCommitted,
+            committed.publishedArtifacts[0]!.id,
+          );
+          expect(readBack.content).toBe("# Committed");
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
