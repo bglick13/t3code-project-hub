@@ -32,6 +32,7 @@ import {
   clearBoardHighlight,
   clearBoardTaskFocus,
   completeBoardPostResolution,
+  dismissBoardPostNotice,
   retryBoardPostResolution,
   selectBoardChannel,
   toggleBoardTaskFocus,
@@ -79,6 +80,8 @@ export function ProjectHubBoardTab(props: {
     focusedTaskId,
     highlightedPostId,
     pendingPostResolutionId,
+    pinnedPost,
+    postLookupNotice,
     postKind,
     postBody,
   } = boardState;
@@ -93,11 +96,6 @@ export function ProjectHubBoardTab(props: {
     readonly error: string | null;
     readonly loadedRevision: number;
     readonly loadedNonce: number;
-  } | null>(null);
-  const [resolvedPostState, setResolvedPostState] = useState<{
-    readonly postId: string;
-    readonly status: "found" | "not_found" | "error";
-    readonly post: ProjectBoardPost | null;
   } | null>(null);
 
   const listRef = useRef<LegendListRef>(null);
@@ -253,11 +251,6 @@ export function ProjectHubBoardTab(props: {
 
       if (resolved.status === "found") {
         const targetPost = resolved.post;
-        setResolvedPostState({
-          postId: targetPostId,
-          status: "found",
-          post: targetPost,
-        });
         if (resolved.channelPosts !== null) {
           setScopedState({
             scopeKey: `channel:${targetPost.channelId}`,
@@ -268,17 +261,14 @@ export function ProjectHubBoardTab(props: {
           });
         }
         onBoardStateChange((prev) =>
-          completeBoardPostResolution(prev, targetPostId, targetPost.channelId),
+          completeBoardPostResolution(prev, targetPostId, { status: "found", post: targetPost }),
         );
         return;
       }
 
-      setResolvedPostState({
-        postId: targetPostId,
-        status: resolved.status,
-        post: null,
-      });
-      onBoardStateChange((prev) => completeBoardPostResolution(prev, targetPostId, null));
+      onBoardStateChange((prev) =>
+        completeBoardPostResolution(prev, targetPostId, { status: resolved.status }),
+      );
     })();
 
     return () => {
@@ -304,18 +294,9 @@ export function ProjectHubBoardTab(props: {
     scopedScopeKey !== null &&
     (matchingScopedState === null || matchingScopedState.loadedNonce !== scopedFetchNonce);
   const pinnedResolvedPost =
-    highlightedPostId !== null &&
-    resolvedPostState?.postId === highlightedPostId &&
-    resolvedPostState.status === "found"
-      ? resolvedPostState.post
-      : null;
+    highlightedPostId !== null && pinnedPost?.id === highlightedPostId ? pinnedPost : null;
   const missingPostNotice =
-    highlightedPostId !== null &&
-    pendingPostResolutionId === null &&
-    resolvedPostState?.postId === highlightedPostId &&
-    (resolvedPostState.status === "not_found" || resolvedPostState.status === "error")
-      ? resolvedPostState.status
-      : null;
+    highlightedPostId !== null && pendingPostResolutionId === null ? postLookupNotice : null;
 
   const filteredPosts = resolveScopedBoardPosts({
     snapshotPosts: snapshot.recentPosts,
@@ -690,17 +671,14 @@ export function ProjectHubBoardTab(props: {
                       label={gt("Retry")}
                       icon="arrow.clockwise"
                       size="small"
-                      onPress={() => {
-                        setResolvedPostState(null);
-                        onBoardStateChange(retryBoardPostResolution);
-                      }}
+                      onPress={() => onBoardStateChange(retryBoardPostResolution)}
                     />
                   ) : null}
                   <Chip
                     label={gt("Dismiss")}
                     icon="xmark"
                     size="small"
-                    onPress={() => onBoardStateChange(clearBoardHighlight)}
+                    onPress={() => onBoardStateChange(dismissBoardPostNotice)}
                   />
                 </View>
               </View>
@@ -827,7 +805,7 @@ export function ProjectHubBoardTab(props: {
         ref={listRef}
         className="flex-1"
         data={feedItems}
-        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${pendingPostResolutionId ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
         renderScrollComponent={NativeScrollView}

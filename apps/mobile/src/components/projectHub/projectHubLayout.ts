@@ -1,4 +1,9 @@
-import type { ProjectBoardPostKind, ProjectBoardTaskStatus, ThreadId } from "@t3tools/contracts";
+import type {
+  ProjectBoardPost,
+  ProjectBoardPostKind,
+  ProjectBoardTaskStatus,
+  ThreadId,
+} from "@t3tools/contracts";
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 
@@ -6,6 +11,12 @@ export type ProjectHubMobileTab = "overview" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
 export type ProjectHubLayoutMode = "compact" | "split";
 export type ProjectHubBoardStatusFilter = "all" | ProjectBoardTaskStatus;
+export type ProjectHubBoardPostLookupNotice = "not_found" | "error";
+
+export type BoardPostResolutionOutcome =
+  | { readonly status: "found"; readonly post: ProjectBoardPost }
+  | { readonly status: "not_found" }
+  | { readonly status: "error" };
 
 export interface ProjectHubDeepLinkParams {
   readonly tab?: string | undefined;
@@ -20,6 +31,8 @@ export interface ProjectHubBoardState {
   readonly focusedTaskId: string | null;
   readonly highlightedPostId: string | null;
   readonly pendingPostResolutionId: string | null;
+  readonly pinnedPost: ProjectBoardPost | null;
+  readonly postLookupNotice: ProjectHubBoardPostLookupNotice | null;
   readonly postKind: ProjectBoardPostKind;
   readonly postBody: string;
 }
@@ -221,6 +234,8 @@ export function createInitialProjectHubBoardState(
     focusedTaskId: nonEmptyParam(deepLink?.taskId),
     highlightedPostId: postId,
     pendingPostResolutionId: postId,
+    pinnedPost: null,
+    postLookupNotice: null,
     postKind: "note",
     postBody: "",
   };
@@ -243,6 +258,8 @@ export function applyDeepLinkToBoardState(
     focusedTaskId: taskId,
     highlightedPostId: postId,
     pendingPostResolutionId: postId,
+    pinnedPost: null,
+    postLookupNotice: null,
   };
 }
 
@@ -256,6 +273,8 @@ export function selectBoardChannel(
     focusedTaskId: null,
     highlightedPostId: null,
     pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
   };
 }
 
@@ -268,6 +287,8 @@ export function toggleBoardTaskFocus(
     focusedTaskId: prev.focusedTaskId === taskId ? null : taskId,
     highlightedPostId: null,
     pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
   };
 }
 
@@ -277,6 +298,8 @@ export function clearBoardTaskFocus(prev: ProjectHubBoardState): ProjectHubBoard
     focusedTaskId: null,
     highlightedPostId: null,
     pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
   };
 }
 
@@ -285,6 +308,21 @@ export function clearBoardHighlight(prev: ProjectHubBoardState): ProjectHubBoard
     ...prev,
     highlightedPostId: null,
     pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
+  };
+}
+
+export function dismissBoardPostNotice(prev: ProjectHubBoardState): ProjectHubBoardState {
+  if (prev.postLookupNotice === null) {
+    return prev;
+  }
+  return {
+    ...prev,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: null,
   };
 }
 
@@ -295,24 +333,36 @@ export function retryBoardPostResolution(prev: ProjectHubBoardState): ProjectHub
   return {
     ...prev,
     pendingPostResolutionId: prev.highlightedPostId,
+    pinnedPost: null,
+    postLookupNotice: null,
   };
 }
 
 export function completeBoardPostResolution(
   prev: ProjectHubBoardState,
   postId: string,
-  resolvedChannelId: string | null,
+  outcome: BoardPostResolutionOutcome,
 ): ProjectHubBoardState {
   if (prev.pendingPostResolutionId !== postId) {
     return prev;
   }
+  if (outcome.status === "found") {
+    return {
+      ...prev,
+      selectedChannelId:
+        prev.selectedChannelId === null && prev.focusedTaskId === null
+          ? outcome.post.channelId
+          : prev.selectedChannelId,
+      pendingPostResolutionId: null,
+      pinnedPost: outcome.post,
+      postLookupNotice: null,
+    };
+  }
   return {
     ...prev,
-    selectedChannelId:
-      resolvedChannelId !== null && prev.selectedChannelId === null && prev.focusedTaskId === null
-        ? resolvedChannelId
-        : prev.selectedChannelId,
     pendingPostResolutionId: null,
+    pinnedPost: null,
+    postLookupNotice: outcome.status,
   };
 }
 

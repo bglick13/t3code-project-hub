@@ -415,6 +415,84 @@ describe("resolveBoardPostById", () => {
       channelPosts: null,
     });
   });
+
+  it("returns retryable error status instead of not_found when a per-channel legacy fallback fails after a capped project scan", async () => {
+    const newerProjectPosts = Array.from({ length: 200 }, (_, index) =>
+      makePost({
+        id: `post-newer-${index + 1}`,
+        channelId: "chan-a",
+      }),
+    );
+
+    // Project-wide scan returns 200 newer posts without postId, channel A succeeds without postId,
+    // and channel B throws an error -> scan is incomplete, must return "error" so Retry is offered.
+    const thrownChannelResult = await resolveBoardPostById({
+      postId: "post-in-chan-b",
+      snapshotPosts: [newerProjectPosts[0]!],
+      channelIds: ["chan-a", "chan-b"],
+      limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
+      listPosts: async (query) => {
+        if (query.postId !== undefined) {
+          return newerProjectPosts.slice(0, query.limit);
+        }
+        if (query.channelId === undefined) {
+          return newerProjectPosts;
+        }
+        if (query.channelId === "chan-a") {
+          return newerProjectPosts;
+        }
+        if (query.channelId === "chan-b") {
+          throw new Error("Channel B request timed out");
+        }
+        return [];
+      },
+    });
+    expect(thrownChannelResult).toEqual({
+      status: "error",
+      post: null,
+      channelPosts: null,
+    });
+
+    // Same partial failure when the transport reports failure via null (as ProjectHubBoardTab does).
+    const nullChannelResult = await resolveBoardPostById({
+      postId: "post-in-chan-b",
+      snapshotPosts: [newerProjectPosts[0]!],
+      channelIds: ["chan-a", "chan-b"],
+      limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
+      listPosts: async (query) => {
+        if (query.channelId === "chan-b") return null;
+        return newerProjectPosts.slice(0, Math.min(query.limit, 200));
+      },
+    });
+    expect(nullChannelResult).toEqual({
+      status: "error",
+      post: null,
+      channelPosts: null,
+    });
+
+    // If a later channel still contains the target post after an earlier channel fails, return found.
+    const foundInChanC = makePost({ id: "post-in-chan-c", channelId: "chan-c" });
+    const recoveredResult = await resolveBoardPostById({
+      postId: "post-in-chan-c",
+      snapshotPosts: [newerProjectPosts[0]!],
+      channelIds: ["chan-a", "chan-b", "chan-c"],
+      limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
+      listPosts: async (query) => {
+        if (query.channelId === "chan-b") {
+          throw new Error("Transient channel B failure");
+        }
+        if (query.channelId === "chan-c") {
+          return [foundInChanC];
+        }
+        return newerProjectPosts.slice(0, Math.min(query.limit, 200));
+      },
+    });
+    expect(recoveredResult).toEqual({
+      status: "found",
+      post: foundInChanC,
+      channelPosts: [foundInChanC],
+    });
+  });
 });
 
 describe("boardPostKindLabel", () => {
