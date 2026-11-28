@@ -68,6 +68,15 @@ export class ProjectInboxService extends Context.Service<
       readonly priority?: number;
       readonly payload: Schema.Json;
     }) => Effect.Effect<ProjectInboxEvent, ProjectHubStorageError>;
+    readonly enqueueIfUnseen: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectInboxEventKind;
+      readonly sourceType: ProjectInboxEventSourceType;
+      readonly sourceId?: string | null;
+      readonly dedupeKey: string;
+      readonly priority?: number;
+      readonly payload: Schema.Json;
+    }) => Effect.Effect<ProjectInboxEvent | null, ProjectHubStorageError>;
     readonly listRecent: (
       projectId: ProjectId,
       limit?: number,
@@ -171,6 +180,73 @@ const make = Effect.gen(function* () {
         ),
       );
 
+    const decoded = decodeRow(row);
+    yield* PubSub.publish(enqueuedPubSub, {
+      projectId: input.projectId,
+      priority: decoded.priority,
+    });
+    yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
+    return decoded;
+  });
+
+  const enqueueIfUnseen: ProjectInboxService["Service"]["enqueueIfUnseen"] = Effect.fn(
+    "ProjectInboxService.enqueueIfUnseen",
+  )(function* (input) {
+    const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
+    const sourceId = input.sourceId ?? null;
+    const payloadJson = encodeJson(input.payload);
+    const now = yield* nowIso;
+    const newId = yield* nextUuid();
+
+    const row = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const existing = yield* db.sql<{ readonly id: string }>`
+            SELECT id FROM hub_inbox_events
+            WHERE project_id = ${input.projectId}
+              AND dedupe_key = ${input.dedupeKey}
+              AND status IN ('pending', 'processing', 'completed')
+            LIMIT 1
+          `;
+          if (existing[0] !== undefined) {
+            return null;
+          }
+          const inserted = yield* db.sql<InboxRow>`
+            INSERT INTO hub_inbox_events (
+              id,
+              project_id,
+              kind,
+              source_type,
+              source_id,
+              dedupe_key,
+              priority,
+              payload_json,
+              status,
+              created_at
+            ) VALUES (
+              ${newId},
+              ${input.projectId},
+              ${input.kind},
+              ${input.sourceType},
+              ${sourceId},
+              ${input.dedupeKey},
+              ${priority},
+              ${payloadJson},
+              'pending',
+              ${now}
+            )
+            RETURNING *
+          `;
+          return inserted[0]!;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.enqueueIfUnseen", cause }),
+        ),
+      );
+
+    if (row === null) return null;
     const decoded = decodeRow(row);
     yield* PubSub.publish(enqueuedPubSub, {
       projectId: input.projectId,
@@ -326,6 +402,7 @@ const make = Effect.gen(function* () {
   return ProjectInboxService.of({
     enqueued: Stream.fromPubSub(enqueuedPubSub),
     enqueue,
+    enqueueIfUnseen,
     listRecent,
     countPending,
     listProjectsWithPending,

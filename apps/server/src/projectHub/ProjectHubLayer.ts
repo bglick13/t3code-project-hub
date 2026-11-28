@@ -7,6 +7,7 @@ import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -14,8 +15,24 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 
+const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, E, R>) => {
+  const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+  const inbox = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+  return ProjectHubEventFeeders.layer.pipe(
+    Layer.provideMerge(inbox),
+    Layer.provide(NodeCrypto.layer),
+  );
+};
+
 const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>(
-  dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, E, R>,
+  feedersLayer: Layer.Layer<
+    | ProjectHubDb.ProjectHubDb
+    | ProjectHubConfigService.ProjectHubConfigService
+    | ProjectInboxService.ProjectInboxService
+    | ProjectHubEventFeeders.ProjectHubEventFeeders,
+    E,
+    R
+  >,
   dispatcherLayer: Layer.Layer<ProjectHubRuntime.ProjectHubCoordinatorDispatcher, DE, DR>,
   rotationPortLayer: Layer.Layer<
     ProjectCoordinatorRotationService.CoordinatorSessionRotationPort,
@@ -23,15 +40,13 @@ const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>
     RR
   >,
 ) => {
-  const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
-  const inbox = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
   const core = Layer.mergeAll(
     ProjectMemoryService.layer,
     ProjectArtifactService.layer,
     ProjectBoardService.layer,
     ProjectTimerService.layer,
     ProjectOutboxService.layer,
-  ).pipe(Layer.provideMerge(inbox));
+  ).pipe(Layer.provideMerge(feedersLayer));
 
   const contextAndRotation = Layer.mergeAll(
     ProjectContextBuilder.layer,
@@ -47,8 +62,11 @@ const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>
   return runtime;
 };
 
+/** Shared by runtime feeders (PR watch, webhooks) and ProjectHubLayer via Effect layer memoization. */
+export const layerFeeders = makeFeedersLayer(ProjectHubDb.layer);
+
 export const layer = makeServicesLayer(
-  ProjectHubDb.layer,
+  layerFeeders,
   ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
   ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
 );
@@ -59,7 +77,7 @@ export const layerTest = (
   rotationPortLayer?: Layer.Layer<ProjectCoordinatorRotationService.CoordinatorSessionRotationPort>,
 ) =>
   makeServicesLayer(
-    ProjectHubDb.layerMemory(rootDir),
+    makeFeedersLayer(ProjectHubDb.layerMemory(rootDir)),
     dispatcherLayer ?? ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
     rotationPortLayer ??
       ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,

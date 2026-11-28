@@ -340,6 +340,7 @@ export const ProjectInboxEventKind = Schema.Literals([
   "board_mention",
   "timer_fired",
   "artifact_published",
+  "pr_status_changed",
   "webhook_received",
   "dream_completed",
   "manual_wake",

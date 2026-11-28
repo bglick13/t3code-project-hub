@@ -23,6 +23,7 @@ import { forkParked } from "../serverActivation.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
@@ -125,6 +126,7 @@ const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
+  const eventFeeders = yield* ProjectHubEventFeeders.ProjectHubEventFeeders;
   const timerService = yield* ProjectTimerService.ProjectTimerService;
   const outboxService = yield* ProjectOutboxService.ProjectOutboxService;
   const rotationService =
@@ -535,12 +537,21 @@ const make = Effect.gen(function* () {
         Stream.runForEach(boardService.events, handleBoardEvent).pipe(Effect.ignoreCause),
       );
 
-      // 3. Read-only Orchestrator V2 reactor: worker thread terminal runs -> Event Inbox.
+      // 3. Read-only Orchestrator V2 reactor: worker thread terminal runs & PR syncs -> Event Inbox.
       if (Option.isSome(orchestratorOpt) && Option.isSome(projectionStoreOpt)) {
         const engine = orchestratorOpt.value;
         const projectionStore = projectionStoreOpt.value;
         yield* forkParked(
           Stream.runForEach(engine.streamDomainEvents, (event) => {
+            if (event.type === "thread.pull-request-synced") {
+              return eventFeeders
+                .onThreadPullRequestsSynced({
+                  projectId: event.payload.projectId,
+                  threadId: event.threadId,
+                  pullRequests: event.payload.pullRequests ?? [],
+                })
+                .pipe(Effect.asVoid);
+            }
             if (event.type !== "run.updated") return Effect.void;
             const status = event.payload.status;
             if (
