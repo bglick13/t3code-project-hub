@@ -500,7 +500,10 @@ export const ProjectHubSnapshot = Schema.Struct({
   timers: Schema.Array(ProjectHubTimer),
   outbox: Schema.Array(ProjectOutboxMessage),
   recentInbox: Schema.Array(ProjectInboxEvent),
-  recentDreamRuns: Schema.Array(ProjectDreamRun),
+  // Servers predating T-101 omit recentDreamRuns in snapshots; decode with [].
+  recentDreamRuns: Schema.Array(ProjectDreamRun).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as const)),
+  ),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
