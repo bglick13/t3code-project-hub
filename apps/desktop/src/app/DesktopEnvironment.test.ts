@@ -2,8 +2,10 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
@@ -93,6 +95,85 @@ describe("DesktopEnvironment", () => {
 
         const absentOverlayEnv = yield* makeEnvironment({ isPackaged: true });
         assert.isTrue(Option.isNone(absentOverlayEnv.personalOverlayError));
+
+        // Updater-only replacement overlay stays valid and preserves upstream ~/.t3 state dir.
+        const replacementEnv = yield* makeEnvironment({
+          isPackaged: true,
+          personalOverlay: { mode: "replace", disableAutoUpdate: true },
+        });
+        assert.isTrue(Option.isNone(replacementEnv.personalOverlayError));
+        assert.isTrue(Option.isNone(replacementEnv.personalOverlayBaseDirError));
+        assert.equal(replacementEnv.disableAutoUpdateByBuild, true);
+        assert.equal(replacementEnv.baseDir, "/Users/alice/.t3");
+        assert.equal(replacementEnv.stateDir, "/Users/alice/.t3/userdata");
       }),
+  );
+
+  it.effect(
+    "ignores colliding runtime T3CODE_HOME and records OfficialStateDirCollision when baked home or userdata symlinks to ~/.t3",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-env-coexist-" });
+        const officialBase = path.join(fakeHome, ".t3");
+        const officialUserdata = path.join(officialBase, "userdata");
+        yield* fs.makeDirectory(officialUserdata, { recursive: true });
+
+        const runtimeSymlink = path.join(fakeHome, "sneaky-runtime-t3");
+        yield* fs.symlink(officialBase, runtimeSymlink);
+
+        const overlay = {
+          mode: "coexist" as const,
+          productName: "T3 Project Hub",
+          userDataDir: "t3code-project-hub",
+          defaultBaseDir: "~/.t3-project-hub",
+          urlScheme: "t3code-hub",
+          disableAutoUpdate: true,
+        };
+
+        // Colliding runtime T3CODE_HOME falls back to validated baked personal defaultBaseDir.
+        for (const collidingHome of [officialBase, "~/.t3", runtimeSymlink]) {
+          const env = yield* makeEnvironment(
+            { isPackaged: true, homeDirectory: fakeHome, personalOverlay: overlay },
+            { T3CODE_HOME: collidingHome },
+          );
+          assert.isTrue(Option.isNone(env.personalOverlayBaseDirError));
+          assert.equal(env.baseDir, path.join(fakeHome, ".t3-project-hub"));
+          assert.equal(env.stateDir, path.join(fakeHome, ".t3-project-hub", "userdata"));
+        }
+
+        // Symlinked baked baseDir (~/.t3-project-hub -> ~/.t3) records OfficialStateDirCollision.
+        yield* fs.symlink(officialBase, path.join(fakeHome, ".t3-project-hub"));
+        const symlinkedHomeEnv = yield* makeEnvironment({
+          isPackaged: true,
+          homeDirectory: fakeHome,
+          personalOverlay: overlay,
+        });
+        assert.isTrue(Option.isSome(symlinkedHomeEnv.personalOverlayBaseDirError));
+        if (Option.isSome(symlinkedHomeEnv.personalOverlayBaseDirError)) {
+          assert.equal(
+            symlinkedHomeEnv.personalOverlayBaseDirError.value.category,
+            "OfficialStateDirCollision",
+          );
+        }
+
+        // Symlinked <bakedBaseDir>/userdata -> ~/.t3/userdata records OfficialStateDirCollision.
+        const bakedDir = path.join(fakeHome, ".t3-project-hub-userdata-link");
+        yield* fs.makeDirectory(bakedDir, { recursive: true });
+        yield* fs.symlink(officialUserdata, path.join(bakedDir, "userdata"));
+        const symlinkedUserdataEnv = yield* makeEnvironment({
+          isPackaged: true,
+          homeDirectory: fakeHome,
+          personalOverlay: { ...overlay, defaultBaseDir: "~/.t3-project-hub-userdata-link" },
+        });
+        assert.isTrue(Option.isSome(symlinkedUserdataEnv.personalOverlayBaseDirError));
+        if (Option.isSome(symlinkedUserdataEnv.personalOverlayBaseDirError)) {
+          assert.equal(
+            symlinkedUserdataEnv.personalOverlayBaseDirError.value.category,
+            "OfficialStateDirCollision",
+          );
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 });

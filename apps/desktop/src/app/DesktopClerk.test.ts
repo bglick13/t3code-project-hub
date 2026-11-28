@@ -46,6 +46,7 @@ import * as DesktopClerk from "./DesktopClerk.ts";
 import * as DesktopWebLinks from "./DesktopWebLinks.ts";
 import * as DesktopEnvironment from "./DesktopEnvironment.ts";
 import * as DesktopPreReadyFileSystem from "./DesktopPreReadyFileSystem.ts";
+import { DesktopUserDataInitializationError } from "./DesktopUserData.ts";
 
 const ignoreWebLinks = DesktopWebLinks.DesktopWebLinks.of({
   receive: () => Effect.void,
@@ -631,3 +632,109 @@ it.effect(
       );
     }),
 );
+
+it("fails closed before opening Clerk storage when coexistence baseDir or userdata symlinks to official ~/.t3", () => {
+  storageMock.mockReturnValue(storageAdapter);
+  createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+
+  const sandbox = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-clerk-symlink-guard-"));
+  try {
+    const officialBase = NodePath.join(sandbox, ".t3");
+    const officialUserdata = NodePath.join(officialBase, "userdata");
+    NodeFS.mkdirSync(officialUserdata, { recursive: true });
+    const appDataDirectory = NodePath.join(sandbox, "Library", "Application Support");
+    NodeFS.mkdirSync(appDataDirectory, { recursive: true });
+
+    // Case 1: baked baseDir itself is a symlink to official ~/.t3
+    const symlinkedBase = NodePath.join(sandbox, ".t3-project-hub-link");
+    NodeFS.symlinkSync(officialBase, symlinkedBase);
+
+    // Case 2: baked baseDir is real, but <bakedBaseDir>/userdata is a symlink to official ~/.t3/userdata
+    const poisonedBase = NodePath.join(sandbox, ".t3-project-hub-userdata-link");
+    NodeFS.mkdirSync(poisonedBase, { recursive: true });
+    NodeFS.symlinkSync(officialUserdata, NodePath.join(poisonedBase, "userdata"));
+
+    for (const scenario of [
+      {
+        label: "symlinked baked home",
+        baseDir: symlinkedBase,
+        defaultBaseDir: "~/.t3-project-hub-link",
+      },
+      {
+        label: "symlinked baked userdata",
+        baseDir: poisonedBase,
+        defaultBaseDir: "~/.t3-project-hub-userdata-link",
+      },
+    ]) {
+      storageMock.mockClear();
+      createClerkBridgeMock.mockClear();
+      const events: string[] = [];
+      const environment = DesktopEnvironment.DesktopEnvironment.of({
+        homeDirectory: sandbox,
+        appDataDirectory,
+        platform: "darwin",
+        isDevelopment: false,
+        baseDir: scenario.baseDir,
+        stateDir: NodePath.join(scenario.baseDir, "userdata"),
+        userDataDirOverride: Option.some("t3code-project-hub"),
+        personalOverlayUserDataDir: Option.some("t3code-project-hub"),
+        personalOverlayDefaultBaseDir: Option.some(scenario.defaultBaseDir),
+        personalOverlayUrlScheme: Option.some("t3code-hub"),
+        personalOverlayError: Option.none(),
+        personalOverlayBaseDirError: Option.none(),
+      } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
+
+      const electronApp = {
+        setPath: (name: string, value: string) =>
+          Effect.sync(() => {
+            events.push(`setPath:${name}:${value}`);
+          }),
+        requestSingleInstanceLock: Effect.succeed(true),
+        quit: Effect.void,
+        on: () => Effect.void,
+      } as unknown as ElectronApp.ElectronApp["Service"];
+
+      const layer = DesktopClerk.layer.pipe(
+        Layer.provide(
+          Layer.mergeAll(
+            NodePathLayer.layerPosix,
+            DesktopPreReadyFileSystem.layer,
+            Layer.succeed(DesktopEnvironment.DesktopEnvironment, environment),
+            Layer.succeed(ElectronApp.ElectronApp, electronApp),
+            Layer.succeed(ElectronShell.ElectronShell, {
+              openExternal: () => Effect.succeed(true),
+              openSystemSettings: () => Effect.succeed(false),
+              copyText: () => Effect.void,
+            }),
+          ),
+        ),
+      );
+
+      // Must fail synchronously via DesktopPreReadyFileSystem BEFORE setPath or Clerk storage opens.
+      // oxlint-disable-next-line t3code/no-manual-effect-runtime-in-tests -- Verifies pre-ready synchronous fail-closed behavior before Clerk storage opens.
+      const exit = Effect.runSyncExit(Effect.scoped(Layer.build(layer)));
+      assert.isTrue(Exit.isFailure(exit), `expected ${scenario.label} to fail closed`);
+      if (Exit.isFailure(exit)) {
+        const reason = exit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, DesktopUserDataInitializationError);
+          assert.equal(reason.error.category, "OfficialStateDirCollision");
+        }
+      }
+      assert.equal(events.length, 0, `expected no setPath call for ${scenario.label}`);
+      assert.equal(
+        storageMock.mock.calls.length,
+        0,
+        `expected Clerk storage never to open for ${scenario.label}`,
+      );
+      assert.equal(
+        createClerkBridgeMock.mock.calls.length,
+        0,
+        `expected createClerkBridge never to run for ${scenario.label}`,
+      );
+    }
+  } finally {
+    NodeFS.rmSync(sandbox, { recursive: true, force: true });
+  }
+});

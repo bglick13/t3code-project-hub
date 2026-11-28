@@ -104,7 +104,7 @@ const layerDesktopEnvironment = Layer.unwrap(
       homeDirectory: NodeOS.homedir(),
       platform,
       processArch,
-      personalOverlay: metadata.isPackaged
+      packagedPersonalOverlay: metadata.isPackaged
         ? readPackagedPersonalOverlaySync(metadata.appPath)
         : undefined,
       ...metadata,
@@ -236,11 +236,11 @@ const layerDesktopApplication = Layer.mergeAll(
   Layer.provideMerge(layerDesktopLocalEnvironmentAuth),
 );
 
-// Clerk resolves userData before Electron is ready, so it gets the synchronous FileSystem.
+// Clerk and environment pre-ready checks run before Electron is ready, so both get the synchronous FileSystem.
 const layerDesktopClerk = DesktopClerk.layer.pipe(
-  Layer.provide(DesktopPreReadyFileSystem.layer),
   Layer.provideMerge(ElectronShell.layer),
   Layer.provideMerge(layerDesktopEnvironment),
+  Layer.provide(DesktopPreReadyFileSystem.layer),
   Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
   Layer.provideMerge(ElectronApp.layer),
 );

@@ -7,6 +7,7 @@ import type {
 import * as Config from "effect/Config";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
@@ -16,11 +17,11 @@ import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import {
   parseDesktopPersonalOverlay,
-  resolvePersonalBaseDir,
   type DesktopPersonalOverlay,
   type ParsedDesktopPersonalOverlay,
 } from "./DesktopPersonalOverlay.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
+import { resolveCoexistenceBaseDir, type PersonalBaseDirErrorDetails } from "./DesktopUserData.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
 
@@ -34,7 +35,8 @@ export interface MakeDesktopEnvironmentInput {
   readonly isPackaged: boolean;
   readonly resourcesPath: string;
   readonly runningUnderArm64Translation: boolean;
-  readonly personalOverlay?: DesktopPersonalOverlay | ParsedDesktopPersonalOverlay | undefined;
+  readonly personalOverlay?: DesktopPersonalOverlay | undefined;
+  readonly packagedPersonalOverlay?: ParsedDesktopPersonalOverlay | undefined;
 }
 
 export class DesktopEnvironment extends Context.Service<
@@ -53,8 +55,10 @@ export class DesktopEnvironment extends Context.Service<
     readonly appDataDirectory: string;
     readonly userDataDirOverride: Option.Option<string>;
     readonly personalOverlayUserDataDir: Option.Option<string>;
+    readonly personalOverlayDefaultBaseDir: Option.Option<string>;
     readonly personalOverlayUrlScheme: Option.Option<string>;
     readonly personalOverlayError: Option.Option<string>;
+    readonly personalOverlayBaseDirError: Option.Option<PersonalBaseDirErrorDetails>;
     readonly disableAutoUpdateByBuild: boolean;
     readonly baseDir: string;
     readonly stateDir: string;
@@ -155,7 +159,11 @@ function resolveDesktopRuntimeInfo(input: {
 
 const make = Effect.fn("desktop.environment.make")(function* (
   input: MakeDesktopEnvironmentInput,
-): Effect.fn.Return<DesktopEnvironment["Service"], Config.ConfigError, Path.Path> {
+): Effect.fn.Return<
+  DesktopEnvironment["Service"],
+  Config.ConfigError,
+  FileSystem.FileSystem | Path.Path
+> {
   const path = yield* Path.Path;
   const config = yield* DesktopConfig.DesktopConfig;
   const homeDirectory = input.homeDirectory;
@@ -169,24 +177,37 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
-  const parsedPersonalOverlay = parseDesktopPersonalOverlay(input.personalOverlay);
+  const parsedPersonalOverlay: ParsedDesktopPersonalOverlay =
+    input.packagedPersonalOverlay !== undefined
+      ? input.packagedPersonalOverlay
+      : parseDesktopPersonalOverlay(input.personalOverlay);
   const personalOverlay =
     parsedPersonalOverlay._tag === "Valid" ? parsedPersonalOverlay.overlay : undefined;
   const personalOverlayError =
     parsedPersonalOverlay._tag === "Invalid"
       ? Option.some(parsedPersonalOverlay.reason)
       : Option.none();
-  const effectiveT3Home = Option.orElse(config.t3Home, () =>
-    personalOverlay?.defaultBaseDir
-      ? Option.fromUndefinedOr(
-          resolvePersonalBaseDir({
-            homeDirectory,
-            joinPath: path.join,
-            defaultBaseDir: personalOverlay.defaultBaseDir,
-          }),
-        )
-      : Option.none(),
+  const personalOverlayDefaultBaseDir = Option.fromUndefinedOr(
+    personalOverlay?.mode === "coexist" ? personalOverlay.defaultBaseDir : undefined,
   );
+  const baseDirResolution = yield* resolveCoexistenceBaseDir({
+    homeDirectory,
+    platform: input.platform,
+    runtimeT3Home: config.t3Home,
+    personalOverlayDefaultBaseDir,
+  });
+  const personalOverlayBaseDirError: Option.Option<PersonalBaseDirErrorDetails> =
+    baseDirResolution._tag === "Invalid"
+      ? Option.some({
+          category: baseDirResolution.category,
+          resourcePath: baseDirResolution.resourcePath,
+          reason: baseDirResolution.reason,
+        })
+      : Option.none();
+  const effectiveT3Home =
+    baseDirResolution._tag === "Ok"
+      ? baseDirResolution.effectiveT3Home
+      : personalOverlayDefaultBaseDir;
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
@@ -243,8 +264,10 @@ const make = Effect.fn("desktop.environment.make")(function* (
     appDataDirectory,
     userDataDirOverride,
     personalOverlayUserDataDir,
+    personalOverlayDefaultBaseDir,
     personalOverlayUrlScheme,
     personalOverlayError,
+    personalOverlayBaseDirError,
     disableAutoUpdateByBuild,
     baseDir,
     stateDir,

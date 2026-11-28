@@ -145,7 +145,8 @@ const OFFICIAL_ELECTRON_PROFILE_DIRS = [
   "T3 Code (Dev)",
 ] as const;
 
-const TAG_SEMVER_PATTERN = /^hub-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/u;
+const TAG_SEMVER_PATTERN =
+  /^hub-v((?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)\.(?:0|[1-9][0-9]*)(?:-(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)(?:\.(?:0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*))*)?(?:\+[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/u;
 
 export const DEFAULT_STAGING_BASE_DIR = "/tmp/t3-hub-staging";
 
@@ -405,7 +406,7 @@ export function validatePersonalReleaseTag(tag: string | undefined): TagValidati
     return { ok: true, errors: [], warnings: [] };
   }
   const trimmed = tag.trim();
-  if (hasInvalidGitTagSyntax(trimmed) || !/^[A-Za-z0-9._/-]+$/u.test(trimmed)) {
+  if (hasInvalidGitTagSyntax(trimmed) || !/^[A-Za-z0-9._/+-]+$/u.test(trimmed)) {
     return {
       ok: false,
       errors: [
@@ -764,15 +765,36 @@ function isSameOrSubpath(
   return !isOutside;
 }
 
+const resolveEffectiveHomeDir = Effect.fn("projectHub.resolveEffectiveHomeDir")(function* (
+  overrideHomeDir: string | undefined,
+  env: Readonly<Record<string, string | undefined>>,
+) {
+  const fromOverride = overrideHomeDir?.trim();
+  if (fromOverride) return fromOverride;
+  const fromEnv = env.HOME?.trim() || env.USERPROFILE?.trim();
+  if (fromEnv) return fromEnv;
+  const fromHost = yield* Effect.service(HostProcess.HomeDirectory).pipe(
+    Effect.catchCause(() => Effect.succeed("")),
+  );
+  const trimmedHost = fromHost.trim();
+  return trimmedHost.length > 0 ? trimmedHost : undefined;
+});
+
 export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseDir")(function* (
   rawBaseDir: string | undefined,
-  options?: { readonly cwd?: string; readonly homeDir?: string; readonly defaultBaseDir?: string },
+  options?: {
+    readonly cwd?: string;
+    readonly homeDir?: string;
+    readonly defaultBaseDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  },
 ) {
   const effectiveRawBaseDir = rawBaseDir ?? options?.defaultBaseDir ?? DEFAULT_STAGING_BASE_DIR;
 
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const env = yield* HostProcess.Environment;
+  const processEnv = yield* HostProcess.Environment;
+  const effectiveEnv = options?.env ?? processEnv;
   const trimmed = effectiveRawBaseDir.trim();
   if (!trimmed || hasControlChar(effectiveRawBaseDir)) {
     return {
@@ -782,14 +804,14 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
     } satisfies BaseDirValidationReport;
   }
 
-  const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
+  const homeDir = yield* resolveEffectiveHomeDir(options?.homeDir, effectiveEnv);
   let expanded = trimmed;
   if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     if (!homeDir) {
       return {
         ok: false,
         resolvedPath: undefined,
-        errors: ["Cannot expand ~ in --base-dir because HOME is unset."],
+        errors: ["Cannot expand ~ in --base-dir because no home directory could be resolved."],
       } satisfies BaseDirValidationReport;
     }
     expanded = expanded === "~" ? homeDir : path.join(homeDir, expanded.slice(2));
@@ -810,9 +832,11 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
 
   if (!homeDir) {
     return {
-      ok: true,
+      ok: false,
       resolvedPath: canonicalCandidate,
-      errors: [],
+      errors: [
+        "Cannot verify live ~/.t3 protection for --base-dir because no home directory could be resolved (HOME, USERPROFILE, and OS home directory are unavailable).",
+      ],
     } satisfies BaseDirValidationReport;
   }
 
@@ -881,14 +905,14 @@ export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOut
     } satisfies BaseDirValidationReport;
   }
 
-  const homeDir = options?.homeDir ?? effectiveEnv.HOME ?? effectiveEnv.USERPROFILE;
+  const homeDir = yield* resolveEffectiveHomeDir(options?.homeDir, effectiveEnv);
   let expanded = trimmed;
   if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     if (!homeDir) {
       return {
         ok: false,
         resolvedPath: undefined,
-        errors: [`Cannot expand ~ in ${label} because HOME is unset.`],
+        errors: [`Cannot expand ~ in ${label} because no home directory could be resolved.`],
       } satisfies BaseDirValidationReport;
     }
     expanded = expanded === "~" ? homeDir : path.join(homeDir, expanded.slice(2));
@@ -906,9 +930,11 @@ export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOut
 
   if (!homeDir) {
     return {
-      ok: true,
+      ok: false,
       resolvedPath: canonicalCandidate,
-      errors: [],
+      errors: [
+        `Cannot verify live ~/.t3 protection for ${label} because no home directory could be resolved (HOME, USERPROFILE, and OS home directory are unavailable).`,
+      ],
     } satisfies BaseDirValidationReport;
   }
 
@@ -940,19 +966,30 @@ export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOut
 
 const validateCoexistUserDataCanonicalPath = Effect.fn(
   "projectHub.validateCoexistUserDataCanonicalPath",
-)(function* (rawUserDataDir: string, options?: { readonly homeDir?: string }) {
+)(function* (
+  rawUserDataDir: string,
+  options?: {
+    readonly homeDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  },
+) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const env = yield* HostProcess.Environment;
-  const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
-  if (!homeDir) return [] as ReadonlyArray<string>;
+  const processEnv = yield* HostProcess.Environment;
+  const effectiveEnv = options?.env ?? processEnv;
+  const homeDir = yield* resolveEffectiveHomeDir(options?.homeDir, effectiveEnv);
+  if (!homeDir) {
+    return [
+      "Cannot verify official Electron profile isolation for coexistence --user-data-dir because no home directory could be resolved (HOME, USERPROFILE, and OS home directory are unavailable).",
+    ] as ReadonlyArray<string>;
+  }
 
   const appDataDirectory =
     platform === "win32"
-      ? (env.APPDATA ?? path.join(homeDir, "AppData", "Roaming"))
+      ? (effectiveEnv.APPDATA ?? path.join(homeDir, "AppData", "Roaming"))
       : platform === "darwin"
         ? path.join(homeDir, "Library", "Application Support")
-        : (env.XDG_CONFIG_HOME ?? path.join(homeDir, ".config"));
+        : (effectiveEnv.XDG_CONFIG_HOME ?? path.join(homeDir, ".config"));
 
   const trimmed = rawUserDataDir.trim();
   const expanded =
@@ -1122,6 +1159,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     cwd: repoRoot,
     ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
     ...(overrides?.defaultBaseDir ? { defaultBaseDir: overrides.defaultBaseDir } : {}),
+    env: baseEnv,
   });
   errors.push(...baseDirReport.errors);
 
@@ -1186,7 +1224,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
 
   if (options.target === "desktop-dmg") {
     const resolvedOverlayEnv = resolveDesktopOverlaySetEnv(options);
-    const effectiveHomeDir = overrides?.homeDir ?? baseEnv.HOME ?? baseEnv.USERPROFILE;
+    const effectiveHomeDir = yield* resolveEffectiveHomeDir(overrides?.homeDir, baseEnv);
     const overlayReport = evaluatePersonalDesktopOverlay({
       appId: resolvedOverlayEnv?.T3CODE_DESKTOP_APP_ID,
       productName: resolvedOverlayEnv?.T3CODE_DESKTOP_PRODUCT_NAME,
@@ -1202,7 +1240,10 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     if (options.coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR && overlayReport.ok) {
       const canonicalUserDataErrors = yield* validateCoexistUserDataCanonicalPath(
         resolvedOverlayEnv.T3CODE_DESKTOP_USER_DATA_DIR,
-        overrides?.homeDir ? { homeDir: overrides.homeDir } : undefined,
+        {
+          ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+          env: baseEnv,
+        },
       );
       errors.push(...canonicalUserDataErrors);
     }
@@ -1213,6 +1254,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
         {
           cwd: repoRoot,
           ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+          env: baseEnv,
         },
       );
       errors.push(...appBaseDirReport.errors);

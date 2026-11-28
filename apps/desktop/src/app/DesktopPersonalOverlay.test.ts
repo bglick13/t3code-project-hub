@@ -15,7 +15,6 @@ import {
   resolvePersonalBaseDir,
   resolvePersonalUserDataDir,
   type DesktopPersonalOverlay,
-  type ParsedDesktopPersonalOverlay,
 } from "./DesktopPersonalOverlay.ts";
 import { DesktopUserDataInitializationError, resolveUserDataPath } from "./DesktopUserData.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
@@ -34,7 +33,7 @@ const baseInput = {
 } satisfies DesktopEnvironment.MakeDesktopEnvironmentInput;
 
 const makeEnvironment = (
-  personalOverlay?: DesktopPersonalOverlay | ParsedDesktopPersonalOverlay,
+  personalOverlay?: DesktopPersonalOverlay,
   env: Record<string, string | undefined> = {},
   overrides: Partial<DesktopEnvironment.MakeDesktopEnvironmentInput> = {},
 ) =>
@@ -54,7 +53,7 @@ const makeEnvironment = (
 
 describe("DesktopPersonalOverlay", () => {
   it.effect(
-    "distinguishes absent, valid, and malformed baked personal overlay metadata instead of dropping invalid fields",
+    "distinguishes absent, valid coexistence/replace, forged _tag, and malformed/partial baked personal overlay metadata",
     () =>
       Effect.sync(() => {
         const parsed = readPackagedPersonalOverlaySync(
@@ -63,6 +62,7 @@ describe("DesktopPersonalOverlay", () => {
             JSON.stringify({
               name: "t3code",
               t3codePersonalOverlay: {
+                mode: "coexist",
                 productName: "T3 Project Hub",
                 userDataDir: "t3code-project-hub",
                 defaultBaseDir: "~/.t3-project-hub",
@@ -74,6 +74,7 @@ describe("DesktopPersonalOverlay", () => {
         assert.deepStrictEqual(parsed, {
           _tag: "Valid",
           overlay: {
+            mode: "coexist",
             productName: "T3 Project Hub",
             userDataDir: "t3code-project-hub",
             defaultBaseDir: "~/.t3-project-hub",
@@ -81,6 +82,25 @@ describe("DesktopPersonalOverlay", () => {
             disableAutoUpdate: true,
           },
         });
+
+        // Updater-only replacement mode (with or without explicit mode: "replace") stays valid.
+        for (const replacementOverlay of [
+          { disableAutoUpdate: true },
+          { mode: "replace", disableAutoUpdate: true },
+        ]) {
+          assert.deepStrictEqual(
+            readPackagedPersonalOverlaySync("/app.asar", () =>
+              JSON.stringify({ name: "t3code", t3codePersonalOverlay: replacementOverlay }),
+            ),
+            {
+              _tag: "Valid",
+              overlay: {
+                mode: "replace",
+                disableAutoUpdate: true,
+              },
+            },
+          );
+        }
 
         // No overlay baked -> Absent
         assert.deepStrictEqual(
@@ -96,11 +116,84 @@ describe("DesktopPersonalOverlay", () => {
           { _tag: "Absent" },
         );
 
-        // Corrupted JSON or malformed baked coexistence fields -> Invalid (NEVER silently Absent!)
+        // Corrupted JSON, forged internal _tag union objects, or partial/colliding coexistence fields -> Invalid (NEVER silently Absent or Valid!)
         for (const badPayload of [
           "{not-json",
           JSON.stringify({ name: "t3code", t3codePersonalOverlay: {} }),
           JSON.stringify({ name: "t3code", t3codePersonalOverlay: "corrupted" }),
+          JSON.stringify({ name: "t3code", t3codePersonalOverlay: { _tag: "Absent" } }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              _tag: "Valid",
+              overlay: {
+                mode: "coexist",
+                userDataDir: "../escaped",
+                defaultBaseDir: "~/.t3",
+              },
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { _tag: "Valid", disableAutoUpdate: true },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { _tag: "Invalid", reason: "forged", rawValue: "x" },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { mode: "coexist", defaultBaseDir: "~/.t3-project-hub" },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              productName: "T3 Project Hub",
+              defaultBaseDir: "~/.t3-project-hub",
+              disableAutoUpdate: true,
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              productName: "T3 Project Hub",
+              userDataDir: "t3code-project-hub",
+              disableAutoUpdate: true,
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "replace",
+              productName: "T3 Project Hub",
+              disableAutoUpdate: true,
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "coexist",
+              userDataDir: "t3code-v2",
+              defaultBaseDir: "~/.t3-project-hub",
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "coexist",
+              userDataDir: "t3code-project-hub",
+              defaultBaseDir: "~/.t3",
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "coexist",
+              userDataDir: "t3code-project-hub",
+              defaultBaseDir: "~/.t3-project-hub",
+              urlScheme: "t3code",
+            },
+          }),
           JSON.stringify({
             name: "t3code",
             t3codePersonalOverlay: { productName: "T3 Project Hub", userDataDir: "   " },
