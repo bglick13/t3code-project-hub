@@ -685,14 +685,18 @@ function formatOutgoingConversationSummary(
 
     const sectionBullets: Array<string> = [];
     let sectionChars = headingLine.length + 1;
-    for (const item of section.items) {
+    // Budget newest-first so long older items never crowd out the latest directive/decision/follow-up.
+    for (let index = section.items.length - 1; index >= 0; index -= 1) {
+      const item = section.items[index]!;
       const bullet = `- ${item}`;
       if (usedChars + sectionChars + bullet.length + 1 > MAX_CONVERSATION_SUMMARY_CHARS) {
-        const remaining = MAX_CONVERSATION_SUMMARY_CHARS - (usedChars + sectionChars) - 4;
-        if (remaining >= 24) {
-          const clipped = `- ${normalizeInlineText(item, remaining)}`;
-          sectionBullets.push(clipped);
-          sectionChars += clipped.length + 1;
+        if (sectionBullets.length === 0) {
+          const remaining = MAX_CONVERSATION_SUMMARY_CHARS - (usedChars + sectionChars) - 3;
+          if (remaining >= 24) {
+            const clipped = `- ${normalizeInlineText(item, remaining)}`;
+            sectionBullets.push(clipped);
+            sectionChars += clipped.length + 1;
+          }
         }
         break;
       }
@@ -701,6 +705,7 @@ function formatOutgoingConversationSummary(
     }
 
     if (sectionBullets.length > 0) {
+      sectionBullets.reverse();
       output.push(headingLine, ...sectionBullets);
       usedChars += sectionChars;
     }

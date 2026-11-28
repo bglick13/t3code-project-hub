@@ -324,49 +324,58 @@ const make = Effect.gen(function* () {
 
   const enable: ProjectHubService["Service"]["enable"] = Effect.fn("ProjectHubService.enable")(
     function* (input) {
-      const existing = yield* configService.get(input.projectId);
-      const modelSelection = yield* pickDefaultModelSelection(
+      const saved = yield* rotation.withProjectLock(
         input.projectId,
-        input.coordinatorModelSelection ?? existing?.coordinatorModelSelection,
-      );
+        Effect.gen(function* () {
+          const existing = yield* configService.get(input.projectId);
+          const modelSelection = yield* pickDefaultModelSelection(
+            input.projectId,
+            input.coordinatorModelSelection ?? existing?.coordinatorModelSelection,
+          );
 
-      let coordinatorThreadId = existing?.coordinatorThreadId ?? null;
-      if (
-        coordinatorThreadId === null &&
-        input.createCoordinatorThread !== false &&
-        Option.isSome(threadLaunchOpt) &&
-        modelSelection !== null
-      ) {
-        const commandId = CommandId.make(yield* nextUuid());
-        const launched = yield* threadLaunchOpt.value
-          .launch({
-            commandId,
+          let coordinatorThreadId = existing?.coordinatorThreadId ?? null;
+          if (
+            coordinatorThreadId === null &&
+            input.createCoordinatorThread !== false &&
+            Option.isSome(threadLaunchOpt) &&
+            modelSelection !== null
+          ) {
+            const commandId = CommandId.make(yield* nextUuid());
+            const launched = yield* threadLaunchOpt.value
+              .launch({
+                commandId,
+                projectId: input.projectId,
+                title: "Project Coordinator",
+                titleRenamed: true,
+                modelSelection,
+                runtimeMode: "full-access",
+                interactionMode: "default",
+                workspaceStrategy: { type: "root" },
+                createdBy: "user",
+                creationSource: "web",
+              })
+              .pipe(Effect.orElseSucceed(() => null));
+            if (launched !== null) {
+              coordinatorThreadId = launched.threadId;
+            }
+          }
+
+          const upserted = yield* configService.upsert({
             projectId: input.projectId,
-            title: "Project Coordinator",
-            titleRenamed: true,
-            modelSelection,
-            runtimeMode: "full-access",
-            interactionMode: "default",
-            workspaceStrategy: { type: "root" },
-            createdBy: "user",
-            creationSource: "web",
-          })
-          .pipe(Effect.orElseSucceed(() => null));
-        if (launched !== null) {
-          coordinatorThreadId = launched.threadId;
-        }
-      }
-
-      const saved = yield* configService.upsert({
-        projectId: input.projectId,
-        enabled: true,
-        ...(input.goal === undefined ? {} : { goal: input.goal }),
-        coordinatorThreadId,
-        coordinatorModelSelection: modelSelection,
-        ...(input.workerModelPreferences === undefined
-          ? {}
-          : { workerModelPreferences: input.workerModelPreferences }),
-      });
+            enabled: true,
+            ...(input.goal === undefined ? {} : { goal: input.goal }),
+            coordinatorThreadId,
+            coordinatorModelSelection: modelSelection,
+            ...(input.workerModelPreferences === undefined
+              ? {}
+              : { workerModelPreferences: input.workerModelPreferences }),
+          });
+          if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
+            rotation.clearDeferredRotation(input.projectId);
+          }
+          return upserted;
+        }),
+      );
 
       yield* memory.seedDefaults(input.projectId, saved.goal);
       yield* board.seedDefaultChannels(input.projectId);

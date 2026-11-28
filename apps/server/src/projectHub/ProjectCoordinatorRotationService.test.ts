@@ -1946,7 +1946,232 @@ it.effect(
         expect(yield* configService.getPendingRotationAttempt(projectId)).toBeNull();
         expect(rotation.hasDeferredRotation(projectId)).toBe(false);
 
+        // Part D: hub.enable serializes under rotation.withProjectLock and cannot clobber a concurrent reassignment,
+        // and clearPendingRotationAttempt requires a matching expectedCoordinatorThreadId.
+        const enableGateEntered = yield* Deferred.make<void>();
+        const enableGateRelease = yield* Deferred.make<void>();
+        const lockHolderFiber = yield* Effect.forkChild(
+          rotation.withProjectLock(
+            projectId,
+            Effect.gen(function* () {
+              yield* Deferred.succeed(enableGateEntered, undefined);
+              yield* Deferred.await(enableGateRelease);
+              yield* configService.updateExisting({ projectId, coordinatorThreadId: coordB });
+            }),
+          ),
+        );
+        yield* Deferred.await(enableGateEntered);
+
+        const enableFiber = yield* Effect.forkChild(
+          hub.enable({
+            projectId,
+            goal: "Updated goal while lock held",
+            createCoordinatorThread: false,
+          }),
+        );
+        yield* Deferred.succeed(enableGateRelease, undefined);
+        yield* Fiber.join(lockHolderFiber);
+        const enabledAfterLock = yield* Fiber.join(enableFiber);
+        // Because hub.enable acquired the project lock after the reassignment completed, it observed coordB
+        // instead of overwriting coordB with the stale coordA.
+        expect(enabledAfterLock.coordinatorThreadId).toBe(coordB);
+        expect(enabledAfterLock.goal).toBe("Updated goal while lock held");
+
+        const savedAttempt = yield* configService.savePendingRotationAttempt({
+          projectId,
+          expectedCoordinatorThreadId: coordB,
+          attempt: {
+            attemptId: "attempt-clear-guard",
+            coordinatorThreadId: coordB,
+            trigger: "manual",
+            reason: "Guard clearPendingRotationAttempt",
+            checkpointRelPath: "episodic/2026-09-28.md",
+            handoffPrompt: "handoff",
+            requestedAt: "2026-09-28T13:00:00.000Z",
+            targetRotationCount: 2,
+            checkpointWritten: false,
+          },
+        });
+        expect(savedAttempt.applied).toBe(true);
+        expect(
+          yield* configService.clearPendingRotationAttempt({
+            projectId,
+            attemptId: "attempt-clear-guard",
+            expectedCoordinatorThreadId: coordA,
+          }),
+        ).toBe(false);
+        expect((yield* configService.getPendingRotationAttempt(projectId))?.attemptId).toBe(
+          "attempt-clear-guard",
+        );
+        expect(
+          yield* configService.clearPendingRotationAttempt({
+            projectId,
+            attemptId: "attempt-clear-guard",
+            expectedCoordinatorThreadId: coordB,
+          }),
+        ).toBe(true);
+        expect(yield* configService.getPendingRotationAttempt(projectId)).toBeNull();
+
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(env));
+    }),
+);
+
+it.effect(
+  "budgets checkpoint sections newest-first so 5 long follow-ups always retain the newest follow-up in chronological order",
+  () =>
+    Effect.gen(function* () {
+      const pad = (label: string, targetLength: number) =>
+        `${label} ${"x".repeat(Math.max(0, targetLength - label.length - 1))}`;
+
+      const longDirectives = [1, 2, 3, 4].map((n) => ({
+        role: "user" as const,
+        text: pad(`Directive ${n}: coordinate milestone ${n}`, 215),
+        createdAt: `2026-09-29T00:0${n}:00.000Z`,
+      }));
+      const longFollowUps = [1, 2, 3, 4, 5].map((n) =>
+        pad(`Follow-up #${n}: verify rollout step ${n}`, 210),
+      );
+
+      // Scenario A: 4 long directives + 4 long decisions leave budget for ~2 complete follow-ups.
+      // Newest-first budgeting must retain follow-ups #4 and #5 in chronological order and drop #1-#3.
+      const decisionsPartial = [1, 2, 3, 4].map((n) =>
+        pad(`Decision ${n}: lock architecture detail ${n}`, 240),
+      );
+      const harnessPartial: MockRotationHarness = {
+        stats: {
+          turnsSinceBoundary: 40,
+          hasActiveRun: false,
+          sessionStartedAt: "2026-09-29T00:00:00.000Z",
+          recentMessages: [
+            ...longDirectives,
+            {
+              role: "assistant",
+              text: [
+                "Decisions:",
+                ...decisionsPartial.map((d) => `- ${d}`),
+                "",
+                "Open Follow-Ups:",
+                ...longFollowUps.map((f) => `- ${f}`),
+              ].join("\n"),
+              createdAt: "2026-09-29T01:00:00.000Z",
+            },
+          ],
+        },
+        resets: [],
+        wakes: [],
+        timeline: [],
+      };
+      const envPartial = makeTestEnv("newest-first-budget-partial", harnessPartial);
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+
+        const projectId = ProjectId.make("proj-budget-partial");
+        yield* hub.enable({
+          projectId,
+          goal: "Keep newest follow-ups under tight section budget",
+          createCoordinatorThread: false,
+        });
+        yield* hub.updateConfig({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-budget-partial"),
+        });
+
+        const rotated = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Verify newest-first budget with 5 long follow-ups",
+          nowIso: "2026-09-29T02:00:00.000Z",
+        });
+        expect(rotated.rotated).toBe(true);
+
+        const content = (yield* memory.read(projectId, "episodic/2026-09-29.md")).content;
+        expect(content).toContain("Follow-up #5: verify rollout step 5");
+        expect(content).toContain("Follow-up #4: verify rollout step 4");
+        expect(content).not.toContain("Follow-up #1: verify rollout step 1");
+        expect(content).not.toContain("Follow-up #2: verify rollout step 2");
+        expect(content).not.toContain("Follow-up #3: verify rollout step 3");
+        // Kept items render in chronological order (#4 before #5).
+        expect(content.indexOf("Follow-up #4: verify rollout step 4")).toBeLessThan(
+          content.indexOf("Follow-up #5: verify rollout step 5"),
+        );
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(envPartial));
+
+      // Scenario B: Maxed directives (4x220) + maxed decisions (5x260) leave < 100 chars for Open Follow-Ups,
+      // so even the single newest follow-up exceeds remaining budget and must still be kept truncated.
+      const decisionsFull = [1, 2, 3, 4, 5].map((n) =>
+        pad(`Decision ${n}: finalize contract guarantee ${n}`, 260),
+      );
+      const harnessTight: MockRotationHarness = {
+        stats: {
+          turnsSinceBoundary: 40,
+          hasActiveRun: false,
+          sessionStartedAt: "2026-09-29T00:00:00.000Z",
+          recentMessages: [
+            ...longDirectives,
+            {
+              role: "assistant",
+              text: [
+                "Decisions:",
+                ...decisionsFull.map((d) => `- ${d}`),
+                "",
+                "Open Follow-Ups:",
+                ...longFollowUps.map((f) => `- ${f}`),
+              ].join("\n"),
+              createdAt: "2026-09-29T01:00:00.000Z",
+            },
+          ],
+        },
+        resets: [],
+        wakes: [],
+        timeline: [],
+      };
+      const envTight = makeTestEnv("newest-first-budget-tight", harnessTight);
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+
+        const projectId = ProjectId.make("proj-budget-tight");
+        yield* hub.enable({
+          projectId,
+          goal: "Keep truncated newest follow-up even when directives+decisions fill budget",
+          createCoordinatorThread: false,
+        });
+        yield* hub.updateConfig({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-budget-tight"),
+        });
+
+        const rotated = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Verify truncated newest follow-up under extreme budget pressure",
+          nowIso: "2026-09-29T03:00:00.000Z",
+        });
+        expect(rotated.rotated).toBe(true);
+
+        const content = (yield* memory.read(projectId, "episodic/2026-09-29.md")).content;
+        expect(content).toContain("#### Open Follow-Ups");
+        const followUpLine = content
+          .split("\n")
+          .find((line) => line.startsWith("- Follow-up #5: verify rollout step 5"));
+        expect(followUpLine).toBeDefined();
+        expect(followUpLine?.endsWith("…")).toBe(true);
+        expect(content).not.toContain("Follow-up #1:");
+        expect(content).not.toContain("Follow-up #2:");
+        expect(content).not.toContain("Follow-up #3:");
+        expect(content).not.toContain("Follow-up #4:");
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(envTight));
     }),
 );
