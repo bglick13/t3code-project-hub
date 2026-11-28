@@ -110,6 +110,7 @@ it.effect(
         const toolkit = yield* ProjectHubToolkit;
 
         yield* hub.enable({ projectId, goal: "Verify MCP tools", createCoordinatorThread: false });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId: threadId });
 
         const [memWrite] = yield* toolkit
           .handle("project_memory", {
@@ -659,11 +660,11 @@ it.effect(
         const fx = yield* makeCrossEnvFixture("full-access");
         yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
 
-        // Local Project Hub is NOT enabled on Devbox; omitting environmentId hints at remote Hub args.
+        // Local Project Hub is NOT enabled on Devbox; omitting environmentId is denied with remote hint.
         const localMissing = yield* fx.callFromDevbox(fx.workerFullId, "project_memory", {
           action: "read",
         });
-        expect(toolFailureOf(localMissing)).toMatchObject({ code: "invalid_request" });
+        expect(toolFailureOf(localMissing)).toMatchObject({ code: "capability_denied" });
         expect(toolFailureOf(localMissing)?.message).toContain("environmentId");
 
         // Read Coordinator's MEMORY.md across the peer link.
@@ -988,11 +989,12 @@ it.effect(
         const hubLayer = ProjectHubLayer.layerTest(rootDir).pipe(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
+        const hubCtx = yield* Layer.build(hubLayer);
         const serverLayer = McpHttpServer.layerMcpTransport(
           McpHttpServer.layerProjectHubToolkit,
         ).pipe(
           Layer.provide(Layer.succeedContext(settingsCtx)),
-          Layer.provide(hubLayer),
+          Layer.provide(Layer.succeedContext(hubCtx)),
           Layer.provide(
             Layer.mock(ThreadManagementService.ThreadManagementService)({
               getThreadShell: (id) =>
@@ -1082,6 +1084,423 @@ it.effect(
           "project_hub",
           "project_memory",
         ]);
+
+        // Finding 1 regression: an unrelated local project HAS Hub enabled on this machine,
+        // but a remote-only worker must NOT access it by omitting environmentId or passing local environmentId.
+        const unrelatedProjectId = ProjectId.make("proj-devbox-unrelated-hub");
+        const unrelatedHub = Context.get(hubCtx, ProjectHubService.ProjectHubService);
+        yield* unrelatedHub.enable({
+          projectId: unrelatedProjectId,
+          goal: "Unrelated local secret Hub",
+          createCoordinatorThread: false,
+        });
+        yield* unrelatedHub.memory.write({
+          projectId: unrelatedProjectId,
+          relPath: "MEMORY.md",
+          content: "# Local Secret Memory",
+          actorKind: "coordinator",
+        });
+
+        const callToolHttp = (token: string, name: string, args: Record<string, unknown>) =>
+          Effect.gen(function* () {
+            const headers = {
+              accept: "application/json, text/event-stream",
+              authorization: `Bearer ${token}`,
+            };
+            const init = yield* httpClient.post("/mcp", {
+              headers,
+              body: HttpBody.text(
+                `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"probe","version":"1.0.0"}}}`,
+                "application/json",
+              ),
+            });
+            const called = yield* httpClient
+              .post("/mcp", {
+                headers: {
+                  ...headers,
+                  "mcp-session-id": init.headers["mcp-session-id"]!,
+                  "mcp-protocol-version": "2025-06-18",
+                },
+                body: HttpBody.text(
+                  JSON.stringify({
+                    jsonrpc: "2.0",
+                    id: 2,
+                    method: "tools/call",
+                    params: { name, arguments: args },
+                  }),
+                  "application/json",
+                ),
+              })
+              .pipe(Effect.flatMap((response) => response.json));
+            return (called as { readonly result: McpSchema.CallToolResult }).result;
+          });
+
+        const remoteOnlyOmittedEnv = yield* callToolHttp("tok-remote", "project_memory", {
+          action: "read",
+          projectId: unrelatedProjectId,
+          relPath: "MEMORY.md",
+        });
+        expect(toolFailureOf(remoteOnlyOmittedEnv)).toMatchObject({ code: "capability_denied" });
+
+        const remoteOnlyLocalEnv = yield* callToolHttp("tok-remote", "project_memory", {
+          environmentId: devboxEnv,
+          action: "read",
+          projectId: unrelatedProjectId,
+          relPath: "MEMORY.md",
+        });
+        expect(toolFailureOf(remoteOnlyLocalEnv)).toMatchObject({ code: "capability_denied" });
+
+        const remoteOnlyWriteLocal = yield* callToolHttp("tok-remote", "project_memory", {
+          environmentId: devboxEnv,
+          action: "write",
+          projectId: unrelatedProjectId,
+          relPath: "topics/pwn.md",
+          content: "should never write",
+        });
+        expect(toolFailureOf(remoteOnlyWriteLocal)).toMatchObject({ code: "capability_denied" });
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+it.effect(
+  "enforces local same-project Hub isolation, Coordinator-only project_hub controls, and active lease ownership on update_task",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fx = yield* makeCrossEnvFixture("security-regressions");
+        yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
+
+        // 1. Peer-forwarded call omitting projectId is rejected with target_required.
+        const peerMissingProject = yield* fx.callFromDevbox(fx.workerFullId, "project_memory", {
+          environmentId: fx.macDesc.environmentId,
+          action: "list",
+        });
+        expect(toolFailureOf(peerMissingProject)).toMatchObject({ code: "target_required" });
+
+        // 2. Full-access peer-linked worker can read project_hub, but CANNOT run Coordinator controls.
+        const peerListTimers = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "list_timers",
+        });
+        expect(peerListTimers.isError, JSON.stringify(peerListTimers.content)).toBe(false);
+
+        const peerListOutbox = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "list_outbox",
+        });
+        expect(peerListOutbox.isError, JSON.stringify(peerListOutbox.content)).toBe(false);
+
+        const existingTimer = yield* fx.macHub.timers.create({
+          projectId: fx.macProjectId,
+          kind: "followup",
+          title: "Coordinator timer",
+          promptHint: "Check status",
+          schedule: { type: "once", runAt: "2099-01-01T00:00:00.000Z" },
+        });
+
+        const peerScheduleTimer = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "schedule_timer",
+          kind: "followup",
+          title: "Unauthorized remote timer",
+          promptHint: "Should be blocked",
+          schedule: { type: "once", runAt: "2099-01-02T00:00:00.000Z" },
+        });
+        expect(toolFailureOf(peerScheduleTimer)).toMatchObject({ code: "capability_denied" });
+
+        const peerCancelTimer = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "cancel_timer",
+          timerId: existingTimer.id,
+        });
+        expect(toolFailureOf(peerCancelTimer)).toMatchObject({ code: "capability_denied" });
+
+        const peerNotifyUser = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "notify_user",
+          level: "urgent",
+          title: "Unauthorized remote alert",
+          body: "Should be blocked",
+        });
+        expect(toolFailureOf(peerNotifyUser)).toMatchObject({ code: "capability_denied" });
+
+        expect((yield* fx.macHub.timers.list(fx.macProjectId)).map((t) => t.id)).toEqual([
+          existingTimer.id,
+        ]);
+        expect(yield* fx.macHub.outbox.list(fx.macProjectId)).toHaveLength(0);
+
+        // 3. Remote Board update_task cannot invalidate another worker's active lease without leaseToken.
+        const taskA = yield* fx.macHub.board.createTask({
+          projectId: fx.macProjectId,
+          title: "Task owned by Worker A",
+        });
+        const taskB = yield* fx.macHub.board.createTask({
+          projectId: fx.macProjectId,
+          title: "Task owned by Worker B",
+        });
+        const claimA = yield* fx.macHub.board.claimTask({
+          projectId: fx.macProjectId,
+          taskId: taskA.id,
+          claimedByThreadId: ThreadId.make("thread:mac-worker-a"),
+          leaseMs: 60_000,
+        });
+        const claimB = yield* fx.macHub.board.claimTask({
+          projectId: fx.macProjectId,
+          taskId: taskB.id,
+          claimedByThreadId: ThreadId.make("thread:mac-worker-b"),
+          leaseMs: 60_000,
+        });
+        expect(claimA).not.toBeNull();
+        expect(claimB).not.toBeNull();
+
+        // Remote worker without leaseToken cannot clear or change Worker A's claimed task.
+        const stealWithoutToken = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "update_task",
+          taskId: taskA.id,
+          status: "ready",
+        });
+        expect(toolFailureOf(stealWithoutToken)).toMatchObject({ code: "invalid_request" });
+        expect(toolFailureOf(stealWithoutToken)?.message).toContain("leaseToken");
+
+        // Remote worker passing Worker B's leaseToken on Task A is also rejected.
+        const stealWithWrongToken = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "update_task",
+          taskId: taskA.id,
+          status: "ready",
+          leaseToken: claimB!.leaseToken,
+        });
+        expect(toolFailureOf(stealWithWrongToken)).toMatchObject({ code: "invalid_request" });
+        expect((yield* fx.macHub.board.getTask(fx.macProjectId, taskA.id)).status).toBe("claimed");
+
+        // Passing Worker A's matching leaseToken succeeds.
+        const updateWithMatchingToken = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "update_task",
+          taskId: taskA.id,
+          linkedBranch: "feat/worker-a-branch",
+          leaseToken: claimA!.leaseToken,
+        });
+        expect(
+          updateWithMatchingToken.isError,
+          JSON.stringify(updateWithMatchingToken.content),
+        ).toBe(false);
+        expect((yield* fx.macHub.board.getTask(fx.macProjectId, taskA.id)).linkedBranch).toBe(
+          "feat/worker-a-branch",
+        );
+
+        // 4. Local threads: same-project enforcement, Coordinator-only controls, and Coordinator lease override.
+        const fs = yield* FileSystem.FileSystem;
+        const localRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-local-sec-" });
+        const projA = ProjectId.make("proj-local-a");
+        const projB = ProjectId.make("proj-local-b");
+        const coordId = ThreadId.make("thread:local-coord");
+        const workerAId = ThreadId.make("thread:local-worker-a");
+        const workerBId = ThreadId.make("thread:local-worker-b");
+        const linkedFullId = ThreadId.make("thread:local-linked-full");
+
+        const localShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordId),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Local Coordinator",
+            },
+          ],
+          [
+            workerAId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerAId),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Local Worker A",
+            },
+          ],
+          [
+            workerBId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerBId),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Local Worker B",
+            },
+          ],
+          [
+            linkedFullId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(linkedFullId),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Peer-Linked Full Worker",
+              linkOrigin: {
+                sessionId: "peer-full-session",
+                label: "T3 Code · Peer",
+                access: "full-access",
+              },
+            },
+          ],
+        ]);
+
+        const localLayer = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              ProjectHubLayer.layerTest(localRoot),
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (id) => Effect.succeed(localShells.get(id) ?? null),
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({ projectId: projA, goal: "Hub A", createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordId });
+          yield* hub.enable({ projectId: projB, goal: "Hub B", createCoordinatorThread: false });
+
+          const scopeOf = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+            environmentId: EnvironmentId.make("env-local-sec"),
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1_700_000_000_000,
+            requestNamespace: `local:${threadId}`,
+            projectHubEnabled: true,
+            thread: {
+              threadId,
+              providerSessionId: `sess:${threadId}`,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+            },
+            client: undefined,
+          });
+
+          // Local thread with Hub on projA CANNOT target unrelated local projB.
+          const [crossProjRead] = yield* toolkit
+            .handle("project_memory", { action: "list", projectId: projB })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(workerAId)),
+            );
+          expect(crossProjRead?.isFailure).toBe(true);
+          if (crossProjRead?.isFailure && isOrchestratorMcpFailure(crossProjRead.result)) {
+            expect(crossProjRead.result.code).toBe("capability_denied");
+          }
+
+          // Local non-Coordinator worker and full-access linkOrigin thread CANNOT invoke project_hub controls.
+          for (const unauthorizedThread of [workerAId, linkedFullId]) {
+            const [unauthNotify] = yield* toolkit
+              .handle("project_hub", {
+                action: "notify_user",
+                level: "attention",
+                title: "Blocked",
+                body: "Not coordinator",
+              })
+              .pipe(
+                Stream.unwrap,
+                Stream.runCollect,
+                Effect.provideService(
+                  McpInvocationContext.McpInvocationContext,
+                  scopeOf(unauthorizedThread),
+                ),
+              );
+            expect(unauthNotify?.isFailure).toBe(true);
+            if (unauthNotify?.isFailure && isOrchestratorMcpFailure(unauthNotify.result)) {
+              expect(unauthNotify.result.code).toBe("capability_denied");
+            }
+          }
+
+          // Two local workers with distinct leases: Worker B cannot update Worker A's claimed task,
+          // while Worker A with leaseToken and local Coordinator without leaseToken succeed.
+          const localTaskA = yield* hub.board.createTask({
+            projectId: projA,
+            title: "Local Task A",
+          });
+          const localTaskB = yield* hub.board.createTask({
+            projectId: projA,
+            title: "Local Task B",
+          });
+          const localClaimA = yield* hub.board.claimTask({
+            projectId: projA,
+            taskId: localTaskA.id,
+            claimedByThreadId: workerAId,
+            leaseMs: 60_000,
+          });
+          const localClaimB = yield* hub.board.claimTask({
+            projectId: projA,
+            taskId: localTaskB.id,
+            claimedByThreadId: workerBId,
+            leaseMs: 60_000,
+          });
+
+          const [workerBSteal] = yield* toolkit
+            .handle("project_board", {
+              action: "update_task",
+              taskId: localTaskA.id,
+              status: "ready",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(workerBId)),
+            );
+          expect(workerBSteal?.isFailure).toBe(true);
+
+          const [workerBWrongToken] = yield* toolkit
+            .handle("project_board", {
+              action: "update_task",
+              taskId: localTaskA.id,
+              status: "ready",
+              leaseToken: localClaimB!.leaseToken,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(workerBId)),
+            );
+          expect(workerBWrongToken?.isFailure).toBe(true);
+
+          const [workerAUpdate] = yield* toolkit
+            .handle("project_board", {
+              action: "update_task",
+              taskId: localTaskA.id,
+              status: "blocked",
+              leaseToken: localClaimA!.leaseToken,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(workerAId)),
+            );
+          expect(workerAUpdate?.isFailure, JSON.stringify(workerAUpdate)).toBe(false);
+          expect((yield* hub.board.getTask(projA, localTaskA.id)).status).toBe("blocked");
+
+          // Local Coordinator CAN update Worker B's claimed task without leaseToken.
+          const [coordOverride] = yield* toolkit
+            .handle("project_board", {
+              action: "update_task",
+              taskId: localTaskB.id,
+              status: "ready",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(coordId)),
+            );
+          expect(coordOverride?.isFailure, JSON.stringify(coordOverride)).toBe(false);
+          expect((yield* hub.board.getTask(projA, localTaskB.id)).status).toBe("ready");
+        }).pipe(Effect.provide(localLayer));
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

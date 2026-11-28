@@ -213,6 +213,7 @@ export class ProjectHubService extends Context.Service<
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
+      readonly force?: boolean | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
     readonly claimTask: (input: {
       readonly projectId: ProjectId;
@@ -542,7 +543,9 @@ const make = Effect.gen(function* () {
     createPost: board.post,
     listPosts: board.listPosts,
     createTask: board.createTask,
-    updateTask: board.updateTask,
+    updateTask: Effect.fn("ProjectHubService.updateTask")(function* (input) {
+      return yield* board.updateTask({ ...input, force: input.force ?? true });
+    }),
     claimTask: board.claimTask,
     completeTask: Effect.fn("ProjectHubService.completeTask")(function* (input) {
       const result = yield* board.completeTask({ ...input, force: input.force ?? true });

@@ -259,6 +259,7 @@ export class ProjectBoardService extends Context.Service<
       readonly linkedBranch?: string | null | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly leaseToken?: string | undefined;
+      readonly force?: boolean | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
       ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
@@ -800,67 +801,177 @@ const make = Effect.gen(function* () {
   const updateTask: ProjectBoardService["Service"]["updateTask"] = Effect.fn(
     "ProjectBoardService.updateTask",
   )(function* (input) {
-    const rows = yield* db.sql<TaskRow>`
-      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.updateTask.lookup", cause }),
-      ),
-    );
-    const existing = rows[0];
-    if (existing === undefined) {
+    const nowMs = yield* nowEpochMs;
+    const currentIso = isoFromEpochMs(nowMs);
+    const force = input.force === true;
+
+    const outcome = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const rows = yield* db.sql<TaskRow>`
+            SELECT * FROM hub_tasks
+            WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+            LIMIT 1
+          `;
+          const existing = rows[0];
+          if (existing === undefined) {
+            return { _tag: "not_found" as const };
+          }
+
+          if (input.leaseToken !== undefined) {
+            if (existing.lease_token !== input.leaseToken) {
+              return {
+                _tag: "claim_lost" as const,
+                reason: "lease token does not match the active claim",
+              };
+            }
+            const expiresMs =
+              existing.lease_expires_at === null
+                ? null
+                : parseIsoEpochMs(existing.lease_expires_at);
+            if (expiresMs !== null && expiresMs <= nowMs) {
+              return {
+                _tag: "claim_lost" as const,
+                reason: "lease has already expired",
+              };
+            }
+          } else if (!force) {
+            if (existing.status === "claimed") {
+              const expiresMs =
+                existing.lease_expires_at === null
+                  ? null
+                  : parseIsoEpochMs(existing.lease_expires_at);
+              if (expiresMs === null || expiresMs > nowMs) {
+                return {
+                  _tag: "claim_lost" as const,
+                  reason:
+                    "task is actively claimed; pass the matching leaseToken or act as the local Coordinator",
+                };
+              }
+            } else if (input.status === "claimed") {
+              return {
+                _tag: "claim_lost" as const,
+                reason: "use claim_task to acquire a lease instead of setting status to 'claimed'",
+              };
+            }
+          }
+
+          const nextTitle = input.title ?? existing.title;
+          const nextDescription = input.description ?? existing.description;
+          const nextStatus = input.status ?? existing.status;
+          const nextPriority = input.priority ?? Number(existing.priority);
+          const nextLabels =
+            input.labels === undefined
+              ? decodeJson<ReadonlyArray<string>>(existing.labels_json)
+              : Array.from(new Set(input.labels.map((l) => l.trim()).filter(Boolean)));
+          const nextLinkedPrUrl =
+            input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
+          const nextLinkedBranch =
+            input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
+          const nextTargetEnvironmentId =
+            input.targetEnvironmentId !== undefined
+              ? input.targetEnvironmentId
+              : existing.target_environment_id;
+          const clearLease = nextStatus !== "claimed";
+
+          const updatedRows = force
+            ? yield* db.sql<TaskRow>`
+                UPDATE hub_tasks SET
+                  title = ${nextTitle},
+                  description = ${nextDescription},
+                  status = ${nextStatus},
+                  priority = ${nextPriority},
+                  labels_json = ${encodeJson(nextLabels)},
+                  linked_pr_url = ${nextLinkedPrUrl},
+                  linked_branch = ${nextLinkedBranch},
+                  target_environment_id = ${nextTargetEnvironmentId},
+                  claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
+                  lease_token = ${clearLease ? null : existing.lease_token},
+                  lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+                  updated_at = ${currentIso}
+                WHERE project_id = ${input.projectId} AND id = ${existing.id}
+                RETURNING *
+              `
+            : input.leaseToken !== undefined
+              ? yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    title = ${nextTitle},
+                    description = ${nextDescription},
+                    status = ${nextStatus},
+                    priority = ${nextPriority},
+                    labels_json = ${encodeJson(nextLabels)},
+                    linked_pr_url = ${nextLinkedPrUrl},
+                    linked_branch = ${nextLinkedBranch},
+                    target_environment_id = ${nextTargetEnvironmentId},
+                    claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
+                    lease_token = ${clearLease ? null : existing.lease_token},
+                    lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND lease_token = ${input.leaseToken}
+                    AND (lease_expires_at IS NULL OR lease_expires_at > ${currentIso})
+                  RETURNING *
+                `
+              : yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    title = ${nextTitle},
+                    description = ${nextDescription},
+                    status = ${nextStatus},
+                    priority = ${nextPriority},
+                    labels_json = ${encodeJson(nextLabels)},
+                    linked_pr_url = ${nextLinkedPrUrl},
+                    linked_branch = ${nextLinkedBranch},
+                    target_environment_id = ${nextTargetEnvironmentId},
+                    claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
+                    lease_token = ${clearLease ? null : existing.lease_token},
+                    lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND (
+                      status != 'claimed'
+                      OR (lease_expires_at IS NOT NULL AND lease_expires_at <= ${currentIso})
+                    )
+                  RETURNING *
+                `;
+
+          const updatedRow = updatedRows[0];
+          if (updatedRow === undefined) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: "task claim changed concurrently before update could be applied",
+            };
+          }
+          const task = yield* hydrateTaskRow(updatedRow);
+          return {
+            _tag: "updated" as const,
+            previousStatus: existing.status,
+            task,
+          };
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.updateTaskTx", cause }),
+        ),
+      );
+
+    if (outcome._tag === "not_found") {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
-    const nowMs = yield* nowEpochMs;
-    if (input.leaseToken !== undefined) {
-      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    if (outcome._tag === "claim_lost") {
+      return yield* new ProjectHubClaimLostError({
+        taskId: input.taskId,
+        reason: outcome.reason,
+      });
     }
-    const nextTitle = input.title ?? existing.title;
-    const nextDescription = input.description ?? existing.description;
-    const nextStatus = input.status ?? existing.status;
-    const nextPriority = input.priority ?? Number(existing.priority);
-    const nextLabels =
-      input.labels === undefined
-        ? decodeJson<ReadonlyArray<string>>(existing.labels_json)
-        : Array.from(new Set(input.labels.map((l) => l.trim()).filter(Boolean)));
-    const nextLinkedPrUrl =
-      input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
-    const nextLinkedBranch =
-      input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
-    const nextTargetEnvironmentId =
-      input.targetEnvironmentId !== undefined
-        ? input.targetEnvironmentId
-        : existing.target_environment_id;
-    const clearLease = nextStatus !== "claimed";
-    const currentIso = isoFromEpochMs(nowMs);
 
-    yield* db.sql`
-      UPDATE hub_tasks SET
-        title = ${nextTitle},
-        description = ${nextDescription},
-        status = ${nextStatus},
-        priority = ${nextPriority},
-        labels_json = ${encodeJson(nextLabels)},
-        linked_pr_url = ${nextLinkedPrUrl},
-        linked_branch = ${nextLinkedBranch},
-        target_environment_id = ${nextTargetEnvironmentId},
-        claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
-        lease_token = ${clearLease ? null : existing.lease_token},
-        lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
-        updated_at = ${currentIso}
-      WHERE id = ${existing.id}
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.updateTask.save", cause }),
-      ),
-    );
-
-    const updated = yield* getTask(input.projectId, existing.id);
-    if (nextStatus === "blocked" && existing.status !== "blocked") {
-      yield* emitEvent({ type: "task_blocked", projectId: input.projectId, task: updated });
+    if (outcome.task.status === "blocked" && outcome.previousStatus !== "blocked") {
+      yield* emitEvent({ type: "task_blocked", projectId: input.projectId, task: outcome.task });
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
-    return updated;
+    return outcome.task;
   });
 
   const claimTask: ProjectBoardService["Service"]["claimTask"] = Effect.fn(
