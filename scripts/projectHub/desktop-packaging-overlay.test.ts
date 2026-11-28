@@ -122,6 +122,50 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         assert.match(report.errors[0]!, /userData/i);
       }
 
+      // Reject official product names in coexistence mode.
+      for (const officialProductName of [
+        "T3 Code",
+        "t3 code",
+        "T3 Code (Beta)",
+        "T3 Code (Nightly)",
+        "T3 Code (Alpha)",
+        "T3 Code (Dev)",
+      ]) {
+        const report = evaluatePersonalDesktopOverlay({
+          appId: PERSONAL_COEXIST_APP_ID,
+          productName: officialProductName,
+          userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
+          defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          urlScheme: PERSONAL_COEXIST_URL_SCHEME,
+          coexist: true,
+        });
+        assert.equal(
+          report.ok,
+          false,
+          `expected official productName "${officialProductName}" to be rejected in coexist mode`,
+        );
+        assert.match(report.errors[0]!, /official product name/i);
+      }
+
+      // Reject official defaultBaseDir including relative .t3 aliases in coexistence mode.
+      for (const collidingBaseDir of ["~/.t3", "~/.t3/userdata", ".t3", "./.t3", ".t3/userdata"]) {
+        const report = evaluatePersonalDesktopOverlay({
+          appId: PERSONAL_COEXIST_APP_ID,
+          productName: PERSONAL_COEXIST_PRODUCT_NAME,
+          userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
+          defaultBaseDir: collidingBaseDir,
+          urlScheme: PERSONAL_COEXIST_URL_SCHEME,
+          coexist: true,
+          homeDir: "/Users/alice",
+        });
+        assert.equal(
+          report.ok,
+          false,
+          `expected ${collidingBaseDir} to be rejected in coexist mode`,
+        );
+        assert.match(report.errors[0]!, /official base directory/i);
+      }
+
       // Reject official URL schemes in coexistence mode.
       for (const officialScheme of ["t3code", "t3code-dev"]) {
         const report = evaluatePersonalDesktopOverlay({
@@ -166,31 +210,124 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           },
         });
 
-        // Partial coexistence overlays missing userDataDir or defaultBaseDir fail closed.
-        for (const partialEnv of [
-          { T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID },
+        // Partial coexistence overlays missing ANY of the 5 identity/isolation fields fail closed
+        // and name the missing field(s) so build-desktop-artifact can never fall back to official identity.
+        for (const { label, env, expectedMissing } of [
           {
-            T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
-            T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+            label: "only appId",
+            env: { T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID },
+            expectedMissing: [
+              "T3CODE_DESKTOP_PRODUCT_NAME",
+              "T3CODE_DESKTOP_USER_DATA_DIR",
+              "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
+              "T3CODE_DESKTOP_URL_SCHEME",
+            ],
           },
           {
-            T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
-            T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+            label: "only storage dirs",
+            env: {
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+            },
+            expectedMissing: [
+              "T3CODE_DESKTOP_APP_ID",
+              "T3CODE_DESKTOP_PRODUCT_NAME",
+              "T3CODE_DESKTOP_URL_SCHEME",
+            ],
+          },
+          {
+            label: "missing appId",
+            env: {
+              T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+              T3CODE_DESKTOP_URL_SCHEME: PERSONAL_COEXIST_URL_SCHEME,
+            },
+            expectedMissing: ["T3CODE_DESKTOP_APP_ID"],
+          },
+          {
+            label: "missing productName",
+            env: {
+              T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+              T3CODE_DESKTOP_URL_SCHEME: PERSONAL_COEXIST_URL_SCHEME,
+            },
+            expectedMissing: ["T3CODE_DESKTOP_PRODUCT_NAME"],
+          },
+          {
+            label: "missing urlScheme",
+            env: {
+              T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+              T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+            },
+            expectedMissing: ["T3CODE_DESKTOP_URL_SCHEME"],
+          },
+          {
+            label: "explicit T3CODE_DESKTOP_COEXIST=true with omitted fields",
+            env: {
+              T3CODE_DESKTOP_COEXIST: "true",
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+            },
+            expectedMissing: [
+              "T3CODE_DESKTOP_APP_ID",
+              "T3CODE_DESKTOP_PRODUCT_NAME",
+              "T3CODE_DESKTOP_URL_SCHEME",
+            ],
+          },
+          {
+            label: "explicit T3CODE_DESKTOP_COEXIST=true with no fields",
+            env: {
+              T3CODE_DESKTOP_COEXIST: "true",
+            },
+            expectedMissing: [
+              "T3CODE_DESKTOP_APP_ID",
+              "T3CODE_DESKTOP_PRODUCT_NAME",
+              "T3CODE_DESKTOP_USER_DATA_DIR",
+              "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
+              "T3CODE_DESKTOP_URL_SCHEME",
+            ],
           },
         ]) {
-          assert.throws(
-            () => resolvePersonalDesktopBuildOverlay(partialEnv),
-            /T3CODE_DESKTOP_(USER_DATA_DIR|DEFAULT_BASE_DIR)/,
-            `expected partial coexistence env ${JSON.stringify(partialEnv)} to fail closed`,
-          );
+          let thrownMessage: string | undefined;
+          try {
+            resolvePersonalDesktopBuildOverlay(env);
+          } catch (error) {
+            thrownMessage = error instanceof Error ? error.message : String(error);
+          }
+          assert.isDefined(thrownMessage, `expected partial coexistence (${label}) to fail closed`);
+          for (const field of expectedMissing) {
+            assert.include(
+              thrownMessage!,
+              field,
+              `expected error for partial coexistence (${label}) to mention ${field}`,
+            );
+          }
         }
 
-        // Complete coexistence overlay without T3CODE_DESKTOP_DISABLE_AUTO_UPDATE defaults to disabled.
-        const defaulted = resolvePersonalDesktopBuildOverlay({
+        const partialEvalReport = evaluatePersonalDesktopOverlay({
+          userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
+          defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          coexist: true,
+        });
+        assert.equal(partialEvalReport.ok, false);
+        assert.match(partialEvalReport.errors.join(" "), /T3CODE_DESKTOP_APP_ID/);
+        assert.match(partialEvalReport.errors.join(" "), /T3CODE_DESKTOP_PRODUCT_NAME/);
+        assert.match(partialEvalReport.errors.join(" "), /T3CODE_DESKTOP_URL_SCHEME/);
+
+        const completeCoexistEnv = {
           T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+          T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
           T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
           T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
-        });
+          T3CODE_DESKTOP_URL_SCHEME: PERSONAL_COEXIST_URL_SCHEME,
+        };
+
+        // Complete coexistence overlay without T3CODE_DESKTOP_DISABLE_AUTO_UPDATE defaults to disabled.
+        const defaulted = resolvePersonalDesktopBuildOverlay(completeCoexistEnv);
         assert.equal(defaulted?.mode, "coexist");
         assert.equal(defaulted?.disableAutoUpdate, true);
         assert.equal(defaulted?.runtimeOverlay?.mode, "coexist");
@@ -200,9 +337,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         assert.throws(
           () =>
             resolvePersonalDesktopBuildOverlay({
-              T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
-              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
-              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+              ...completeCoexistEnv,
               T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "0",
             }),
           /non-official update feed/,
@@ -210,28 +345,26 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         assert.throws(
           () =>
             resolvePersonalDesktopBuildOverlay({
-              T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
-              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
-              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+              ...completeCoexistEnv,
               T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
               T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
             }),
           /pingdotgg\/t3code/,
         );
 
-        // Explicit opt-out with a validated non-official feed succeeds while still baking coexistence runtime isolation.
+        // Explicit opt-out with a validated non-official feed succeeds while still baking complete coexistence runtime isolation.
         const optedIn = resolvePersonalDesktopBuildOverlay({
-          T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
-          T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
-          T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          ...completeCoexistEnv,
           T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
           T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
         });
         assert.equal(optedIn?.disableAutoUpdate, false);
         assert.deepStrictEqual(optedIn?.runtimeOverlay, {
           mode: "coexist",
+          productName: PERSONAL_COEXIST_PRODUCT_NAME,
           userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
           defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          urlScheme: PERSONAL_COEXIST_URL_SCHEME,
         });
       }),
   );

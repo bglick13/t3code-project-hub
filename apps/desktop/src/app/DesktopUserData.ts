@@ -1,3 +1,4 @@
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
@@ -165,6 +166,7 @@ export type CoexistenceBaseDirResolution =
 export const resolveCoexistenceBaseDir = Effect.fn("desktop.userData.resolveCoexistenceBaseDir")(
   function* (input: {
     readonly homeDirectory: string;
+    readonly cwd?: string | undefined;
     readonly platform: NodeJS.Platform;
     readonly runtimeT3Home: Option.Option<string>;
     readonly personalOverlayDefaultBaseDir: Option.Option<string>;
@@ -177,7 +179,9 @@ export const resolveCoexistenceBaseDir = Effect.fn("desktop.userData.resolveCoex
     const rawBakedBaseDir = input.personalOverlayDefaultBaseDir.value;
     const resolvedBakedBaseDir = resolvePersonalBaseDir({
       homeDirectory: input.homeDirectory,
+      baseDirectory: input.homeDirectory,
       joinPath: path.join,
+      resolvePath: path.resolve,
       defaultBaseDir: rawBakedBaseDir,
     });
     if (resolvedBakedBaseDir === undefined) {
@@ -204,19 +208,22 @@ export const resolveCoexistenceBaseDir = Effect.fn("desktop.userData.resolveCoex
     }
 
     if (Option.isSome(input.runtimeT3Home)) {
-      const expandedRuntime = resolvePersonalBaseDir({
+      const runtimeAnchor = input.cwd ?? (yield* HostProcess.WorkingDirectory);
+      const resolvedRuntime = resolvePersonalBaseDir({
         homeDirectory: input.homeDirectory,
+        baseDirectory: runtimeAnchor,
         joinPath: path.join,
+        resolvePath: path.resolve,
         defaultBaseDir: input.runtimeT3Home.value,
       });
-      if (expandedRuntime !== undefined) {
+      if (resolvedRuntime !== undefined) {
         const runtimeCollision = yield* findCollidingOfficialBaseDir({
-          candidateBaseDir: expandedRuntime,
+          candidateBaseDir: resolvedRuntime,
           homeDirectory: input.homeDirectory,
           platform: input.platform,
         });
         if (runtimeCollision === undefined) {
-          return { _tag: "Ok", effectiveT3Home: Option.some(expandedRuntime) };
+          return { _tag: "Ok", effectiveT3Home: Option.some(resolvedRuntime) };
         }
       }
       return { _tag: "Ok", effectiveT3Home: Option.some(resolvedBakedBaseDir) };
@@ -267,7 +274,9 @@ export const validatePersonalStateDir = Effect.fn("desktop.userData.validatePers
     const rawBakedBaseDir = input.personalOverlayDefaultBaseDir.value;
     const resolvedBakedBaseDir = resolvePersonalBaseDir({
       homeDirectory: input.homeDirectory,
+      baseDirectory: input.homeDirectory,
       joinPath: path.join,
+      resolvePath: path.resolve,
       defaultBaseDir: rawBakedBaseDir,
     });
     if (resolvedBakedBaseDir === undefined) {
@@ -291,6 +300,20 @@ export const validatePersonalStateDir = Effect.fn("desktop.userData.validatePers
         category: "OfficialStateDirCollision",
         cause: new Error(
           `Baked personal overlay defaultBaseDir "${rawBakedBaseDir}" (or its userdata child) resolves to official state directory "${bakedCollision.canonicalCandidate}".`,
+        ),
+      });
+    }
+
+    if (
+      !path.isAbsolute(input.stateDir) ||
+      (input.baseDir !== undefined && !path.isAbsolute(input.baseDir))
+    ) {
+      return yield* new DesktopUserDataInitializationError({
+        operation: "inspect",
+        resourcePath: input.baseDir ?? input.stateDir,
+        category: "InvalidPersonalBaseDir",
+        cause: new Error(
+          `Personal coexistence baseDir/stateDir must be resolved to an absolute path before validation (got baseDir="${input.baseDir ?? ""}", stateDir="${input.stateDir}").`,
         ),
       });
     }

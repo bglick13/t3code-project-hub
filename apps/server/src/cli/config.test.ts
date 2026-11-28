@@ -1135,4 +1135,62 @@ it.layer(NodeServices.layer)("cli config resolution", (it) => {
       });
     }),
   );
+
+  it.effect(
+    "resolves coexistence desktop server config to the validated personal baseDir when child env overrides T3CODE_HOME",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-coexist-server-config-" });
+        const fakeHome = path.join(sandbox, "home");
+        const officialBase = path.join(fakeHome, ".t3");
+        const personalBase = path.join(fakeHome, ".t3-project-hub");
+        yield* fs.makeDirectory(path.join(officialBase, "userdata"), { recursive: true });
+
+        const fd = yield* openBootstrapFd(
+          makeDesktopBootstrap({
+            t3Home: personalBase,
+          }),
+        );
+
+        const resolved = yield* resolveServerConfig(
+          {
+            mode: Option.none(),
+            port: Option.none(),
+            host: Option.none(),
+            baseDir: Option.none(),
+            cwd: Option.some(fakeHome),
+            devUrl: Option.none(),
+            noBrowser: Option.none(),
+            bootstrapFd: Option.some(fd),
+            autoBootstrapProjectFromCwd: Option.none(),
+            logWebSocketEvents: Option.none(),
+            tailscaleServeEnabled: Option.none(),
+            tailscaleServePort: Option.none(),
+            lan: Option.none(),
+          },
+          Option.none(),
+          { prepareDirectories: false },
+        ).pipe(
+          Effect.provide(
+            Layer.mergeAll(
+              ConfigProvider.layer(
+                ConfigProvider.fromEnv({
+                  env: {
+                    T3CODE_HOME: personalBase,
+                  },
+                }),
+              ),
+              NetService.layer,
+            ),
+          ),
+          Effect.provideService(HostProcess.HomeDirectory, fakeHome),
+        );
+
+        expect(resolved.baseDir).toBe(personalBase);
+        expect(resolved.stateDir).toBe(path.join(personalBase, "userdata"));
+        expect(resolved.baseDir).not.toBe(officialBase);
+      }),
+  );
 });

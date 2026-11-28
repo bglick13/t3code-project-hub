@@ -176,4 +176,60 @@ describe("DesktopEnvironment", () => {
         }
       }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
+
+  it.effect(
+    "resolves relative coexistence T3CODE_HOME to an absolute path reused identically across Clerk and packaged server launch",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-env-relative-" });
+        const fakeHome = path.join(sandbox, "home");
+        const otherCwd = path.join(sandbox, "other-cwd");
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+        yield* fs.makeDirectory(otherCwd, { recursive: true });
+
+        const overlay = {
+          mode: "coexist" as const,
+          productName: "T3 Project Hub",
+          userDataDir: "t3code-project-hub",
+          defaultBaseDir: "~/.t3-project-hub",
+          urlScheme: "t3code-hub",
+          disableAutoUpdate: true,
+        };
+
+        // When cwd !== homeDirectory and T3CODE_HOME is relative ".t3" / "./.t3", DesktopEnvironment resolves it
+        // to the exact absolute <otherCwd>/.t3 so packaged backendCwd (= fakeHome) can never re-resolve ".t3" into ~/.t3.
+        for (const relHome of [".t3", "./.t3"]) {
+          const env = yield* makeEnvironment(
+            { isPackaged: true, homeDirectory: fakeHome, cwd: otherCwd, personalOverlay: overlay },
+            { T3CODE_HOME: relHome },
+          );
+          assert.isTrue(Option.isNone(env.personalOverlayBaseDirError));
+          assert.equal(env.backendCwd, fakeHome);
+          assert.isTrue(path.isAbsolute(env.baseDir));
+          assert.equal(env.baseDir, path.join(otherCwd, ".t3"));
+          assert.equal(env.stateDir, path.join(otherCwd, ".t3", "userdata"));
+          // Clerk storage and backend bootstrap/env both derive from this exact absolute baseDir/stateDir.
+          assert.equal(
+            path.resolve(env.stateDir, "clerk"),
+            path.join(otherCwd, ".t3", "userdata", "clerk"),
+          );
+          assert.equal(path.resolve(env.backendCwd, env.baseDir), path.join(otherCwd, ".t3"));
+        }
+
+        // When cwd === homeDirectory and T3CODE_HOME is relative ".t3" / "./.t3", it collides with ~/.t3
+        // and falls back to the validated absolute baked personal defaultBaseDir.
+        for (const relHome of [".t3", "./.t3"]) {
+          const env = yield* makeEnvironment(
+            { isPackaged: true, homeDirectory: fakeHome, cwd: fakeHome, personalOverlay: overlay },
+            { T3CODE_HOME: relHome },
+          );
+          assert.isTrue(Option.isNone(env.personalOverlayBaseDirError));
+          assert.isTrue(path.isAbsolute(env.baseDir));
+          assert.equal(env.baseDir, path.join(fakeHome, ".t3-project-hub"));
+          assert.equal(env.stateDir, path.join(fakeHome, ".t3-project-hub", "userdata"));
+        }
+      }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+  );
 });

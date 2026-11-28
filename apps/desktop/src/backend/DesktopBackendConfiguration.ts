@@ -581,6 +581,10 @@ const resolvePrimaryStartConfig = Effect.fn("desktop.backendConfiguration.resolv
         T3CODE_DESKTOP_SHELL_DISCOVERY_PENDING: "1",
         T3CODE_CLI_PATH: Option.getOrUndefined(input.cliPath),
         [DESKTOP_HOST_SCOPE_ENV]: input.hostScope,
+        // Override any inherited T3CODE_HOME because server CLI config prefers env over bootstrap.t3Home.
+        ...(Option.isSome(environment.personalOverlayDefaultBaseDir)
+          ? { T3CODE_HOME: environment.baseDir }
+          : {}),
       },
       extendEnv: true,
       bootstrap,

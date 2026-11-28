@@ -339,3 +339,119 @@ it.effect(
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "resolves relative coexistence baseDirs to exact absolute paths before validation and prevents child-cwd ~/.t3 collisions",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-coexist-relative-" });
+      const fakeHome = path.join(sandbox, "home");
+      const otherCwd = path.join(sandbox, "other-cwd");
+      const officialBase = path.join(fakeHome, ".t3");
+      yield* fs.makeDirectory(path.join(officialBase, "userdata"), { recursive: true });
+      yield* fs.makeDirectory(otherCwd, { recursive: true });
+
+      // Relative baked defaultBaseDir (".t3" / "./.t3") anchors to homeDirectory and fails closed even when cwd !== homeDirectory.
+      for (const badBakedRelative of [".t3", "./.t3", ".t3/userdata"]) {
+        const res = yield* resolveCoexistenceBaseDir({
+          homeDirectory: fakeHome,
+          cwd: otherCwd,
+          platform: "darwin",
+          runtimeT3Home: Option.none(),
+          personalOverlayDefaultBaseDir: Option.some(badBakedRelative),
+        });
+        assert.equal(
+          res._tag,
+          "Invalid",
+          `expected baked "${badBakedRelative}" to collide with ~/.t3`,
+        );
+        if (res._tag === "Invalid") {
+          assert.equal(res.category, "OfficialStateDirCollision");
+        }
+      }
+
+      // Relative non-official baked defaultBaseDir resolves to an absolute path anchored to homeDirectory.
+      const safeBakedRelative = yield* resolveCoexistenceBaseDir({
+        homeDirectory: fakeHome,
+        cwd: otherCwd,
+        platform: "darwin",
+        runtimeT3Home: Option.none(),
+        personalOverlayDefaultBaseDir: Option.some(".t3-project-hub"),
+      });
+      assert.deepStrictEqual(safeBakedRelative, {
+        _tag: "Ok",
+        effectiveT3Home: Option.some(path.join(fakeHome, ".t3-project-hub")),
+      });
+
+      // Relative runtime T3CODE_HOME (".t3" / "./.t3") when cwd === homeDirectory collides with ~/.t3 and falls back to baked absolute dir.
+      for (const relRuntime of [".t3", "./.t3"]) {
+        const collidingWhenCwdIsHome = yield* resolveCoexistenceBaseDir({
+          homeDirectory: fakeHome,
+          cwd: fakeHome,
+          platform: "darwin",
+          runtimeT3Home: Option.some(relRuntime),
+          personalOverlayDefaultBaseDir: Option.some("~/.t3-project-hub"),
+        });
+        assert.deepStrictEqual(collidingWhenCwdIsHome, {
+          _tag: "Ok",
+          effectiveT3Home: Option.some(path.join(fakeHome, ".t3-project-hub")),
+        });
+      }
+
+      // Relative runtime T3CODE_HOME (".t3" / "./.t3") when cwd !== homeDirectory returns the EXACT absolute <otherCwd>/.t3
+      // (never raw ".t3" that a server child with cwd=homeDirectory would re-resolve to ~/.t3!).
+      for (const relRuntime of [".t3", "./.t3"]) {
+        const resolvedOther = yield* resolveCoexistenceBaseDir({
+          homeDirectory: fakeHome,
+          cwd: otherCwd,
+          platform: "darwin",
+          runtimeT3Home: Option.some(relRuntime),
+          personalOverlayDefaultBaseDir: Option.some("~/.t3-project-hub"),
+        });
+        assert.deepStrictEqual(resolvedOther, {
+          _tag: "Ok",
+          effectiveT3Home: Option.some(path.join(otherCwd, ".t3")),
+        });
+        if (resolvedOther._tag === "Ok" && Option.isSome(resolvedOther.effectiveT3Home)) {
+          assert.isTrue(path.isAbsolute(resolvedOther.effectiveT3Home.value));
+          assert.notEqual(resolvedOther.effectiveT3Home.value, officialBase);
+        }
+      }
+
+      // If <otherCwd>/.t3 is a symlink to <fakeHome>/.t3, relative runtime T3CODE_HOME=".t3" is STILL caught and falls back.
+      yield* fs.symlink(officialBase, path.join(otherCwd, ".t3"));
+      const symlinkedRelative = yield* resolveCoexistenceBaseDir({
+        homeDirectory: fakeHome,
+        cwd: otherCwd,
+        platform: "darwin",
+        runtimeT3Home: Option.some(".t3"),
+        personalOverlayDefaultBaseDir: Option.some("~/.t3-project-hub"),
+      });
+      assert.deepStrictEqual(symlinkedRelative, {
+        _tag: "Ok",
+        effectiveT3Home: Option.some(path.join(fakeHome, ".t3-project-hub")),
+      });
+
+      // validatePersonalStateDir rejects un-resolved relative baseDir/stateDir in coexistence mode.
+      const relativeStateExit = yield* Effect.exit(
+        validatePersonalStateDir({
+          homeDirectory: fakeHome,
+          platform: "darwin",
+          baseDir: ".t3",
+          stateDir: ".t3/userdata",
+          personalOverlayDefaultBaseDir: Option.some("~/.t3-project-hub"),
+        }),
+      );
+      assert.isTrue(Exit.isFailure(relativeStateExit));
+      if (Exit.isFailure(relativeStateExit)) {
+        const reason = relativeStateExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, DesktopUserDataInitializationError);
+          assert.equal(reason.error.category, "InvalidPersonalBaseDir");
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);

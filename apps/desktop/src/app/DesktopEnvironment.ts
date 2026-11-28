@@ -28,6 +28,7 @@ import type { OtlpProtocol } from "@t3tools/shared/observability";
 export interface MakeDesktopEnvironmentInput {
   readonly dirname: string;
   readonly homeDirectory: string;
+  readonly cwd?: string | undefined;
   readonly platform: NodeJS.Platform;
   readonly processArch: string;
   readonly appVersion: string;
@@ -192,6 +193,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
   );
   const baseDirResolution = yield* resolveCoexistenceBaseDir({
     homeDirectory,
+    ...(input.cwd !== undefined ? { cwd: input.cwd } : {}),
     platform: input.platform,
     runtimeT3Home: config.t3Home,
     personalOverlayDefaultBaseDir,
