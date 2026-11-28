@@ -1,0 +1,439 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  RunId,
+  type ProjectHubSnapshot,
+  type ProjectMemoryRevision,
+} from "@t3tools/contracts";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+const ENV_ID = EnvironmentId.make("env-auto");
+const PROJECT_ID = ProjectId.make("proj-auto");
+
+const mockState = vi.hoisted(() => ({
+  allowed: true,
+  updateConfig: vi.fn(),
+  resetCircuitBreaker: vi.fn(),
+  createTimer: vi.fn(),
+  cancelTimer: vi.fn(),
+  triggerDream: vi.fn(),
+  revertDreamRun: vi.fn(),
+  loadMemoryHistory: vi.fn(),
+}));
+
+vi.mock(import("@effect/atom-react"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useAtomValue: (() => mockState.allowed) as never,
+}));
+
+vi.mock(import("../../state/environments"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentProviders: () => new Map(),
+}));
+
+vi.mock(import("../../hooks/useSettings"), async (importOriginal) => ({
+  ...(await importOriginal()),
+  useEnvironmentSettings: () => ({}) as never,
+}));
+
+vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
+  const { serverEnvironment } = await import("../../state/server");
+  return {
+    ...(await importOriginal()),
+    useAtomCommand: ((command: unknown) => {
+      if (command === serverEnvironment.projectHubUpdateConfig) return mockState.updateConfig;
+      if (command === serverEnvironment.projectHubResetCircuitBreaker) {
+        return mockState.resetCircuitBreaker;
+      }
+      if (command === serverEnvironment.projectHubTimerCreate) return mockState.createTimer;
+      if (command === serverEnvironment.projectHubTimerCancel) return mockState.cancelTimer;
+      if (command === serverEnvironment.projectHubDreamTrigger) return mockState.triggerDream;
+      if (command === serverEnvironment.projectHubDreamRevert) return mockState.revertDreamRun;
+      if (command === serverEnvironment.projectHubMemoryHistory) return mockState.loadMemoryHistory;
+      return vi.fn().mockResolvedValue({ _tag: "Success", value: undefined });
+    }) as never,
+  };
+});
+
+import { render } from "../../../test/render";
+import "../../index.css";
+import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
+import { parseProjectHubTab } from "./projectHubUtils";
+
+function resetMocks() {
+  mockState.allowed = true;
+  mockState.updateConfig.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.resetCircuitBreaker.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      circuitBreaker: {
+        wakesInWindow: 0,
+        maxWakesPerHour: 20,
+        tripped: false,
+        cooldownUntil: null,
+      },
+      resumedDrain: true,
+    },
+  });
+  mockState.createTimer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.cancelTimer.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
+  mockState.triggerDream.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      id: "dream-manual-new",
+      summary: "Consolidated 2 completed tasks into MEMORY.md",
+    },
+  });
+  mockState.revertDreamRun.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.loadMemoryHistory.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      revisions: [
+        {
+          id: "rev-after-2",
+          projectId: PROJECT_ID,
+          relPath: "MEMORY.md",
+          revision: 2,
+          content: "# Project Memory Index\n- Updated architecture notes\n- New automation tab",
+          reason: "Dream consolidation (manual)",
+          actorThreadId: null,
+          actorKind: "dream",
+          createdAt: "2026-11-28T14:00:00.000Z",
+        },
+        {
+          id: "rev-before-1",
+          projectId: PROJECT_ID,
+          relPath: "MEMORY.md",
+          revision: 1,
+          content: "# Project Memory Index\n- Old draft notes",
+          reason: "Seeded default",
+          actorThreadId: null,
+          actorKind: "system",
+          createdAt: "2026-11-28T12:00:00.000Z",
+        },
+      ] satisfies ReadonlyArray<ProjectMemoryRevision>,
+    },
+  });
+}
+
+function makeSnapshot(): ProjectHubSnapshot {
+  const now = "2026-11-28T15:00:00.000Z";
+  return {
+    projectId: PROJECT_ID,
+    config: {
+      projectId: PROJECT_ID,
+      enabled: true,
+      goal: "Ship Automation Inspector tab",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        dedupeWindowMinutes: 45,
+        quietHours: {
+          enabled: false,
+          startHour: 22,
+          endHour: 7,
+        },
+      },
+      dreamConfig: {
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: "2026-11-28T14:00:00.000Z",
+      },
+      rotationConfig: {
+        enabled: true,
+        maxTurnsBeforeRotate: 40,
+        maxHoursBeforeRotate: 24,
+        lastRotatedAt: null,
+        rotationCount: 0,
+      },
+      inboxCoalesceMs: 5000,
+      createdAt: now,
+      updatedAt: now,
+    },
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [
+      {
+        id: "timer-active-1",
+        projectId: PROJECT_ID,
+        kind: "interval",
+        title: "CI Watchdog",
+        promptHint: "Inspect failing checks on main",
+        schedule: { type: "interval", everyMs: 30 * 60_000 },
+        cancelOnEventKey: "ci:green",
+        enabled: true,
+        nextFireAt: "2026-11-28T15:30:00.000Z",
+        lastFiredAt: "2026-11-28T15:00:00.000Z",
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      {
+        id: "timer-paused-2",
+        projectId: PROJECT_ID,
+        kind: "followup",
+        title: "Old Follow-Up",
+        promptHint: "Check release tag",
+        schedule: { type: "once", runAt: "2026-11-28T12:00:00.000Z" },
+        cancelOnEventKey: null,
+        enabled: false,
+        nextFireAt: null,
+        lastFiredAt: "2026-11-28T12:00:00.000Z",
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+    ],
+    outbox: [],
+    recentInbox: [
+      {
+        id: "ev-pending-1",
+        projectId: PROJECT_ID,
+        kind: "task_completed",
+        sourceType: "board",
+        sourceId: "task-101",
+        dedupeKey: "task:101:done",
+        priority: 20,
+        payload: { taskId: "task-101", summary: "Dreaming merged" },
+        status: "pending",
+        coalescedIntoBatchId: null,
+        coordinatorRunId: null,
+        createdAt: now,
+        processedAt: null,
+      },
+      {
+        id: "ev-completed-2",
+        projectId: PROJECT_ID,
+        kind: "timer_fired",
+        sourceType: "timer",
+        sourceId: "timer-active-1",
+        dedupeKey: null,
+        priority: 50,
+        payload: { title: "CI Watchdog" },
+        status: "completed",
+        coalescedIntoBatchId: "batch-abcdef123456",
+        coordinatorRunId: RunId.make("run-coord-7"),
+        createdAt: now,
+        processedAt: now,
+      },
+      {
+        id: "ev-failed-3",
+        projectId: PROJECT_ID,
+        kind: "webhook_received",
+        sourceType: "webhook",
+        sourceId: "wh-9",
+        dedupeKey: null,
+        priority: 10,
+        payload: { error: "timeout" },
+        status: "failed",
+        coalescedIntoBatchId: "batch-failed9999",
+        coordinatorRunId: null,
+        createdAt: now,
+        processedAt: now,
+      },
+    ],
+    recentDreamRuns: [
+      {
+        id: "dream-run-1",
+        projectId: PROJECT_ID,
+        trigger: "manual",
+        status: "completed",
+        modelSelection: null,
+        summary: "Consolidated 2 tasks into MEMORY.md",
+        changedPaths: ["MEMORY.md"],
+        revisionIds: ["rev-after-2"],
+        revisions: [
+          {
+            relPath: "MEMORY.md",
+            revisionId: "rev-after-2",
+            beforeRevision: 1,
+            beforeRevisionId: "rev-before-1",
+            afterRevision: 2,
+          },
+        ],
+        errorMessage: null,
+        startedAt: "2026-11-28T14:00:00.000Z",
+        completedAt: "2026-11-28T14:00:05.000Z",
+        revertedAt: null,
+      },
+    ],
+    circuitBreaker: {
+      wakesInWindow: 20,
+      maxWakesPerHour: 20,
+      tripped: true,
+      cooldownUntil: "2026-11-28T16:00:00.000Z",
+    },
+    revision: 1,
+  };
+}
+
+it("parses automation tab search param for deep linking", () => {
+  expect(parseProjectHubTab("automation")).toBe("automation");
+});
+
+it("manages circuit breaker reset, attention policy, dreaming config/trigger/diff/revert, timers, and inbox filtering", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={makeSnapshot()}
+    />,
+    { container },
+  );
+
+  // 1. Circuit breaker card displays tripped state and resets on click.
+  const breakerSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="circuit-breaker"]',
+  )!;
+  expect(breakerSection.textContent).toContain("Tripped (Paused)");
+  expect(breakerSection.textContent).toContain("20 / 20");
+  await userEvent.click(screen.getByRole("button", { name: "Reset & Resume Now" }));
+  expect(mockState.resetCircuitBreaker).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID },
+  });
+
+  // 2. Attention policy editor updates digest interval, dedupe window, and quiet hours.
+  const digestInput = screen.getByLabelText("Digest interval minutes");
+  await userEvent.clear(digestInput);
+  await userEvent.type(digestInput, "90");
+
+  const dedupeInput = screen.getByLabelText("Dedupe window minutes");
+  await userEvent.clear(dedupeInput);
+  await userEvent.type(dedupeInput, "30");
+
+  await userEvent.click(screen.getByRole("switch", { name: "Enable quiet hours" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save Attention Policy" }));
+
+  expect(mockState.updateConfig).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      attentionPolicy: {
+        mode: "balanced",
+        digestIntervalMinutes: 90,
+        dedupeWindowMinutes: 30,
+        quietHours: {
+          enabled: true,
+          startHour: 22,
+          endHour: 7,
+        },
+      },
+    },
+  });
+
+  // 3. Dreaming config edit, manual trigger, revision diff inspection, and confirmed revert.
+  await userEvent.click(screen.getByRole("switch", { name: "Enable automatic dreaming" }));
+  const idleInput = screen.getByLabelText("Dream idle minutes");
+  await userEvent.clear(idleInput);
+  await userEvent.type(idleInput, "45");
+  await userEvent.click(screen.getByRole("button", { name: "Save Dream Config" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      dreamConfig: {
+        enabled: true,
+        modelSelection: null,
+        idleMinutes: 45,
+        minEvents: 5,
+        lastDreamAt: "2026-11-28T14:00:00.000Z",
+      },
+    },
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Dream Now" }));
+  expect(mockState.triggerDream).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      reason: "Manual Dream trigger from Automation tab",
+    },
+  });
+
+  const dreamCard = screen.container.querySelector<HTMLElement>(
+    '[data-dream-run-id="dream-run-1"]',
+  )!;
+  await userEvent.click(screen.getByRole("button", { name: "Inspect Diff" }));
+  await vi.waitFor(() => {
+    expect(mockState.loadMemoryHistory).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, relPath: "MEMORY.md", limit: 50 },
+    });
+    expect(dreamCard.textContent).toContain("- - Old draft notes");
+    expect(dreamCard.textContent).toContain("+ - New automation tab");
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Revert" }));
+  await vi.waitFor(() => {
+    expect(document.body.textContent).toContain("Revert Dream Run?");
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Revert Dream Run" }));
+  expect(mockState.revertDreamRun).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      dreamRunId: "dream-run-1",
+      reason: "Reverted from Automation Inspector UI",
+    },
+  });
+
+  // 4. Timers & Follow-Ups: filter, cancel active timer, and schedule a new timer.
+  const timersSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="timers"]',
+  )!;
+  expect(timersSection.querySelector('[data-timer-id="timer-active-1"]')).not.toBeNull();
+  expect(timersSection.querySelector('[data-timer-id="timer-paused-2"]')).not.toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Cancel timer CI Watchdog" }));
+  expect(mockState.cancelTimer).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: PROJECT_ID, timerId: "timer-active-1" },
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "New Timer" }));
+  await userEvent.type(screen.getByLabelText("Timer title"), "Check deployment");
+  await userEvent.type(screen.getByLabelText("Timer prompt hint"), "Verify smoke tests pass");
+  await userEvent.click(screen.getByRole("button", { name: "Schedule Timer" }));
+  expect(mockState.createTimer).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: expect.objectContaining({
+        projectId: PROJECT_ID,
+        kind: "followup",
+        title: "Check deployment",
+        promptHint: "Verify smoke tests pass",
+      }),
+    }),
+  );
+
+  // 5. Event Inbox Inspector: status filter pills, coalescing batch badge, and expandable payload details.
+  const inboxSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="inbox"]',
+  )!;
+  expect(inboxSection.textContent).toContain("batch:batch-ab");
+  expect(inboxSection.querySelectorAll("[data-inbox-event-id]").length).toBe(3);
+
+  await userEvent.click(screen.getByRole("button", { name: "Failed (1)" }));
+  expect(inboxSection.querySelectorAll("[data-inbox-event-id]").length).toBe(1);
+  expect(inboxSection.querySelector('[data-inbox-event-id="ev-failed-3"]')).not.toBeNull();
+
+  await userEvent.click(screen.getByRole("button", { name: "Details" }));
+  expect(inboxSection.textContent).toContain("batch-failed9999");
+  expect(inboxSection.textContent).toContain('"timeout"');
+});

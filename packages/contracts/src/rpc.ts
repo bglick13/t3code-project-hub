@@ -39,6 +39,8 @@ import {
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxActionInput,
   ProjectHubRequestError,
+  ProjectHubResetCircuitBreakerInput,
+  ProjectHubResetCircuitBreakerResult,
   ProjectHubRotateCoordinatorInput,
   ProjectHubRotateCoordinatorResult,
   ProjectHubSnapshot,
@@ -709,6 +711,7 @@ export const WS_METHODS = {
   projectHubEnable: "projectHub.enable",
   projectHubUpdateConfig: "projectHub.updateConfig",
   projectHubWake: "projectHub.wake",
+  projectHubResetCircuitBreaker: "projectHub.resetCircuitBreaker",
   projectHubRotateCoordinator: "projectHub.rotateCoordinator",
   projectHubMemoryRead: "projectHub.memoryRead",
   projectHubMemoryWrite: "projectHub.memoryWrite",
@@ -2516,6 +2519,12 @@ const WsProjectHubWakeRpc = Rpc.make(WS_METHODS.projectHubWake, {
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubResetCircuitBreakerRpc = Rpc.make(WS_METHODS.projectHubResetCircuitBreaker, {
+  payload: ProjectHubResetCircuitBreakerInput,
+  success: ProjectHubResetCircuitBreakerResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubRotateCoordinatorRpc = Rpc.make(WS_METHODS.projectHubRotateCoordinator, {
   payload: ProjectHubRotateCoordinatorInput,
   success: ProjectHubRotateCoordinatorResult,
@@ -3025,6 +3034,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubEnableRpc,
   WsProjectHubUpdateConfigRpc,
   WsProjectHubWakeRpc,
+  WsProjectHubResetCircuitBreakerRpc,
   WsProjectHubRotateCoordinatorRpc,
   WsProjectHubMemoryReadRpc,
   WsProjectHubMemoryWriteRpc,

@@ -3,6 +3,7 @@ import * as Layer from "effect/Layer";
 
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
@@ -80,6 +81,7 @@ const makeServicesLayer = <
   dreamExecutorLayer: Layer.Layer<ProjectDreamService.ProjectDreamExecutor, ME, MR>,
 ) => {
   const core = Layer.mergeAll(
+    ProjectCircuitBreakerService.layer,
     ProjectTimerService.layer,
     ProjectOutboxService.layer,
     ProjectHubTransferService.layer,

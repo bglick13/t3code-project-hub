@@ -13475,5 +13475,227 @@
     },
     ")"
   ],
-  "e054b5710c585e5a": "Keine dringenden Benachrichtigungen."
+  "e054b5710c585e5a": "Keine dringenden Benachrichtigungen.",
+  "f5cd77575f32d311": "Alle",
+  "791f444d7ea2877b": "Ausstehend",
+  "db436d7901762280": "In Bearbeitung",
+  "cf431bdbe03cda6c": "Abgeschlossen",
+  "79308561bf253c3c": "Fehlgeschlagen",
+  "1f1e1ca2ad4620f8": "Ersetzt",
+  "bcc75b07acc49add": "Alle",
+  "ba70569f089e4679": "Aktiv",
+  "dc998145b0f82c7d": "Pausiert",
+  "8e6cd64938b1cc2e": "Nur dringende und wichtige Hinweise senden; Zusammenfassungen unterdrücken.",
+  "d2d14a914c0bc5d0": "Zusammenfassungen planmäßig bündeln und wichtige Hinweise sofort anzeigen.",
+  "98287ebc06155ea8": "Proaktive Updates mit vollständigen Zusammenfassungen und Hinweisen.",
+  "1d5b1d3c60716cd3": "Schutzschalter zurückgesetzt und Posteingangsverarbeitung fortgesetzt",
+  "031a6e8cfbd45791": "Schutzschalter-Zähler zurückgesetzt",
+  "97100c5534cb9f74": "Schutzschalter konnte nicht zurückgesetzt werden",
+  "ea00eb7ebdf88aa2": "Benachrichtigungsrichtlinie gespeichert",
+  "c5e6da1618180a50": "Benachrichtigungsrichtlinie konnte nicht gespeichert werden",
+  "2918df4d8b89f12b": "Dreaming-Konfiguration gespeichert",
+  "255cccf1f6324c32": "Dreaming-Konfiguration konnte nicht gespeichert werden",
+  "b41f8e63fabfde0f": "Dream-Konsolidierung abgeschlossen",
+  "1ac0ae71539a1078": "Dream-Konsolidierung fehlgeschlagen",
+  "bc84fb91904d0a7b": "Dream-Lauf zurückgesetzt",
+  "5d95893cb2884e91": "Dream-Lauf konnte nicht zurückgesetzt werden",
+  "46c89dfd02325e07": "Timer konnte nicht abgebrochen werden",
+  "4d496e63ca93efd5": "Koordinator-Schutzschalter",
+  "e4d6d1218810d803": "Stündliche Weck-Nutzung",
+  "271d71d5e863891b": "Benachrichtigungsrichtlinie",
+  "543eb7132577b2a2": "Benachrichtigungsmodus",
+  "992a997cde77e68a": "Zusammenfassungsintervall (Minuten)",
+  "3b4b1a30e498105e": "Deduplizierungsfenster (Minuten)",
+  "62752358c851e048": "Ruhezeiten aktivieren",
+  "ffb556e74fa7f9d2": "Beginn der Ruhezeit",
+  "1b53e2e83e2b547e": "Ende der Ruhezeit",
+  "62c676b3a4b86932": "Lokal (Server)",
+  "348972709994bfe2": "Zeitzone der Ruhezeiten",
+  "2e2252396e5abd95": "Dreaming-Konsolidierung",
+  "8b2b14805ed0136a": "Automatisches Dreaming aktivieren",
+  "5dfcd18a3481ec0f": "Dream-Konsolidierungsmodell",
+  "fd2b696701192287": "Deterministisch (ohne LLM)",
+  "884ede000d5d4e6e": "Dream-Konsolidierungsmodell zurücksetzen",
+  "19bb8789d76e891d": "Dream-Leerlaufminuten",
+  "75a2e9cfc332a54d": "Mindestanzahl Ereignisse für Dream",
+  "a8cde649d806b1f2": "Timer & Erinnerungen",
+  "99aac8aca01d3d51": "Timertyp",
+  "cdb69f323a1a73ff": "Dream-Zeitplantyp",
+  "e389b0dd8e1f17e2": "HH:MM UTC (z. B. 09:00)",
+  "d4419ab48cefa2b1": "Uhrzeit des Timers",
+  "8f93d9c52b380226": "Timer-Minuten",
+  "6e28f48678a6f0e8": "Timer-Titel",
+  "19258abe46a4478c": "Prompt-Hinweis für den Koordinator, wenn dieser Timer auslöst...",
+  "0ed4e00ff5fd2e67": "Prompt-Hinweis des Timers",
+  "f00ff5b0eb3d16c2": "Abbruch-Ereignisschlüssel des Timers",
+  "7f9d0a0382bd2624": "Ereignis-Posteingang",
+  "1c655004699d0451": "Koordinator-Schutzschalter",
+  "dc58d6d4ae7532d5": "Ausgelöst (Pausiert)",
+  "1032241751c37825": "Gesund",
+  "15d70f4bfe89fb2c": "Begrenzt autonome Koordinator-Weckvorgänge pro rollierender Stunde, um Endlosschleifen zu verhindern.",
+  "822001435972ba6d": "Stündliches Weck-Budget",
+  "1ea18ce29d8c7bd4": [
+    "Autonome Weckvorgänge sind pausiert. Abkühlzeit endet",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "0916dcc7fec0d452": "Autonome Weckvorgänge sind pausiert, bis das Stundenfenster abkühlt.",
+  "d5c133a053a78d0c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autonome Weckvorgänge im aktuellen Fenster verbleibend."
+  ],
+  "dbb4ff03c1d122cd": "Zurücksetzen leert den Fensterzähler und verarbeitet ausstehende Posteingangsereignisse.",
+  "678918d30b5f4f5f": "Zurücksetzen leert den rollierenden Weckzähler sofort.",
+  "ea94ae41527b3c14": "Wird zurückgesetzt...",
+  "9bc85e934bfed63f": "Zurücksetzen & sofort fortsetzen",
+  "05568da37e16dab7": "Benachrichtigungsrichtlinie",
+  "1a5cc0dce1b7ba58": "Benachrichtigungsmodus",
+  "1b89c5d2b21994c0": "Zusammenfassungsintervall (Minuten)",
+  "c8beba7b35898dab": "Deduplizierungsfenster (Minuten)",
+  "9e4a9b1b6907630f": "Ruhezeiten",
+  "30ea05bfaf51a0a4": "Nicht dringende Hinweise bis zum Ende der Ruhezeiten zurückstellen.",
+  "8d00f45ebc1baaff": "Startstunde",
+  "443619189dc444e2": "Endstunde",
+  "36c41d0d11bf948e": "Zeitzone (optional)",
+  "5790f6be26474bf2": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC).",
+  "ad10648d3923e8c1": "Richtlinie speichern",
+  "1f87feb7965deb92": "Dreaming-Konsolidierung",
+  "76d7b2b49a31ef72": "Nur manuell",
+  "8e3c93527e6c15a0": "Verdichtet aktuelle episodische Notizen, abgeschlossene Aufgaben und Artefakte in Leerlaufphasen zu kompaktem Projektwissen.",
+  "25b4cbe3dded2340": "Konsolidierung läuft...",
+  "13341d6210633dfb": "Jetzt konsolidieren",
+  "d129ac83b0e181d0": "Automatisches Leerlauf-Dreaming",
+  "34836f70bd614ef7": "Konsolidierung automatisch starten, wenn das Projekt im Leerlauf ist und genügend Ereignisse vorliegen.",
+  "e421fe0785bfcdfc": "Konsolidierungsmodell (optional)",
+  "c43145481d9bb8a1": "Deterministisch (keine LLM-Anbieter verfügbar)",
+  "cbf9123a97c8f126": "Leerlauffenster (Minuten)",
+  "7ce5618b496baf0f": "Mindestanzahl abgeschlossener Ereignisse",
+  "0c47f73729a4c075": [
+    "Letzter Dream-Lauf:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "81f1bf8f79eb661e": "Noch keine Dream-Läufe aufgezeichnet.",
+  "a2e459dd3a830301": "Dream-Konfiguration speichern",
+  "29a9d15b623f5703": "Letzte Dream-Läufe",
+  "f60261c5756afafd": "Noch keine Dream-Läufe. Klicke auf „Jetzt konsolidieren“, um Projektwissen zusammenzufassen.",
+  "13eb87fed5435902": [
+    "Zurückgesetzt",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f667e6055ffbc395": "Diff ausblenden",
+  "f5cff4c4063b51d9": "Diff prüfen",
+  "23ee5cf2acb21981": "Revisions-Diffs werden geladen...",
+  "2f8838b84b125ae6": "Revisions-Snapshot für Diff-Vorschau nicht verfügbar.",
+  "53b3e17094324bdc": "Keine Textänderungen.",
+  "1c585caf1e525169": "Timer & Erinnerungen",
+  "79963e13b895a284": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " aktiv"
+  ],
+  "265f280b474567b4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pausiert"
+  ],
+  "0c281775b6057b14": "Neuer Timer",
+  "bbf07cdc23e5cee3": "Geplantes Dreaming",
+  "a8c29b7d1c4f42b3": "Wiederholendes Intervall",
+  "3ef1c5a9359f6303": "Keine Timer konfiguriert. Plane eine Erinnerung, eine Intervallprüfung oder einen Dream-Lauf.",
+  "afdc3e82bb3e1de8": "Keine Timer entsprechen diesem Filter.",
+  "2543655df54b5176": "Aktiv",
+  "6e1cf7870eb5af9c": "Pausiert",
+  "cf892986dbc97604": [
+    "Zuletzt ausgelöst:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9e4d81431b964194": [
+    "Abbrechen bei: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "189f1fc1b2a569f1": "Ereignis-Posteingang",
+  "4d5b67d577281a73": "Keine Posteingangsereignisse entsprechen diesem Statusfilter.",
+  "e870218ef0950a69": [
+    "Batch-ID:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3262af29acba1a41": [
+    "Koordinator-Lauf:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f07bce97b790931": [
+    "Dedupe-Schlüssel:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c58ae3a317eaf599": [
+    "Verarbeitet:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe8c853b18223d06": "Dream-Lauf zurücksetzen?",
+  "25222ceed84dafe9": [
+    "Dadurch werden die von diesem Dream-Lauf geänderten Speicherdateien (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ") auf ihre vorherigen Revisionen zurückgesetzt."
+  ],
+  "c42833a813c7b094": "Dream-Lauf zurücksetzen",
+  "33adef44f2ae3008": "Automatisierung"
 }

@@ -13475,5 +13475,227 @@
     },
     ")"
   ],
-  "e054b5710c585e5a": "Nenhum alerta urgente."
+  "e054b5710c585e5a": "Nenhum alerta urgente.",
+  "f5cd77575f32d311": "Todos",
+  "791f444d7ea2877b": "Pendentes",
+  "db436d7901762280": "Processando",
+  "cf431bdbe03cda6c": "Concluídos",
+  "79308561bf253c3c": "Falhos",
+  "1f1e1ca2ad4620f8": "Substituídos",
+  "bcc75b07acc49add": "Todos",
+  "ba70569f089e4679": "Ativos",
+  "dc998145b0f82c7d": "Pausados",
+  "8e6cd64938b1cc2e": "Entregar apenas alertas urgentes e de atenção; suprimir resumos.",
+  "d2d14a914c0bc5d0": "Agrupar resumos conforme agendado e exibir alertas de atenção prontamente.",
+  "98287ebc06155ea8": "Atualizações proativas com resumos e notificações completas de atenção.",
+  "1d5b1d3c60716cd3": "Disjuntor redefinido e processamento da caixa retomado",
+  "031a6e8cfbd45791": "Contadores do disjuntor redefinidos",
+  "97100c5534cb9f74": "Falha ao redefinir o disjuntor",
+  "ea00eb7ebdf88aa2": "Política de atenção salva",
+  "c5e6da1618180a50": "Falha ao salvar a política de atenção",
+  "2918df4d8b89f12b": "Configuração de Dreaming salva",
+  "255cccf1f6324c32": "Falha ao salvar a configuração de Dreaming",
+  "b41f8e63fabfde0f": "Consolidação Dream concluída",
+  "1ac0ae71539a1078": "Falha na consolidação Dream",
+  "bc84fb91904d0a7b": "Execução Dream revertida",
+  "5d95893cb2884e91": "Falha ao reverter execução Dream",
+  "46c89dfd02325e07": "Falha ao cancelar temporizador",
+  "4d496e63ca93efd5": "Disjuntor do Coordenador",
+  "e4d6d1218810d803": "Uso de ativações por hora",
+  "271d71d5e863891b": "Política de atenção",
+  "543eb7132577b2a2": "Modo de atenção",
+  "992a997cde77e68a": "Intervalo de resumo (minutos)",
+  "3b4b1a30e498105e": "Janela de deduplicação (minutos)",
+  "62752358c851e048": "Ativar horário silencioso",
+  "ffb556e74fa7f9d2": "Início do horário silencioso",
+  "1b53e2e83e2b547e": "Fim do horário silencioso",
+  "62c676b3a4b86932": "Local do servidor",
+  "348972709994bfe2": "Fuso horário silencioso",
+  "2e2252396e5abd95": "Consolidação Dreaming",
+  "8b2b14805ed0136a": "Ativar Dreaming automático",
+  "5dfcd18a3481ec0f": "Modelo de consolidação Dream",
+  "fd2b696701192287": "Determinístico (sem LLM)",
+  "884ede000d5d4e6e": "Limpar modelo de consolidação Dream",
+  "19bb8789d76e891d": "Minutos ociosos do Dream",
+  "75a2e9cfc332a54d": "Eventos mínimos do Dream",
+  "a8cde649d806b1f2": "Temporizadores e acompanhamentos",
+  "99aac8aca01d3d51": "Tipo de temporizador",
+  "cdb69f323a1a73ff": "Tipo de agenda Dream",
+  "e389b0dd8e1f17e2": "HH:MM UTC (ex.: 09:00)",
+  "d4419ab48cefa2b1": "Horário do temporizador",
+  "8f93d9c52b380226": "Minutos do temporizador",
+  "6e28f48678a6f0e8": "Título do temporizador",
+  "19258abe46a4478c": "Instrução para o coordenador quando este temporizador disparar...",
+  "0ed4e00ff5fd2e67": "Instrução do temporizador",
+  "f00ff5b0eb3d16c2": "Chave de cancelamento do temporizador",
+  "7f9d0a0382bd2624": "Inspetor da caixa de eventos",
+  "1c655004699d0451": "Disjuntor do Coordenador",
+  "dc58d6d4ae7532d5": "Acionado (Pausado)",
+  "1032241751c37825": "Saudável",
+  "15d70f4bfe89fb2c": "Limita ativações autônomas do coordenador por hora móvel para evitar loops descontrolados.",
+  "822001435972ba6d": "Orçamento horário de ativações",
+  "1ea18ce29d8c7bd4": [
+    "Ativações autônomas pausadas. Esfriamento termina",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "0916dcc7fec0d452": "Ativações autônomas pausadas até o fim da janela horária.",
+  "d5c133a053a78d0c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "ativações autônomas restantes na janela atual."
+  ],
+  "dbb4ff03c1d122cd": "Redefinir limpa o contador da janela e processa eventos pendentes da caixa.",
+  "678918d30b5f4f5f": "Redefinir limpa imediatamente o contador móvel de ativações.",
+  "ea94ae41527b3c14": "Redefinindo...",
+  "9bc85e934bfed63f": "Redefinir e retomar agora",
+  "05568da37e16dab7": "Política de atenção",
+  "1a5cc0dce1b7ba58": "Modo de notificação",
+  "1b89c5d2b21994c0": "Intervalo de resumo (minutos)",
+  "c8beba7b35898dab": "Janela de deduplicação (minutos)",
+  "9e4a9b1b6907630f": "Horário silencioso",
+  "30ea05bfaf51a0a4": "Adiar alertas não urgentes até o fim do horário silencioso.",
+  "8d00f45ebc1baaff": "Hora inicial",
+  "443619189dc444e2": "Hora final",
+  "36c41d0d11bf948e": "Fuso horário (opcional)",
+  "5790f6be26474bf2": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC).",
+  "ad10648d3923e8c1": "Salvar política de atenção",
+  "1f87feb7965deb92": "Consolidação Dreaming",
+  "76d7b2b49a31ef72": "Somente manual",
+  "8e3c93527e6c15a0": "Sintetiza notas episódicas, tarefas concluídas e artefatos recentes em memória compacta durante períodos ociosos.",
+  "25b4cbe3dded2340": "Consolidando...",
+  "13341d6210633dfb": "Consolidar agora",
+  "d129ac83b0e181d0": "Dreaming automático ocioso",
+  "34836f70bd614ef7": "Executar consolidação automaticamente quando o projeto ficar ocioso com eventos suficientes.",
+  "e421fe0785bfcdfc": "Modelo de consolidação (opcional)",
+  "c43145481d9bb8a1": "Determinístico (nenhum provedor LLM disponível)",
+  "cbf9123a97c8f126": "Janela ociosa (minutos)",
+  "7ce5618b496baf0f": "Mínimo de eventos concluídos",
+  "0c47f73729a4c075": [
+    "Última execução Dream:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "81f1bf8f79eb661e": "Nenhuma execução Dream registrada ainda.",
+  "a2e459dd3a830301": "Salvar config Dream",
+  "29a9d15b623f5703": "Execuções Dream recentes",
+  "f60261c5756afafd": "Nenhuma execução Dream ainda. Clique em Consolidar agora para sintetizar a memória do projeto.",
+  "13eb87fed5435902": [
+    "Revertido",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f667e6055ffbc395": "Ocultar diff",
+  "f5cff4c4063b51d9": "Inspecionar diff",
+  "23ee5cf2acb21981": "Carregando diffs de revisão...",
+  "2f8838b84b125ae6": "Snapshot da revisão indisponível para prévia de diff.",
+  "53b3e17094324bdc": "Sem alterações textuais.",
+  "1c585caf1e525169": "Temporizadores e acompanhamentos",
+  "79963e13b895a284": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ativos"
+  ],
+  "265f280b474567b4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pausados"
+  ],
+  "0c281775b6057b14": "Novo temporizador",
+  "bbf07cdc23e5cee3": "Dream agendado",
+  "a8c29b7d1c4f42b3": "Intervalo recorrente",
+  "3ef1c5a9359f6303": "Nenhum temporizador configurado. Agende um acompanhamento, intervalo ou execução Dream.",
+  "afdc3e82bb3e1de8": "Nenhum temporizador corresponde a este filtro.",
+  "2543655df54b5176": "Ativo",
+  "6e1cf7870eb5af9c": "Pausado",
+  "cf892986dbc97604": [
+    "Último disparo:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9e4d81431b964194": [
+    "cancelar em: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "189f1fc1b2a569f1": "Inspetor da caixa de eventos",
+  "4d5b67d577281a73": "Nenhum evento corresponde a este filtro de status.",
+  "e870218ef0950a69": [
+    "ID do lote:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3262af29acba1a41": [
+    "Execução do coordenador:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f07bce97b790931": [
+    "Chave de deduplicação:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c58ae3a317eaf599": [
+    "Processado:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe8c853b18223d06": "Reverter execução Dream?",
+  "25222ceed84dafe9": [
+    "Isso restaurará os arquivos de memória modificados por esta execução Dream (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ") para suas revisões anteriores."
+  ],
+  "c42833a813c7b094": "Reverter execução Dream",
+  "33adef44f2ae3008": "Automação"
 }

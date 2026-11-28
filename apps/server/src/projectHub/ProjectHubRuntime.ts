@@ -35,6 +35,7 @@ import * as OrchestrationCommandReceipts from "../persistence/OrchestrationComma
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -51,8 +52,8 @@ import {
 } from "./projectHubUtils.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 
-const MAX_WAKES_PER_HOUR = 20;
-const WAKE_WINDOW_MS = 60 * 60_000;
+const MAX_WAKES_PER_HOUR = ProjectCircuitBreakerService.MAX_WAKES_PER_HOUR;
+const WAKE_WINDOW_MS = ProjectCircuitBreakerService.WAKE_WINDOW_MS;
 const TIMER_POLL_INTERVAL = Duration.seconds(15);
 const LEASE_SWEEP_INTERVAL = Duration.seconds(30);
 const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
@@ -464,6 +465,9 @@ const make = Effect.gen(function* () {
 
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const circuitBreakerOpt = yield* Effect.serviceOption(
+    ProjectCircuitBreakerService.ProjectCircuitBreakerService,
+  );
 
   const wakeTimestamps = new Map<ProjectId, number[]>();
   const rotationRetryAttempts = new Map<ProjectId, number>();
@@ -541,6 +545,9 @@ const make = Effect.gen(function* () {
         );
 
   const getCircuitBreakerCooldownMs = (projectId: ProjectId, nowMs: number): number | null => {
+    if (Option.isSome(circuitBreakerOpt)) {
+      return circuitBreakerOpt.value.getCooldownMs(projectId, nowMs);
+    }
     const history = (wakeTimestamps.get(projectId) ?? []).filter(
       (ts) => nowMs - ts < WAKE_WINDOW_MS,
     );
@@ -550,12 +557,17 @@ const make = Effect.gen(function* () {
     return Math.max(1, oldestTs + WAKE_WINDOW_MS - nowMs);
   };
 
-  const recordWake = (projectId: ProjectId, nowMs: number): void => {
-    const history = (wakeTimestamps.get(projectId) ?? []).filter(
-      (ts) => nowMs - ts < WAKE_WINDOW_MS,
-    );
-    history.push(nowMs);
-    wakeTimestamps.set(projectId, history);
+  const recordWake = (projectId: ProjectId, nowMs: number): Effect.Effect<void> => {
+    if (Option.isSome(circuitBreakerOpt)) {
+      return circuitBreakerOpt.value.recordWake(projectId, nowMs);
+    }
+    return Effect.sync(() => {
+      const history = (wakeTimestamps.get(projectId) ?? []).filter(
+        (ts) => nowMs - ts < WAKE_WINDOW_MS,
+      );
+      history.push(nowMs);
+      wakeTimestamps.set(projectId, history);
+    });
   };
 
   const scheduleProjectDrain = Effect.fn("ProjectHubRuntime.scheduleProjectDrain")(function* (
@@ -833,7 +845,7 @@ const make = Effect.gen(function* () {
             );
 
             if (result.ok) {
-              recordWake(projectId, yield* nowEpochMs);
+              yield* recordWake(projectId, yield* nowEpochMs);
               return yield* settleCommittedBatch({
                 threadId: coordinatorThreadId,
                 runId: result.runId,
@@ -852,7 +864,7 @@ const make = Effect.gen(function* () {
               return yield* requeueForReconcileRetry();
             }
 
-            recordWake(projectId, yield* nowEpochMs);
+            yield* recordWake(projectId, yield* nowEpochMs);
             yield* Effect.logWarning("ProjectHub coordinator wake failed", {
               projectId,
               batchId: batch.batchId,
@@ -1806,10 +1818,11 @@ const make = Effect.gen(function* () {
       interface ProjectDrainState {
         rescheduleRequested: boolean;
         urgentPending: boolean;
+        breakerResetPending: boolean;
         requestedDelayMs: number | null;
         isBreakerWait: boolean;
         sleepWait: {
-          readonly wake: Deferred.Deferred<"urgent" | "shorter">;
+          readonly wake: Deferred.Deferred<"urgent" | "shorter" | "breaker_reset">;
           readonly deadlineMs: number;
         } | null;
       }
@@ -1885,6 +1898,7 @@ const make = Effect.gen(function* () {
         const state: ProjectDrainState = {
           rescheduleRequested: false,
           urgentPending: isUrgent,
+          breakerResetPending: false,
           requestedDelayMs: null,
           isBreakerWait: isBreakerWaitRequest,
           sleepWait: null,
@@ -1896,13 +1910,22 @@ const make = Effect.gen(function* () {
           let isBreakerWait = state.isBreakerWait;
 
           while (true) {
+            if (state.breakerResetPending) {
+              state.breakerResetPending = false;
+              isBreakerWait = false;
+              nextDelayMs = 0;
+            }
             state.isBreakerWait = isBreakerWait;
             let sleepDelayMs = nextDelayMs;
-            while (sleepDelayMs > 0 && (isBreakerWait || !state.urgentPending)) {
-              const wake = yield* Deferred.make<"urgent" | "shorter">();
+            while (
+              sleepDelayMs > 0 &&
+              !state.breakerResetPending &&
+              (isBreakerWait || !state.urgentPending)
+            ) {
+              const wake = yield* Deferred.make<"urgent" | "shorter" | "breaker_reset">();
               const deadlineMs = (yield* nowEpochMs) + sleepDelayMs;
               state.sleepWait = { wake, deadlineMs };
-              if (!isBreakerWait && state.urgentPending) {
+              if (state.breakerResetPending || (!isBreakerWait && state.urgentPending)) {
                 state.sleepWait = null;
                 break;
               }
@@ -1918,6 +1941,11 @@ const make = Effect.gen(function* () {
                   }),
                 ),
               );
+              if (wakeReason === "breaker_reset") {
+                state.breakerResetPending = false;
+                isBreakerWait = false;
+                break;
+              }
               if (wakeReason === "shorter" && !isBreakerWait && !state.urgentPending) {
                 const updatedDelayMs = state.requestedDelayMs;
                 state.requestedDelayMs = null;
@@ -1929,6 +1957,7 @@ const make = Effect.gen(function* () {
               break;
             }
 
+            state.breakerResetPending = false;
             state.isBreakerWait = false;
             state.urgentPending = false;
             state.requestedDelayMs = null;
@@ -2095,6 +2124,35 @@ const make = Effect.gen(function* () {
       activeScheduleDrain = scheduleDrain;
       isProjectDrainActive = checkDrainActive;
       activeScheduleWorkerDeliveryRecovery = triggerWorkerDeliveryRecovery;
+      if (Option.isSome(circuitBreakerOpt)) {
+        yield* circuitBreakerOpt.value.registerResumeHandler(
+          Effect.fn("ProjectHubRuntime.resumeAfterBreakerReset")(function* (projectId) {
+            const existing = drainStates.get(projectId);
+            if (existing !== undefined) {
+              existing.breakerResetPending = true;
+              existing.rescheduleRequested = true;
+              existing.urgentPending = true;
+              existing.requestedDelayMs = 0;
+              existing.isBreakerWait = false;
+              if (existing.sleepWait !== null) {
+                yield* Deferred.succeed(existing.sleepWait.wake, "breaker_reset").pipe(
+                  Effect.ignore,
+                );
+              }
+              return true;
+            }
+            const pendingCount = yield* inboxService
+              .countPending(projectId)
+              .pipe(Effect.orElseSucceed(() => 0));
+            const hasStuck = (stuckBatchIds.get(projectId)?.size ?? 0) > 0;
+            if (pendingCount > 0 || hasStuck) {
+              yield* scheduleDrain(projectId, 0, { delayMs: 0 });
+              return true;
+            }
+            return false;
+          }),
+        );
+      }
       yield* Effect.addFinalizer(() =>
         Effect.sync(() => {
           if (activeScheduleDrain === scheduleDrain) {

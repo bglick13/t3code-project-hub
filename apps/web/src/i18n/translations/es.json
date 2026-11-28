@@ -13470,5 +13470,227 @@
     },
     ")"
   ],
-  "e054b5710c585e5a": "No hay alertas urgentes."
+  "e054b5710c585e5a": "No hay alertas urgentes.",
+  "f5cd77575f32d311": "Todos",
+  "791f444d7ea2877b": "Pendientes",
+  "db436d7901762280": "Procesando",
+  "cf431bdbe03cda6c": "Completados",
+  "79308561bf253c3c": "Fallidos",
+  "1f1e1ca2ad4620f8": "Reemplazados",
+  "bcc75b07acc49add": "Todos",
+  "ba70569f089e4679": "Activos",
+  "dc998145b0f82c7d": "Pausados",
+  "8e6cd64938b1cc2e": "Entregar solo alertas urgentes y de atención; suprimir resúmenes.",
+  "d2d14a914c0bc5d0": "Agrupar resúmenes según horario y mostrar alertas de atención al instante.",
+  "98287ebc06155ea8": "Actualizaciones proactivas con resúmenes y notificaciones de atención completas.",
+  "1d5b1d3c60716cd3": "Disyuntor restablecido y drenaje de bandeja reanudado",
+  "031a6e8cfbd45791": "Contadores del disyuntor restablecidos",
+  "97100c5534cb9f74": "No se pudo restablecer el disyuntor",
+  "ea00eb7ebdf88aa2": "Política de atención guardada",
+  "c5e6da1618180a50": "No se pudo guardar la política de atención",
+  "2918df4d8b89f12b": "Configuración de Dreaming guardada",
+  "255cccf1f6324c32": "No se pudo guardar la configuración de Dreaming",
+  "b41f8e63fabfde0f": "Consolidación Dream completada",
+  "1ac0ae71539a1078": "La consolidación Dream falló",
+  "bc84fb91904d0a7b": "Ejecución Dream revertida",
+  "5d95893cb2884e91": "No se pudo revertir la ejecución Dream",
+  "46c89dfd02325e07": "No se pudo cancelar el temporizador",
+  "4d496e63ca93efd5": "Disyuntor del Coordinador",
+  "e4d6d1218810d803": "Uso de activaciones por hora",
+  "271d71d5e863891b": "Política de atención",
+  "543eb7132577b2a2": "Modo de atención",
+  "992a997cde77e68a": "Intervalo de resumen (minutos)",
+  "3b4b1a30e498105e": "Ventana de deduplicación (minutos)",
+  "62752358c851e048": "Activar horas silenciosas",
+  "ffb556e74fa7f9d2": "Inicio de horas silenciosas",
+  "1b53e2e83e2b547e": "Fin de horas silenciosas",
+  "62c676b3a4b86932": "Local del servidor",
+  "348972709994bfe2": "Zona horaria de horas silenciosas",
+  "2e2252396e5abd95": "Consolidación Dreaming",
+  "8b2b14805ed0136a": "Activar Dreaming automático",
+  "5dfcd18a3481ec0f": "Modelo de consolidación Dream",
+  "fd2b696701192287": "Determinista (sin LLM)",
+  "884ede000d5d4e6e": "Limpiar modelo de consolidación Dream",
+  "19bb8789d76e891d": "Minutos de inactividad para Dream",
+  "75a2e9cfc332a54d": "Eventos mínimos para Dream",
+  "a8cde649d806b1f2": "Temporizadores y seguimientos",
+  "99aac8aca01d3d51": "Tipo de temporizador",
+  "cdb69f323a1a73ff": "Tipo de programación Dream",
+  "e389b0dd8e1f17e2": "HH:MM UTC (p. ej. 09:00)",
+  "d4419ab48cefa2b1": "Hora del temporizador",
+  "8f93d9c52b380226": "Minutos del temporizador",
+  "6e28f48678a6f0e8": "Título del temporizador",
+  "19258abe46a4478c": "Indicación para el coordinador cuando se dispare este temporizador...",
+  "0ed4e00ff5fd2e67": "Indicación del temporizador",
+  "f00ff5b0eb3d16c2": "Clave de cancelación del temporizador",
+  "7f9d0a0382bd2624": "Inspector de bandeja de eventos",
+  "1c655004699d0451": "Disyuntor del Coordinador",
+  "dc58d6d4ae7532d5": "Activado (Pausado)",
+  "1032241751c37825": "Saludable",
+  "15d70f4bfe89fb2c": "Limita las activaciones autónomas del coordinador por hora móvil para evitar bucles.",
+  "822001435972ba6d": "Cupo horario de activaciones",
+  "1ea18ce29d8c7bd4": [
+    "Las activaciones autónomas están pausadas. El enfriamiento termina",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "0916dcc7fec0d452": "Las activaciones autónomas están pausadas hasta que expire la ventana horaria.",
+  "d5c133a053a78d0c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "activaciones autónomas restantes en la ventana actual."
+  ],
+  "dbb4ff03c1d122cd": "Restablecer borra el contador de la ventana y procesa los eventos pendientes.",
+  "678918d30b5f4f5f": "Restablecer borra inmediatamente el contador móvil de activaciones.",
+  "ea94ae41527b3c14": "Restableciendo...",
+  "9bc85e934bfed63f": "Restablecer y reanudar ahora",
+  "05568da37e16dab7": "Política de atención",
+  "1a5cc0dce1b7ba58": "Modo de notificación",
+  "1b89c5d2b21994c0": "Intervalo de resumen (minutos)",
+  "c8beba7b35898dab": "Ventana de deduplicación (minutos)",
+  "9e4a9b1b6907630f": "Horas silenciosas",
+  "30ea05bfaf51a0a4": "Diferir alertas no urgentes hasta que terminen las horas silenciosas.",
+  "8d00f45ebc1baaff": "Hora de inicio",
+  "443619189dc444e2": "Hora de fin",
+  "36c41d0d11bf948e": "Zona horaria (opcional)",
+  "5790f6be26474bf2": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
+  "ad10648d3923e8c1": "Guardar política de atención",
+  "1f87feb7965deb92": "Consolidación Dreaming",
+  "76d7b2b49a31ef72": "Solo manual",
+  "8e3c93527e6c15a0": "Destila notas episódicas, tareas completadas y artefactos recientes en memoria compacta durante periodos inactivos.",
+  "25b4cbe3dded2340": "Consolidando...",
+  "13341d6210633dfb": "Consolidar ahora",
+  "d129ac83b0e181d0": "Dreaming automático en inactividad",
+  "34836f70bd614ef7": "Ejecutar la consolidación automáticamente cuando el proyecto esté inactivo y se acumulen suficientes eventos.",
+  "e421fe0785bfcdfc": "Modelo de consolidación (opcional)",
+  "c43145481d9bb8a1": "Determinista (sin proveedores LLM disponibles)",
+  "cbf9123a97c8f126": "Ventana de inactividad (minutos)",
+  "7ce5618b496baf0f": "Eventos completados mínimos",
+  "0c47f73729a4c075": [
+    "Última ejecución Dream:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "81f1bf8f79eb661e": "Aún no se registraron ejecuciones Dream.",
+  "a2e459dd3a830301": "Guardar configuración Dream",
+  "29a9d15b623f5703": "Ejecuciones Dream recientes",
+  "f60261c5756afafd": "Aún no hay ejecuciones Dream. Haz clic en Consolidar ahora para destilar la memoria del proyecto.",
+  "13eb87fed5435902": [
+    "Revertido",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f667e6055ffbc395": "Ocultar diff",
+  "f5cff4c4063b51d9": "Inspeccionar diff",
+  "23ee5cf2acb21981": "Cargando diffs de revisión...",
+  "2f8838b84b125ae6": "Instantánea de revisión no disponible para vista previa.",
+  "53b3e17094324bdc": "Sin cambios de texto.",
+  "1c585caf1e525169": "Temporizadores y seguimientos",
+  "79963e13b895a284": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " activos"
+  ],
+  "265f280b474567b4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pausados"
+  ],
+  "0c281775b6057b14": "Nuevo temporizador",
+  "bbf07cdc23e5cee3": "Dream programado",
+  "a8c29b7d1c4f42b3": "Intervalo repetitivo",
+  "3ef1c5a9359f6303": "No hay temporizadores configurados. Programa un seguimiento, intervalo o ejecución Dream.",
+  "afdc3e82bb3e1de8": "Ningún temporizador coincide con este filtro.",
+  "2543655df54b5176": "Activo",
+  "6e1cf7870eb5af9c": "Pausado",
+  "cf892986dbc97604": [
+    "Última ejecución:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9e4d81431b964194": [
+    "cancelar en: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "189f1fc1b2a569f1": "Inspector de bandeja de eventos",
+  "4d5b67d577281a73": "Ningún evento coincide con este filtro de estado.",
+  "e870218ef0950a69": [
+    "ID de lote:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3262af29acba1a41": [
+    "Ejecución del coordinador:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f07bce97b790931": [
+    "Clave de deduplicación:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c58ae3a317eaf599": [
+    "Procesado:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe8c853b18223d06": "¿Revertir ejecución Dream?",
+  "25222ceed84dafe9": [
+    "Esto restaurará los archivos de memoria modificados por esta ejecución Dream (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ") a sus revisiones anteriores."
+  ],
+  "c42833a813c7b094": "Revertir ejecución Dream",
+  "33adef44f2ae3008": "Automatización"
 }

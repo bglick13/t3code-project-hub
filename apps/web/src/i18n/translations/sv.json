@@ -13482,5 +13482,227 @@
     },
     ")"
   ],
-  "e054b5710c585e5a": "Inga brådskande varningar."
+  "e054b5710c585e5a": "Inga brådskande varningar.",
+  "f5cd77575f32d311": "Alla",
+  "791f444d7ea2877b": "Väntande",
+  "db436d7901762280": "Bearbetas",
+  "cf431bdbe03cda6c": "Slutförda",
+  "79308561bf253c3c": "Misslyckade",
+  "1f1e1ca2ad4620f8": "Ersatta",
+  "bcc75b07acc49add": "Alla",
+  "ba70569f089e4679": "Aktiva",
+  "dc998145b0f82c7d": "Pausade",
+  "8e6cd64938b1cc2e": "Leverera endast brådskande och viktiga aviseringar; dölj sammandrag.",
+  "d2d14a914c0bc5d0": "Samla ihop sammandrag enligt schema och visa viktiga aviseringar direkt.",
+  "98287ebc06155ea8": "Proaktiva uppdateringar med fullständiga sammandrag och aviseringar.",
+  "1d5b1d3c60716cd3": "Kretsbrytare återställd och inkorgstömning återupptagen",
+  "031a6e8cfbd45791": "Kretsbrytarens räknare återställda",
+  "97100c5534cb9f74": "Det gick inte att återställa kretsbrytaren",
+  "ea00eb7ebdf88aa2": "Aviseringspolicy sparad",
+  "c5e6da1618180a50": "Det gick inte att spara aviseringspolicyn",
+  "2918df4d8b89f12b": "Dreaming-konfiguration sparad",
+  "255cccf1f6324c32": "Det gick inte att spara Dreaming-konfigurationen",
+  "b41f8e63fabfde0f": "Dream-konsolidering slutförd",
+  "1ac0ae71539a1078": "Dream-konsolidering misslyckades",
+  "bc84fb91904d0a7b": "Dream-körning återställd",
+  "5d95893cb2884e91": "Det gick inte att återställa Dream-körningen",
+  "46c89dfd02325e07": "Det gick inte att avbryta timern",
+  "4d496e63ca93efd5": "Koordinatorns kretsbrytare",
+  "e4d6d1218810d803": "Timvis väckningsanvändning",
+  "271d71d5e863891b": "Aviseringspolicy",
+  "543eb7132577b2a2": "Aviseringsläge",
+  "992a997cde77e68a": "Sammandragsintervall (minuter)",
+  "3b4b1a30e498105e": "Dedupliceringsfönster (minuter)",
+  "62752358c851e048": "Aktivera tysta timmar",
+  "ffb556e74fa7f9d2": "Start för tysta timmar",
+  "1b53e2e83e2b547e": "Slut för tysta timmar",
+  "62c676b3a4b86932": "Serverns lokala tid",
+  "348972709994bfe2": "Tidszon för tysta timmar",
+  "2e2252396e5abd95": "Dreaming-konsolidering",
+  "8b2b14805ed0136a": "Aktivera automatisk Dreaming",
+  "5dfcd18a3481ec0f": "Dream-konsolideringsmodell",
+  "fd2b696701192287": "Deterministisk (utan LLM)",
+  "884ede000d5d4e6e": "Rensa Dream-konsolideringsmodell",
+  "19bb8789d76e891d": "Dream-inaktivitetsminuter",
+  "75a2e9cfc332a54d": "Minsta antal Dream-händelser",
+  "a8cde649d806b1f2": "Timers och uppföljningar",
+  "99aac8aca01d3d51": "Timertyp",
+  "cdb69f323a1a73ff": "Dream-schematyp",
+  "e389b0dd8e1f17e2": "HH:MM UTC (t.ex. 09:00)",
+  "d4419ab48cefa2b1": "Tidpunkt för timer",
+  "8f93d9c52b380226": "Timerminuter",
+  "6e28f48678a6f0e8": "Timertitel",
+  "19258abe46a4478c": "Prompttips till koordinatorn när denna timer utlöses...",
+  "0ed4e00ff5fd2e67": "Prompttips för timer",
+  "f00ff5b0eb3d16c2": "Avbrytningsnyckel för timer",
+  "7f9d0a0382bd2624": "Inspektör för händelseinkorg",
+  "1c655004699d0451": "Koordinatorns kretsbrytare",
+  "dc58d6d4ae7532d5": "Utlöst (Pausad)",
+  "1032241751c37825": "Frisk",
+  "15d70f4bfe89fb2c": "Begränsar autonoma koordinatorväckningar per rullande timme för att förhindra loopar.",
+  "822001435972ba6d": "Timbudget för väckningar",
+  "1ea18ce29d8c7bd4": [
+    "Autonoma väckningar är pausade. Nedkylning slutar",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "0916dcc7fec0d452": "Autonoma väckningar är pausade tills timfönstret kylts ned.",
+  "d5c133a053a78d0c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autonoma väckningar kvar i aktuellt fönster."
+  ],
+  "dbb4ff03c1d122cd": "Återställning rensar räknaren och bearbetar väntande inkorgshändelser.",
+  "678918d30b5f4f5f": "Återställning rensar den rullande väckningsräknaren omedelbart.",
+  "ea94ae41527b3c14": "Återställer...",
+  "9bc85e934bfed63f": "Återställ och återuppta nu",
+  "05568da37e16dab7": "Aviseringspolicy",
+  "1a5cc0dce1b7ba58": "Aviseringsläge",
+  "1b89c5d2b21994c0": "Sammandragsintervall (minuter)",
+  "c8beba7b35898dab": "Dedupliceringsfönster (minuter)",
+  "9e4a9b1b6907630f": "Tysta timmar",
+  "30ea05bfaf51a0a4": "Skjut upp icke-brådskande aviseringar tills tysta timmar är över.",
+  "8d00f45ebc1baaff": "Starttimme",
+  "443619189dc444e2": "Sluttimme",
+  "36c41d0d11bf948e": "Tidszon (valfritt)",
+  "5790f6be26474bf2": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
+  "ad10648d3923e8c1": "Spara aviseringspolicy",
+  "1f87feb7965deb92": "Dreaming-konsolidering",
+  "76d7b2b49a31ef72": "Endast manuellt",
+  "8e3c93527e6c15a0": "Sammanfattar nya episodiska anteckningar, slutförda uppgifter och artefakter till kompakt projektminne under viloperioder.",
+  "25b4cbe3dded2340": "Konsoliderar...",
+  "13341d6210633dfb": "Kör Dream nu",
+  "d129ac83b0e181d0": "Automatisk vilande Dreaming",
+  "34836f70bd614ef7": "Kör konsolidering automatiskt när projektet är inaktivt och tillräckligt många händelser samlats.",
+  "e421fe0785bfcdfc": "Konsolideringsmodell (valfritt)",
+  "c43145481d9bb8a1": "Deterministisk (inga LLM-leverantörer tillgängliga)",
+  "cbf9123a97c8f126": "Inaktivitetsfönster (minuter)",
+  "7ce5618b496baf0f": "Minsta antal slutförda händelser",
+  "0c47f73729a4c075": [
+    "Senaste Dream-körning:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "81f1bf8f79eb661e": "Inga Dream-körningar registrerade än.",
+  "a2e459dd3a830301": "Spara Dream-konfiguration",
+  "29a9d15b623f5703": "Senaste Dream-körningar",
+  "f60261c5756afafd": "Inga Dream-körningar än. Klicka på Kör Dream nu för att konsolidera projektminnet.",
+  "13eb87fed5435902": [
+    "Återställd",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f667e6055ffbc395": "Dölj diff",
+  "f5cff4c4063b51d9": "Granska diff",
+  "23ee5cf2acb21981": "Laddar revisionsdiffar...",
+  "2f8838b84b125ae6": "Revisionsögonblicksbild är inte tillgänglig för diff-förhandsvisning.",
+  "53b3e17094324bdc": "Inga textändringar.",
+  "1c585caf1e525169": "Timers och uppföljningar",
+  "79963e13b895a284": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " aktiva"
+  ],
+  "265f280b474567b4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pausade"
+  ],
+  "0c281775b6057b14": "Ny timer",
+  "bbf07cdc23e5cee3": "Schemalagd Dream",
+  "a8c29b7d1c4f42b3": "Upprepande intervall",
+  "3ef1c5a9359f6303": "Inga timers konfigurerade. Schemalägg en uppföljning, intervallkontroll eller Dream-körning.",
+  "afdc3e82bb3e1de8": "Inga timers matchar detta filter.",
+  "2543655df54b5176": "Aktiv",
+  "6e1cf7870eb5af9c": "Pausad",
+  "cf892986dbc97604": [
+    "Senast utlöst:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9e4d81431b964194": [
+    "avbryt vid: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "189f1fc1b2a569f1": "Inspektör för händelseinkorg",
+  "4d5b67d577281a73": "Inga inkorgshändelser matchar detta statusfilter.",
+  "e870218ef0950a69": [
+    "Batch-ID:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3262af29acba1a41": [
+    "Koordinatorkörning:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f07bce97b790931": [
+    "Dedupliceringsnyckel:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c58ae3a317eaf599": [
+    "Bearbetad:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe8c853b18223d06": "Återställ Dream-körning?",
+  "25222ceed84dafe9": [
+    "Detta återställer minnesfiler som ändrats av denna Dream-körning (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ") till sina tidigare revisioner."
+  ],
+  "c42833a813c7b094": "Återställ Dream-körning",
+  "33adef44f2ae3008": "Automatisering"
 }

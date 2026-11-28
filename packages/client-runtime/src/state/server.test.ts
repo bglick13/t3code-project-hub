@@ -2001,6 +2001,12 @@ describe("projectHubLive capability transitions", () => {
     outbox: [],
     recentInbox: [],
     recentDreamRuns: [],
+    circuitBreaker: {
+      wakesInWindow: 0,
+      maxWakesPerHour: 20,
+      tripped: false,
+      cooldownUntil: null,
+    },
     revision,
   });
 

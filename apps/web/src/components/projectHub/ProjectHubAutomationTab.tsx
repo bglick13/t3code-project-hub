@@ -1,0 +1,1863 @@
+import { useAtomValue } from "@effect/atom-react";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
+import {
+  isValidIanaTimezone,
+  MAX_ATTENTION_WINDOW_MINUTES,
+  type EnvironmentId,
+  type ModelSelection,
+  type ProjectDreamRun,
+  type ProjectHubAttentionMode,
+  type ProjectHubAttentionPolicy,
+  type ProjectHubDreamConfig,
+  type ProjectHubSnapshot,
+  type ProjectHubTimerKind,
+  type ProjectHubTimerSchedule,
+  type ProjectId,
+  type ProjectInboxEventStatus,
+  type ProjectMemoryRevision,
+} from "@t3tools/contracts";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import { useNavigate } from "@tanstack/react-router";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import {
+  BellIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
+  InboxIcon,
+  MoonIcon,
+  PlayIcon,
+  PlusIcon,
+  RotateCcwIcon,
+  ShieldAlertIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
+} from "lucide-react";
+import { useState } from "react";
+
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import {
+  providerInstanceEntriesFor,
+  resolveProjectDefaultProviderModelSelection,
+} from "../../providerInstances";
+import { useEnvironmentProviders } from "../../state/environments";
+import { formatEnvironmentQueryError } from "../../state/query";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
+import {
+  AlertDialog,
+  AlertDialogClose,
+  AlertDialogDescription,
+  AlertDialogFooter,
+  AlertDialogHeader,
+  AlertDialogPopup,
+  AlertDialogTitle,
+} from "../ui/alert-dialog";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { ScrollArea } from "../ui/scroll-area";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Spinner } from "../ui/spinner";
+import { Switch } from "../ui/switch";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import {
+  computeMemoryLineDiff,
+  findRevisionContent,
+  formatHourLabel,
+  formatInboxPayloadPreview,
+  type MemoryDiffLine,
+} from "./projectHubAutomationLogic";
+import {
+  dreamRunStatusBadgeVariant,
+  formatHubTimestamp,
+  formatTimerSchedule,
+  inboxStatusBadgeVariant,
+} from "./projectHubUtils";
+
+type InboxStatusFilter = "all" | ProjectInboxEventStatus;
+type TimerStatusFilter = "all" | "active" | "paused";
+type DreamScheduleKind = "interval" | "fixed_time";
+
+const INBOX_STATUS_FILTERS: ReadonlyArray<{
+  readonly value: InboxStatusFilter;
+  readonly label: string;
+}> = [
+  { value: "all", label: msg("All", { $context: "inbox event filter" }) },
+  { value: "pending", label: msg("Pending", { $context: "inbox event status" }) },
+  { value: "processing", label: msg("Processing", { $context: "inbox event status" }) },
+  { value: "completed", label: msg("Completed", { $context: "inbox event status" }) },
+  { value: "failed", label: msg("Failed", { $context: "inbox event status" }) },
+  { value: "superseded", label: msg("Superseded", { $context: "inbox event status" }) },
+];
+
+const TIMER_STATUS_FILTERS: ReadonlyArray<{
+  readonly value: TimerStatusFilter;
+  readonly label: string;
+}> = [
+  { value: "all", label: msg("All", { $context: "timer status filter" }) },
+  { value: "active", label: msg("Active", { $context: "timer status filter" }) },
+  { value: "paused", label: msg("Paused", { $context: "timer status filter" }) },
+];
+
+const ATTENTION_MODES: ReadonlyArray<{
+  readonly value: ProjectHubAttentionMode;
+  readonly label: string;
+  readonly description: string;
+}> = [
+  {
+    value: "quiet",
+    label: msg("Quiet", { $context: "Project Hub attention mode" }),
+    description: msg("Deliver urgent and attention alerts only; suppress digest rollups."),
+  },
+  {
+    value: "balanced",
+    label: msg("Balanced", { $context: "Project Hub attention mode" }),
+    description: msg("Batch digest updates on schedule while surfacing attention alerts promptly."),
+  },
+  {
+    value: "active",
+    label: msg("Active", { $context: "Project Hub attention mode" }),
+    description: msg("Proactive updates with full digest and attention notifications."),
+  },
+];
+
+const QUIET_HOURS_OPTIONS: ReadonlyArray<number> = Array.from({ length: 24 }, (_, hour) => hour);
+
+const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
+  mode: "balanced",
+  digestIntervalMinutes: 60,
+  dedupeWindowMinutes: 60,
+  quietHours: {
+    enabled: false,
+    startHour: 22,
+    endHour: 7,
+  },
+};
+
+const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
+  enabled: false,
+  modelSelection: null,
+  idleMinutes: 30,
+  minEvents: 5,
+  lastDreamAt: null,
+};
+
+interface DreamRevisionDiffEntry {
+  readonly relPath: string;
+  readonly revisionId: string;
+  readonly beforeRevision: number | null;
+  readonly afterRevision: number;
+  readonly lines: ReadonlyArray<MemoryDiffLine>;
+  readonly unavailable: boolean;
+}
+
+interface DreamDiffState {
+  readonly loading: boolean;
+  readonly error: string | null;
+  readonly entries: ReadonlyArray<DreamRevisionDiffEntry>;
+}
+
+function serializeAttentionPolicy(policy: ProjectHubAttentionPolicy): string {
+  return JSON.stringify({
+    mode: policy.mode,
+    digestIntervalMinutes: policy.digestIntervalMinutes,
+    dedupeWindowMinutes: policy.dedupeWindowMinutes ?? 60,
+    quietHours: policy.quietHours
+      ? {
+          enabled: policy.quietHours.enabled,
+          startHour: policy.quietHours.startHour,
+          endHour: policy.quietHours.endHour,
+          timezone: policy.quietHours.timezone ?? "",
+        }
+      : { enabled: false, startHour: 22, endHour: 7, timezone: "" },
+  });
+}
+
+function serializeDreamConfig(dreamConfig: ProjectHubDreamConfig): string {
+  return JSON.stringify({
+    enabled: dreamConfig.enabled,
+    modelSelection: dreamConfig.modelSelection,
+    idleMinutes: dreamConfig.idleMinutes,
+    minEvents: dreamConfig.minEvents,
+  });
+}
+
+function parseBoundedInt(raw: string, min: number, max: number): number | null {
+  const trimmed = raw.trim();
+  if (!/^\d+$/.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (!Number.isFinite(parsed) || parsed < min || parsed > max) return null;
+  return parsed;
+}
+
+export function ProjectHubAutomationTab({
+  environmentId,
+  projectId,
+  workspaceRoot,
+  snapshot,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly workspaceRoot?: string | undefined;
+  readonly snapshot: ProjectHubSnapshot;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const navigate = useNavigate();
+
+  const config = snapshot.config;
+  const breaker = snapshot.circuitBreaker;
+
+  const canUpdateConfig = useAtomValue(
+    serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
+  );
+  const canResetBreaker = useAtomValue(
+    serverEnvironment.projectHubResetCircuitBreaker.permissionAtom(environmentId),
+  );
+  const canCreateTimer = useAtomValue(
+    serverEnvironment.projectHubTimerCreate.permissionAtom(environmentId),
+  );
+  const canCancelTimer = useAtomValue(
+    serverEnvironment.projectHubTimerCancel.permissionAtom(environmentId),
+  );
+  const canTriggerDream = useAtomValue(
+    serverEnvironment.projectHubDreamTrigger.permissionAtom(environmentId),
+  );
+  const canRevertDream = useAtomValue(
+    serverEnvironment.projectHubDreamRevert.permissionAtom(environmentId),
+  );
+
+  const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig, {
+    reportFailure: false,
+  });
+  const resetCircuitBreaker = useAtomCommand(serverEnvironment.projectHubResetCircuitBreaker, {
+    reportFailure: false,
+  });
+  const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate, {
+    reportFailure: false,
+  });
+  const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel, {
+    reportFailure: false,
+  });
+  const triggerDream = useAtomCommand(serverEnvironment.projectHubDreamTrigger, {
+    reportFailure: false,
+  });
+  const revertDreamRun = useAtomCommand(serverEnvironment.projectHubDreamRevert, {
+    reportFailure: false,
+  });
+  const loadMemoryHistory = useAtomCommand(serverEnvironment.projectHubMemoryHistory, {
+    reportFailure: false,
+  });
+
+  const providersByEnvironment = useEnvironmentProviders();
+  const rawProviders = providersByEnvironment.get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
+  const providers = resolveProvidersForCwd(rawProviders, workspaceRoot ?? null);
+  const environmentSettings = useEnvironmentSettings(environmentId);
+  const providerEntries = providerInstanceEntriesFor(providers, environmentSettings, projectId);
+  const fallbackModelSelection =
+    resolveProjectDefaultProviderModelSelection(providers, environmentSettings, projectId) ??
+    (providerEntries[0]
+      ? {
+          instanceId: providerEntries[0].instanceId,
+          model: providerEntries[0].models[0]?.slug ?? "",
+        }
+      : null);
+
+  const [resettingBreaker, setResettingBreaker] = useState(false);
+
+  const serverAttention = config?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
+  const serverAttentionKey = serializeAttentionPolicy(serverAttention);
+  const [syncedAttentionKey, setSyncedAttentionKey] = useState(serverAttentionKey);
+  const [attentionMode, setAttentionMode] = useState<ProjectHubAttentionMode>(serverAttention.mode);
+  const [digestIntervalDraft, setDigestIntervalDraft] = useState(
+    String(serverAttention.digestIntervalMinutes),
+  );
+  const [dedupeWindowDraft, setDedupeWindowDraft] = useState(
+    String(serverAttention.dedupeWindowMinutes ?? 60),
+  );
+  const [quietHoursEnabled, setQuietHoursEnabled] = useState(
+    serverAttention.quietHours?.enabled ?? false,
+  );
+  const [quietStartHour, setQuietStartHour] = useState(serverAttention.quietHours?.startHour ?? 22);
+  const [quietEndHour, setQuietEndHour] = useState(serverAttention.quietHours?.endHour ?? 7);
+  const [quietTimezoneDraft, setQuietTimezoneDraft] = useState(
+    serverAttention.quietHours?.timezone ?? "",
+  );
+  const [savingAttention, setSavingAttention] = useState(false);
+
+  if (syncedAttentionKey !== serverAttentionKey) {
+    setSyncedAttentionKey(serverAttentionKey);
+    setAttentionMode(serverAttention.mode);
+    setDigestIntervalDraft(String(serverAttention.digestIntervalMinutes));
+    setDedupeWindowDraft(String(serverAttention.dedupeWindowMinutes ?? 60));
+    setQuietHoursEnabled(serverAttention.quietHours?.enabled ?? false);
+    setQuietStartHour(serverAttention.quietHours?.startHour ?? 22);
+    setQuietEndHour(serverAttention.quietHours?.endHour ?? 7);
+    setQuietTimezoneDraft(serverAttention.quietHours?.timezone ?? "");
+  }
+
+  const serverDream = config?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
+  const serverDreamKey = serializeDreamConfig(serverDream);
+  const [syncedDreamKey, setSyncedDreamKey] = useState(serverDreamKey);
+  const [dreamEnabled, setDreamEnabled] = useState(serverDream.enabled);
+  const [dreamModelSelection, setDreamModelSelection] = useState<ModelSelection | null>(
+    serverDream.modelSelection,
+  );
+  const [dreamIdleDraft, setDreamIdleDraft] = useState(String(serverDream.idleMinutes));
+  const [dreamMinEventsDraft, setDreamMinEventsDraft] = useState(String(serverDream.minEvents));
+  const [savingDreamConfig, setSavingDreamConfig] = useState(false);
+  const [triggeringDream, setTriggeringDream] = useState(false);
+  const [expandedDreamIds, setExpandedDreamIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [dreamDiffsById, setDreamDiffsById] = useState<ReadonlyMap<string, DreamDiffState>>(
+    () => new Map(),
+  );
+  const [pendingRevertRun, setPendingRevertRun] = useState<ProjectDreamRun | null>(null);
+  const [revertingDreamId, setRevertingDreamId] = useState<string | null>(null);
+
+  if (syncedDreamKey !== serverDreamKey) {
+    setSyncedDreamKey(serverDreamKey);
+    setDreamEnabled(serverDream.enabled);
+    setDreamModelSelection(serverDream.modelSelection);
+    setDreamIdleDraft(String(serverDream.idleMinutes));
+    setDreamMinEventsDraft(String(serverDream.minEvents));
+  }
+
+  const [timerFilter, setTimerFilter] = useState<TimerStatusFilter>("all");
+  const [showTimerForm, setShowTimerForm] = useState(false);
+  const [timerKind, setTimerKind] = useState<ProjectHubTimerKind>("followup");
+  const [dreamScheduleKind, setDreamScheduleKind] = useState<DreamScheduleKind>("interval");
+  const [timerTitle, setTimerTitle] = useState("");
+  const [timerPromptHint, setTimerPromptHint] = useState("");
+  const [timerMinutes, setTimerMinutes] = useState("30");
+  const [timerTimeOfDay, setTimerTimeOfDay] = useState("09:00");
+  const [timerCancelKey, setTimerCancelKey] = useState("");
+  const [creatingTimer, setCreatingTimer] = useState(false);
+  const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
+
+  const [inboxFilter, setInboxFilter] = useState<InboxStatusFilter>("all");
+  const [expandedEventIds, setExpandedEventIds] = useState<ReadonlySet<string>>(() => new Set());
+
+  const wakeRatioPercent = Math.min(
+    100,
+    Math.round((breaker.wakesInWindow / Math.max(1, breaker.maxWakesPerHour)) * 100),
+  );
+
+  const parsedDigestInterval = parseBoundedInt(
+    digestIntervalDraft,
+    1,
+    MAX_ATTENTION_WINDOW_MINUTES,
+  );
+  const parsedDedupeWindow = parseBoundedInt(dedupeWindowDraft, 1, MAX_ATTENTION_WINDOW_MINUTES);
+  const trimmedTimezone = quietTimezoneDraft.trim();
+  const timezoneValid = trimmedTimezone.length === 0 || isValidIanaTimezone(trimmedTimezone);
+  const attentionValid =
+    parsedDigestInterval !== null && parsedDedupeWindow !== null && timezoneValid;
+
+  const attentionDraftPolicy: ProjectHubAttentionPolicy | null =
+    parsedDigestInterval !== null && parsedDedupeWindow !== null && timezoneValid
+      ? {
+          mode: attentionMode,
+          digestIntervalMinutes: parsedDigestInterval,
+          dedupeWindowMinutes: parsedDedupeWindow,
+          quietHours: {
+            enabled: quietHoursEnabled,
+            startHour: quietStartHour,
+            endHour: quietEndHour,
+            ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
+          },
+        }
+      : null;
+
+  const attentionDirty =
+    attentionDraftPolicy !== null
+      ? serializeAttentionPolicy(attentionDraftPolicy) !== serverAttentionKey
+      : true;
+
+  const parsedDreamIdle = parseBoundedInt(dreamIdleDraft, 1, MAX_ATTENTION_WINDOW_MINUTES);
+  const parsedDreamMinEvents = parseBoundedInt(dreamMinEventsDraft, 1, 10_000);
+  const dreamValid = parsedDreamIdle !== null && parsedDreamMinEvents !== null;
+
+  const dreamDraftConfig: ProjectHubDreamConfig | null =
+    parsedDreamIdle !== null && parsedDreamMinEvents !== null
+      ? {
+          enabled: dreamEnabled,
+          modelSelection: dreamModelSelection,
+          idleMinutes: parsedDreamIdle,
+          minEvents: parsedDreamMinEvents,
+          lastDreamAt: serverDream.lastDreamAt,
+        }
+      : null;
+
+  const dreamDirty =
+    dreamDraftConfig !== null ? serializeDreamConfig(dreamDraftConfig) !== serverDreamKey : true;
+
+  const dreamPickerSelection = dreamModelSelection ?? fallbackModelSelection;
+  const dreamActiveProviderEntry = dreamPickerSelection
+    ? (providerEntries.find((entry) => entry.instanceId === dreamPickerSelection.instanceId) ??
+      null)
+    : null;
+  const dreamModelOptionsByInstance = dreamPickerSelection
+    ? getCustomModelOptionsByInstance(
+        environmentSettings,
+        providers,
+        dreamPickerSelection.instanceId,
+        dreamPickerSelection.model,
+      )
+    : null;
+
+  const activeTimersCount = snapshot.timers.filter((t) => t.enabled).length;
+  const pausedTimersCount = snapshot.timers.length - activeTimersCount;
+  const visibleTimers =
+    timerFilter === "all"
+      ? snapshot.timers
+      : timerFilter === "active"
+        ? snapshot.timers.filter((t) => t.enabled)
+        : snapshot.timers.filter((t) => !t.enabled);
+
+  const visibleInboxEvents =
+    inboxFilter === "all"
+      ? snapshot.recentInbox
+      : snapshot.recentInbox.filter((ev) => ev.status === inboxFilter);
+
+  const selectedAttentionModeMeta =
+    ATTENTION_MODES.find((entry) => entry.value === attentionMode) ?? ATTENTION_MODES[1]!;
+
+  const handleResetBreaker = async () => {
+    if (!canResetBreaker) return;
+    setResettingBreaker(true);
+    const result = await resetCircuitBreaker({
+      environmentId,
+      input: { projectId },
+    });
+    setResettingBreaker(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: result.value.resumedDrain
+          ? gt("Circuit breaker reset and inbox drain resumed")
+          : gt("Circuit breaker counters reset"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to reset circuit breaker"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleSaveAttentionPolicy = async () => {
+    if (!config || !canUpdateConfig || attentionDraftPolicy === null) return;
+    setSavingAttention(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        attentionPolicy: attentionDraftPolicy,
+      },
+    });
+    setSavingAttention(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Attention policy saved"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to save attention policy"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleSaveDreamConfig = async () => {
+    if (!config || !canUpdateConfig || dreamDraftConfig === null) return;
+    setSavingDreamConfig(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        dreamConfig: dreamDraftConfig,
+      },
+    });
+    setSavingDreamConfig(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Dreaming configuration saved"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to save dreaming configuration"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleTriggerDream = async () => {
+    if (!canTriggerDream) return;
+    setTriggeringDream(true);
+    const result = await triggerDream({
+      environmentId,
+      input: {
+        projectId,
+        reason: "Manual Dream trigger from Automation tab",
+      },
+    });
+    setTriggeringDream(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Dream consolidation completed"),
+        description: result.value.summary,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Dream consolidation failed"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleToggleDreamDiff = async (run: ProjectDreamRun) => {
+    const isExpanded = expandedDreamIds.has(run.id);
+    if (isExpanded) {
+      setExpandedDreamIds((prev) => {
+        const next = new Set(prev);
+        next.delete(run.id);
+        return next;
+      });
+      return;
+    }
+
+    setExpandedDreamIds((prev) => {
+      const next = new Set(prev);
+      next.add(run.id);
+      return next;
+    });
+
+    const cached = dreamDiffsById.get(run.id);
+    if (cached && !cached.loading && cached.error === null) {
+      return;
+    }
+
+    setDreamDiffsById((prev) => {
+      const next = new Map(prev);
+      next.set(run.id, { loading: true, error: null, entries: [] });
+      return next;
+    });
+
+    const uniquePaths = Array.from(new Set(run.revisions.map((rev) => rev.relPath)));
+    const historyByPath = new Map<string, ReadonlyArray<ProjectMemoryRevision>>();
+    let firstError: string | null = null;
+
+    for (const relPath of uniquePaths) {
+      const historyResult = await loadMemoryHistory({
+        environmentId,
+        input: { projectId, relPath, limit: 50 },
+      });
+      if (historyResult._tag === "Success") {
+        historyByPath.set(relPath, historyResult.value.revisions);
+      } else if (firstError === null) {
+        firstError = formatEnvironmentQueryError(historyResult.cause, resolveMessage);
+      }
+    }
+
+    const entries: Array<DreamRevisionDiffEntry> = run.revisions.map((rev) => {
+      const history = historyByPath.get(rev.relPath);
+      if (history === undefined) {
+        return {
+          relPath: rev.relPath,
+          revisionId: rev.revisionId,
+          beforeRevision: rev.beforeRevision,
+          afterRevision: rev.afterRevision,
+          lines: [],
+          unavailable: true,
+        };
+      }
+      const afterContent = findRevisionContent(history, rev.afterRevision, rev.revisionId);
+      if (afterContent === null) {
+        return {
+          relPath: rev.relPath,
+          revisionId: rev.revisionId,
+          beforeRevision: rev.beforeRevision,
+          afterRevision: rev.afterRevision,
+          lines: [],
+          unavailable: true,
+        };
+      }
+      const beforeContent =
+        rev.beforeRevision === null
+          ? null
+          : findRevisionContent(history, rev.beforeRevision, rev.beforeRevisionId);
+      return {
+        relPath: rev.relPath,
+        revisionId: rev.revisionId,
+        beforeRevision: rev.beforeRevision,
+        afterRevision: rev.afterRevision,
+        lines: computeMemoryLineDiff(beforeContent, afterContent),
+        unavailable: false,
+      };
+    });
+
+    setDreamDiffsById((prev) => {
+      const next = new Map(prev);
+      next.set(run.id, {
+        loading: false,
+        error: entries.every((entry) => entry.unavailable) ? firstError : null,
+        entries,
+      });
+      return next;
+    });
+  };
+
+  const handleConfirmRevertDream = async () => {
+    if (!pendingRevertRun || !canRevertDream) return;
+    const runId = pendingRevertRun.id;
+    setRevertingDreamId(runId);
+    const result = await revertDreamRun({
+      environmentId,
+      input: {
+        projectId,
+        dreamRunId: runId,
+        reason: "Reverted from Automation Inspector UI",
+      },
+    });
+    setRevertingDreamId(null);
+    setPendingRevertRun(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Dream run reverted"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to revert dream run"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleCreateTimer = async () => {
+    if (!canCreateTimer) return;
+    const trimmedTitle = timerTitle.trim();
+    if (!trimmedTitle) {
+      toastManager.add({ type: "error", title: gt("Enter a timer title") });
+      return;
+    }
+
+    const parsedMinutes = Math.max(1, Number.parseInt(timerMinutes, 10) || 15);
+    const usesFixedTime =
+      timerKind === "fixed_time" || (timerKind === "dream" && dreamScheduleKind === "fixed_time");
+    let schedule: ProjectHubTimerSchedule;
+    if (timerKind === "followup") {
+      schedule = {
+        type: "once",
+        runAt: new Date(Date.now() + parsedMinutes * 60_000).toISOString(),
+      };
+    } else if (usesFixedTime) {
+      schedule = {
+        type: "fixed_time",
+        timeOfDay: timerTimeOfDay.trim() || "09:00",
+      };
+    } else {
+      schedule = {
+        type: "interval",
+        everyMs: parsedMinutes * 60_000,
+      };
+    }
+
+    setCreatingTimer(true);
+    const result = await createTimer({
+      environmentId,
+      input: {
+        projectId,
+        kind: timerKind,
+        title: trimmedTitle,
+        promptHint: timerPromptHint.trim(),
+        schedule,
+        ...(timerCancelKey.trim() ? { cancelOnEventKey: timerCancelKey.trim() } : {}),
+      },
+    });
+    setCreatingTimer(false);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Timer scheduled") });
+      setTimerTitle("");
+      setTimerPromptHint("");
+      setTimerCancelKey("");
+      setShowTimerForm(false);
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to schedule timer"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleCancelTimer = async (timerId: string) => {
+    if (!canCancelTimer) return;
+    setBusyTimerId(timerId);
+    const result = await cancelTimer({
+      environmentId,
+      input: { projectId, timerId },
+    });
+    setBusyTimerId(null);
+    if (result._tag === "Success") {
+      toastManager.add({ type: "success", title: gt("Timer canceled") });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to cancel timer"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleToggleEventExpanded = (eventId: string) => {
+    setExpandedEventIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(eventId)) {
+        next.delete(eventId);
+      } else {
+        next.add(eventId);
+      }
+      return next;
+    });
+  };
+
+  const timerUsesFixedTime =
+    timerKind === "fixed_time" || (timerKind === "dream" && dreamScheduleKind === "fixed_time");
+
+  return (
+    <ScrollArea className="min-h-0 flex-1">
+      <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+        <div className="grid grid-cols-1 gap-6 xl:grid-cols-2">
+          {/* Circuit Breaker Card */}
+          <section
+            aria-label={gt("Coordinator Circuit Breaker")}
+            data-automation-section="circuit-breaker"
+            className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4"
+          >
+            <div className="flex flex-col gap-3">
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  {breaker.tripped ? (
+                    <ShieldAlertIcon className="size-4 text-destructive-foreground" />
+                  ) : (
+                    <ShieldCheckIcon className="size-4 text-muted-foreground" />
+                  )}
+                  <h2 className="text-sm font-semibold text-foreground">
+                    <T>Coordinator Circuit Breaker</T>
+                  </h2>
+                </div>
+                <Badge variant={breaker.tripped ? "destructive" : "success"} size="sm">
+                  {breaker.tripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
+                </Badge>
+              </div>
+
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Caps autonomous coordinator wakeups per rolling hour to prevent runaway loops.
+                </T>
+              </p>
+
+              <div className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-background p-3">
+                <div className="flex items-center justify-between gap-2 text-xs">
+                  <span className="text-muted-foreground">
+                    <T>Hourly wakeup budget</T>
+                  </span>
+                  <span className="font-mono font-medium tabular-nums text-foreground">
+                    {breaker.wakesInWindow} / {breaker.maxWakesPerHour}
+                  </span>
+                </div>
+                <div
+                  className="h-1.5 w-full overflow-hidden rounded-full bg-muted"
+                  role="progressbar"
+                  aria-label={gt("Hourly wakeup usage")}
+                  aria-valuenow={breaker.wakesInWindow}
+                  aria-valuemin={0}
+                  aria-valuemax={breaker.maxWakesPerHour}
+                >
+                  <div
+                    className={
+                      breaker.tripped
+                        ? "h-full rounded-full bg-destructive transition-[width]"
+                        : wakeRatioPercent >= 75
+                          ? "h-full rounded-full bg-warning transition-[width]"
+                          : "h-full rounded-full bg-primary transition-[width]"
+                    }
+                    style={{ width: `${wakeRatioPercent}%` }}
+                  />
+                </div>
+                {breaker.tripped ? (
+                  <p className="pt-1 text-xs text-destructive-foreground">
+                    {breaker.cooldownUntil ? (
+                      <T>
+                        Autonomous wakeups are paused. Cooldown ends{" "}
+                        <Var>{formatHubTimestamp(breaker.cooldownUntil, resolveMessage)}</Var>.
+                      </T>
+                    ) : (
+                      <T>Autonomous wakeups are paused until the hourly window cools down.</T>
+                    )}
+                  </p>
+                ) : (
+                  <p className="pt-1 text-xs text-muted-foreground">
+                    <T>
+                      <Var>{Math.max(0, breaker.maxWakesPerHour - breaker.wakesInWindow)}</Var>{" "}
+                      autonomous wakes remaining in the current window.
+                    </T>
+                  </p>
+                )}
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
+              <span className="text-xs text-muted-foreground">
+                {breaker.tripped ? (
+                  <T>Reset clears the window counter and drains pending inbox events.</T>
+                ) : (
+                  <T>Reset clears the rolling wakeup counter immediately.</T>
+                )}
+              </span>
+              <Button
+                size="sm"
+                variant={breaker.tripped ? "default" : "outline"}
+                disabled={
+                  resettingBreaker ||
+                  !canResetBreaker ||
+                  config === null ||
+                  (!breaker.tripped && breaker.wakesInWindow === 0)
+                }
+                onClick={() => void handleResetBreaker()}
+              >
+                <RotateCcwIcon />
+                {resettingBreaker ? <T>Resetting...</T> : <T>Reset & Resume Now</T>}
+              </Button>
+            </div>
+          </section>
+
+          {/* Attention Policy Card */}
+          <section
+            aria-label={gt("Attention Policy")}
+            data-automation-section="attention-policy"
+            className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4"
+          >
+            <div className="flex flex-col gap-3">
+              <div className="flex items-center gap-2">
+                <BellIcon className="size-4 text-muted-foreground" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  <T>Attention Policy</T>
+                </h2>
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="automation-attention-mode"
+                  className="text-xs font-medium text-foreground"
+                >
+                  <T>Notification Mode</T>
+                </label>
+                <Select
+                  value={attentionMode}
+                  onValueChange={(value) => {
+                    if (value === "quiet" || value === "balanced" || value === "active") {
+                      setAttentionMode(value);
+                    }
+                  }}
+                  disabled={!canUpdateConfig || config === null}
+                >
+                  <SelectTrigger
+                    id="automation-attention-mode"
+                    size="sm"
+                    aria-label={gt("Attention mode")}
+                  >
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    {ATTENTION_MODES.map((entry) => (
+                      <SelectItem key={entry.value} value={entry.value}>
+                        {resolveMessage(entry.label)}
+                      </SelectItem>
+                    ))}
+                  </SelectPopup>
+                </Select>
+                <p className="text-xs text-muted-foreground">
+                  {resolveMessage(selectedAttentionModeMeta.description)}
+                </p>
+              </div>
+
+              <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="automation-digest-interval"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    <T>Digest interval (minutes)</T>
+                  </label>
+                  <Input
+                    id="automation-digest-interval"
+                    size="sm"
+                    type="number"
+                    min={1}
+                    max={MAX_ATTENTION_WINDOW_MINUTES}
+                    value={digestIntervalDraft}
+                    disabled={!canUpdateConfig || config === null}
+                    onChange={(event) => setDigestIntervalDraft(event.target.value)}
+                    aria-label={gt("Digest interval minutes")}
+                  />
+                </div>
+                <div className="flex flex-col gap-1">
+                  <label
+                    htmlFor="automation-dedupe-window"
+                    className="text-xs font-medium text-foreground"
+                  >
+                    <T>Dedupe window (minutes)</T>
+                  </label>
+                  <Input
+                    id="automation-dedupe-window"
+                    size="sm"
+                    type="number"
+                    min={1}
+                    max={MAX_ATTENTION_WINDOW_MINUTES}
+                    value={dedupeWindowDraft}
+                    disabled={!canUpdateConfig || config === null}
+                    onChange={(event) => setDedupeWindowDraft(event.target.value)}
+                    aria-label={gt("Dedupe window minutes")}
+                  />
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background p-3">
+                <div className="flex items-center justify-between gap-2">
+                  <div className="flex flex-col gap-0.5">
+                    <span className="text-xs font-medium text-foreground">
+                      <T>Quiet hours</T>
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      <T>Defer non-urgent alerts until quiet hours end.</T>
+                    </span>
+                  </div>
+                  <Switch
+                    checked={quietHoursEnabled}
+                    disabled={!canUpdateConfig || config === null}
+                    onCheckedChange={(checked) => setQuietHoursEnabled(Boolean(checked))}
+                    aria-label={gt("Enable quiet hours")}
+                  />
+                </div>
+
+                {quietHoursEnabled ? (
+                  <div className="grid grid-cols-1 gap-2.5 pt-1 sm:grid-cols-3">
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">
+                        <T>Start hour</T>
+                      </span>
+                      <Select
+                        value={String(quietStartHour)}
+                        onValueChange={(value) => {
+                          if (value !== null) setQuietStartHour(Number.parseInt(value, 10));
+                        }}
+                        disabled={!canUpdateConfig || config === null}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt("Quiet hours start")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {QUIET_HOURS_OPTIONS.map((hour) => (
+                            <SelectItem key={hour} value={String(hour)}>
+                              {formatHourLabel(hour)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">
+                        <T>End hour</T>
+                      </span>
+                      <Select
+                        value={String(quietEndHour)}
+                        onValueChange={(value) => {
+                          if (value !== null) setQuietEndHour(Number.parseInt(value, 10));
+                        }}
+                        disabled={!canUpdateConfig || config === null}
+                      >
+                        <SelectTrigger size="sm" aria-label={gt("Quiet hours end")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {QUIET_HOURS_OPTIONS.map((hour) => (
+                            <SelectItem key={hour} value={String(hour)}>
+                              {formatHourLabel(hour)}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                    <div className="flex flex-col gap-1">
+                      <span className="text-xs text-muted-foreground">
+                        <T>Timezone (optional)</T>
+                      </span>
+                      <Input
+                        size="sm"
+                        value={quietTimezoneDraft}
+                        disabled={!canUpdateConfig || config === null}
+                        onChange={(event) => setQuietTimezoneDraft(event.target.value)}
+                        placeholder={gt("Server local")}
+                        aria-label={gt("Quiet hours timezone")}
+                      />
+                    </div>
+                  </div>
+                ) : null}
+                {!timezoneValid ? (
+                  <p className="text-xs text-destructive-foreground">
+                    <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                  </p>
+                ) : null}
+              </div>
+            </div>
+
+            <div className="flex justify-end border-t border-border/60 pt-3">
+              <Button
+                size="sm"
+                disabled={
+                  !attentionDirty ||
+                  !attentionValid ||
+                  savingAttention ||
+                  !canUpdateConfig ||
+                  config === null
+                }
+                onClick={() => void handleSaveAttentionPolicy()}
+              >
+                {savingAttention ? <T>Saving...</T> : <T>Save Attention Policy</T>}
+              </Button>
+            </div>
+          </section>
+        </div>
+
+        {/* Dreaming Config & History Section */}
+        <section
+          aria-label={gt("Dreaming Consolidation")}
+          data-automation-section="dreaming"
+          className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-col gap-0.5">
+              <div className="flex items-center gap-2">
+                <MoonIcon className="size-4 text-muted-foreground" />
+                <h2 className="text-sm font-semibold text-foreground">
+                  <T>Dreaming Consolidation</T>
+                </h2>
+                <Badge variant={serverDream.enabled ? "success" : "secondary"} size="sm">
+                  {serverDream.enabled ? <T>Enabled</T> : <T>Manual only</T>}
+                </Badge>
+              </div>
+              <p className="text-xs text-muted-foreground">
+                <T>
+                  Distills recent episodic notes, completed tasks, and artifacts into compact
+                  project memory during idle windows.
+                </T>
+              </p>
+            </div>
+
+            <Button
+              size="sm"
+              variant="outline"
+              disabled={triggeringDream || !canTriggerDream || config === null}
+              onClick={() => void handleTriggerDream()}
+            >
+              {triggeringDream ? <Spinner size="xs" /> : <PlayIcon />}
+              {triggeringDream ? <T>Dreaming...</T> : <T>Dream Now</T>}
+            </Button>
+          </div>
+
+          <div className="flex flex-col gap-3 rounded-md border border-border/70 bg-background p-3.5">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  <T>Automatic idle dreaming</T>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  <T>
+                    Run consolidation automatically when the project is idle and enough events have
+                    accumulated.
+                  </T>
+                </span>
+              </div>
+              <Switch
+                checked={dreamEnabled}
+                disabled={!canUpdateConfig || config === null}
+                onCheckedChange={(checked) => setDreamEnabled(Boolean(checked))}
+                aria-label={gt("Enable automatic dreaming")}
+              />
+            </div>
+
+            <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
+              <div className="flex flex-col gap-1">
+                <span className="text-xs font-medium text-foreground">
+                  <T>Consolidation model (optional)</T>
+                </span>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {dreamPickerSelection && dreamModelOptionsByInstance ? (
+                    <>
+                      <ProviderModelPicker
+                        environmentId={environmentId}
+                        workspaceCwd={workspaceRoot ?? null}
+                        activeInstanceId={dreamPickerSelection.instanceId}
+                        model={dreamPickerSelection.model}
+                        lockedProvider={null}
+                        instanceEntries={providerEntries}
+                        modelOptionsByInstance={dreamModelOptionsByInstance}
+                        isComposerOwned={false}
+                        disabled={!canUpdateConfig || config === null}
+                        triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                        triggerAriaLabel={gt("Dream consolidation model")}
+                        {...(dreamModelSelection === null
+                          ? {
+                              triggerLabel: gt("Deterministic (no LLM)", {
+                                $context: "dream model unset",
+                              }),
+                            }
+                          : {})}
+                        onOpenProviderSetup={(instanceId) => {
+                          void navigate({
+                            to: "/settings/providers",
+                            search: { environmentId, instanceId },
+                          });
+                        }}
+                        onInstanceModelChange={(instanceId, model) => {
+                          const nextSelection = pickModelSelection(
+                            dreamModelSelection,
+                            instanceId,
+                            model,
+                          );
+                          setDreamModelSelection(nextSelection);
+                        }}
+                      />
+                      {dreamModelSelection !== null && dreamActiveProviderEntry !== null ? (
+                        <TraitsPicker
+                          provider={dreamActiveProviderEntry.driverKind}
+                          instanceId={dreamModelSelection.instanceId}
+                          models={dreamActiveProviderEntry.models}
+                          model={dreamModelSelection.model}
+                          modelOptions={dreamModelSelection.options ?? []}
+                          allowPromptInjectedEffort={false}
+                          disabled={!canUpdateConfig || config === null}
+                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                          onModelOptionsChange={(options) =>
+                            setDreamModelSelection(
+                              createModelSelection(
+                                dreamModelSelection.instanceId,
+                                dreamModelSelection.model,
+                                options,
+                              ),
+                            )
+                          }
+                        />
+                      ) : null}
+                      {dreamModelSelection !== null ? (
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={!canUpdateConfig || config === null}
+                          aria-label={gt("Clear dream consolidation model")}
+                          onClick={() => setDreamModelSelection(null)}
+                        >
+                          <RotateCcwIcon />
+                          <T context="clear model override">Clear</T>
+                        </Button>
+                      ) : null}
+                    </>
+                  ) : (
+                    <span className="text-xs text-muted-foreground">
+                      <T>Deterministic (no LLM providers available)</T>
+                    </span>
+                  )}
+                </div>
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="automation-dream-idle-minutes"
+                  className="text-xs font-medium text-foreground"
+                >
+                  <T>Idle window (minutes)</T>
+                </label>
+                <Input
+                  id="automation-dream-idle-minutes"
+                  size="sm"
+                  type="number"
+                  min={1}
+                  max={MAX_ATTENTION_WINDOW_MINUTES}
+                  value={dreamIdleDraft}
+                  disabled={!canUpdateConfig || config === null}
+                  onChange={(event) => setDreamIdleDraft(event.target.value)}
+                  aria-label={gt("Dream idle minutes")}
+                />
+              </div>
+
+              <div className="flex flex-col gap-1">
+                <label
+                  htmlFor="automation-dream-min-events"
+                  className="text-xs font-medium text-foreground"
+                >
+                  <T>Minimum completed events</T>
+                </label>
+                <Input
+                  id="automation-dream-min-events"
+                  size="sm"
+                  type="number"
+                  min={1}
+                  max={10000}
+                  value={dreamMinEventsDraft}
+                  disabled={!canUpdateConfig || config === null}
+                  onChange={(event) => setDreamMinEventsDraft(event.target.value)}
+                  aria-label={gt("Dream minimum events")}
+                />
+              </div>
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+              <span className="text-xs text-muted-foreground">
+                {serverDream.lastDreamAt ? (
+                  <T>
+                    Last dream run:{" "}
+                    <Var>{formatHubTimestamp(serverDream.lastDreamAt, resolveMessage)}</Var>
+                  </T>
+                ) : (
+                  <T>No dream runs recorded yet.</T>
+                )}
+              </span>
+              <Button
+                size="sm"
+                disabled={
+                  !dreamDirty ||
+                  !dreamValid ||
+                  savingDreamConfig ||
+                  !canUpdateConfig ||
+                  config === null
+                }
+                onClick={() => void handleSaveDreamConfig()}
+              >
+                {savingDreamConfig ? <T>Saving...</T> : <T>Save Dream Config</T>}
+              </Button>
+            </div>
+          </div>
+
+          {/* Recent Dream Runs Log */}
+          <div className="flex flex-col gap-2">
+            <div className="flex items-center gap-2">
+              <h3 className="text-xs font-semibold text-foreground">
+                <T>Recent Dream Runs</T>
+              </h3>
+              <Badge variant="secondary" size="sm">
+                {snapshot.recentDreamRuns.length}
+              </Badge>
+            </div>
+
+            {snapshot.recentDreamRuns.length === 0 ? (
+              <p className="py-4 text-center text-xs text-muted-foreground">
+                <T>No dream runs yet. Click Dream Now to consolidate project memory.</T>
+              </p>
+            ) : (
+              <div className="flex flex-col gap-2">
+                {snapshot.recentDreamRuns.map((run) => {
+                  const isExpanded = expandedDreamIds.has(run.id);
+                  const diffState = dreamDiffsById.get(run.id);
+                  const canRevertRun =
+                    run.status === "completed" &&
+                    (run.revisions.length > 0 || run.changedPaths.length > 0);
+                  return (
+                    <div
+                      key={run.id}
+                      data-dream-run-id={run.id}
+                      className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3"
+                    >
+                      <div className="flex flex-wrap items-start justify-between gap-2">
+                        <div className="flex min-w-0 flex-1 flex-col gap-1">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant={dreamRunStatusBadgeVariant(run.status)} size="sm">
+                              {run.status}
+                            </Badge>
+                            <Badge variant="outline" size="sm">
+                              {run.trigger}
+                            </Badge>
+                            {run.modelSelection ? (
+                              <Badge variant="secondary" size="sm">
+                                {run.modelSelection.model}
+                              </Badge>
+                            ) : null}
+                            <span className="text-xs text-muted-foreground">
+                              {formatHubTimestamp(run.startedAt, resolveMessage)}
+                            </span>
+                            {run.revertedAt ? (
+                              <span className="text-xs text-muted-foreground">
+                                <T>
+                                  Reverted{" "}
+                                  <Var>{formatHubTimestamp(run.revertedAt, resolveMessage)}</Var>
+                                </T>
+                              </span>
+                            ) : null}
+                          </div>
+                          {run.summary ? (
+                            <p className="text-xs text-foreground">{run.summary}</p>
+                          ) : null}
+                          {run.errorMessage ? (
+                            <p className="text-xs text-destructive-foreground">
+                              {run.errorMessage}
+                            </p>
+                          ) : null}
+                          {run.changedPaths.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              {run.changedPaths.map((relPath) => (
+                                <Badge key={relPath} variant="outline" size="sm">
+                                  {relPath}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : null}
+                        </div>
+
+                        <div className="flex shrink-0 items-center gap-1.5">
+                          {run.revisions.length > 0 ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              onClick={() => void handleToggleDreamDiff(run)}
+                            >
+                              {isExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                              {isExpanded ? <T>Hide Diff</T> : <T>Inspect Diff</T>}
+                            </Button>
+                          ) : null}
+                          {canRevertRun ? (
+                            <Button
+                              size="xs"
+                              variant="ghost-destructive"
+                              disabled={!canRevertDream || revertingDreamId === run.id}
+                              onClick={() => setPendingRevertRun(run)}
+                            >
+                              <RotateCcwIcon />
+                              <T>Revert</T>
+                            </Button>
+                          ) : null}
+                        </div>
+                      </div>
+
+                      {isExpanded ? (
+                        <div className="flex flex-col gap-2 border-t border-border/60 pt-2.5">
+                          {diffState === undefined || diffState.loading ? (
+                            <div className="flex items-center gap-2 py-2 text-xs text-muted-foreground">
+                              <Spinner size="xs" />
+                              <T>Loading revision diffs...</T>
+                            </div>
+                          ) : diffState.error ? (
+                            <p className="text-xs text-destructive-foreground">{diffState.error}</p>
+                          ) : (
+                            diffState.entries.map((entry) => (
+                              <div
+                                key={`${entry.relPath}:${entry.revisionId}`}
+                                className="flex flex-col gap-1 rounded border border-border/70 bg-card/60 p-2.5"
+                              >
+                                <div className="flex flex-wrap items-center justify-between gap-2">
+                                  <span className="font-mono text-xs font-medium text-foreground">
+                                    {entry.relPath}
+                                  </span>
+                                  <Badge variant="outline" size="sm">
+                                    {entry.beforeRevision !== null
+                                      ? `r${entry.beforeRevision} → r${entry.afterRevision}`
+                                      : `r${entry.afterRevision}`}
+                                  </Badge>
+                                </div>
+                                {entry.unavailable ? (
+                                  <p className="text-xs text-muted-foreground">
+                                    <T>Revision snapshot unavailable for diff preview.</T>
+                                  </p>
+                                ) : entry.lines.length === 0 ? (
+                                  <p className="text-xs text-muted-foreground">
+                                    <T>No textual changes.</T>
+                                  </p>
+                                ) : (
+                                  <pre className="max-h-56 overflow-auto rounded bg-background p-2 font-mono text-2xs leading-relaxed">
+                                    {entry.lines.map((line) => (
+                                      <div
+                                        key={line.id}
+                                        className={
+                                          line.kind === "added"
+                                            ? "bg-success/12 text-foreground"
+                                            : line.kind === "removed"
+                                              ? "bg-destructive/12 text-destructive-foreground"
+                                              : "text-muted-foreground"
+                                        }
+                                      >
+                                        {line.kind === "added"
+                                          ? `+ ${line.text}`
+                                          : line.kind === "removed"
+                                            ? `- ${line.text}`
+                                            : `  ${line.text}`}
+                                      </div>
+                                    ))}
+                                  </pre>
+                                )}
+                              </div>
+                            ))
+                          )}
+                        </div>
+                      ) : null}
+                    </div>
+                  );
+                })}
+              </div>
+            )}
+          </div>
+        </section>
+
+        {/* Timers & Follow-Ups Manager */}
+        <section
+          aria-label={gt("Timers & Follow-Ups")}
+          data-automation-section="timers"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              <ClockIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Timers & Follow-Ups</T>
+              </h2>
+              <Badge variant="info" size="sm">
+                <T>
+                  <Var>{activeTimersCount}</Var> active
+                </T>
+              </Badge>
+              {pausedTimersCount > 0 ? (
+                <Badge variant="secondary" size="sm">
+                  <T>
+                    <Var>{pausedTimersCount}</Var> paused
+                  </T>
+                </Badge>
+              ) : null}
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1.5">
+              {TIMER_STATUS_FILTERS.map((filter) => (
+                <Button
+                  key={filter.value}
+                  size="micro"
+                  variant={timerFilter === filter.value ? "secondary" : "ghost"}
+                  onClick={() => setTimerFilter(filter.value)}
+                >
+                  {resolveMessage(filter.label)}
+                </Button>
+              ))}
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={!canCreateTimer || config === null}
+                onClick={() => setShowTimerForm((prev) => !prev)}
+              >
+                <PlusIcon />
+                {showTimerForm ? <T>Close</T> : <T>New Timer</T>}
+              </Button>
+            </div>
+          </div>
+
+          {showTimerForm ? (
+            <div className="flex flex-col gap-2.5 rounded-md border border-border bg-background p-3.5">
+              <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                <Select
+                  value={timerKind}
+                  onValueChange={(value) => {
+                    if (
+                      value === "followup" ||
+                      value === "interval" ||
+                      value === "fixed_time" ||
+                      value === "dream"
+                    ) {
+                      setTimerKind(value);
+                    }
+                  }}
+                >
+                  <SelectTrigger size="sm" aria-label={gt("Timer kind")}>
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectPopup>
+                    <SelectItem value="followup">
+                      <T>One-shot Follow-up</T>
+                    </SelectItem>
+                    <SelectItem value="interval">
+                      <T>Interval Timer</T>
+                    </SelectItem>
+                    <SelectItem value="fixed_time">
+                      <T>Daily Fixed Time</T>
+                    </SelectItem>
+                    <SelectItem value="dream">
+                      <T>Scheduled Dream</T>
+                    </SelectItem>
+                  </SelectPopup>
+                </Select>
+
+                {timerKind === "dream" ? (
+                  <Select
+                    value={dreamScheduleKind}
+                    onValueChange={(value) => {
+                      if (value === "interval" || value === "fixed_time") {
+                        setDreamScheduleKind(value);
+                      }
+                    }}
+                  >
+                    <SelectTrigger size="sm" aria-label={gt("Dream schedule type")}>
+                      <SelectValue />
+                    </SelectTrigger>
+                    <SelectPopup>
+                      <SelectItem value="interval">
+                        <T>Repeating Interval</T>
+                      </SelectItem>
+                      <SelectItem value="fixed_time">
+                        <T>Daily Fixed Time</T>
+                      </SelectItem>
+                    </SelectPopup>
+                  </Select>
+                ) : null}
+
+                {timerUsesFixedTime ? (
+                  <Input
+                    size="sm"
+                    value={timerTimeOfDay}
+                    onChange={(event) => setTimerTimeOfDay(event.target.value)}
+                    placeholder={gt("HH:MM UTC (e.g. 09:00)")}
+                    aria-label={gt("Timer time of day")}
+                  />
+                ) : (
+                  <Input
+                    size="sm"
+                    type="number"
+                    min={1}
+                    value={timerMinutes}
+                    onChange={(event) => setTimerMinutes(event.target.value)}
+                    placeholder={
+                      timerKind === "followup" ? gt("Delay (minutes)") : gt("Every (minutes)")
+                    }
+                    aria-label={gt("Timer minutes")}
+                  />
+                )}
+              </div>
+
+              <Input
+                size="sm"
+                value={timerTitle}
+                onChange={(event) => setTimerTitle(event.target.value)}
+                placeholder={gt("Timer title (e.g. Check CI status)")}
+                aria-label={gt("Timer title")}
+              />
+              <Textarea
+                rows={2}
+                size="sm"
+                value={timerPromptHint}
+                onChange={(event) => setTimerPromptHint(event.target.value)}
+                placeholder={gt("Prompt hint for the coordinator when this timer fires...")}
+                aria-label={gt("Timer prompt hint")}
+              />
+              <Input
+                size="sm"
+                value={timerCancelKey}
+                onChange={(event) => setTimerCancelKey(event.target.value)}
+                placeholder={gt("Optional cancel-on-event key")}
+                aria-label={gt("Timer cancel key")}
+              />
+              <div className="flex justify-end gap-2">
+                <Button size="xs" variant="ghost" onClick={() => setShowTimerForm(false)}>
+                  <T>Cancel</T>
+                </Button>
+                <Button
+                  size="xs"
+                  disabled={creatingTimer || !timerTitle.trim() || !canCreateTimer}
+                  onClick={() => void handleCreateTimer()}
+                >
+                  {creatingTimer ? <T>Scheduling...</T> : <T>Schedule Timer</T>}
+                </Button>
+              </div>
+            </div>
+          ) : null}
+
+          {visibleTimers.length === 0 ? (
+            <p className="py-4 text-center text-xs text-muted-foreground">
+              {snapshot.timers.length === 0 ? (
+                <T>No timers configured. Schedule a follow-up, interval check, or dream run.</T>
+              ) : (
+                <T>No timers match this filter.</T>
+              )}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {visibleTimers.map((timer) => (
+                <div
+                  key={timer.id}
+                  data-timer-id={timer.id}
+                  className="flex items-start justify-between gap-2 rounded-md border border-border/70 bg-background p-3"
+                >
+                  <div className="flex min-w-0 flex-1 flex-col gap-1">
+                    <div className="flex flex-wrap items-center gap-1.5">
+                      <Badge variant={timer.enabled ? "info" : "secondary"} size="sm">
+                        {timer.kind}
+                      </Badge>
+                      <Badge variant={timer.enabled ? "success" : "outline"} size="sm">
+                        {timer.enabled ? <T>Active</T> : <T>Paused</T>}
+                      </Badge>
+                      <span className="truncate text-sm font-medium text-foreground">
+                        {timer.title}
+                      </span>
+                    </div>
+                    {timer.promptHint ? (
+                      <p className="text-xs text-muted-foreground">{timer.promptHint}</p>
+                    ) : null}
+                    <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                      <span>{formatTimerSchedule(timer.schedule, resolveMessage)}</span>
+                      {timer.nextFireAt && timer.enabled ? (
+                        <span>
+                          <T>
+                            Next: <Var>{formatHubTimestamp(timer.nextFireAt, resolveMessage)}</Var>
+                          </T>
+                        </span>
+                      ) : null}
+                      {timer.lastFiredAt ? (
+                        <span>
+                          <T>
+                            Last fired:{" "}
+                            <Var>{formatHubTimestamp(timer.lastFiredAt, resolveMessage)}</Var>
+                          </T>
+                        </span>
+                      ) : null}
+                      {timer.cancelOnEventKey ? (
+                        <Badge variant="outline" size="sm">
+                          <T>
+                            cancel on: <Var>{timer.cancelOnEventKey}</Var>
+                          </T>
+                        </Badge>
+                      ) : null}
+                    </div>
+                  </div>
+                  {timer.enabled ? (
+                    <Button
+                      size="icon-xs"
+                      variant="ghost-destructive"
+                      aria-label={gt("Cancel timer {title}", { title: timer.title })}
+                      disabled={busyTimerId === timer.id || !canCancelTimer}
+                      onClick={() => void handleCancelTimer(timer.id)}
+                    >
+                      <Trash2Icon />
+                    </Button>
+                  ) : null}
+                </div>
+              ))}
+            </div>
+          )}
+        </section>
+
+        {/* Event Inbox Inspector */}
+        <section
+          aria-label={gt("Event Inbox Inspector")}
+          data-automation-section="inbox"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <InboxIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Event Inbox Inspector</T>
+              </h2>
+              <Badge variant="secondary" size="sm">
+                {snapshot.recentInbox.length}
+              </Badge>
+            </div>
+
+            <div className="flex flex-wrap items-center gap-1">
+              {INBOX_STATUS_FILTERS.map((filter) => {
+                const count =
+                  filter.value === "all"
+                    ? snapshot.recentInbox.length
+                    : snapshot.recentInbox.filter((ev) => ev.status === filter.value).length;
+                return (
+                  <Button
+                    key={filter.value}
+                    size="micro"
+                    variant={inboxFilter === filter.value ? "secondary" : "ghost"}
+                    onClick={() => setInboxFilter(filter.value)}
+                  >
+                    {resolveMessage(filter.label)} ({count})
+                  </Button>
+                );
+              })}
+            </div>
+          </div>
+
+          {visibleInboxEvents.length === 0 ? (
+            <p className="py-6 text-center text-xs text-muted-foreground">
+              {snapshot.recentInbox.length === 0 ? (
+                <T>No inbox events recorded yet.</T>
+              ) : (
+                <T>No inbox events match this status filter.</T>
+              )}
+            </p>
+          ) : (
+            <div className="flex flex-col gap-2">
+              {visibleInboxEvents.map((event) => {
+                const isExpanded = expandedEventIds.has(event.id);
+                return (
+                  <div
+                    key={event.id}
+                    data-inbox-event-id={event.id}
+                    className="flex flex-col gap-2 rounded-md border border-border/70 bg-background px-3 py-2.5"
+                  >
+                    <div className="flex flex-wrap items-center justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-1.5">
+                        <Badge variant={inboxStatusBadgeVariant(event.status)} size="sm">
+                          {event.status}
+                        </Badge>
+                        <span className="font-mono text-xs font-medium text-foreground">
+                          {event.kind}
+                        </span>
+                        <Badge variant="outline" size="sm">
+                          {event.sourceId
+                            ? `${event.sourceType}:${event.sourceId}`
+                            : event.sourceType}
+                        </Badge>
+                        <Badge variant="secondary" size="sm">
+                          {`P${event.priority}`}
+                        </Badge>
+                        {event.coalescedIntoBatchId ? (
+                          <Badge variant="info" size="sm" title={event.coalescedIntoBatchId}>
+                            {`batch:${event.coalescedIntoBatchId.slice(0, 8)}`}
+                          </Badge>
+                        ) : null}
+                      </div>
+
+                      <div className="flex shrink-0 items-center gap-2">
+                        <span className="text-xs text-muted-foreground">
+                          {formatHubTimestamp(event.createdAt, resolveMessage)}
+                        </span>
+                        <Button
+                          size="micro"
+                          variant="ghost"
+                          onClick={() => handleToggleEventExpanded(event.id)}
+                        >
+                          {isExpanded ? <ChevronDownIcon /> : <ChevronRightIcon />}
+                          <T>Details</T>
+                        </Button>
+                      </div>
+                    </div>
+
+                    {isExpanded ? (
+                      <div className="flex flex-col gap-1.5 border-t border-border/60 pt-2 text-xs">
+                        <div className="flex flex-wrap gap-x-4 gap-y-1 text-muted-foreground">
+                          {event.coalescedIntoBatchId ? (
+                            <span>
+                              <T>
+                                Batch ID:{" "}
+                                <Var>
+                                  <code className="font-mono text-foreground">
+                                    {event.coalescedIntoBatchId}
+                                  </code>
+                                </Var>
+                              </T>
+                            </span>
+                          ) : null}
+                          {event.coordinatorRunId ? (
+                            <span>
+                              <T>
+                                Coordinator run:{" "}
+                                <Var>
+                                  <code className="font-mono text-foreground">
+                                    {event.coordinatorRunId}
+                                  </code>
+                                </Var>
+                              </T>
+                            </span>
+                          ) : null}
+                          {event.dedupeKey ? (
+                            <span>
+                              <T>
+                                Dedupe key:{" "}
+                                <Var>
+                                  <code className="font-mono text-foreground">
+                                    {event.dedupeKey}
+                                  </code>
+                                </Var>
+                              </T>
+                            </span>
+                          ) : null}
+                          {event.processedAt ? (
+                            <span>
+                              <T>
+                                Processed:{" "}
+                                <Var>{formatHubTimestamp(event.processedAt, resolveMessage)}</Var>
+                              </T>
+                            </span>
+                          ) : null}
+                        </div>
+                        <pre className="max-h-48 overflow-auto rounded bg-muted/50 p-2 font-mono text-2xs text-foreground">
+                          {formatInboxPayloadPreview(event.payload)}
+                        </pre>
+                      </div>
+                    ) : null}
+                  </div>
+                );
+              })}
+            </div>
+          )}
+        </section>
+      </div>
+
+      {/* Revert Dream Run Confirmation Dialog */}
+      <AlertDialog
+        open={pendingRevertRun !== null}
+        onOpenChange={(open) => {
+          if (!open && revertingDreamId === null) {
+            setPendingRevertRun(null);
+          }
+        }}
+      >
+        <AlertDialogPopup>
+          <AlertDialogHeader>
+            <AlertDialogTitle>
+              <T>Revert Dream Run?</T>
+            </AlertDialogTitle>
+            <AlertDialogDescription>
+              {pendingRevertRun ? (
+                <T>
+                  This will restore memory files modified by this dream run (
+                  <Var>{pendingRevertRun.changedPaths.join(", ") || pendingRevertRun.id}</Var>) to
+                  their pre-dream revisions.
+                </T>
+              ) : null}
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogClose
+              render={
+                <Button variant="ghost" disabled={revertingDreamId !== null}>
+                  <T>Cancel</T>
+                </Button>
+              }
+            />
+            <Button
+              variant="destructive"
+              disabled={revertingDreamId !== null}
+              onClick={() => void handleConfirmRevertDream()}
+            >
+              {revertingDreamId !== null ? <T>Reverting...</T> : <T>Revert Dream Run</T>}
+            </Button>
+          </AlertDialogFooter>
+        </AlertDialogPopup>
+      </AlertDialog>
+    </ScrollArea>
+  );
+}

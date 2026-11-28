@@ -13483,5 +13483,227 @@
     },
     ")"
   ],
-  "e054b5710c585e5a": "No urgent alerts."
+  "e054b5710c585e5a": "No urgent alerts.",
+  "f5cd77575f32d311": "All",
+  "791f444d7ea2877b": "Pending",
+  "db436d7901762280": "Processing",
+  "cf431bdbe03cda6c": "Completed",
+  "79308561bf253c3c": "Failed",
+  "1f1e1ca2ad4620f8": "Superseded",
+  "bcc75b07acc49add": "All",
+  "ba70569f089e4679": "Active",
+  "dc998145b0f82c7d": "Paused",
+  "8e6cd64938b1cc2e": "Deliver urgent and attention alerts only; suppress digest rollups.",
+  "d2d14a914c0bc5d0": "Batch digest updates on schedule while surfacing attention alerts promptly.",
+  "98287ebc06155ea8": "Proactive updates with full digest and attention notifications.",
+  "1d5b1d3c60716cd3": "Circuit breaker reset and inbox drain resumed",
+  "031a6e8cfbd45791": "Circuit breaker counters reset",
+  "97100c5534cb9f74": "Failed to reset circuit breaker",
+  "ea00eb7ebdf88aa2": "Attention policy saved",
+  "c5e6da1618180a50": "Failed to save attention policy",
+  "2918df4d8b89f12b": "Dreaming configuration saved",
+  "255cccf1f6324c32": "Failed to save dreaming configuration",
+  "b41f8e63fabfde0f": "Dream consolidation completed",
+  "1ac0ae71539a1078": "Dream consolidation failed",
+  "bc84fb91904d0a7b": "Dream run reverted",
+  "5d95893cb2884e91": "Failed to revert dream run",
+  "46c89dfd02325e07": "Failed to cancel timer",
+  "4d496e63ca93efd5": "Coordinator Circuit Breaker",
+  "e4d6d1218810d803": "Hourly wakeup usage",
+  "271d71d5e863891b": "Attention Policy",
+  "543eb7132577b2a2": "Attention mode",
+  "992a997cde77e68a": "Digest interval minutes",
+  "3b4b1a30e498105e": "Dedupe window minutes",
+  "62752358c851e048": "Enable quiet hours",
+  "ffb556e74fa7f9d2": "Quiet hours start",
+  "1b53e2e83e2b547e": "Quiet hours end",
+  "62c676b3a4b86932": "Server local",
+  "348972709994bfe2": "Quiet hours timezone",
+  "2e2252396e5abd95": "Dreaming Consolidation",
+  "8b2b14805ed0136a": "Enable automatic dreaming",
+  "5dfcd18a3481ec0f": "Dream consolidation model",
+  "fd2b696701192287": "Deterministic (no LLM)",
+  "884ede000d5d4e6e": "Clear dream consolidation model",
+  "19bb8789d76e891d": "Dream idle minutes",
+  "75a2e9cfc332a54d": "Dream minimum events",
+  "a8cde649d806b1f2": "Timers & Follow-Ups",
+  "99aac8aca01d3d51": "Timer kind",
+  "cdb69f323a1a73ff": "Dream schedule type",
+  "e389b0dd8e1f17e2": "HH:MM UTC (e.g. 09:00)",
+  "d4419ab48cefa2b1": "Timer time of day",
+  "8f93d9c52b380226": "Timer minutes",
+  "6e28f48678a6f0e8": "Timer title",
+  "19258abe46a4478c": "Prompt hint for the coordinator when this timer fires...",
+  "0ed4e00ff5fd2e67": "Timer prompt hint",
+  "f00ff5b0eb3d16c2": "Timer cancel key",
+  "7f9d0a0382bd2624": "Event Inbox Inspector",
+  "1c655004699d0451": "Coordinator Circuit Breaker",
+  "dc58d6d4ae7532d5": "Tripped (Paused)",
+  "1032241751c37825": "Healthy",
+  "15d70f4bfe89fb2c": "Caps autonomous coordinator wakeups per rolling hour to prevent runaway loops.",
+  "822001435972ba6d": "Hourly wakeup budget",
+  "1ea18ce29d8c7bd4": [
+    "Autonomous wakeups are paused. Cooldown ends",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "0916dcc7fec0d452": "Autonomous wakeups are paused until the hourly window cools down.",
+  "d5c133a053a78d0c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autonomous wakes remaining in the current window."
+  ],
+  "dbb4ff03c1d122cd": "Reset clears the window counter and drains pending inbox events.",
+  "678918d30b5f4f5f": "Reset clears the rolling wakeup counter immediately.",
+  "ea94ae41527b3c14": "Resetting...",
+  "9bc85e934bfed63f": "Reset & Resume Now",
+  "05568da37e16dab7": "Attention Policy",
+  "1a5cc0dce1b7ba58": "Notification Mode",
+  "1b89c5d2b21994c0": "Digest interval (minutes)",
+  "c8beba7b35898dab": "Dedupe window (minutes)",
+  "9e4a9b1b6907630f": "Quiet hours",
+  "30ea05bfaf51a0a4": "Defer non-urgent alerts until quiet hours end.",
+  "8d00f45ebc1baaff": "Start hour",
+  "443619189dc444e2": "End hour",
+  "36c41d0d11bf948e": "Timezone (optional)",
+  "5790f6be26474bf2": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
+  "ad10648d3923e8c1": "Save Attention Policy",
+  "1f87feb7965deb92": "Dreaming Consolidation",
+  "76d7b2b49a31ef72": "Manual only",
+  "8e3c93527e6c15a0": "Distills recent episodic notes, completed tasks, and artifacts into compact project memory during idle windows.",
+  "25b4cbe3dded2340": "Dreaming...",
+  "13341d6210633dfb": "Dream Now",
+  "d129ac83b0e181d0": "Automatic idle dreaming",
+  "34836f70bd614ef7": "Run consolidation automatically when the project is idle and enough events have accumulated.",
+  "e421fe0785bfcdfc": "Consolidation model (optional)",
+  "c43145481d9bb8a1": "Deterministic (no LLM providers available)",
+  "cbf9123a97c8f126": "Idle window (minutes)",
+  "7ce5618b496baf0f": "Minimum completed events",
+  "0c47f73729a4c075": [
+    "Last dream run:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "81f1bf8f79eb661e": "No dream runs recorded yet.",
+  "a2e459dd3a830301": "Save Dream Config",
+  "29a9d15b623f5703": "Recent Dream Runs",
+  "f60261c5756afafd": "No dream runs yet. Click Dream Now to consolidate project memory.",
+  "13eb87fed5435902": [
+    "Reverted",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f667e6055ffbc395": "Hide Diff",
+  "f5cff4c4063b51d9": "Inspect Diff",
+  "23ee5cf2acb21981": "Loading revision diffs...",
+  "2f8838b84b125ae6": "Revision snapshot unavailable for diff preview.",
+  "53b3e17094324bdc": "No textual changes.",
+  "1c585caf1e525169": "Timers & Follow-Ups",
+  "79963e13b895a284": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " active"
+  ],
+  "265f280b474567b4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " paused"
+  ],
+  "0c281775b6057b14": "New Timer",
+  "bbf07cdc23e5cee3": "Scheduled Dream",
+  "a8c29b7d1c4f42b3": "Repeating Interval",
+  "3ef1c5a9359f6303": "No timers configured. Schedule a follow-up, interval check, or dream run.",
+  "afdc3e82bb3e1de8": "No timers match this filter.",
+  "2543655df54b5176": "Active",
+  "6e1cf7870eb5af9c": "Paused",
+  "cf892986dbc97604": [
+    "Last fired:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9e4d81431b964194": [
+    "cancel on: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "189f1fc1b2a569f1": "Event Inbox Inspector",
+  "4d5b67d577281a73": "No inbox events match this status filter.",
+  "e870218ef0950a69": [
+    "Batch ID:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3262af29acba1a41": [
+    "Coordinator run:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f07bce97b790931": [
+    "Dedupe key:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c58ae3a317eaf599": [
+    "Processed:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe8c853b18223d06": "Revert Dream Run?",
+  "25222ceed84dafe9": [
+    "This will restore memory files modified by this dream run (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ") to their pre-dream revisions."
+  ],
+  "c42833a813c7b094": "Revert Dream Run",
+  "33adef44f2ae3008": "Automation"
 }

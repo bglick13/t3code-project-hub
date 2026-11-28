@@ -738,6 +738,12 @@ describe("Project Hub capability-gated subscriptions", () => {
     outbox: [],
     recentInbox: [],
     recentDreamRuns: [],
+    circuitBreaker: {
+      wakesInWindow: 0,
+      maxWakesPerHour: 20,
+      tripped: false,
+      cooldownUntil: null,
+    },
     revision,
   });
 

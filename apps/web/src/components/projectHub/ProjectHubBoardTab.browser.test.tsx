@@ -204,6 +204,12 @@ function makeSnapshot(): ProjectHubSnapshot {
     outbox: [],
     recentInbox: [],
     recentDreamRuns: [],
+    circuitBreaker: {
+      wakesInWindow: 0,
+      maxWakesPerHour: 20,
+      tripped: false,
+      cooldownUntil: null,
+    },
     revision: 1,
   };
 }
