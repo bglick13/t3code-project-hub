@@ -314,34 +314,79 @@ const make = Effect.gen(function* () {
           : yield* computeNextFireAt(timer.schedule, nowMs).pipe(Effect.orElseSucceed(() => null));
       const stillEnabled = nextAfterFire !== null;
 
-      yield* db.sql`
-        UPDATE hub_timers
-        SET
-          enabled = ${stillEnabled ? 1 : 0},
-          last_fired_at = ${currentIso},
-          next_fire_at = ${nextAfterFire},
-          updated_at = ${currentIso}
-        WHERE id = ${timer.id}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "timer.fireDue.update", cause }),
-        ),
-      );
+      const queuedDreamId = timer.kind === "dream" ? yield* nextUuid() : null;
+      const dreamReason = timer.promptHint.trim() || timer.title;
 
-      yield* inboxService.enqueue({
-        projectId: timer.projectId,
-        kind: "timer_fired",
-        sourceType: "timer",
-        sourceId: timer.id,
-        dedupeKey: `timer:${timer.id}:${timer.nextFireAt ?? currentIso}`,
-        priority: timer.kind === "followup" ? 25 : 60,
-        payload: {
-          timerId: timer.id,
-          kind: timer.kind,
-          title: timer.title,
-          promptHint: timer.promptHint,
-        },
-      });
+      // Advance the timer and (for dream timers) persist a durable 'queued' dream run atomically.
+      yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* db.sql`
+              UPDATE hub_timers
+              SET
+                enabled = ${stillEnabled ? 1 : 0},
+                last_fired_at = ${currentIso},
+                next_fire_at = ${nextAfterFire},
+                updated_at = ${currentIso}
+              WHERE id = ${timer.id}
+            `;
+            if (queuedDreamId !== null) {
+              yield* db.sql`
+                INSERT INTO hub_dream_runs (
+                  id,
+                  project_id,
+                  trigger,
+                  status,
+                  model_selection_json,
+                  summary,
+                  changed_paths_json,
+                  revisions_json,
+                  error_message,
+                  started_at,
+                  completed_at,
+                  reverted_at
+                ) VALUES (
+                  ${queuedDreamId},
+                  ${timer.projectId},
+                  'scheduled',
+                  'queued',
+                  NULL,
+                  ${dreamReason},
+                  '[]',
+                  '[]',
+                  NULL,
+                  ${currentIso},
+                  NULL,
+                  NULL
+                )
+              `;
+            }
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "timer.fireDue.update", cause }),
+          ),
+        );
+
+      if (timer.kind === "dream") {
+        yield* configService.notifyChange({ projectId: timer.projectId, area: "dreams" });
+      } else {
+        yield* inboxService.enqueue({
+          projectId: timer.projectId,
+          kind: "timer_fired",
+          sourceType: "timer",
+          sourceId: timer.id,
+          dedupeKey: `timer:${timer.id}:${timer.nextFireAt ?? currentIso}`,
+          priority: timer.kind === "followup" ? 25 : 60,
+          payload: {
+            timerId: timer.id,
+            kind: timer.kind,
+            title: timer.title,
+            promptHint: timer.promptHint,
+          },
+        });
+      }
 
       yield* configService.notifyChange({ projectId: timer.projectId, area: "timers" });
       fired.push({

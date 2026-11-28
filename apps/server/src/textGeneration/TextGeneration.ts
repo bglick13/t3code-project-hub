@@ -77,14 +77,14 @@ export const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const installationGate = yield* ProviderInstallationGate.ProviderInstallationGate;
   const textGenerators = yield* TextGenerators.TextGenerators;
-  const generate = Effect.fn("TextGeneration.generate")(function* <A>(
+  const generate = Effect.fn("TextGeneration.generate")(function* <A, R = never>(
     operation: TextGenerationOp,
     selection: ModelSelection,
     projectId: ProjectId | null | undefined,
     invoke: (
       service: ProviderTextGeneration,
       modelSelection: ModelSelection,
-    ) => Effect.Effect<A, TextGenerationError>,
+    ) => Effect.Effect<A, TextGenerationError, R>,
   ) {
     const textGenerator = yield* textGenerators.runner(selection.instanceId);
     // A review guide reaches a text generator only through a fallback; it needs an agent instead.
@@ -215,6 +215,33 @@ export const make = Effect.gen(function* () {
         null,
         (service, modelSelection) =>
           service.generateTranscriptionPostProcessing({ ...input, modelSelection }),
+      );
+    }),
+    runStructured: Effect.fn("TextGeneration.runStructured")(function (input) {
+      return generate(
+        input.operation,
+        input.modelSelection,
+        input.projectId,
+        (service, modelSelection) => {
+          if (service.runStructured !== undefined) {
+            return service.runStructured({ ...input, modelSelection });
+          }
+          return service
+            .generateTranscriptionPostProcessing({
+              cwd: input.cwd,
+              prompt: `${input.prompt}\n\nPut the raw JSON object string directly in the "transcription" field.`,
+              modelSelection,
+            })
+            .pipe(
+              Effect.flatMap((result) =>
+                TextGenerationOperations.decodeJsonReply(
+                  input,
+                  "TextGeneration",
+                  result.transcription,
+                ),
+              ),
+            );
+        },
       );
     }),
     generateThreadTitle: Effect.fn("TextGeneration.generateThreadTitle")(function (input) {

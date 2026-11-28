@@ -11,6 +11,7 @@ import {
   ProjectBoardChannel,
   ProjectBoardPost,
   ProjectBoardTask,
+  ProjectDreamRun,
   ProjectHubArtifactHistoryInput,
   ProjectHubArtifactHistoryResult,
   ProjectHubArtifactPinInput,
@@ -24,6 +25,10 @@ import {
   ProjectHubBoardTaskActionInput,
   ProjectHubBoardUpdateTaskInput,
   ProjectHubConfig,
+  ProjectHubDreamListInput,
+  ProjectHubDreamListResult,
+  ProjectHubDreamRevertInput,
+  ProjectHubDreamTriggerInput,
   ProjectHubEnableInput,
   ProjectHubMemoryHistoryInput,
   ProjectHubMemoryHistoryResult,
@@ -726,6 +731,9 @@ export const WS_METHODS = {
   projectHubTimerCancel: "projectHub.timerCancel",
   projectHubOutboxMarkRead: "projectHub.outboxMarkRead",
   projectHubOutboxDismiss: "projectHub.outboxDismiss",
+  projectHubDreamTrigger: "projectHub.dreamTrigger",
+  projectHubDreamList: "projectHub.dreamList",
+  projectHubDreamRevert: "projectHub.dreamRevert",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2639,6 +2647,24 @@ const WsProjectHubOutboxDismissRpc = Rpc.make(WS_METHODS.projectHubOutboxDismiss
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubDreamTriggerRpc = Rpc.make(WS_METHODS.projectHubDreamTrigger, {
+  payload: ProjectHubDreamTriggerInput,
+  success: ProjectDreamRun,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubDreamListRpc = Rpc.make(WS_METHODS.projectHubDreamList, {
+  payload: ProjectHubDreamListInput,
+  success: ProjectHubDreamListResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubDreamRevertRpc = Rpc.make(WS_METHODS.projectHubDreamRevert, {
+  payload: ProjectHubDreamRevertInput,
+  success: ProjectDreamRun,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -3021,4 +3047,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubTimerCancelRpc,
   WsProjectHubOutboxMarkReadRpc,
   WsProjectHubOutboxDismissRpc,
+  WsProjectHubDreamTriggerRpc,
+  WsProjectHubDreamListRpc,
+  WsProjectHubDreamRevertRpc,
 ).middleware(RpcScopeAuthorization);

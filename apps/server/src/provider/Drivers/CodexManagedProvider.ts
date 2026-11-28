@@ -264,7 +264,10 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
     models,
     resolveRuntime,
   );
-  const protect = <A>(operation: string, effect: Effect.Effect<A, TextGenerationError>) =>
+  const protect = <A, R = never>(
+    operation: string,
+    effect: Effect.Effect<A, TextGenerationError, R>,
+  ) =>
     runtime.auth.controller.withAccess!(effect).pipe(
       Effect.scoped,
       Effect.mapError(
@@ -275,6 +278,7 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
           }),
       ),
     );
+  const nativeRunStructured = nativeGeneration.runStructured;
   const textGeneration: ProviderInstance["textGeneration"] = {
     generateCommitMessage: (value) =>
       protect("generateCommitMessage", nativeGeneration.generateCommitMessage(value)),
@@ -291,6 +295,11 @@ export const makeManagedCodexProvider = Effect.fn("makeManagedCodexProvider")(fu
         "generateTranscriptionPostProcessing",
         nativeGeneration.generateTranscriptionPostProcessing(value),
       ),
+    ...(nativeRunStructured === undefined
+      ? {}
+      : {
+          runStructured: (value) => protect(value.operation, nativeRunStructured(value)),
+        }),
   };
   return {
     instanceId,

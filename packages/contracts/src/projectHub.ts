@@ -452,6 +452,43 @@ export const ProjectOutboxMessage = Schema.Struct({
 });
 export type ProjectOutboxMessage = typeof ProjectOutboxMessage.Type;
 
+export const ProjectDreamRunStatus = Schema.Literals([
+  "queued",
+  "running",
+  "completed",
+  "failed",
+  "reverted",
+]);
+export type ProjectDreamRunStatus = typeof ProjectDreamRunStatus.Type;
+
+export const ProjectDreamTrigger = Schema.Literals(["manual", "idle", "scheduled"]);
+export type ProjectDreamTrigger = typeof ProjectDreamTrigger.Type;
+
+export const ProjectDreamRunRevision = Schema.Struct({
+  relPath: TrimmedNonEmptyString,
+  revisionId: TrimmedNonEmptyString,
+  beforeRevision: Schema.NullOr(PositiveInt),
+  afterRevision: PositiveInt,
+});
+export type ProjectDreamRunRevision = typeof ProjectDreamRunRevision.Type;
+
+export const ProjectDreamRun = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  trigger: ProjectDreamTrigger,
+  status: ProjectDreamRunStatus,
+  modelSelection: Schema.NullOr(ModelSelection),
+  summary: Schema.String,
+  changedPaths: Schema.Array(TrimmedNonEmptyString),
+  revisionIds: Schema.Array(TrimmedNonEmptyString),
+  revisions: Schema.Array(ProjectDreamRunRevision),
+  errorMessage: Schema.NullOr(Schema.String),
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  revertedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectDreamRun = typeof ProjectDreamRun.Type;
+
 export const ProjectHubSnapshot = Schema.Struct({
   projectId: ProjectId,
   config: Schema.NullOr(ProjectHubConfig),
@@ -463,6 +500,7 @@ export const ProjectHubSnapshot = Schema.Struct({
   timers: Schema.Array(ProjectHubTimer),
   outbox: Schema.Array(ProjectOutboxMessage),
   recentInbox: Schema.Array(ProjectInboxEvent),
+  recentDreamRuns: Schema.Array(ProjectDreamRun),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
@@ -704,6 +742,30 @@ export const ProjectHubOutboxActionInput = Schema.Struct({
   messageId: TrimmedNonEmptyString,
 });
 export type ProjectHubOutboxActionInput = typeof ProjectHubOutboxActionInput.Type;
+
+export const ProjectHubDreamTriggerInput = Schema.Struct({
+  projectId: ProjectId,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubDreamTriggerInput = typeof ProjectHubDreamTriggerInput.Type;
+
+export const ProjectHubDreamListInput = Schema.Struct({
+  projectId: ProjectId,
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubDreamListInput = typeof ProjectHubDreamListInput.Type;
+
+export const ProjectHubDreamListResult = Schema.Struct({
+  runs: Schema.Array(ProjectDreamRun),
+});
+export type ProjectHubDreamListResult = typeof ProjectHubDreamListResult.Type;
+
+export const ProjectHubDreamRevertInput = Schema.Struct({
+  projectId: ProjectId,
+  dreamRunId: TrimmedNonEmptyString,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubDreamRevertInput = typeof ProjectHubDreamRevertInput.Type;
 
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",

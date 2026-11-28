@@ -160,6 +160,15 @@ export class ProjectInboxService extends Context.Service<
       readonly trackPrefix: string;
       readonly stateSignature: string;
     }) => Effect.Effect<void, ProjectHubStorageError>;
+    readonly recordAuditEvent: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectInboxEventKind;
+      readonly sourceType: ProjectInboxEventSourceType;
+      readonly sourceId?: string | null;
+      readonly dedupeKey?: string | null;
+      readonly priority?: number;
+      readonly payload: Schema.Json;
+    }) => Effect.Effect<ProjectInboxEvent, ProjectHubStorageError>;
     readonly listRecent: (
       projectId: ProjectId,
       limit?: number,
@@ -420,6 +429,55 @@ const make = Effect.gen(function* () {
     return decoded;
   });
 
+  // Records an already-completed audit event without publishing to enqueuedPubSub (prevents wake loops).
+  const recordAuditEvent: ProjectInboxService["Service"]["recordAuditEvent"] = Effect.fn(
+    "ProjectInboxService.recordAuditEvent",
+  )(function* (input) {
+    const priority = Math.max(0, Math.min(input.priority ?? 80, 1000));
+    const dedupeKey = input.dedupeKey ?? null;
+    const sourceId = input.sourceId ?? null;
+    const payloadJson = encodeJson(input.payload);
+    const now = yield* nowIso;
+    const newId = yield* nextUuid();
+
+    const rows = yield* db.sql<InboxRow>`
+      INSERT INTO hub_inbox_events (
+        id,
+        project_id,
+        kind,
+        source_type,
+        source_id,
+        dedupe_key,
+        priority,
+        payload_json,
+        status,
+        created_at,
+        processed_at
+      ) VALUES (
+        ${newId},
+        ${input.projectId},
+        ${input.kind},
+        ${input.sourceType},
+        ${sourceId},
+        ${dedupeKey},
+        ${priority},
+        ${payloadJson},
+        'completed',
+        ${now},
+        ${now}
+      )
+      RETURNING *
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.recordAuditEvent", cause }),
+      ),
+    );
+
+    const decoded = decodeRow(rows[0]!);
+    yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
+    return decoded;
+  });
+
   const enqueueTrackTransitionIfChanged: ProjectInboxService["Service"]["enqueueTrackTransitionIfChanged"] =
     Effect.fn("ProjectInboxService.enqueueTrackTransitionIfChanged")(function* (input) {
       const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
@@ -572,7 +630,6 @@ const make = Effect.gen(function* () {
         ),
       );
   });
-
   const listRecent: ProjectInboxService["Service"]["listRecent"] = Effect.fn(
     "ProjectInboxService.listRecent",
   )(function* (projectId, limit = 50) {
@@ -1210,6 +1267,7 @@ const make = Effect.gen(function* () {
     enqueueIfUnseen,
     enqueueTrackTransitionIfChanged,
     recordTrackState,
+    recordAuditEvent,
     listRecent,
     countPending,
     listProjectsWithPending,

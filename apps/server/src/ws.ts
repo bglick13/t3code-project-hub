@@ -2560,6 +2560,15 @@ export const layerWsRpc = (
           projectHub
             .dismissOutbox(input.projectId, input.messageId)
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubDreamTrigger]: (input) =>
+          projectHub.triggerDream(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubDreamList]: (input) =>
+          projectHub.listDreamRuns(input.projectId, input.limit).pipe(
+            Effect.map((runs) => ({ runs })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubDreamRevert]: (input) =>
+          projectHub.revertDreamRun(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

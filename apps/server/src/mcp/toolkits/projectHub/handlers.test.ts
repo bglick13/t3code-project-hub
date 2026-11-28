@@ -224,6 +224,35 @@ it.effect(
           expect(status.config?.workerModelPreferences?.review).toBeNull();
         }
 
+        const [dreamTriggered] = yield* toolkit
+          .handle("project_hub", {
+            action: "trigger_dream",
+            reason: "MCP end-to-end dream test",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(dreamTriggered?.isFailure).toBe(false);
+        if (dreamTriggered && !dreamTriggered.isFailure) {
+          const result = dreamTriggered.result as {
+            readonly dreamRun?: { readonly id: string; readonly status: string };
+          };
+          expect(result.dreamRun?.status).toBe("completed");
+        }
+
+        const [dreamListed] = yield* toolkit
+          .handle("project_hub", {
+            action: "list_dreams",
+            limit: 10,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(dreamListed?.isFailure).toBe(false);
+        if (dreamListed && !dreamListed.isFailure) {
+          const result = dreamListed.result as {
+            readonly dreamRuns?: ReadonlyArray<{ readonly status: string }>;
+          };
+          expect(result.dreamRuns?.length).toBeGreaterThanOrEqual(1);
+          expect(result.dreamRuns?.[0]?.status).toBe("completed");
+        }
+
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),

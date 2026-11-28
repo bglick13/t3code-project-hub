@@ -2193,5 +2193,17 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:outbox-dismiss",
       tag: WS_METHODS.projectHubOutboxDismiss,
     }),
+    projectHubDreamTrigger: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:dream-trigger",
+      tag: WS_METHODS.projectHubDreamTrigger,
+    }),
+    projectHubDreamList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:dream-list",
+      tag: WS_METHODS.projectHubDreamList,
+    }),
+    projectHubDreamRevert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:dream-revert",
+      tag: WS_METHODS.projectHubDreamRevert,
+    }),
   };
 }

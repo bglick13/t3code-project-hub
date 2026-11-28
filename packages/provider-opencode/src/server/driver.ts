@@ -2,6 +2,7 @@ import { resolveProviderProbeTimeoutMs } from "@t3tools/provider-core/server/sna
 import {
   ProviderDriverKind,
   settingsSecretLiteral,
+  TextGenerationError,
   type ServerProviderModel,
 } from "@t3tools/contracts";
 import { OpenCodeSettings } from "../settings.ts";
@@ -239,6 +240,25 @@ function selectOpenCodeRuntimeTextGeneration(
       byOpenCodeRuntime(resolve, {
         v1: v1.generateTranscriptionPostProcessing(input),
         v2: v2.generateTranscriptionPostProcessing(input),
+      }),
+    runStructured: (input) =>
+      byOpenCodeRuntime(resolve, {
+        v1: v1.runStructured
+          ? v1.runStructured(input)
+          : Effect.fail(
+              new TextGenerationError({
+                operation: input.operation,
+                detail: "OpenCode v1 text generation does not support structured output.",
+              }),
+            ),
+        v2: v2.runStructured
+          ? v2.runStructured(input)
+          : Effect.fail(
+              new TextGenerationError({
+                operation: input.operation,
+                detail: "OpenCode v2 text generation does not support structured output.",
+              }),
+            ),
       }),
   };
 }

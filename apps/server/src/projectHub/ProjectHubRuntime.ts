@@ -18,6 +18,7 @@ import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Schedule from "effect/Schedule";
@@ -33,6 +34,7 @@ import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
+import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -60,6 +62,7 @@ const RECONCILE_RETRY_MAX_MS = 30_000;
 const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
+const DREAM_IDLE_SWEEP_INTERVAL = Duration.minutes(1);
 
 const COORDINATOR_BATCH_COMMAND_PREFIX = "command:project-hub:inbox:";
 const COORDINATOR_BATCH_MESSAGE_PREFIX = "message:project-hub:inbox:";
@@ -440,6 +443,7 @@ export class ProjectHubRuntime extends Context.Service<
       readonly expiredLeases: number;
       readonly flushedOutboxMessages: number;
       readonly rotatedProjects: number;
+      readonly triggeredDreams: number;
     }>;
   }
 >()("t3/projectHub/ProjectHubRuntime") {}
@@ -453,6 +457,7 @@ const make = Effect.gen(function* () {
   const outboxService = yield* ProjectOutboxService.ProjectOutboxService;
   const rotationService =
     yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+  const dreamService = yield* ProjectDreamService.ProjectDreamService;
   const dispatcher = yield* ProjectHubCoordinatorDispatcher;
 
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
@@ -959,6 +964,12 @@ const make = Effect.gen(function* () {
     const fired = yield* timerService
       .fireDueTimers(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
+    const scheduledDreams = yield* dreamService
+      .processQueuedDreams(currentIso)
+      .pipe(Effect.orElseSucceed(() => []));
+    const idleDreams = yield* dreamService
+      .sweepIdleDreams(currentIso)
+      .pipe(Effect.orElseSucceed(() => []));
     const expired = yield* boardService
       .sweepExpiredLeases(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
@@ -976,6 +987,7 @@ const make = Effect.gen(function* () {
       expiredLeases: expired.length,
       flushedOutboxMessages: flushed.deliveredMessages.length,
       rotatedProjects: rotated.length,
+      triggeredDreams: scheduledDreams.length + idleDreams.length,
     };
   });
 
@@ -1784,8 +1796,9 @@ const make = Effect.gen(function* () {
 
   const start: ProjectHubRuntime["Service"]["start"] = Effect.fn("ProjectHubRuntime.start")(
     function* () {
-      // Crash recovery: return any orphaned processing events back to pending.
+      // Crash recovery: return orphaned processing events to pending and fail stranded running dreams.
       yield* inboxService.recoverStuckProcessing().pipe(Effect.ignore);
+      yield* dreamService.recoverStuckRunning().pipe(Effect.ignore);
 
       const runtimeScope = yield* Effect.scope;
       interface ProjectDrainState {
@@ -1800,6 +1813,7 @@ const make = Effect.gen(function* () {
       }
       const drainStates = new Map<ProjectId, ProjectDrainState>();
       const checkDrainActive = (projectId: ProjectId): boolean => drainStates.has(projectId);
+      const dreamWorkers = yield* FiberMap.make<ProjectId>();
 
       const notifyExistingDrain = Effect.fn("ProjectHubRuntime.notifyExistingDrain")(function* (
         state: ProjectDrainState,
@@ -2102,7 +2116,22 @@ const make = Effect.gen(function* () {
         }),
       );
 
-      // Kick off any pending or stuck processing events recovered on startup.
+      const scheduleDreamDrain = Effect.fn("ProjectHubRuntime.scheduleDreamDrain")(function* (
+        projectId: ProjectId,
+      ) {
+        yield* FiberMap.run(dreamWorkers, projectId, { onlyIfMissing: true })(
+          Effect.gen(function* () {
+            while (true) {
+              const processed = yield* dreamService
+                .processQueuedDreamsForProject(projectId)
+                .pipe(Effect.orElseSucceed(() => []));
+              if (processed.length === 0) break;
+            }
+          }),
+        );
+      });
+
+      // Kick off any pending or stuck processing events and queued dream runs recovered on startup.
       const pendingProjects = yield* inboxService
         .listProjectsWithPending()
         .pipe(Effect.orElseSucceed(() => []));
@@ -2126,6 +2155,22 @@ const make = Effect.gen(function* () {
       for (const projectId of startupDrainProjects) {
         yield* scheduleDrain(projectId, 50);
       }
+
+      const queuedDreamProjects = yield* dreamService
+        .listProjectsWithQueued()
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const projectId of queuedDreamProjects) {
+        yield* scheduleDreamDrain(projectId);
+      }
+
+      // Drain durable queued dream runs whenever a dream timer queues work or an active dream finishes.
+      yield* forkParked(
+        configService.changes.pipe(
+          Stream.filter((signal) => signal.area === "dreams"),
+          Stream.runForEach((signal) => scheduleDreamDrain(signal.projectId)),
+          Effect.ignoreCause,
+        ),
+      );
 
       // 1. Inbox enqueued -> coalesced single-writer wakeup.
       yield* forkParked(
@@ -2373,11 +2418,20 @@ const make = Effect.gen(function* () {
         );
       }
 
-      // 4. Periodic Timer ticker, Lease expiry sweeper, Outbox digest/quiet-hours flusher, and Coordinator session rotation check.
+      // 4. Periodic Timer ticker (never blocks on dream execution), Lease expiry, Outbox flusher, Coordinator rotation & Idle Dream sweepers.
       yield* forkParked(
-        timerService
-          .fireDueTimers()
-          .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(TIMER_POLL_INTERVAL)), Effect.asVoid),
+        timerService.fireDueTimers().pipe(
+          Effect.flatMap((fired) =>
+            Effect.forEach(
+              new Set(fired.filter((t) => t.kind === "dream").map((t) => t.projectId)),
+              (projectId) => scheduleDreamDrain(projectId),
+              { discard: true },
+            ),
+          ),
+          Effect.ignore,
+          Effect.repeat(Schedule.spaced(TIMER_POLL_INTERVAL)),
+          Effect.asVoid,
+        ),
       );
       yield* forkParked(
         Effect.sleep(LEASE_SWEEP_INTERVAL).pipe(
@@ -2407,6 +2461,15 @@ const make = Effect.gen(function* () {
           Effect.repeat(Schedule.spaced(ROTATION_SWEEP_INTERVAL)),
           Effect.asVoid,
         ),
+      );
+      yield* forkParked(
+        dreamService
+          .sweepIdleDreams()
+          .pipe(
+            Effect.ignore,
+            Effect.repeat(Schedule.spaced(DREAM_IDLE_SWEEP_INTERVAL)),
+            Effect.asVoid,
+          ),
       );
     },
   );
