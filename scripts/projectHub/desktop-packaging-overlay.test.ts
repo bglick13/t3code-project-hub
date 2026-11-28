@@ -41,12 +41,14 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
       });
 
       assert.deepStrictEqual(overlay, {
+        mode: "coexist",
         appId: PERSONAL_COEXIST_APP_ID,
         productName: PERSONAL_COEXIST_PRODUCT_NAME,
         artifactName: "T3-Project-Hub-${version}-${arch}.${ext}",
         urlScheme: PERSONAL_COEXIST_URL_SCHEME,
         disableAutoUpdate: true,
         runtimeOverlay: {
+          mode: "coexist",
           productName: PERSONAL_COEXIST_PRODUCT_NAME,
           userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
           defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
@@ -151,11 +153,47 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           );
         }
 
-        // Personal overlay without T3CODE_DESKTOP_DISABLE_AUTO_UPDATE defaults to disabled.
+        // Updater-only replacement mode (no coexistence identity fields) stays valid and records mode: "replace".
+        const replacementOverlay = resolvePersonalDesktopBuildOverlay({
+          T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
+        });
+        assert.deepStrictEqual(replacementOverlay, {
+          mode: "replace",
+          disableAutoUpdate: true,
+          runtimeOverlay: {
+            mode: "replace",
+            disableAutoUpdate: true,
+          },
+        });
+
+        // Partial coexistence overlays missing userDataDir or defaultBaseDir fail closed.
+        for (const partialEnv of [
+          { T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID },
+          {
+            T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+            T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+          },
+          {
+            T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
+            T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          },
+        ]) {
+          assert.throws(
+            () => resolvePersonalDesktopBuildOverlay(partialEnv),
+            /T3CODE_DESKTOP_(USER_DATA_DIR|DEFAULT_BASE_DIR)/,
+            `expected partial coexistence env ${JSON.stringify(partialEnv)} to fail closed`,
+          );
+        }
+
+        // Complete coexistence overlay without T3CODE_DESKTOP_DISABLE_AUTO_UPDATE defaults to disabled.
         const defaulted = resolvePersonalDesktopBuildOverlay({
           T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+          T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+          T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
         });
+        assert.equal(defaulted?.mode, "coexist");
         assert.equal(defaulted?.disableAutoUpdate, true);
+        assert.equal(defaulted?.runtimeOverlay?.mode, "coexist");
         assert.equal(defaulted?.runtimeOverlay?.disableAutoUpdate, true);
 
         // Opting out without a validated non-official feed fails closed.
@@ -163,6 +201,8 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           () =>
             resolvePersonalDesktopBuildOverlay({
               T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
               T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "0",
             }),
           /non-official update feed/,
@@ -171,20 +211,28 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           () =>
             resolvePersonalDesktopBuildOverlay({
               T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+              T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+              T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
               T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
               T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
             }),
           /pingdotgg\/t3code/,
         );
 
-        // Explicit opt-out with a validated non-official feed succeeds.
+        // Explicit opt-out with a validated non-official feed succeeds while still baking coexistence runtime isolation.
         const optedIn = resolvePersonalDesktopBuildOverlay({
           T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+          T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
+          T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
           T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
           T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
         });
         assert.equal(optedIn?.disableAutoUpdate, false);
-        assert.equal(optedIn?.runtimeOverlay, undefined);
+        assert.deepStrictEqual(optedIn?.runtimeOverlay, {
+          mode: "coexist",
+          userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
+          defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+        });
       }),
   );
 

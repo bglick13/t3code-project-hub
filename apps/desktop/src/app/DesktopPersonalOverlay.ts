@@ -2,7 +2,10 @@
 import * as NodeFS from "node:fs";
 import * as NodePath from "node:path";
 
+export type DesktopPersonalOverlayMode = "coexist" | "replace";
+
 export interface DesktopPersonalOverlay {
+  readonly mode?: DesktopPersonalOverlayMode | undefined;
   readonly productName?: string | undefined;
   readonly userDataDir?: string | undefined;
   readonly defaultBaseDir?: string | undefined;
@@ -23,6 +26,18 @@ export const OFFICIAL_ELECTRON_PROFILE_NAMES = [
   "T3 Code (Dev)",
 ] as const;
 
+const OFFICIAL_ELECTRON_PROFILE_NAMES_LOWER: ReadonlySet<string> = new Set(
+  OFFICIAL_ELECTRON_PROFILE_NAMES.map((name) => name.toLowerCase()),
+);
+const ALLOWED_OVERLAY_KEYS: ReadonlySet<string> = new Set([
+  "mode",
+  "productName",
+  "userDataDir",
+  "defaultBaseDir",
+  "urlScheme",
+  "disableAutoUpdate",
+]);
+
 const FORBIDDEN_PRODUCT_NAME_CHARS = /[/\\:*?"<>|]/u;
 const URL_SCHEME_PATTERN = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/u;
 
@@ -34,12 +49,78 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-function isParsedPersonalOverlay(value: unknown): value is ParsedDesktopPersonalOverlay {
-  if (typeof value !== "object" || value === null || !("_tag" in value)) {
+function normalizeSlashPath(rawValue: string): string {
+  const slashed = rawValue.trim().replaceAll("\\", "/");
+  const isTilde = slashed === "~" || slashed.startsWith("~/");
+  const driveMatch = /^([A-Za-z]:)(\/.*)?$/u.exec(slashed);
+  const isRootAbsolute = !driveMatch && slashed.startsWith("/");
+  const body = isTilde
+    ? slashed.slice(2)
+    : driveMatch
+      ? (driveMatch[2] ?? "")
+      : isRootAbsolute
+        ? slashed.slice(1)
+        : slashed;
+  const segments: Array<string> = [];
+  for (const segment of body.split("/")) {
+    if (!segment || segment === ".") continue;
+    segments.push(segment);
+  }
+  if (isTilde) {
+    return segments.length > 0 ? `~/${segments.join("/")}` : "~";
+  }
+  if (driveMatch) {
+    return `${driveMatch[1]}/${segments.join("/")}`;
+  }
+  if (isRootAbsolute) {
+    return `/${segments.join("/")}`;
+  }
+  return segments.join("/");
+}
+
+function isOfficialElectronProfileSyntax(trimmed: string): boolean {
+  const normalized = normalizeSlashPath(trimmed);
+  if (!normalized) return false;
+  const lower = normalized.toLowerCase();
+  const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized);
+  const isTilde = normalized === "~" || normalized.startsWith("~/");
+  if (!isAbsolute && !isTilde) {
+    const firstSegment = lower.split("/")[0];
+    return firstSegment !== undefined && OFFICIAL_ELECTRON_PROFILE_NAMES_LOWER.has(firstSegment);
+  }
+  const wellKnownMatch =
+    /^(?:~\/library\/application support\/|~\/\.config\/|~\/appdata\/roaming\/|\/users\/[^/]+\/library\/application support\/|\/home\/[^/]+\/\.config\/|[a-z]:\/users\/[^/]+\/appdata\/roaming\/)([^/]+)(?:\/|$)/u.exec(
+      lower,
+    );
+  return Boolean(
+    wellKnownMatch?.[1] && OFFICIAL_ELECTRON_PROFILE_NAMES_LOWER.has(wellKnownMatch[1]),
+  );
+}
+
+function isValidPersonalBaseDirSyntax(trimmed: string): boolean {
+  if (
+    trimmed.startsWith("~") &&
+    trimmed !== "~" &&
+    !trimmed.startsWith("~/") &&
+    !trimmed.startsWith("~\\")
+  ) {
     return false;
   }
-  const tag = (value as { readonly _tag?: unknown })._tag;
-  return tag === "Absent" || tag === "Valid" || tag === "Invalid";
+  const normalizedSlashes = trimmed.replaceAll("\\", "/");
+  if (normalizedSlashes.split("/").some((segment) => segment === "..")) {
+    return false;
+  }
+  const normalized = normalizeSlashPath(trimmed);
+  return Boolean(normalized && normalized !== "~" && normalized !== "/");
+}
+
+function isOfficialBaseDirSyntax(trimmed: string): boolean {
+  const normalized = normalizeSlashPath(trimmed).toLowerCase();
+  return normalized === "~/.t3" || normalized.startsWith("~/.t3/");
+}
+
+function isOfficialUrlScheme(scheme: string): boolean {
+  return scheme === "t3code" || scheme === "t3code-dev";
 }
 
 function describeRawValue(value: unknown): string {
@@ -107,9 +188,6 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   if (raw === undefined) {
     return { _tag: "Absent" };
   }
-  if (isParsedPersonalOverlay(raw)) {
-    return raw;
-  }
   if (typeof raw !== "object" || raw === null || Array.isArray(raw)) {
     return {
       _tag: "Invalid",
@@ -119,11 +197,32 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   }
 
   const record = raw as Record<string, unknown>;
+  const unknownKeys = Object.keys(record).filter((key) => !ALLOWED_OVERLAY_KEYS.has(key));
+  if (unknownKeys.length > 0) {
+    return {
+      _tag: "Invalid",
+      reason: `Invalid baked personal overlay: unexpected key(s) ${unknownKeys.join(", ")}.`,
+      rawValue: describeRawValue(raw),
+    };
+  }
+
+  let mode: DesktopPersonalOverlayMode | undefined;
   let productName: string | undefined;
   let userDataDir: string | undefined;
   let defaultBaseDir: string | undefined;
   let urlScheme: string | undefined;
   let disableAutoUpdate: boolean | undefined;
+
+  if ("mode" in record && record.mode !== undefined) {
+    if (record.mode !== "coexist" && record.mode !== "replace") {
+      return {
+        _tag: "Invalid",
+        reason: 'Invalid baked personal overlay mode: expected "coexist" or "replace".',
+        rawValue: describeRawValue(record.mode),
+      };
+    }
+    mode = record.mode;
+  }
 
   if ("productName" in record && record.productName !== undefined) {
     const parsed = validateNonEmptyStringField("productName", record.productName);
@@ -154,15 +253,10 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   if ("defaultBaseDir" in record && record.defaultBaseDir !== undefined) {
     const parsed = validateNonEmptyStringField("defaultBaseDir", record.defaultBaseDir);
     if (!parsed.ok) return { _tag: "Invalid", reason: parsed.reason, rawValue: parsed.rawValue };
-    if (
-      parsed.value.startsWith("~") &&
-      parsed.value !== "~" &&
-      !parsed.value.startsWith("~/") &&
-      !parsed.value.startsWith("~\\")
-    ) {
+    if (!isValidPersonalBaseDirSyntax(parsed.value)) {
       return {
         _tag: "Invalid",
-        reason: `Invalid baked personal overlay defaultBaseDir "${parsed.value}": unsupported tilde user syntax.`,
+        reason: `Invalid baked personal overlay defaultBaseDir "${parsed.value}".`,
         rawValue: parsed.value,
       };
     }
@@ -196,7 +290,71 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     }
   }
 
-  if (!productName && !userDataDir && !defaultBaseDir && !urlScheme && !disableAutoUpdate) {
+  const hasCoexistIdentityFields = Boolean(
+    productName || userDataDir || defaultBaseDir || urlScheme,
+  );
+  if (mode === "replace" && hasCoexistIdentityFields) {
+    return {
+      _tag: "Invalid",
+      reason:
+        'Invalid baked personal overlay: mode "replace" cannot include coexistence identity fields.',
+      rawValue: describeRawValue(raw),
+    };
+  }
+
+  const effectiveMode: DesktopPersonalOverlayMode =
+    mode === "coexist" || hasCoexistIdentityFields ? "coexist" : "replace";
+
+  if (effectiveMode === "coexist") {
+    if (!userDataDir) {
+      return {
+        _tag: "Invalid",
+        reason: "Invalid baked personal overlay: coexistence mode requires userDataDir.",
+        rawValue: describeRawValue(raw),
+      };
+    }
+    if (isOfficialElectronProfileSyntax(userDataDir)) {
+      return {
+        _tag: "Invalid",
+        reason: `Invalid baked personal overlay userDataDir "${userDataDir}": collides with official Electron profile.`,
+        rawValue: userDataDir,
+      };
+    }
+    if (!defaultBaseDir) {
+      return {
+        _tag: "Invalid",
+        reason: "Invalid baked personal overlay: coexistence mode requires defaultBaseDir.",
+        rawValue: describeRawValue(raw),
+      };
+    }
+    if (isOfficialBaseDirSyntax(defaultBaseDir)) {
+      return {
+        _tag: "Invalid",
+        reason: `Invalid baked personal overlay defaultBaseDir "${defaultBaseDir}": collides with official ~/.t3 state directory.`,
+        rawValue: defaultBaseDir,
+      };
+    }
+    if (urlScheme && isOfficialUrlScheme(urlScheme)) {
+      return {
+        _tag: "Invalid",
+        reason: `Invalid baked personal overlay urlScheme "${urlScheme}": collides with official URL scheme.`,
+        rawValue: urlScheme,
+      };
+    }
+    return {
+      _tag: "Valid",
+      overlay: {
+        mode: "coexist",
+        ...(productName ? { productName } : {}),
+        userDataDir,
+        defaultBaseDir,
+        ...(urlScheme ? { urlScheme } : {}),
+        ...(disableAutoUpdate ? { disableAutoUpdate } : {}),
+      },
+    };
+  }
+
+  if (!disableAutoUpdate) {
     return {
       _tag: "Invalid",
       reason: "Invalid baked personal overlay: overlay object has no valid configuration fields.",
@@ -207,11 +365,8 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   return {
     _tag: "Valid",
     overlay: {
-      ...(productName ? { productName } : {}),
-      ...(userDataDir ? { userDataDir } : {}),
-      ...(defaultBaseDir ? { defaultBaseDir } : {}),
-      ...(urlScheme ? { urlScheme } : {}),
-      ...(disableAutoUpdate ? { disableAutoUpdate } : {}),
+      mode: "replace",
+      disableAutoUpdate: true,
     },
   };
 }

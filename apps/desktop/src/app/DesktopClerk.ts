@@ -106,6 +106,7 @@ export const make = Effect.gen(function* () {
 
   // Must not yield: the bridge registers a scheme Electron rejects once ready.
   const userDataPath = yield* DesktopUserData.resolveUserDataPath(environment);
+  yield* DesktopUserData.validatePersonalStateDir(environment);
   yield* electronApp.setPath("userData", userDataPath);
 
   // Clerk skips the profile lock on macOS. Interrupt before runtime construction because quit is asynchronous.

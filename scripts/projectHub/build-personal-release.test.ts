@@ -1,4 +1,5 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -222,9 +223,17 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
       const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-tag-check-" });
       yield* runGitCapture(sandbox, ["init", "-b", "main"]);
 
-      const goodTag = yield* validatePersonalReleaseTagWithGit(sandbox, "hub-v1.0.0");
-      assert.equal(goodTag.ok, true);
-      assert.deepStrictEqual(goodTag.warnings, []);
+      for (const goodSemverTag of [
+        "hub-v1.0.0",
+        "hub-v2.0.0",
+        "hub-v2.0.0-rc.1",
+        "hub-v2.0.0-0a.1+build.01",
+      ]) {
+        const result = yield* validatePersonalReleaseTagWithGit(sandbox, goodSemverTag);
+        assert.equal(result.ok, true, `expected ${goodSemverTag} to pass`);
+        assert.deepStrictEqual(result.warnings, []);
+      }
+      assert.equal(deriveBuildVersionFromTag("hub-v2.0.0-0a.1+build.01"), "2.0.0-0a.1+build.01");
 
       const unprefixedTag = yield* validatePersonalReleaseTagWithGit(sandbox, "v1.0.0");
       assert.equal(unprefixedTag.ok, true);
@@ -243,9 +252,16 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         "hub-v2.0",
         "hub-vfoo",
         "hub-v2.0.0-",
+        "hub-v2.0.0+",
         "hub-V2.0.0",
+        "hub-v01.0.0",
+        "hub-v2.01.0",
+        "hub-v2.0.00",
+        "hub-v2.0.0-01",
+        "hub-v2.0.0-rc.01",
       ]) {
         assert.equal(validatePersonalReleaseTag(badTag).ok, false, `expected ${badTag} to fail`);
+        assert.equal(deriveBuildVersionFromTag(badTag), undefined);
         assert.equal(
           (yield* validatePersonalReleaseTagWithGit(sandbox, badTag)).ok,
           false,
@@ -778,6 +794,88 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           { homeDir: fakeHome, env: { HOME: fakeHome } },
         );
         assert.equal(defaultReleaseSymlinkRejected, false);
+      }),
+  );
+
+  it.effect(
+    "uses OS-backed home resolution when HOME/USERPROFILE are absent and fails closed if no home directory can be resolved",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-os-home-fallback-" });
+        const osHome = path.join(sandbox, "os-home");
+        yield* fs.makeDirectory(path.join(osHome, ".t3", "userdata"), { recursive: true });
+
+        // With HOME and USERPROFILE unset, OS-backed HostProcess.HomeDirectory STILL blocks ~/.t3.
+        const osBaseBlocked = yield* validateStagingBaseDir(path.join(osHome, ".t3"), {
+          cwd: sandbox,
+          env: {},
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, osHome));
+        assert.equal(osBaseBlocked.ok, false);
+        assert.match(osBaseBlocked.errors[0]!, /must never point to live/);
+
+        const osOutputBlocked = yield* validateReleaseOutputDir(
+          path.join(osHome, ".t3", "userdata"),
+          {
+            cwd: sandbox,
+            env: {},
+          },
+        ).pipe(Effect.provideService(HostProcess.HomeDirectory, osHome));
+        assert.equal(osOutputBlocked.ok, false);
+        assert.match(osOutputBlocked.errors[0]!, /must never target live/);
+
+        // When HOME, USERPROFILE, and OS home resolution are all unavailable, fail closed (never silently skip live-state protection).
+        const noHomeBase = yield* validateStagingBaseDir(path.join(sandbox, "staging"), {
+          cwd: sandbox,
+          env: {},
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, ""));
+        assert.equal(noHomeBase.ok, false);
+        assert.match(noHomeBase.errors[0]!, /no home directory could be resolved/i);
+
+        const noHomeOutput = yield* validateReleaseOutputDir(path.join(sandbox, "release-out"), {
+          cwd: sandbox,
+          env: {},
+        }).pipe(Effect.provideService(HostProcess.HomeDirectory, ""));
+        assert.equal(noHomeOutput.ok, false);
+        assert.match(noHomeOutput.errors[0]!, /no home directory could be resolved/i);
+
+        const repoDir = path.join(sandbox, "repo");
+        yield* fs.makeDirectory(repoDir, { recursive: true });
+        yield* runGitCapture(repoDir, ["init", "-b", "main"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+        ]);
+        yield* runGitCapture(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        const noHomePreflight = yield* runBuildPersonalRelease(
+          {
+            target: "desktop-dmg",
+            tag: "hub-v2.0.0",
+            arch: "arm64",
+            baseDir: path.join(sandbox, "staging"),
+            outputDir: path.join(sandbox, "release-out"),
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+            coexist: true,
+          },
+          repoDir,
+          { env: {} },
+        ).pipe(Effect.provideService(HostProcess.HomeDirectory, ""));
+        assert.equal(noHomePreflight, false);
       }),
   );
 });

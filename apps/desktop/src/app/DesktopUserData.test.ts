@@ -10,8 +10,11 @@ import * as PlatformError from "effect/PlatformError";
 import {
   clearStaleGpuCaches,
   DesktopUserDataInitializationError,
+  resolveCoexistenceBaseDir,
   resolveUserDataPath,
+  validatePersonalStateDir,
 } from "./DesktopUserData.ts";
+import { readPackagedPersonalOverlaySync } from "./DesktopPersonalOverlay.ts";
 
 it.effect.each(["t3code", "T3 Code (Alpha)"])(
   "preserves Windows credential keys from %s without copying browser databases",
@@ -185,23 +188,153 @@ it.effect(
       );
       assert.isTrue(Exit.isFailure(bakedCollisionExit));
 
-      // Malformed baked overlay error fails closed even when a valid runtime override is present.
-      const overlayErrorExit = yield* Effect.exit(
-        resolveUserDataPath({
-          appDataDirectory,
-          isDevelopment: false,
-          platform: "darwin",
-          userDataDirOverride: Option.some("t3code-safe-override"),
-          personalOverlayError: Option.some("Invalid baked personal overlay userDataDir"),
+      // Malformed baked overlay error (including forged _tag or partial coexistence metadata) fails closed even when a valid runtime override is present.
+      for (const badPackagedJson of [
+        JSON.stringify({ name: "t3code", t3codePersonalOverlay: { _tag: "Absent" } }),
+        JSON.stringify({
+          name: "t3code",
+          t3codePersonalOverlay: {
+            mode: "coexist",
+            productName: "T3 Project Hub",
+            defaultBaseDir: "~/.t3-project-hub",
+          },
+        }),
+      ]) {
+        const parsed = readPackagedPersonalOverlaySync("/app.asar", () => badPackagedJson);
+        assert.equal(parsed._tag, "Invalid");
+        const overlayErrorExit = yield* Effect.exit(
+          resolveUserDataPath({
+            appDataDirectory,
+            isDevelopment: false,
+            platform: "darwin",
+            userDataDirOverride: Option.some("t3code-safe-override"),
+            personalOverlayError:
+              parsed._tag === "Invalid" ? Option.some(parsed.reason) : Option.none(),
+          }),
+        );
+        assert.isTrue(Exit.isFailure(overlayErrorExit));
+        if (Exit.isFailure(overlayErrorExit)) {
+          const reason = overlayErrorExit.cause.reasons[0];
+          assert.equal(reason?._tag, "Fail");
+          if (reason?._tag === "Fail") {
+            assert.instanceOf(reason.error, DesktopUserDataInitializationError);
+            assert.equal(reason.error.category, "InvalidPersonalOverlay");
+          }
+        }
+      }
+
+      // Updater-only replacement overlay has no personalOverlayUserDataDir and preserves upstream t3code-v2.
+      const replacement = readPackagedPersonalOverlaySync("/app.asar", () =>
+        JSON.stringify({
+          name: "t3code",
+          t3codePersonalOverlay: { mode: "replace", disableAutoUpdate: true },
         }),
       );
-      assert.isTrue(Exit.isFailure(overlayErrorExit));
-      if (Exit.isFailure(overlayErrorExit)) {
-        const reason = overlayErrorExit.cause.reasons[0];
+      assert.equal(replacement._tag, "Valid");
+      const replacementUserData = yield* resolveUserDataPath({
+        appDataDirectory,
+        isDevelopment: false,
+        platform: "darwin",
+        personalOverlayUserDataDir:
+          replacement._tag === "Valid"
+            ? Option.fromUndefinedOr(replacement.overlay.userDataDir)
+            : Option.none(),
+        personalOverlayError: Option.none(),
+      });
+      assert.equal(replacementUserData, path.join(appDataDirectory, "t3code-v2"));
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "guards coexistence baseDir and userdata canonically against symlinks to official ~/.t3 and ~/.t3/userdata",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-coexist-home-" });
+      const officialBase = path.join(fakeHome, ".t3");
+      const officialUserdata = path.join(officialBase, "userdata");
+      yield* fs.makeDirectory(officialUserdata, { recursive: true });
+
+      // Colliding runtime T3CODE_HOME (literal, tilde, symlinked home, or symlinked userdata child) is ignored in favor of baked defaultBaseDir.
+      const runtimeSymlinkToOfficial = path.join(fakeHome, "runtime-link-to-t3");
+      yield* fs.symlink(officialBase, runtimeSymlinkToOfficial);
+      const runtimeWithSymlinkedUserdata = path.join(fakeHome, "runtime-poisoned-userdata");
+      yield* fs.makeDirectory(runtimeWithSymlinkedUserdata, { recursive: true });
+      yield* fs.symlink(officialUserdata, path.join(runtimeWithSymlinkedUserdata, "userdata"));
+
+      for (const badRuntime of [
+        officialBase,
+        "~/.t3",
+        "~/.t3/userdata",
+        runtimeSymlinkToOfficial,
+        runtimeWithSymlinkedUserdata,
+      ]) {
+        const resolution = yield* resolveCoexistenceBaseDir({
+          homeDirectory: fakeHome,
+          platform: "darwin",
+          runtimeT3Home: Option.some(badRuntime),
+          personalOverlayDefaultBaseDir: Option.some("~/.t3-project-hub"),
+        });
+        assert.deepStrictEqual(resolution, {
+          _tag: "Ok",
+          effectiveT3Home: Option.some(path.join(fakeHome, ".t3-project-hub")),
+        });
+      }
+
+      // Symlinked baked baseDir (~/.t3-project-hub -> ~/.t3) fails closed.
+      const symlinkedBakedBase = path.join(fakeHome, ".t3-symlinked-baked");
+      yield* fs.symlink(officialBase, symlinkedBakedBase);
+      const bakedHomeResolution = yield* resolveCoexistenceBaseDir({
+        homeDirectory: fakeHome,
+        platform: "darwin",
+        runtimeT3Home: Option.none(),
+        personalOverlayDefaultBaseDir: Option.some("~/.t3-symlinked-baked"),
+      });
+      assert.equal(bakedHomeResolution._tag, "Invalid");
+      if (bakedHomeResolution._tag === "Invalid") {
+        assert.equal(bakedHomeResolution.category, "OfficialStateDirCollision");
+      }
+
+      const bakedHomeValidateExit = yield* Effect.exit(
+        validatePersonalStateDir({
+          homeDirectory: fakeHome,
+          platform: "darwin",
+          baseDir: symlinkedBakedBase,
+          stateDir: path.join(symlinkedBakedBase, "userdata"),
+          personalOverlayDefaultBaseDir: Option.some("~/.t3-symlinked-baked"),
+        }),
+      );
+      assert.isTrue(Exit.isFailure(bakedHomeValidateExit));
+      if (Exit.isFailure(bakedHomeValidateExit)) {
+        const reason = bakedHomeValidateExit.cause.reasons[0];
         assert.equal(reason?._tag, "Fail");
         if (reason?._tag === "Fail") {
           assert.instanceOf(reason.error, DesktopUserDataInitializationError);
-          assert.equal(reason.error.category, "InvalidPersonalOverlay");
+          assert.equal(reason.error.category, "OfficialStateDirCollision");
+        }
+      }
+
+      // Symlinked <bakedBaseDir>/userdata -> ~/.t3/userdata (including dangling symlink) fails closed.
+      const bakedWithSymlinkedUserdata = path.join(fakeHome, ".t3-project-hub-linked-userdata");
+      yield* fs.makeDirectory(bakedWithSymlinkedUserdata, { recursive: true });
+      yield* fs.symlink(officialUserdata, path.join(bakedWithSymlinkedUserdata, "userdata"));
+      const bakedUserdataExit = yield* Effect.exit(
+        validatePersonalStateDir({
+          homeDirectory: fakeHome,
+          platform: "darwin",
+          baseDir: bakedWithSymlinkedUserdata,
+          stateDir: path.join(bakedWithSymlinkedUserdata, "userdata"),
+          personalOverlayDefaultBaseDir: Option.some("~/.t3-project-hub-linked-userdata"),
+        }),
+      );
+      assert.isTrue(Exit.isFailure(bakedUserdataExit));
+      if (Exit.isFailure(bakedUserdataExit)) {
+        const reason = bakedUserdataExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, DesktopUserDataInitializationError);
+          assert.equal(reason.error.category, "OfficialStateDirCollision");
         }
       }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
