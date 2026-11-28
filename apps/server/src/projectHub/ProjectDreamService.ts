@@ -1,16 +1,19 @@
 import {
   isLiveSubagentShell,
-  type ModelSelection,
+  ModelSelection,
+  NonNegativeInt,
+  PositiveInt,
   type ProjectArtifactMeta,
   type ProjectBoardTask,
   type ProjectDreamRun,
-  type ProjectDreamRunRevision,
-  type ProjectDreamRunStatus,
-  type ProjectDreamTrigger,
+  ProjectDreamRunRevision,
+  ProjectDreamRunStatus,
+  ProjectDreamTrigger,
   type ProjectId,
   type ProjectMemoryFile,
   type ProjectMemoryFileMeta,
   type TextGenerationError,
+  TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Cause from "effect/Cause";
@@ -40,7 +43,6 @@ import {
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import {
-  decodeJson,
   encodeJson,
   makeSha256Hasher,
   makeUuidGenerator,
@@ -119,8 +121,8 @@ export interface ProjectDreamIdleEligibility {
 interface DreamRunRow {
   readonly id: string;
   readonly project_id: string;
-  readonly trigger: ProjectDreamTrigger;
-  readonly status: ProjectDreamRunStatus;
+  readonly trigger: string;
+  readonly status: string;
   readonly model_selection_json: string | null;
   readonly summary: string;
   readonly changed_paths_json: string;
@@ -143,26 +145,120 @@ const DreamConsolidationOutputSchema = Schema.Struct({
   ),
 });
 
-const decodeDreamRun = (row: DreamRunRow): ProjectDreamRun => {
-  const revisions = decodeJson<ReadonlyArray<ProjectDreamRunRevision>>(row.revisions_json);
-  return {
-    id: row.id,
-    projectId: row.project_id as ProjectId,
-    trigger: row.trigger,
-    status: row.status,
-    modelSelection:
-      row.model_selection_json === null
-        ? null
-        : decodeJson<ModelSelection>(row.model_selection_json),
-    summary: row.summary,
-    changedPaths: decodeJson<ReadonlyArray<string>>(row.changed_paths_json),
-    revisionIds: revisions.map((entry) => entry.revisionId),
-    revisions,
-    errorMessage: row.error_message,
-    startedAt: row.started_at,
-    completedAt: row.completed_at,
-    revertedAt: row.reverted_at,
-  };
+const LegacyDreamRunRevisionSchema = Schema.Struct({
+  relPath: TrimmedNonEmptyString,
+  fromRevision: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  toRevision: PositiveInt,
+});
+
+const decodeDreamTriggerOption = Schema.decodeUnknownOption(ProjectDreamTrigger);
+const decodeDreamRunStatusOption = Schema.decodeUnknownOption(ProjectDreamRunStatus);
+const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
+const decodeTrimmedNonEmptyStringOption = Schema.decodeUnknownOption(TrimmedNonEmptyString);
+const decodeDreamRunRevisionOption = Schema.decodeUnknownOption(ProjectDreamRunRevision);
+const decodeLegacyDreamRunRevisionOption = Schema.decodeUnknownOption(LegacyDreamRunRevisionSchema);
+
+type ParsedDreamRevisionEntry =
+  | { readonly kind: "canonical"; readonly revision: ProjectDreamRunRevision }
+  | {
+      readonly kind: "legacy";
+      readonly index: number;
+      readonly relPath: string;
+      readonly beforeRevision: number | null;
+      readonly afterRevision: number;
+    }
+  | { readonly kind: "invalid"; readonly index: number; readonly reason: string };
+
+const parseJsonUnknownSafe = (raw: string): Option.Option<unknown> => {
+  try {
+    return Option.some(JSON.parse(raw) as unknown);
+  } catch {
+    return Option.none();
+  }
+};
+
+const parseDreamRevisions = (
+  rawJson: string,
+): {
+  readonly entries: ReadonlyArray<ParsedDreamRevisionEntry>;
+  readonly invalidReasons: ReadonlyArray<string>;
+} => {
+  const parsedOpt = parseJsonUnknownSafe(rawJson);
+  if (Option.isNone(parsedOpt)) {
+    return { entries: [], invalidReasons: ["revisions_json is not valid JSON"] };
+  }
+  const parsed = parsedOpt.value;
+  if (!Array.isArray(parsed)) {
+    return { entries: [], invalidReasons: ["revisions_json is not a JSON array"] };
+  }
+
+  const entries: Array<ParsedDreamRevisionEntry> = [];
+  const invalidReasons: Array<string> = [];
+  for (let idx = 0; idx < parsed.length; idx += 1) {
+    const item: unknown = parsed[idx];
+    const canonical = decodeDreamRunRevisionOption(item);
+    if (Option.isSome(canonical)) {
+      entries.push({ kind: "canonical", revision: canonical.value });
+      continue;
+    }
+
+    const hasCanonicalKeys =
+      typeof item === "object" &&
+      item !== null &&
+      ("revisionId" in item || "beforeRevision" in item || "afterRevision" in item);
+    if (hasCanonicalKeys) {
+      const reason = `revisions[${idx}] failed ProjectDreamRunRevision validation`;
+      entries.push({ kind: "invalid", index: idx, reason });
+      invalidReasons.push(reason);
+      continue;
+    }
+
+    const legacy = decodeLegacyDreamRunRevisionOption(item);
+    if (Option.isSome(legacy)) {
+      const beforeRevision =
+        legacy.value.fromRevision !== undefined &&
+        legacy.value.fromRevision !== null &&
+        legacy.value.fromRevision > 0
+          ? legacy.value.fromRevision
+          : null;
+      entries.push({
+        kind: "legacy",
+        index: idx,
+        relPath: legacy.value.relPath,
+        beforeRevision,
+        afterRevision: legacy.value.toRevision,
+      });
+      continue;
+    }
+
+    const reason = `revisions[${idx}] is neither a canonical ProjectDreamRunRevision nor a legacy { relPath, fromRevision, toRevision } entry`;
+    entries.push({ kind: "invalid", index: idx, reason });
+    invalidReasons.push(reason);
+  }
+  return { entries, invalidReasons };
+};
+
+const parseDreamChangedPaths = (rawJson: string): ReadonlyArray<string> => {
+  const parsedOpt = parseJsonUnknownSafe(rawJson);
+  if (Option.isNone(parsedOpt) || !Array.isArray(parsedOpt.value)) {
+    return [];
+  }
+  const paths: Array<string> = [];
+  for (const item of parsedOpt.value) {
+    const decoded = decodeTrimmedNonEmptyStringOption(item);
+    if (Option.isSome(decoded)) {
+      paths.push(decoded.value);
+    }
+  }
+  return paths;
+};
+
+const parseDreamModelSelection = (rawJson: string | null): ModelSelection | null => {
+  if (rawJson === null) return null;
+  const parsedOpt = parseJsonUnknownSafe(rawJson);
+  if (Option.isNone(parsedOpt)) return null;
+  const decoded = decodeModelSelectionOption(parsedOpt.value);
+  return Option.isSome(decoded) ? decoded.value : null;
 };
 
 export const enforceMemoryIndexBudget = (content: string, maxChars: number): string => {
@@ -611,6 +707,130 @@ const make = Effect.gen(function* () {
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 
+  const decodeDreamRunRow = Effect.fn("ProjectDreamService.decodeDreamRunRow")(function* (
+    row: DreamRunRow,
+  ) {
+    const projectId = row.project_id as ProjectId;
+    const parsed = parseDreamRevisions(row.revisions_json);
+    const revisions: Array<ProjectDreamRunRevision> = [];
+    const invalidRevisionReasons: Array<string> = [...parsed.invalidReasons];
+
+    for (const entry of parsed.entries) {
+      if (entry.kind === "canonical") {
+        revisions.push(entry.revision);
+        continue;
+      }
+      if (entry.kind === "invalid") {
+        continue;
+      }
+
+      const afterRows = yield* db.sql<{
+        readonly id: string;
+        readonly content: string;
+        readonly summary: string | null;
+        readonly pinned: number | null;
+      }>`
+        SELECT id, content, summary, pinned
+        FROM hub_memory_revisions
+        WHERE project_id = ${projectId}
+          AND rel_path = ${entry.relPath}
+          AND revision = ${entry.afterRevision}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "dream.decodeLegacyRevision.after", cause }),
+        ),
+      );
+      if (afterRows.length !== 1) {
+        invalidRevisionReasons.push(
+          `revisions[${entry.index}] legacy entry for '${entry.relPath}' at revision ${entry.afterRevision} matched ${afterRows.length} hub_memory_revisions rows`,
+        );
+        continue;
+      }
+
+      let beforeRow:
+        | {
+            readonly id: string;
+            readonly content: string;
+            readonly summary: string | null;
+            readonly pinned: number | null;
+          }
+        | undefined;
+      if (entry.beforeRevision !== null) {
+        const beforeRows = yield* db.sql<{
+          readonly id: string;
+          readonly content: string;
+          readonly summary: string | null;
+          readonly pinned: number | null;
+        }>`
+          SELECT id, content, summary, pinned
+          FROM hub_memory_revisions
+          WHERE project_id = ${projectId}
+            AND rel_path = ${entry.relPath}
+            AND revision = ${entry.beforeRevision}
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "dream.decodeLegacyRevision.before",
+                cause,
+              }),
+          ),
+        );
+        if (beforeRows.length === 1) {
+          beforeRow = beforeRows[0];
+        }
+      }
+
+      const beforeSha256 =
+        beforeRow === undefined ? undefined : yield* sha256Hex(beforeRow.content);
+      const normalized = decodeDreamRunRevisionOption({
+        relPath: entry.relPath,
+        revisionId: afterRows[0]!.id,
+        beforeRevision: entry.beforeRevision,
+        ...(beforeRow !== undefined ? { beforeRevisionId: beforeRow.id } : {}),
+        ...(beforeSha256 !== undefined ? { beforeSha256 } : {}),
+        ...(beforeRow?.summary !== null && beforeRow?.summary !== undefined
+          ? { beforeSummary: beforeRow.summary }
+          : {}),
+        ...(beforeRow?.pinned !== null && beforeRow?.pinned !== undefined
+          ? { beforePinned: beforeRow.pinned === 1 }
+          : {}),
+        afterRevision: entry.afterRevision,
+      });
+      if (Option.isNone(normalized)) {
+        invalidRevisionReasons.push(
+          `revisions[${entry.index}] normalized legacy entry for '${entry.relPath}' failed ProjectDreamRunRevision validation`,
+        );
+        continue;
+      }
+      revisions.push(normalized.value);
+    }
+
+    const triggerOpt = decodeDreamTriggerOption(row.trigger);
+    const statusOpt = decodeDreamRunStatusOption(row.status);
+    const run: ProjectDreamRun = {
+      id: row.id,
+      projectId,
+      trigger: Option.isSome(triggerOpt) ? triggerOpt.value : "manual",
+      status: Option.isSome(statusOpt) ? statusOpt.value : "failed",
+      modelSelection: parseDreamModelSelection(row.model_selection_json),
+      summary: row.summary,
+      changedPaths: parseDreamChangedPaths(row.changed_paths_json),
+      revisionIds: revisions.map((entry) => entry.revisionId),
+      revisions,
+      errorMessage: row.error_message,
+      startedAt: row.started_at,
+      completedAt: row.completed_at,
+      revertedAt: row.reverted_at,
+    };
+
+    return {
+      run,
+      invalidRevisionReasons,
+    };
+  });
+
   const resolveAuthoritativeBeforeRevisionId = Effect.fn(
     "ProjectDreamService.resolveAuthoritativeBeforeRevisionId",
   )(function* (projectId: ProjectId, meta: ProjectMemoryFileMeta) {
@@ -811,7 +1031,14 @@ const make = Effect.gen(function* () {
     let recoveredCount = 0;
 
     for (const row of runningRows) {
-      const run = decodeDreamRun(row);
+      const { run, invalidRevisionReasons } = yield* decodeDreamRunRow(row);
+      if (invalidRevisionReasons.length > 0) {
+        yield* Effect.logWarning("ProjectDreamService skipped invalid revisions during recovery", {
+          projectId: run.projectId,
+          dreamRunId: run.id,
+          reasons: invalidRevisionReasons,
+        });
+      }
       if (activeProjects.has(run.projectId)) {
         continue;
       }
@@ -1175,11 +1402,22 @@ const make = Effect.gen(function* () {
               WHERE id = ${dreamRunId}
               LIMIT 1
             `.pipe(
-              Effect.map((rows) =>
-                rows[0] === undefined
-                  ? appliedRevisions
-                  : decodeJson<ReadonlyArray<ProjectDreamRunRevision>>(rows[0].revisions_json),
-              ),
+              Effect.map((rows) => {
+                if (rows[0] === undefined) {
+                  return appliedRevisions;
+                }
+                const parsed = parseDreamRevisions(rows[0].revisions_json);
+                if (parsed.invalidReasons.length > 0) {
+                  return appliedRevisions;
+                }
+                const canonical: Array<ProjectDreamRunRevision> = [];
+                for (const entry of parsed.entries) {
+                  if (entry.kind === "canonical") {
+                    canonical.push(entry.revision);
+                  }
+                }
+                return canonical;
+              }),
               Effect.orElseSucceed(() => appliedRevisions),
             );
             const remainingRevisions = yield* rollbackPartialDreamWrites(
@@ -1597,7 +1835,10 @@ const make = Effect.gen(function* () {
       }
       const runOpt = yield* executeDreamRunWithSlot({
         projectId,
-        trigger: row.trigger,
+        trigger: Option.getOrElse(
+          decodeDreamTriggerOption(row.trigger),
+          () => "scheduled" as const,
+        ),
         reason: row.summary || undefined,
         ...(overrideNowIso === undefined ? {} : { nowIso: overrideNowIso }),
         existingQueuedRunId: row.id,
@@ -1665,7 +1906,19 @@ const make = Effect.gen(function* () {
         (cause) => new ProjectHubStorageError({ operation: "dream.listRuns", cause }),
       ),
     );
-    return rows.map(decodeDreamRun);
+    const decodedRuns: Array<ProjectDreamRun> = [];
+    for (const row of rows) {
+      const { run, invalidRevisionReasons } = yield* decodeDreamRunRow(row);
+      if (invalidRevisionReasons.length > 0) {
+        yield* Effect.logWarning("ProjectDreamService filtered invalid dream run revisions", {
+          projectId,
+          dreamRunId: row.id,
+          reasons: invalidRevisionReasons,
+        });
+      }
+      decodedRuns.push(run);
+    }
+    return decodedRuns;
   });
 
   const revertDreamRun: ProjectDreamService["Service"]["revertDreamRun"] = Effect.fn(
@@ -1692,7 +1945,13 @@ const make = Effect.gen(function* () {
               id: input.dreamRunId,
             });
           }
-          const run = decodeDreamRun(row);
+          const { run, invalidRevisionReasons } = yield* decodeDreamRunRow(row);
+          if (invalidRevisionReasons.length > 0) {
+            return yield* new ProjectHubValidationError({
+              field: "revisions",
+              reason: `Cannot safely revert dream run '${input.dreamRunId}': ${invalidRevisionReasons.join("; ")}`,
+            });
+          }
           if (run.status === "reverted") {
             return yield* new ProjectHubConflictError({
               entity: "ProjectDreamRun",

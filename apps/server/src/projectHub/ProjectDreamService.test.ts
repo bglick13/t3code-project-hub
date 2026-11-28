@@ -8,6 +8,7 @@ import { expect, it } from "@effect/vitest";
 import {
   type ModelSelection,
   type OrchestrationV2ThreadShell,
+  ProjectHubSnapshot,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -54,6 +55,12 @@ const openObserver = vi.hoisted(() => ({
   onOpen: undefined as ((openPath: string, handle: NodeFSP.FileHandle) => void) | undefined,
 }));
 
+const rmdirObserver = vi.hoisted(() => ({
+  onRmdir: undefined as
+    | ((targetPath: string, runActual: () => Promise<void>) => Promise<void>)
+    | undefined,
+}));
+
 vi.mock("node:fs/promises", async (importOriginal) => {
   const actual = await importOriginal<typeof NodeFSP>();
   const open: typeof actual.open = async (...args) => {
@@ -61,10 +68,18 @@ vi.mock("node:fs/promises", async (importOriginal) => {
     openObserver.onOpen?.(String(args[0]), handle);
     return handle;
   };
-  return { ...actual, open };
+  const rmdir: typeof actual.rmdir = async (...args) => {
+    const runActual = () => actual.rmdir(...args);
+    if (rmdirObserver.onRmdir !== undefined) {
+      return rmdirObserver.onRmdir(String(args[0]), runActual);
+    }
+    return runActual();
+  };
+  return { ...actual, open, rmdir };
 });
 
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+const encodeProjectHubSnapshot = Schema.encodeSync(ProjectHubSnapshot);
 
 const makeTestEnv = (
   suffix: string,
@@ -4996,6 +5011,361 @@ it.effect(
             "mutex:acquired",
           ]);
           expect(yield* nodeFs.readFileString(decisionsPath)).toBe(committed.content);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-11 Finding #1: ProjectDreamService normalizes legacy SQLite revisions, filters invalid rows so ProjectHubSnapshot always encodes cleanly, and fails closed on revertDreamRun",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r11-decode-",
+        });
+        const projectId = ProjectId.make("proj-r11-decode");
+
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const rev1 = (yield* memory.history(projectId, "MEMORY.md")).find(
+            (entry) => entry.revision === 1,
+          )!;
+          const rev2 = yield* memory.append({
+            projectId,
+            relPath: "MEMORY.md",
+            text: "- Dream summary line.",
+            reason: "Dream update",
+            actorKind: "dream",
+          });
+
+          // 1. Pre-existing legacy row with resolvable (MEMORY.md, 1 -> 2).
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-legacy-ok', ${projectId}, 'idle', 'completed',
+              ${JSON.stringify({ instanceId: "codex", model: "gpt-6.2-sol" })},
+              'Legacy resolvable row',
+              ${JSON.stringify(["MEMORY.md"])},
+              ${JSON.stringify([{ relPath: "MEMORY.md", fromRevision: 1, toRevision: 2 }])},
+              NULL,
+              '2026-11-27T02:00:00.000Z',
+              '2026-11-27T02:01:00.000Z',
+              NULL
+            )
+          `;
+
+          // 2. Pre-existing malformed / unresolvable rows (missing revisionId, unresolvable legacy, corrupt JSON).
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-malformed-entries', ${projectId}, 'idle', 'completed',
+              ${JSON.stringify({ bogus: true })},
+              'Malformed entries row',
+              ${JSON.stringify(["MEMORY.md", "   ", 42])},
+              ${JSON.stringify([
+                { relPath: "MEMORY.md", beforeRevision: 1, afterRevision: 2 },
+                { relPath: "MEMORY.md", fromRevision: 1, toRevision: 99 },
+                { garbage: true },
+              ])},
+              NULL,
+              '2026-11-27T01:30:00.000Z',
+              '2026-11-27T01:31:00.000Z',
+              NULL
+            )
+          `;
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-corrupt-json', ${projectId}, 'invalid_trigger', 'completed',
+              '{corrupt',
+              'Corrupt json row',
+              '{corrupt',
+              '{corrupt',
+              NULL,
+              '2026-11-27T01:00:00.000Z',
+              '2026-11-27T01:01:00.000Z',
+              NULL
+            )
+          `;
+
+          // getSnapshot + Schema.encodeSync(ProjectHubSnapshot) MUST succeed cleanly!
+          const snapshot = yield* hub.getSnapshot(projectId);
+          const encoded = encodeProjectHubSnapshot(snapshot);
+          const encodedRuns = encoded.recentDreamRuns ?? [];
+          expect(encodedRuns).toHaveLength(3);
+
+          const legacyOk = encodedRuns.find((r) => r.id === "dream-legacy-ok");
+          expect(legacyOk?.revisionIds).toEqual([rev2.revisionId]);
+          expect(legacyOk?.revisions).toEqual([
+            expect.objectContaining({
+              relPath: "MEMORY.md",
+              revisionId: rev2.revisionId,
+              beforeRevision: 1,
+              beforeRevisionId: rev1.id,
+              afterRevision: 2,
+            }),
+          ]);
+
+          const malformed = encodedRuns.find((r) => r.id === "dream-malformed-entries");
+          expect(malformed?.modelSelection).toBeNull();
+          expect(malformed?.changedPaths).toEqual(["MEMORY.md"]);
+          expect(malformed?.revisionIds).toEqual([]);
+          expect(malformed?.revisions).toEqual([]);
+
+          const corrupt = encodedRuns.find((r) => r.id === "dream-corrupt-json");
+          expect(corrupt?.trigger).toBe("manual");
+          expect(corrupt?.modelSelection).toBeNull();
+          expect(corrupt?.changedPaths).toEqual([]);
+          expect(corrupt?.revisionIds).toEqual([]);
+          expect(corrupt?.revisions).toEqual([]);
+
+          // Attempting to revert a row with invalid/unresolvable revisions MUST fail closed!
+          const revertMalformedExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: "dream-malformed-entries" }),
+          );
+          expect(Exit.isFailure(revertMalformedExit)).toBe(true);
+          if (Exit.isFailure(revertMalformedExit)) {
+            const err = Cause.squash(revertMalformedExit.cause) as { _tag?: string };
+            expect(err._tag).toBe("ProjectHubValidationError");
+          }
+
+          const revertCorruptExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: "dream-corrupt-json" }),
+          );
+          expect(Exit.isFailure(revertCorruptExit)).toBe(true);
+          if (Exit.isFailure(revertCorruptExit)) {
+            const err = Cause.squash(revertCorruptExit.cause) as { _tag?: string };
+            expect(err._tag).toBe("ProjectHubValidationError");
+          }
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-11 Finding #2: interrupting reconcileProjectDisk during walkMemoryDir NodeFSP.rmdir or orphan-file fs.remove holds writeMutex until the dispatched removal settles",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r11-walk-interrupt-",
+        });
+        const projectId = ProjectId.make("proj-r11-walk-interrupt");
+
+        // Shared gate state for Subcase B (orphan-file fs.remove)
+        let gatedRemovePath: string | null = null;
+        let removeStarted: Deferred.Deferred<void> | null = null;
+        let releaseRemove: Deferred.Deferred<void> | null = null;
+        let removeEvents: Array<string> = [];
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              remove: (...args: Parameters<FileSystem.FileSystem["remove"]>) => {
+                const [targetPath] = args;
+                if (
+                  gatedRemovePath !== null &&
+                  targetPath === gatedRemovePath &&
+                  removeStarted !== null &&
+                  releaseRemove !== null
+                ) {
+                  const started = removeStarted;
+                  const release = releaseRemove;
+                  return Effect.gen(function* () {
+                    removeEvents.push("remove:start");
+                    yield* Deferred.succeed(started, undefined);
+                    yield* Deferred.await(release);
+                    yield* realFs.remove(...args);
+                    removeEvents.push("remove:resolved");
+                  });
+                }
+                return realFs.remove(...args);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(
+            Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+              consolidate: () => Effect.succeed({ summary: "noop", updates: [] }),
+            }),
+          ),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+        );
+
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            rmdirObserver.onRmdir = undefined;
+          }),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const memoryRoot = db.memoryDir(projectId);
+
+          // Subcase A: Gate NodeFSP.rmdir on an empty orphan directory + interrupt reconcileProjectDisk.
+          const orphanEmptyDir = path.join(memoryRoot, "orphan-empty-dir");
+          yield* nodeFs.makeDirectory(orphanEmptyDir, { recursive: true });
+
+          const rmdirEvents: Array<string> = [];
+          const rmdirMutexAcquired = yield* Deferred.make<void>();
+          let markRmdirStarted: (() => void) | undefined;
+          const rmdirStartedPromise = new Promise<void>((resolve) => {
+            markRmdirStarted = resolve;
+          });
+          let releaseRmdirGate: (() => void) | undefined;
+          const rmdirGatePromise = new Promise<void>((resolve) => {
+            releaseRmdirGate = resolve;
+          });
+
+          rmdirObserver.onRmdir = async (targetPath, runActual) => {
+            if (targetPath === orphanEmptyDir) {
+              rmdirEvents.push("rmdir:start");
+              markRmdirStarted?.();
+              await rmdirGatePromise;
+              await runActual();
+              rmdirEvents.push("rmdir:resolved");
+              return;
+            }
+            await runActual();
+          };
+
+          const rmdirReconcileFiber = yield* Effect.forkChild(
+            memory.reconcileProjectDisk(projectId),
+          );
+          yield* Effect.promise(() => rmdirStartedPromise);
+
+          const rmdirWaiterFiber = yield* Effect.forkChild(
+            memory.withWriteLock(() =>
+              Effect.gen(function* () {
+                rmdirEvents.push("mutex:acquired");
+                yield* Deferred.succeed(rmdirMutexAcquired, undefined);
+              }),
+            ),
+          );
+
+          const rmdirInterruptFiber = yield* Effect.forkChild(Fiber.interrupt(rmdirReconcileFiber));
+
+          for (let i = 0; i < 10; i += 1) {
+            yield* Effect.yieldNow;
+          }
+          expect(yield* Deferred.isDone(rmdirMutexAcquired)).toBe(false);
+          expect(rmdirEvents).toEqual(["rmdir:start"]);
+
+          releaseRmdirGate?.();
+          yield* Fiber.join(rmdirInterruptFiber);
+          const rmdirExit = yield* Fiber.await(rmdirReconcileFiber);
+          yield* Fiber.join(rmdirWaiterFiber);
+          rmdirObserver.onRmdir = undefined;
+
+          expect(Exit.isFailure(rmdirExit)).toBe(true);
+          if (Exit.isFailure(rmdirExit)) {
+            expect(Cause.hasInterrupts(rmdirExit.cause)).toBe(true);
+          }
+          expect(rmdirEvents).toEqual(["rmdir:start", "rmdir:resolved", "mutex:acquired"]);
+          expect(yield* nodeFs.exists(orphanEmptyDir)).toBe(false);
+
+          // Subcase B: Gate orphan-file fs.remove + interrupt reconcileProjectDisk.
+          const orphanFilePath = path.join(memoryRoot, "orphan-untracked.md");
+          yield* nodeFs.writeFileString(orphanFilePath, "# Orphan file to remove\n");
+
+          removeEvents = [];
+          removeStarted = yield* Deferred.make<void>();
+          releaseRemove = yield* Deferred.make<void>();
+          gatedRemovePath = orphanFilePath;
+          const removeMutexAcquired = yield* Deferred.make<void>();
+
+          const removeReconcileFiber = yield* Effect.forkChild(
+            memory.reconcileProjectDisk(projectId),
+          );
+          yield* Deferred.await(removeStarted);
+
+          const removeWaiterFiber = yield* Effect.forkChild(
+            memory.withWriteLock(() =>
+              Effect.gen(function* () {
+                removeEvents.push("mutex:acquired");
+                yield* Deferred.succeed(removeMutexAcquired, undefined);
+              }),
+            ),
+          );
+
+          const removeInterruptFiber = yield* Effect.forkChild(
+            Fiber.interrupt(removeReconcileFiber),
+          );
+
+          for (let i = 0; i < 10; i += 1) {
+            yield* Effect.yieldNow;
+          }
+          expect(yield* Deferred.isDone(removeMutexAcquired)).toBe(false);
+          expect(removeEvents).toEqual(["remove:start"]);
+
+          yield* Deferred.succeed(releaseRemove, undefined);
+          yield* Fiber.join(removeInterruptFiber);
+          const removeExit = yield* Fiber.await(removeReconcileFiber);
+          yield* Fiber.join(removeWaiterFiber);
+          gatedRemovePath = null;
+
+          expect(Exit.isFailure(removeExit)).toBe(true);
+          if (Exit.isFailure(removeExit)) {
+            expect(Cause.hasInterrupts(removeExit.cause)).toBe(true);
+          }
+          expect(removeEvents).toEqual(["remove:start", "remove:resolved", "mutex:acquired"]);
+          expect(yield* nodeFs.exists(orphanFilePath)).toBe(false);
         }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
