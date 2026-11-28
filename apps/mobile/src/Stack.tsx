@@ -671,7 +671,7 @@ const RootStackConfig = createWorkspaceStackNavigator({
     }),
     ProjectHub: createNativeStackScreen({
       screen: ProjectHubRouteScreen,
-      linking: "project-hub/:environmentId/:projectId",
+      linking: { path: "project-hub/:environmentId/:projectId/:tab?" },
       options: pageRoute({ duoMinimize: "never" }),
     }),
     NewTaskProject: createNativeStackScreen({

@@ -12,18 +12,19 @@ export function useWorkspaceBackNavigation() {
   };
 }
 
-export function useAndroidWorkspaceBack() {
+export function useAndroidWorkspaceBack(options?: { readonly enabled?: boolean }) {
+  const enabled = options?.enabled ?? true;
   const goBack = useWorkspaceBackNavigation();
   useFocusEffect(
     useCallback(() => {
-      if (Platform.OS !== "android") return;
+      if (!enabled || Platform.OS !== "android") return;
       const subscription = BackHandler.addEventListener("hardwareBackPress", () => {
         if (Keyboard.isVisible()) Keyboard.dismiss();
         else goBack();
         return true;
       });
       return () => subscription.remove();
-    }, [goBack]),
+    }, [enabled, goBack]),
   );
   return goBack;
 }

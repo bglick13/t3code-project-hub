@@ -4,10 +4,14 @@ import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
 import { useState } from "react";
-import { View, useWindowDimensions } from "react-native";
+import { View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
-import { useNativeLayoutMetrics } from "../../native/native-layout-metrics";
+import { useWorkspaceSettledContentWidth } from "../../features/layout/workspace-content-width";
+import {
+  useNativeColumnLayoutMetrics,
+  useNativeLayoutMetrics,
+} from "../../native/native-layout-metrics";
 import { useQuietThreadShell } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -24,6 +28,9 @@ import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
 import {
+  applyDeepLinkToBoardState,
+  applyDeepLinkToViewState,
+  createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   deriveProjectHubDuoLayout,
   openArtifactInHub,
@@ -32,10 +39,21 @@ import {
   selectCompactPane,
   selectHubTab,
   selectHubThread,
+  type ProjectHubBoardState,
   type ProjectHubCompactPane,
+  type ProjectHubDeepLinkParams,
   type ProjectHubMobileTab,
 } from "./projectHubLayout";
 import { PROJECT_HUB_MOBILE_TABS } from "./projectHubUtils";
+
+function deepLinkSignature(deepLink?: ProjectHubDeepLinkParams | null): string {
+  return [
+    deepLink?.tab ?? "",
+    deepLink?.channelId ?? "",
+    deepLink?.postId ?? "",
+    deepLink?.taskId ?? "",
+  ].join("|");
+}
 
 function ProjectHubThreadPaneHeader(props: {
   readonly environmentId: EnvironmentId;
@@ -97,6 +115,7 @@ export function ProjectHubWorkspace(props: {
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly activeWorkerCount: number;
+  readonly deepLink?: ProjectHubDeepLinkParams | null;
   readonly renderThreadPane: (threadId: ThreadId) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
 }) {
@@ -105,17 +124,54 @@ export function ProjectHubWorkspace(props: {
   const { width, height } = useWindowDimensions();
   const insets = useSafeAreaInsets();
   const nativeMetrics = useNativeLayoutMetrics();
+  const columnMetrics = useNativeColumnLayoutMetrics();
+  const settledContentWidth = useWorkspaceSettledContentWidth();
+
+  const [measuredBounds, setMeasuredBounds] = useState<{
+    readonly width: number;
+    readonly height: number;
+  } | null>(null);
+
+  const handleContainerLayout = (event: LayoutChangeEvent) => {
+    const { width: nextWidth, height: nextHeight } = event.nativeEvent.layout;
+    if (nextWidth <= 0 || nextHeight <= 0) return;
+    setMeasuredBounds((prev) =>
+      prev !== null &&
+      Math.abs(prev.width - nextWidth) < 0.5 &&
+      Math.abs(prev.height - nextHeight) < 0.5
+        ? prev
+        : { width: nextWidth, height: nextHeight },
+    );
+  };
+
+  const containerWidth = measuredBounds?.width ?? columnMetrics?.width ?? settledContentWidth;
+  const containerHeight = measuredBounds?.height ?? columnMetrics?.height ?? null;
 
   const duoLayout = deriveProjectHubDuoLayout({
     width,
     height,
+    containerWidth,
+    containerHeight,
     safeAreaLeft: nativeMetrics?.safeArea.left ?? insets.left,
     safeAreaRight: nativeMetrics?.safeArea.right ?? insets.right,
     nativeMetrics,
   });
 
-  const [viewState, setViewState] = useState(() => createInitialProjectHubViewState());
+  const currentDeepLinkSig = deepLinkSignature(props.deepLink);
+  const [syncedDeepLinkSig, setSyncedDeepLinkSig] = useState(currentDeepLinkSig);
+  const [viewState, setViewState] = useState(() =>
+    createInitialProjectHubViewState({ deepLink: props.deepLink }),
+  );
+  const [boardState, setBoardState] = useState<ProjectHubBoardState>(() =>
+    createInitialProjectHubBoardState(props.deepLink),
+  );
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
+
+  if (syncedDeepLinkSig !== currentDeepLinkSig) {
+    setSyncedDeepLinkSig(currentDeepLinkSig);
+    setViewState((prev) => applyDeepLinkToViewState(prev, props.deepLink));
+    setBoardState((prev) => applyDeepLinkToBoardState(prev, props.deepLink));
+  }
 
   const canEnable = useAtomValue(
     serverEnvironment.projectHubEnable.permissionAtom(props.environmentId),
@@ -173,6 +229,23 @@ export function ProjectHubWorkspace(props: {
     }
     return { value: tab.value, label: baseLabel };
   });
+
+  const compactPaneOptions: ReadonlyArray<{
+    readonly value: ProjectHubCompactPane;
+    readonly label: string;
+  }> = [
+    { value: "hub", label: gt("Hub") },
+    {
+      value: "thread",
+      label:
+        viewState.inspectedThreadId !== null
+          ? gt("Worker")
+          : gt("Coordinator", { $context: "Project Hub compact pane" }),
+    },
+  ];
+
+  const showThreadPane = duoLayout.isSplitPane || viewState.compactPane === "thread";
+  const showHubPane = duoLayout.isSplitPane || viewState.compactPane === "hub";
 
   const threadPaneContent = (
     <View className="flex-1 bg-screen">
@@ -241,6 +314,8 @@ export function ProjectHubWorkspace(props: {
           environmentId={props.environmentId}
           projectId={props.projectId}
           snapshot={props.snapshot}
+          boardState={boardState}
+          onBoardStateChange={setBoardState}
           onSelectThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}
         />
@@ -253,7 +328,6 @@ export function ProjectHubWorkspace(props: {
         />
       ) : (
         <ProjectHubArtifactsTab
-          key={viewState.requestedArtifactId ?? "artifacts"}
           environmentId={props.environmentId}
           projectId={props.projectId}
           snapshot={props.snapshot}
@@ -264,55 +338,72 @@ export function ProjectHubWorkspace(props: {
     </View>
   );
 
-  if (duoLayout.isSplitPane) {
-    return (
+  // Keep both pane host slots mounted in a single stable parent tree so fold/unfold resizes and
+  // compact pane switches never unmount the embedded thread or wipe unsent Hub state.
+  return (
+    <View className="flex-1 bg-screen" onLayout={handleContainerLayout}>
+      {!duoLayout.isSplitPane ? (
+        <View className="border-b border-border-subtle bg-screen px-4 py-2">
+          <SegmentedControl<ProjectHubCompactPane>
+            options={compactPaneOptions}
+            selected={viewState.compactPane}
+            onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
+            size="compact"
+            role="tab"
+          />
+        </View>
+      ) : null}
+
       <View
-        className="flex-1 flex-row bg-screen"
+        className="flex-1 bg-screen"
         style={{
-          paddingLeft: duoLayout.horizontalSafeInsetLeft,
-          paddingRight: duoLayout.horizontalSafeInsetRight,
+          flexDirection: duoLayout.isSplitPane ? "row" : "column",
+          paddingLeft: duoLayout.isSplitPane ? duoLayout.horizontalSafeInsetLeft : 0,
+          paddingRight: duoLayout.isSplitPane ? duoLayout.horizontalSafeInsetRight : 0,
         }}
       >
-        <View style={{ width: duoLayout.primaryPaneWidth ?? undefined }} className="min-w-0">
+        <View
+          pointerEvents={showThreadPane ? "auto" : "none"}
+          accessibilityElementsHidden={!showThreadPane}
+          importantForAccessibility={showThreadPane ? "auto" : "no-hide-descendants"}
+          style={
+            duoLayout.isSplitPane
+              ? { width: duoLayout.primaryPaneWidth ?? undefined, minWidth: 0 }
+              : showThreadPane
+                ? { flex: 1, minWidth: 0 }
+                : { display: "none", flex: 0, width: 0, height: 0, overflow: "hidden" }
+          }
+        >
           {threadPaneContent}
         </View>
+
         <View
+          pointerEvents="none"
           className="items-center justify-center bg-screen"
-          style={{ width: duoLayout.dividerWidth }}
+          style={
+            duoLayout.isSplitPane
+              ? { width: duoLayout.dividerWidth }
+              : { display: "none", width: 0, height: 0, overflow: "hidden" }
+          }
         >
           <View className="w-px flex-1 bg-border-subtle" />
         </View>
-        <View className="min-w-0 flex-1">{hubPaneContent}</View>
-      </View>
-    );
-  }
 
-  const compactPaneOptions: ReadonlyArray<{
-    readonly value: ProjectHubCompactPane;
-    readonly label: string;
-  }> = [
-    { value: "hub", label: gt("Hub") },
-    {
-      value: "thread",
-      label:
-        viewState.inspectedThreadId !== null
-          ? gt("Worker")
-          : gt("Coordinator", { $context: "Project Hub compact pane" }),
-    },
-  ];
-
-  return (
-    <View className="flex-1 bg-screen">
-      <View className="border-b border-border-subtle bg-screen px-4 py-2">
-        <SegmentedControl<ProjectHubCompactPane>
-          options={compactPaneOptions}
-          selected={viewState.compactPane}
-          onSelect={(pane) => setViewState((prev) => selectCompactPane(prev, pane))}
-          size="compact"
-          role="tab"
-        />
+        <View
+          pointerEvents={showHubPane ? "auto" : "none"}
+          accessibilityElementsHidden={!showHubPane}
+          importantForAccessibility={showHubPane ? "auto" : "no-hide-descendants"}
+          style={
+            duoLayout.isSplitPane
+              ? { flex: 1, minWidth: 0 }
+              : showHubPane
+                ? { flex: 1, minWidth: 0 }
+                : { display: "none", flex: 0, width: 0, height: 0, overflow: "hidden" }
+          }
+        >
+          {hubPaneContent}
+        </View>
       </View>
-      {viewState.compactPane === "thread" ? threadPaneContent : hubPaneContent}
     </View>
   );
 }

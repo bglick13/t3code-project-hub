@@ -11,12 +11,26 @@ const PROD_VARIANT = {
   appName: "T3 Code",
   scheme: "t3code",
   iosBundleIdentifier: "com.t3tools.t3code",
+  relyingParty: "clerk.t3.codes",
+  hostedAppHost: "app.t3.codes",
+  assets: {
+    appIcon: "../../assets/prod/app.png",
+    iosIcon: "../../assets/prod/ios.icon",
+    androidAdaptiveForeground: "./assets/android-icon-foreground.png",
+  },
 } as const;
 
 const DEV_VARIANT = {
   appName: "T3 Code Dev",
   scheme: "t3code-dev",
   iosBundleIdentifier: "com.t3tools.t3code.dev",
+  relyingParty: "clerk.t3.codes",
+  hostedAppHost: "app.t3.codes",
+  assets: {
+    appIcon: "../../assets/dev/app.png",
+    iosIcon: "../../assets/dev/ios.icon",
+    androidAdaptiveForeground: "./assets/android-icon-foreground.png",
+  },
 } as const;
 
 describe("resolveMobileAppIdentity", () => {
@@ -30,6 +44,17 @@ describe("resolveMobileAppIdentity", () => {
       expoOwner: DEFAULT_EXPO_OWNER,
       easProjectId: DEFAULT_EAS_PROJECT_ID,
       isIosPersonalTeamBuild: false,
+      isCustomIdentity: false,
+      updatesEnabled: true,
+      updatesUrl: `https://u.expo.dev/${DEFAULT_EAS_PROJECT_ID}`,
+      associatedDomains: [
+        "applinks:clerk.t3.codes",
+        "webcredentials:clerk.t3.codes",
+        "applinks:app.t3.codes",
+      ],
+      appIcon: "../../assets/prod/app.png",
+      iosIcon: "../../assets/prod/ios.icon",
+      androidAdaptiveForeground: "./assets/android-icon-foreground.png",
       keychainAccessGroups: ["$(AppIdentifierPrefix)com.t3tools.t3code"],
       widgetsBundleIdentifier: "com.t3tools.t3code.widgets",
       widgetsGroupIdentifier: "group.com.t3tools.t3code",
@@ -38,7 +63,7 @@ describe("resolveMobileAppIdentity", () => {
     });
   });
 
-  it("interpolates iosBundleIdentifier into keychain-access-groups and extension ids for personal TestFlight builds", () => {
+  it("resolves custom updates URL, omits upstream associatedDomains, and supports custom icons for personal TestFlight builds", () => {
     const resolved = resolveMobileAppIdentity({
       variant: PROD_VARIANT,
       env: {
@@ -48,6 +73,8 @@ describe("resolveMobileAppIdentity", () => {
         T3_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
         T3_MOBILE_EXPO_OWNER: "personal-owner",
         T3_MOBILE_EAS_PROJECT_ID: "11111111-2222-3333-4444-555555555555",
+        T3_MOBILE_ICON_PATH: "./assets/personal-hub-icon.png",
+        T3_MOBILE_ADAPTIVE_ICON_PATH: "./assets/personal-hub-adaptive.png",
       },
     });
 
@@ -59,6 +86,13 @@ describe("resolveMobileAppIdentity", () => {
       expoOwner: "personal-owner",
       easProjectId: "11111111-2222-3333-4444-555555555555",
       isIosPersonalTeamBuild: false,
+      isCustomIdentity: true,
+      updatesEnabled: true,
+      updatesUrl: "https://u.expo.dev/11111111-2222-3333-4444-555555555555",
+      associatedDomains: undefined,
+      appIcon: "./assets/personal-hub-icon.png",
+      iosIcon: "./assets/personal-hub-icon.png",
+      androidAdaptiveForeground: "./assets/personal-hub-adaptive.png",
       keychainAccessGroups: ["$(AppIdentifierPrefix)com.example.t3hub"],
       widgetsBundleIdentifier: "com.example.t3hub.widgets",
       widgetsGroupIdentifier: "group.com.example.t3hub",
@@ -67,7 +101,35 @@ describe("resolveMobileAppIdentity", () => {
     });
   });
 
-  it("interpolates iosBundleIdentifier into keychain-access-groups for T3CODE_IOS_PERSONAL_TEAM=1 builds", () => {
+  it("disables updates cleanly when T3_MOBILE_UPDATES_ENABLED=false and accepts explicit T3_MOBILE_ASSOCIATED_DOMAINS", () => {
+    const resolved = resolveMobileAppIdentity({
+      variant: PROD_VARIANT,
+      env: {
+        T3_MOBILE_IOS_BUNDLE_ID: "com.example.t3hub",
+        T3_MOBILE_EAS_PROJECT_ID: "11111111-2222-3333-4444-555555555555",
+        T3_MOBILE_UPDATES_ENABLED: "false",
+        T3_MOBILE_ASSOCIATED_DOMAINS: "applinks:hub.example.com, webcredentials:hub.example.com",
+      },
+    });
+
+    expect(resolved.updatesEnabled).toBe(false);
+    expect(resolved.updatesUrl).toBeUndefined();
+    expect(resolved.associatedDomains).toEqual([
+      "applinks:hub.example.com",
+      "webcredentials:hub.example.com",
+    ]);
+
+    const legacyDisabled = resolveMobileAppIdentity({
+      variant: PROD_VARIANT,
+      env: {
+        T3CODE_MOBILE_UPDATES_ENABLED: "0",
+      },
+    });
+    expect(legacyDisabled.updatesEnabled).toBe(false);
+    expect(legacyDisabled.updatesUrl).toBeUndefined();
+  });
+
+  it("interpolates iosBundleIdentifier into keychain-access-groups and omits upstream associatedDomains for T3CODE_IOS_PERSONAL_TEAM=1 builds", () => {
     const resolved = resolveMobileAppIdentity({
       variant: DEV_VARIANT,
       env: {
@@ -77,7 +139,9 @@ describe("resolveMobileAppIdentity", () => {
     });
 
     expect(resolved.isIosPersonalTeamBuild).toBe(true);
+    expect(resolved.isCustomIdentity).toBe(true);
     expect(resolved.iosBundleIdentifier).toBe("com.ben.personal.t3");
+    expect(resolved.associatedDomains).toBeUndefined();
     expect(resolved.keychainAccessGroups).toEqual(["$(AppIdentifierPrefix)com.ben.personal.t3"]);
     expect(resolved.widgetsGroupIdentifier).toBe("group.com.ben.personal.t3");
   });

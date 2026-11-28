@@ -2,7 +2,11 @@ import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  PROJECT_HUB_PANE_MIN_WIDTH,
   PROJECT_HUB_SPLIT_MIN_WIDTH,
+  applyDeepLinkToBoardState,
+  applyDeepLinkToViewState,
+  createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   deriveProjectHubDuoLayout,
   openArtifactInHub,
@@ -106,7 +110,39 @@ describe("deriveProjectHubDuoLayout", () => {
     expect(landscapeDuo.companionPaneWidth).toBe(437);
   });
 
-  it("aligns the primary and companion panes around a vertical Duo hinge division", () => {
+  it("sizes split vs compact from actual container width in an iPad workspace column", () => {
+    // 820pt iPad with a 280pt sidebar leaves a 540pt Hub column: must fall back to compact
+    // rather than computing 410pt + 129pt panes from the 820pt window width.
+    const ipadWithSidebar = deriveProjectHubDuoLayout({
+      width: 820,
+      height: 1180,
+      containerWidth: 540,
+      containerHeight: 1100,
+    });
+    expect(ipadWithSidebar.mode).toBe("compact");
+    expect(ipadWithSidebar.isSplitPane).toBe(false);
+    expect(ipadWithSidebar.primaryPaneWidth).toBeNull();
+    expect(ipadWithSidebar.companionPaneWidth).toBeNull();
+
+    // 1180pt iPad with a 320pt sidebar leaves an 860pt Hub column: splits within 860pt.
+    const wideIpadWithSidebar = deriveProjectHubDuoLayout({
+      width: 1180,
+      height: 820,
+      containerWidth: 860,
+      containerHeight: 760,
+    });
+    expect(wideIpadWithSidebar.mode).toBe("split");
+    expect(wideIpadWithSidebar.isSplitPane).toBe(true);
+    expect(wideIpadWithSidebar.primaryPaneWidth).toBe(430);
+    expect(wideIpadWithSidebar.companionPaneWidth).toBe(429);
+    expect(
+      (wideIpadWithSidebar.primaryPaneWidth ?? 0) +
+        wideIpadWithSidebar.dividerWidth +
+        (wideIpadWithSidebar.companionPaneWidth ?? 0),
+    ).toBe(860);
+  });
+
+  it("aligns the primary and companion panes around a vertical Duo hinge division and maps window coordinates into container space", () => {
     const hinged = deriveProjectHubDuoLayout({
       width: 960,
       height: 700,
@@ -132,10 +168,63 @@ describe("deriveProjectHubDuoLayout", () => {
       horizontalSafeInsetLeft: 10,
       horizontalSafeInsetRight: 10,
     });
+
+    // Container starts at x=120 inside a 960pt window (width 720pt): hinge at x=470 maps to
+    // local x=350, leaving 350pt left and 350pt right (both >= 280pt).
+    const insetHinged = deriveProjectHubDuoLayout({
+      width: 960,
+      height: 700,
+      containerWidth: 720,
+      containerHeight: 700,
+      containerOffsetX: 120,
+      nativeMetrics: {
+        width: 960,
+        height: 700,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "left",
+        safeArea: { top: 24, bottom: 20, left: 76, right: 0 },
+        reservedRegions: [{ kind: "division", x: 470, y: 0, width: 20, height: 700 }],
+      },
+    });
+    expect(insetHinged).toMatchObject({
+      mode: "split",
+      alignedToHinge: true,
+      primaryPaneWidth: 350,
+      dividerWidth: 20,
+      companionPaneWidth: 350,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    });
+
+    // Container starts at x=280 (680pt wide): hinge at x=470 maps to local x=190 (< 280pt),
+    // so hinge alignment is skipped and panes split evenly without squeezing either pane.
+    const hingeTooCloseToEdge = deriveProjectHubDuoLayout({
+      width: 960,
+      height: 700,
+      containerWidth: 680,
+      containerHeight: 700,
+      containerOffsetX: 280,
+      nativeMetrics: {
+        width: 960,
+        height: 700,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "left",
+        safeArea: { top: 24, bottom: 20, left: 76, right: 0 },
+        reservedRegions: [{ kind: "division", x: 470, y: 0, width: 20, height: 700 }],
+      },
+    });
+    expect(hingeTooCloseToEdge.mode).toBe("split");
+    expect(hingeTooCloseToEdge.alignedToHinge).toBe(false);
+    expect(hingeTooCloseToEdge.primaryPaneWidth).toBeGreaterThanOrEqual(PROJECT_HUB_PANE_MIN_WIDTH);
+    expect(hingeTooCloseToEdge.companionPaneWidth).toBeGreaterThanOrEqual(
+      PROJECT_HUB_PANE_MIN_WIDTH,
+    );
   });
 });
 
-describe("ProjectHubViewState transitions across fold/unfold", () => {
+describe("ProjectHubViewState and deep-link transitions", () => {
   const coordinatorId = ThreadId.make("thread-coordinator");
   const workerId = ThreadId.make("thread-worker-1");
 
@@ -176,5 +265,43 @@ describe("ProjectHubViewState transitions across fold/unfold", () => {
     expect(state.compactPane).toBe("thread");
     expect(state.activeTab).toBe("artifacts");
     expect(state.requestedArtifactId).toBe("artifact-42");
+  });
+
+  it("initializes and applies Board deep links while preserving unsent drafts", () => {
+    const viewState = createInitialProjectHubViewState({
+      deepLink: { channelId: "chan-release", postId: "post-99" },
+    });
+    expect(viewState.activeTab).toBe("board");
+    expect(viewState.compactPane).toBe("hub");
+
+    let boardState = createInitialProjectHubBoardState({
+      channelId: "chan-release",
+      postId: "post-99",
+    });
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-release",
+      focusedTaskId: null,
+      highlightedPostId: "post-99",
+      postBody: "",
+    });
+
+    boardState = { ...boardState, postBody: "Draft update @coordinator" };
+    const updatedBoard = applyDeepLinkToBoardState(boardState, {
+      taskId: "task-7",
+      postId: "post-104",
+    });
+    expect(updatedBoard).toMatchObject({
+      selectedChannelId: "chan-release",
+      focusedTaskId: "task-7",
+      highlightedPostId: "post-104",
+      postBody: "Draft update @coordinator",
+    });
+
+    const updatedView = applyDeepLinkToViewState(
+      { ...viewState, activeTab: "memory", compactPane: "thread" },
+      { taskId: "task-7" },
+    );
+    expect(updatedView.activeTab).toBe("board");
+    expect(updatedView.compactPane).toBe("hub");
   });
 });

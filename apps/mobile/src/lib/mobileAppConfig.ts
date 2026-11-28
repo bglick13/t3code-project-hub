@@ -2,17 +2,29 @@ export interface MobileAppVariantIdentity {
   readonly appName: string;
   readonly scheme: string;
   readonly iosBundleIdentifier: string;
+  readonly relyingParty?: string;
+  readonly hostedAppHost?: string;
+  readonly assets?: {
+    readonly appIcon: string;
+    readonly iosIcon: string;
+    readonly androidAdaptiveForeground: string;
+  };
 }
 
 export interface MobileAppConfigEnv {
   readonly T3CODE_IOS_PERSONAL_TEAM?: string | undefined;
   readonly T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID?: string | undefined;
+  readonly T3CODE_MOBILE_UPDATES_ENABLED?: string | undefined;
   readonly T3_MOBILE_IOS_BUNDLE_ID?: string | undefined;
   readonly T3_MOBILE_APP_NAME?: string | undefined;
   readonly T3_MOBILE_URL_SCHEME?: string | undefined;
   readonly T3_MOBILE_APPLE_TEAM_ID?: string | undefined;
   readonly T3_MOBILE_EXPO_OWNER?: string | undefined;
   readonly T3_MOBILE_EAS_PROJECT_ID?: string | undefined;
+  readonly T3_MOBILE_UPDATES_ENABLED?: string | undefined;
+  readonly T3_MOBILE_ASSOCIATED_DOMAINS?: string | undefined;
+  readonly T3_MOBILE_ICON_PATH?: string | undefined;
+  readonly T3_MOBILE_ADAPTIVE_ICON_PATH?: string | undefined;
 }
 
 export interface ResolvedMobileAppIdentity {
@@ -23,6 +35,13 @@ export interface ResolvedMobileAppIdentity {
   readonly expoOwner: string;
   readonly easProjectId: string;
   readonly isIosPersonalTeamBuild: boolean;
+  readonly isCustomIdentity: boolean;
+  readonly updatesEnabled: boolean;
+  readonly updatesUrl: string | undefined;
+  readonly associatedDomains: ReadonlyArray<string> | undefined;
+  readonly appIcon: string | undefined;
+  readonly iosIcon: string | undefined;
+  readonly androidAdaptiveForeground: string | undefined;
   readonly keychainAccessGroups: readonly [string];
   readonly widgetsBundleIdentifier: string;
   readonly widgetsGroupIdentifier: string;
@@ -33,6 +52,8 @@ export interface ResolvedMobileAppIdentity {
 export const DEFAULT_APPLE_TEAM_ID = "ARK85ZXQ4Z";
 export const DEFAULT_EXPO_OWNER = "pingdotgg";
 export const DEFAULT_EAS_PROJECT_ID = "d763fcb8-d37c-41ea-a773-b54a0ab4a454";
+export const DEFAULT_RELYING_PARTY = "clerk.t3.codes";
+export const DEFAULT_HOSTED_APP_HOST = "app.t3.codes";
 
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*$/;
@@ -43,9 +64,26 @@ function trimmedOrUndefined(value: string | undefined): string | undefined {
   return trimmed && trimmed.length > 0 ? trimmed : undefined;
 }
 
+function parseAssociatedDomains(value: string | undefined): ReadonlyArray<string> | undefined {
+  const trimmed = trimmedOrUndefined(value);
+  if (trimmed === undefined) return undefined;
+  const domains = trimmed
+    .split(",")
+    .map((entry) => entry.trim())
+    .filter((entry) => entry.length > 0);
+  return domains.length > 0 ? domains : undefined;
+}
+
+function resolveUpdatesEnabled(env: MobileAppConfigEnv): boolean {
+  if (env.T3CODE_MOBILE_UPDATES_ENABLED === "0") return false;
+  const customFlag = trimmedOrUndefined(env.T3_MOBILE_UPDATES_ENABLED)?.toLowerCase();
+  if (customFlag === "false" || customFlag === "0") return false;
+  return true;
+}
+
 /**
- * Resolves iOS/Expo app identity and derived entitlement identifiers, preserving upstream
- * defaults verbatim when personal-fork env overrides are unset.
+ * Resolves iOS/Expo app identity, updates, associated domains, icons, and derived entitlement
+ * identifiers, preserving upstream defaults verbatim when personal-fork env overrides are unset.
  */
 export function resolveMobileAppIdentity(input: {
   readonly variant: MobileAppVariantIdentity;
@@ -95,8 +133,38 @@ export function resolveMobileAppIdentity(input: {
   const appleTeamId = customTeamId ?? DEFAULT_APPLE_TEAM_ID;
 
   const expoOwner = trimmedOrUndefined(input.env.T3_MOBILE_EXPO_OWNER) ?? DEFAULT_EXPO_OWNER;
-  const easProjectId =
-    trimmedOrUndefined(input.env.T3_MOBILE_EAS_PROJECT_ID) ?? DEFAULT_EAS_PROJECT_ID;
+  const customEasProjectId = trimmedOrUndefined(input.env.T3_MOBILE_EAS_PROJECT_ID);
+  const easProjectId = customEasProjectId ?? DEFAULT_EAS_PROJECT_ID;
+
+  const isCustomIdentity =
+    isIosPersonalTeamBuild ||
+    iosBundleIdentifier !== input.variant.iosBundleIdentifier ||
+    appleTeamId !== DEFAULT_APPLE_TEAM_ID ||
+    easProjectId !== DEFAULT_EAS_PROJECT_ID;
+
+  const updatesEnabled = resolveUpdatesEnabled(input.env);
+  const updatesUrl = updatesEnabled ? `https://u.expo.dev/${easProjectId}` : undefined;
+
+  const explicitAssociatedDomains = parseAssociatedDomains(input.env.T3_MOBILE_ASSOCIATED_DOMAINS);
+  const relyingParty = input.variant.relyingParty ?? DEFAULT_RELYING_PARTY;
+  const hostedAppHost = input.variant.hostedAppHost ?? DEFAULT_HOSTED_APP_HOST;
+  const associatedDomains =
+    explicitAssociatedDomains !== undefined
+      ? explicitAssociatedDomains
+      : isCustomIdentity
+        ? undefined
+        : [
+            `applinks:${relyingParty}`,
+            `webcredentials:${relyingParty}`,
+            `applinks:${hostedAppHost}`,
+          ];
+
+  const customIconPath = trimmedOrUndefined(input.env.T3_MOBILE_ICON_PATH);
+  const customAdaptiveIconPath = trimmedOrUndefined(input.env.T3_MOBILE_ADAPTIVE_ICON_PATH);
+  const appIcon = customIconPath ?? input.variant.assets?.appIcon;
+  const iosIcon = customIconPath ?? input.variant.assets?.iosIcon;
+  const androidAdaptiveForeground =
+    customAdaptiveIconPath ?? customIconPath ?? input.variant.assets?.androidAdaptiveForeground;
 
   return {
     appName,
@@ -106,6 +174,13 @@ export function resolveMobileAppIdentity(input: {
     expoOwner,
     easProjectId,
     isIosPersonalTeamBuild,
+    isCustomIdentity,
+    updatesEnabled,
+    updatesUrl,
+    associatedDomains,
+    appIcon,
+    iosIcon,
+    androidAdaptiveForeground,
     keychainAccessGroups: [`$(AppIdentifierPrefix)${iosBundleIdentifier}`],
     widgetsBundleIdentifier: `${iosBundleIdentifier}.widgets`,
     widgetsGroupIdentifier: `group.${iosBundleIdentifier}`,
