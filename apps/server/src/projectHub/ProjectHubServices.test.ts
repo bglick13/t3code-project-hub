@@ -32,9 +32,15 @@ import * as NodeOS from "node:os";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import * as LegacyV1ThreadImporter from "../orchestration-v2/legacy/LegacyV1ThreadImporter.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ServerSettings from "../serverSettings.ts";
+import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
@@ -1619,8 +1625,9 @@ it.effect(
         const coordinatorThreadId = ThreadId.make("thread-delegated-coord");
         const childThreadId = ThreadId.make("thread-delegated-child");
         const taskNodeId = NodeId.make("node-delegated-task-1");
-        const delegatedRunId = RunId.make("run-delegated-1");
-        const manualRunId = RunId.make("run-manual-2");
+        const intermediateRunId = RunId.make("run-intermediate-1");
+        const delegatedRunId = RunId.make("run-delegated-2");
+        const manualRunId = RunId.make("run-manual-3");
 
         const domainPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
         const now = DateTime.makeUnsafe("2026-11-27T00:00:00.000Z");
@@ -1640,7 +1647,30 @@ it.effect(
           },
         };
 
+        const makeRun = (id: RunId, ordinal: number): OrchestrationV2Run => ({
+          id,
+          threadId: childThreadId,
+          ordinal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.2-sol",
+          },
+          providerThreadId: null,
+          userMessageId: MessageId.make(`msg-${id}`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status: "completed",
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          checkpointId: null,
+          contextHandoffId: null,
+        });
+
         let taskResult: string | null = null;
+        let childRuns: Array<OrchestrationV2Run> = [];
+        let childSubagents: Array<OrchestrationV2Subagent> = [];
         let childTransfers: Array<OrchestrationV2ContextTransfer> = [];
 
         const mockOrchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
@@ -1674,46 +1704,46 @@ it.effect(
               };
               return Effect.succeed({ subagents: [subagent] });
             }
-            if (threadId === childThreadId && fields.includes("contextTransfers")) {
-              return Effect.succeed({ contextTransfers: childTransfers });
+            if (threadId === childThreadId) {
+              return Effect.succeed({
+                contextTransfers: childTransfers,
+                runs: childRuns,
+                messages: [],
+                subagents: childSubagents,
+                providerThreads: [],
+              });
             }
-            return Effect.succeed({ subagents: [], contextTransfers: [] });
+            return Effect.succeed({
+              subagents: [],
+              contextTransfers: [],
+              runs: [],
+              messages: [],
+              providerThreads: [],
+            });
           }) as ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"],
         });
 
-        const manualRunEnqueued = yield* Deferred.make<string>();
+        const intermediateWake = yield* Deferred.make<string>();
+        const manualWake = yield* Deferred.make<string>();
+        const wakePrompts: Array<string> = [];
         const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
           wakeCoordinator: ({ prompt }) =>
-            Deferred.succeed(manualRunEnqueued, prompt).pipe(
-              Effect.as({ runId: RunId.make("coord-run-1") }),
-            ),
+            Effect.gen(function* () {
+              wakePrompts.push(prompt);
+              if (prompt.includes(intermediateRunId)) {
+                yield* Deferred.succeed(intermediateWake, prompt);
+              }
+              if (prompt.includes(manualRunId)) {
+                yield* Deferred.succeed(manualWake, prompt);
+              }
+              return { runId: RunId.make(`coord-run-${wakePrompts.length}`) };
+            }),
         });
 
         const baseEnv = ProjectHubLayer.layerTest(rootDir, dispatcher).pipe(
           Layer.provideMerge(mockOrchestrator),
           Layer.provideMerge(mockProjectionStore),
         );
-
-        const makeRun = (id: RunId): OrchestrationV2Run => ({
-          id,
-          threadId: childThreadId,
-          ordinal: 1,
-          providerInstanceId: ProviderInstanceId.make("codex"),
-          modelSelection: {
-            instanceId: ProviderInstanceId.make("codex"),
-            model: "gpt-6.2-sol",
-          },
-          providerThreadId: null,
-          userMessageId: MessageId.make(`msg-${id}`),
-          rootNodeId: null,
-          activeAttemptId: null,
-          status: "completed",
-          requestedAt: now,
-          startedAt: now,
-          completedAt: now,
-          checkpointId: null,
-          contextHandoffId: null,
-        });
 
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
@@ -1732,17 +1762,61 @@ it.effect(
           yield* runtime.start();
           yield* Effect.yieldNow;
 
-          // 1. Open delegated task completing (before finalizeAppOwnedSubagent writes result) -> suppressed.
+          // 1. Intermediate run while task is still open and child awaits grandchild work ->
+          //    native finalizer defers delivery, so this run must NOT be blindly suppressed.
+          const intermediateRun = makeRun(intermediateRunId, 1);
+          childRuns = [intermediateRun];
+          childSubagents = [
+            {
+              id: NodeId.make("node-grandchild-1"),
+              threadId: childThreadId,
+              runId: intermediateRunId,
+              parentNodeId: NodeId.make("node-child-root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerThreadId: null,
+              childThreadId: ThreadId.make("thread-grandchild-1"),
+              nativeTaskRef: null,
+              prompt: "Sub-task",
+              title: "Grandchild",
+              model: "gpt-6.2-sol",
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            },
+          ];
           yield* PubSub.publish(domainPubSub, {
             id: "ev-1",
             type: "run.updated",
             threadId: childThreadId,
-            runId: delegatedRunId,
+            runId: intermediateRunId,
             occurredAt: now,
-            payload: makeRun(delegatedRunId),
+            payload: intermediateRun,
           } as OrchestrationV2DomainEvent);
 
-          // 2. Finalized delegated task with matching subagent_result transfer -> also suppressed.
+          const intermediatePrompt = yield* Deferred.await(intermediateWake);
+          expect(intermediatePrompt).toContain("thread_completed");
+          expect(intermediatePrompt).toContain(intermediateRunId);
+
+          // 2. Open delegated task whose final result run matches delegatedTaskProgress
+          //    (grandchild settled, result_available for delegatedRunId) -> suppressed.
+          const delegatedRun = makeRun(delegatedRunId, 2);
+          childSubagents = [];
+          childRuns = [intermediateRun, delegatedRun];
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-2",
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: delegatedRunId,
+            occurredAt: now,
+            payload: delegatedRun,
+          } as OrchestrationV2DomainEvent);
+
+          // 3. Finalized delegated task with matching subagent_result transfer -> also suppressed.
           taskResult = "Delegated task finished";
           childTransfers = [
             {
@@ -1768,31 +1842,36 @@ it.effect(
             },
           ];
           yield* PubSub.publish(domainPubSub, {
-            id: "ev-2",
+            id: "ev-3",
             type: "run.updated",
             threadId: childThreadId,
             runId: delegatedRunId,
             occurredAt: now,
-            payload: makeRun(delegatedRunId),
+            payload: delegatedRun,
           } as OrchestrationV2DomainEvent);
 
-          // 3. Subsequent unrelated manual run on the same child thread -> MUST enqueue thread_completed!
+          // 4. Subsequent unrelated manual run on the same child thread -> MUST enqueue thread_completed!
+          const manualRun = makeRun(manualRunId, 3);
+          childRuns = [intermediateRun, delegatedRun, manualRun];
           yield* PubSub.publish(domainPubSub, {
-            id: "ev-3",
+            id: "ev-4",
             type: "run.updated",
             threadId: childThreadId,
             runId: manualRunId,
             occurredAt: now,
-            payload: makeRun(manualRunId),
+            payload: manualRun,
           } as OrchestrationV2DomainEvent);
 
-          const wokenPrompt = yield* Deferred.await(manualRunEnqueued);
+          const wokenPrompt = yield* Deferred.await(manualWake);
           expect(wokenPrompt).toContain("thread_completed");
           expect(wokenPrompt).toContain(manualRunId);
           expect(wokenPrompt).not.toContain(delegatedRunId);
 
           const recent = yield* inbox.listRecent(projectId, 10);
-          expect(recent.map((e) => (e.payload as { runId?: string }).runId)).toEqual([manualRunId]);
+          const recordedRunIds = recent.map((e) => (e.payload as { runId?: string }).runId);
+          expect(recordedRunIds).toContain(intermediateRunId);
+          expect(recordedRunIds).toContain(manualRunId);
+          expect(recordedRunIds).not.toContain(delegatedRunId);
 
           yield* fs.remove(db.rootDir, { recursive: true, force: true });
         }).pipe(Effect.provide(baseEnv));
@@ -1892,4 +1971,413 @@ it.effect(
         }).pipe(Effect.provide(env));
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
+);
+
+it.effect(
+  "failed first coordinator wake still drains a second comment that arrived while the drain was in flight",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-failed-drain-followup");
+        const projectId = ProjectId.make("proj-failed-drain-followup");
+        const coordinatorThreadId = ThreadId.make("thread-failed-drain-coord");
+
+        const firstWakeStarted = yield* Deferred.make<void>();
+        const releaseFirstWake = yield* Deferred.make<void>();
+        const secondWakeReceived = yield* Deferred.make<string>();
+        const dispatched: Array<string> = [];
+
+        const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              dispatched.push(prompt);
+              if (dispatched.length === 1) {
+                yield* Deferred.succeed(firstWakeStarted, undefined);
+                yield* Deferred.await(releaseFirstWake);
+                return yield* new ProjectHubStorageError({
+                  operation: "coordinator.wake",
+                  cause: new Error("transient first wake failure"),
+                });
+              }
+              yield* Deferred.succeed(secondWakeReceived, prompt);
+              return { runId: RunId.make(`drain-recovery-run-${dispatched.length}`) };
+            }),
+        });
+
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcher);
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+          const task = yield* board.createTask({
+            projectId,
+            title: "Failed drain recovery task",
+          });
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          // First comment starts the first drain which will fail after releaseFirstWake.
+          yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "First comment fails to wake",
+          });
+          yield* Deferred.await(firstWakeStarted);
+
+          // Second comment arrives while the first drain is actively blocked in wakeCoordinator.
+          const secondEnqueued = yield* Effect.forkScoped(Stream.runHead(inbox.enqueued));
+          yield* Effect.yieldNow;
+          yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Second comment must not be stranded",
+          });
+          yield* Fiber.join(secondEnqueued);
+          yield* Effect.yieldNow;
+
+          // Fail the first wake; the runtime must still drain the second comment!
+          yield* Deferred.succeed(releaseFirstWake, undefined);
+          const secondPrompt = yield* Deferred.await(secondWakeReceived);
+
+          expect(dispatched).toHaveLength(2);
+          expect(dispatched[0]).toContain("First comment fails to wake");
+          expect(secondPrompt).toContain("Second comment must not be stranded");
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+
+          const recent = yield* inbox.listRecent(projectId, 10);
+          expect(
+            recent.find((e) => JSON.stringify(e.payload).includes("First comment"))?.status,
+          ).toBe("failed");
+          expect(
+            recent.find((e) => JSON.stringify(e.payload).includes("Second comment"))?.status,
+          ).toBe("completed");
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(env));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "worker settling during worktree restore aborts sendToThread without reopening and falls back to Coordinator",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-settle-race");
+      const projectId = ProjectId.make("proj-settle-race");
+      const coordinatorThreadId = ThreadId.make("thread-settle-race-coord");
+      const workerThreadId = ThreadId.make("thread-settle-race-worker");
+      const instanceId = ProviderInstanceId.make("codex");
+      const now = DateTime.makeUnsafe("2026-11-27T00:00:00.000Z");
+
+      let workerSettledAt: DateTime.Utc | null = null;
+      let restoreCalls = 0;
+      const dispatchedCommands: Array<string> = [];
+
+      const currentWorkerShell = (): OrchestrationV2ThreadShell => ({
+        ...McpToolAccessTestkit.liveThreadShell(workerThreadId),
+        projectId,
+        modelSelection: { instanceId, model: "gpt-6.2-sol" },
+        settledAt: workerSettledAt,
+      });
+
+      const receiptsLayer = CommandReceiptStore.layer.pipe(
+        Layer.provide(SqlitePersistence.layerMemory),
+      );
+      const threadManagementLayer = ThreadManagementService.layerWithLegacyImporter.pipe(
+        Layer.provide(
+          Layer.succeed(ThreadWorktreeRestore, {
+            takeRecreated: () => Effect.undefined,
+            restore: () =>
+              Effect.sync(() => {
+                restoreCalls += 1;
+                // Simulate worker settling concurrently while worktree restore runs.
+                workerSettledAt = now;
+              }),
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(LegacyV1ThreadImporter.LegacyV1ThreadImporter)({
+            ensureTranscript: () =>
+              Effect.succeed({ importedThreadCount: 0, importedMessageCount: 0 }),
+          }),
+        ),
+        Layer.provide(Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({})),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            getThreadShell: (threadId) =>
+              Effect.succeed(threadId === workerThreadId ? currentWorkerShell() : null),
+            getThreadRecords: ((_threadId: ThreadId) =>
+              Effect.succeed({
+                thread: currentWorkerShell(),
+                runs: [],
+                providerTurns: [],
+                messages: [],
+                turnItems: [],
+              })) as Orchestrator.OrchestratorV2["Service"]["getThreadRecords"],
+            dispatch: (command) =>
+              Effect.sync(() => {
+                dispatchedCommands.push(command.type);
+                return { sequence: 1, storedEvents: [] } as never;
+              }),
+          }),
+        ),
+        Layer.provide(
+          ServerSettings.layerTest({
+            providerInstances: { [instanceId]: { driver: "codex", enabled: true } },
+          }),
+        ),
+        Layer.provide(receiptsLayer),
+      );
+
+      const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+        Layer.provide(Layer.mergeAll(threadManagementLayer, NodeCrypto.layer)),
+        Layer.orDie,
+      );
+      const env = ProjectHubLayer.layerTest(rootDir, defaultDispatcher);
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* config.updateExisting({ projectId, coordinatorThreadId });
+
+        const task = yield* board.createTask({
+          projectId,
+          title: "Race-sensitive task",
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: task.id,
+          claimedByThreadId: workerThreadId,
+        });
+
+        const post = yield* board.post({
+          projectId,
+          taskId: task.id,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "note",
+          body: "Check settlement race during restore",
+        });
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post,
+        });
+
+        // Worktree restore ran (worker was unsettled on pre-check), but dispatch was aborted once settled.
+        expect(restoreCalls).toBe(1);
+        expect(dispatchedCommands).toEqual([]);
+
+        // Coordinator fallback enqueued cleanly instead of losing the comment or reopening the worker.
+        expect(yield* inbox.countPending(projectId)).toBe(1);
+        const recent = yield* inbox.listRecent(projectId, 5);
+        expect(recent[0]?.kind).toBe("board_comment");
+        expect(recent[0]?.payload).toMatchObject({
+          taskId: task.id,
+          postId: post.id,
+          workerDeliveryFallback: true,
+          workerThreadId,
+        });
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "worker post-ID dedupe persists across >5s delays and runtime restarts while distinct posts with identical text still deliver",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-durable-worker-dedupe");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-durable-dedupe");
+      const coordinatorThreadId = ThreadId.make("thread-dedupe-coord");
+      const workerThreadId = ThreadId.make("thread-dedupe-worker");
+      const deliveredWorkers: Array<{
+        readonly workerThreadId: ThreadId;
+        readonly prompt: string;
+      }> = [];
+      let workerAvailable = true;
+
+      const makeDispatcher = () =>
+        Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: () => Effect.succeed({ runId: RunId.make("coord-run-dedupe") }),
+          notifyWorker: ({ workerThreadId: targetWorker, prompt }) =>
+            Effect.sync(() => {
+              if (!workerAvailable) {
+                return { delivered: false, runId: null };
+              }
+              deliveredWorkers.push({ workerThreadId: targetWorker, prompt });
+              return {
+                delivered: true,
+                runId: RunId.make(`worker-run-${deliveredWorkers.length}`),
+              };
+            }),
+        });
+
+      const makeDurableLayer = () => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const contextBuilder = ProjectContextBuilder.layer.pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextBuilder));
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(makeDispatcher()),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1: deliver post1, advance TestClock >5s, and replay post1 on the same runtime.
+      const { taskId, post1 } = yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* config.updateExisting({ projectId, coordinatorThreadId });
+
+        const task = yield* board.createTask({
+          projectId,
+          title: "Durable dedupe task",
+        });
+        yield* board.claimTask({
+          projectId,
+          taskId: task.id,
+          claimedByThreadId: workerThreadId,
+        });
+
+        const firstPost = yield* board.post({
+          projectId,
+          taskId: task.id,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "note",
+          body: "Please add edge-case coverage",
+        });
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post: firstPost,
+        });
+        expect(deliveredWorkers).toHaveLength(1);
+
+        // Advance well beyond the old 5-second in-memory window and replay the exact same post.
+        yield* TestClock.adjust("10 seconds");
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post: firstPost,
+        });
+        expect(deliveredWorkers).toHaveLength(1);
+
+        // Durable delivery markers must stay hidden from pending/recent Coordinator inbox queries.
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+        expect(yield* inbox.listRecent(projectId, 10)).toEqual([]);
+
+        return { taskId: task.id, post1: firstPost };
+      }).pipe(Effect.provide(makeDurableLayer()));
+
+      // Phase 2: fresh ProjectHubDb + ProjectHubRuntime instance reopened from disk (full restart).
+      yield* Effect.gen(function* () {
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+        // Replaying post1 after a restart must STILL be suppressed.
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post: post1,
+        });
+        expect(deliveredWorkers).toHaveLength(1);
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+
+        // A distinct post with identical body text MUST still be delivered.
+        const post2 = yield* board.post({
+          projectId,
+          taskId,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "note",
+          body: "Please add edge-case coverage",
+        });
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post: post2,
+        });
+        expect(deliveredWorkers).toHaveLength(2);
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+        expect(yield* inbox.listRecent(projectId, 10)).toEqual([]);
+
+        // Failed worker delivery releases its marker so fallback runs and a later retry succeeds.
+        workerAvailable = false;
+        const post3 = yield* board.post({
+          projectId,
+          taskId,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "note",
+          body: "Retryable notice",
+        });
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post: post3,
+        });
+        expect(deliveredWorkers).toHaveLength(2);
+        expect(yield* inbox.countPending(projectId)).toBe(1);
+
+        workerAvailable = true;
+        yield* runtime.handleBoardEvent({
+          type: "post_created",
+          projectId,
+          post: post3,
+        });
+        expect(deliveredWorkers).toHaveLength(3);
+      }).pipe(Effect.provide(makeDurableLayer()));
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
 );

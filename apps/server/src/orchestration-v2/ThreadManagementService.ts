@@ -30,6 +30,7 @@ import {
   type OrchestrationV2CreationSource,
   type OrchestrationV2LinkedSender,
   type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
   type OrchestrationV2ThreadShellSnapshot,
   type OrchestrationV2ThreadProjection,
   type OrchestrationV2ThreadTranscript,
@@ -169,6 +170,8 @@ export interface ThreadManagementSendInput {
   readonly freshContext?: boolean;
   /** Ask the run for a result as data matching this JSON Schema; it is queued, never steered. */
   readonly outputSchema?: Readonly<Record<string, Schema.Json>>;
+  /** Abort instead of dispatching if the thread is settled right before dispatch. */
+  readonly abortIfSettled?: boolean;
   readonly createdBy: OrchestrationV2Actor;
   readonly creationSource: OrchestrationV2CreationSource;
 }
@@ -272,6 +275,17 @@ export class ThreadManagementThreadArchivedError extends Schema.TaggedError<Thre
 ) {
   override get message(): string {
     return `Thread ${this.threadId} is archived and cannot receive messages.`;
+  }
+}
+
+export class ThreadManagementThreadSettledError extends Schema.TaggedError<ThreadManagementThreadSettledError>()(
+  "ThreadManagementThreadSettledError",
+  {
+    threadId: ThreadId,
+  },
+) {
+  override get message(): string {
+    return `Thread ${this.threadId} is settled and cannot receive this message.`;
   }
 }
 
@@ -403,6 +417,7 @@ export const ThreadManagementError = Schema.Union([
   ThreadManagementThreadNotFoundError,
   ThreadManagementRunNotFoundError,
   ThreadManagementThreadArchivedError,
+  ThreadManagementThreadSettledError,
   ThreadManagementNoSteerableRunError,
   ThreadManagementRunOutputRejectedError,
   ThreadManagementThreadNotInterruptibleError,
@@ -902,12 +917,21 @@ const make = Effect.gen(function* () {
       ),
     );
 
+  const isThreadSettled = (
+    thread: Pick<OrchestrationV2ThreadShell, "settledOverride" | "settledAt">,
+  ): boolean => thread.settledOverride === "settled" || thread.settledAt !== null;
+
   const sendToThread: ThreadManagementServiceShape["sendToThread"] = Effect.fn(
     "ThreadManagementService.sendToThread",
   )(function* (input) {
     const target = yield* getProjectThreadRecords(input, ["runs", "providerTurns"]);
     if (target.thread.archivedAt !== null) {
       return yield* new ThreadManagementThreadArchivedError({
+        threadId: input.threadId,
+      });
+    }
+    if (input.abortIfSettled && isThreadSettled(target.thread)) {
+      return yield* new ThreadManagementThreadSettledError({
         threadId: input.threadId,
       });
     }
@@ -971,7 +995,7 @@ const make = Effect.gen(function* () {
         );
     }
 
-    const dispatched = yield* dispatch({
+    const messageCommand: OrchestrationV2ServerCommand = {
       type: "message.dispatch",
       commandId: input.commandId,
       threadId: input.threadId,
@@ -989,7 +1013,37 @@ const make = Effect.gen(function* () {
       ...(mode === "queue" ? { explicitQueue: true as const } : {}),
       createdBy: input.createdBy,
       creationSource: input.creationSource,
-    });
+    };
+
+    const dispatched = yield* input.abortIfSettled
+      ? Effect.gen(function* () {
+          yield* ensureCommandTranscripts(messageCommand);
+          yield* assertDispatchTargetEnabled(messageCommand);
+          // Re-check right before orchestrator.dispatch so settlement during worktree restore never reopens the thread.
+          const latestShell = yield* orchestrator.getThreadShell(input.threadId);
+          if (
+            latestShell === null ||
+            latestShell.projectId !== input.projectId ||
+            latestShell.deletedAt !== null
+          ) {
+            return yield* new ThreadManagementThreadNotFoundError({
+              projectId: input.projectId,
+              threadId: input.threadId,
+            });
+          }
+          if (latestShell.archivedAt !== null) {
+            return yield* new ThreadManagementThreadArchivedError({
+              threadId: input.threadId,
+            });
+          }
+          if (isThreadSettled(latestShell)) {
+            return yield* new ThreadManagementThreadSettledError({
+              threadId: input.threadId,
+            });
+          }
+          return yield* orchestrator.dispatch(messageCommand);
+        })
+      : dispatch(messageCommand);
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
       messageIds: [input.messageId],
       turnItemTypes: ["user_message"],

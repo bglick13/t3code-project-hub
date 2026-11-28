@@ -1,5 +1,6 @@
 import {
   CommandId,
+  isOrchestrationV2WorkActive,
   MessageId,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadShell,
@@ -10,6 +11,7 @@ import {
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
+import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import * as Context from "effect/Context";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
@@ -36,7 +38,6 @@ import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 
 const MAX_WAKES_PER_HOUR = 20;
 const WAKE_WINDOW_MS = 60 * 60_000;
-const WORKER_COMMENT_DEDUPE_WINDOW_MS = 5_000;
 const TIMER_POLL_INTERVAL = Duration.seconds(15);
 const LEASE_SWEEP_INTERVAL = Duration.seconds(30);
 const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
@@ -118,7 +119,7 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
         ) {
           return { delivered: false, runId: null };
         }
-        const sent = yield* threadManagementOpt.value
+        return yield* threadManagementOpt.value
           .sendToThread({
             projectId: input.projectId,
             commandId: CommandId.make(yield* nextUuid()),
@@ -127,15 +128,23 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
             text: input.prompt,
             attachments: [],
             mode: "queue",
+            abortIfSettled: true,
             createdBy: "system",
             creationSource: "server",
           })
           .pipe(
+            Effect.map((sent) => ({ delivered: true as const, runId: sent.run.id })),
+            Effect.catchIf(
+              (cause) =>
+                cause._tag === "ThreadManagementThreadSettledError" ||
+                cause._tag === "ThreadManagementThreadArchivedError" ||
+                cause._tag === "ThreadManagementThreadNotFoundError",
+              () => Effect.succeed({ delivered: false as const, runId: null }),
+            ),
             Effect.mapError(
               (cause) => new ProjectHubStorageError({ operation: "worker.notify", cause }),
             ),
           );
-        return { delivered: true, runId: sent.run.id };
       }),
     });
   }),
@@ -274,18 +283,6 @@ const make = Effect.gen(function* () {
         options?: { readonly delayMs?: number; readonly isBreakerWait?: boolean },
       ) => Effect.Effect<void>)
     | null = null;
-  const recentWorkerComments = new Map<string, number>();
-
-  const recordWorkerCommentDelivery = (key: string, nowMs: number): void => {
-    if (recentWorkerComments.size >= 256) {
-      for (const [existingKey, ts] of recentWorkerComments) {
-        if (nowMs - ts >= WORKER_COMMENT_DEDUPE_WINDOW_MS) {
-          recentWorkerComments.delete(existingKey);
-        }
-      }
-    }
-    recentWorkerComments.set(key, nowMs);
-  };
 
   const getCircuitBreakerCooldownMs = (projectId: ProjectId, nowMs: number): number | null => {
     const history = (wakeTimestamps.get(projectId) ?? []).filter(
@@ -612,34 +609,62 @@ const make = Effect.gen(function* () {
               : null;
 
           if (workerThreadId !== null && task !== null) {
-            const nowMs = yield* nowEpochMs;
-            const workerDedupeKey = `${workerThreadId}:${event.post.id}`;
-            const lastSentAt = recentWorkerComments.get(workerDedupeKey);
             let delivered = false;
-            if (lastSentAt !== undefined && nowMs - lastSentAt < WORKER_COMMENT_DEDUPE_WINDOW_MS) {
-              delivered = true;
-            } else if (dispatcher.notifyWorker !== undefined) {
-              const prompt = formatWorkerTaskCommentNotice({ task, post: event.post });
-              const result = yield* dispatcher
-                .notifyWorker({
+            if (dispatcher.notifyWorker !== undefined) {
+              const claimResult = yield* inboxService
+                .tryClaimWorkerDelivery({
                   projectId: event.projectId,
                   workerThreadId,
-                  prompt,
+                  postId: event.post.id,
                 })
                 .pipe(
-                  Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
-                  Effect.catch((error) => Effect.succeed({ ok: false, error })),
+                  Effect.map((claimed) => ({ ok: true as const, claimed })),
+                  Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
                 );
-              delivered = result.ok;
-              if (delivered) {
-                recordWorkerCommentDelivery(workerDedupeKey, nowMs);
-              } else if (result.error !== null) {
-                yield* Effect.logWarning("ProjectHub worker task comment delivery failed", {
-                  projectId: event.projectId,
-                  taskId: task.id,
-                  workerThreadId,
-                  error: String(result.error),
-                });
+
+              if (claimResult.ok && !claimResult.claimed) {
+                delivered = true;
+              } else {
+                if (!claimResult.ok) {
+                  yield* Effect.logWarning("ProjectHub worker delivery marker claim failed", {
+                    projectId: event.projectId,
+                    taskId: task.id,
+                    workerThreadId,
+                    postId: event.post.id,
+                    error: String(claimResult.error),
+                  });
+                }
+                const prompt = formatWorkerTaskCommentNotice({ task, post: event.post });
+                const result = yield* dispatcher
+                  .notifyWorker({
+                    projectId: event.projectId,
+                    workerThreadId,
+                    prompt,
+                  })
+                  .pipe(
+                    Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
+                    Effect.catch((error) => Effect.succeed({ ok: false, error })),
+                  );
+                delivered = result.ok;
+                if (!delivered) {
+                  if (claimResult.ok && claimResult.claimed) {
+                    yield* inboxService
+                      .releaseWorkerDelivery({
+                        projectId: event.projectId,
+                        workerThreadId,
+                        postId: event.post.id,
+                      })
+                      .pipe(Effect.ignore);
+                  }
+                  if (result.error !== null) {
+                    yield* Effect.logWarning("ProjectHub worker task comment delivery failed", {
+                      projectId: event.projectId,
+                      taskId: task.id,
+                      workerThreadId,
+                      error: String(result.error),
+                    });
+                  }
+                }
               }
             }
 
@@ -756,23 +781,50 @@ const make = Effect.gen(function* () {
     if (task === undefined) {
       return false;
     }
-    // Still open: Orchestrator V2's finalizeAppOwnedSubagent is about to deliver this run natively.
-    if (task.result === null) {
-      return true;
-    }
-    // Already finalized: suppress only if this exact run produced the subagent_result transfer.
     const child = yield* input.projectionStore
-      .getThreadRecords(input.shell.id, ["contextTransfers"])
+      .getThreadRecords(
+        input.shell.id,
+        ["contextTransfers", "runs", "messages", "subagents", "providerThreads"],
+        { messageRoles: ["user"] },
+      )
       .pipe(Effect.orElseSucceed(() => null));
-    return (
+    const hasResultTransfer =
       child?.contextTransfers.some(
         (transfer) =>
           transfer.type === "subagent_result" &&
           transfer.sourceThreadId === input.shell.id &&
           transfer.targetThreadId === input.coordinatorThreadId &&
           transfer.sourcePoint.runId === input.run.id,
-      ) ?? false
+      ) ?? false;
+    if (hasResultTransfer) {
+      return true;
+    }
+    // Already finalized (or cancelled/disposed) without a matching subagent_result transfer for this run.
+    if (
+      task.result !== null ||
+      (!isOrchestrationV2WorkActive(task.status) && task.status !== "idle") ||
+      task.cancelledRunId !== undefined ||
+      task.completionDelivery?.state === "disposed" ||
+      child === null
+    ) {
+      return false;
+    }
+    // Still open: suppress only when this exact run is the final result run that
+    // Orchestrator V2's finalizeAppOwnedSubagent is about to deliver natively.
+    const candidateRuns =
+      input.run.delegatedTaskId === task.id
+        ? (child.runs ?? []).filter((candidate) => candidate.delegatedTaskId === task.id)
+        : (child.runs ?? []);
+    const progress = delegatedTaskProgress(
+      {
+        runs: candidateRuns,
+        messages: child.messages ?? [],
+        subagents: child.subagents ?? [],
+        providerThreads: child.providerThreads ?? [],
+      },
+      { unsettled: true },
     );
+    return progress.state === "result_available" && progress.resultRun?.id === input.run.id;
   });
 
   const start: ProjectHubRuntime["Service"]["start"] = Effect.fn("ProjectHubRuntime.start")(
