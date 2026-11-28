@@ -349,6 +349,7 @@ const make = Effect.gen(function* () {
               return { status: "drained" as const };
             }
 
+            recordWake(projectId, yield* nowEpochMs);
             yield* Effect.logWarning("ProjectHub coordinator wake failed", {
               projectId,
               batchId: batch.batchId,
@@ -717,7 +718,7 @@ const make = Effect.gen(function* () {
               continue;
             }
 
-            if (outcome.status === "rotation_deferred" || outcome.status === "failed") {
+            if (outcome.status === "rotation_deferred") {
               if (!state.rescheduleRequested) {
                 if (drainStates.get(projectId) === state) drainStates.delete(projectId);
                 return;
@@ -743,6 +744,9 @@ const make = Effect.gen(function* () {
               continue;
             }
 
+            // Both `drained` and `failed` settle claimed rows (and return any omitted overflow rows
+            // to `pending`); continue draining whenever pending work remains or a reschedule arrived,
+            // while consecutive failures remain bounded by `recordWake` + the hourly circuit breaker.
             const remaining = yield* inboxService
               .countPending(projectId)
               .pipe(Effect.orElseSucceed(() => 0));

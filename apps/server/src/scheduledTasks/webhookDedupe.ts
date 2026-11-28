@@ -152,6 +152,7 @@ const PendingRequestJson = Schema.fromJsonString(
     signatureVerified: Schema.optional(Schema.Boolean),
     signatureHeaderName: Schema.optional(Schema.String),
     excludedHeaderNames: Schema.optional(Schema.Array(Schema.String)),
+    hubEventDedupeKey: Schema.optional(Schema.String),
   }),
 );
 export const encodePendingRequest = Schema.encodeEffect(PendingRequestJson);

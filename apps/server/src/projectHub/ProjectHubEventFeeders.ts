@@ -10,6 +10,7 @@ import {
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
@@ -77,7 +78,17 @@ export interface WebhookDeliveryFeedInput {
   readonly signatureVerified: boolean;
   readonly signatureHeaderName?: string;
   readonly excludedHeaderNames?: ReadonlyArray<string>;
+  readonly dedupeKeyOverride?: string;
   readonly request: Pick<WebhookRequest, "method" | "path" | "query" | "headers" | "bodyText">;
+}
+
+export interface WebhookDedupeKeyInput {
+  readonly taskId: ScheduledTaskId;
+  readonly deliveryId: string;
+  readonly relayDeliveryId?: string;
+  readonly signatureHeaderName?: string;
+  readonly excludedHeaderNames?: ReadonlyArray<string>;
+  readonly headers: Readonly<Record<string, string>>;
 }
 
 export interface ScheduledTaskCompletedFeedInput {
@@ -328,6 +339,43 @@ function buildExcludedHeaderSet(
   }
   return excluded;
 }
+
+const deriveWebhookDedupeKeyWithHasher = Effect.fnUntraced(function* (
+  input: WebhookDedupeKeyInput,
+  excludedHeaders: ReadonlySet<string>,
+  sha256: (text: string) => Effect.Effect<string>,
+): Effect.fn.Return<string> {
+  const lowered = new Map<string, string>();
+  for (const [name, value] of Object.entries(input.headers)) {
+    const normalized = name.trim().toLowerCase();
+    if (excludedHeaders.has(normalized)) continue;
+    lowered.set(normalized, value);
+  }
+  for (const headerName of DELIVERY_ID_HEADERS) {
+    const value = lowered.get(headerName)?.trim();
+    if (value) {
+      const digest = (yield* sha256(`${headerName}:${value}`)).slice(0, 24);
+      return `webhook:${input.taskId}:event:${digest}`;
+    }
+  }
+  if (input.relayDeliveryId !== undefined && input.relayDeliveryId.trim() !== "") {
+    const digest = (yield* sha256(input.relayDeliveryId.trim())).slice(0, 24);
+    return `webhook:${input.taskId}:relay:${digest}`;
+  }
+  const digest = (yield* sha256(input.deliveryId.trim())).slice(0, 24);
+  return `webhook:${input.taskId}:delivery:${digest}`;
+});
+
+export const deriveWebhookDedupeKey = Effect.fnUntraced(function* (
+  input: WebhookDedupeKeyInput,
+): Effect.fn.Return<string, never, Digest.Digest> {
+  const sha256 = yield* makeSha256Hasher;
+  const excludedHeaders = buildExcludedHeaderSet(
+    input.signatureHeaderName,
+    input.excludedHeaderNames,
+  );
+  return yield* deriveWebhookDedupeKeyWithHasher(input, excludedHeaders, sha256);
+});
 
 function sanitizeWebhookHeaders(
   headers: Readonly<Record<string, string>>,
@@ -852,32 +900,6 @@ const make = Effect.gen(function* () {
       : { enqueued: true, reason: "enqueued", dedupeKey: outcome.dedupeKey };
   });
 
-  // Internal helper covered by the enclosing feeder operation's span.
-  const deriveWebhookDedupeKey = Effect.fnUntraced(function* (
-    input: WebhookDeliveryFeedInput,
-    excludedHeaders: ReadonlySet<string>,
-  ): Effect.fn.Return<string> {
-    const lowered = new Map<string, string>();
-    for (const [name, value] of Object.entries(input.request.headers)) {
-      const normalized = name.trim().toLowerCase();
-      if (excludedHeaders.has(normalized)) continue;
-      lowered.set(normalized, value);
-    }
-    for (const headerName of DELIVERY_ID_HEADERS) {
-      const value = lowered.get(headerName)?.trim();
-      if (value) {
-        const digest = (yield* sha256(`${headerName}:${value}`)).slice(0, 24);
-        return `webhook:${input.taskId}:event:${digest}`;
-      }
-    }
-    if (input.relayDeliveryId !== undefined && input.relayDeliveryId.trim() !== "") {
-      const digest = (yield* sha256(input.relayDeliveryId.trim())).slice(0, 24);
-      return `webhook:${input.taskId}:relay:${digest}`;
-    }
-    const digest = (yield* sha256(input.deliveryId.trim())).slice(0, 24);
-    return `webhook:${input.taskId}:delivery:${digest}`;
-  });
-
   const guardFeeder = <A>(
     operation: string,
     projectId: ProjectId,
@@ -1164,7 +1186,28 @@ const make = Effect.gen(function* () {
           input.signatureHeaderName,
           input.excludedHeaderNames,
         );
-        const dedupeKey = yield* deriveWebhookDedupeKey(input, excludedHeaders);
+        const overrideKey = input.dedupeKeyOverride?.trim();
+        const dedupeKey =
+          overrideKey !== undefined && overrideKey !== ""
+            ? overrideKey
+            : yield* deriveWebhookDedupeKeyWithHasher(
+                {
+                  taskId: input.taskId,
+                  deliveryId: input.deliveryId,
+                  ...(input.relayDeliveryId === undefined
+                    ? {}
+                    : { relayDeliveryId: input.relayDeliveryId }),
+                  ...(input.signatureHeaderName === undefined
+                    ? {}
+                    : { signatureHeaderName: input.signatureHeaderName }),
+                  ...(input.excludedHeaderNames === undefined
+                    ? {}
+                    : { excludedHeaderNames: input.excludedHeaderNames }),
+                  headers: input.request.headers,
+                },
+                excludedHeaders,
+                sha256,
+              );
         const safeHeaders = sanitizeWebhookHeaders(input.request.headers, excludedHeaders);
         const safePath = sanitizeWebhookPath(input.request.path);
         const parsedBody = parseWebhookBody(input.request);
