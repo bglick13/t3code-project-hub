@@ -108,7 +108,10 @@ const variant = VARIANT_CONFIG[APP_VARIANT];
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 const resolvedIdentity = resolveMobileAppIdentity({
-  variant,
+  variant: {
+    ...variant,
+    hostedAppHost: HOSTED_APP_HOST,
+  },
   env: repoEnv,
 });
 const { isIosPersonalTeamBuild, iosBundleIdentifier } = resolvedIdentity;
@@ -239,26 +242,24 @@ const config: ExpoConfig = {
     policy: runtimeVersionPolicy,
   },
   orientation: "portrait",
-  icon: variant.assets.appIcon,
+  icon: resolvedIdentity.appIcon ?? variant.assets.appIcon,
   userInterfaceStyle: "automatic",
   updates: {
-    enabled: repoEnv.T3CODE_MOBILE_UPDATES_ENABLED !== "0",
-    url: "https://u.expo.dev/d763fcb8-d37c-41ea-a773-b54a0ab4a454",
+    enabled: resolvedIdentity.updatesEnabled,
+    ...(resolvedIdentity.updatesUrl !== undefined ? { url: resolvedIdentity.updatesUrl } : {}),
     checkAutomatically: "ON_LOAD",
     fallbackToCacheTimeout: 0,
   },
   ios: {
-    icon: variant.assets.iosIcon,
+    icon: resolvedIdentity.iosIcon ?? variant.assets.iosIcon,
     supportsTablet: true,
     requireFullScreen: process.env.T3_SHOWCASE_CAPTURE_BUILD === "1",
     bundleIdentifier: iosBundleIdentifier,
     // Avoid Personal Team fallback: it cannot sign App Groups, Apple sign-in or push entitlements.
     appleTeamId: resolvedIdentity.appleTeamId,
-    associatedDomains: [
-      `applinks:${variant.relyingParty}`,
-      `webcredentials:${variant.relyingParty}`,
-      `applinks:${HOSTED_APP_HOST}`,
-    ],
+    ...(resolvedIdentity.associatedDomains !== undefined
+      ? { associatedDomains: [...resolvedIdentity.associatedDomains] }
+      : {}),
     entitlements: {
       "keychain-access-groups": [...resolvedIdentity.keychainAccessGroups],
     },
@@ -293,7 +294,7 @@ const config: ExpoConfig = {
     },
   },
   android: {
-    icon: variant.assets.appIcon,
+    icon: resolvedIdentity.appIcon ?? variant.assets.appIcon,
     package: variant.androidPackage,
     ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
       ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
@@ -303,7 +304,8 @@ const config: ExpoConfig = {
       ...(variant.assets.androidAdaptiveBackgroundImage
         ? { backgroundImage: variant.assets.androidAdaptiveBackgroundImage }
         : {}),
-      foregroundImage: variant.assets.androidAdaptiveForeground,
+      foregroundImage:
+        resolvedIdentity.androidAdaptiveForeground ?? variant.assets.androidAdaptiveForeground,
       monochromeImage: variant.assets.androidMonochromeIcon,
     },
     // JS back dispatch needs RN's Android 16 shim and withAndroidPredictiveBackCompat on Android 13-15.
@@ -320,7 +322,7 @@ const config: ExpoConfig = {
     ],
   },
   web: {
-    favicon: variant.assets.appIcon,
+    favicon: resolvedIdentity.appIcon ?? variant.assets.appIcon,
   },
   plugins: [
     "expo-asset",

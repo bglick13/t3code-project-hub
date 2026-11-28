@@ -9,7 +9,7 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -21,6 +21,14 @@ import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
+import {
+  createInitialMemorySearchState,
+  createLatestRequestTracker,
+  reduceMemorySearchClear,
+  reduceMemorySearchError,
+  reduceMemorySearchStart,
+  reduceMemorySearchSuccess,
+} from "./projectHubRequestState";
 import { formatByteSize, formatHubTimestamp } from "./projectHubUtils";
 
 export function ProjectHubMemoryTab(props: {
@@ -40,22 +48,28 @@ export function ProjectHubMemoryTab(props: {
   });
 
   const [selectedPath, setSelectedPath] = useState<string | null>(null);
+  const [fileRequestNonce, setFileRequestNonce] = useState(0);
+  const [resolvedFileNonce, setResolvedFileNonce] = useState(-1);
   const [loadedFile, setLoadedFile] = useState<ProjectMemoryFile | null>(null);
-  const [loadingFile, setLoadingFile] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
 
   const [searchQuery, setSearchQuery] = useState("");
-  const [searching, setSearching] = useState(false);
-  const [searchHits, setSearchHits] = useState<ReadonlyArray<ProjectMemorySearchHit> | null>(null);
+  const [searchState, setSearchState] = useState(() =>
+    createInitialMemorySearchState<ProjectMemorySearchHit>(),
+  );
+  const searchTrackerRef = useRef(createLatestRequestTracker());
 
   const searchMemory = useAtomCommand(serverEnvironment.projectHubMemorySearch, {
     reportFailure: false,
   });
 
+  const loadingFile = selectedPath !== null && resolvedFileNonce !== fileRequestNonce;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected memory file content from the server RPC.
   useEffect(() => {
     if (selectedPath === null) return;
     let cancelled = false;
+    const expectedNonce = fileRequestNonce;
     void (async () => {
       const result = await runAtomCommand(
         registry,
@@ -71,35 +85,47 @@ export function ProjectHubMemoryTab(props: {
         setLoadedFile(null);
         setLoadError(formatEnvironmentQueryError(result.cause));
       }
-      setLoadingFile(false);
+      setResolvedFileNonce(expectedNonce);
     })();
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedPath]);
+  }, [registry, environmentId, projectId, selectedPath, fileRequestNonce]);
 
   const handleSelectFile = (relPath: string) => {
-    setLoadingFile(true);
     setLoadError(null);
     setSelectedPath(relPath);
+    setFileRequestNonce((prev) => prev + 1);
+  };
+
+  const handleClearSearch = () => {
+    searchTrackerRef.current.invalidate();
+    setSearchQuery("");
+    setSearchState(reduceMemorySearchClear());
   };
 
   const handleSearch = async () => {
     const trimmed = searchQuery.trim();
     if (!trimmed) {
-      setSearchHits(null);
+      searchTrackerRef.current.invalidate();
+      setSearchState(reduceMemorySearchClear());
       return;
     }
-    setSearching(true);
+    const requestId = searchTrackerRef.current.next();
+    setSearchState((prev) => reduceMemorySearchStart(prev));
     const result = await searchMemory({
       environmentId,
       input: { projectId, query: trimmed, limit: 25 },
     });
-    setSearching(false);
+    if (!searchTrackerRef.current.isCurrent(requestId)) {
+      return;
+    }
     if (result._tag === "Success") {
-      setSearchHits(result.value.hits);
+      setSearchState(reduceMemorySearchSuccess(result.value.hits));
     } else {
-      setSearchHits([]);
+      setSearchState(
+        reduceMemorySearchError(formatEnvironmentQueryError(result.cause, resolveMessage)),
+      );
     }
   };
 
@@ -174,10 +200,19 @@ export function ProjectHubMemoryTab(props: {
               <AppActivityIndicator colorClassName="accent-icon-muted" />
             </View>
           ) : loadError ? (
-            <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
               <Text textRole="footnote" className="text-danger-foreground">
                 {loadError}
               </Text>
+              <View className="flex-row justify-start">
+                <Button
+                  label={gt("Retry")}
+                  icon="arrow.clockwise"
+                  tone="secondary"
+                  size="compact"
+                  onPress={() => handleSelectFile(selectedPath)}
+                />
+              </View>
             </View>
           ) : loadedFile ? (
             <View className="rounded-2xl border border-border-subtle bg-card p-4">
@@ -211,7 +246,10 @@ export function ProjectHubMemoryTab(props: {
           value={searchQuery}
           onChangeText={(value) => {
             setSearchQuery(value);
-            if (value.trim().length === 0) setSearchHits(null);
+            if (value.trim().length === 0) {
+              searchTrackerRef.current.invalidate();
+              setSearchState(reduceMemorySearchClear());
+            }
           }}
           onSubmitEditing={() => void handleSearch()}
           returnKeyType="search"
@@ -219,42 +257,55 @@ export function ProjectHubMemoryTab(props: {
           className="min-h-11 min-w-0 flex-1 py-2"
         />
         <Button
-          label={searching ? gt("…") : gt("Search")}
+          label={searchState.searching ? gt("…") : gt("Search")}
           icon="magnifyingglass"
           tone="secondary"
           size="compact"
-          disabled={searching || searchQuery.trim().length === 0}
-          loading={searching}
+          disabled={searchState.searching || searchQuery.trim().length === 0}
+          loading={searchState.searching}
           onPress={() => void handleSearch()}
         />
       </View>
 
-      {searchHits !== null ? (
+      {searchState.error !== null ? (
+        <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text textRole="label" className="font-t3-semibold text-danger-foreground">
+              <T>Memory search failed</T>
+            </Text>
+            <Chip label={gt("Clear")} icon="xmark" size="small" onPress={handleClearSearch} />
+          </View>
+          <Text textRole="footnote" className="text-foreground-muted">
+            {searchState.error}
+          </Text>
+          <View className="flex-row justify-start">
+            <Button
+              label={gt("Retry")}
+              icon="arrow.clockwise"
+              tone="secondary"
+              size="compact"
+              onPress={() => void handleSearch()}
+            />
+          </View>
+        </View>
+      ) : searchState.hits !== null ? (
         <View className="gap-2">
           <View className="flex-row items-center justify-between">
             <Text textRole="label" className="font-t3-semibold text-foreground">
               <T>
-                Search matches (<Var>{searchHits.length}</Var>)
+                Search matches (<Var>{searchState.hits.length}</Var>)
               </T>
             </Text>
-            <Chip
-              label={gt("Clear")}
-              icon="xmark"
-              size="small"
-              onPress={() => {
-                setSearchQuery("");
-                setSearchHits(null);
-              }}
-            />
+            <Chip label={gt("Clear")} icon="xmark" size="small" onPress={handleClearSearch} />
           </View>
-          {searchHits.length === 0 ? (
+          {searchState.hits.length === 0 ? (
             <View className="rounded-2xl border border-border-subtle bg-card p-4">
               <Text textRole="footnote" className="text-foreground-muted">
                 <T>No memory files matched that search.</T>
               </Text>
             </View>
           ) : (
-            searchHits.map((hit) => (
+            searchState.hits.map((hit) => (
               <Pressable
                 key={`${hit.relPath}:${hit.revision}`}
                 accessibilityRole="button"

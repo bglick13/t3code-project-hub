@@ -31,6 +31,7 @@ export const BOARD_TASK_STATUS_FILTERS: ReadonlyArray<{
   { value: "blocked", label: msg("Blocked", { $context: "board task status" }) },
   { value: "completed", label: msg("Completed", { $context: "board task status" }) },
   { value: "failed", label: msg("Failed", { $context: "board task status" }) },
+  { value: "canceled", label: msg("Canceled", { $context: "board task status" }) },
 ];
 
 export const BOARD_POST_KINDS: ReadonlyArray<{
@@ -44,6 +45,23 @@ export const BOARD_POST_KINDS: ReadonlyArray<{
   { value: "question", label: msg("Question", { $context: "board post kind" }) },
   { value: "review", label: msg("Review", { $context: "board post kind" }) },
 ];
+
+const BOARD_POST_KIND_LABELS: Record<ProjectBoardPostKind, string> = {
+  note: msg("Note", { $context: "board post kind" }),
+  status: msg("Status", { $context: "board post kind" }),
+  decision: msg("Decision", { $context: "board post kind" }),
+  handoff: msg("Handoff", { $context: "board post kind" }),
+  question: msg("Question", { $context: "board post kind" }),
+  review: msg("Review", { $context: "board post kind" }),
+  system_event: msg("System event", { $context: "board post kind" }),
+};
+
+export function boardPostKindLabel(
+  kind: ProjectBoardPostKind,
+  resolve: MessageResolver = m,
+): string {
+  return resolve(BOARD_POST_KIND_LABELS[kind]);
+}
 
 export const ARTIFACT_KIND_FILTERS: ReadonlyArray<{
   readonly value: "all" | ProjectArtifactKind;

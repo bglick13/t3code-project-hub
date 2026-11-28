@@ -1,59 +1,89 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  ProjectBoardPost,
   ProjectBoardPostKind,
   ProjectBoardTask,
-  ProjectBoardTaskStatus,
   ProjectHubSnapshot,
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
-import { useState } from "react";
+import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
 import { Pressable, ScrollView, View } from "react-native";
+import { KeyboardAvoidingView } from "react-native-keyboard-controller";
+import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { StatusPill } from "../StatusPill";
+import { AppActivityIndicator } from "../ui/AppActivityIndicator";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
+import type { ProjectHubBoardState } from "./projectHubLayout";
+import { resolveScopedBoardPosts } from "./projectHubRequestState";
 import {
   BOARD_POST_KINDS,
   BOARD_TASK_STATUS_FILTERS,
+  boardPostKindLabel,
   extractMentions,
   formatHubTimestamp,
   taskStatusTone,
 } from "./projectHubUtils";
 
-type TaskStatusFilter = "all" | ProjectBoardTaskStatus;
+type BoardFeedItem =
+  | { readonly key: "tasks-header"; readonly kind: "tasks-header" }
+  | { readonly key: "tasks-empty"; readonly kind: "tasks-empty" }
+  | { readonly key: string; readonly kind: "task"; readonly task: ProjectBoardTask }
+  | { readonly key: "posts-header"; readonly kind: "posts-header" }
+  | { readonly key: "posts-empty"; readonly kind: "posts-empty" }
+  | { readonly key: string; readonly kind: "post"; readonly post: ProjectBoardPost };
 
 export function ProjectHubBoardTab(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
+  readonly boardState: ProjectHubBoardState;
+  readonly onBoardStateChange: Dispatch<SetStateAction<ProjectHubBoardState>>;
   readonly onSelectThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
-  const { environmentId, projectId, snapshot } = props;
+  const registry = useContext(RegistryContext);
+  const insets = useSafeAreaInsets();
+  const { environmentId, projectId, snapshot, boardState, onBoardStateChange } = props;
+  const { selectedChannelId, statusFilter, focusedTaskId, highlightedPostId, postKind, postBody } =
+    boardState;
 
-  const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
-  const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>("all");
-  const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
-
-  const [postKind, setPostKind] = useState<ProjectBoardPostKind>("note");
-  const [postBody, setPostBody] = useState("");
   const [posting, setPosting] = useState(false);
+
+  const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
+  const [scopedState, setScopedState] = useState<{
+    readonly scopeKey: string;
+    readonly posts: ReadonlyArray<ProjectBoardPost> | null;
+    readonly error: string | null;
+    readonly loadedRevision: number;
+    readonly loadedNonce: number;
+  } | null>(null);
+
+  const listRef = useRef<LegendListRef>(null);
+  const scrolledPostRef = useRef<string | null>(null);
 
   const canOperateTasks = useAtomValue(
     serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
+  );
+  const canUpdateTasks = useAtomValue(
+    serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
   );
   const canPost = useAtomValue(serverEnvironment.projectHubBoardPost.permissionAtom(environmentId));
 
@@ -64,6 +94,9 @@ export function ProjectHubBoardTab(props: {
     reportFailure: false,
   });
   const releaseLease = useAtomCommand(serverEnvironment.projectHubBoardReleaseLease, {
+    reportFailure: false,
+  });
+  const updateTask = useAtomCommand(serverEnvironment.projectHubBoardUpdateTask, {
     reportFailure: false,
   });
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost, {
@@ -97,25 +130,140 @@ export function ProjectHubBoardTab(props: {
       : channelTasks.filter((task) => task.status === statusFilter);
 
   const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
+  const scopedChannelId = focusedTask ? null : (activeChannel?.id ?? null);
+  const scopedTaskId = focusedTask?.id ?? null;
+  const scopedScopeKey =
+    scopedTaskId !== null
+      ? `task:${scopedTaskId}`
+      : scopedChannelId !== null
+        ? `channel:${scopedChannelId}`
+        : null;
 
-  const filteredPosts = snapshot.recentPosts.filter((post) => {
-    if (focusedTask !== null) {
-      return post.taskId === focusedTask.id;
-    }
-    if (activeChannel !== null) {
-      return post.channelId === activeChannel.id;
-    }
-    return true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history beyond the snapshot's latest 100 posts.
+  useEffect(() => {
+    if (scopedScopeKey === null) return;
+    let cancelled = false;
+    const expectedRevision = snapshot.revision;
+    const expectedNonce = scopedFetchNonce;
+
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubBoardListPosts,
+        {
+          environmentId,
+          input: {
+            projectId,
+            ...(scopedTaskId !== null ? { taskId: scopedTaskId } : {}),
+            ...(scopedChannelId !== null ? { channelId: scopedChannelId } : {}),
+            limit: 100,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (result._tag === "Success") {
+        setScopedState({
+          scopeKey: scopedScopeKey,
+          posts: result.value.posts,
+          error: null,
+          loadedRevision: expectedRevision,
+          loadedNonce: expectedNonce,
+        });
+      } else {
+        setScopedState({
+          scopeKey: scopedScopeKey,
+          posts: null,
+          error: formatEnvironmentQueryError(result.cause),
+          loadedRevision: expectedRevision,
+          loadedNonce: expectedNonce,
+        });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    scopedChannelId,
+    scopedTaskId,
+    scopedScopeKey,
+    snapshot.revision,
+    scopedFetchNonce,
+  ]);
+
+  const matchingScopedState =
+    scopedScopeKey !== null && scopedState?.scopeKey === scopedScopeKey ? scopedState : null;
+  const scopedPosts = matchingScopedState?.posts ?? null;
+  const scopedPostsError = matchingScopedState?.error ?? null;
+  const loadingScopedPosts =
+    scopedScopeKey !== null &&
+    (matchingScopedState === null || matchingScopedState.loadedNonce !== scopedFetchNonce);
+
+  const filteredPosts = resolveScopedBoardPosts({
+    snapshotPosts: snapshot.recentPosts,
+    scopedPosts,
+    channelId: activeChannel?.id ?? null,
+    taskId: focusedTask?.id ?? null,
   });
 
-  const handleTaskAction = async (taskId: string, action: "complete" | "fail" | "release") => {
+  const feedItems: BoardFeedItem[] = [
+    { key: "tasks-header", kind: "tasks-header" },
+    ...(filteredTasks.length === 0
+      ? [{ key: "tasks-empty", kind: "tasks-empty" } as const]
+      : filteredTasks.map((task) => ({
+          key: `task:${task.id}`,
+          kind: "task" as const,
+          task,
+        }))),
+    { key: "posts-header", kind: "posts-header" },
+    ...(filteredPosts.length === 0
+      ? [{ key: "posts-empty", kind: "posts-empty" } as const]
+      : filteredPosts.map((post) => ({
+          key: `post:${post.id}`,
+          kind: "post" as const,
+          post,
+        }))),
+  ];
+
+  const highlightedIndex =
+    highlightedPostId !== null
+      ? feedItems.findIndex((item) => item.kind === "post" && item.post.id === highlightedPostId)
+      : -1;
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the virtualized board list to a deep-linked post once present.
+  useEffect(() => {
+    if (highlightedPostId === null || highlightedIndex < 0) return;
+    if (scrolledPostRef.current === highlightedPostId) return;
+    scrolledPostRef.current = highlightedPostId;
+    listRef.current?.scrollToIndex({
+      index: highlightedIndex,
+      animated: true,
+      viewPosition: 0.25,
+    });
+  }, [highlightedPostId, highlightedIndex]);
+
+  const handleTaskAction = async (
+    taskId: string,
+    action: "complete" | "fail" | "release" | "reopen" | "cancel",
+  ) => {
     setBusyTaskId(taskId);
     const result =
       action === "complete"
         ? await completeTask({ environmentId, input: { projectId, taskId } })
         : action === "fail"
           ? await failTask({ environmentId, input: { projectId, taskId } })
-          : await releaseLease({ environmentId, input: { projectId, taskId } });
+          : action === "release"
+            ? await releaseLease({ environmentId, input: { projectId, taskId } })
+            : action === "reopen"
+              ? await updateTask({ environmentId, input: { projectId, taskId, status: "ready" } })
+              : await updateTask({
+                  environmentId,
+                  input: { projectId, taskId, status: "canceled" },
+                });
     setBusyTaskId(null);
     if (result._tag !== "Success") {
       Dialog.alert(
@@ -126,10 +274,13 @@ export function ProjectHubBoardTab(props: {
   };
 
   const handleInsertCoordinatorMention = () => {
-    setPostBody((prev) => {
-      if (prev.includes("@coordinator")) return prev;
-      const trimmed = prev.trimStart();
-      return trimmed.length === 0 ? "@coordinator " : `@coordinator ${prev}`;
+    onBoardStateChange((prev) => {
+      if (prev.postBody.includes("@coordinator")) return prev;
+      const trimmed = prev.postBody.trimStart();
+      return {
+        ...prev,
+        postBody: trimmed.length === 0 ? "@coordinator " : `@coordinator ${prev.postBody}`,
+      };
     });
   };
 
@@ -155,7 +306,7 @@ export function ProjectHubBoardTab(props: {
     });
     setPosting(false);
     if (result._tag === "Success") {
-      setPostBody("");
+      onBoardStateChange((prev) => ({ ...prev, postBody: "" }));
     } else {
       Dialog.alert(
         gt("Failed to post message"),
@@ -164,8 +315,350 @@ export function ProjectHubBoardTab(props: {
     }
   };
 
+  const renderFeedItem = ({ item }: { readonly item: BoardFeedItem }) => {
+    switch (item.kind) {
+      case "tasks-header":
+        return (
+          <View className="gap-3 pt-1">
+            <ScrollView
+              horizontal
+              showsHorizontalScrollIndicator={false}
+              contentContainerClassName="gap-1.5"
+            >
+              {BOARD_TASK_STATUS_FILTERS.map((filter) => (
+                <Chip
+                  key={filter.value}
+                  label={resolveMessage(filter.label)}
+                  size="small"
+                  selected={statusFilter === filter.value}
+                  onPress={() =>
+                    onBoardStateChange((prev) => ({ ...prev, statusFilter: filter.value }))
+                  }
+                />
+              ))}
+            </ScrollView>
+
+            <View className="flex-row items-center justify-between">
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {gt("Tasks ({count})", { count: filteredTasks.length })}
+              </Text>
+              {focusedTask ? (
+                <Chip
+                  label={gt("Clear #{seq} filter", { seq: focusedTask.seq })}
+                  icon="xmark"
+                  size="small"
+                  onPress={() => onBoardStateChange((prev) => ({ ...prev, focusedTaskId: null }))}
+                />
+              ) : null}
+            </View>
+          </View>
+        );
+
+      case "tasks-empty":
+        return (
+          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>No tasks match the current channel and status filter.</T>
+            </Text>
+          </View>
+        );
+
+      case "task": {
+        const { task } = item;
+        const isFocused = focusedTaskId === task.id;
+        const isBusy = busyTaskId === task.id;
+        const isTerminal =
+          task.status === "completed" || task.status === "failed" || task.status === "canceled";
+        const canCompleteOrFail = canOperateTasks && !isTerminal;
+        const canRelease = canOperateTasks && task.status === "claimed";
+        const canCancel = canUpdateTasks && !isTerminal;
+        const canReopen = canUpdateTasks && isTerminal;
+
+        return (
+          <View
+            className={
+              isFocused
+                ? "gap-2.5 rounded-2xl border border-primary bg-card p-3.5"
+                : "gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5"
+            }
+          >
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Focus task #{seq}: {title}", {
+                seq: task.seq,
+                title: task.title,
+              })}
+              onPress={() =>
+                onBoardStateChange((prev) => ({
+                  ...prev,
+                  focusedTaskId: isFocused ? null : task.id,
+                }))
+              }
+              className="gap-1.5"
+            >
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
+                  #{task.seq}
+                </Text>
+                <StatusPill {...taskStatusTone(task.status, resolveMessage)} size="compact" />
+                {task.priority > 0 ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                      {gt("P{priority}", { priority: task.priority })}
+                    </Text>
+                  </View>
+                ) : null}
+              </View>
+
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {task.title}
+              </Text>
+            </Pressable>
+
+            {task.description.trim().length > 0 ? (
+              <ProjectHubMarkdown
+                environmentId={environmentId}
+                markdown={task.description}
+                compact
+                onOpenThreadLink={props.onSelectThread}
+              />
+            ) : null}
+
+            {task.labels.length > 0 || task.dependsOn.length > 0 ? (
+              <View className="flex-row flex-wrap gap-1.5">
+                {task.dependsOn.map((depId) => {
+                  const depTask = taskById.get(depId);
+                  const depLabel = depTask
+                    ? `#${depTask.seq} (${taskStatusTone(depTask.status, resolveMessage).label})`
+                    : depId.slice(0, 8);
+                  return (
+                    <View
+                      key={depId}
+                      className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
+                    >
+                      <SymbolView
+                        name="link"
+                        size={11}
+                        tintColorClassName="accent-foreground-muted"
+                      />
+                      <Text textRole="micro" className="text-foreground-muted">
+                        {depLabel}
+                      </Text>
+                    </View>
+                  );
+                })}
+                {task.labels.map((label) => (
+                  <View
+                    key={label}
+                    className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
+                  >
+                    <SymbolView name="tag" size={11} tintColorClassName="accent-foreground-muted" />
+                    <Text textRole="micro" className="text-foreground-muted">
+                      {label}
+                    </Text>
+                  </View>
+                ))}
+              </View>
+            ) : null}
+
+            <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
+              {task.claimedByThreadId ? (
+                <Chip
+                  label={gt("Open worker thread")}
+                  icon="robot"
+                  size="small"
+                  selected
+                  onPress={() => props.onSelectThread(task.claimedByThreadId!)}
+                />
+              ) : null}
+              {task.resultArtifactIds.map((artifactId) => (
+                <Chip
+                  key={artifactId}
+                  label={gt("Artifact")}
+                  icon="cube"
+                  size="small"
+                  onPress={() => props.onOpenArtifact(artifactId)}
+                />
+              ))}
+              {canCompleteOrFail ? (
+                <>
+                  <Chip
+                    label={gt("Complete")}
+                    icon="checkmark.circle"
+                    size="small"
+                    disabled={isBusy}
+                    onPress={() => void handleTaskAction(task.id, "complete")}
+                  />
+                  <Chip
+                    label={gt("Fail")}
+                    icon="xmark.circle.fill"
+                    size="small"
+                    disabled={isBusy}
+                    onPress={() => void handleTaskAction(task.id, "fail")}
+                  />
+                </>
+              ) : null}
+              {canRelease ? (
+                <Chip
+                  label={gt("Release")}
+                  icon="arrow.uturn.backward"
+                  size="small"
+                  disabled={isBusy}
+                  onPress={() => void handleTaskAction(task.id, "release")}
+                />
+              ) : null}
+              {canCancel ? (
+                <Chip
+                  label={gt("Cancel", { $context: "cancel board task" })}
+                  icon="xmark"
+                  size="small"
+                  disabled={isBusy}
+                  onPress={() => void handleTaskAction(task.id, "cancel")}
+                />
+              ) : null}
+              {canReopen ? (
+                <Chip
+                  label={gt("Reopen", { $context: "reopen board task" })}
+                  icon="arrow.uturn.backward"
+                  size="small"
+                  disabled={isBusy}
+                  onPress={() => void handleTaskAction(task.id, "reopen")}
+                />
+              ) : null}
+            </View>
+          </View>
+        );
+      }
+
+      case "posts-header":
+        return (
+          <View className="gap-2 pt-2">
+            <View className="flex-row items-center justify-between gap-2">
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                {focusedTask ? (
+                  <T>
+                    Discussion for #<Var>{focusedTask.seq}</Var> (<Var>{filteredPosts.length}</Var>)
+                  </T>
+                ) : activeChannel ? (
+                  <T>
+                    #<Var>{activeChannel.name}</Var> posts (<Var>{filteredPosts.length}</Var>)
+                  </T>
+                ) : (
+                  <T>
+                    Recent posts (<Var>{filteredPosts.length}</Var>)
+                  </T>
+                )}
+              </Text>
+              <View className="flex-row items-center gap-1.5">
+                {loadingScopedPosts ? (
+                  <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
+                ) : null}
+                {highlightedPostId !== null ? (
+                  <Chip
+                    label={gt("Clear highlight")}
+                    icon="xmark"
+                    size="small"
+                    onPress={() =>
+                      onBoardStateChange((prev) => ({ ...prev, highlightedPostId: null }))
+                    }
+                  />
+                ) : null}
+              </View>
+            </View>
+            {scopedPostsError ? (
+              <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
+                <Text textRole="caption" className="min-w-0 flex-1 text-danger-foreground">
+                  {scopedPostsError}
+                </Text>
+                <Chip
+                  label={gt("Retry")}
+                  icon="arrow.clockwise"
+                  size="small"
+                  onPress={() => setScopedFetchNonce((prev) => prev + 1)}
+                />
+              </View>
+            ) : null}
+          </View>
+        );
+
+      case "posts-empty":
+        return (
+          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>No posts here yet. Mention @coordinator below to wake the coordinator.</T>
+            </Text>
+          </View>
+        );
+
+      case "post": {
+        const { post } = item;
+        const postChannel = channelById.get(post.channelId);
+        const isHighlighted = highlightedPostId === post.id;
+        return (
+          <View
+            className={
+              isHighlighted
+                ? "gap-2 rounded-2xl border border-primary bg-card p-3.5"
+                : "gap-2 rounded-2xl border border-border-subtle bg-card p-3.5"
+            }
+          >
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <View className="flex-row flex-wrap items-center gap-1.5">
+                <Text textRole="label" className="font-t3-semibold text-foreground">
+                  {post.authorLabel}
+                </Text>
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="text-foreground-muted">
+                    {boardPostKindLabel(post.kind, resolveMessage)}
+                  </Text>
+                </View>
+                {postChannel && !activeChannel ? (
+                  <Text textRole="caption" className="text-foreground-muted">
+                    #{postChannel.name}
+                  </Text>
+                ) : null}
+              </View>
+              <Text textRole="caption" className="text-foreground-muted">
+                {formatHubTimestamp(post.createdAt, resolveMessage)}
+              </Text>
+            </View>
+
+            <ProjectHubMarkdown
+              environmentId={environmentId}
+              markdown={post.body}
+              compact
+              onOpenThreadLink={props.onSelectThread}
+            />
+
+            {post.authorThreadId || post.artifactIds.length > 0 ? (
+              <View className="flex-row flex-wrap gap-1.5 pt-0.5">
+                {post.authorThreadId ? (
+                  <Chip
+                    label={gt("View thread")}
+                    icon="bubble.left"
+                    size="small"
+                    onPress={() => props.onSelectThread(post.authorThreadId!)}
+                  />
+                ) : null}
+                {post.artifactIds.map((artifactId) => (
+                  <Chip
+                    key={artifactId}
+                    label={gt("Artifact")}
+                    icon="cube"
+                    size="small"
+                    onPress={() => props.onOpenArtifact(artifactId)}
+                  />
+                ))}
+              </View>
+            ) : null}
+          </View>
+        );
+      }
+    }
+  };
+
   return (
-    <View className="flex-1 bg-screen">
+    <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1 bg-screen">
       <View className="border-b border-border-subtle py-2">
         <ScrollView
           horizontal
@@ -176,10 +669,13 @@ export function ProjectHubBoardTab(props: {
             label={gt("All", { $context: "board channel filter" })}
             size="small"
             selected={selectedChannelId === null}
-            onPress={() => {
-              setSelectedChannelId(null);
-              setFocusedTaskId(null);
-            }}
+            onPress={() =>
+              onBoardStateChange((prev) => ({
+                ...prev,
+                selectedChannelId: null,
+                focusedTaskId: null,
+              }))
+            }
           />
           {snapshot.channels.map((channel) => (
             <Chip
@@ -187,357 +683,105 @@ export function ProjectHubBoardTab(props: {
               label={`#${channel.name}`}
               size="small"
               selected={selectedChannelId === channel.id}
-              onPress={() => {
-                setSelectedChannelId(channel.id);
-                setFocusedTaskId(null);
-              }}
+              onPress={() =>
+                onBoardStateChange((prev) => ({
+                  ...prev,
+                  selectedChannelId: channel.id,
+                  focusedTaskId: null,
+                }))
+              }
             />
           ))}
         </ScrollView>
       </View>
 
-      <ScrollView
+      <LegendList
+        ref={listRef}
         className="flex-1"
-        contentContainerClassName="gap-4 px-4 py-3 pb-10"
+        data={feedItems}
+        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        keyExtractor={(item) => item.key}
+        renderItem={renderFeedItem}
+        renderScrollComponent={NativeScrollView}
+        estimatedItemSize={120}
         keyboardShouldPersistTaps="handled"
-      >
-        <ScrollView
-          horizontal
-          showsHorizontalScrollIndicator={false}
-          contentContainerClassName="gap-1.5"
-        >
-          {BOARD_TASK_STATUS_FILTERS.map((filter) => (
-            <Chip
-              key={filter.value}
-              label={resolveMessage(filter.label)}
-              size="small"
-              selected={statusFilter === filter.value}
-              onPress={() => setStatusFilter(filter.value)}
-            />
-          ))}
-        </ScrollView>
+        contentContainerStyle={{
+          gap: 10,
+          paddingHorizontal: 16,
+          paddingTop: 12,
+          paddingBottom: canPost ? 16 : Math.max(24, insets.bottom + 12),
+        }}
+      />
 
-        <View className="gap-2.5">
-          <View className="flex-row items-center justify-between">
-            <Text textRole="footnote" className="font-t3-semibold text-foreground">
-              {gt("Tasks ({count})", { count: filteredTasks.length })}
+      {canPost ? (
+        <View
+          className="gap-2 border-t border-border-subtle bg-card px-4 pt-2.5"
+          style={{ paddingBottom: Math.max(12, insets.bottom) }}
+        >
+          <View className="flex-row items-center justify-between gap-2">
+            <Text textRole="caption" className="font-t3-semibold text-foreground">
+              {focusedTask ? (
+                <T>
+                  Reply on #<Var>{focusedTask.seq}</Var>
+                </T>
+              ) : (
+                <T>
+                  Post to #<Var>{defaultChannel?.name ?? "general"}</Var>
+                </T>
+              )}
             </Text>
-            {focusedTask ? (
-              <Chip
-                label={gt("Clear #{seq} filter", { seq: focusedTask.seq })}
-                icon="xmark"
-                size="small"
-                onPress={() => setFocusedTaskId(null)}
-              />
-            ) : null}
+            <Chip
+              label="@coordinator"
+              icon="robot"
+              size="small"
+              onPress={handleInsertCoordinatorMention}
+            />
           </View>
 
-          {filteredTasks.length === 0 ? (
-            <View className="rounded-2xl border border-border-subtle bg-card p-4">
-              <Text textRole="footnote" className="text-foreground-muted">
-                <T>No tasks match the current channel and status filter.</T>
-              </Text>
-            </View>
-          ) : (
-            filteredTasks.map((task) => {
-              const isFocused = focusedTaskId === task.id;
-              const isBusy = busyTaskId === task.id;
-              const canCompleteOrFail =
-                canOperateTasks &&
-                task.status !== "completed" &&
-                task.status !== "failed" &&
-                task.status !== "canceled";
-              const canRelease = canOperateTasks && task.status === "claimed";
-
-              return (
-                <View
-                  key={task.id}
-                  className={
-                    isFocused
-                      ? "gap-2.5 rounded-2xl border border-primary bg-card p-3.5"
-                      : "gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5"
-                  }
-                >
-                  <Pressable
-                    accessibilityRole="button"
-                    accessibilityLabel={gt("Focus task #{seq}: {title}", {
-                      seq: task.seq,
-                      title: task.title,
-                    })}
-                    onPress={() => setFocusedTaskId(isFocused ? null : task.id)}
-                    className="gap-1.5"
-                  >
-                    <View className="flex-row flex-wrap items-center gap-1.5">
-                      <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
-                        #{task.seq}
-                      </Text>
-                      <StatusPill {...taskStatusTone(task.status, resolveMessage)} size="compact" />
-                      {task.priority > 0 ? (
-                        <View className="rounded-full bg-subtle px-2 py-0.5">
-                          <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
-                            {gt("P{priority}", { priority: task.priority })}
-                          </Text>
-                        </View>
-                      ) : null}
-                    </View>
-
-                    <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                      {task.title}
-                    </Text>
-                  </Pressable>
-
-                  {task.description.trim().length > 0 ? (
-                    <ProjectHubMarkdown
-                      environmentId={environmentId}
-                      markdown={task.description}
-                      compact
-                      onOpenThreadLink={props.onSelectThread}
-                    />
-                  ) : null}
-
-                  {task.labels.length > 0 || task.dependsOn.length > 0 ? (
-                    <View className="flex-row flex-wrap gap-1.5">
-                      {task.dependsOn.map((depId) => {
-                        const depTask = taskById.get(depId);
-                        const depLabel = depTask
-                          ? `#${depTask.seq} (${depTask.status})`
-                          : depId.slice(0, 8);
-                        return (
-                          <View
-                            key={depId}
-                            className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
-                          >
-                            <SymbolView
-                              name="link"
-                              size={11}
-                              tintColorClassName="accent-foreground-muted"
-                            />
-                            <Text textRole="micro" className="text-foreground-muted">
-                              {depLabel}
-                            </Text>
-                          </View>
-                        );
-                      })}
-                      {task.labels.map((label) => (
-                        <View
-                          key={label}
-                          className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
-                        >
-                          <SymbolView
-                            name="tag"
-                            size={11}
-                            tintColorClassName="accent-foreground-muted"
-                          />
-                          <Text textRole="micro" className="text-foreground-muted">
-                            {label}
-                          </Text>
-                        </View>
-                      ))}
-                    </View>
-                  ) : null}
-
-                  <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
-                    {task.claimedByThreadId ? (
-                      <Chip
-                        label={gt("Open worker thread")}
-                        icon="robot"
-                        size="small"
-                        selected
-                        onPress={() => props.onSelectThread(task.claimedByThreadId!)}
-                      />
-                    ) : null}
-                    {task.resultArtifactIds.map((artifactId) => (
-                      <Chip
-                        key={artifactId}
-                        label={gt("Artifact")}
-                        icon="cube"
-                        size="small"
-                        onPress={() => props.onOpenArtifact(artifactId)}
-                      />
-                    ))}
-                    {canCompleteOrFail ? (
-                      <>
-                        <Chip
-                          label={gt("Complete")}
-                          icon="checkmark.circle"
-                          size="small"
-                          disabled={isBusy}
-                          onPress={() => void handleTaskAction(task.id, "complete")}
-                        />
-                        <Chip
-                          label={gt("Fail")}
-                          icon="xmark.circle.fill"
-                          size="small"
-                          disabled={isBusy}
-                          onPress={() => void handleTaskAction(task.id, "fail")}
-                        />
-                      </>
-                    ) : null}
-                    {canRelease ? (
-                      <Chip
-                        label={gt("Release")}
-                        icon="arrow.uturn.backward"
-                        size="small"
-                        disabled={isBusy}
-                        onPress={() => void handleTaskAction(task.id, "release")}
-                      />
-                    ) : null}
-                  </View>
-                </View>
-              );
-            })
-          )}
-        </View>
-
-        <View className="gap-2.5">
-          <Text textRole="footnote" className="font-t3-semibold text-foreground">
-            {focusedTask ? (
-              <T>
-                Discussion for #<Var>{focusedTask.seq}</Var> (<Var>{filteredPosts.length}</Var>)
-              </T>
-            ) : activeChannel ? (
-              <T>
-                #<Var>{activeChannel.name}</Var> posts (<Var>{filteredPosts.length}</Var>)
-              </T>
-            ) : (
-              <T>
-                Recent posts (<Var>{filteredPosts.length}</Var>)
-              </T>
-            )}
-          </Text>
-
-          {filteredPosts.length === 0 ? (
-            <View className="rounded-2xl border border-border-subtle bg-card p-4">
-              <Text textRole="footnote" className="text-foreground-muted">
-                <T>No posts here yet. Mention @coordinator below to wake the coordinator.</T>
-              </Text>
-            </View>
-          ) : (
-            filteredPosts.map((post) => {
-              const postChannel = channelById.get(post.channelId);
-              return (
-                <View
-                  key={post.id}
-                  className="gap-2 rounded-2xl border border-border-subtle bg-card p-3.5"
-                >
-                  <View className="flex-row flex-wrap items-center justify-between gap-2">
-                    <View className="flex-row flex-wrap items-center gap-1.5">
-                      <Text textRole="label" className="font-t3-semibold text-foreground">
-                        {post.authorLabel}
-                      </Text>
-                      <View className="rounded-full bg-subtle px-2 py-0.5">
-                        <Text textRole="micro" className="text-foreground-muted">
-                          {post.kind}
-                        </Text>
-                      </View>
-                      {postChannel && !activeChannel ? (
-                        <Text textRole="caption" className="text-foreground-muted">
-                          #{postChannel.name}
-                        </Text>
-                      ) : null}
-                    </View>
-                    <Text textRole="caption" className="text-foreground-muted">
-                      {formatHubTimestamp(post.createdAt, resolveMessage)}
-                    </Text>
-                  </View>
-
-                  <ProjectHubMarkdown
-                    environmentId={environmentId}
-                    markdown={post.body}
-                    compact
-                    onOpenThreadLink={props.onSelectThread}
-                  />
-
-                  {post.authorThreadId || post.artifactIds.length > 0 ? (
-                    <View className="flex-row flex-wrap gap-1.5 pt-0.5">
-                      {post.authorThreadId ? (
-                        <Chip
-                          label={gt("View thread")}
-                          icon="bubble.left"
-                          size="small"
-                          onPress={() => props.onSelectThread(post.authorThreadId!)}
-                        />
-                      ) : null}
-                      {post.artifactIds.map((artifactId) => (
-                        <Chip
-                          key={artifactId}
-                          label={gt("Artifact")}
-                          icon="cube"
-                          size="small"
-                          onPress={() => props.onOpenArtifact(artifactId)}
-                        />
-                      ))}
-                    </View>
-                  ) : null}
-                </View>
-              );
-            })
-          )}
-        </View>
-
-        {canPost ? (
-          <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
-            <View className="flex-row items-center justify-between gap-2">
-              <Text textRole="label" className="font-t3-semibold text-foreground">
-                {focusedTask ? (
-                  <T>
-                    Reply on #<Var>{focusedTask.seq}</Var>
-                  </T>
-                ) : (
-                  <T>
-                    Post to #<Var>{defaultChannel?.name ?? "general"}</Var>
-                  </T>
-                )}
-              </Text>
+          <ScrollView
+            horizontal
+            showsHorizontalScrollIndicator={false}
+            contentContainerClassName="gap-1.5"
+          >
+            {BOARD_POST_KINDS.map((kind) => (
               <Chip
-                label="@coordinator"
-                icon="robot"
+                key={kind.value}
+                label={resolveMessage(kind.label)}
                 size="small"
-                onPress={handleInsertCoordinatorMention}
+                selected={postKind === kind.value}
+                onPress={() =>
+                  onBoardStateChange((prev) => ({
+                    ...prev,
+                    postKind: kind.value as ProjectBoardPostKind,
+                  }))
+                }
               />
-            </View>
+            ))}
+          </ScrollView>
 
-            <ScrollView
-              horizontal
-              showsHorizontalScrollIndicator={false}
-              contentContainerClassName="gap-1.5"
-            >
-              {BOARD_POST_KINDS.map((kind) => (
-                <Chip
-                  key={kind.value}
-                  label={resolveMessage(kind.label)}
-                  size="small"
-                  selected={postKind === kind.value}
-                  onPress={() => setPostKind(kind.value)}
-                />
-              ))}
-            </ScrollView>
-
+          <View className="flex-row items-end gap-2">
             <AppTextInput
               accessibilityLabel={gt("Board post message")}
               multiline
-              numberOfLines={3}
+              numberOfLines={2}
               value={postBody}
-              onChangeText={setPostBody}
+              onChangeText={(value) => onBoardStateChange((prev) => ({ ...prev, postBody: value }))}
               placeholder={gt("Write a Markdown note… Mention @coordinator to wake it.")}
               textAlignVertical="top"
-              className="min-h-20"
+              className="max-h-28 min-h-11 min-w-0 flex-1 py-2"
             />
-
-            <View className="flex-row justify-end">
-              <Button
-                label={posting ? gt("Posting…") : gt("Post")}
-                icon="arrow.up.circle"
-                tone="primary"
-                size="compact"
-                disabled={posting || postBody.trim().length === 0}
-                loading={posting}
-                onPress={() => void handlePostSubmit()}
-              />
-            </View>
+            <Button
+              label={posting ? gt("Posting…") : gt("Post")}
+              icon="arrow.up.circle"
+              tone="primary"
+              size="compact"
+              disabled={posting || postBody.trim().length === 0}
+              loading={posting}
+              onPress={() => void handlePostSubmit()}
+            />
           </View>
-        ) : null}
-      </ScrollView>
-    </View>
+        </View>
+      ) : null}
+    </KeyboardAvoidingView>
   );
 }

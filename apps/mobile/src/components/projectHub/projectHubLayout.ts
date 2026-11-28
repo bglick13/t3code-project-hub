@@ -1,10 +1,27 @@
-import type { ThreadId } from "@t3tools/contracts";
+import type { ProjectBoardPostKind, ProjectBoardTaskStatus, ThreadId } from "@t3tools/contracts";
 
 import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 
 export type ProjectHubMobileTab = "overview" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
 export type ProjectHubLayoutMode = "compact" | "split";
+export type ProjectHubBoardStatusFilter = "all" | ProjectBoardTaskStatus;
+
+export interface ProjectHubDeepLinkParams {
+  readonly tab?: string | undefined;
+  readonly channelId?: string | undefined;
+  readonly postId?: string | undefined;
+  readonly taskId?: string | undefined;
+}
+
+export interface ProjectHubBoardState {
+  readonly selectedChannelId: string | null;
+  readonly statusFilter: ProjectHubBoardStatusFilter;
+  readonly focusedTaskId: string | null;
+  readonly highlightedPostId: string | null;
+  readonly postKind: ProjectBoardPostKind;
+  readonly postBody: string;
+}
 
 /**
  * Generic wide-screen threshold for unfolded foldables (iPhone Duo / Android foldables) and iPads.
@@ -26,27 +43,75 @@ export interface ProjectHubDuoLayout {
   readonly horizontalSafeInsetRight: number;
 }
 
+function finiteNonNegative(value: number | undefined): number | null {
+  if (value === undefined || !Number.isFinite(value)) return null;
+  return Math.max(0, value);
+}
+
 export function deriveProjectHubDuoLayout(input: {
   readonly width: number;
   readonly height: number;
+  readonly containerWidth?: number | null;
+  readonly containerHeight?: number | null;
+  readonly containerOffsetX?: number | null;
   readonly safeAreaLeft?: number;
   readonly safeAreaRight?: number;
   readonly nativeMetrics?: NativeLayoutMetrics | null;
 }): ProjectHubDuoLayout {
-  const width = Number.isFinite(input.width) ? Math.max(0, input.width) : 0;
-  const height = Number.isFinite(input.height) ? Math.max(0, input.height) : 0;
-  const metrics = input.nativeMetrics ?? null;
-  const safeLeft = Math.max(0, input.safeAreaLeft ?? metrics?.safeArea.left ?? 0);
-  const safeRight = Math.max(0, input.safeAreaRight ?? metrics?.safeArea.right ?? 0);
-  const usableWidth = Math.max(0, width - safeLeft - safeRight);
+  const windowWidth = finiteNonNegative(input.width) ?? 0;
+  const windowHeight = finiteNonNegative(input.height) ?? 0;
+  const measuredContainerWidth =
+    input.containerWidth !== null && input.containerWidth !== undefined
+      ? finiteNonNegative(input.containerWidth)
+      : null;
+  const measuredContainerHeight =
+    input.containerHeight !== null && input.containerHeight !== undefined
+      ? finiteNonNegative(input.containerHeight)
+      : null;
 
+  const hasContainerWidth = measuredContainerWidth !== null && measuredContainerWidth > 0;
+  const effectiveWidth = hasContainerWidth ? measuredContainerWidth : windowWidth;
+  const effectiveHeight =
+    measuredContainerHeight !== null && measuredContainerHeight > 0
+      ? measuredContainerHeight
+      : windowHeight;
+
+  const metrics = input.nativeMetrics ?? null;
+  const referenceWindowWidth =
+    metrics !== null && Number.isFinite(metrics.width) && metrics.width > 0
+      ? metrics.width
+      : windowWidth;
+
+  const explicitOffsetX =
+    input.containerOffsetX !== null && input.containerOffsetX !== undefined
+      ? finiteNonNegative(input.containerOffsetX)
+      : null;
+  // When embedded as the secondary workspace column (narrower than the window), infer its left
+  // edge from the right-aligned detail column unless an explicit window offset was measured.
+  const effectiveOffsetX =
+    explicitOffsetX !== null
+      ? explicitOffsetX
+      : hasContainerWidth && referenceWindowWidth > effectiveWidth + 1
+        ? Math.max(0, referenceWindowWidth - effectiveWidth)
+        : 0;
+
+  const rawSafeLeft = Math.max(0, input.safeAreaLeft ?? metrics?.safeArea.left ?? 0);
+  const rawSafeRight = Math.max(0, input.safeAreaRight ?? metrics?.safeArea.right ?? 0);
+  const trailingWindowGap = hasContainerWidth
+    ? Math.max(0, referenceWindowWidth - (effectiveOffsetX + effectiveWidth))
+    : 0;
+  const safeLeft = Math.max(0, rawSafeLeft - effectiveOffsetX);
+  const safeRight = Math.max(0, rawSafeRight - trailingWindowGap);
+  const usableWidth = Math.max(0, effectiveWidth - safeLeft - safeRight);
+
+  const minSplitUsableWidth = PROJECT_HUB_PANE_MIN_WIDTH * 2 + 1;
   const isDuoUnfolded =
     metrics !== null &&
     metrics.hasHinge === true &&
     metrics.horizontalSizeClass === "regular" &&
-    usableWidth >= PROJECT_HUB_DUO_HINGE_MIN_WIDTH;
+    usableWidth >= Math.max(PROJECT_HUB_DUO_HINGE_MIN_WIDTH, minSplitUsableWidth);
 
-  const isWideViewport = usableWidth >= PROJECT_HUB_SPLIT_MIN_WIDTH;
+  const isWideViewport = usableWidth >= Math.max(PROJECT_HUB_SPLIT_MIN_WIDTH, minSplitUsableWidth);
   const isSplitPane = isDuoUnfolded || isWideViewport;
 
   if (!isSplitPane) {
@@ -63,20 +128,21 @@ export function deriveProjectHubDuoLayout(input: {
     };
   }
 
-  const division = metrics?.reservedRegions.find(
-    (region) =>
-      region.kind === "division" &&
-      region.height >= height / 2 &&
-      region.x - safeLeft >= PROJECT_HUB_PANE_MIN_WIDTH &&
-      width - region.x - region.width - safeRight >= PROJECT_HUB_PANE_MIN_WIDTH,
-  );
+  const division = metrics?.reservedRegions.find((region) => {
+    if (region.kind !== "division" || region.height < effectiveHeight / 2) return false;
+    const localX = region.x - effectiveOffsetX;
+    const leftPane = localX - safeLeft;
+    const rightPane = effectiveWidth - localX - region.width - safeRight;
+    return leftPane >= PROJECT_HUB_PANE_MIN_WIDTH && rightPane >= PROJECT_HUB_PANE_MIN_WIDTH;
+  });
 
   if (division) {
-    const primaryPaneWidth = Math.round(division.x - safeLeft);
+    const localX = division.x - effectiveOffsetX;
+    const primaryPaneWidth = Math.round(localX - safeLeft);
     const dividerWidth = Math.max(1, Math.round(division.width));
     const companionPaneWidth = Math.max(
       PROJECT_HUB_PANE_MIN_WIDTH,
-      Math.round(width - division.x - division.width - safeRight),
+      Math.round(effectiveWidth - localX - division.width - safeRight),
     );
     return {
       mode: "split",
@@ -116,15 +182,92 @@ export interface ProjectHubViewState {
   readonly requestedArtifactId: string | null;
 }
 
+export function normalizeProjectHubMobileTab(
+  value: string | undefined,
+): ProjectHubMobileTab | null {
+  switch (value) {
+    case "overview":
+    case "board":
+    case "memory":
+    case "artifacts":
+      return value;
+    default:
+      return null;
+  }
+}
+
+function nonEmptyParam(value: string | undefined): string | null {
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : null;
+}
+
+export function createInitialProjectHubBoardState(
+  deepLink?: ProjectHubDeepLinkParams | null,
+): ProjectHubBoardState {
+  return {
+    selectedChannelId: nonEmptyParam(deepLink?.channelId),
+    statusFilter: "all",
+    focusedTaskId: nonEmptyParam(deepLink?.taskId),
+    highlightedPostId: nonEmptyParam(deepLink?.postId),
+    postKind: "note",
+    postBody: "",
+  };
+}
+
+export function applyDeepLinkToBoardState(
+  prev: ProjectHubBoardState,
+  deepLink?: ProjectHubDeepLinkParams | null,
+): ProjectHubBoardState {
+  const channelId = nonEmptyParam(deepLink?.channelId);
+  const taskId = nonEmptyParam(deepLink?.taskId);
+  const postId = nonEmptyParam(deepLink?.postId);
+  if (channelId === null && taskId === null && postId === null) {
+    return prev;
+  }
+  return {
+    ...prev,
+    ...(channelId !== null ? { selectedChannelId: channelId } : {}),
+    ...(taskId !== null ? { focusedTaskId: taskId } : {}),
+    highlightedPostId: postId,
+  };
+}
+
 export function createInitialProjectHubViewState(input?: {
   readonly initialTab?: ProjectHubMobileTab;
   readonly initialCompactPane?: ProjectHubCompactPane;
+  readonly deepLink?: ProjectHubDeepLinkParams | null;
 }): ProjectHubViewState {
+  const deepLinkTab = normalizeProjectHubMobileTab(input?.deepLink?.tab);
+  const hasBoardDeepLink =
+    nonEmptyParam(input?.deepLink?.channelId) !== null ||
+    nonEmptyParam(input?.deepLink?.postId) !== null ||
+    nonEmptyParam(input?.deepLink?.taskId) !== null;
+  const activeTab = deepLinkTab ?? (hasBoardDeepLink ? "board" : (input?.initialTab ?? "overview"));
+
   return {
-    activeTab: input?.initialTab ?? "overview",
+    activeTab,
     compactPane: input?.initialCompactPane ?? "hub",
     inspectedThreadId: null,
     requestedArtifactId: null,
+  };
+}
+
+export function applyDeepLinkToViewState(
+  prev: ProjectHubViewState,
+  deepLink?: ProjectHubDeepLinkParams | null,
+): ProjectHubViewState {
+  const deepLinkTab = normalizeProjectHubMobileTab(deepLink?.tab);
+  const hasBoardDeepLink =
+    nonEmptyParam(deepLink?.channelId) !== null ||
+    nonEmptyParam(deepLink?.postId) !== null ||
+    nonEmptyParam(deepLink?.taskId) !== null;
+  if (deepLinkTab === null && !hasBoardDeepLink) {
+    return prev;
+  }
+  return {
+    ...prev,
+    activeTab: deepLinkTab ?? "board",
+    compactPane: "hub",
   };
 }
 

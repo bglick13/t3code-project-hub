@@ -19,9 +19,11 @@ import { useAtomCommand } from "../../state/use-atom-command";
 import { AppActivityIndicator } from "../ui/AppActivityIndicator";
 import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
+import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
+import { shouldReloadArtifactVersion } from "./projectHubRequestState";
 import {
   ARTIFACT_KIND_FILTERS,
   artifactKindLabel,
@@ -53,19 +55,33 @@ export function ProjectHubArtifactsTab(props: {
 
   const [filterText, setFilterText] = useState("");
   const [kindFilter, setKindFilter] = useState<ArtifactKindFilter>("all");
+  const [syncedRequestedArtifactId, setSyncedRequestedArtifactId] = useState(
+    props.requestedArtifactId ?? null,
+  );
   const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
     () => props.requestedArtifactId ?? null,
   );
   const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [requestNonce, setRequestNonce] = useState(0);
   const [rawView, setRawView] = useState(false);
 
   const [loaded, setLoaded] = useState<ProjectArtifactContent | null>(null);
   const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
-  const [loadingContent, setLoadingContent] = useState(
-    () => props.requestedArtifactId !== null && props.requestedArtifactId !== undefined,
-  );
+  const [resolvedNonce, setResolvedNonce] = useState(-1);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
+
+  const nextRequestedArtifactId = props.requestedArtifactId ?? null;
+  if (syncedRequestedArtifactId !== nextRequestedArtifactId) {
+    setSyncedRequestedArtifactId(nextRequestedArtifactId);
+    if (nextRequestedArtifactId !== null) {
+      setSelectedArtifactId(nextRequestedArtifactId);
+      setSelectedVersion(null);
+      setRawView(false);
+      setLoadError(null);
+      setRequestNonce((prev) => prev + 1);
+    }
+  }
 
   const canPin = useAtomValue(
     serverEnvironment.projectHubArtifactPin.permissionAtom(environmentId),
@@ -74,10 +90,13 @@ export function ProjectHubArtifactsTab(props: {
     reportFailure: false,
   });
 
+  const loadingContent = selectedArtifactId !== null && resolvedNonce !== requestNonce;
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
     if (selectedArtifactId === null) return;
     let cancelled = false;
+    const expectedNonce = requestNonce;
     void (async () => {
       const [contentResult, historyResult] = await Promise.all([
         runAtomCommand(
@@ -114,19 +133,41 @@ export function ProjectHubArtifactsTab(props: {
       if (historyResult._tag === "Success") {
         setVersions(historyResult.value.versions);
       }
-      setLoadingContent(false);
+      setResolvedNonce(expectedNonce);
     })();
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedArtifactId, selectedVersion]);
+  }, [registry, environmentId, projectId, selectedArtifactId, selectedVersion, requestNonce]);
 
   const handleSelectArtifact = (artifactId: string) => {
-    setLoadingContent(true);
     setLoadError(null);
     setSelectedArtifactId(artifactId);
     setSelectedVersion(null);
     setRawView(false);
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleSelectVersion = (targetVersion: number, activeVersion: number | null) => {
+    if (
+      !shouldReloadArtifactVersion({
+        activeVersion,
+        targetVersion,
+        hasLoadedVersion: loaded !== null,
+        hasError: loadError !== null,
+      })
+    ) {
+      return;
+    }
+    setLoadError(null);
+    setSelectedVersion(targetVersion);
+    setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleRetryLoad = () => {
+    if (selectedArtifactId === null) return;
+    setLoadError(null);
+    setRequestNonce((prev) => prev + 1);
   };
 
   const handleTogglePin = async () => {
@@ -174,6 +215,8 @@ export function ProjectHubArtifactsTab(props: {
       activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ?? loaded?.artifact;
     const isMarkdown = (loaded?.artifact.kind ?? selectedMeta?.kind) === "markdown";
     const isJson = (loaded?.artifact.kind ?? selectedMeta?.kind) === "json";
+    const activeVersion =
+      selectedVersion ?? loaded?.version.version ?? selectedMeta?.currentVersion ?? null;
 
     return (
       <View className="flex-1 bg-screen">
@@ -259,20 +302,14 @@ export function ProjectHubArtifactsTab(props: {
                   contentContainerClassName="gap-1.5 pt-1"
                 >
                   {versions.map((ver) => {
-                    const active =
-                      (selectedVersion ??
-                        loaded?.version.version ??
-                        selectedMeta.currentVersion) === ver.version;
+                    const active = activeVersion === ver.version;
                     return (
                       <Chip
                         key={ver.id}
                         label={gt("v{version}", { version: ver.version })}
                         size="small"
                         selected={active}
-                        onPress={() => {
-                          setLoadingContent(true);
-                          setSelectedVersion(ver.version);
-                        }}
+                        onPress={() => handleSelectVersion(ver.version, activeVersion)}
                       />
                     );
                   })}
@@ -286,10 +323,19 @@ export function ProjectHubArtifactsTab(props: {
               <AppActivityIndicator colorClassName="accent-icon-muted" />
             </View>
           ) : loadError ? (
-            <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
               <Text textRole="footnote" className="text-danger-foreground">
                 {loadError}
               </Text>
+              <View className="flex-row justify-start">
+                <Button
+                  label={gt("Retry")}
+                  icon="arrow.clockwise"
+                  tone="secondary"
+                  size="compact"
+                  onPress={handleRetryLoad}
+                />
+              </View>
             </View>
           ) : loaded ? (
             <View className="rounded-2xl border border-border-subtle bg-card p-4">

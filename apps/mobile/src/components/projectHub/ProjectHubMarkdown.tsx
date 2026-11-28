@@ -1,7 +1,9 @@
+import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import type { EnvironmentId, ThreadId } from "@t3tools/contracts";
 import { parseThreadLinkHref } from "@t3tools/shared/threadLinks";
 
 import { useMarkdownPreviewStyles } from "../../features/files/FileMarkdownPreview";
+import { useOpenThreadLink } from "../../features/threads/useOpenThreadLink";
 import { resolveNativeMarkdownTypography } from "../../lib/appearancePreferences";
 import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import {
@@ -32,15 +34,21 @@ export function ProjectHubMarkdown(props: {
 }) {
   const textStyle = useProjectHubMarkdownStyle(props.compact === true);
   const labeledMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
+  const openThreadLink = useOpenThreadLink(props.environmentId);
 
   const handleLinkPress = (href: string) => {
     const parsedThread = parseThreadLinkHref(href);
-    if (
-      parsedThread &&
-      props.onOpenThreadLink &&
-      (parsedThread.environmentId === null || parsedThread.environmentId === props.environmentId)
-    ) {
-      props.onOpenThreadLink(parsedThread.threadId);
+    if (parsedThread) {
+      if (
+        props.onOpenThreadLink &&
+        (parsedThread.environmentId === null || parsedThread.environmentId === props.environmentId)
+      ) {
+        props.onOpenThreadLink(parsedThread.threadId);
+        return;
+      }
+      openThreadLink(
+        scopeThreadRef(parsedThread.environmentId ?? props.environmentId, parsedThread.threadId),
+      );
       return;
     }
     void tryOpenWebLink(href, "markdown-link");

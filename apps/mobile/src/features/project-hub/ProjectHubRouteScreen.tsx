@@ -13,6 +13,7 @@ import {
   ProjectHubUnsupportedState,
   ProjectHubWorkspace,
 } from "../../components/projectHub/ProjectHubWorkspace";
+import type { ProjectHubMobileTab } from "../../components/projectHub/projectHubLayout";
 import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import { AppBar } from "../../components/ui/AppBar";
 import * as Dialog from "../../components/ui/Dialog";
@@ -33,6 +34,10 @@ import { ThreadPreviewRoute } from "../threads/thread-preview-route";
 type ProjectHubRouteProps = StaticScreenProps<{
   readonly environmentId: string;
   readonly projectId: string;
+  readonly tab?: ProjectHubMobileTab;
+  readonly channelId?: string;
+  readonly postId?: string;
+  readonly taskId?: string;
 }>;
 
 export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
@@ -114,7 +119,9 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
         <InspectorContentScope>
           <View className="flex-1 bg-screen">
             <ThreadPreviewRoute environmentId={String(environmentId)} threadId={String(threadId)}>
-              {(route) => <ThreadRouteScreen route={route} embeddedInSplitPane />}
+              {(route) => (
+                <ThreadRouteScreen route={route} embeddedInSplitPane disableAndroidBackHandler />
+              )}
             </ThreadPreviewRoute>
           </View>
         </InspectorContentScope>
@@ -169,6 +176,12 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
             projectId={projectId}
             snapshot={snapshot}
             activeWorkerCount={activeWorkerCount}
+            deepLink={{
+              tab: props.route.params.tab,
+              channelId: props.route.params.channelId,
+              postId: props.route.params.postId,
+              taskId: props.route.params.taskId,
+            }}
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}
           />
