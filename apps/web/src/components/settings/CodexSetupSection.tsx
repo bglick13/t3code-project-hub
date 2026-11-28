@@ -695,6 +695,7 @@ function ManagedCodexSetup({
             flowId: auth.flowId,
           },
           import.meta.env.DEV,
+          import.meta.env.T3CODE_DESKTOP_URL_SCHEME || undefined,
         )
       : null;
   const waitingControl = (

@@ -218,7 +218,7 @@ const isSafeRouteSegment = (segment: string | undefined): segment is string => {
     return false;
   }
   return (
-    decoded.length > 0 &&
+    decoded.trim().length > 0 &&
     decoded !== "." &&
     decoded !== ".." &&
     !decoded.includes("/") &&

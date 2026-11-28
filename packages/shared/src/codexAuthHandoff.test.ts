@@ -44,6 +44,20 @@ describe("Codex desktop handoff", () => {
       returnUrl: input.returnUrl,
     });
   });
+  it("supports custom coexistence t3code-* URL schemes without breaking official defaults", () => {
+    const coexistLink = codexAuthHandoffUrl(input, false, "t3code-hub");
+    expect(new URL(coexistLink).protocol).toBe("t3code-hub:");
+    expect(readCodexAuthHandoff(coexistLink, false, "t3code-hub")).toEqual(input);
+    expect(readCodexAuthHandoff(coexistLink, true, "t3code-hub")).toEqual(input);
+    // Official receivers do not accept coexistence handoff links and vice versa.
+    expect(readCodexAuthHandoff(coexistLink, false)).toBeUndefined();
+    expect(
+      readCodexAuthHandoff(codexAuthHandoffUrl(input, false), false, "t3code-hub"),
+    ).toBeUndefined();
+    // Invalid custom schemes fail closed in both producer and receiver.
+    expect(() => codexAuthHandoffUrl(input, false, "javascript")).toThrow();
+    expect(readCodexAuthHandoff(coexistLink, false, "javascript")).toBeUndefined();
+  });
   it("rejects other handlers, schemes, arbitrary return sites, and non-OpenAI authorization", () => {
     const link = codexAuthHandoffUrl(input);
     expect(readCodexAuthHandoff(link, true)).toBeUndefined();

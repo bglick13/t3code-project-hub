@@ -103,6 +103,7 @@ export interface RunBuildPersonalReleaseOverrides {
   readonly approvedForkPushUrls?: ReadonlyArray<string>;
   readonly homeDir?: string;
   readonly defaultBaseDir?: string;
+  readonly env?: Readonly<Record<string, string | undefined>>;
 }
 
 const VALID_TARGETS: ReadonlySet<string> = new Set<PersonalReleaseTarget>([
@@ -413,6 +414,15 @@ export function validatePersonalReleaseTag(tag: string | undefined): TagValidati
       warnings: [],
     };
   }
+  if (/^hub-v/iu.test(trimmed) && !TAG_SEMVER_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      errors: [
+        `Invalid versioned milestone tag "${tag}". Tags starting with "hub-v" must use strict semver (for example "hub-v2.0.0" or "hub-v2.0.0-rc.1").`,
+      ],
+      warnings: [],
+    };
+  }
   const warnings: Array<string> = [];
   if (!trimmed.startsWith("hub-")) {
     warnings.push(
@@ -571,9 +581,28 @@ export function resolveDesktopOverlaySetEnv(
   return Object.keys(setEnv).length > 0 ? setEnv : undefined;
 }
 
+export function resolveRawReleaseOutputDir(
+  options: { readonly outputDir?: string | undefined },
+  env: Readonly<Record<string, string | undefined>> = {},
+): { readonly source: "flag" | "env" | "default"; readonly rawValue: string } {
+  if (options.outputDir !== undefined) {
+    return { source: "flag", rawValue: options.outputDir };
+  }
+  if (env.T3CODE_DESKTOP_OUTPUT_DIR !== undefined && env.T3CODE_DESKTOP_OUTPUT_DIR.length > 0) {
+    return { source: "env", rawValue: env.T3CODE_DESKTOP_OUTPUT_DIR };
+  }
+  const mockUpdates = env.T3CODE_DESKTOP_MOCK_UPDATES?.trim().toLowerCase();
+  const defaultDir =
+    mockUpdates === "1" || mockUpdates === "true" || mockUpdates === "yes"
+      ? "release-mock"
+      : "release";
+  return { source: "default", rawValue: defaultDir };
+}
+
 export function planPersonalReleaseCommands(
   options: BuildPersonalReleaseOptions,
   env: Readonly<Record<string, string | undefined>> = {},
+  planOverrides?: { readonly effectiveOutputDir?: string | undefined },
 ): ReadonlyArray<PlannedCommand> {
   if (options.target === "check") {
     return [
@@ -612,6 +641,18 @@ export function planPersonalReleaseCommands(
         }
       }
     }
+    const effectiveOutputDir =
+      planOverrides?.effectiveOutputDir?.trim() ||
+      options.outputDir?.trim() ||
+      env.T3CODE_DESKTOP_OUTPUT_DIR?.trim() ||
+      undefined;
+    if (
+      effectiveOutputDir &&
+      "T3CODE_DESKTOP_OUTPUT_DIR" in env &&
+      env.T3CODE_DESKTOP_OUTPUT_DIR !== undefined
+    ) {
+      unsetSet.add("T3CODE_DESKTOP_OUTPUT_DIR");
+    }
     const unsetEnv = unsetSet.size > 0 ? [...unsetSet] : undefined;
     const effectiveBuildVersion =
       options.buildVersion?.trim() || deriveBuildVersionFromTag(options.tag);
@@ -619,7 +660,7 @@ export function planPersonalReleaseCommands(
       options.arch === "universal" ||
       signing === "developer-id" ||
       Boolean(effectiveBuildVersion) ||
-      Boolean(options.outputDir?.trim());
+      Boolean(effectiveOutputDir);
 
     if (!useDirectArtifactCli && (options.arch === "arm64" || options.arch === "x64")) {
       return [
@@ -648,8 +689,8 @@ export function planPersonalReleaseCommands(
     if (effectiveBuildVersion) {
       args.push("--build-version", effectiveBuildVersion);
     }
-    if (options.outputDir?.trim()) {
-      args.push("--output-dir", options.outputDir.trim());
+    if (effectiveOutputDir) {
+      args.push("--output-dir", effectiveOutputDir);
     }
     return [
       {
@@ -742,7 +783,7 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
   }
 
   const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
-  let expanded = effectiveRawBaseDir;
+  let expanded = trimmed;
   if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     if (!homeDir) {
       return {
@@ -811,36 +852,43 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
 
 export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOutputDir")(function* (
   rawOutputDir: string | undefined,
-  options?: { readonly cwd?: string; readonly homeDir?: string },
+  options?: {
+    readonly cwd?: string;
+    readonly homeDir?: string;
+    readonly env?: Readonly<Record<string, string | undefined>>;
+  },
 ) {
-  if (rawOutputDir === undefined) {
-    return {
-      ok: true,
-      resolvedPath: undefined,
-      errors: [],
-    } satisfies BaseDirValidationReport;
-  }
-
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const env = yield* HostProcess.Environment;
-  const trimmed = rawOutputDir.trim();
-  if (!trimmed || hasControlChar(rawOutputDir)) {
+  const processEnv = yield* HostProcess.Environment;
+  const effectiveEnv = options?.env ?? processEnv;
+  const { source, rawValue } = resolveRawReleaseOutputDir(
+    { outputDir: rawOutputDir },
+    effectiveEnv,
+  );
+  const label =
+    source === "flag"
+      ? "--output-dir"
+      : source === "env"
+        ? "T3CODE_DESKTOP_OUTPUT_DIR"
+        : "default release output directory";
+  const trimmed = rawValue.trim();
+  if (!trimmed || hasControlChar(rawValue)) {
     return {
       ok: false,
       resolvedPath: undefined,
-      errors: ["Invalid --output-dir path: must be non-empty and contain no control characters."],
+      errors: [`Invalid ${label} path: must be non-empty and contain no control characters.`],
     } satisfies BaseDirValidationReport;
   }
 
-  const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
-  let expanded = rawOutputDir;
+  const homeDir = options?.homeDir ?? effectiveEnv.HOME ?? effectiveEnv.USERPROFILE;
+  let expanded = trimmed;
   if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     if (!homeDir) {
       return {
         ok: false,
         resolvedPath: undefined,
-        errors: ["Cannot expand ~ in --output-dir because HOME is unset."],
+        errors: [`Cannot expand ~ in ${label} because HOME is unset.`],
       } satisfies BaseDirValidationReport;
     }
     expanded = expanded === "~" ? homeDir : path.join(homeDir, expanded.slice(2));
@@ -848,7 +896,7 @@ export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOut
     return {
       ok: false,
       resolvedPath: undefined,
-      errors: [`Unsupported tilde user syntax in --output-dir: ${shellQuote(rawOutputDir)}.`],
+      errors: [`Unsupported tilde user syntax in ${label}: ${shellQuote(rawValue)}.`],
     } satisfies BaseDirValidationReport;
   }
 
@@ -877,7 +925,7 @@ export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOut
         ok: false,
         resolvedPath: canonicalCandidate,
         errors: [
-          `Refusing --output-dir ${shellQuote(rawOutputDir)} (resolves to ${canonicalCandidate}): build artifact output directory must never target live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
+          `Refusing ${label} ${shellQuote(rawValue)} (resolves to ${canonicalCandidate}): build artifact output directory must never target live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
         ],
       } satisfies BaseDirValidationReport;
     }
@@ -1049,7 +1097,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
 ) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
-  const baseEnv = yield* HostProcess.Environment;
+  const baseEnv = overrides?.env ?? (yield* HostProcess.Environment);
   const repoRoot = repoRootOverride ? path.resolve(repoRootOverride) : yield* resolveRepoRoot();
 
   const errors: Array<string> = [];
@@ -1125,12 +1173,15 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     warnings.push(...updaterReport.warnings);
   }
 
-  if (options.outputDir !== undefined) {
+  let validatedOutputDir: string | undefined;
+  if (options.target === "desktop-dmg" || options.outputDir !== undefined) {
     const outputDirReport = yield* validateReleaseOutputDir(options.outputDir, {
       cwd: repoRoot,
       ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+      env: baseEnv,
     });
     errors.push(...outputDirReport.errors);
+    validatedOutputDir = outputDirReport.resolvedPath;
   }
 
   if (options.target === "desktop-dmg") {
@@ -1191,8 +1242,6 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     }
   }
 
-  const planned = planPersonalReleaseCommands(options, baseEnv);
-
   yield* Console.log("build-personal-release preflight");
   yield* Console.log(`  target:        ${options.target}`);
   if (options.target === "desktop-dmg") {
@@ -1218,6 +1267,12 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   if (errors.length > 0) {
     return false;
   }
+
+  const planned = planPersonalReleaseCommands(
+    options,
+    baseEnv,
+    validatedOutputDir ? { effectiveOutputDir: validatedOutputDir } : undefined,
+  );
 
   yield* Console.log("Planned commands:");
   for (const step of planned) {
@@ -1248,6 +1303,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
       step.command === "vp" ? vitePlusCommand(step.args, platform) : [step.command, [...step.args]];
     const extraUnset = [
       ...(step.unsetEnv ?? []),
+      ...(validatedOutputDir ? ["T3CODE_DESKTOP_OUTPUT_DIR"] : []),
       ...(options.target === "desktop-dmg" && (options.signing ?? "ad-hoc") === "ad-hoc"
         ? AD_HOC_SCRUBBED_SIGNING_ENV_VARS
         : []),

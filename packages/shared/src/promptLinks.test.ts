@@ -144,13 +144,23 @@ describe("link round trips", () => {
     expect(promptLinkAppPath("https://app.t3.codes/project-hub/env-1/proj-1?tab=board")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/env-1")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/../proj-1")).toBeNull();
-    // Malformed percent-escapes and encoded traversal/separator segments are rejected cleanly.
+    // Malformed percent-escapes, whitespace-only decoded IDs, and encoded traversal/separator segments are rejected cleanly.
     expect(promptLinkAppPath("t3code://project-hub/%E0%A4%A/proj-1")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/env-1/%ZZ")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/%2e%2e/proj-1")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/env-1/a%2Fb")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%20/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%09/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%20%20/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%20")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%09")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%20%20")).toBeNull();
+    expect(promptLinkAppPath("t3code-hub://project-hub/%20/proj-1?tab=overview")).toBeNull();
+    expect(promptLinkAppPath("t3code-hub://project-hub/env-1/%20%09?tab=overview")).toBeNull();
     expect(promptLinkAppPath("t3code://threads/%E0%A4%A/thread-1")).toBeNull();
     expect(promptLinkAppPath("t3code://threads/env-1/%ZZ")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/%20/thread-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/env-1/%20%20")).toBeNull();
     expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );

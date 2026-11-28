@@ -15,9 +15,10 @@ import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
 import {
-  normalizeDesktopPersonalOverlay,
+  parseDesktopPersonalOverlay,
   resolvePersonalBaseDir,
   type DesktopPersonalOverlay,
+  type ParsedDesktopPersonalOverlay,
 } from "./DesktopPersonalOverlay.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
@@ -33,7 +34,7 @@ export interface MakeDesktopEnvironmentInput {
   readonly isPackaged: boolean;
   readonly resourcesPath: string;
   readonly runningUnderArm64Translation: boolean;
-  readonly personalOverlay?: DesktopPersonalOverlay | undefined;
+  readonly personalOverlay?: DesktopPersonalOverlay | ParsedDesktopPersonalOverlay | undefined;
 }
 
 export class DesktopEnvironment extends Context.Service<
@@ -53,6 +54,7 @@ export class DesktopEnvironment extends Context.Service<
     readonly userDataDirOverride: Option.Option<string>;
     readonly personalOverlayUserDataDir: Option.Option<string>;
     readonly personalOverlayUrlScheme: Option.Option<string>;
+    readonly personalOverlayError: Option.Option<string>;
     readonly disableAutoUpdateByBuild: boolean;
     readonly baseDir: string;
     readonly stateDir: string;
@@ -167,7 +169,13 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
-  const personalOverlay = normalizeDesktopPersonalOverlay(input.personalOverlay);
+  const parsedPersonalOverlay = parseDesktopPersonalOverlay(input.personalOverlay);
+  const personalOverlay =
+    parsedPersonalOverlay._tag === "Valid" ? parsedPersonalOverlay.overlay : undefined;
+  const personalOverlayError =
+    parsedPersonalOverlay._tag === "Invalid"
+      ? Option.some(parsedPersonalOverlay.reason)
+      : Option.none();
   const effectiveT3Home = Option.orElse(config.t3Home, () =>
     personalOverlay?.defaultBaseDir
       ? Option.fromUndefinedOr(
@@ -236,6 +244,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     userDataDirOverride,
     personalOverlayUserDataDir,
     personalOverlayUrlScheme,
+    personalOverlayError,
     disableAutoUpdateByBuild,
     baseDir,
     stateDir,

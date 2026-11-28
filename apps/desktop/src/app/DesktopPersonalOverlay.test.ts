@@ -15,8 +15,9 @@ import {
   resolvePersonalBaseDir,
   resolvePersonalUserDataDir,
   type DesktopPersonalOverlay,
+  type ParsedDesktopPersonalOverlay,
 } from "./DesktopPersonalOverlay.ts";
-import { resolveUserDataPath } from "./DesktopUserData.ts";
+import { DesktopUserDataInitializationError, resolveUserDataPath } from "./DesktopUserData.ts";
 import * as DesktopUpdates from "../updates/DesktopUpdates.ts";
 import { makeHarness } from "../updates/updatesTestHarness.ts";
 
@@ -33,13 +34,15 @@ const baseInput = {
 } satisfies DesktopEnvironment.MakeDesktopEnvironmentInput;
 
 const makeEnvironment = (
-  personalOverlay?: DesktopPersonalOverlay,
+  personalOverlay?: DesktopPersonalOverlay | ParsedDesktopPersonalOverlay,
   env: Record<string, string | undefined> = {},
+  overrides: Partial<DesktopEnvironment.MakeDesktopEnvironmentInput> = {},
 ) =>
   DesktopEnvironment.DesktopEnvironment.pipe(
     Effect.provide(
       DesktopEnvironment.layer({
         ...baseInput,
+        ...overrides,
         personalOverlay,
       }).pipe(
         Layer.provide(
@@ -50,39 +53,79 @@ const makeEnvironment = (
   );
 
 describe("DesktopPersonalOverlay", () => {
-  it.effect("reads optional packaged personal overlay metadata and ignores invalid payloads", () =>
-    Effect.sync(() => {
-      const parsed = readPackagedPersonalOverlaySync(
-        "/Applications/T3 Project Hub.app/Contents/Resources/app.asar",
-        () =>
+  it.effect(
+    "distinguishes absent, valid, and malformed baked personal overlay metadata instead of dropping invalid fields",
+    () =>
+      Effect.sync(() => {
+        const parsed = readPackagedPersonalOverlaySync(
+          "/Applications/T3 Project Hub.app/Contents/Resources/app.asar",
+          () =>
+            JSON.stringify({
+              name: "t3code",
+              t3codePersonalOverlay: {
+                productName: "T3 Project Hub",
+                userDataDir: "t3code-project-hub",
+                defaultBaseDir: "~/.t3-project-hub",
+                urlScheme: "t3code-hub",
+                disableAutoUpdate: true,
+              },
+            }),
+        );
+        assert.deepStrictEqual(parsed, {
+          _tag: "Valid",
+          overlay: {
+            productName: "T3 Project Hub",
+            userDataDir: "t3code-project-hub",
+            defaultBaseDir: "~/.t3-project-hub",
+            urlScheme: "t3code-hub",
+            disableAutoUpdate: true,
+          },
+        });
+
+        // No overlay baked -> Absent
+        assert.deepStrictEqual(
+          readPackagedPersonalOverlaySync("/app.asar", () => JSON.stringify({ name: "t3code" })),
+          { _tag: "Absent" },
+        );
+        assert.deepStrictEqual(
+          readPackagedPersonalOverlaySync("/app.asar", () => {
+            const err = new Error("ENOENT") as NodeJS.ErrnoException;
+            err.code = "ENOENT";
+            throw err;
+          }),
+          { _tag: "Absent" },
+        );
+
+        // Corrupted JSON or malformed baked coexistence fields -> Invalid (NEVER silently Absent!)
+        for (const badPayload of [
+          "{not-json",
+          JSON.stringify({ name: "t3code", t3codePersonalOverlay: {} }),
+          JSON.stringify({ name: "t3code", t3codePersonalOverlay: "corrupted" }),
           JSON.stringify({
             name: "t3code",
-            t3codePersonalOverlay: {
-              productName: "T3 Project Hub",
-              userDataDir: "t3code-project-hub",
-              defaultBaseDir: "~/.t3-project-hub",
-              urlScheme: "t3code-hub",
-              disableAutoUpdate: true,
-            },
+            t3codePersonalOverlay: { productName: "T3 Project Hub", userDataDir: "   " },
           }),
-      );
-      assert.deepStrictEqual(parsed, {
-        productName: "T3 Project Hub",
-        userDataDir: "t3code-project-hub",
-        defaultBaseDir: "~/.t3-project-hub",
-        urlScheme: "t3code-hub",
-        disableAutoUpdate: true,
-      });
-
-      assert.equal(
-        readPackagedPersonalOverlaySync("/app.asar", () => JSON.stringify({ name: "t3code" })),
-        undefined,
-      );
-      assert.equal(
-        readPackagedPersonalOverlaySync("/app.asar", () => "{not-json"),
-        undefined,
-      );
-    }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { userDataDir: "t3code\u0000hub" },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { userDataDir: "../escaped" },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { productName: "T3 Project Hub", urlScheme: "https" },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { defaultBaseDir: "~bob/.t3" },
+          }),
+        ]) {
+          const result = readPackagedPersonalOverlaySync("/app.asar", () => badPayload);
+          assert.equal(result._tag, "Invalid", `expected payload to be Invalid: ${badPayload}`);
+        }
+      }),
   );
 
   it.effect("resolves isolated userData and baseDir while letting runtime env override", () =>
@@ -179,17 +222,69 @@ describe("DesktopPersonalOverlay", () => {
         );
       }
 
-      // If the baked personal overlay userDataDir itself is invalid, fail closed instead of touching t3code-v2.
-      const corruptedBakedExit = yield* Effect.exit(
-        resolveUserDataPath({
-          appDataDirectory,
-          isDevelopment: false,
-          platform: "darwin",
-          userDataDirOverride: Option.some("../escaped"),
-          personalOverlayUserDataDir: Option.some("../corrupted-baked"),
-        }),
-      );
-      assert.equal(Exit.isFailure(corruptedBakedExit), true);
+      // If the baked personal overlay userDataDir itself is blank, control-containing, traversal,
+      // or canonically aliases an official profile (including via symlink), fail closed instead of touching t3code-v2.
+      for (const badBaked of [
+        { productName: "T3 Project Hub", userDataDir: "   " },
+        { productName: "T3 Project Hub", userDataDir: "t3code\u0007hub" },
+        { userDataDir: "../corrupted-baked" },
+        { userDataDir: "t3code-v2" },
+        { userDataDir: "./t3code-v2" },
+        { userDataDir: "T3CODE-V2" },
+        { userDataDir: "t3code-dev" },
+      ] satisfies ReadonlyArray<DesktopPersonalOverlay>) {
+        const badEnv = yield* makeEnvironment(badBaked, {}, { homeDirectory: appDataDirectory });
+        const exit = yield* Effect.exit(resolveUserDataPath(badEnv));
+        assert.equal(
+          Exit.isFailure(exit),
+          true,
+          `expected malformed/colliding baked overlay ${JSON.stringify(badBaked)} to fail closed`,
+        );
+      }
+
+      // Runtime override colliding with an official profile (literally or via symlink) MUST be ignored
+      // in favor of the validated baked coexistence profile.
+      const fakeHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-home-collision-" });
+      const realAppData = path.join(fakeHome, "Library", "Application Support");
+      const officialV2 = path.join(realAppData, "t3code-v2");
+      yield* fs.makeDirectory(officialV2, { recursive: true });
+      const runtimeSymlinkToV2 = path.join(fakeHome, "sneaky-runtime-link");
+      yield* fs.symlink(officialV2, runtimeSymlinkToV2);
+
+      for (const collidingOverride of [
+        "t3code-v2",
+        "./t3code-v2",
+        "T3CODE-V2",
+        officialV2,
+        runtimeSymlinkToV2,
+        "~/Library/Application Support/t3code-v2",
+      ]) {
+        const envWithCollidingOverride = yield* makeEnvironment(
+          overlay,
+          { T3CODE_DESKTOP_USER_DATA_DIR: collidingOverride },
+          { homeDirectory: fakeHome },
+        );
+        const resolved = yield* resolveUserDataPath(envWithCollidingOverride);
+        assert.equal(
+          resolved,
+          path.join(realAppData, "t3code-project-hub"),
+          `expected colliding runtime override "${collidingOverride}" to fall back to baked profile`,
+        );
+      }
+
+      // If the baked profile path on disk is a symlink to official t3code-v2, fail closed!
+      yield* fs.symlink(officialV2, path.join(realAppData, "t3code-project-hub"));
+      const symlinkedBakedEnv = yield* makeEnvironment(overlay, {}, { homeDirectory: fakeHome });
+      const symlinkedBakedExit = yield* Effect.exit(resolveUserDataPath(symlinkedBakedEnv));
+      assert.equal(Exit.isFailure(symlinkedBakedExit), true);
+      if (Exit.isFailure(symlinkedBakedExit)) {
+        const err = symlinkedBakedExit.cause.reasons[0];
+        assert.equal(err?._tag, "Fail");
+        if (err?._tag === "Fail") {
+          assert.instanceOf(err.error, DesktopUserDataInitializationError);
+          assert.equal(err.error.category, "OfficialProfileCollision");
+        }
+      }
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

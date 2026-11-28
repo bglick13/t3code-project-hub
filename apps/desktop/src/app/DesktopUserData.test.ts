@@ -1,11 +1,17 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 
-import { clearStaleGpuCaches, resolveUserDataPath } from "./DesktopUserData.ts";
+import {
+  clearStaleGpuCaches,
+  DesktopUserDataInitializationError,
+  resolveUserDataPath,
+} from "./DesktopUserData.ts";
 
 it.effect.each(["t3code", "T3 Code (Alpha)"])(
   "preserves Windows credential keys from %s without copying browser databases",
@@ -137,4 +143,66 @@ it.effect("retries on the next launch when a GPU cache cannot be removed", () =>
 
     assert.deepStrictEqual(writes, []);
   }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "rejects colliding runtime overrides in coexistence mode and fails closed on symlinked or invalid baked profiles",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const appDataDirectory = yield* fs.makeTempDirectoryScoped({
+        prefix: "t3-coexist-userdata-",
+      });
+      const officialV2 = path.join(appDataDirectory, "t3code-v2");
+      yield* fs.makeDirectory(officialV2, { recursive: true });
+
+      const runtimeLink = path.join(appDataDirectory, "runtime-alias-to-v2");
+      yield* fs.symlink(officialV2, runtimeLink);
+
+      // Colliding runtime overrides (literal and symlink) fall back to the validated baked profile.
+      for (const override of ["t3code-v2", "./t3code-v2", runtimeLink]) {
+        const resolved = yield* resolveUserDataPath({
+          appDataDirectory,
+          isDevelopment: false,
+          platform: "darwin",
+          userDataDirOverride: Option.some(override),
+          personalOverlayUserDataDir: Option.some("t3code-project-hub"),
+        });
+        assert.equal(resolved, path.join(appDataDirectory, "t3code-project-hub"));
+      }
+
+      // Symlinked baked profile pointing to official t3code-v2 fails closed with DesktopUserDataInitializationError.
+      const bakedLink = path.join(appDataDirectory, "baked-symlink-to-v2");
+      yield* fs.symlink(officialV2, bakedLink);
+      const bakedCollisionExit = yield* Effect.exit(
+        resolveUserDataPath({
+          appDataDirectory,
+          isDevelopment: false,
+          platform: "darwin",
+          personalOverlayUserDataDir: Option.some("baked-symlink-to-v2"),
+        }),
+      );
+      assert.isTrue(Exit.isFailure(bakedCollisionExit));
+
+      // Malformed baked overlay error fails closed even when a valid runtime override is present.
+      const overlayErrorExit = yield* Effect.exit(
+        resolveUserDataPath({
+          appDataDirectory,
+          isDevelopment: false,
+          platform: "darwin",
+          userDataDirOverride: Option.some("t3code-safe-override"),
+          personalOverlayError: Option.some("Invalid baked personal overlay userDataDir"),
+        }),
+      );
+      assert.isTrue(Exit.isFailure(overlayErrorExit));
+      if (Exit.isFailure(overlayErrorExit)) {
+        const reason = overlayErrorExit.cause.reasons[0];
+        assert.equal(reason?._tag, "Fail");
+        if (reason?._tag === "Fail") {
+          assert.instanceOf(reason.error, DesktopUserDataInitializationError);
+          assert.equal(reason.error.category, "InvalidPersonalOverlay");
+        }
+      }
+    }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
 );

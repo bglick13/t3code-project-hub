@@ -238,6 +238,12 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         ".hub-v1",
         "hub-v1.",
         "hub@{1}",
+        "hub-v",
+        "hub-v2",
+        "hub-v2.0",
+        "hub-vfoo",
+        "hub-v2.0.0-",
+        "hub-V2.0.0",
       ]) {
         assert.equal(validatePersonalReleaseTag(badTag).ok, false, `expected ${badTag} to fail`);
         assert.equal(
@@ -587,14 +593,18 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           assert.equal(step.args[versionIdx + 1], "2.0.0");
         }
 
-        // --output-dir rejects live ~/.t3, ~/.t3/userdata, and symlinks pointing into live state.
+        // --output-dir rejects live ~/.t3, ~/.t3/userdata, whitespace-padded live paths,
+        // inherited T3CODE_DESKTOP_OUTPUT_DIR, and symlinks pointing into live state.
         const outputSymlinkToLive = path.join(sandbox, "output-link-to-live");
         yield* fs.symlink(path.join(fakeHome, ".t3"), outputSymlinkToLive);
         for (const forbiddenOut of [
           "~/.t3",
+          " ~/.t3 ",
           "~/.t3/userdata",
+          "  ~/.t3/userdata  ",
           "~/.t3/release",
           path.join(fakeHome, ".t3"),
+          `  ${path.join(fakeHome, ".t3", "userdata")}  `,
           path.join(fakeHome, ".t3", "userdata"),
           outputSymlinkToLive,
           path.join(outputSymlinkToLive, "nested"),
@@ -602,15 +612,46 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           const report = yield* validateReleaseOutputDir(forbiddenOut, {
             cwd: sandbox,
             homeDir: fakeHome,
+            env: {},
           });
           assert.equal(report.ok, false, `expected --output-dir ${forbiddenOut} to be rejected`);
           assert.match(report.errors[0]!, /must never target live/);
         }
+        const envLiveReport = yield* validateReleaseOutputDir(undefined, {
+          cwd: sandbox,
+          homeDir: fakeHome,
+          env: { T3CODE_DESKTOP_OUTPUT_DIR: `  ${path.join(fakeHome, ".t3", "release")}  ` },
+        });
+        assert.equal(envLiveReport.ok, false);
+        assert.match(envLiveReport.errors[0]!, /T3CODE_DESKTOP_OUTPUT_DIR/);
+        assert.match(envLiveReport.errors[0]!, /must never target live/);
+
         const safeOut = yield* validateReleaseOutputDir(path.join(sandbox, "release-out"), {
           cwd: sandbox,
           homeDir: fakeHome,
+          env: {},
         });
         assert.equal(safeOut.ok, true);
+
+        // Planning with T3CODE_DESKTOP_OUTPUT_DIR or effectiveOutputDir forwards --output-dir and unsets env var.
+        const envOutParsed = parseBuildPersonalReleaseArgs([
+          "--target",
+          "desktop-dmg",
+          "--arch",
+          "arm64",
+        ]);
+        assert.equal(envOutParsed.kind, "options");
+        if (envOutParsed.kind === "options") {
+          const plannedWithEnvOut = planPersonalReleaseCommands(envOutParsed.options, {
+            T3CODE_DESKTOP_OUTPUT_DIR: "  /tmp/hub-env-release  ",
+          });
+          assert.equal(plannedWithEnvOut.length, 1);
+          const step = plannedWithEnvOut[0]!;
+          assert.ok(step.unsetEnv?.includes("T3CODE_DESKTOP_OUTPUT_DIR"));
+          const outIdx = step.args.indexOf("--output-dir");
+          assert.notEqual(outIdx, -1);
+          assert.equal(step.args[outIdx + 1], "/tmp/hub-env-release");
+        }
 
         assert.equal(parseBuildPersonalReleaseArgs(["--signing", "bogus"]).kind, "error");
 
@@ -652,7 +693,8 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         );
         assert.equal(liveAppBaseRejected, false);
 
-        // Coexistence build reusing upstream userData dir aliases or official appId/urlScheme MUST fail preflight
+        // Coexistence build reusing upstream userData dir aliases, whitespace-padded live outputDir,
+        // official appId/urlScheme, or invalid hub-v* tags MUST fail preflight
         for (const badOverride of [
           { userDataDir: "t3code-v2" },
           { userDataDir: "./t3code-v2" },
@@ -660,6 +702,10 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           { appId: "com.t3tools.t3code.nightly" },
           { urlScheme: "t3code" },
           { outputDir: "~/.t3/userdata" },
+          { outputDir: "  ~/.t3/userdata  " },
+          { tag: "hub-v2" },
+          { tag: "hub-vfoo" },
+          { tag: "hub-v2.0.0-" },
         ]) {
           const rejected = yield* runBuildPersonalRelease(
             {
@@ -685,6 +731,53 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
             `expected ${JSON.stringify(badOverride)} to fail preflight`,
           );
         }
+
+        // Inherited T3CODE_DESKTOP_OUTPUT_DIR pointing under ~/.t3 MUST fail preflight even when --output-dir is omitted.
+        const envOutputDirRejected = yield* runBuildPersonalRelease(
+          {
+            target: "desktop-dmg",
+            tag: "hub-v2.0.0",
+            arch: "arm64",
+            baseDir: path.join(sandbox, "staging"),
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+            coexist: true,
+          },
+          repoDir,
+          {
+            homeDir: fakeHome,
+            env: {
+              HOME: fakeHome,
+              T3CODE_DESKTOP_OUTPUT_DIR: path.join(fakeHome, ".t3", "userdata"),
+            },
+          },
+        );
+        assert.equal(envOutputDirRejected, false);
+
+        // A default `release` symlink in the repo pointing under ~/.t3 MUST fail preflight when --output-dir is omitted.
+        yield* fs.symlink(path.join(fakeHome, ".t3"), path.join(repoDir, "release"));
+        const defaultReleaseSymlinkRejected = yield* runBuildPersonalRelease(
+          {
+            target: "desktop-dmg",
+            tag: "hub-v2.0.0",
+            arch: "arm64",
+            baseDir: path.join(sandbox, "staging"),
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+            coexist: true,
+          },
+          repoDir,
+          { homeDir: fakeHome, env: { HOME: fakeHome } },
+        );
+        assert.equal(defaultReleaseSymlinkRejected, false);
       }),
   );
 });

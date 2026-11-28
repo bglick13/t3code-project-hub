@@ -38,6 +38,7 @@ vi.mock("@clerk/electron/storage", () => ({
 }));
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as ElectronApp from "../electron/ElectronApp.ts";
 import * as ElectronShell from "../electron/ElectronShell.ts";
 import * as ElectronWindow from "../electron/ElectronWindow.ts";
@@ -65,12 +66,14 @@ const layerDesktopClerk = (
   },
   listeners = new Map<string, (...args: unknown[]) => void>(),
   stateDir = clerkStateDir,
+  personalOverlayUrlScheme: Option.Option<string> = Option.none(),
 ) => {
   const environment = DesktopEnvironment.DesktopEnvironment.of({
     stateDir,
     isDevelopment,
     appDataDirectory: "/tmp/app-data",
     platform,
+    personalOverlayUrlScheme,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
   const electronApp = {
@@ -506,4 +509,125 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
       ),
     );
   }),
+);
+
+it.effect(
+  "accepts custom coexistence URL scheme for ChatGPT Codex auth handoff alongside Hub and pairing links",
+  () =>
+    Effect.gen(function* () {
+      storageMock.mockReturnValue(storageAdapter);
+      createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+      const port = yield* Effect.promise(async () => {
+        const server = NodeHttp.createServer();
+        await new Promise<void>((resolve) => server.listen(0, "127.0.0.1", resolve));
+        const address = server.address();
+        if (!address || typeof address === "string") throw new Error("address");
+        await new Promise<void>((resolve) => server.close(() => resolve()));
+        return address.port;
+      });
+      const authorize = new URL("https://auth.openai.com/api/accounts/authorize");
+      authorize.search = new URLSearchParams({
+        client_id: "dynamic_agent_client",
+        response_type: "code",
+        redirect_uri: `http://127.0.0.1:${port}/auth/callback`,
+        state: "c".repeat(43),
+        code_challenge_method: "S256",
+        code_challenge: "d".repeat(43),
+      }).toString();
+      const request = {
+        authorizationUrl: authorize.toString(),
+        returnUrl: "https://app.t3.codes/welcome#agents:devbox-one",
+        environmentId: EnvironmentId.make("devbox-one"),
+        instanceId: ProviderInstanceId.make("personal"),
+        flowId: "flow-coexist",
+      };
+      const coexistAuthLink = codexAuthHandoffUrl(request, false, "t3code-hub");
+      const officialAuthLink = codexAuthHandoffUrl(request, false);
+      const delivered = Promise.withResolvers<string>();
+      const shell = ElectronShell.ElectronShell.of({
+        openExternal: (value) =>
+          Effect.promise(async () => {
+            const url = new URL(String(value));
+            const callback = new URL(url.searchParams.get("redirect_uri")!);
+            callback.search = new URLSearchParams({
+              state: url.searchParams.get("state")!,
+              code: "coexist-code",
+              client_id: "oaiapp_test",
+            }).toString();
+            const response = await fetch(callback, { redirect: "manual" });
+            delivered.resolve(response.headers.get("location")!);
+            return true;
+          }),
+        openSystemSettings: () => Effect.succeed(false),
+        copyText: () => Effect.void,
+      });
+      const listeners = new Map<string, (...args: unknown[]) => void>();
+      const electronApp = {
+        whenReady: Effect.void,
+        on: (name: string, listener: (...args: unknown[]) => void) =>
+          Effect.sync(() => {
+            listeners.set(name, listener);
+          }),
+      } as unknown as ElectronApp.ElectronApp["Service"];
+      const received: Array<string> = [];
+      const hubLink = "t3code-hub://project-hub/devbox-one/proj-1?tab=overview";
+      const pairLink =
+        "t3code-hub://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dxyz";
+
+      yield* Effect.gen(function* () {
+        const clerk = yield* DesktopClerk.DesktopClerk;
+        yield* clerk.configure;
+
+        // Official scheme auth handoff is ignored by the t3code-hub coexistence app.
+        const ignoredEvent = { preventDefault: vi.fn() };
+        listeners.get("open-url")!(ignoredEvent, officialAuthLink);
+        assert.strictEqual(ignoredEvent.preventDefault.mock.calls.length, 0);
+
+        // Coexistence scheme auth handoff succeeds and delivers callback to hosted returnUrl.
+        const authEvent = { preventDefault: vi.fn() };
+        listeners.get("open-url")!(authEvent, coexistAuthLink);
+        assert.strictEqual(authEvent.preventDefault.mock.calls.length, 1);
+
+        const delivery = readCodexAuthDelivery(yield* Effect.promise(() => delivered.promise));
+        assert.strictEqual(delivery?.environmentId, request.environmentId);
+        assert.strictEqual(delivery?.instanceId, request.instanceId);
+        assert.strictEqual(delivery?.flowId, request.flowId);
+
+        // Coexistence Hub and pairing links continue to flow cleanly alongside auth handoff.
+        const hubEvent = { preventDefault: vi.fn() };
+        listeners.get("open-url")!(hubEvent, hubLink);
+        assert.strictEqual(hubEvent.preventDefault.mock.calls.length, 1);
+        const pairEvent = { preventDefault: vi.fn() };
+        listeners.get("open-url")!(pairEvent, pairLink);
+        assert.strictEqual(pairEvent.preventDefault.mock.calls.length, 1);
+        yield* Effect.yieldNow;
+        assert.deepStrictEqual(received, [hubLink, pairLink]);
+      }).pipe(
+        Effect.provide(
+          layerDesktopClerk(
+            false,
+            [],
+            "darwin",
+            undefined,
+            shell,
+            listeners,
+            clerkStateDir,
+            Option.some("t3code-hub"),
+          ),
+        ),
+        Effect.provideService(HostProcess.Arguments, ["t3"]),
+        Effect.provideService(ElectronApp.ElectronApp, electronApp),
+        Effect.provideService(
+          ElectronWindow.ElectronWindow,
+          {} as ElectronWindow.ElectronWindow["Service"],
+        ),
+        Effect.provideService(
+          DesktopWebLinks.DesktopWebLinks,
+          DesktopWebLinks.DesktopWebLinks.of({
+            receive: (url) => Effect.sync(() => void received.push(url)),
+            setRendererReady: () => Effect.void,
+          }),
+        ),
+      );
+    }),
 );

@@ -1,4 +1,13 @@
-import type { AnyRouter } from "@tanstack/react-router";
+import { RegistryContext } from "@effect/atom-react";
+import {
+  createMemoryHistory,
+  createRootRoute,
+  createRoute,
+  createRouter,
+  Outlet,
+  RouterProvider,
+  type AnyRouter,
+} from "@tanstack/react-router";
 import {
   EnvironmentId,
   ProjectId,
@@ -11,7 +20,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render, stubGlobal } from "../../test/render";
+import { act, render, stubGlobal } from "../../test/render";
 
 const state = vi.hoisted(() => ({
   mode: "notifications" as "off" | "notifications" | "sound" | "notifications-and-sound",
@@ -19,21 +28,13 @@ const state = vi.hoisted(() => ({
   toast: vi.fn(),
   closeToast: vi.fn(),
   navigate: vi.fn(),
-  hubNavigate: vi.fn(),
   sound: vi.fn(),
+  hubSnapshot: null as ProjectHubSnapshot | null,
   settingsListeners: new Set<() => void>(),
   routeListeners: new Set<() => void>(),
   badgeClearListeners: new Set<() => void>(),
 }));
 
-vi.mock(import("@tanstack/react-router"), async (original) => {
-  const actual = await original();
-  return {
-    ...actual,
-    useNavigate: (() => state.hubNavigate) as never,
-    Link: (({ children }: { children?: unknown }) => children ?? null) as never,
-  };
-});
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
   return {
@@ -63,6 +64,7 @@ vi.mock(import("../state/server"), async (original) => {
       ...actual.serverEnvironment,
       projectHubSummariesLive: (({ environmentId }: { environmentId: string }) =>
         summariesAtom(environmentId)) as never,
+      projectHubLive: (() => ({ _tag: "projectHubLive" })) as never,
     },
   };
 });
@@ -83,8 +85,17 @@ vi.mock(import("../state/presentation"), async (original) => {
 });
 vi.mock(import("../state/entities"), async (original) => ({
   ...(await original()),
+  useProject: (() => ({ title: "T3 Hub", workspaceRoot: "/tmp/repo" })) as never,
+  useServerConfigs: (() => new Map()) as never,
   useQuietThreadShell: (() => null) as never,
   useThreadShellsForProjectRefs: (() => []) as never,
+}));
+vi.mock(import("../state/query"), async (original) => ({
+  ...(await original()),
+  useEnvironmentQuery: (() => ({
+    data: state.hubSnapshot ? { status: "supported", snapshot: state.hubSnapshot } : undefined,
+    error: null,
+  })) as never,
 }));
 vi.mock(import("../state/use-atom-command"), () => ({
   useAtomCommand: (() => vi.fn(async () => ({ _tag: "Success" }))) as never,
@@ -139,8 +150,8 @@ vi.mock(import("../threadNotifications"), async (original) => ({
 }));
 
 import { startProjectHubNotifications } from "./ProjectHubNotificationCoordinator";
-import { ProjectHubSplitWorkspace } from "./projectHub/ProjectHubPage";
-import { projectHubTabFocusRequestAtom } from "./projectHub/projectHubUtils";
+import { ProjectHubPage } from "./projectHub/ProjectHubPage";
+import { parseProjectHubTab } from "./projectHub/projectHubUtils";
 
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>({ status: "idle" }));
 const summariesAtom = Atom.family((_id: string) =>
@@ -507,13 +518,11 @@ it("closes active notifications and toasts when a saved environment transitions 
   expect(state.closeToast).toHaveBeenCalledWith("toast-saved");
 });
 
-it("syncs tab changes to URL search params and returns to Overview on a second notification click even when URL already has tab=overview", async () => {
+it("routes urgent notifications through the real TanStack Router, closes inspected workers, and resets to Threads on browser Back to a no-tab Hub URL", async () => {
   using stack = new DisposableStack();
   TestNotification.sent = [];
   state.mode = "notifications";
   state.inApp = false;
-  state.navigate.mockReset();
-  state.hubNavigate.mockReset();
   state.toast.mockReset();
   state.closeToast.mockReset();
   state.badgeClearListeners.clear();
@@ -548,16 +557,8 @@ it("syncs tab changes to URL search params and returns to Overview on a second n
     AsyncResult.success({ summaries: [makeSummary(projectId, [])] }),
   );
 
-  const { router } = createTestRouter([
-    {
-      routeId: "/_chat/project-hub/$environmentId/$projectId",
-      params: { environmentId: envId, projectId },
-    },
-  ]);
-  stack.defer(startProjectHubNotifications(registry, router));
-
   const now = "2026-11-28T13:00:00.000Z";
-  const snapshot: ProjectHubSnapshot = {
+  state.hubSnapshot = {
     projectId,
     config: {
       projectId,
@@ -595,49 +596,101 @@ it("syncs tab changes to URL search params and returns to Overview on a second n
     recentInbox: [],
     revision: 1,
   };
+  stack.defer(() => {
+    state.hubSnapshot = null;
+  });
 
-  // Start on ?tab=overview from first notification click.
-  await using screen = await render(
-    <ProjectHubSplitWorkspace
-      environmentId={envId}
-      projectId={projectId}
-      projectName="T3 Hub"
-      workspaceRoot="/tmp/repo"
-      snapshot={snapshot}
-      requestedTab="overview"
-      navigationKey="nav-1"
-      focusRequest={registry.get(projectHubTabFocusRequestAtom)}
-    />,
+  const rootRoute = createRootRoute({ component: Outlet });
+  const chatLayoutRoute = createRoute({
+    getParentRoute: () => rootRoute,
+    id: "_chat",
+    component: Outlet,
+  });
+  const hubRoute = createRoute({
+    getParentRoute: () => chatLayoutRoute,
+    path: "/project-hub/$environmentId/$projectId",
+    validateSearch: (raw: Record<string, unknown>) => ({
+      tab: parseProjectHubTab(raw.tab),
+    }),
+    component: ProjectHubPage,
+  });
+  const routeTree = rootRoute.addChildren([chatLayoutRoute.addChildren([hubRoute])]);
+  const initialPath = `/project-hub/${encodeURIComponent(envId)}/${encodeURIComponent(projectId)}`;
+  const history = createMemoryHistory({ initialEntries: [initialPath] });
+  const router = createRouter({
+    routeTree,
+    history,
+    disableGlobalCatchBoundary: true,
+  });
+  stack.defer(startProjectHubNotifications(registry, router as unknown as AnyRouter));
+
+  // (a) Start on a no-tab Hub URL -> defaults to Threads tab.
+  await using _screen = await render(
+    <RegistryContext.Provider value={registry}>
+      <RouterProvider router={router} />
+    </RegistryContext.Provider>,
+    { router: false },
   );
-  await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
+  await expect.element(page.getByTestId("hub-tab-threads")).toBeVisible();
+  expect(router.state.location.search.tab).toBeUndefined();
 
-  // User clicks Board tab -> local state switches AND URL search param updates to tab=board.
-  await userEvent.click(page.getByRole("button", { name: "Board" }));
-  await expect.element(page.getByTestId("hub-tab-board")).toBeVisible();
-  expect(state.hubNavigate).toHaveBeenCalledTimes(1);
-  const navCall = state.hubNavigate.mock.calls[0]![0] as {
-    search: (prev: Record<string, unknown>) => Record<string, unknown>;
-    replace: boolean;
-  };
-  expect(navCall.replace).toBe(true);
-  expect(navCall.search({ tab: "overview" })).toEqual({ tab: "board" });
-
-  // Switch to Threads and open an inspected worker thread pane.
-  await userEvent.click(page.getByRole("button", { name: "Threads" }));
-  await userEvent.click(page.getByRole("button", { name: "Inspect worker" }));
-  await expect.element(page.getByTestId("embedded-thread-worker-1")).toBeVisible();
-
-  // Second urgent notification arrives and is clicked while URL still says tab=overview & nav-1.
+  // (b) Urgent notification arrives and is clicked -> navigates to ?tab=overview and shows Overview.
   registry.set(
     summariesAtom(envId),
     AsyncResult.success({
       summaries: [
         makeSummary(projectId, [
           {
-            id: "urgent-second-click",
+            id: "urgent-real-1",
             seq: 1,
+            title: "First urgent alert",
+            body: "Open overview",
+            createdAt: "2026-11-28T13:15:00.000Z",
+            deliveredAt: "2026-11-28T13:15:00.000Z",
+          },
+        ]),
+      ],
+    }),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  await act(async () => {
+    TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+    await router.load();
+  });
+  await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
+  expect(router.state.location.search.tab).toBe("overview");
+
+  // (d) Browser Back to the original no-tab URL resets the active tab from Overview back to Threads.
+  await act(async () => {
+    history.back();
+    await router.load();
+  });
+  await expect.element(page.getByTestId("hub-tab-threads")).toBeVisible();
+  expect(router.state.location.search.tab).toBeUndefined();
+
+  // (c) Switch to Board, switch to Threads & inspect worker, then click a second urgent notification
+  // -> returns to Overview and closes the worker pane.
+  await userEvent.click(page.getByRole("button", { name: "Board" }));
+  await expect.element(page.getByTestId("hub-tab-board")).toBeVisible();
+  expect(router.state.location.search.tab).toBe("board");
+
+  await userEvent.click(page.getByRole("button", { name: "Threads" }));
+  await expect.element(page.getByTestId("hub-tab-threads")).toBeVisible();
+  expect(router.state.location.search.tab).toBe("threads");
+
+  await userEvent.click(page.getByRole("button", { name: "Inspect worker" }));
+  await expect.element(page.getByTestId("embedded-thread-worker-1")).toBeVisible();
+
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({
+      summaries: [
+        makeSummary(projectId, [
+          {
+            id: "urgent-real-2",
+            seq: 2,
             title: "Second urgent alert",
-            body: "Click to return to overview",
+            body: "Close worker and return to overview",
             createdAt: "2026-11-28T13:20:00.000Z",
             deliveredAt: "2026-11-28T13:20:00.000Z",
           },
@@ -645,25 +698,12 @@ it("syncs tab changes to URL search params and returns to Overview on a second n
       ],
     }),
   );
-  expect(TestNotification.sent).toHaveLength(1);
-  TestNotification.sent[0]!.dispatchEvent(new Event("click"));
-
-  const nextFocusRequest = registry.get(projectHubTabFocusRequestAtom);
-  expect(nextFocusRequest).not.toBeNull();
-  expect(nextFocusRequest!.tab).toBe("overview");
-
-  // Re-render with IDENTICAL requestedTab="overview" & navigationKey="nav-1", plus the bumped focusRequest.
-  await screen.rerender(
-    <ProjectHubSplitWorkspace
-      environmentId={envId}
-      projectId={projectId}
-      projectName="T3 Hub"
-      workspaceRoot="/tmp/repo"
-      snapshot={snapshot}
-      requestedTab="overview"
-      navigationKey="nav-1"
-      focusRequest={nextFocusRequest}
-    />,
-  );
+  expect(TestNotification.sent).toHaveLength(2);
+  await act(async () => {
+    TestNotification.sent[1]!.dispatchEvent(new Event("click"));
+    await router.load();
+  });
   await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
+  await expect.element(page.getByTestId("embedded-thread-worker-1")).not.toBeInTheDocument();
+  expect(router.state.location.search.tab).toBe("overview");
 });
