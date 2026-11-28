@@ -8,6 +8,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildProjectHubUrgentNotificationContent,
+  createExpoLocalNotificationAdapter,
   createMobileProjectHubNotificationGate,
   projectHubNotificationIdentifier,
   resolveSupportedConnectedProjectHubEnvironments,
@@ -461,5 +462,83 @@ describe("startProjectHubNotificationCoordinator", () => {
     expect(dismiss).toHaveBeenCalledTimes(2);
     expect(dismiss).toHaveBeenLastCalledWith(expectedId);
     dispose();
+  });
+});
+
+describe("createExpoLocalNotificationAdapter", () => {
+  it("cancels pending scheduled requests AND dismisses delivered notifications, isolating failures cleanly", async () => {
+    const cancelScheduledNotificationAsync = vi.fn(() => Promise.resolve());
+    const dismissNotificationAsync = vi.fn(() => Promise.resolve());
+    const scheduleNotificationAsync = vi.fn(() => Promise.resolve("notif-1"));
+    const getPermissionsAsync = vi.fn(() => Promise.resolve({ granted: true } as never));
+
+    const adapter = createExpoLocalNotificationAdapter({
+      platformOs: "ios",
+      notifications: {
+        getPermissionsAsync,
+        scheduleNotificationAsync,
+        cancelScheduledNotificationAsync,
+        dismissNotificationAsync,
+      },
+    });
+
+    expect(adapter.isSupportedPlatform()).toBe(true);
+    expect(await adapter.hasPermission()).toBe(true);
+
+    await adapter.schedule({
+      identifier: "project-hub-outbox-1",
+      title: "Hub: Build failed",
+      body: "CI failed on main",
+      data: { kind: "project-hub-outbox" },
+    });
+    expect(scheduleNotificationAsync).toHaveBeenCalledWith({
+      identifier: "project-hub-outbox-1",
+      content: {
+        title: "Hub: Build failed",
+        body: "CI failed on main",
+        data: { kind: "project-hub-outbox" },
+        sound: "default",
+      },
+      trigger: null,
+    });
+
+    await adapter.dismiss("project-hub-outbox-1");
+    expect(cancelScheduledNotificationAsync).toHaveBeenCalledWith("project-hub-outbox-1");
+    expect(dismissNotificationAsync).toHaveBeenCalledWith("project-hub-outbox-1");
+
+    // Failure in cancelScheduledNotificationAsync must not prevent dismissNotificationAsync.
+    cancelScheduledNotificationAsync.mockRejectedValueOnce(new Error("not scheduled"));
+    await adapter.dismiss("project-hub-outbox-2");
+    expect(dismissNotificationAsync).toHaveBeenCalledWith("project-hub-outbox-2");
+
+    // Failure in dismissNotificationAsync must not prevent cancelScheduledNotificationAsync.
+    dismissNotificationAsync.mockRejectedValueOnce(new Error("already dismissed"));
+    await adapter.dismiss("project-hub-outbox-3");
+    expect(cancelScheduledNotificationAsync).toHaveBeenCalledWith("project-hub-outbox-3");
+
+    // Partial runtime with only cancelScheduledNotificationAsync still works cleanly.
+    const cancelOnly = vi.fn(() => Promise.resolve());
+    const partialAdapter = createExpoLocalNotificationAdapter({
+      platformOs: "android",
+      notifications: {
+        getPermissionsAsync,
+        scheduleNotificationAsync,
+        cancelScheduledNotificationAsync: cancelOnly,
+      },
+    });
+    await partialAdapter.schedule({
+      identifier: "project-hub-outbox-4",
+      title: "Hub: Ready",
+      body: "Done",
+      data: {},
+    });
+    expect(scheduleNotificationAsync).toHaveBeenLastCalledWith(
+      expect.objectContaining({
+        identifier: "project-hub-outbox-4",
+        trigger: { channelId: "agent-alerts" },
+      }),
+    );
+    await partialAdapter.dismiss("project-hub-outbox-4");
+    expect(cancelOnly).toHaveBeenCalledWith("project-hub-outbox-4");
   });
 });

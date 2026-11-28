@@ -14,11 +14,14 @@ import {
   resolveMobileAppIdentity,
 } from "./mobile-ios-overlay.ts";
 import {
+  PERSONAL_EAS_SUBMIT_PROFILE,
+  buildEasSubmitArgs,
   buildPersonalOverlayEnv,
   discoverIosXcodeWorkspace,
   formatBuildIosTestFlightHelp,
   formatExportOptionsPlist,
   formatOverlaySummary,
+  formatPersonalEasSubmitConfig,
   parseBuildIosTestFlightArgs,
   parseEasBuildIdFromJson,
   planIosTestFlightCommands,
@@ -29,6 +32,7 @@ import {
   validateIosOutputDir,
   validatePersonalAscAppId,
   validatePersonalIconPath,
+  verifySingleExportedIpa,
 } from "./build-ios-testflight.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
 
@@ -559,10 +563,77 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         });
         assert.equal(cloudSteps.length, 2);
         assert.include(formatPlannedCommand(cloudSteps[0]!), "--wait --json");
-        assert.include(formatPlannedCommand(cloudSteps[1]!), "--id eas-build-uuid-1234");
-        assert.include(formatPlannedCommand(cloudSteps[1]!), "--asc-app-id 9876543210");
-        assert.include(formatPlannedCommand(cloudSteps[1]!), "--apple-team-id AB12CD34EF");
-        assert.notInclude(formatPlannedCommand(cloudSteps[1]!), "--latest");
+        const cloudSubmitCmd = formatPlannedCommand(cloudSteps[1]!);
+        assert.include(cloudSubmitCmd, `--profile ${PERSONAL_EAS_SUBMIT_PROFILE}`);
+        assert.include(cloudSubmitCmd, "--id eas-build-uuid-1234");
+        assert.include(cloudSubmitCmd, "--non-interactive");
+        assert.notInclude(cloudSubmitCmd, "--latest");
+        assert.notInclude(cloudSubmitCmd, "--asc-app-id");
+        assert.notInclude(cloudSubmitCmd, "--apple-team-id");
+        assert.notInclude(cloudSubmitCmd, "--asc-api-key-path");
+        assert.notInclude(cloudSubmitCmd, "--asc-api-key-id");
+        assert.notInclude(cloudSubmitCmd, "--asc-api-key-issuer-id");
+        assert.include(cloudSteps[1]!.cwd ?? "", outDir);
+
+        // Verify isolated personal submit config holds ascAppId, appleTeamId, and optional ASC API key fields.
+        const submitConfig = formatPersonalEasSubmitConfig({
+          identity,
+          ascAppId: "9876543210",
+          asc: {
+            ok: true,
+            configured: true,
+            resolvedKeyPath: "/Users/me/.appstoreconnect/private_keys/AuthKey_ABCD1234EF.p8",
+            keyId: "ABCD1234EF",
+            issuerId: "11111111-2222-3333-4444-555555555555",
+            errors: [],
+          },
+        });
+        assert.deepEqual(
+          (
+            submitConfig.easJson as {
+              readonly submit: Record<string, { readonly ios: Record<string, string> }>;
+            }
+          ).submit[PERSONAL_EAS_SUBMIT_PROFILE]?.ios,
+          {
+            ascAppId: "9876543210",
+            appleTeamId: "AB12CD34EF",
+            bundleIdentifier: "com.example.projecthub",
+            ascApiKeyPath: "/Users/me/.appstoreconnect/private_keys/AuthKey_ABCD1234EF.p8",
+            ascApiKeyId: "ABCD1234EF",
+            ascApiKeyIssuerId: "11111111-2222-3333-4444-555555555555",
+          },
+        );
+        assert.deepEqual(
+          (
+            submitConfig.appJson as {
+              readonly expo: {
+                readonly owner: string;
+                readonly extra: { readonly eas: { readonly projectId: string } };
+              };
+            }
+          ).expo.extra.eas.projectId,
+          "11111111-2222-3333-4444-555555555555",
+        );
+
+        // Verify buildEasSubmitArgs only emits supported EAS CLI flags.
+        const validSubmitFlags = new Set([
+          "submit",
+          "--platform",
+          "--profile",
+          "--id",
+          "--path",
+          "--non-interactive",
+        ]);
+        for (const args of [
+          buildEasSubmitArgs({ target: { kind: "id", buildId: "b-1" } }),
+          buildEasSubmitArgs({ target: { kind: "path", ipaPath: "/tmp/app.ipa" } }),
+        ]) {
+          for (const token of args) {
+            if (token.startsWith("-")) {
+              assert.isTrue(validSubmitFlags.has(token), `Unexpected EAS submit flag: ${token}`);
+            }
+          }
+        }
 
         // Parse build ID from JSON formats.
         assert.equal(parseEasBuildIdFromJson('{"id":"b-123"}'), "b-123");
@@ -570,7 +641,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.equal(parseEasBuildIdFromJson('Starting build...\n{"id":"b-789"}\n'), "b-789");
         assert.equal(parseEasBuildIdFromJson("no json here"), undefined);
 
-        // Plan eas-local + --upload with --path and explicit --asc-app-id.
+        // Plan eas-local + --upload with --path and isolated personal submit profile (zero unsupported flags).
         const easLocalUpload = parseBuildIosTestFlightArgs([
           "--mode",
           "eas-local",
@@ -606,9 +677,14 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           ascAppId: "9876543210",
         });
         assert.equal(localSteps.length, 2);
-        assert.include(formatPlannedCommand(localSteps[1]!), "--path");
-        assert.include(formatPlannedCommand(localSteps[1]!), "--asc-app-id 9876543210");
-        assert.notInclude(formatPlannedCommand(localSteps[1]!), "--latest");
+        const localSubmitCmd = formatPlannedCommand(localSteps[1]!);
+        assert.include(localSubmitCmd, `--profile ${PERSONAL_EAS_SUBMIT_PROFILE}`);
+        assert.include(localSubmitCmd, "--path");
+        assert.include(localSubmitCmd, "--non-interactive");
+        assert.notInclude(localSubmitCmd, "--latest");
+        assert.notInclude(localSubmitCmd, "--asc-app-id");
+        assert.notInclude(localSubmitCmd, "--apple-team-id");
+        assert.include(localSteps[1]!.cwd ?? "", outDir);
       }),
   );
 
@@ -645,9 +721,9 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.equal(repoLinkReport.ok, false);
         assert.match(repoLinkReport.errors.join("\n"), /Refusing symlinked output path/);
 
-        // Replace with symlinked export dir -> ~/.t3/userdata.
+        // Replace with symlinked archive path -> ~/.t3/userdata.
         yield* fs.remove(path.join(outDir, "ExportOptions.plist"));
-        yield* fs.symlink(liveTarget, path.join(outDir, "export"));
+        yield* fs.symlink(liveTarget, path.join(outDir, "ProjectHub.xcarchive"));
         const homeLinkReport = yield* validateIosOutputChildPaths({
           outputDir: outDir,
           xcodeName: "ProjectHub",
@@ -656,6 +732,92 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         });
         assert.equal(homeLinkReport.ok, false);
         assert.match(homeLinkReport.errors.join("\n"), /Refusing symlinked output path/);
+      }),
+  );
+
+  it.effect(
+    "requires exactly one verified regular non-symlink .ipa inside a fresh export directory",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-export-ipa-test-" });
+        const outDir = path.join(tmp, "out");
+        const outsideIpa = path.join(tmp, "outside.ipa");
+        yield* fs.makeDirectory(outDir, { recursive: true });
+        yield* fs.writeFileString(outsideIpa, "outside-ipa-bytes");
+
+        // 0 IPAs -> rejected.
+        const emptyExport = path.join(outDir, "export-empty");
+        yield* fs.makeDirectory(emptyExport, { recursive: true });
+        const zeroResult = yield* verifySingleExportedIpa({
+          exportDir: emptyExport,
+          outputDir: outDir,
+        });
+        assert.equal(zeroResult.ok, false);
+        if (!zeroResult.ok) assert.match(zeroResult.error, /found 0/);
+
+        // >1 IPAs -> rejected.
+        const multiExport = path.join(outDir, "export-multi");
+        yield* fs.makeDirectory(multiExport, { recursive: true });
+        yield* fs.writeFileString(path.join(multiExport, "One.ipa"), "a");
+        yield* fs.writeFileString(path.join(multiExport, "Two.ipa"), "b");
+        const multiResult = yield* verifySingleExportedIpa({
+          exportDir: multiExport,
+          outputDir: outDir,
+        });
+        assert.equal(multiResult.ok, false);
+        if (!multiResult.ok) assert.match(multiResult.error, /found 2/);
+
+        // Symlinked IPA -> rejected even when sole entry.
+        const symlinkIpaExport = path.join(outDir, "export-symlink-ipa");
+        yield* fs.makeDirectory(symlinkIpaExport, { recursive: true });
+        yield* fs.symlink(outsideIpa, path.join(symlinkIpaExport, "ProjectHub.ipa"));
+        const symlinkIpaResult = yield* verifySingleExportedIpa({
+          exportDir: symlinkIpaExport,
+          outputDir: outDir,
+        });
+        assert.equal(symlinkIpaResult.ok, false);
+        if (!symlinkIpaResult.ok) assert.match(symlinkIpaResult.error, /Refusing symlinked IPA/);
+
+        // Directory masquerading as .ipa -> rejected.
+        const dirIpaExport = path.join(outDir, "export-dir-ipa");
+        yield* fs.makeDirectory(path.join(dirIpaExport, "ProjectHub.ipa"), { recursive: true });
+        const dirIpaResult = yield* verifySingleExportedIpa({
+          exportDir: dirIpaExport,
+          outputDir: outDir,
+        });
+        assert.equal(dirIpaResult.ok, false);
+        if (!dirIpaResult.ok) assert.match(dirIpaResult.error, /expected a regular file/);
+
+        // Symlinked export directory -> rejected.
+        const realOutsideDir = path.join(tmp, "outside-export");
+        yield* fs.makeDirectory(realOutsideDir, { recursive: true });
+        yield* fs.writeFileString(path.join(realOutsideDir, "ProjectHub.ipa"), "ipa");
+        const symlinkExportDir = path.join(outDir, "export-symlink-dir");
+        yield* fs.symlink(realOutsideDir, symlinkExportDir);
+        const symlinkDirResult = yield* verifySingleExportedIpa({
+          exportDir: symlinkExportDir,
+          outputDir: outDir,
+        });
+        assert.equal(symlinkDirResult.ok, false);
+        if (!symlinkDirResult.ok) {
+          assert.match(symlinkDirResult.error, /Refusing symlinked export directory/);
+        }
+
+        // Single regular non-symlink .ipa inside fresh export dir -> accepted.
+        const validExport = path.join(outDir, "export-valid");
+        yield* fs.makeDirectory(validExport, { recursive: true });
+        const validIpa = path.join(validExport, "ProjectHub.ipa");
+        yield* fs.writeFileString(validIpa, "valid-ipa-bytes");
+        const validResult = yield* verifySingleExportedIpa({
+          exportDir: validExport,
+          outputDir: outDir,
+        });
+        assert.equal(validResult.ok, true);
+        if (validResult.ok) {
+          assert.equal(validResult.ipaPath, yield* fs.realPath(validIpa));
+        }
       }),
   );
 

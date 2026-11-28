@@ -38,6 +38,90 @@ export interface MobileProjectHubWatermark {
   readonly id: string;
 }
 
+export interface ExpoNotificationsModuleLike {
+  readonly getPermissionsAsync?: () => Promise<{
+    readonly granted: boolean;
+    readonly ios?: { readonly status?: number } | undefined;
+  }>;
+  readonly scheduleNotificationAsync?: (request: {
+    readonly identifier: string;
+    readonly content: {
+      readonly title: string;
+      readonly body: string;
+      readonly data: Record<string, unknown>;
+      readonly sound: string;
+    };
+    readonly trigger: { readonly channelId: string } | null;
+  }) => Promise<string>;
+  readonly cancelScheduledNotificationAsync?: (identifier: string) => Promise<void>;
+  readonly dismissNotificationAsync?: (identifier: string) => Promise<void>;
+  readonly IosAuthorizationStatus?: { readonly PROVISIONAL?: number } | undefined;
+}
+
+export function createExpoLocalNotificationAdapter(deps: {
+  readonly notifications: ExpoNotificationsModuleLike;
+  readonly platformOs: string;
+}): ProjectHubLocalNotificationAdapter {
+  const { notifications, platformOs } = deps;
+
+  return {
+    isSupportedPlatform: () =>
+      (platformOs === "ios" || platformOs === "android") &&
+      typeof notifications.getPermissionsAsync === "function" &&
+      typeof notifications.scheduleNotificationAsync === "function",
+    hasPermission: async () => {
+      if (typeof notifications.getPermissionsAsync !== "function") return false;
+      try {
+        const status = await notifications.getPermissionsAsync();
+        if (status.granted) return true;
+        const provisional = notifications.IosAuthorizationStatus?.PROVISIONAL;
+        return provisional !== undefined && status.ios?.status === provisional;
+      } catch {
+        return false;
+      }
+    },
+    schedule: async ({ identifier, title, body, data }) => {
+      if (typeof notifications.scheduleNotificationAsync !== "function") return;
+      try {
+        await notifications.scheduleNotificationAsync({
+          identifier,
+          content: {
+            title,
+            body,
+            data,
+            sound: "default",
+          },
+          trigger: platformOs === "android" ? { channelId: "agent-alerts" } : null,
+        });
+      } catch {
+        // Native notification module may be unavailable in Expo Go or headless test runtimes.
+      }
+    },
+    dismiss: async (identifier) => {
+      const cleanupTasks: Array<Promise<void>> = [];
+      if (typeof notifications.cancelScheduledNotificationAsync === "function") {
+        cleanupTasks.push(
+          Promise.resolve()
+            .then(() => notifications.cancelScheduledNotificationAsync!(identifier))
+            .catch(() => {
+              // Ignore platform cancellation errors for already-fired or missing scheduled requests.
+            }),
+        );
+      }
+      if (typeof notifications.dismissNotificationAsync === "function") {
+        cleanupTasks.push(
+          Promise.resolve()
+            .then(() => notifications.dismissNotificationAsync!(identifier))
+            .catch(() => {
+              // Ignore platform dismissal errors for already-cleared delivered notifications.
+            }),
+        );
+      }
+      await Promise.all(cleanupTasks);
+    },
+  };
+}
+
 export interface ProjectHubLocalNotificationAdapter {
   readonly isSupportedPlatform: () => boolean;
   readonly hasPermission: () => Promise<boolean>;

@@ -1,4 +1,5 @@
 import { HStack, Image, Spacer, Text, VStack, ZStack } from "@expo/ui/swift-ui";
+import Constants from "expo-constants";
 import type { ComponentProps } from "react";
 import {
   accessibilityElement,
@@ -19,6 +20,8 @@ import {
   type LiveActivityComponent,
   type LiveActivityLayout,
 } from "expo-widgets";
+
+import { bindWidgetLayoutDefaultIdentity, resolveWidgetAppIdentity } from "./widgetAppIdentity";
 
 type LiveActivityEnvironment = Parameters<LiveActivityComponent<AgentActivityProps>>[1];
 
@@ -426,4 +429,15 @@ function AgentActivity(
   };
 }
 
-export default createLiveActivity<AgentActivityProps>("AgentActivity", AgentActivity);
+const defaultWidgetIdentity = resolveWidgetAppIdentity(Constants?.expoConfig, {
+  urlScheme: process.env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME,
+  appName: process.env.EXPO_PUBLIC_T3_WIDGET_APP_NAME,
+  personalOverlay: process.env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY,
+});
+
+export { AgentActivity as AgentActivityLayout };
+
+export default createLiveActivity<AgentActivityProps>(
+  "AgentActivity",
+  bindWidgetLayoutDefaultIdentity(AgentActivity, defaultWidgetIdentity),
+);

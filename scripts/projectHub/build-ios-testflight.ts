@@ -108,6 +108,10 @@ export interface DiscoveredIosWorkspace {
   readonly scheme: string;
 }
 
+export interface PlannedIosTestFlightCommand extends PlannedCommand {
+  readonly cwd?: string;
+}
+
 export interface RunBuildIosTestFlightOverrides {
   readonly approvedForkPushUrls?: ReadonlyArray<string>;
   readonly homeDir?: string;
@@ -117,6 +121,9 @@ export interface RunBuildIosTestFlightOverrides {
 export const DEFAULT_IOS_TESTFLIGHT_OUTPUT_DIR = "/tmp/t3-hub-ios-testflight";
 export const DEFAULT_PERSONAL_HUB_ICON_REPO_RELATIVE = "assets/personal-hub/hub-ios-1024.png";
 export const EAS_BUILD_ID_PLACEHOLDER = "<BUILD_ID_FROM_EAS_BUILD_JSON>";
+export const PERSONAL_EAS_SUBMIT_PROFILE = "personal-testflight";
+export const FRESH_EXPORT_DIR_PLACEHOLDER = "export-<unique-run-id>";
+export const FRESH_EAS_SUBMIT_DIR_PLACEHOLDER = "eas-submit-<unique-run-id>";
 
 export const SCRUBBED_SECRET_ENV_VARS = [
   ...SENSITIVE_CHECK_ENV_VARS,
@@ -633,8 +640,6 @@ export const validateIosOutputChildPaths = Effect.fn("projectHub.validateIosOutp
     const childRelativePaths = [
       "ExportOptions.plist",
       `${input.xcodeName}.xcarchive`,
-      "export",
-      path.join("export", `${input.xcodeName}.ipa`),
       `${input.xcodeName}.ipa`,
     ];
 
@@ -1091,6 +1096,12 @@ export function buildPersonalOverlayEnv(input: {
   if (expoOwner !== undefined) env.T3CODE_MOBILE_EXPO_OWNER = expoOwner;
   if (associatedDomains !== undefined) env.T3CODE_MOBILE_ASSOCIATED_DOMAINS = associatedDomains;
 
+  // Provide build-time widget defaults so expo-widgets' pre-launch layout registry inherits the personal overlay.
+  env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY = "1";
+  env.EXPO_PUBLIC_T3_WIDGET_APP_NAME = appName ?? DEFAULT_PERSONAL_HUB_APP_NAME;
+  env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME =
+    scheme ?? (input.options.allowOfficialScheme ? "t3code" : DEFAULT_PERSONAL_HUB_URL_SCHEME);
+
   return env;
 }
 
@@ -1185,21 +1196,227 @@ export const discoverIosXcodeWorkspace = Effect.fn("projectHub.discoverIosXcodeW
   },
 );
 
-const discoverExportedIpaPath = Effect.fn("projectHub.discoverExportedIpaPath")(function* (
-  exportDir: string,
-  fallbackPath: string,
-) {
+export const verifyRegularIpaFile = Effect.fn("projectHub.verifyRegularIpaFile")(function* (input: {
+  readonly ipaPath: string;
+  readonly allowedRootDir: string;
+}) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const entries = yield* fs
-    .readDirectory(exportDir)
-    .pipe(Effect.orElseSucceed(() => [] as string[]));
-  const ipas = entries.filter((entry) => entry.toLowerCase().endsWith(".ipa")).sort();
-  if (ipas.length === 1) {
-    return path.join(exportDir, ipas[0]!);
+  const platform = yield* HostProcess.Platform;
+  const caseInsensitive = platform === "darwin" || platform === "win32";
+
+  const canonicalRoot = yield* canonicalizePathWithExistingParent(input.allowedRootDir);
+  const linkTarget = yield* fs
+    .readLink(input.ipaPath)
+    .pipe(Effect.orElseSucceed(() => undefined as string | undefined));
+  if (linkTarget !== undefined) {
+    return {
+      ok: false as const,
+      error: `Refusing symlinked IPA "${input.ipaPath}" -> "${linkTarget}".`,
+    };
   }
-  return fallbackPath;
+
+  const exists = yield* fs.exists(input.ipaPath).pipe(Effect.orElseSucceed(() => false));
+  if (!exists) {
+    return {
+      ok: false as const,
+      error: `Expected exported IPA not found at "${input.ipaPath}".`,
+    };
+  }
+
+  const stat = yield* fs.stat(input.ipaPath).pipe(Effect.orElseSucceed(() => undefined));
+  if (!stat || stat.type !== "File") {
+    return {
+      ok: false as const,
+      error: `Refusing IPA "${input.ipaPath}": expected a regular file (found ${stat?.type ?? "unknown"}).`,
+    };
+  }
+
+  const canonicalIpa = yield* fs
+    .realPath(input.ipaPath)
+    .pipe(Effect.orElseSucceed(() => undefined as string | undefined));
+  if (!canonicalIpa) {
+    return {
+      ok: false as const,
+      error: `Could not resolve canonical path for IPA "${input.ipaPath}".`,
+    };
+  }
+  if (
+    !isSameOrSubpath(canonicalIpa, canonicalRoot, path, caseInsensitive) ||
+    (caseInsensitive
+      ? canonicalIpa.toLowerCase() === canonicalRoot.toLowerCase()
+      : canonicalIpa === canonicalRoot)
+  ) {
+    return {
+      ok: false as const,
+      error: `Refusing IPA "${input.ipaPath}" (resolves to "${canonicalIpa}", outside "${canonicalRoot}").`,
+    };
+  }
+
+  return {
+    ok: true as const,
+    ipaPath: canonicalIpa,
+  };
 });
+
+export const verifySingleExportedIpa = Effect.fn("projectHub.verifySingleExportedIpa")(
+  function* (input: { readonly exportDir: string; readonly outputDir: string }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const platform = yield* HostProcess.Platform;
+    const caseInsensitive = platform === "darwin" || platform === "win32";
+
+    const canonicalOutputDir = yield* canonicalizePathWithExistingParent(input.outputDir);
+    const dirLinkTarget = yield* fs
+      .readLink(input.exportDir)
+      .pipe(Effect.orElseSucceed(() => undefined as string | undefined));
+    if (dirLinkTarget !== undefined) {
+      return {
+        ok: false as const,
+        error: `Refusing symlinked export directory "${input.exportDir}" -> "${dirLinkTarget}".`,
+      };
+    }
+
+    const dirStat = yield* fs.stat(input.exportDir).pipe(Effect.orElseSucceed(() => undefined));
+    if (!dirStat || dirStat.type !== "Directory") {
+      return {
+        ok: false as const,
+        error: `Fresh export directory "${input.exportDir}" is missing or not a directory.`,
+      };
+    }
+
+    const canonicalExportDir = yield* fs
+      .realPath(input.exportDir)
+      .pipe(Effect.orElseSucceed(() => undefined as string | undefined));
+    if (!canonicalExportDir) {
+      return {
+        ok: false as const,
+        error: `Could not resolve canonical path for export directory "${input.exportDir}".`,
+      };
+    }
+    if (
+      !isSameOrSubpath(canonicalExportDir, canonicalOutputDir, path, caseInsensitive) ||
+      (caseInsensitive
+        ? canonicalExportDir.toLowerCase() === canonicalOutputDir.toLowerCase()
+        : canonicalExportDir === canonicalOutputDir)
+    ) {
+      return {
+        ok: false as const,
+        error: `Refusing export directory "${input.exportDir}" (resolves to "${canonicalExportDir}", outside --output-dir "${canonicalOutputDir}").`,
+      };
+    }
+
+    const entries = yield* fs
+      .readDirectory(canonicalExportDir)
+      .pipe(Effect.orElseSucceed(() => [] as string[]));
+    const ipas = entries.filter((entry) => entry.toLowerCase().endsWith(".ipa")).sort();
+    if (ipas.length === 0) {
+      return {
+        ok: false as const,
+        error: `Expected exactly one exported .ipa in fresh export directory "${canonicalExportDir}", found 0.`,
+      };
+    }
+    if (ipas.length > 1) {
+      return {
+        ok: false as const,
+        error: `Expected exactly one exported .ipa in fresh export directory "${canonicalExportDir}", found ${ipas.length} (${ipas.join(", ")}).`,
+      };
+    }
+
+    const candidatePath = path.join(canonicalExportDir, ipas[0]!);
+    return yield* verifyRegularIpaFile({
+      ipaPath: candidatePath,
+      allowedRootDir: canonicalExportDir,
+    });
+  },
+);
+
+export function formatPersonalEasSubmitConfig(input: {
+  readonly identity: ResolvedMobileAppIdentity;
+  readonly ascAppId: string;
+  readonly asc: AscCredentialsReport;
+  readonly profile?: string;
+}): {
+  readonly packageJson: Record<string, unknown>;
+  readonly appJson: Record<string, unknown>;
+  readonly easJson: Record<string, unknown>;
+  readonly packageJsonText: string;
+  readonly appJsonText: string;
+  readonly easJsonText: string;
+} {
+  const profile = input.profile ?? PERSONAL_EAS_SUBMIT_PROFILE;
+  const iosSubmit: Record<string, string> = {
+    ascAppId: input.ascAppId,
+    appleTeamId: input.identity.appleTeamId,
+    bundleIdentifier: input.identity.iosBundleIdentifier,
+  };
+  if (input.asc.configured && input.asc.resolvedKeyPath && input.asc.keyId && input.asc.issuerId) {
+    iosSubmit.ascApiKeyPath = input.asc.resolvedKeyPath;
+    iosSubmit.ascApiKeyId = input.asc.keyId;
+    iosSubmit.ascApiKeyIssuerId = input.asc.issuerId;
+  }
+
+  const packageJson: Record<string, unknown> = {
+    name: "personal-ios-testflight-submit",
+    private: true,
+  };
+  const appJson: Record<string, unknown> = {
+    expo: {
+      name: input.identity.appName,
+      slug: "t3-code",
+      owner: input.identity.expoOwner,
+      ios: {
+        bundleIdentifier: input.identity.iosBundleIdentifier,
+      },
+      extra: {
+        eas: {
+          projectId: input.identity.easProjectId,
+        },
+      },
+    },
+  };
+  const easJson: Record<string, unknown> = {
+    cli: {
+      version: ">= 18.4.0",
+    },
+    submit: {
+      [profile]: {
+        ios: iosSubmit,
+      },
+    },
+  };
+
+  return {
+    packageJson,
+    appJson,
+    easJson,
+    packageJsonText: `${JSON.stringify(packageJson, null, 2)}\n`,
+    appJsonText: `${JSON.stringify(appJson, null, 2)}\n`,
+    easJsonText: `${JSON.stringify(easJson, null, 2)}\n`,
+  };
+}
+
+export function buildEasSubmitArgs(input: {
+  readonly target:
+    | { readonly kind: "id"; readonly buildId: string }
+    | { readonly kind: "path"; readonly ipaPath: string };
+  readonly profile?: string;
+}): ReadonlyArray<string> {
+  const args: Array<string> = [
+    "submit",
+    "--platform",
+    "ios",
+    "--profile",
+    input.profile ?? PERSONAL_EAS_SUBMIT_PROFILE,
+  ];
+  if (input.target.kind === "id") {
+    args.push("--id", input.target.buildId);
+  } else {
+    args.push("--path", input.target.ipaPath);
+  }
+  args.push("--non-interactive");
+  return args;
+}
 
 export function formatExportOptionsPlist(input: {
   readonly teamId: string;
@@ -1229,35 +1446,6 @@ export function formatExportOptionsPlist(input: {
   ].join("\n");
 }
 
-function buildEasSubmitArgs(input: {
-  readonly target:
-    | { readonly kind: "id"; readonly buildId: string }
-    | { readonly kind: "path"; readonly ipaPath: string };
-  readonly ascAppId: string;
-  readonly teamId: string;
-  readonly asc: AscCredentialsReport;
-}): ReadonlyArray<string> {
-  const args: Array<string> = ["submit", "--platform", "ios"];
-  if (input.target.kind === "id") {
-    args.push("--id", input.target.buildId);
-  } else {
-    args.push("--path", input.target.ipaPath);
-  }
-  args.push("--asc-app-id", input.ascAppId, "--apple-team-id", input.teamId);
-  if (input.asc.configured && input.asc.resolvedKeyPath && input.asc.keyId && input.asc.issuerId) {
-    args.push(
-      "--asc-api-key-path",
-      input.asc.resolvedKeyPath,
-      "--asc-api-key-id",
-      input.asc.keyId,
-      "--asc-api-key-issuer-id",
-      input.asc.issuerId,
-    );
-  }
-  args.push("--non-interactive");
-  return args;
-}
-
 export function planIosTestFlightCommands(input: {
   readonly options: BuildIosTestFlightOptions;
   readonly identity: ResolvedMobileAppIdentity;
@@ -1266,13 +1454,17 @@ export function planIosTestFlightCommands(input: {
   readonly ascAppId?: string | undefined;
   readonly easBuildId?: string | undefined;
   readonly discoveredWorkspace?: DiscoveredIosWorkspace | undefined;
-}): ReadonlyArray<PlannedCommand> {
+  readonly exportDir?: string | undefined;
+  readonly easSubmitDir?: string | undefined;
+}): ReadonlyArray<PlannedIosTestFlightCommand> {
   const xcodeName = sanitizeXcodeName(input.identity.appName);
   const workspacePath =
     input.discoveredWorkspace?.workspaceRelativePath ?? `ios/${xcodeName}.xcworkspace`;
   const xcodeScheme = input.discoveredWorkspace?.scheme ?? xcodeName;
   const archivePath = `${input.outputDir}/${xcodeName}.xcarchive`;
-  const exportDir = `${input.outputDir}/export`;
+  const exportDir = input.exportDir ?? `${input.outputDir}/${FRESH_EXPORT_DIR_PLACEHOLDER}`;
+  const easSubmitDir =
+    input.easSubmitDir ?? `${input.outputDir}/${FRESH_EAS_SUBMIT_DIR_PLACEHOLDER}`;
   const exportOptionsPath = `${input.outputDir}/ExportOptions.plist`;
   const ipaPath = `${exportDir}/${xcodeScheme}.ipa`;
   const localEasIpaPath = `${input.outputDir}/${xcodeName}.ipa`;
@@ -1288,7 +1480,7 @@ export function planIosTestFlightCommands(input: {
   }
 
   if (input.options.mode === "eas-local") {
-    const steps: Array<PlannedCommand> = [
+    const steps: Array<PlannedIosTestFlightCommand> = [
       {
         label: "Build personal iOS IPA locally with EAS CLI",
         command: "eas",
@@ -1325,14 +1517,12 @@ export function planIosTestFlightCommands(input: {
         });
       } else if (input.ascAppId) {
         steps.push({
-          label: "Submit local EAS IPA to personal TestFlight app",
+          label: "Submit local EAS IPA via isolated personal submit profile",
           command: "eas",
           args: buildEasSubmitArgs({
             target: { kind: "path", ipaPath: localEasIpaPath },
-            ascAppId: input.ascAppId,
-            teamId: input.identity.appleTeamId,
-            asc: input.asc,
           }),
+          cwd: easSubmitDir,
         });
       }
     }
@@ -1340,7 +1530,7 @@ export function planIosTestFlightCommands(input: {
   }
 
   if (input.options.mode === "eas-cloud") {
-    const steps: Array<PlannedCommand> = [
+    const steps: Array<PlannedIosTestFlightCommand> = [
       {
         label: "Build personal iOS release via personal EAS project",
         command: "eas",
@@ -1357,14 +1547,12 @@ export function planIosTestFlightCommands(input: {
     ];
     if (input.options.upload && input.ascAppId) {
       steps.push({
-        label: "Submit pinned personal EAS build ID to TestFlight",
+        label: "Submit pinned personal EAS build ID via isolated personal submit profile",
         command: "eas",
         args: buildEasSubmitArgs({
           target: { kind: "id", buildId: input.easBuildId ?? EAS_BUILD_ID_PLACEHOLDER },
-          ascAppId: input.ascAppId,
-          teamId: input.identity.appleTeamId,
-          asc: input.asc,
         }),
+        cwd: easSubmitDir,
       });
     }
     return steps;
@@ -1382,7 +1570,7 @@ export function planIosTestFlightCommands(input: {
         ]
       : [];
 
-  const steps: Array<PlannedCommand> = [
+  const steps: Array<PlannedIosTestFlightCommand> = [
     {
       label: "Prebuild personal iOS native project",
       command: "npx",
@@ -1752,7 +1940,7 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       : "Executing personal iOS TestFlight build plan:",
   );
   for (const step of plannedSteps) {
-    yield* Console.log(`  [${step.label}] (cwd: ${mobileDir})`);
+    yield* Console.log(`  [${step.label}] (cwd: ${step.cwd ?? mobileDir})`);
     yield* Console.log(`    ${formatPlannedCommand(step)}`);
   }
 
@@ -1786,7 +1974,9 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
     );
   }
 
-  const runStep = Effect.fn("projectHub.iosTestFlight.runStep")(function* (step: PlannedCommand) {
+  const runStep = Effect.fn("projectHub.iosTestFlight.runStep")(function* (
+    step: PlannedIosTestFlightCommand,
+  ) {
     const stepEnv = { ...overlayEnv };
     if (
       step.command === "xcrun" &&
@@ -1795,11 +1985,15 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
     ) {
       stepEnv.API_PRIVATE_KEYS_DIR = path.dirname(ascReport.resolvedKeyPath);
     }
+    if (step.command === "eas" && step.args[0] === "submit") {
+      stepEnv.EAS_NO_VCS = "1";
+    }
+    const stepCwd = step.cwd ?? mobileDir;
     yield* Console.log(`\n==> ${step.label}`);
     const result = yield* runCommandCapture({
       command: step.command,
       args: step.args,
-      cwd: mobileDir,
+      cwd: stepCwd,
       env: stepEnv,
     });
     if (result.stdout.trim()) yield* Console.log(result.stdout.trimEnd());
@@ -1809,6 +2003,51 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
     }
     return result;
   });
+
+  const runIsolatedEasSubmit = Effect.fn("projectHub.iosTestFlight.runIsolatedEasSubmit")(
+    function* (
+      target:
+        | { readonly kind: "id"; readonly buildId: string }
+        | { readonly kind: "path"; readonly ipaPath: string },
+    ) {
+      const ascAppId = ascAppIdReport.ascAppId;
+      if (!ascAppId) {
+        yield* Console.error("Personal --asc-app-id is required for EAS TestFlight submission.");
+        return 1;
+      }
+      const stagingDir = yield* fs.makeTempDirectory({
+        directory: outputDir,
+        prefix: "eas-submit-",
+      });
+      return yield* Effect.gen(function* () {
+        const submitFiles = formatPersonalEasSubmitConfig({
+          identity,
+          ascAppId,
+          asc: ascReport,
+        });
+        yield* fs.writeFileString(
+          path.join(stagingDir, "package.json"),
+          submitFiles.packageJsonText,
+        );
+        yield* fs.writeFileString(path.join(stagingDir, "app.json"), submitFiles.appJsonText);
+        yield* fs.writeFileString(path.join(stagingDir, "eas.json"), submitFiles.easJsonText);
+        const submitResult = yield* runStep({
+          label:
+            target.kind === "id"
+              ? "Submit pinned personal EAS build ID via isolated personal submit profile"
+              : "Submit local EAS IPA via isolated personal submit profile",
+          command: "eas",
+          args: buildEasSubmitArgs({ target }),
+          cwd: stagingDir,
+        });
+        return submitResult.exitCode;
+      }).pipe(
+        Effect.ensuring(
+          fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore),
+        ),
+      );
+    },
+  );
 
   if (options.mode === "xcodebuild") {
     const prebuildStep = plannedSteps[0]!;
@@ -1824,6 +2063,10 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       return 1;
     }
 
+    const freshExportDir = yield* fs.makeTempDirectory({
+      directory: outputDir,
+      prefix: "export-",
+    });
     const postPrebuildSteps = planIosTestFlightCommands({
       options,
       identity,
@@ -1831,17 +2074,23 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       asc: ascReport,
       ascAppId: ascAppIdReport.ascAppId,
       discoveredWorkspace: discovered.workspace,
+      exportDir: freshExportDir,
     });
     for (const step of postPrebuildSteps.slice(1)) {
       let effectiveStep = step;
       if (step.command === "xcrun" && step.args[0] === "altool") {
-        const exportDir = path.join(outputDir, "export");
-        const fallbackIpa = path.join(exportDir, `${discovered.workspace.scheme}.ipa`);
-        const actualIpa = yield* discoverExportedIpaPath(exportDir, fallbackIpa);
+        const verified = yield* verifySingleExportedIpa({
+          exportDir: freshExportDir,
+          outputDir,
+        });
+        if (!verified.ok) {
+          yield* Console.error(verified.error);
+          return 1;
+        }
         effectiveStep = {
           ...step,
           args: step.args.map((arg, index) =>
-            step.args[index - 1] === "--file" ? actualIpa : arg,
+            step.args[index - 1] === "--file" ? verified.ipaPath : arg,
           ),
         };
       }
@@ -1859,16 +2108,37 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       );
       return 1;
     }
-    const submitSteps = planIosTestFlightCommands({
-      options,
-      identity,
-      outputDir,
-      asc: ascReport,
-      ascAppId: ascAppIdReport.ascAppId,
-      easBuildId: parsedBuildId,
+    const submitExitCode = yield* runIsolatedEasSubmit({ kind: "id", buildId: parsedBuildId });
+    if (submitExitCode !== 0) return submitExitCode;
+  } else if (options.mode === "eas-local" && options.upload) {
+    const buildResult = yield* runStep(plannedSteps[0]!);
+    if (buildResult.exitCode !== 0) return buildResult.exitCode;
+
+    const localEasIpaPath = path.join(outputDir, `${sanitizeXcodeName(identity.appName)}.ipa`);
+    const verifiedLocalIpa = yield* verifyRegularIpaFile({
+      ipaPath: localEasIpaPath,
+      allowedRootDir: outputDir,
     });
-    const submitResult = yield* runStep(submitSteps[1]!);
-    if (submitResult.exitCode !== 0) return submitResult.exitCode;
+    if (!verifiedLocalIpa.ok) {
+      yield* Console.error(verifiedLocalIpa.error);
+      return 1;
+    }
+    if (options.uploadMethod === "altool") {
+      const altoolStep = plannedSteps[1]!;
+      const uploadResult = yield* runStep({
+        ...altoolStep,
+        args: altoolStep.args.map((arg, index) =>
+          altoolStep.args[index - 1] === "--file" ? verifiedLocalIpa.ipaPath : arg,
+        ),
+      });
+      if (uploadResult.exitCode !== 0) return uploadResult.exitCode;
+    } else {
+      const submitExitCode = yield* runIsolatedEasSubmit({
+        kind: "path",
+        ipaPath: verifiedLocalIpa.ipaPath,
+      });
+      if (submitExitCode !== 0) return submitExitCode;
+    }
   } else {
     for (const step of plannedSteps) {
       const result = yield* runStep(step);

@@ -2,6 +2,12 @@ import type { NotificationResponse } from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
+import {
+  clearVisibleProjectHubPane,
+  getAgentNotificationDeepLinkOnScreen,
+  recordAgentNotificationPathname,
+  setVisibleProjectHubPane,
+} from "./notificationScreenState";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 import {
@@ -25,6 +31,7 @@ function responseWithData(data: Record<string, unknown>, identifier = "notificat
 }
 
 afterEach(() => {
+  recordAgentNotificationPathname("/");
   vi.restoreAllMocks();
 });
 
@@ -149,6 +156,114 @@ describe("extractAgentNotificationDeepLink", () => {
         notification,
         projectHubDeepLinkOnScreen("/project-hub/env-devbox/proj-1/board"),
       ).shouldShowBanner,
+    ).toBe(true);
+  });
+
+  it("tracks manual Project Hub Overview <-> Board switches, compact pane visibility, and workspace unmount for foreground suppression", () => {
+    const overviewAlert = responseWithData({
+      kind: "project-hub-outbox",
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      deepLink: "/project-hub/env-devbox/proj-1/overview",
+    }).notification as Parameters<typeof foregroundNotificationBehavior>[0];
+    const ownerA = Symbol("workspace-a");
+    const ownerB = Symbol("workspace-b");
+
+    // 1. Open on Overview, then switch manually to Board while route pathname stays at Overview.
+    recordAgentNotificationPathname("/project-hub/env-devbox/proj-1/overview");
+    setVisibleProjectHubPane(ownerA, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      hubVisible: true,
+    });
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/overview");
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
+    ).toBe(false);
+
+    setVisibleProjectHubPane(ownerA, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "board",
+      hubVisible: true,
+    });
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/board");
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
+    ).toBe(true);
+
+    // 2. Open on Board, then switch manually to Overview -> suppresses urgent banners.
+    recordAgentNotificationPathname("/project-hub/env-devbox/proj-1/board");
+    setVisibleProjectHubPane(ownerA, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "board",
+      hubVisible: true,
+    });
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
+    ).toBe(true);
+
+    setVisibleProjectHubPane(ownerA, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      hubVisible: true,
+    });
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/overview");
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
+    ).toBe(false);
+
+    // 3. On compact screens, hiding the Hub pane (switching to Thread pane) stops suppressing Overview alerts.
+    setVisibleProjectHubPane(ownerA, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      hubVisible: false,
+    });
+    expect(getAgentNotificationDeepLinkOnScreen()).toBeNull();
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
+    ).toBe(true);
+
+    // 4. Pushing another screen over Project Hub respects the foreground route.
+    setVisibleProjectHubPane(ownerA, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      hubVisible: true,
+    });
+    recordAgentNotificationPathname("/threads/env-devbox/thread-9");
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/threads/env-devbox/thread-9");
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
+    ).toBe(true);
+
+    // 5. Out-of-order unmount of an older workspace never clobbers a newer mounted workspace, and unmount clears suppression.
+    recordAgentNotificationPathname("/project-hub/env-devbox/proj-1/overview");
+    setVisibleProjectHubPane(ownerB, {
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      hubVisible: true,
+    });
+    clearVisibleProjectHubPane(ownerA);
+    expect(getAgentNotificationDeepLinkOnScreen()).toBe("/project-hub/env-devbox/proj-1/overview");
+
+    clearVisibleProjectHubPane(ownerB);
+    expect(getAgentNotificationDeepLinkOnScreen()).toBeNull();
+    expect(
+      foregroundNotificationBehavior(overviewAlert, getAgentNotificationDeepLinkOnScreen())
+        .shouldShowBanner,
     ).toBe(true);
   });
 

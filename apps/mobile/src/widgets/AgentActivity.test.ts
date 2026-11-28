@@ -35,12 +35,23 @@ vi.mock("expo-widgets", () => ({
   createWidget: (_name: string, layout: unknown) => layout,
 }));
 
+vi.mock("expo-constants", () => ({
+  default: {
+    expoConfig: undefined,
+  },
+}));
+
 import AgentActivity, {
+  AgentActivityLayout,
   type AgentActivityProps,
   type AgentActivityRowProps,
 } from "./AgentActivity";
 import { AgentActivityWidget } from "./AgentActivityWidget";
-import { buildWidgetDeepLink, resolveWidgetAppIdentity } from "./widgetAppIdentity";
+import {
+  bindWidgetLayoutDefaultIdentity,
+  buildWidgetDeepLink,
+  resolveWidgetAppIdentity,
+} from "./widgetAppIdentity";
 
 const render = AgentActivity as unknown as (
   props: AgentActivityProps,
@@ -158,5 +169,109 @@ describe("AgentActivity", () => {
     const emptyWidgetJson = JSON.stringify(emptyWidgetTree);
     expect(emptyWidgetJson).toContain("Open Project Hub to load agent activity");
     expect(emptyWidgetJson).toContain('"children":"Project Hub"');
+  });
+
+  it("preserves personal overlay scheme and hides T3Mark when relay APNs payloads omit identity props, while upstream defaults keep t3code:// and T3Mark", () => {
+    const relayPayloadWithoutIdentity: AgentActivityProps = {
+      title: "T3 Code",
+      subtitle: "",
+      activeCount: 1,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+      activities: [row({})],
+    };
+    const liveEnv = {
+      colorScheme: "dark",
+      isLuminanceReduced: false,
+      isLiquidGlassAvailable: false,
+      isStale: false,
+      widgetRenderingMode: "fullColor",
+    };
+
+    const personalIdentity = resolveWidgetAppIdentity({
+      scheme: "project-hub",
+      name: "Project Hub",
+      extra: { personalOverlay: true },
+    });
+    const personalLiveActivity = bindWidgetLayoutDefaultIdentity(
+      AgentActivityLayout,
+      personalIdentity,
+    ) as unknown as (props: AgentActivityProps, environment: unknown) => LiveActivityLayout;
+    const personalBannerJson = JSON.stringify(
+      personalLiveActivity(relayPayloadWithoutIdentity, liveEnv).banner,
+    );
+    expect(personalBannerJson).toContain('"widgetURL":"project-hub://threads/env-1/thread-1"');
+    expect(personalBannerJson).not.toContain("t3code://");
+    expect(personalBannerJson).not.toContain("T3Mark");
+
+    // Simulate expo-widgets' Babel string serialization + iOS WidgetKit `context.evaluateScript("(\(layout))")`.
+    const serializedStubLayout =
+      "function(props,env){return {scheme:props.urlScheme,appName:props.appName,showBrandLogo:props.showBrandLogo,activeCount:props.activeCount,envScheme:env.colorScheme};}";
+    const wrappedPersonalString = bindWidgetLayoutDefaultIdentity(
+      serializedStubLayout,
+      personalIdentity,
+    );
+    const evaluatePersonal = new Function(`return (${wrappedPersonalString});`)() as (
+      props: AgentActivityProps,
+      env: unknown,
+    ) => {
+      readonly scheme: string;
+      readonly appName: string;
+      readonly showBrandLogo: boolean;
+      readonly activeCount: number;
+      readonly envScheme: string;
+    };
+    expect(evaluatePersonal(relayPayloadWithoutIdentity, liveEnv)).toEqual({
+      scheme: "project-hub",
+      appName: "Project Hub",
+      showBrandLogo: false,
+      activeCount: 1,
+      envScheme: "dark",
+    });
+
+    const personalWidget = bindWidgetLayoutDefaultIdentity(AgentActivityWidget, personalIdentity);
+    const personalEmptyWidgetJson = JSON.stringify(
+      personalWidget(undefined, {
+        colorScheme: "dark",
+        widgetFamily: "accessoryRectangular",
+        widgetRenderingMode: "fullColor",
+        isLuminanceReduced: false,
+      } as Parameters<typeof AgentActivityWidget>[1]),
+    );
+    expect(personalEmptyWidgetJson).toContain("Open Project Hub to load agent activity");
+    expect(personalEmptyWidgetJson).not.toContain("T3Mark");
+
+    // Upstream default build preserves t3code:// and T3Mark when relay payloads omit identity props.
+    const upstreamIdentity = resolveWidgetAppIdentity({
+      scheme: "t3code",
+      name: "T3 Code",
+      extra: { personalOverlay: false },
+    });
+    const upstreamLiveActivity = bindWidgetLayoutDefaultIdentity(
+      AgentActivityLayout,
+      upstreamIdentity,
+    ) as unknown as (props: AgentActivityProps, environment: unknown) => LiveActivityLayout;
+    const upstreamBannerJson = JSON.stringify(
+      upstreamLiveActivity(relayPayloadWithoutIdentity, liveEnv).banner,
+    );
+    expect(upstreamBannerJson).toContain('"widgetURL":"t3code://threads/env-1/thread-1"');
+    expect(upstreamBannerJson).toContain("T3Mark");
+
+    const wrappedUpstreamString = bindWidgetLayoutDefaultIdentity(
+      serializedStubLayout,
+      upstreamIdentity,
+    );
+    const evaluateUpstream = new Function(`return (${wrappedUpstreamString});`)() as (
+      props: AgentActivityProps,
+      env: unknown,
+    ) => {
+      readonly scheme: string;
+      readonly appName: string;
+      readonly showBrandLogo: boolean;
+    };
+    expect(evaluateUpstream(relayPayloadWithoutIdentity, liveEnv)).toMatchObject({
+      scheme: "t3code",
+      appName: "T3 Code",
+      showBrandLogo: true,
+    });
   });
 });

@@ -82,6 +82,12 @@ const VARIANT_CONFIG = {
 // Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
 const HOSTED_APP_HOST = "app.t3.codes";
 
+const repoEnv: { readonly T3CODE_MOBILE_VERSION?: string | undefined } = {};
+const DEFAULT_APP_VERSION_CONFIG = {
+  // Matched verbatim by apps/mobile/fingerprint.config.js and .github/scripts/set-mobile-version.cjs.
+  version: repoEnv.T3CODE_MOBILE_VERSION ?? "2.4.0",
+};
+
 const dmSansFonts = {
   regular: "@expo-google-fonts/dm-sans/400Regular/DMSans_400Regular.ttf",
   medium: "@expo-google-fonts/dm-sans/500Medium/DMSans_500Medium.ttf",
@@ -140,15 +146,15 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
     baseEnv,
     ...(options.repoRoot !== undefined ? { repoRoot: options.repoRoot } : {}),
   });
-  const repoEnv: Record<string, string | undefined> = { ...rawRepoEnv };
+  const resolvedRepoEnv: Record<string, string | undefined> = { ...rawRepoEnv };
   if (disableCloudConfig) {
     for (const key of MOBILE_CLOUD_CONFIG_ENV_VARS) {
-      delete repoEnv[key];
+      delete resolvedRepoEnv[key];
     }
   }
 
   if (options.processEnv !== undefined) {
-    Object.assign(options.processEnv, repoEnv);
+    Object.assign(options.processEnv, resolvedRepoEnv);
     if (disableCloudConfig) {
       for (const key of MOBILE_CLOUD_CONFIG_ENV_VARS) {
         delete options.processEnv[key];
@@ -158,17 +164,17 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
     options.processEnv.EXPO_NO_TYPESCRIPT_SETUP = "1";
   }
 
-  const appVariant = resolveAppVariant(repoEnv.APP_VARIANT);
+  const appVariant = resolveAppVariant(resolvedRepoEnv.APP_VARIANT);
   const runtimeVersionPolicy = resolveRuntimeVersionPolicy(
-    repoEnv.MOBILE_VERSION_POLICY,
+    resolvedRepoEnv.MOBILE_VERSION_POLICY,
     appVariant,
   );
 
   // Compiled into the native project. Without a relay, Observe's native side could dispatch to
   // Expo's own ingest before observe.ts turns it off; `.invalid` never resolves (RFC 6761).
   const observeEndpointUrl =
-    !disableCloudConfig && repoEnv.T3CODE_RELAY_URL?.trim()
-      ? new URL("/v1/mobile/observe", repoEnv.T3CODE_RELAY_URL.trim()).toString()
+    !disableCloudConfig && resolvedRepoEnv.T3CODE_RELAY_URL?.trim()
+      ? new URL("/v1/mobile/observe", resolvedRepoEnv.T3CODE_RELAY_URL.trim()).toString()
       : "https://observe.invalid";
 
   const variant = VARIANT_CONFIG[appVariant];
@@ -176,14 +182,15 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
     variant: {
       ...variant,
       hostedAppHost: HOSTED_APP_HOST,
+      defaultVersion: DEFAULT_APP_VERSION_CONFIG.version,
     },
-    env: repoEnv,
+    env: resolvedRepoEnv,
   });
   const { isIosPersonalTeamBuild, iosBundleIdentifier } = resolvedIdentity;
   const permissionAppName = resolvedIdentity.isPersonalOverlay
     ? resolvedIdentity.appName
     : "T3 Code";
-  const isShowcaseCaptureBuild = repoEnv.T3_SHOWCASE_CAPTURE_BUILD === "1";
+  const isShowcaseCaptureBuild = resolvedRepoEnv.T3_SHOWCASE_CAPTURE_BUILD === "1";
 
   const widgetsPlugin: NonNullable<ExpoConfig["plugins"]>[number] = [
     "expo-widgets",
@@ -362,8 +369,8 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
     android: {
       icon: resolvedIdentity.appIcon ?? variant.assets.appIcon,
       package: variant.androidPackage,
-      ...(repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
-        ? { googleServicesFile: repoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
+      ...(resolvedRepoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE
+        ? { googleServicesFile: resolvedRepoEnv.T3CODE_ANDROID_GOOGLE_SERVICES_FILE }
         : {}),
       adaptiveIcon: {
         backgroundColor: variant.assets.androidAdaptiveBackgroundColor,
@@ -557,31 +564,33 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
       iosPersonalTeamBuild: isIosPersonalTeamBuild,
       personalOverlay: resolvedIdentity.isPersonalOverlay,
       relay: {
-        url: disableCloudConfig ? null : (repoEnv.T3CODE_RELAY_URL ?? null),
+        url: disableCloudConfig ? null : (resolvedRepoEnv.T3CODE_RELAY_URL ?? null),
       },
       clerk: {
         publishableKey: disableCloudConfig
           ? null
-          : (repoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null),
-        jwtTemplate: disableCloudConfig ? null : (repoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null),
+          : (resolvedRepoEnv.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY ?? null),
+        jwtTemplate: disableCloudConfig
+          ? null
+          : (resolvedRepoEnv.EXPO_PUBLIC_CLERK_JWT_TEMPLATE ?? null),
       },
       // Clerk reads these exact names at prebuild. Omit unset values: manifest null becomes truthy {}.
       EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID: disableCloudConfig
         ? undefined
-        : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
+        : resolvedRepoEnv.EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID,
       EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID: disableCloudConfig
         ? undefined
-        : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
+        : resolvedRepoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID,
       EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID: disableCloudConfig
         ? undefined
-        : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
+        : resolvedRepoEnv.EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID,
       EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME: disableCloudConfig
         ? undefined
-        : repoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME,
+        : resolvedRepoEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME,
       observability: {
-        tracesUrl: repoEnv.EXPO_PUBLIC_OTLP_TRACES_URL ?? "https://api.axiom.co/v1/traces",
-        tracesDataset: repoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,
-        tracesToken: repoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
+        tracesUrl: resolvedRepoEnv.EXPO_PUBLIC_OTLP_TRACES_URL ?? "https://api.axiom.co/v1/traces",
+        tracesDataset: resolvedRepoEnv.EXPO_PUBLIC_OTLP_TRACES_DATASET ?? null,
+        tracesToken: resolvedRepoEnv.EXPO_PUBLIC_OTLP_TRACES_TOKEN ?? null,
       },
       eas: {
         projectId: resolvedIdentity.easProjectId,
