@@ -2,7 +2,9 @@ import {
   CommandId,
   isOrchestrationV2WorkActive,
   MessageId,
+  type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
   type ProjectBoardPost,
   type ProjectBoardTask,
@@ -22,9 +24,12 @@ import * as Schedule from "effect/Schedule";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
@@ -54,17 +59,51 @@ const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
 
+const COORDINATOR_BATCH_COMMAND_PREFIX = "command:project-hub:inbox:";
+const COORDINATOR_BATCH_MESSAGE_PREFIX = "message:project-hub:inbox:";
+
 const coordinatorBatchCommandId = (batchId: string): CommandId =>
-  CommandId.make(`command:project-hub:inbox:${batchId}`);
+  CommandId.make(`${COORDINATOR_BATCH_COMMAND_PREFIX}${batchId}`);
 
 const coordinatorBatchMessageId = (batchId: string): MessageId =>
-  MessageId.make(`message:project-hub:inbox:${batchId}`);
+  MessageId.make(`${COORDINATOR_BATCH_MESSAGE_PREFIX}${batchId}`);
+
+const coordinatorBatchMessageIdFromCommandId = (commandId: CommandId): MessageId | null =>
+  commandId.startsWith(COORDINATOR_BATCH_COMMAND_PREFIX)
+    ? coordinatorBatchMessageId(commandId.slice(COORDINATOR_BATCH_COMMAND_PREFIX.length))
+    : null;
+
+const extractRunIdFromStoredEvents = (
+  storedEvents: ReadonlyArray<OrchestrationV2StoredEvent>,
+): RunId | null => {
+  for (const { event } of storedEvents) {
+    if (event.type === "message.updated" && event.payload.runId !== null) {
+      return event.payload.runId;
+    }
+  }
+  for (const { event } of storedEvents) {
+    if (event.type === "run.created") {
+      return event.payload.id;
+    }
+  }
+  for (const { event } of storedEvents) {
+    if (event.runId !== undefined) {
+      return event.runId;
+    }
+  }
+  return null;
+};
 
 const workerDeliveryCommandId = (workerThreadId: ThreadId, postId: string): CommandId =>
   CommandId.make(`project-hub:worker-comment:${workerThreadId}:${postId}`);
 
 const workerDeliveryMessageId = (workerThreadId: ThreadId, postId: string): MessageId =>
   MessageId.make(`project-hub:worker-comment-msg:${workerThreadId}:${postId}`);
+
+export interface CommittedCoordinatorDispatch {
+  readonly runId: RunId | null;
+  readonly threadId: ThreadId;
+}
 
 export interface CoordinatorDispatchPort {
   readonly wakeCoordinator: (input: {
@@ -75,6 +114,9 @@ export interface CoordinatorDispatchPort {
     readonly commandId?: CommandId;
     readonly messageId?: MessageId;
   }) => Effect.Effect<{ readonly runId: RunId | null }, ProjectHubStorageError>;
+  readonly findCommittedCoordinatorDispatch?: (
+    commandId: CommandId,
+  ) => Effect.Effect<CommittedCoordinatorDispatch | null, ProjectHubStorageError>;
   readonly notifyWorker?: (input: {
     readonly projectId: ProjectId;
     readonly workerThreadId: ThreadId;
@@ -98,8 +140,104 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
     const threadManagementOpt = yield* Effect.serviceOption(
       ThreadManagementService.ThreadManagementService,
     );
+    const commandReceiptsRepoOpt = yield* Effect.serviceOption(
+      OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+    );
+    const commandReceiptStoreOpt = yield* Effect.serviceOption(
+      CommandReceiptStore.CommandReceiptStoreV2,
+    );
+    const orchestrationEventStoreOpt = yield* Effect.serviceOption(
+      OrchestrationEventStore.OrchestrationEventStore,
+    );
+    const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+    const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
     const nextUuid = yield* makeUuidGenerator;
+
+    const findCommittedReceipt = (
+      commandId: CommandId,
+    ): Effect.Effect<{ readonly threadId: ThreadId } | null, ProjectHubStorageError> => {
+      if (Option.isSome(commandReceiptsRepoOpt)) {
+        return commandReceiptsRepoOpt.value.getByCommandId({ commandId }).pipe(
+          Effect.map((receiptOpt) => {
+            if (Option.isNone(receiptOpt)) return null;
+            const receipt = receiptOpt.value;
+            if (receipt.aggregateKind !== "thread" || receipt.status !== "accepted") {
+              return null;
+            }
+            return { threadId: receipt.aggregateId as ThreadId };
+          }),
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "coordinator.findCommittedDispatch",
+                cause,
+              }),
+          ),
+        );
+      }
+      if (Option.isSome(commandReceiptStoreOpt)) {
+        return commandReceiptStoreOpt.value.getByCommandId(commandId).pipe(
+          Effect.map((receiptOpt) => {
+            if (Option.isNone(receiptOpt) || receiptOpt.value.status !== "accepted") {
+              return null;
+            }
+            return { threadId: receiptOpt.value.threadId };
+          }),
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "coordinator.findCommittedDispatch",
+                cause,
+              }),
+          ),
+        );
+      }
+      return Effect.succeed(null);
+    };
+
     return ProjectHubCoordinatorDispatcher.of({
+      findCommittedCoordinatorDispatch: Effect.fn(
+        "ProjectHubCoordinatorDispatcher.findCommittedCoordinatorDispatch",
+      )(function* (commandId) {
+        const committed = yield* findCommittedReceipt(commandId);
+        if (committed === null) {
+          return null;
+        }
+        let runId: RunId | null = null;
+        if (Option.isSome(orchestrationEventStoreOpt)) {
+          const storedEvents = yield* orchestrationEventStoreOpt.value
+            .readAgentEvents({ commandId })
+            .pipe(
+              Stream.runCollect,
+              Effect.map((chunk): ReadonlyArray<OrchestrationV2StoredEvent> => Array.from(chunk)),
+              Effect.orElseSucceed((): ReadonlyArray<OrchestrationV2StoredEvent> => []),
+            );
+          runId = extractRunIdFromStoredEvents(storedEvents);
+        }
+        if (runId === null) {
+          const messageId = coordinatorBatchMessageIdFromCommandId(commandId);
+          if (messageId !== null) {
+            if (Option.isSome(projectionStoreOpt)) {
+              const messages = yield* projectionStoreOpt.value
+                .getMessagesById(committed.threadId, [messageId])
+                .pipe(
+                  Effect.orElseSucceed(
+                    () => new Map<MessageId, OrchestrationV2ConversationMessage>(),
+                  ),
+                );
+              runId = messages.get(messageId)?.runId ?? null;
+            } else if (Option.isSome(orchestratorOpt)) {
+              const records = yield* orchestratorOpt.value
+                .getThreadRecords(committed.threadId, ["messages"], {
+                  messageIds: [messageId],
+                })
+                .pipe(Effect.orElseSucceed(() => null));
+              runId = records?.messages.find((m) => m.id === messageId)?.runId ?? null;
+            }
+          }
+        }
+        return { threadId: committed.threadId, runId };
+      }),
       wakeCoordinator: Effect.fn("ProjectHubCoordinatorDispatcher.wakeCoordinator")(
         function* (input) {
           if (Option.isNone(threadManagementOpt)) {
@@ -434,14 +572,49 @@ const make = Effect.gen(function* () {
             const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(
               batch.events,
             );
+            const commandId = coordinatorBatchCommandId(batch.batchId);
+            const messageId = coordinatorBatchMessageId(batch.batchId);
+
+            const lookupCommittedDispatch = () =>
+              dispatcher.findCommittedCoordinatorDispatch === undefined
+                ? Effect.succeed(null)
+                : dispatcher.findCommittedCoordinatorDispatch(commandId).pipe(
+                    Effect.catch((error) =>
+                      Effect.logWarning("ProjectHub committed coordinator dispatch lookup failed", {
+                        projectId,
+                        batchId: batch.batchId,
+                        commandId,
+                        error: String(error),
+                      }).pipe(Effect.as(null)),
+                    ),
+                  );
+
+            const settleCommittedBatch = (committed: CommittedCoordinatorDispatch) =>
+              inboxService
+                .completeBatch(projectId, batch.batchId, committed.runId, {
+                  includedEventIds,
+                  omittedEventIds,
+                })
+                .pipe(Effect.ignore);
+
+            const alreadyCommitted = yield* restore(lookupCommittedDispatch()).pipe(
+              Effect.onInterrupt(() =>
+                inboxService.failBatch(projectId, batch.batchId, true).pipe(Effect.ignore),
+              ),
+            );
+            if (alreadyCommitted !== null) {
+              yield* settleCommittedBatch(alreadyCommitted);
+              return { status: "drained" as const };
+            }
+
             const result = yield* restore(
               dispatcher.wakeCoordinator({
                 projectId,
                 coordinatorThreadId,
                 prompt,
                 batchId: batch.batchId,
-                commandId: coordinatorBatchCommandId(batch.batchId),
-                messageId: coordinatorBatchMessageId(batch.batchId),
+                commandId,
+                messageId,
               }),
             ).pipe(
               Effect.map((ok) => ({ ok: true as const, runId: ok.runId })),
@@ -459,6 +632,12 @@ const make = Effect.gen(function* () {
                   omittedEventIds,
                 })
                 .pipe(Effect.ignore);
+              return { status: "drained" as const };
+            }
+
+            const committedAfterError = yield* lookupCommittedDispatch();
+            if (committedAfterError !== null) {
+              yield* settleCommittedBatch(committedAfterError);
               return { status: "drained" as const };
             }
 
