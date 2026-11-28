@@ -92,7 +92,11 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
   }),
 );
 
-function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): string {
+function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
+  readonly prompt: string;
+  readonly includedEventIds: ReadonlyArray<string>;
+  readonly omittedEventIds: ReadonlyArray<string>;
+} {
   const headerLines = [
     "<project_inbox_batch>",
     `You have ${events.length} coalesced project event${events.length === 1 ? "" : "s"} to process:`,
@@ -105,17 +109,19 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): strin
   ];
   const header = headerLines.join("\n");
   const footer = footerLines.join("\n");
-  const omissionReserveChars = 140;
+  const omissionReserveChars = 160;
   const maxBodyChars = Math.max(
     0,
     MAX_BATCH_PROMPT_CHARS - header.length - footer.length - 2 - omissionReserveChars,
   );
 
   const eventLines: Array<string> = [];
+  const includedEventIds: Array<string> = [];
+  const omittedEventIds: Array<string> = [];
   let usedChars = 0;
-  let includedCount = 0;
 
-  for (const event of events) {
+  for (let i = 0; i < events.length; i += 1) {
+    const event = events[i]!;
     const safeSourceId =
       event.sourceId && event.sourceId.length > MAX_BATCH_SOURCE_ID_CHARS
         ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
@@ -131,26 +137,36 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): strin
     if (usedChars + lineCost <= maxBodyChars) {
       eventLines.push(line);
       usedChars += lineCost;
-      includedCount += 1;
+      includedEventIds.push(event.id);
       continue;
     }
 
     if (eventLines.length === 0 && maxBodyChars > 20) {
       const clipped = `${line.slice(0, maxBodyChars - 14)}...[truncated]`;
       eventLines.push(clipped);
-      includedCount += 1;
+      includedEventIds.push(event.id);
+      for (let j = i + 1; j < events.length; j += 1) {
+        omittedEventIds.push(events[j]!.id);
+      }
+    } else {
+      for (let j = i; j < events.length; j += 1) {
+        omittedEventIds.push(events[j]!.id);
+      }
     }
     break;
   }
 
-  const omittedCount = events.length - includedCount;
-  if (omittedCount > 0) {
+  if (omittedEventIds.length > 0) {
     eventLines.push(
-      `- ... (${omittedCount} more lower-priority event${omittedCount === 1 ? "" : "s"} omitted to stay within batch prompt budget)`,
+      `- ... (${omittedEventIds.length} more lower-priority event${omittedEventIds.length === 1 ? "" : "s"} omitted to stay within batch prompt budget; deferred to next batch)`,
     );
   }
 
-  return `${header}\n${eventLines.join("\n")}\n${footer}`;
+  return {
+    prompt: `${header}\n${eventLines.join("\n")}\n${footer}`,
+    includedEventIds,
+    omittedEventIds,
+  };
 }
 
 export class ProjectHubRuntime extends Context.Service<
@@ -291,7 +307,7 @@ const make = Effect.gen(function* () {
           return { drained: false, retryDelayMs: null as number | null };
         }
 
-        const prompt = formatInboxBatchPrompt(batch.events);
+        const { prompt, includedEventIds, omittedEventIds } = formatInboxBatchPrompt(batch.events);
         const result = yield* dispatcher
           .wakeCoordinator({
             projectId,
@@ -306,7 +322,10 @@ const make = Effect.gen(function* () {
         if (result.ok) {
           recordWake(projectId, yield* nowEpochMs);
           yield* inboxService
-            .completeBatch(projectId, batch.batchId, result.runId)
+            .completeBatch(projectId, batch.batchId, result.runId, {
+              includedEventIds,
+              omittedEventIds,
+            })
             .pipe(Effect.ignore);
           return { drained: true, retryDelayMs: null as number | null };
         }
@@ -522,11 +541,33 @@ const make = Effect.gen(function* () {
               );
               const queuedDelay = pendingFollowUpDelays.get(projectId) ?? null;
               pendingFollowUpDelays.delete(projectId);
+              let followUpDelay: number | null = null;
               if (outcome.retryDelayMs !== null && queuedDelay !== null) {
-                nextDelayMs = Math.min(outcome.retryDelayMs, queuedDelay);
+                followUpDelay = Math.min(outcome.retryDelayMs, queuedDelay);
               } else {
-                nextDelayMs = outcome.retryDelayMs ?? queuedDelay;
+                followUpDelay = outcome.retryDelayMs ?? queuedDelay;
               }
+              if (outcome.drained) {
+                const remaining = yield* inboxService
+                  .countPending(projectId)
+                  .pipe(Effect.orElseSucceed(() => 0));
+                if (remaining > 0) {
+                  const latestConfig = yield* configService
+                    .get(projectId)
+                    .pipe(Effect.orElseSucceed(() => null));
+                  if (
+                    latestConfig !== null &&
+                    latestConfig.enabled &&
+                    latestConfig.coordinatorThreadId !== null
+                  ) {
+                    followUpDelay =
+                      followUpDelay === null
+                        ? latestConfig.inboxCoalesceMs
+                        : Math.min(followUpDelay, latestConfig.inboxCoalesceMs);
+                  }
+                }
+              }
+              nextDelayMs = followUpDelay;
             }
           }),
         );

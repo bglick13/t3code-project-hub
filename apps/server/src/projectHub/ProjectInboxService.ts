@@ -18,6 +18,26 @@ import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import { decodeJson, encodeJson, makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
 
+const TRACK_STATE_MARKER_BATCH_ID = "__track_state_marker__";
+const SQL_IN_CHUNK_SIZE = 500;
+
+function prefixUpperBound(prefix: string): string {
+  return prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+}
+
+function parseTrackDedupeKey(
+  dedupeKey: string,
+  prefix: string,
+): { readonly gen: number; readonly state: string } | null {
+  if (!dedupeKey.startsWith(prefix)) return null;
+  const rest = dedupeKey.slice(prefix.length);
+  const match = /^g(\d+):(.*)$/.exec(rest);
+  if (match !== null) {
+    return { gen: Number(match[1]), state: match[2]! };
+  }
+  return { gen: 1, state: rest };
+}
+
 export interface InboxEnqueuedSignal {
   readonly projectId: ProjectId;
   readonly priority: number;
@@ -77,11 +97,27 @@ export class ProjectInboxService extends Context.Service<
       readonly priority?: number;
       readonly payload: Schema.Json;
     }) => Effect.Effect<ProjectInboxEvent | null, ProjectHubStorageError>;
-    readonly getLatestDedupeKeyByPrefix: (
-      projectId: ProjectId,
-      sourceId: string,
-      prefix: string,
-    ) => Effect.Effect<string | null, ProjectHubStorageError>;
+    readonly enqueueTrackTransitionIfChanged: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectInboxEventKind;
+      readonly sourceType: ProjectInboxEventSourceType;
+      readonly sourceId: string;
+      readonly trackPrefix: string;
+      readonly stateSignature: string;
+      readonly priority?: number;
+      readonly payload: Schema.Json;
+    }) => Effect.Effect<
+      { readonly event: ProjectInboxEvent | null; readonly dedupeKey: string },
+      ProjectHubStorageError
+    >;
+    readonly recordTrackState: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectInboxEventKind;
+      readonly sourceType: ProjectInboxEventSourceType;
+      readonly sourceId: string;
+      readonly trackPrefix: string;
+      readonly stateSignature: string;
+    }) => Effect.Effect<void, ProjectHubStorageError>;
     readonly listRecent: (
       projectId: ProjectId,
       limit?: number,
@@ -102,6 +138,10 @@ export class ProjectInboxService extends Context.Service<
       projectId: ProjectId,
       batchId: string,
       coordinatorRunId?: RunId | null,
+      options?: {
+        readonly includedEventIds?: ReadonlyArray<string>;
+        readonly omittedEventIds?: ReadonlyArray<string>;
+      },
     ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly failBatch: (
       projectId: ProjectId,
@@ -261,30 +301,161 @@ const make = Effect.gen(function* () {
     return decoded;
   });
 
-  const getLatestDedupeKeyByPrefix: ProjectInboxService["Service"]["getLatestDedupeKeyByPrefix"] =
-    Effect.fn("ProjectInboxService.getLatestDedupeKeyByPrefix")(
-      function* (projectId, sourceId, prefix) {
-        if (prefix.length === 0) return null;
-        const prefixEnd =
-          prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
-        const rows = yield* db.sql<{ readonly dedupe_key: string }>`
-        SELECT dedupe_key FROM hub_inbox_events
-        WHERE project_id = ${projectId}
-          AND source_id = ${sourceId}
-          AND dedupe_key >= ${prefix}
-          AND dedupe_key < ${prefixEnd}
-          AND status IN ('pending', 'processing', 'completed')
-        ORDER BY rowid DESC
-        LIMIT 1
-      `.pipe(
+  const enqueueTrackTransitionIfChanged: ProjectInboxService["Service"]["enqueueTrackTransitionIfChanged"] =
+    Effect.fn("ProjectInboxService.enqueueTrackTransitionIfChanged")(function* (input) {
+      const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
+      const payloadJson = encodeJson(input.payload);
+      const now = yield* nowIso;
+      const newId = yield* nextUuid();
+      const prefix = input.trackPrefix;
+      const prefixEnd = prefixUpperBound(prefix);
+
+      const outcome = yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const latestRows = yield* db.sql<{ readonly dedupe_key: string }>`
+              SELECT dedupe_key FROM hub_inbox_events
+              WHERE project_id = ${input.projectId}
+                AND source_id = ${input.sourceId}
+                AND dedupe_key >= ${prefix}
+                AND dedupe_key < ${prefixEnd}
+                AND status IN ('pending', 'processing', 'completed')
+              ORDER BY rowid DESC
+              LIMIT 1
+            `;
+            const latestKey = latestRows[0]?.dedupe_key ?? null;
+            const prev = latestKey === null ? null : parseTrackDedupeKey(latestKey, prefix);
+            if (prev !== null && prev.state === input.stateSignature) {
+              return { event: null as InboxRow | null, dedupeKey: latestKey! };
+            }
+            const nextGen = (prev?.gen ?? 0) + 1;
+            const dedupeKey = `${prefix}g${nextGen}:${input.stateSignature}`;
+            const existing = yield* db.sql<{ readonly id: string }>`
+              SELECT id FROM hub_inbox_events
+              WHERE project_id = ${input.projectId}
+                AND dedupe_key = ${dedupeKey}
+                AND status IN ('pending', 'processing', 'completed')
+              LIMIT 1
+            `;
+            if (existing[0] !== undefined) {
+              return { event: null as InboxRow | null, dedupeKey };
+            }
+            const inserted = yield* db.sql<InboxRow>`
+              INSERT INTO hub_inbox_events (
+                id,
+                project_id,
+                kind,
+                source_type,
+                source_id,
+                dedupe_key,
+                priority,
+                payload_json,
+                status,
+                created_at
+              ) VALUES (
+                ${newId},
+                ${input.projectId},
+                ${input.kind},
+                ${input.sourceType},
+                ${input.sourceId},
+                ${dedupeKey},
+                ${priority},
+                ${payloadJson},
+                'pending',
+                ${now}
+              )
+              RETURNING *
+            `;
+            return { event: inserted[0]!, dedupeKey };
+          }),
+        )
+        .pipe(
           Effect.mapError(
             (cause) =>
-              new ProjectHubStorageError({ operation: "inbox.getLatestDedupeKeyByPrefix", cause }),
+              new ProjectHubStorageError({
+                operation: "inbox.enqueueTrackTransitionIfChanged",
+                cause,
+              }),
           ),
         );
-        return rows[0]?.dedupe_key ?? null;
-      },
-    );
+
+      if (outcome.event === null) {
+        return { event: null, dedupeKey: outcome.dedupeKey };
+      }
+      const decoded = decodeRow(outcome.event);
+      yield* PubSub.publish(enqueuedPubSub, {
+        projectId: input.projectId,
+        priority: decoded.priority,
+      });
+      yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
+      return { event: decoded, dedupeKey: outcome.dedupeKey };
+    });
+
+  const recordTrackState: ProjectInboxService["Service"]["recordTrackState"] = Effect.fn(
+    "ProjectInboxService.recordTrackState",
+  )(function* (input) {
+    if (input.trackPrefix.length === 0) return;
+    const now = yield* nowIso;
+    const newId = yield* nextUuid();
+    const prefix = input.trackPrefix;
+    const prefixEnd = prefixUpperBound(prefix);
+
+    yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const latestRows = yield* db.sql<{ readonly dedupe_key: string }>`
+            SELECT dedupe_key FROM hub_inbox_events
+            WHERE project_id = ${input.projectId}
+              AND source_id = ${input.sourceId}
+              AND dedupe_key >= ${prefix}
+              AND dedupe_key < ${prefixEnd}
+              AND status IN ('pending', 'processing', 'completed')
+            ORDER BY rowid DESC
+            LIMIT 1
+          `;
+          const latestKey = latestRows[0]?.dedupe_key ?? null;
+          if (latestKey === null) return;
+          const prev = parseTrackDedupeKey(latestKey, prefix);
+          if (prev === null || prev.state === input.stateSignature) return;
+          const nextGen = prev.gen + 1;
+          const dedupeKey = `${prefix}g${nextGen}:${input.stateSignature}`;
+          yield* db.sql`
+            INSERT INTO hub_inbox_events (
+              id,
+              project_id,
+              kind,
+              source_type,
+              source_id,
+              dedupe_key,
+              priority,
+              payload_json,
+              status,
+              coalesced_into_batch_id,
+              created_at,
+              processed_at
+            ) VALUES (
+              ${newId},
+              ${input.projectId},
+              ${input.kind},
+              ${input.sourceType},
+              ${input.sourceId},
+              ${dedupeKey},
+              1000,
+              '{"_trackStateMarker":true}',
+              'completed',
+              ${TRACK_STATE_MARKER_BATCH_ID},
+              ${now},
+              ${now}
+            )
+          `;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.recordTrackState", cause }),
+        ),
+      );
+  });
 
   const listRecent: ProjectInboxService["Service"]["listRecent"] = Effect.fn(
     "ProjectInboxService.listRecent",
@@ -293,6 +464,7 @@ const make = Effect.gen(function* () {
     const rows = yield* db.sql<InboxRow>`
       SELECT * FROM hub_inbox_events
       WHERE project_id = ${projectId}
+        AND COALESCE(coalesced_into_batch_id, '') != ${TRACK_STATE_MARKER_BATCH_ID}
       ORDER BY created_at DESC
       LIMIT ${safeLimit}
     `.pipe(
@@ -371,17 +543,68 @@ const make = Effect.gen(function* () {
 
   const completeBatch: ProjectInboxService["Service"]["completeBatch"] = Effect.fn(
     "ProjectInboxService.completeBatch",
-  )(function* (projectId, batchId, coordinatorRunId = null) {
+  )(function* (projectId, batchId, coordinatorRunId = null, options) {
     const now = yield* nowIso;
-    yield* db.sql`
-      UPDATE hub_inbox_events
-      SET status = 'completed', coordinator_run_id = ${coordinatorRunId}, processed_at = ${now}
-      WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "inbox.completeBatch", cause }),
-      ),
-    );
+    const includedEventIds = options?.includedEventIds;
+    const omittedEventIds = options?.omittedEventIds ?? [];
+
+    yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          if (includedEventIds === undefined && omittedEventIds.length === 0) {
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET status = 'completed', coordinator_run_id = ${coordinatorRunId}, processed_at = ${now}
+              WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
+            `;
+            return;
+          }
+
+          for (let i = 0; i < omittedEventIds.length; i += SQL_IN_CHUNK_SIZE) {
+            const chunk = omittedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET status = 'pending', coalesced_into_batch_id = NULL
+              WHERE project_id = ${projectId}
+                AND coalesced_into_batch_id = ${batchId}
+                AND id IN ${db.sql.in(chunk)}
+            `;
+          }
+
+          if (includedEventIds === undefined) {
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET status = 'completed', coordinator_run_id = ${coordinatorRunId}, processed_at = ${now}
+              WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
+            `;
+            return;
+          }
+
+          for (let i = 0; i < includedEventIds.length; i += SQL_IN_CHUNK_SIZE) {
+            const chunk = includedEventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET status = 'completed', coordinator_run_id = ${coordinatorRunId}, processed_at = ${now}
+              WHERE project_id = ${projectId}
+                AND coalesced_into_batch_id = ${batchId}
+                AND id IN ${db.sql.in(chunk)}
+            `;
+          }
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "inbox.completeBatch", cause }),
+        ),
+      );
+
+    if (omittedEventIds.length > 0) {
+      // Priority > 10 avoids interrupting an active scheduled drain while ensuring follow-up drains run.
+      yield* PubSub.publish(enqueuedPubSub, {
+        projectId,
+        priority: 50,
+      });
+    }
     yield* configService.notifyChange({ projectId, area: "inbox" });
   });
 
@@ -433,7 +656,8 @@ const make = Effect.gen(function* () {
     enqueued: Stream.fromPubSub(enqueuedPubSub),
     enqueue,
     enqueueIfUnseen,
-    getLatestDedupeKeyByPrefix,
+    enqueueTrackTransitionIfChanged,
+    recordTrackState,
     listRecent,
     countPending,
     listProjectsWithPending,

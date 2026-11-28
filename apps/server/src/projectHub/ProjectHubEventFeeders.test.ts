@@ -518,8 +518,20 @@ it.effect(
       // Total enqueued: fail1 + pass1 + fail2 + close1 + close2 + unwatchedFail1 + unwatchedFail2 = 7.
       expect(yield* inbox.countPending(projectId)).toBe(7);
 
-      // 4. Cold-start restart hydration: fresh ProjectHubEventFeeders over the same inbox
-      //    still dedupes the latest state (fail2) AND enqueues a subsequent pass -> fail transition.
+      // 4. Restart hydration: persist non-actionable `open` & `pending` cursors before restart
+      //    so post-restart `closed` / `failing` transitions are never suppressed.
+      expect(
+        yield* feeders.onThreadPullRequestsSynced({
+          projectId,
+          threadId,
+          pullRequests: [baseLink],
+        }),
+      ).toHaveLength(0);
+      // Persisted state markers must NOT pollute listRecent or pending count.
+      expect(yield* inbox.countPending(projectId)).toBe(7);
+      const recentBeforeRestart = yield* inbox.listRecent(projectId, 20);
+      expect(recentBeforeRestart).toHaveLength(7);
+
       const restartedLayer = Layer.fresh(ProjectHubEventFeeders.layer).pipe(
         Layer.provide(
           Layer.mergeAll(
@@ -553,9 +565,89 @@ it.effect(
           nextWatch: sameShaWatch,
         });
         expect(passAfterRestart.enqueued).toBe(true);
+
+        // Because the intermediate `open` state was persisted before restart, a subsequent `closed`
+        // event MUST enqueue instead of being suppressed!
+        const closeAfterRestart = yield* restartedFeeders.onPullRequestEnded({
+          projectId,
+          threadId,
+          link: SAMPLE_LINK,
+          detail: { state: "closed", baseBranch: "main" },
+        });
+        expect(closeAfterRestart.enqueued).toBe(true);
+        expect(closeAfterRestart.dedupeKey).not.toBe(close2.dedupeKey);
+
+        // Because the intermediate `pending` snapshot state was persisted before restart,
+        // a subsequent `failing` snapshot MUST enqueue too!
+        const unwatchedFailAfterRestart = yield* restartedFeeders.onThreadPullRequestsSynced({
+          projectId,
+          threadId,
+          pullRequests: [
+            { ...baseLink, snapshot: { ...baseLink.snapshot!, checksState: "failing" } },
+          ],
+        });
+        expect(unwatchedFailAfterRestart[0]?.enqueued).toBe(true);
       }).pipe(Effect.provide(restartedLayer));
 
-      expect(yield* inbox.countPending(projectId)).toBe(8);
+      expect(yield* inbox.countPending(projectId)).toBe(10);
+      expect(yield* inbox.listRecent(projectId, 20)).toHaveLength(10);
+
+      // 5. Concurrent calls on the same (projectId, prKey) serialize atomically:
+      //    identical concurrent calls dedupe to 1, and distinct concurrent transitions never reuse a generation.
+      const concurrentLink = {
+        ...SAMPLE_LINK,
+        number: 99,
+        url: "https://github.com/acme/t3code/pull/99",
+      };
+      const concurrentEnded = yield* Effect.all(
+        Array.from({ length: 4 }, () =>
+          feeders.onPullRequestEnded({
+            projectId,
+            threadId,
+            link: concurrentLink,
+            detail: { state: "closed", baseBranch: "main" },
+          }),
+        ),
+        { concurrency: "unbounded" },
+      );
+      expect(concurrentEnded.filter((r) => r.enqueued)).toHaveLength(1);
+      expect(concurrentEnded.filter((r) => r.reason === "deduplicated")).toHaveLength(3);
+
+      const concurrentWatch = yield* Effect.all(
+        [
+          feeders.onPullRequestWatchTransition({
+            projectId,
+            threadId,
+            link: concurrentLink,
+            detail: SAMPLE_DETAIL,
+            changes: [{ kind: "checks-failed", failed: [failedCheck("lint")] }],
+            nextWatch: sameShaWatch,
+          }),
+          feeders.onPullRequestWatchTransition({
+            projectId,
+            threadId,
+            link: concurrentLink,
+            detail: SAMPLE_DETAIL,
+            changes: [{ kind: "checks-failed", failed: [failedCheck("typecheck")] }],
+            nextWatch: sameShaWatch,
+          }),
+          feeders.onPullRequestWatchTransition({
+            projectId,
+            threadId,
+            link: concurrentLink,
+            detail: SAMPLE_DETAIL,
+            changes: [{ kind: "checks-passed", count: 2, required: true }],
+            nextWatch: sameShaWatch,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(concurrentWatch.every((r) => r.enqueued)).toBe(true);
+      const generations = concurrentWatch.map((r) => {
+        const match = /:watch:g(\d+):/.exec(r.dedupeKey ?? "");
+        return match ? Number(match[1]) : -1;
+      });
+      expect(generations.toSorted((a, b) => a - b)).toEqual([1, 2, 3]);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("pr-recurring"))),
@@ -746,8 +838,59 @@ it.effect(
       });
       expect(relayOnlyDup).toMatchObject({ enqueued: false, reason: "deduplicated" });
 
+      // Fallback direct deliveryId (no provider delivery header, no relayDeliveryId) is ALSO hashed in dedupeKey.
+      const rawFallbackDeliveryId = "delivery:raw-opaque-direct-id-777";
+      const directFallbackFirst = yield* feeders.onWebhookDelivery({
+        projectId,
+        taskId,
+        taskTitle: "GitHub CI Hook",
+        deliveryId: rawFallbackDeliveryId,
+        source: "direct",
+        receivedAt: "2026-11-27T12:02:00.000Z",
+        signatureVerified: false,
+        excludedHeaderNames: ["x-event-type", "x-github-event"],
+        request: {
+          method: "POST",
+          path: `/api/hooks/${taskId}`,
+          query: "",
+          headers: {
+            "content-type": "application/json",
+            "x-event-type": "excluded-old-sig-value",
+            "x-github-event": "excluded-new-sig-value",
+          },
+          bodyText: JSON.stringify({ action: "ping" }),
+        },
+      });
+      expect(directFallbackFirst.enqueued).toBe(true);
+      expect(directFallbackFirst.dedupeKey).toMatch(
+        new RegExp(`^webhook:${taskId}:delivery:[0-9a-f]{24}$`),
+      );
+      expect(directFallbackFirst.dedupeKey).not.toContain(rawFallbackDeliveryId);
+
+      const directFallbackDup = yield* feeders.onWebhookDelivery({
+        projectId,
+        taskId,
+        taskTitle: "GitHub CI Hook",
+        deliveryId: rawFallbackDeliveryId,
+        source: "direct",
+        receivedAt: "2026-11-27T12:02:01.000Z",
+        signatureVerified: false,
+        request: {
+          method: "POST",
+          path: `/api/hooks/${taskId}`,
+          query: "",
+          headers: { "content-type": "application/json" },
+          bodyText: JSON.stringify({ action: "ping" }),
+        },
+      });
+      expect(directFallbackDup).toMatchObject({
+        enqueued: false,
+        reason: "deduplicated",
+        dedupeKey: directFallbackFirst.dedupeKey,
+      });
+
       const recent = yield* inbox.listRecent(projectId, 10);
-      expect(recent).toHaveLength(3);
+      expect(recent).toHaveLength(4);
 
       const firstEvent = recent.find((e) => e.sourceId === "delivery:relay:relay-attempt-1")!;
       const firstSerialized = JSON.stringify(firstEvent.payload);
@@ -788,11 +931,14 @@ it.effect(
         "raw unstructured secret text must never leak",
       );
 
-      // Even an allowlisted header name is excluded when configured as signatureHeaderName.
+      // Even an allowlisted header name is excluded when configured as signatureHeaderName or excludedHeaderNames.
       const relayOnlyEvent = recent.find((e) => e.sourceId === "delivery:relay:r-100")!;
       expect(JSON.stringify(relayOnlyEvent.payload)).not.toContain(
         "should-be-excluded-because-it-is-signature-header",
       );
+      const directFallbackEvent = recent.find((e) => e.sourceId === rawFallbackDeliveryId)!;
+      expect(JSON.stringify(directFallbackEvent.payload)).not.toContain("excluded-old-sig-value");
+      expect(JSON.stringify(directFallbackEvent.payload)).not.toContain("excluded-new-sig-value");
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("webhook-secrets"))),
@@ -892,7 +1038,9 @@ it.effect(
             }),
             Layer.mock(ProjectInboxService.ProjectInboxService)({
               enqueueIfUnseen: () => Effect.die(new Error("sqlite exploded")),
-              getLatestDedupeKeyByPrefix: () => Effect.die(new Error("sqlite read exploded")),
+              enqueueTrackTransitionIfChanged: () =>
+                Effect.die(new Error("sqlite transition exploded")),
+              recordTrackState: () => Effect.die(new Error("sqlite state cursor exploded")),
             }),
           ),
         ),
@@ -1131,6 +1279,52 @@ it.effect(
         expect(prompt).toContain("TOP_PRIORITY_EVENT");
         expect(prompt).toContain("...[truncated]");
         expect(prompt).toContain("omitted to stay within batch prompt budget");
+
+        // Omitted events stay `pending` (NOT marked `completed`) and are delivered on subsequent drains!
+        const remainingAfterFirstDrain = yield* inbox.countPending(projectId);
+        expect(remainingAfterFirstDrain).toBeGreaterThan(0);
+
+        let extraDrains = 0;
+        while ((yield* inbox.countPending(projectId)) > 0 && extraDrains < 10) {
+          expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+          extraDrains += 1;
+        }
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+        expect(dispatched.length).toBeGreaterThanOrEqual(2);
+        for (const dispatch of dispatched) {
+          expect(dispatch.prompt.length).toBeLessThanOrEqual(24_000);
+        }
+        const allPrompts = dispatched.map((d) => d.prompt).join("\n");
+        expect(allPrompts).toContain("TOP_PRIORITY_EVENT");
+        for (let i = 0; i < 30; i += 1) {
+          expect(allPrompts).toContain(`source=timer:timer-${i},`);
+        }
+
+        // 4. With ProjectHubRuntime.start() active, an oversized batch automatically schedules
+        //    a follow-up drain so omitted events are delivered without manual intervention.
+        yield* config.updateExisting({ projectId, inboxCoalesceMs: 1_000 });
+        dispatched.length = 0;
+        yield* runtime.start();
+        for (let i = 0; i < 25; i += 1) {
+          yield* inbox.enqueue({
+            projectId,
+            kind: "timer_fired",
+            sourceType: "timer",
+            sourceId: `auto-timer-${i}`,
+            priority: 40,
+            payload: { idx: i, note: "M".repeat(1_200) },
+          });
+        }
+        // Advance TestClock across coalesce windows so initial + follow-up drains complete.
+        yield* TestClock.adjust("1 seconds");
+        yield* TestClock.adjust("1 seconds");
+        yield* TestClock.adjust("1 seconds");
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+        expect(dispatched.length).toBeGreaterThanOrEqual(2);
+        const autoPrompts = dispatched.map((d) => d.prompt).join("\n");
+        for (let i = 0; i < 25; i += 1) {
+          expect(autoPrompts).toContain(`source=timer:auto-timer-${i},`);
+        }
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(env));
@@ -1502,6 +1696,143 @@ it.effect(
         expect(reversePayload.source).toBe("direct");
         expect(reversePayload.receivedAt).toBe(t4);
         expect(reversePayload.deliveryId).not.toContain("relay-first-3");
+
+        // 5b. Changing a task's signature header mid-coalescing window NEVER leaks the winning
+        //     delivery's signature header (even when it uses an allowlisted header name like x-event-type).
+        const sigShiftSecret = "sig-shift-hmac-secret-12345";
+        const { task: sigShiftTask } = yield* scheduledTasks.upsert(
+          yield* decodeUpsertInput({
+            id: "scheduled-task:hub-sig-shift",
+            title: "Hub Signature Shift Webhook",
+            prompt: "Handle {{body.phase}}",
+            enabled: true,
+            schedule: {
+              type: "webhook",
+              signature: {
+                header: "x-event-type",
+                encoding: "hex",
+                prefix: "sha256=",
+                secret: sigShiftSecret,
+              },
+              dedupe: {
+                coalesceKey: "{{body.group}}",
+                coalesceWindowSeconds: 10,
+              },
+            },
+            projectId: hubProjectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+        const sigShiftToken = sigShiftTask.webhook!.path.split("/").at(-1)!;
+        const shiftBody1 = JSON.stringify({ group: "shift-a", phase: "before-edit" });
+        const shiftBytes1 = new TextEncoder().encode(shiftBody1);
+        const shiftSig1 = `sha256=${NodeCrypto.createHmac("sha256", sigShiftSecret).update(shiftBytes1).digest("hex")}`;
+        const shiftRes1 = yield* scheduledTasks.triggerWebhook({
+          hookId: sigShiftTask.id,
+          token: sigShiftToken,
+          method: "POST",
+          path: `/api/hooks/${sigShiftTask.id}`,
+          query: "",
+          headers: {
+            "content-type": "application/json",
+            "x-event-type": shiftSig1,
+            "x-github-event": "deployment",
+          },
+          body: shiftBytes1,
+          bodyText: shiftBody1,
+        });
+        expect(shiftRes1._tag === "accepted" && shiftRes1.outcome).toBe("accepted");
+
+        // Edit task mid-window to switch signature header from x-event-type -> x-github-event!
+        yield* scheduledTasks.upsert(
+          yield* decodeUpsertInput({
+            id: sigShiftTask.id,
+            title: "Hub Signature Shift Webhook",
+            prompt: "Handle {{body.phase}}",
+            enabled: true,
+            schedule: {
+              type: "webhook",
+              signature: {
+                header: "x-github-event",
+                encoding: "hex",
+                prefix: "sha256=",
+                secret: sigShiftSecret,
+              },
+              dedupe: {
+                coalesceKey: "{{body.group}}",
+                coalesceWindowSeconds: 10,
+              },
+            },
+            projectId: hubProjectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+
+        // Coalesced Delivery 2 wins under the NEW signature header `x-github-event`,
+        // while task_json still holds the OLD snapshot header `x-event-type`.
+        const shiftBody2 = JSON.stringify({ group: "shift-a", phase: "after-edit" });
+        const shiftBytes2 = new TextEncoder().encode(shiftBody2);
+        const shiftSig2 = `sha256=${NodeCrypto.createHmac("sha256", sigShiftSecret).update(shiftBytes2).digest("hex")}`;
+        const shiftRes2 = yield* scheduledTasks.triggerWebhook({
+          hookId: sigShiftTask.id,
+          token: sigShiftToken,
+          method: "POST",
+          path: `/api/hooks/${sigShiftTask.id}`,
+          query: "",
+          headers: {
+            "content-type": "application/json",
+            "x-github-event": shiftSig2,
+            "x-event-type": "old-header-value-should-also-exclude",
+          },
+          body: shiftBytes2,
+          bodyText: shiftBody2,
+        });
+        expect(shiftRes2._tag === "accepted" && shiftRes2.outcome).toBe("coalesced");
+
+        // Now also remove signature completely BEFORE dispatch to verify persisted request.signatureHeaderName still protects!
+        yield* scheduledTasks.upsert(
+          yield* decodeUpsertInput({
+            id: sigShiftTask.id,
+            title: "Hub Signature Shift Webhook",
+            prompt: "Handle {{body.phase}}",
+            enabled: true,
+            schedule: {
+              type: "webhook",
+              dedupe: {
+                coalesceKey: "{{body.group}}",
+                coalesceWindowSeconds: 10,
+              },
+            },
+            projectId: hubProjectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+
+        yield* TestClock.adjust("15 seconds");
+        yield* Queue.take(launches);
+        yield* Queue.take(enqueuedSignals);
+
+        const afterShiftEvents = yield* inbox.listRecent(hubProjectId, 10);
+        const shiftEvent = afterShiftEvents.find(
+          (e) => (e.payload as { taskId?: string }).taskId === sigShiftTask.id,
+        )!;
+        expect(shiftEvent).toBeDefined();
+        const shiftSerialized = JSON.stringify(shiftEvent.payload);
+        expect(shiftSerialized).not.toContain(shiftSig1);
+        expect(shiftSerialized).not.toContain(shiftSig2);
+        expect(shiftSerialized).not.toContain("old-header-value-should-also-exclude");
+        expect((shiftEvent.payload as { signatureVerified?: boolean }).signatureVerified).toBe(
+          true,
+        );
 
         // 6. Non-Hub project webhook -> accepted, zero Project Hub inbox events.
         const nonHubToken = nonHubTask.webhook!.path.split("/").at(-1)!;

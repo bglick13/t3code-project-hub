@@ -2524,6 +2524,8 @@ export const layer = Layer.effect(
                         ...(request.relayDeliveryId === undefined
                           ? {}
                           : { relayDeliveryId: request.relayDeliveryId }),
+                        signatureVerified: signature !== null,
+                        ...(signature === null ? {} : { signatureHeaderName: signature.header }),
                       },
                     ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
                     if (
@@ -2741,6 +2743,7 @@ export const layer = Layer.effect(
                 const frameId = Buffer.from(yield* random.randomBytes(6)).toString("hex");
                 return {
                   task,
+                  currentTask: current,
                   request,
                   taskJson: task === snapshot ? null : yield* encodePendingTask(task),
                   rendered: renderWebhookPrompt(task.prompt, request, frameId),
@@ -2757,7 +2760,7 @@ export const layer = Layer.effect(
                 yield* remove;
                 continue;
               }
-              const { task, request, taskJson, rendered } = prepared.value;
+              const { task, currentTask, request, taskJson, rendered } = prepared.value;
               if (rendered.prompt.trim().length > PROVIDER_SEND_TURN_MAX_INPUT_CHARS) {
                 yield* markDeliveryFailed(entry.delivery_id, PROMPT_TOO_LONG);
                 yield* releaseFailedDelivery(entry.delivery_id);
@@ -2776,8 +2779,21 @@ export const layer = Layer.effect(
                 const effectiveSource =
                   request.source ?? (effectiveRelayDeliveryId === undefined ? "direct" : "relay");
                 const effectiveReceivedAt = request.receivedAt ?? iso(yield* localNow);
-                const taskSignature =
+                const snapshotSignature =
                   task.schedule.type === "webhook" ? task.schedule.signature : null;
+                const currentSignature =
+                  currentTask?.createdAt === task.createdAt &&
+                  currentTask.schedule.type === "webhook"
+                    ? currentTask.schedule.signature
+                    : null;
+                const excludedHeaderNames = [
+                  request.signatureHeaderName,
+                  snapshotSignature?.header,
+                  currentSignature?.header,
+                ].filter((header): header is string => header !== undefined);
+                const signatureHeaderName =
+                  request.signatureHeaderName ?? snapshotSignature?.header;
+                const signatureVerified = request.signatureVerified ?? snapshotSignature !== null;
                 yield* feedHubWebhook({
                   projectId: task.projectId,
                   taskId: task.id,
@@ -2788,8 +2804,9 @@ export const layer = Layer.effect(
                     ? {}
                     : { relayDeliveryId: effectiveRelayDeliveryId }),
                   receivedAt: effectiveReceivedAt,
-                  signatureVerified: taskSignature !== null,
-                  ...(taskSignature === null ? {} : { signatureHeaderName: taskSignature.header }),
+                  signatureVerified,
+                  ...(signatureHeaderName === undefined ? {} : { signatureHeaderName }),
+                  ...(excludedHeaderNames.length === 0 ? {} : { excludedHeaderNames }),
                   request,
                 });
                 if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;
