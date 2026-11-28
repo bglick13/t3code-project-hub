@@ -13577,7 +13577,6 @@
   "d129ac83b0e181d0": "Dreaming automático ocioso",
   "34836f70bd614ef7": "Executar consolidação automaticamente quando o projeto ficar ocioso com eventos suficientes.",
   "e421fe0785bfcdfc": "Modelo de consolidação (opcional)",
-  "c43145481d9bb8a1": "Determinístico (nenhum provedor LLM disponível)",
   "cbf9123a97c8f126": "Janela ociosa (minutos)",
   "7ce5618b496baf0f": "Mínimo de eventos concluídos",
   "0c47f73729a4c075": [
@@ -13697,5 +13696,22 @@
     ") para suas revisões anteriores."
   ],
   "c42833a813c7b094": "Reverter execução Dream",
-  "33adef44f2ae3008": "Automação"
+  "33adef44f2ae3008": "Automação",
+  "1a9ad3248c829caf": "Insira um número inteiro positivo de minutos",
+  "a89383c121d5b87e": "Insira um valor entre 1 e {max} minutos",
+  "e965578ad9c240b4": "Insira um horário válido no formato 24 horas HH:MM (00:00-23:59)",
+  "985dce6dfab1f7a9": "Herdar modelo do Coordinator ({model})",
+  "744896cd5eef85b6": "As horas de início e término devem ser diferentes quando o horário silencioso estiver ativado.",
+  "054ea2d45637a5bf": [
+    "Herdar modelo do Coordinator (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "6184b95b13171ea1": "Diff indisponível (revisão histórica fora da janela obtida).",
+  "582f4a638ff1ca67": "Os eventos com este status estão fora da janela de snapshot recente.",
+  "d01b2c4aaa04b572": "Determinístico (sem LLM)"
 }

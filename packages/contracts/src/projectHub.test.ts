@@ -62,6 +62,35 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(decoded.config?.rotationConfig).toEqual(DEFAULT_PROJECT_HUB_ROTATION_CONFIG);
     expect(decoded.recentDreamRuns).toEqual([]);
     expect(decoded.circuitBreaker).toEqual(DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE);
+    expect(decoded.inboxCounts).toBeUndefined();
+
+    const withCounts = decodeProjectHubSnapshot({
+      projectId: "proj-legacy-109",
+      config: LEGACY_CONFIG_WITHOUT_ROTATION,
+      channels: [],
+      tasks: [],
+      recentPosts: [],
+      memoryFiles: [],
+      artifacts: [],
+      timers: [],
+      outbox: [],
+      recentInbox: [],
+      inboxCounts: {
+        pending: 3,
+        processing: 1,
+        completed: 45,
+        failed: 2,
+        superseded: 0,
+      },
+      revision: 2,
+    });
+    expect(withCounts.inboxCounts).toEqual({
+      pending: 3,
+      processing: 1,
+      completed: 45,
+      failed: 2,
+      superseded: 0,
+    });
   });
 
   it("preserves explicit rotationConfig values when present", () => {

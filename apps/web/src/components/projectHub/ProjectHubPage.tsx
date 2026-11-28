@@ -58,6 +58,10 @@ import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
 import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
 import {
+  isCircuitBreakerActivelyTripped,
+  resolveInboxStatusCounts,
+} from "./projectHubAutomationLogic";
+import {
   PROJECT_HUB_TABS,
   projectHubTabFocusRequestAtom,
   type ProjectHubTab,
@@ -338,8 +342,8 @@ function ProjectHubSplitWorkspace({
     (item) => item.status === "delivered" && item.level === "urgent",
   ).length;
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
-  const pendingInboxCount = snapshot.recentInbox.filter((ev) => ev.status === "pending").length;
-  const circuitBreakerTripped = snapshot.circuitBreaker.tripped;
+  const pendingInboxCount = resolveInboxStatusCounts(snapshot).pending;
+  const circuitBreakerTripped = isCircuitBreakerActivelyTripped(snapshot.circuitBreaker);
 
   const handleWake = async () => {
     setWaking(true);

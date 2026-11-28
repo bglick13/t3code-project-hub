@@ -13584,7 +13584,6 @@
   "d129ac83b0e181d0": "Automatisk vilande Dreaming",
   "34836f70bd614ef7": "Kör konsolidering automatiskt när projektet är inaktivt och tillräckligt många händelser samlats.",
   "e421fe0785bfcdfc": "Konsolideringsmodell (valfritt)",
-  "c43145481d9bb8a1": "Deterministisk (inga LLM-leverantörer tillgängliga)",
   "cbf9123a97c8f126": "Inaktivitetsfönster (minuter)",
   "7ce5618b496baf0f": "Minsta antal slutförda händelser",
   "0c47f73729a4c075": [
@@ -13704,5 +13703,22 @@
     ") till sina tidigare revisioner."
   ],
   "c42833a813c7b094": "Återställ Dream-körning",
-  "33adef44f2ae3008": "Automatisering"
+  "33adef44f2ae3008": "Automatisering",
+  "1a9ad3248c829caf": "Ange ett positivt heltal minuter",
+  "a89383c121d5b87e": "Ange ett värde mellan 1 och {max} minuter",
+  "e965578ad9c240b4": "Ange en giltig 24-timmarstid i formatet HH:MM (00:00–23:59)",
+  "985dce6dfab1f7a9": "Ärv Coordinator-modell ({model})",
+  "744896cd5eef85b6": "Start- och sluttid måste vara olika när tysta timmar är aktiverat.",
+  "054ea2d45637a5bf": [
+    "Ärv Coordinator-modell (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "6184b95b13171ea1": "Diff är inte tillgänglig (historisk revision ligger utanför det hämtade fönstret).",
+  "582f4a638ff1ca67": "Händelser med denna status ligger utanför det senaste ögonblicksbildsfönstret.",
+  "d01b2c4aaa04b572": "Deterministisk (utan LLM)"
 }

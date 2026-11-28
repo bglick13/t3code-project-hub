@@ -1,11 +1,19 @@
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, type ProjectInboxEvent } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  buildValidatedTimerSchedule,
   computeMemoryLineDiff,
   findRevisionContent,
+  formatCoordinatorModelLabel,
   formatHourLabel,
   formatInboxPayloadPreview,
+  isCircuitBreakerActivelyTripped,
+  isQuietHoursRangeValid,
+  MAX_TIMER_MINUTES,
+  resolveDreamRevisionDiff,
+  resolveInboxStatusCounts,
+  totalInboxCount,
 } from "./projectHubAutomationLogic";
 
 describe("projectHubAutomationLogic", () => {
@@ -59,6 +67,284 @@ describe("projectHubAutomationLogic", () => {
     expect(findRevisionContent(revisions, 1, "rev-1")).toBe("before");
     expect(findRevisionContent(revisions, 2)).toBe("after");
     expect(findRevisionContent(revisions, null)).toBeNull();
+  });
+
+  it("marks dream revision diff unavailable when beforeRevision is non-null but missing from fetched history", () => {
+    const projectId = ProjectId.make("proj-1");
+    const historyWindow = [
+      {
+        id: "rev-55",
+        projectId,
+        relPath: "MEMORY.md",
+        revision: 55,
+        content: "# Memory\n- Line 1\n- Line 2",
+        reason: "dream",
+        actorThreadId: null,
+        actorKind: "dream" as const,
+        createdAt: "2026-11-28T05:00:00.000Z",
+      },
+    ];
+
+    // Existing file edited (beforeRevision = 54), but r54 fell outside the fetched 50-row slice.
+    const missingBefore = resolveDreamRevisionDiff(historyWindow, {
+      beforeRevision: 54,
+      beforeRevisionId: "rev-54",
+      afterRevision: 55,
+      revisionId: "rev-55",
+    });
+    expect(missingBefore).toEqual({
+      status: "unavailable",
+      reason: "missing_before",
+    });
+
+    // Newly created file (beforeRevision = null) still renders all lines as added.
+    const createdFile = resolveDreamRevisionDiff(historyWindow, {
+      beforeRevision: null,
+      beforeRevisionId: null,
+      afterRevision: 55,
+      revisionId: "rev-55",
+    });
+    expect(createdFile.status).toBe("ready");
+    if (createdFile.status === "ready") {
+      expect(createdFile.lines.every((line) => line.kind === "added")).toBe(true);
+    }
+
+    // Missing afterRevision also reports unavailable cleanly.
+    const missingAfter = resolveDreamRevisionDiff(historyWindow, {
+      beforeRevision: 1,
+      beforeRevisionId: "rev-1",
+      afterRevision: 2,
+      revisionId: "rev-2",
+    });
+    expect(missingAfter).toEqual({
+      status: "unavailable",
+      reason: "missing_after",
+    });
+  });
+
+  it("strictly validates timer delay/interval minutes and fixed_time schedules", () => {
+    const baseNowMs = Date.parse("2026-11-28T15:00:00.000Z");
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "followup",
+        dreamScheduleKind: "interval",
+        minutesRaw: "",
+        timeOfDayRaw: "09:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "invalid_minutes" });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "interval",
+        dreamScheduleKind: "interval",
+        minutesRaw: "1e2",
+        timeOfDayRaw: "09:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "invalid_minutes" });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "followup",
+        dreamScheduleKind: "interval",
+        minutesRaw: "-5",
+        timeOfDayRaw: "09:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "invalid_minutes" });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "followup",
+        dreamScheduleKind: "interval",
+        minutesRaw: "0",
+        timeOfDayRaw: "09:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "minutes_out_of_range" });
+
+    // Huge delays that could overflow JS Date must fail cleanly rather than throwing RangeError.
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "followup",
+        dreamScheduleKind: "interval",
+        minutesRaw: String(MAX_TIMER_MINUTES + 1),
+        timeOfDayRaw: "09:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "minutes_out_of_range" });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "followup",
+        dreamScheduleKind: "interval",
+        minutesRaw: "999999999999999999999",
+        timeOfDayRaw: "09:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "minutes_out_of_range" });
+
+    // Blank or malformed fixed_time must fail instead of coercing to 09:00.
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "fixed_time",
+        dreamScheduleKind: "fixed_time",
+        minutesRaw: "30",
+        timeOfDayRaw: "",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "invalid_time_of_day" });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "dream",
+        dreamScheduleKind: "fixed_time",
+        minutesRaw: "30",
+        timeOfDayRaw: "   ",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "invalid_time_of_day" });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "fixed_time",
+        dreamScheduleKind: "fixed_time",
+        minutesRaw: "30",
+        timeOfDayRaw: "24:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({ ok: false, error: "invalid_time_of_day" });
+
+    // Valid schedules succeed.
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "followup",
+        dreamScheduleKind: "interval",
+        minutesRaw: "30",
+        timeOfDayRaw: "",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({
+      ok: true,
+      schedule: { type: "once", runAt: "2026-11-28T15:30:00.000Z" },
+    });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "fixed_time",
+        dreamScheduleKind: "fixed_time",
+        minutesRaw: "",
+        timeOfDayRaw: "00:00",
+        nowMs: baseNowMs,
+      }),
+    ).toEqual({
+      ok: true,
+      schedule: { type: "fixed_time", timeOfDay: "00:00" },
+    });
+  });
+
+  it("rejects enabled quiet hours when startHour === endHour and allows valid ranges", () => {
+    expect(isQuietHoursRangeValid(true, 22, 22)).toBe(false);
+    expect(isQuietHoursRangeValid(true, 0, 0)).toBe(false);
+    expect(isQuietHoursRangeValid(true, 22, 7)).toBe(true);
+    expect(isQuietHoursRangeValid(false, 22, 22)).toBe(true);
+  });
+
+  it("treats circuit breaker as healthy once cooldownUntil is in the past", () => {
+    const nowMs = Date.parse("2026-11-28T16:00:00.000Z");
+    expect(
+      isCircuitBreakerActivelyTripped(
+        {
+          wakesInWindow: 20,
+          maxWakesPerHour: 20,
+          tripped: true,
+          cooldownUntil: "2026-11-28T16:05:00.000Z",
+        },
+        nowMs,
+      ),
+    ).toBe(true);
+
+    expect(
+      isCircuitBreakerActivelyTripped(
+        {
+          wakesInWindow: 20,
+          maxWakesPerHour: 20,
+          tripped: true,
+          cooldownUntil: "2026-11-28T16:00:00.000Z",
+        },
+        nowMs,
+      ),
+    ).toBe(false);
+
+    expect(
+      isCircuitBreakerActivelyTripped(
+        {
+          wakesInWindow: 20,
+          maxWakesPerHour: 20,
+          tripped: true,
+          cooldownUntil: "2026-11-28T15:55:00.000Z",
+        },
+        nowMs,
+      ),
+    ).toBe(false);
+  });
+
+  it("formats inherited coordinator model labels using provider display names when available", () => {
+    const selection = {
+      instanceId: ProviderInstanceId.make("codex-default"),
+      model: "gpt-5.4",
+    };
+    expect(
+      formatCoordinatorModelLabel(selection, [
+        { instanceId: "codex-default", displayName: "Codex", driverKind: "codex" },
+      ]),
+    ).toBe("Codex/gpt-5.4");
+    expect(formatCoordinatorModelLabel(selection)).toBe("codex-default/gpt-5.4");
+  });
+
+  it("resolves server inboxCounts when present and falls back to recentInbox for older servers", () => {
+    const projectId = ProjectId.make("proj-1");
+    const sampleEvent: ProjectInboxEvent = {
+      id: "ev-1",
+      projectId,
+      kind: "task_completed",
+      sourceType: "board",
+      sourceId: "task-1",
+      dedupeKey: null,
+      priority: 20,
+      payload: {},
+      status: "pending",
+      coalescedIntoBatchId: null,
+      coordinatorRunId: null,
+      createdAt: "2026-11-28T15:00:00.000Z",
+      processedAt: null,
+    };
+
+    const fromServer = resolveInboxStatusCounts({
+      recentInbox: [sampleEvent],
+      inboxCounts: { pending: 3, processing: 1, completed: 45, failed: 2, superseded: 0 },
+    });
+    expect(fromServer).toEqual({
+      pending: 3,
+      processing: 1,
+      completed: 45,
+      failed: 2,
+      superseded: 0,
+    });
+    expect(totalInboxCount(fromServer)).toBe(51);
+
+    const legacyFallback = resolveInboxStatusCounts({
+      recentInbox: [sampleEvent],
+    });
+    expect(legacyFallback).toEqual({
+      pending: 1,
+      processing: 0,
+      completed: 0,
+      failed: 0,
+      superseded: 0,
+    });
   });
 
   it("formats quiet-hours labels and inbox payloads safely", () => {

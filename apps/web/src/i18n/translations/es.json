@@ -13572,7 +13572,6 @@
   "d129ac83b0e181d0": "Dreaming automático en inactividad",
   "34836f70bd614ef7": "Ejecutar la consolidación automáticamente cuando el proyecto esté inactivo y se acumulen suficientes eventos.",
   "e421fe0785bfcdfc": "Modelo de consolidación (opcional)",
-  "c43145481d9bb8a1": "Determinista (sin proveedores LLM disponibles)",
   "cbf9123a97c8f126": "Ventana de inactividad (minutos)",
   "7ce5618b496baf0f": "Eventos completados mínimos",
   "0c47f73729a4c075": [
@@ -13692,5 +13691,22 @@
     ") a sus revisiones anteriores."
   ],
   "c42833a813c7b094": "Revertir ejecución Dream",
-  "33adef44f2ae3008": "Automatización"
+  "33adef44f2ae3008": "Automatización",
+  "1a9ad3248c829caf": "Introduce un número entero positivo de minutos",
+  "a89383c121d5b87e": "Introduce un valor entre 1 y {max} minutos",
+  "e965578ad9c240b4": "Introduce una hora válida en formato de 24 horas HH:MM (00:00-23:59)",
+  "985dce6dfab1f7a9": "Heredar modelo del Coordinator ({model})",
+  "744896cd5eef85b6": "Las horas de inicio y fin deben ser distintas cuando las horas de silencio están activadas.",
+  "054ea2d45637a5bf": [
+    "Heredar modelo del Coordinator (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "6184b95b13171ea1": "Diff no disponible (la revisión histórica está fuera de la ventana obtenida).",
+  "582f4a638ff1ca67": "Los eventos con este estado están fuera de la ventana de instantánea reciente.",
+  "d01b2c4aaa04b572": "Determinista (sin LLM)"
 }

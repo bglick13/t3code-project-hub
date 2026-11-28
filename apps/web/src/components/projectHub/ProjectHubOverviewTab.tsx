@@ -49,6 +49,7 @@ import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
+import { resolveInboxStatusCounts } from "./projectHubAutomationLogic";
 import {
   formatHubTimestamp,
   formatTimerSchedule,
@@ -170,7 +171,7 @@ export function ProjectHubOverviewTab({
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
   const blockedTaskCount = snapshot.tasks.filter((task) => task.status === "blocked").length;
-  const pendingInboxCount = snapshot.recentInbox.filter((ev) => ev.status === "pending").length;
+  const pendingInboxCount = resolveInboxStatusCounts(snapshot).pending;
   const memoryFileCount = snapshot.memoryFiles.length;
   const activeArtifactCount = snapshot.artifacts.filter((a) => a.archivedAt === null).length;
 

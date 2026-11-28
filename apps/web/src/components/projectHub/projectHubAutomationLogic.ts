@@ -1,10 +1,39 @@
-import type { ProjectMemoryRevision } from "@t3tools/contracts";
+import type {
+  ModelSelection,
+  ProjectDreamRunRevision,
+  ProjectHubCircuitBreakerState,
+  ProjectHubSnapshot,
+  ProjectHubTimerKind,
+  ProjectHubTimerSchedule,
+  ProjectInboxStatusCounts,
+  ProjectMemoryRevision,
+} from "@t3tools/contracts";
 
 export interface MemoryDiffLine {
   readonly id: string;
   readonly kind: "context" | "added" | "removed";
   readonly text: string;
 }
+
+export type DreamRevisionDiffResolution =
+  | { readonly status: "ready"; readonly lines: ReadonlyArray<MemoryDiffLine> }
+  | {
+      readonly status: "unavailable";
+      readonly reason: "missing_history" | "missing_after" | "missing_before";
+    };
+
+export const MAX_TIMER_MINUTES = 525_600;
+const STRICT_POSITIVE_INT_PATTERN = /^\d+$/;
+const FIXED_TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
+
+export type TimerScheduleValidationError =
+  | "invalid_minutes"
+  | "minutes_out_of_range"
+  | "invalid_time_of_day";
+
+export type TimerScheduleBuildResult =
+  | { readonly ok: true; readonly schedule: ProjectHubTimerSchedule }
+  | { readonly ok: false; readonly error: TimerScheduleValidationError };
 
 const MAX_LCS_CELLS = 160_000;
 
@@ -134,6 +163,165 @@ export function findRevisionContent(
   if (targetRevision === null) return null;
   const byNumber = revisions.find((rev) => rev.revision === targetRevision);
   return byNumber !== undefined ? byNumber.content : null;
+}
+
+export function resolveDreamRevisionDiff(
+  history: ReadonlyArray<ProjectMemoryRevision> | undefined,
+  revision: Pick<
+    ProjectDreamRunRevision,
+    "beforeRevision" | "beforeRevisionId" | "afterRevision" | "revisionId"
+  >,
+): DreamRevisionDiffResolution {
+  if (history === undefined) {
+    return { status: "unavailable", reason: "missing_history" };
+  }
+  const afterContent = findRevisionContent(history, revision.afterRevision, revision.revisionId);
+  if (afterContent === null) {
+    return { status: "unavailable", reason: "missing_after" };
+  }
+  if (revision.beforeRevision === null) {
+    return {
+      status: "ready",
+      lines: computeMemoryLineDiff(null, afterContent),
+    };
+  }
+  const beforeContent = findRevisionContent(
+    history,
+    revision.beforeRevision,
+    revision.beforeRevisionId,
+  );
+  if (beforeContent === null) {
+    return { status: "unavailable", reason: "missing_before" };
+  }
+  return {
+    status: "ready",
+    lines: computeMemoryLineDiff(beforeContent, afterContent),
+  };
+}
+
+export function formatCoordinatorModelLabel(
+  coordinatorModelSelection: ModelSelection,
+  providerEntries?: ReadonlyArray<{
+    readonly instanceId: string;
+    readonly displayName?: string | undefined;
+    readonly driverKind?: string | undefined;
+  }>,
+): string {
+  const entry = providerEntries?.find(
+    (candidate) => candidate.instanceId === coordinatorModelSelection.instanceId,
+  );
+  const providerLabel =
+    entry?.displayName ?? entry?.driverKind ?? coordinatorModelSelection.instanceId;
+  return `${providerLabel}/${coordinatorModelSelection.model}`;
+}
+
+export function isCircuitBreakerActivelyTripped(
+  breaker: ProjectHubCircuitBreakerState,
+  nowMs: number = Date.now(),
+): boolean {
+  if (!breaker.tripped) return false;
+  if (breaker.cooldownUntil === null) return true;
+  const cooldownMs = Date.parse(breaker.cooldownUntil);
+  if (!Number.isFinite(cooldownMs)) return true;
+  return cooldownMs > nowMs;
+}
+
+export function isQuietHoursRangeValid(
+  enabled: boolean,
+  startHour: number,
+  endHour: number,
+): boolean {
+  if (!enabled) return true;
+  return startHour !== endHour;
+}
+
+function parseTimerMinutes(
+  raw: string,
+):
+  | { readonly ok: true; readonly minutes: number }
+  | { readonly ok: false; readonly error: "invalid_minutes" | "minutes_out_of_range" } {
+  const trimmed = raw.trim();
+  if (!STRICT_POSITIVE_INT_PATTERN.test(trimmed)) {
+    return { ok: false, error: "invalid_minutes" };
+  }
+  const parsed = Number(trimmed);
+  if (!Number.isSafeInteger(parsed) || parsed < 1 || parsed > MAX_TIMER_MINUTES) {
+    return { ok: false, error: "minutes_out_of_range" };
+  }
+  return { ok: true, minutes: parsed };
+}
+
+export function buildValidatedTimerSchedule(input: {
+  readonly kind: ProjectHubTimerKind;
+  readonly dreamScheduleKind: "interval" | "fixed_time";
+  readonly minutesRaw: string;
+  readonly timeOfDayRaw: string;
+  readonly nowMs?: number;
+}): TimerScheduleBuildResult {
+  const usesFixedTime =
+    input.kind === "fixed_time" ||
+    (input.kind === "dream" && input.dreamScheduleKind === "fixed_time");
+  if (usesFixedTime) {
+    const trimmed = input.timeOfDayRaw.trim();
+    if (!FIXED_TIME_OF_DAY_PATTERN.test(trimmed)) {
+      return { ok: false, error: "invalid_time_of_day" };
+    }
+    return {
+      ok: true,
+      schedule: {
+        type: "fixed_time",
+        timeOfDay: trimmed,
+      },
+    };
+  }
+
+  const minutesResult = parseTimerMinutes(input.minutesRaw);
+  if (!minutesResult.ok) {
+    return minutesResult;
+  }
+
+  const everyMs = minutesResult.minutes * 60_000;
+  if (input.kind === "followup") {
+    const nowMs = input.nowMs ?? Date.now();
+    return {
+      ok: true,
+      schedule: {
+        type: "once",
+        runAt: new Date(nowMs + everyMs).toISOString(),
+      },
+    };
+  }
+
+  return {
+    ok: true,
+    schedule: {
+      type: "interval",
+      everyMs,
+    },
+  };
+}
+
+export function resolveInboxStatusCounts(
+  snapshot: Pick<ProjectHubSnapshot, "recentInbox" | "inboxCounts">,
+): ProjectInboxStatusCounts {
+  if (snapshot.inboxCounts !== undefined) {
+    return snapshot.inboxCounts;
+  }
+  const counts = {
+    pending: 0,
+    processing: 0,
+    completed: 0,
+    failed: 0,
+    superseded: 0,
+  };
+  for (const event of snapshot.recentInbox) {
+    counts[event.status] += 1;
+  }
+  return counts;
+}
+
+export function totalInboxCount(counts: ProjectInboxStatusCounts): number {
+  return counts.pending + counts.processing + counts.completed + counts.failed + counts.superseded;
 }
 
 export function formatHourLabel(hour: number): string {

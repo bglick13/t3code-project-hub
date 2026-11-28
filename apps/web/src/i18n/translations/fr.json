@@ -13577,7 +13577,6 @@
   "d129ac83b0e181d0": "Dreaming automatique en inactivité",
   "34836f70bd614ef7": "Lancer automatiquement la consolidation lorsque le projet est inactif avec suffisamment d'événements.",
   "e421fe0785bfcdfc": "Modèle de consolidation (optionnel)",
-  "c43145481d9bb8a1": "Déterministe (aucun fournisseur LLM disponible)",
   "cbf9123a97c8f126": "Fenêtre d'inactivité (minutes)",
   "7ce5618b496baf0f": "Nombre minimal d'événements terminés",
   "0c47f73729a4c075": [
@@ -13697,5 +13696,22 @@
     ") à leurs révisions précédentes."
   ],
   "c42833a813c7b094": "Annuler l'exécution Dream",
-  "33adef44f2ae3008": "Automatisation"
+  "33adef44f2ae3008": "Automatisation",
+  "1a9ad3248c829caf": "Saisissez un nombre entier positif de minutes",
+  "a89383c121d5b87e": "Saisissez une valeur comprise entre 1 et {max} minutes",
+  "e965578ad9c240b4": "Saisissez une heure valide au format 24 heures HH:MM (00:00-23:59)",
+  "985dce6dfab1f7a9": "Hériter du modèle du Coordinator ({model})",
+  "744896cd5eef85b6": "Les heures de début et de fin doivent être différentes lorsque les heures calmes sont activées.",
+  "054ea2d45637a5bf": [
+    "Hériter du modèle du Coordinator (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "6184b95b13171ea1": "Diff indisponible (révision historique hors de la fenêtre récupérée).",
+  "582f4a638ff1ca67": "Les événements ayant ce statut se trouvent hors de la fenêtre d'instantané récente.",
+  "d01b2c4aaa04b572": "Déterministe (sans LLM)"
 }

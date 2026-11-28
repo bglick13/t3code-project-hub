@@ -4,6 +4,7 @@ import {
   type ProjectInboxEventKind,
   type ProjectInboxEventSourceType,
   type ProjectInboxEventStatus,
+  type ProjectInboxStatusCounts,
   type RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -177,6 +178,13 @@ export class ProjectInboxService extends Context.Service<
       projectId: ProjectId,
       limit?: number,
     ) => Effect.Effect<ReadonlyArray<ProjectInboxEvent>, ProjectHubStorageError>;
+    readonly listForSnapshot: (
+      projectId: ProjectId,
+      limit?: number,
+    ) => Effect.Effect<ReadonlyArray<ProjectInboxEvent>, ProjectHubStorageError>;
+    readonly countByStatus: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectInboxStatusCounts, ProjectHubStorageError>;
     readonly countPending: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
     readonly listProjectsWithPending: () => Effect.Effect<
       ReadonlyArray<ProjectId>,
@@ -663,6 +671,61 @@ const make = Effect.gen(function* () {
       ),
     );
     return rows.map(decodeRow);
+  });
+
+  // Prioritize active processing/pending events before recent terminal history so high-volume
+  // completed audit events cannot evict pending backlog from bounded UI snapshots.
+  const listForSnapshot: ProjectInboxService["Service"]["listForSnapshot"] = Effect.fn(
+    "ProjectInboxService.listForSnapshot",
+  )(function* (projectId, limit = 40) {
+    const safeLimit = Math.max(1, Math.min(limit, 200));
+    const rows = yield* db.sql<InboxRow>`
+      SELECT * FROM hub_inbox_events
+      WHERE project_id = ${projectId}
+        AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+      ORDER BY
+        CASE status WHEN 'processing' THEN 0 WHEN 'pending' THEN 1 ELSE 2 END ASC,
+        CASE WHEN status IN ('processing', 'pending') THEN priority ELSE 0 END ASC,
+        created_at DESC,
+        rowid DESC
+      LIMIT ${safeLimit}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.listForSnapshot", cause }),
+      ),
+    );
+    return rows.map(decodeRow);
+  });
+
+  const countByStatus: ProjectInboxService["Service"]["countByStatus"] = Effect.fn(
+    "ProjectInboxService.countByStatus",
+  )(function* (projectId) {
+    const rows = yield* db.sql<{
+      readonly status: ProjectInboxEventStatus;
+      readonly count: number;
+    }>`
+      SELECT status, COUNT(*) AS count FROM hub_inbox_events
+      WHERE project_id = ${projectId}
+        AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+      GROUP BY status
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.countByStatus", cause }),
+      ),
+    );
+    const counts = {
+      pending: 0,
+      processing: 0,
+      completed: 0,
+      failed: 0,
+      superseded: 0,
+    };
+    for (const row of rows) {
+      if (row.status in counts) {
+        counts[row.status] = Number(row.count);
+      }
+    }
+    return counts;
   });
 
   const countPending: ProjectInboxService["Service"]["countPending"] = Effect.fn(
@@ -1285,6 +1348,8 @@ const make = Effect.gen(function* () {
     recordTrackState,
     recordAuditEvent,
     listRecent,
+    listForSnapshot,
+    countByStatus,
     countPending,
     listProjectsWithPending,
     listProjectsWithProcessingBatches,

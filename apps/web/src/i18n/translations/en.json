@@ -13585,7 +13585,6 @@
   "d129ac83b0e181d0": "Automatic idle dreaming",
   "34836f70bd614ef7": "Run consolidation automatically when the project is idle and enough events have accumulated.",
   "e421fe0785bfcdfc": "Consolidation model (optional)",
-  "c43145481d9bb8a1": "Deterministic (no LLM providers available)",
   "cbf9123a97c8f126": "Idle window (minutes)",
   "7ce5618b496baf0f": "Minimum completed events",
   "0c47f73729a4c075": [
@@ -13705,5 +13704,22 @@
     ") to their pre-dream revisions."
   ],
   "c42833a813c7b094": "Revert Dream Run",
-  "33adef44f2ae3008": "Automation"
+  "33adef44f2ae3008": "Automation",
+  "1a9ad3248c829caf": "Enter a positive whole number of minutes",
+  "a89383c121d5b87e": "Enter a value between 1 and {max} minutes",
+  "e965578ad9c240b4": "Enter a valid 24-hour time in HH:MM format (00:00-23:59)",
+  "985dce6dfab1f7a9": "Inherit Coordinator model ({model})",
+  "744896cd5eef85b6": "Start and end hours must be different when quiet hours are enabled.",
+  "054ea2d45637a5bf": [
+    "Inherit Coordinator model (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "6184b95b13171ea1": "Diff unavailable (historical revision outside fetched window).",
+  "582f4a638ff1ca67": "Events with this status are outside the recent snapshot window.",
+  "d01b2c4aaa04b572": "Deterministic (no LLM)"
 }
