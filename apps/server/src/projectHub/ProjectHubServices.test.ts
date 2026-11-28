@@ -52,6 +52,7 @@ import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
+import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
@@ -2365,6 +2366,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -2372,7 +2377,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         return ProjectHubRuntime.layer.pipe(
           Layer.provide(makeDispatcher()),
@@ -2588,6 +2593,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -2595,7 +2604,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         return ProjectHubRuntime.layer.pipe(
           Layer.provide(makeDispatcher()),
@@ -2871,6 +2880,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -2878,7 +2891,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         return ProjectHubRuntime.layer.pipe(
           Layer.provide(makeDispatcher()),
@@ -3086,6 +3099,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3093,7 +3110,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
           wakeCoordinator: ({ prompt }) =>
@@ -3397,6 +3414,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3404,7 +3425,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
           wakeCoordinator: ({ prompt }) =>
@@ -3622,6 +3643,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3629,7 +3654,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
         const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
           wakeCoordinator: ({ prompt }) =>
@@ -3891,6 +3916,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3898,7 +3927,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
         const threadManagementLayer = Layer.succeed(
@@ -4216,6 +4245,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -4223,7 +4256,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
         const threadManagementLayer = Layer.succeed(
@@ -4554,6 +4587,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -4561,7 +4598,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
         const threadManagementLayer = Layer.succeed(
@@ -5120,6 +5157,10 @@ it.effect(
         ProjectOutboxService.layer,
         ProjectHubTransferService.layer,
       ).pipe(Layer.provideMerge(feedersLayer));
+      const dream = ProjectDreamService.layer.pipe(
+        Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+        Layer.provideMerge(core),
+      );
       const contextAndRotation = Layer.mergeAll(
         ProjectContextBuilder.layer,
         ProjectCoordinatorRotationService.layer.pipe(
@@ -5127,7 +5168,7 @@ it.effect(
             ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
           ),
         ),
-      ).pipe(Layer.provideMerge(core));
+      ).pipe(Layer.provideMerge(dream));
       const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
       const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
@@ -5317,6 +5358,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -5324,7 +5369,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
         const threadManagementLayer = Layer.succeed(
@@ -5669,6 +5714,10 @@ it.effect(
         ProjectOutboxService.layer,
         ProjectHubTransferService.layer,
       ).pipe(Layer.provideMerge(feedersLayer));
+      const dream = ProjectDreamService.layer.pipe(
+        Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+        Layer.provideMerge(core),
+      );
       const contextAndRotation = Layer.mergeAll(
         ProjectContextBuilder.layer,
         ProjectCoordinatorRotationService.layer.pipe(
@@ -5676,7 +5725,7 @@ it.effect(
             ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
           ),
         ),
-      ).pipe(Layer.provideMerge(core));
+      ).pipe(Layer.provideMerge(dream));
       const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
       const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {
@@ -5919,6 +5968,10 @@ it.effect(
           ProjectOutboxService.layer,
           ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(feedersLayer));
+        const dream = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -5926,7 +5979,7 @@ it.effect(
               ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
             ),
           ),
-        ).pipe(Layer.provideMerge(core));
+        ).pipe(Layer.provideMerge(dream));
         const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
         const threadManagementLayer = Layer.succeed(
@@ -6237,6 +6290,10 @@ it.effect(
         ProjectOutboxService.layer,
         ProjectHubTransferService.layer,
       ).pipe(Layer.provideMerge(feedersLayer));
+      const dream = ProjectDreamService.layer.pipe(
+        Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+        Layer.provideMerge(core),
+      );
       const contextAndRotation = Layer.mergeAll(
         ProjectContextBuilder.layer,
         ProjectCoordinatorRotationService.layer.pipe(
@@ -6244,7 +6301,7 @@ it.effect(
             ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
           ),
         ),
-      ).pipe(Layer.provideMerge(core));
+      ).pipe(Layer.provideMerge(dream));
       const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
       const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
@@ -6478,6 +6535,10 @@ it.effect(
         ProjectOutboxService.layer,
         ProjectHubTransferService.layer,
       ).pipe(Layer.provideMerge(feedersLayer));
+      const dream = ProjectDreamService.layer.pipe(
+        Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+        Layer.provideMerge(core),
+      );
       const contextAndRotation = Layer.mergeAll(
         ProjectContextBuilder.layer,
         ProjectCoordinatorRotationService.layer.pipe(
@@ -6485,7 +6546,7 @@ it.effect(
             ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
           ),
         ),
-      ).pipe(Layer.provideMerge(core));
+      ).pipe(Layer.provideMerge(dream));
       const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
 
       const threadManagementLayer = Layer.succeed(ThreadManagementService.ThreadManagementService, {

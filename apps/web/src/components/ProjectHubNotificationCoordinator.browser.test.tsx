@@ -594,6 +594,7 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
     timers: [],
     outbox: [],
     recentInbox: [],
+    recentDreamRuns: [],
     revision: 1,
   };
   stack.defer(() => {
