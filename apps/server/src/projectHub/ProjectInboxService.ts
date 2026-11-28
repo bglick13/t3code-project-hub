@@ -678,6 +678,13 @@ const make = Effect.gen(function* () {
           ),
         );
     }
+    if (!requeue && omittedEventIds.length > 0) {
+      // Priority > 10 avoids interrupting an active scheduled drain while ensuring follow-up drains run.
+      yield* PubSub.publish(enqueuedPubSub, {
+        projectId,
+        priority: 50,
+      });
+    }
     yield* configService.notifyChange({ projectId, area: "inbox" });
   });
 

@@ -2795,22 +2795,56 @@ export const layer = Layer.effect(
                       .filter((header) => header !== ""),
                   ),
                 ];
+                const signatureHeaderName =
+                  request.signatureHeaderName ?? snapshotSignature?.header;
+                const signatureVerified = request.signatureVerified ?? snapshotSignature !== null;
+                const isHubFeedEnabled =
+                  Option.isSome(projectHubFeeders) &&
+                  (yield* Effect.sync(() =>
+                    projectHubFeeders.value.isEnabledFast(task.projectId),
+                  ).pipe(
+                    Effect.catchCause((cause) =>
+                      Cause.hasInterruptsOnly(cause)
+                        ? Effect.interrupt
+                        : Effect.logWarning("ProjectHub event feeder failed", {
+                            projectId: task.projectId,
+                            cause,
+                          }).pipe(Effect.as(false)),
+                    ),
+                  ));
+                const persistedDedupeKey = request.hubEventDedupeKey?.trim();
+                const hubEventDedupeKey =
+                  persistedDedupeKey !== undefined && persistedDedupeKey !== ""
+                    ? persistedDedupeKey
+                    : isHubFeedEnabled
+                      ? yield* ProjectHubEventFeeders.deriveWebhookDedupeKey({
+                          taskId: task.id,
+                          deliveryId: effectiveDeliveryId,
+                          ...(effectiveRelayDeliveryId === undefined
+                            ? {}
+                            : { relayDeliveryId: effectiveRelayDeliveryId }),
+                          ...(signatureHeaderName === undefined ? {} : { signatureHeaderName }),
+                          ...(excludedHeaderNames.length === 0 ? {} : { excludedHeaderNames }),
+                          headers: request.headers,
+                        }).pipe(Effect.provideService(Digest.Digest, digest))
+                      : undefined;
                 const persistedExclusions = request.excludedHeaderNames ?? [];
                 const exclusionsChanged =
                   excludedHeaderNames.length !== persistedExclusions.length ||
                   excludedHeaderNames.some(
                     (header, index) => persistedExclusions[index] !== header,
                   );
-                if (exclusionsChanged) {
+                const dedupeKeyChanged =
+                  hubEventDedupeKey !== undefined &&
+                  request.hubEventDedupeKey !== hubEventDedupeKey;
+                if (exclusionsChanged || dedupeKeyChanged) {
                   const updatedRequestJson = yield* encodePendingRequest({
                     ...request,
-                    excludedHeaderNames,
+                    ...(excludedHeaderNames.length === 0 ? {} : { excludedHeaderNames }),
+                    ...(hubEventDedupeKey === undefined ? {} : { hubEventDedupeKey }),
                   }).pipe(Effect.mapError(dedupeError));
                   yield* sql`UPDATE scheduled_task_webhook_pending SET request_json = ${updatedRequestJson} WHERE delivery_id = ${entry.delivery_id}`;
                 }
-                const signatureHeaderName =
-                  request.signatureHeaderName ?? snapshotSignature?.header;
-                const signatureVerified = request.signatureVerified ?? snapshotSignature !== null;
                 yield* feedHubWebhook({
                   projectId: task.projectId,
                   taskId: task.id,
@@ -2824,6 +2858,9 @@ export const layer = Layer.effect(
                   signatureVerified,
                   ...(signatureHeaderName === undefined ? {} : { signatureHeaderName }),
                   ...(excludedHeaderNames.length === 0 ? {} : { excludedHeaderNames }),
+                  ...(hubEventDedupeKey === undefined
+                    ? {}
+                    : { dedupeKeyOverride: hubEventDedupeKey }),
                   request,
                 });
                 if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;

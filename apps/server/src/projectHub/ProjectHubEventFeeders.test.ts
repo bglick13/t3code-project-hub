@@ -2221,6 +2221,148 @@ it.effect(
         expect(legacyEvent).toBeDefined();
         expect(JSON.stringify(legacyEvent.payload)).not.toContain("legacy-live-sig-secret-value");
 
+        // 4. First feed derives dedupe key from `x-github-delivery` and persists `hubEventDedupeKey`.
+        //    When live signature header later changes to `x-github-delivery` before recovery,
+        //    recovery excludes that header from payload and reuses the exact persisted dedupe key.
+        const dedupeStableTaskId = ScheduledTaskId.make("scheduled-task:hub-dedupe-stable");
+        const dedupeStableBody = JSON.stringify({ group: "stable-1", action: "published" });
+        const dedupeStableBytes = new TextEncoder().encode(dedupeStableBody);
+        const dedupeCrashEntered = yield* Deferred.make<void>();
+        const dedupeStartIndex = observedWebhookFeeds.length;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+            const { task } = yield* scheduledTasks.upsert(
+              yield* decodeUpsertInput({
+                id: dedupeStableTaskId,
+                title: "Dedupe Identity Stable Hook",
+                prompt: "Stable prompt {{body.action}}",
+                enabled: true,
+                schedule: {
+                  type: "webhook",
+                  dedupe: {
+                    coalesceKey: "{{body.group}}",
+                    coalesceWindowSeconds: 10,
+                  },
+                },
+                projectId,
+                workspaceStrategy: { type: "root" },
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            );
+            const token = task.webhook!.path.split("/").at(-1)!;
+            const accepted = yield* scheduledTasks.triggerWebhook({
+              hookId: task.id,
+              token,
+              method: "POST",
+              path: `/api/hooks/${task.id}`,
+              query: "",
+              headers: {
+                "content-type": "application/json",
+                "x-github-delivery": "orig-gh-delivery-id-777",
+                "x-event-type": "release",
+              },
+              body: dedupeStableBytes,
+              bodyText: dedupeStableBody,
+            });
+            expect(accepted._tag === "accepted" && accepted.outcome).toBe("accepted");
+
+            yield* TestClock.adjust("15 seconds");
+            yield* Deferred.await(dedupeCrashEntered);
+            const firstFeed = yield* Queue.take(feedObserved);
+            expect(firstFeed.enqueued).toBe(true);
+            expect(firstFeed.dedupeKey).toMatch(
+              new RegExp(`^webhook:${dedupeStableTaskId}:event:[0-9a-f]{24}$`),
+            );
+          }).pipe(
+            Effect.provide(
+              makeScheduledTaskInstance(() =>
+                Deferred.succeed(dedupeCrashEntered, undefined).pipe(Effect.andThen(Effect.never)),
+              ),
+            ),
+          ),
+        );
+
+        const stableRunningRows = yield* sql<{ state: string; request_json: string }>`
+          SELECT state, request_json FROM scheduled_task_webhook_pending WHERE task_id = ${dedupeStableTaskId}
+        `;
+        expect(stableRunningRows).toHaveLength(1);
+        expect(stableRunningRows[0]?.state).toBe("running");
+        const persistedHubDedupeKey = JSON.parse(
+          stableRunningRows[0]!.request_json,
+        ).hubEventDedupeKey;
+        expect(persistedHubDedupeKey).toBe(
+          observedWebhookFeeds[dedupeStartIndex]!.result.dedupeKey,
+        );
+
+        const dedupeRecoveredLaunches =
+          yield* Queue.unbounded<ThreadLaunchService.ThreadLaunchInput>();
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+            // Change live task's signature header to `x-github-delivery` (which supplied the
+            // original delivery ID on first feed) before crash recovery runs.
+            yield* scheduledTasks.upsert(
+              yield* decodeUpsertInput({
+                id: dedupeStableTaskId,
+                title: "Dedupe Identity Stable Hook",
+                prompt: "Stable prompt {{body.action}}",
+                enabled: true,
+                schedule: {
+                  type: "webhook",
+                  signature: {
+                    header: "x-github-delivery",
+                    encoding: "hex",
+                    prefix: "sha256=",
+                    secret: sigSecret,
+                  },
+                  dedupe: {
+                    coalesceKey: "{{body.group}}",
+                    coalesceWindowSeconds: 10,
+                  },
+                },
+                projectId,
+                workspaceStrategy: { type: "root" },
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            );
+
+            yield* TestClock.adjust("5 seconds");
+            yield* Queue.take(dedupeRecoveredLaunches);
+            const recoveredFeed = yield* Queue.take(feedObserved);
+            expect(recoveredFeed).toMatchObject({
+              enqueued: false,
+              reason: "deduplicated",
+              dedupeKey: persistedHubDedupeKey,
+            });
+            const recoveryCall = observedWebhookFeeds[dedupeStartIndex + 1]!;
+            expect(recoveryCall.input.excludedHeaderNames).toContain("x-github-delivery");
+            expect(recoveryCall.input.dedupeKeyOverride).toBe(persistedHubDedupeKey);
+          }).pipe(
+            Effect.provide(
+              makeScheduledTaskInstance((input) =>
+                Queue.offer(dedupeRecoveredLaunches, input).pipe(
+                  Effect.as({ threadId: ThreadId.make("thread-dedupe-stable-1"), resumed: false }),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        const stableInboxEvents = (yield* inbox.listRecent(projectId, 20)).filter(
+          (e) => (e.payload as { taskId?: string }).taskId === dedupeStableTaskId,
+        );
+        expect(stableInboxEvents).toHaveLength(1);
+        expect(stableInboxEvents[0]!.dedupeKey).toBe(persistedHubDedupeKey);
+        expect(JSON.stringify(stableInboxEvents[0]!.payload)).not.toContain(
+          "orig-gh-delivery-id-777",
+        );
+
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(baseLayer));
     }),
@@ -2441,8 +2583,12 @@ it.effect(
         const outbox = yield* ProjectOutboxService.ProjectOutboxService;
         const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
 
-        // 1. Dispatch failure on oversized batch marks ONLY includedEventIds as `failed`
-        //    and returns omittedEventIds back to `pending` (`coalescedIntoBatchId === null`).
+        // Start runtime so all drain behaviors run automatically via the runtime loop.
+        yield* runtime.start();
+
+        // 1. Dispatch failure on oversized batch marks ONLY includedEventIds as `failed`,
+        //    returns omittedEventIds back to `pending` (`coalescedIntoBatchId === null`),
+        //    and AUTOMATICALLY schedules a follow-up runtime drain (no manual drain call needed!).
         const failProjectId = ProjectId.make("proj-overflow-fail");
         yield* hub.enable({
           projectId: failProjectId,
@@ -2452,7 +2598,27 @@ it.effect(
         yield* config.updateExisting({
           projectId: failProjectId,
           coordinatorThreadId: ThreadId.make("thread-coord-overflow-fail"),
+          inboxCoalesceMs: 1_000,
         });
+
+        let failAttemptCount = 0;
+        const firstOverflowWakeFailed = yield* Deferred.make<void>();
+        const overflowFollowUpPrompts = yield* Queue.unbounded<string>();
+        const recoveredPrompts: Array<string> = [];
+        wakeBehavior = ({ prompt }) =>
+          Effect.gen(function* () {
+            failAttemptCount += 1;
+            if (failAttemptCount === 1) {
+              yield* Deferred.succeed(firstOverflowWakeFailed, undefined);
+              return yield* new ProjectHubStorageError({
+                operation: "coordinator.wake",
+                cause: new Error("coordinator unavailable"),
+              });
+            }
+            recoveredPrompts.push(prompt);
+            yield* Queue.offer(overflowFollowUpPrompts, prompt);
+            return { runId: RunId.make(`run-recover-${recoveredPrompts.length}`) };
+          });
 
         for (let i = 0; i < 30; i += 1) {
           yield* inbox.enqueue({
@@ -2465,14 +2631,10 @@ it.effect(
           });
         }
 
-        wakeBehavior = () =>
-          Effect.fail(
-            new ProjectHubStorageError({
-              operation: "coordinator.wake",
-              cause: new Error("coordinator unavailable"),
-            }),
-          );
-        expect(yield* runtime.drainProjectNow(failProjectId)).toBe(false);
+        // First automatic runtime drain fails after 1s coalesce delay.
+        yield* TestClock.adjust("1 seconds");
+        yield* Deferred.await(firstOverflowWakeFailed);
+        yield* Effect.yieldNow;
 
         const afterFailedBatch = yield* inbox.listRecent(failProjectId, 50);
         const failedEvents = afterFailedBatch.filter((e) => e.status === "failed");
@@ -2484,26 +2646,74 @@ it.effect(
         expect(failedEvents.length + pendingEvents.length).toBe(30);
         expect(pendingEvents.every((e) => e.coalescedIntoBatchId === null)).toBe(true);
 
-        // Once coordinator recovers, the returned omitted rows drain cleanly!
-        const recoveredPrompts: Array<string> = [];
-        wakeBehavior = ({ prompt }) =>
-          Effect.sync(() => {
-            recoveredPrompts.push(prompt);
-            return { runId: RunId.make(`run-recover-${recoveredPrompts.length}`) };
-          });
-        let drains = 0;
-        while ((yield* inbox.countPending(failProjectId)) > 0 && drains < 10) {
-          expect(yield* runtime.drainProjectNow(failProjectId)).toBe(true);
-          drains += 1;
-        }
+        // With NO manual drainProjectNow() and NO new enqueue, advancing the clock lets the
+        // runtime's automatic follow-up drain process every requeued omitted row!
+        yield* TestClock.adjust("1 seconds");
+        yield* Queue.take(overflowFollowUpPrompts);
+        yield* Effect.yieldNow;
         expect(yield* inbox.countPending(failProjectId)).toBe(0);
+        expect(recoveredPrompts.length).toBeGreaterThan(0);
         const allRecoveredText = recoveredPrompts.join("\n");
         for (const omitted of pendingEvents) {
           expect(allRecoveredText).toContain(`source=timer:${omitted.sourceId},`);
         }
 
-        // Start runtime for active drain & circuit breaker tests.
-        yield* runtime.start();
+        // Consecutive wake failures are bounded by the hourly circuit breaker (never spin infinitely).
+        const failBreakerProjectId = ProjectId.make("proj-fail-breaker");
+        yield* hub.enable({
+          projectId: failBreakerProjectId,
+          goal: "Bound consecutive failed wakes with circuit breaker",
+          createCoordinatorThread: false,
+        });
+        yield* config.updateExisting({
+          projectId: failBreakerProjectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-fail-breaker"),
+          inboxCoalesceMs: 1_000,
+        });
+
+        let consecutiveFailureCalls = 0;
+        wakeBehavior = () =>
+          Effect.sync(() => {
+            consecutiveFailureCalls += 1;
+          }).pipe(
+            Effect.andThen(
+              Effect.fail(
+                new ProjectHubStorageError({
+                  operation: "coordinator.wake",
+                  cause: new Error("persistent coordinator outage"),
+                }),
+              ),
+            ),
+          );
+
+        for (let i = 0; i < 20; i += 1) {
+          yield* inbox.enqueue({
+            projectId: failBreakerProjectId,
+            kind: "timer_fired",
+            sourceType: "timer",
+            sourceId: `fail-breaker-seed-${i}`,
+            priority: 40,
+            payload: { idx: i },
+          });
+          yield* TestClock.adjust("1 seconds");
+          yield* Effect.yieldNow;
+        }
+        expect(consecutiveFailureCalls).toBe(20);
+
+        yield* inbox.enqueue({
+          projectId: failBreakerProjectId,
+          kind: "timer_fired",
+          sourceType: "timer",
+          sourceId: "fail-breaker-paused-21",
+          priority: 40,
+          payload: { marker: "PAUSED_AFTER_20_FAILURES" },
+        });
+        yield* TestClock.adjust("1 seconds");
+        yield* Effect.yieldNow;
+        expect(consecutiveFailureCalls).toBe(20);
+        expect(yield* inbox.countPending(failBreakerProjectId)).toBe(1);
+        const failBreakerAlerts = yield* outbox.list(failBreakerProjectId, 10);
+        expect(failBreakerAlerts.some((a) => a.title.includes("circuit breaker"))).toBe(true);
 
         // 2. Urgent enqueue during an in-flight drain MUST NOT interrupt the active drain or strand
         //    claimed rows in `processing`, and MUST drain immediately once the in-flight drain settles.
@@ -2596,8 +2806,11 @@ it.effect(
 
         const breakerPrompts: Array<string> = [];
         const breakerCooldownDrained = yield* Deferred.make<void>();
-        wakeBehavior = ({ prompt }) =>
+        wakeBehavior = ({ projectId, prompt }) =>
           Effect.gen(function* () {
+            if (projectId !== breakerProjectId) {
+              return { runId: RunId.make("run-other-project") };
+            }
             breakerPrompts.push(prompt);
             if (prompt.includes("DEFERRED_BY_BREAKER")) {
               yield* Deferred.succeed(breakerCooldownDrained, undefined);
