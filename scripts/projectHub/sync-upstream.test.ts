@@ -1,6 +1,7 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
@@ -11,6 +12,7 @@ import {
   inspectGitRemotes,
   isUpstreamRepositoryUrl,
   parseGitHubRepoSlug,
+  runCommandCapture,
   runGitCapture,
   SENSITIVE_CHECK_ENV_VARS,
   shellQuote,
@@ -180,6 +182,61 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         });
         assert.equal(unapprovedFork.ok, false);
         assert.match(unapprovedFork.errors[0]!, /Refusing unapproved push destination/);
+
+        // Approved GitHub transport schemes pass; file://, custom://, and ext:: helpers are rejected
+        assert.equal(
+          parseGitHubRepoSlug("http://github.com/bglick13/t3code-project-hub.git"),
+          "bglick13/t3code-project-hub",
+        );
+        assert.equal(
+          parseGitHubRepoSlug("git://github.com/bglick13/t3code-project-hub.git"),
+          "bglick13/t3code-project-hub",
+        );
+        for (const disallowedUrl of [
+          "file://github.com/bglick13/t3code-project-hub.git",
+          "file:///tmp/bglick13/t3code-project-hub.git",
+          "custom://github.com/bglick13/t3code-project-hub.git",
+          "ext::git@github.com:bglick13/t3code-project-hub.git",
+          "ext::https://github.com/bglick13/t3code-project-hub.git",
+        ]) {
+          assert.equal(
+            parseGitHubRepoSlug(disallowedUrl),
+            undefined,
+            `expected ${disallowedUrl} to be rejected`,
+          );
+          const disallowedReport = evaluateRemoteSafety({
+            upstreamRemote: "origin",
+            upstreamFetchUrl: "https://github.com/pingdotgg/t3code.git",
+            upstreamPushUrls: ["DISABLED"],
+            upstreamExplicitPushUrls: ["DISABLED"],
+            forkRemote: "fork",
+            forkPushUrls: [disallowedUrl],
+            requireForkRemote: true,
+          });
+          assert.equal(
+            disallowedReport.ok,
+            false,
+            `expected safety guard to reject ${disallowedUrl}`,
+          );
+          assert.match(disallowedReport.errors[0]!, /Refusing unapproved push destination/);
+        }
+
+        // Multi-pushurl fork is rejected when requireSingleForkPushUrl is set for atomic sync
+        const multiApprovedFork = evaluateRemoteSafety({
+          upstreamRemote: "origin",
+          upstreamFetchUrl: "https://github.com/pingdotgg/t3code.git",
+          upstreamPushUrls: ["DISABLED"],
+          upstreamExplicitPushUrls: ["DISABLED"],
+          forkRemote: "fork",
+          forkPushUrls: [
+            "https://github.com/bglick13/t3code-project-hub.git",
+            "git@github.com:bglick13/t3code-project-hub.git",
+          ],
+          requireForkRemote: true,
+          requireSingleForkPushUrl: true,
+        });
+        assert.equal(multiApprovedFork.ok, false);
+        assert.match(multiApprovedFork.errors[0]!, /exactly one push destination for atomic sync/);
       }),
   );
 
@@ -311,6 +368,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.deepStrictEqual(
           buildAtomicForkPushArgs({
             forkRemote: "fork",
+            forkPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
             mainBranch: "main",
             branch: "feat/project-hub",
             expectedForkBranchOid: "",
@@ -320,7 +378,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             "--atomic",
             "--no-follow-tags",
             "--force-with-lease=refs/heads/feat/project-hub:",
-            "fork",
+            "https://github.com/bglick13/t3code-project-hub.git",
             "refs/heads/main:refs/heads/main",
             "refs/heads/feat/project-hub:refs/heads/feat/project-hub",
           ],
@@ -463,6 +521,39 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         });
         assert.equal(cleanupFailOutcome.ok, false);
         assert.match(cleanupFailOutcome.detail ?? "", /git worktree remove failed/);
+
+        // Spawn/stream Effect error mid-rehearsal MUST still unregister the worktree and remove owned dir
+        const spawnFailExit = yield* Effect.exit(
+          rehearseRebaseInTempWorktree({
+            repoRoot: repoDir,
+            branch: "refs/heads/feat/project-hub",
+            upstreamRef: "refs/heads/main",
+            suffix: "spawn-err",
+            runGit: (cwd, args) => {
+              if (args[0] === "rebase") {
+                return runCommandCapture({
+                  command: "__nonexistent_git_spawn_test__",
+                  args: [],
+                  cwd,
+                });
+              }
+              return runGitCapture(cwd, args);
+            },
+          }),
+        );
+        assert.equal(Exit.isFailure(spawnFailExit), true);
+        const worktreesAfterSpawnFail = (yield* git(["worktree", "list", "--porcelain"])).stdout;
+        assert.equal(
+          worktreesAfterSpawnFail.includes(".t3-sync-rehearsal-spawn-err-"),
+          false,
+          `expected rehearsal worktree to be unregistered, got:\n${worktreesAfterSpawnFail}`,
+        );
+        const remainingSandboxEntries = yield* fs.readDirectory(sandbox);
+        assert.equal(
+          remainingSandboxEntries.some((name) => name.startsWith(".t3-sync-rehearsal-spawn-err-")),
+          false,
+          `expected owned rehearsal dir to be removed, got: ${remainingSandboxEntries.join(", ")}`,
+        );
 
         // Conflict rehearsal still detects conflicts and cleans up owned dir
         yield* git(["checkout", "feat/project-hub"]);
@@ -699,6 +790,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           repoDir,
           buildAtomicForkPushArgs({
             forkRemote: "fork",
+            forkPushUrl: forkBare,
             mainBranch: "main",
             branch: "feat/project-hub",
             expectedForkBranchOid: preRebaseForkOid,
@@ -713,6 +805,224 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           "refs/heads/main",
         ])).stdout.trim();
         assert.equal(forkMainAfterRace, forkMainBeforeRace);
+      }),
+  );
+
+  it.effect(
+    "detects branches paused mid-rebase in another linked worktree and binds tip check + atomic push to a single validated pushurl",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-r2-" });
+        const originBare = path.join(sandbox, "origin.git");
+        const forkFetchBare = path.join(sandbox, "fork-fetch.git");
+        const forkPushBare = path.join(sandbox, "fork-push.git");
+        const forkExtraPushBare = path.join(sandbox, "fork-push-2.git");
+        const repoDir = path.join(sandbox, "repo");
+        const rebaseWtDir = path.join(sandbox, "rebase-wt");
+
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", originBare]);
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", forkFetchBare]);
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", forkPushBare]);
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", forkExtraPushBare]);
+        yield* runGitCapture(sandbox, ["init", "-b", "main", repoDir]);
+
+        const git = (args: ReadonlyArray<string>, cwd = repoDir) =>
+          runGitCapture(cwd, args).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                assert.equal(result.exitCode, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+              }),
+            ),
+          );
+
+        yield* git(["config", "user.name", "Test User"]);
+        yield* git(["config", "user.email", "test@example.com"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "base\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "base"]);
+
+        yield* git(["remote", "add", "origin", originBare]);
+        yield* git(["push", "origin", "main"]);
+        yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
+
+        // Configure `fork` with a distinct fetch URL and single push URL
+        yield* git(["remote", "add", "fork", forkFetchBare]);
+        yield* git(["remote", "set-url", "--push", "fork", forkPushBare]);
+        yield* git(["push", forkFetchBare, "main"]);
+        yield* git(["push", forkPushBare, "main"]);
+
+        yield* git(["checkout", "-b", "feat/project-hub"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "hub version\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "hub commit"]);
+        yield* git(["push", forkFetchBare, "feat/project-hub"]);
+        yield* git(["push", forkPushBare, "feat/project-hub"]);
+
+        // Advance origin/main with a non-conflicting commit so local main is behind origin/main
+        const upstreamClone = path.join(sandbox, "upstream-clone");
+        yield* runGitCapture(sandbox, ["clone", originBare, upstreamClone]);
+        yield* git(["config", "user.name", "Upstream"], upstreamClone);
+        yield* git(["config", "user.email", "upstream@example.com"], upstreamClone);
+        yield* fs.writeFileString(path.join(upstreamClone, "up.txt"), "upstream\n");
+        yield* git(["add", "up.txt"], upstreamClone);
+        yield* git(["commit", "-m", "upstream commit"], upstreamClone);
+        yield* git(["push", "origin", "main"], upstreamClone);
+
+        // Create a conflicting local branch `conflict-base` for pausing a rebase in a linked worktree
+        yield* git(["checkout", "main"]);
+        yield* git(["checkout", "-b", "conflict-base"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "conflict version\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "conflict base"]);
+        yield* git(["checkout", "main"]);
+        yield* git(["fetch", "origin"]);
+        const mainBefore = (yield* git(["rev-parse", "refs/heads/main"])).stdout.trim();
+
+        // 1) Pause `feat/project-hub` mid-rebase inside another linked worktree (appears detached in worktree list)
+        yield* git(["worktree", "add", rebaseWtDir, "feat/project-hub"]);
+        const pausedRebase = yield* runGitCapture(rebaseWtDir, ["rebase", "conflict-base"]);
+        assert.notEqual(pausedRebase.exitCode, 0);
+
+        const wtPorcelain = (yield* git(["worktree", "list", "--porcelain"])).stdout;
+        assert.match(wtPorcelain, /detached/);
+
+        const pausedPreflight = yield* validateLiveSyncPreflight(repoDir, {
+          branch: "feat/project-hub",
+          mainBranch: "main",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+        });
+        assert.equal(pausedPreflight.ok, false);
+        assert.match(pausedPreflight.errors[0]!, /paused in a rebase in another worktree/);
+
+        const pausedSyncOk = yield* runSyncUpstream(
+          {
+            dryRun: false,
+            push: false,
+            runChecks: false,
+            fetchUpstream: false,
+            forceInstall: false,
+            branch: "feat/project-hub",
+            mainBranch: "main",
+            upstreamRemote: "origin",
+            upstreamBranch: "main",
+            forkRemote: "fork",
+          },
+          repoDir,
+          { approvedForkPushUrls: [forkPushBare] },
+        );
+        assert.equal(pausedSyncOk, false);
+        assert.equal((yield* git(["rev-parse", "refs/heads/main"])).stdout.trim(), mainBefore);
+
+        // Abort paused rebase and remove the linked worktree
+        yield* git(["rebase", "--abort"], rebaseWtDir);
+        yield* git(["worktree", "remove", "--force", rebaseWtDir]);
+
+        // 2) Multi-pushurl fork remote MUST be rejected for --atomic --push before mutating main
+        yield* git(["remote", "set-url", "--add", "--push", "fork", forkExtraPushBare]);
+        const multiPushOk = yield* runSyncUpstream(
+          {
+            dryRun: false,
+            push: true,
+            runChecks: false,
+            fetchUpstream: false,
+            forceInstall: false,
+            branch: "feat/project-hub",
+            mainBranch: "main",
+            upstreamRemote: "origin",
+            upstreamBranch: "main",
+            forkRemote: "fork",
+          },
+          repoDir,
+          { approvedForkPushUrls: [forkPushBare, forkExtraPushBare] },
+        );
+        assert.equal(multiPushOk, false);
+        assert.equal((yield* git(["rev-parse", "refs/heads/main"])).stdout.trim(), mainBefore);
+
+        // Restore single validated pushurl on fork
+        yield* git(["config", "--unset-all", "remote.fork.pushurl"]);
+        yield* git(["remote", "set-url", "--push", "fork", forkPushBare]);
+
+        // 3) Unpulled commit on forkPushBare (while forkFetchBare is unchanged) MUST be caught by ls-remote <pushUrl>
+        const pushClone = path.join(sandbox, "push-clone");
+        yield* runGitCapture(sandbox, ["clone", "-b", "feat/project-hub", forkPushBare, pushClone]);
+        yield* git(["config", "user.name", "Push Machine"], pushClone);
+        yield* git(["config", "user.email", "push@example.com"], pushClone);
+        yield* fs.writeFileString(path.join(pushClone, "push-only.txt"), "push only\n");
+        yield* git(["add", "push-only.txt"], pushClone);
+        yield* git(["commit", "-m", "push-only commit"], pushClone);
+        yield* git(["push", "origin", "feat/project-hub"], pushClone);
+
+        const unpulledPushDestOk = yield* runSyncUpstream(
+          {
+            dryRun: false,
+            push: true,
+            runChecks: false,
+            fetchUpstream: false,
+            forceInstall: false,
+            branch: "feat/project-hub",
+            mainBranch: "main",
+            upstreamRemote: "origin",
+            upstreamBranch: "main",
+            forkRemote: "fork",
+          },
+          repoDir,
+          { approvedForkPushUrls: [forkPushBare] },
+        );
+        assert.equal(unpulledPushDestOk, false);
+        assert.equal((yield* git(["rev-parse", "refs/heads/main"])).stdout.trim(), mainBefore);
+
+        // 4) After integrating the commit from forkPushBare, live sync + atomic push updates forkPushBare (not forkFetchBare)
+        const fetchBareBefore = (yield* runGitCapture(repoDir, [
+          "ls-remote",
+          "--heads",
+          forkFetchBare,
+        ])).stdout.trim();
+        yield* git(["checkout", "feat/project-hub"]);
+        yield* git(["pull", "--ff-only", forkPushBare, "feat/project-hub"]);
+
+        const singlePushDestOk = yield* runSyncUpstream(
+          {
+            dryRun: false,
+            push: true,
+            runChecks: false,
+            fetchUpstream: false,
+            forceInstall: false,
+            branch: "feat/project-hub",
+            mainBranch: "main",
+            upstreamRemote: "origin",
+            upstreamBranch: "main",
+            forkRemote: "fork",
+          },
+          repoDir,
+          { approvedForkPushUrls: [forkPushBare] },
+        );
+        assert.equal(singlePushDestOk, true);
+
+        const localHubHead = (yield* git([
+          "rev-parse",
+          "refs/heads/feat/project-hub",
+        ])).stdout.trim();
+        const pushBareHubHead = parseLsRemoteRefOid(
+          (yield* runGitCapture(repoDir, [
+            "ls-remote",
+            "--heads",
+            forkPushBare,
+            "refs/heads/feat/project-hub",
+          ])).stdout,
+          "refs/heads/feat/project-hub",
+        );
+        assert.equal(pushBareHubHead, localHubHead);
+
+        // Fetch-only URL was never pushed to
+        const fetchBareAfter = (yield* runGitCapture(repoDir, [
+          "ls-remote",
+          "--heads",
+          forkFetchBare,
+        ])).stdout.trim();
+        assert.equal(fetchBareAfter, fetchBareBefore);
       }),
   );
 });

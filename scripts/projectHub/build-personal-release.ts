@@ -15,6 +15,7 @@ import {
   evaluateRemoteSafety,
   formatPlannedCommand,
   inspectGitRemotes,
+  isBareOwnerRepoSlug,
   isUpstreamRepositorySlug,
   isUpstreamRepositoryUrl,
   normalizeRepositorySlug,
@@ -82,6 +83,7 @@ export interface BaseDirValidationReport {
 export interface RunBuildPersonalReleaseOverrides {
   readonly approvedForkPushUrls?: ReadonlyArray<string>;
   readonly homeDir?: string;
+  readonly defaultBaseDir?: string;
 }
 
 const VALID_TARGETS: ReadonlySet<string> = new Set<PersonalReleaseTarget>([
@@ -94,7 +96,7 @@ const VALID_ARCHES: ReadonlySet<string> = new Set<DesktopArch>(["arm64", "x64", 
 
 const DESKTOP_UPDATER_ENV_VARS = ["T3CODE_DESKTOP_UPDATE_REPOSITORY", "GITHUB_REPOSITORY"] as const;
 
-const DEFAULT_STAGING_BASE_DIR = "/tmp/t3-hub-staging";
+export const DEFAULT_STAGING_BASE_DIR = "/tmp/t3-hub-staging";
 
 const DEFAULT_BUILD_OPTIONS: BuildPersonalReleaseOptions = {
   target: "check",
@@ -387,8 +389,12 @@ export function evaluateDesktopUpdaterEnv(
     errors.push(
       `Desktop auto-update repository resolves to upstream "${UPSTREAM_REPO_SLUG}". Unset T3CODE_DESKTOP_UPDATE_REPOSITORY/GITHUB_REPOSITORY or point T3CODE_DESKTOP_UPDATE_REPOSITORY=${PERSONAL_FORK_DEFAULT_REPO} so official Nightly releases do not overwrite your personal fork .app.`,
     );
-  } else if (repository && !normalizeRepositorySlug(repository)) {
-    errors.push(`Desktop auto-update repository "${repository}" is not a valid "owner/repo" slug.`);
+  } else if (repository && !isBareOwnerRepoSlug(repository)) {
+    const normalized = normalizeRepositorySlug(repository);
+    const suggestion = normalized ?? PERSONAL_FORK_DEFAULT_REPO;
+    errors.push(
+      `Desktop auto-update repository "${repository}" must be a bare "owner/repo" slug without URL scheme or ".git" suffix (pass "${suggestion}", e.g. T3CODE_DESKTOP_UPDATE_REPOSITORY=${PERSONAL_FORK_DEFAULT_REPO}).`,
+    );
   } else if (!repository) {
     warnings.push(
       "Desktop auto-update feed is unmanaged (T3CODE_DESKTOP_UPDATE_REPOSITORY unset) — recommended for local personal DMG builds so upstream releases never overwrite your app.",
@@ -464,20 +470,36 @@ export function planPersonalReleaseCommands(
 
 const canonicalizePathWithExistingParent = Effect.fn(
   "projectHub.canonicalizePathWithExistingParent",
-)(function* (targetPath: string) {
+)(function* (
+  targetPath: string,
+  depth = 0,
+): Effect.fn.Return<string, never, FileSystem.FileSystem | Path.Path> {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   let current = path.resolve(targetPath);
   const missingTail: Array<string> = [];
 
-  while (!(yield* fs.exists(current))) {
+  while (!(yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false)))) {
+    // Follow dangling symlinks so a symlink targeting a not-yet-created ~/.t3/userdata is still resolved.
+    if (depth < 32) {
+      const linkTarget = yield* fs
+        .readLink(current)
+        .pipe(Effect.orElseSucceed(() => undefined as string | undefined));
+      if (linkTarget !== undefined) {
+        const resolvedLink = path.resolve(path.dirname(current), linkTarget);
+        const canonicalTarget = yield* canonicalizePathWithExistingParent(resolvedLink, depth + 1);
+        return missingTail.length > 0
+          ? path.join(canonicalTarget, ...missingTail)
+          : canonicalTarget;
+      }
+    }
     const parent = path.dirname(current);
     if (parent === current) break;
     missingTail.unshift(path.basename(current));
     current = parent;
   }
 
-  const realAncestor = (yield* fs.exists(current))
+  const realAncestor = (yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false)))
     ? yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current))
     : current;
 
@@ -498,17 +520,15 @@ function isSameOrSubpath(
 
 export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseDir")(function* (
   rawBaseDir: string | undefined,
-  options?: { readonly cwd?: string; readonly homeDir?: string },
+  options?: { readonly cwd?: string; readonly homeDir?: string; readonly defaultBaseDir?: string },
 ) {
-  if (rawBaseDir === undefined) {
-    return { ok: true, resolvedPath: undefined, errors: [] } satisfies BaseDirValidationReport;
-  }
+  const effectiveRawBaseDir = rawBaseDir ?? options?.defaultBaseDir ?? DEFAULT_STAGING_BASE_DIR;
 
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
   const env = yield* HostProcess.Environment;
-  const trimmed = rawBaseDir.trim();
-  if (!trimmed || hasControlChar(rawBaseDir)) {
+  const trimmed = effectiveRawBaseDir.trim();
+  if (!trimmed || hasControlChar(effectiveRawBaseDir)) {
     return {
       ok: false,
       resolvedPath: undefined,
@@ -517,7 +537,7 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
   }
 
   const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
-  let expanded = rawBaseDir;
+  let expanded = effectiveRawBaseDir;
   if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
     if (!homeDir) {
       return {
@@ -531,13 +551,16 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
     return {
       ok: false,
       resolvedPath: undefined,
-      errors: [`Unsupported tilde user syntax in --base-dir: ${shellQuote(rawBaseDir)}.`],
+      errors: [`Unsupported tilde user syntax in --base-dir: ${shellQuote(effectiveRawBaseDir)}.`],
     } satisfies BaseDirValidationReport;
   }
 
   const cwd = options?.cwd ?? process.cwd();
   const resolvedCandidate = path.resolve(cwd, expanded);
   const canonicalCandidate = yield* canonicalizePathWithExistingParent(resolvedCandidate);
+  const canonicalUserdata = yield* canonicalizePathWithExistingParent(
+    path.join(resolvedCandidate, "userdata"),
+  );
 
   if (!homeDir) {
     return {
@@ -555,15 +578,22 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
   const derivedLiveUserdata = path.join(canonicalLiveHome, "userdata");
 
   const forbiddenRoots = [canonicalLiveHome, canonicalLiveUserdata, derivedLiveUserdata];
-  for (const forbidden of forbiddenRoots) {
-    if (isSameOrSubpath(canonicalCandidate, forbidden, path, caseInsensitive)) {
-      return {
-        ok: false,
-        resolvedPath: canonicalCandidate,
-        errors: [
-          `Refusing --base-dir ${shellQuote(rawBaseDir)} (resolves to ${canonicalCandidate}): staging --base-dir must never point to live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
-        ],
-      } satisfies BaseDirValidationReport;
+  const candidatesToCheck: ReadonlyArray<readonly [label: string, canonicalPath: string]> = [
+    [effectiveRawBaseDir, canonicalCandidate],
+    [path.join(effectiveRawBaseDir, "userdata"), canonicalUserdata],
+  ];
+
+  for (const [label, candidatePath] of candidatesToCheck) {
+    for (const forbidden of forbiddenRoots) {
+      if (isSameOrSubpath(candidatePath, forbidden, path, caseInsensitive)) {
+        return {
+          ok: false,
+          resolvedPath: canonicalCandidate,
+          errors: [
+            `Refusing --base-dir ${shellQuote(effectiveRawBaseDir)} (${label} resolves to ${candidatePath}): staging --base-dir and its userdata subdirectory must never point to live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
+          ],
+        } satisfies BaseDirValidationReport;
+      }
     }
   }
 
@@ -715,6 +745,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   const baseDirReport = yield* validateStagingBaseDir(options.baseDir, {
     cwd: repoRoot,
     ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+    ...(overrides?.defaultBaseDir ? { defaultBaseDir: overrides.defaultBaseDir } : {}),
   });
   errors.push(...baseDirReport.errors);
 
