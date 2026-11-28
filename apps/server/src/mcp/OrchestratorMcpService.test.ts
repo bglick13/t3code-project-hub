@@ -72,6 +72,8 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { buildUnavailableProviderSnapshot } from "../provider/unavailableProviderSnapshot.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import { ProjectHubStorageError } from "../projectHub/ProjectHubErrors.ts";
+import * as ProjectInboxService from "../projectHub/ProjectInboxService.ts";
 import * as ScheduledTaskService from "../scheduledTasks/ScheduledTaskService.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
@@ -5751,6 +5753,99 @@ describe("OrchestratorMcpService thread lookup", () => {
         );
         assert.isFalse(nonLinkedSent.messageId.startsWith("project-hub:remote-peer-mention-msg:"));
         assert.isTrue(nonLinkedSent.messageId.startsWith("message:mcp:"));
+
+        // 5. Transient storage failure persisting inbound peer-delivery provenance fails BEFORE dispatching any turn,
+        //    then succeeds once provenance persistence recovers.
+        let failProvenanceWrite = true;
+        let provenanceWrites = 0;
+        const guardedInputs: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+        const inboxLayer = Layer.mock(ProjectInboxService.ProjectInboxService)({
+          recordInboundRemotePeerDelivery: () => {
+            provenanceWrites += 1;
+            if (failProvenanceWrite) {
+              return Effect.fail(
+                new ProjectHubStorageError({
+                  operation: "inbox.recordInboundRemotePeerDelivery",
+                  cause: new Error("sqlite locked"),
+                }),
+              );
+            }
+            return Effect.succeed(true);
+          },
+          attachInboundRemotePeerDeliveryRun: () => Effect.void,
+        });
+        const guardedService = layerOrchestratorService.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeServices.layer,
+              NodeCrypto.layer,
+              inboxLayer,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (threadId) =>
+                  Effect.succeed(threadId === target.id ? target : null),
+                getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+                sendToThread: (input) => {
+                  guardedInputs.push(input);
+                  return Effect.succeed({
+                    run: {
+                      id: RunId.make(`run:peer-guarded-${guardedInputs.length}`),
+                      status: "queued",
+                    },
+                    delivery: "queued",
+                  } as never);
+                },
+              }),
+              ServerSettings.layerTest(),
+              Layer.mock(ProviderRegistry.ProviderRegistry)({ getProviders: Effect.succeed([]) }),
+              Layer.mock(ProviderAdapterRegistry.ProviderAdapterRegistryV2)({
+                list: () => Effect.succeed([]),
+              }),
+              Layer.mock(ProjectService.ProjectService)({
+                getById: () => Effect.succeedNone,
+              }),
+              Layer.mock(SecretRequests.SecretRequests)({}),
+              Layer.mock(RemoteDelegation.RemoteDelegation)({}),
+              Layer.mock(ScheduledTaskService.ScheduledTaskService)({}),
+            ),
+          ),
+        );
+        yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          const failErr = yield* mcp
+            .sendToThread(
+              makeLinkedScope({
+                expectedProjectId: projectA,
+                postId: "post-prov-retry",
+                abortIfSettled: true,
+              }),
+              {
+                threadId: target.id,
+                message: "must not dispatch without provenance",
+                mode: "queue",
+              },
+            )
+            .pipe(Effect.flip);
+          assert.equal(failErr.code, "orchestration_error");
+          assert.equal(provenanceWrites, 1);
+          assert.equal(guardedInputs.length, 0);
+
+          failProvenanceWrite = false;
+          const recovered = yield* mcp.sendToThread(
+            makeLinkedScope({
+              expectedProjectId: projectA,
+              postId: "post-prov-retry",
+              abortIfSettled: true,
+            }),
+            {
+              threadId: target.id,
+              message: "succeeds after provenance recovery",
+              mode: "queue",
+            },
+          );
+          assert.equal(provenanceWrites, 2);
+          assert.equal(guardedInputs.length, 1);
+          assert.isTrue(recovered.messageId.startsWith("project-hub:remote-peer-mention-msg:"));
+        }).pipe(Effect.provide(guardedService));
       }),
   );
 

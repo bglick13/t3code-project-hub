@@ -3806,7 +3806,14 @@ const make = Effect.gen(function* () {
             authorEnvironmentId: scope.client?.peerEnvironmentId ?? null,
             authorThreadId: scope.client?.senderThread?.threadId ?? null,
           })
-          .pipe(Effect.ignore);
+          .pipe(
+            Effect.mapError((error) =>
+              failure(
+                "orchestration_error",
+                `Unable to persist inbound peer-delivery provenance for thread ${input.threadId}: ${errorMessage(error)}`,
+              ),
+            ),
+          );
       }
       const result = yield* threadManagement
         .sendToThread({

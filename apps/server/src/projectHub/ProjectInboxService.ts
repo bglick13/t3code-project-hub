@@ -567,6 +567,7 @@ export class ProjectInboxService extends Context.Service<
     readonly checkPeerDeliveryGuard: (input: {
       readonly projectId: ProjectId;
       readonly authorThreadId: ThreadId;
+      readonly authorEnvironmentId?: EnvironmentId | null | undefined;
       readonly workerThreadId: ThreadId;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly excludePostId?: string | undefined;
@@ -1585,13 +1586,17 @@ const make = Effect.gen(function* () {
   )(function* (input: {
     readonly projectId: ProjectId;
     readonly authorThreadId: ThreadId;
+    readonly authorEnvironmentId: EnvironmentId | null;
     readonly workerThreadId: ThreadId;
+    readonly targetEnvironmentId: EnvironmentId | null;
     readonly excludeMarkerId: string | null;
     readonly additionalOutboundCount: number;
     readonly nowMs: number;
   }): Effect.fn.Return<PeerDeliveryGuardResult, ProjectHubStorageError> {
     const windowStartIso = isoFromEpochMs(input.nowMs - PEER_LOOP_WINDOW_MS);
     const excludeMarkerId = input.excludeMarkerId ?? "";
+    const authorEnvKey = input.authorEnvironmentId ?? "local";
+    const targetEnvKey = input.targetEnvironmentId ?? "local";
     const rows = yield* db.sql<{
       readonly max_inbound_hop: number | null;
       readonly outbound_count: number | null;
@@ -1600,20 +1605,26 @@ const make = Effect.gen(function* () {
       SELECT
         COALESCE(MAX(CASE
           WHEN json_extract(payload_json, '$.workerThreadId') = ${input.authorThreadId}
+           AND COALESCE(json_extract(payload_json, '$.targetEnvironmentId'), 'local') = ${authorEnvKey}
            AND json_extract(payload_json, '$.authorThreadId') IS NOT NULL
           THEN COALESCE(CAST(json_extract(payload_json, '$.hopDepth') AS INTEGER), 1)
           ELSE 0
         END), 0) AS max_inbound_hop,
         COALESCE(SUM(CASE
           WHEN json_extract(payload_json, '$.authorThreadId') = ${input.authorThreadId}
+           AND COALESCE(json_extract(payload_json, '$.authorEnvironmentId'), 'local') = ${authorEnvKey}
           THEN 1
           ELSE 0
         END), 0) AS outbound_count,
         COALESCE(SUM(CASE
           WHEN (json_extract(payload_json, '$.authorThreadId') = ${input.authorThreadId}
-                AND json_extract(payload_json, '$.workerThreadId') = ${input.workerThreadId})
+                AND COALESCE(json_extract(payload_json, '$.authorEnvironmentId'), 'local') = ${authorEnvKey}
+                AND json_extract(payload_json, '$.workerThreadId') = ${input.workerThreadId}
+                AND COALESCE(json_extract(payload_json, '$.targetEnvironmentId'), 'local') = ${targetEnvKey})
             OR (json_extract(payload_json, '$.authorThreadId') = ${input.workerThreadId}
-                AND json_extract(payload_json, '$.workerThreadId') = ${input.authorThreadId})
+                AND COALESCE(json_extract(payload_json, '$.authorEnvironmentId'), 'local') = ${targetEnvKey}
+                AND json_extract(payload_json, '$.workerThreadId') = ${input.authorThreadId}
+                AND COALESCE(json_extract(payload_json, '$.targetEnvironmentId'), 'local') = ${authorEnvKey})
           THEN 1
           ELSE 0
         END), 0) AS pair_count
@@ -1626,8 +1637,10 @@ const make = Effect.gen(function* () {
         AND id != ${excludeMarkerId}
         AND json_extract(payload_json, '$.deliveryKind') = 'peer_mention'
         AND (
-          json_extract(payload_json, '$.authorThreadId') = ${input.authorThreadId}
-          OR json_extract(payload_json, '$.workerThreadId') = ${input.authorThreadId}
+          (json_extract(payload_json, '$.authorThreadId') = ${input.authorThreadId}
+            AND COALESCE(json_extract(payload_json, '$.authorEnvironmentId'), 'local') = ${authorEnvKey})
+          OR (json_extract(payload_json, '$.workerThreadId') = ${input.authorThreadId}
+            AND COALESCE(json_extract(payload_json, '$.targetEnvironmentId'), 'local') = ${authorEnvKey})
         )
     `.pipe(
       Effect.mapError(
@@ -1795,7 +1808,9 @@ const make = Effect.gen(function* () {
             const guard = yield* evaluatePeerDeliveryGuardWithinTx({
               projectId: input.projectId,
               authorThreadId: input.authorThreadId,
+              authorEnvironmentId: input.authorEnvironmentId ?? null,
               workerThreadId: input.workerThreadId,
+              targetEnvironmentId: input.targetEnvironmentId ?? null,
               excludeMarkerId: markerId,
               additionalOutboundCount: 0,
               nowMs,
@@ -2136,7 +2151,9 @@ const make = Effect.gen(function* () {
       return yield* evaluatePeerDeliveryGuardWithinTx({
         projectId: input.projectId,
         authorThreadId: input.authorThreadId,
+        authorEnvironmentId: input.authorEnvironmentId ?? null,
         workerThreadId: input.workerThreadId,
+        targetEnvironmentId: input.targetEnvironmentId ?? null,
         excludeMarkerId,
         additionalOutboundCount: input.additionalOutboundCount ?? 0,
         nowMs,
@@ -2145,10 +2162,8 @@ const make = Effect.gen(function* () {
 
   const recordInboundRemotePeerDelivery: ProjectInboxService["Service"]["recordInboundRemotePeerDelivery"] =
     Effect.fn("ProjectInboxService.recordInboundRemotePeerDelivery")(function* (input) {
-      const config = yield* configService
-        .get(input.projectId)
-        .pipe(Effect.orElseSucceed(() => null));
-      if (config === null) {
+      const config = yield* configService.get(input.projectId);
+      if (config === null || !config.enabled) {
         return false;
       }
       const markerId = inboundRemotePeerDeliveryMarkerId(
