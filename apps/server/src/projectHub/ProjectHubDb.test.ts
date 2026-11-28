@@ -714,6 +714,23 @@ it.effect(
               )
             `;
             yield* sql`
+              CREATE TABLE hub_outbox_messages (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                level TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                dedupe_key TEXT,
+                source_run_id TEXT,
+                related_task_id TEXT,
+                related_artifact_id TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT,
+                read_at TEXT
+              )
+            `;
+            yield* sql`
               INSERT INTO hub_schema_migrations (version, name, applied_at)
               VALUES
                 (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z'),
