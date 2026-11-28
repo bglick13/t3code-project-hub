@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  CommandId,
   ContextTransferId,
   EnvironmentId,
   MessageId,
@@ -1522,6 +1523,8 @@ it.effect(
       const missingWorkerId = ThreadId.make("worker-missing");
       const sentCalls: Array<{
         readonly threadId: ThreadId;
+        readonly commandId: CommandId;
+        readonly messageId: MessageId;
         readonly mode: string;
         readonly text: string;
       }> = [];
@@ -1556,7 +1559,13 @@ it.effect(
         },
         sendToThread: (input) =>
           Effect.sync(() => {
-            sentCalls.push({ threadId: input.threadId, mode: input.mode, text: input.text });
+            sentCalls.push({
+              threadId: input.threadId,
+              commandId: input.commandId,
+              messageId: input.messageId,
+              mode: input.mode,
+              text: input.text,
+            });
             return {
               run: { id: RunId.make("run-worker-1") },
             } as unknown as ThreadManagementService.ThreadManagementSendResult;
@@ -1569,15 +1578,29 @@ it.effect(
 
       yield* Effect.gen(function* () {
         const dispatcher = yield* ProjectHubRuntime.ProjectHubCoordinatorDispatcher;
+        const deterministicCommandId = CommandId.make(
+          "project-hub:worker-comment:worker-active:p1",
+        );
+        const deterministicMessageId = MessageId.make(
+          "project-hub:worker-comment-msg:worker-active:p1",
+        );
 
         const ok = yield* dispatcher.notifyWorker!({
           projectId,
           workerThreadId: activeWorkerId,
           prompt: "Please check comment",
+          commandId: deterministicCommandId,
+          messageId: deterministicMessageId,
         });
         expect(ok).toEqual({ delivered: true, runId: RunId.make("run-worker-1") });
         expect(sentCalls).toEqual([
-          { threadId: activeWorkerId, mode: "queue", text: "Please check comment" },
+          {
+            threadId: activeWorkerId,
+            commandId: deterministicCommandId,
+            messageId: deterministicMessageId,
+            mode: "queue",
+            text: "Please check comment",
+          },
         ]);
 
         const archived = yield* dispatcher.notifyWorker!({
@@ -1672,13 +1695,46 @@ it.effect(
         let childRuns: Array<OrchestrationV2Run> = [];
         let childSubagents: Array<OrchestrationV2Subagent> = [];
         let childTransfers: Array<OrchestrationV2ContextTransfer> = [];
+        const flushWaiters = new Map<ThreadId, Deferred.Deferred<void>>();
+        const observedChildChecks: Array<{
+          readonly taskResult: string | null;
+          readonly transferCount: number;
+          readonly subagentCount: number;
+          readonly runIds: ReadonlyArray<RunId>;
+        }> = [];
+
+        const flushReactor = (tag: string) =>
+          Effect.gen(function* () {
+            const sentinelThreadId = ThreadId.make(`thread-reactor-flush-${tag}`);
+            const sentinelRunId = RunId.make(`run-reactor-flush-${tag}`);
+            const observed = yield* Deferred.make<void>();
+            flushWaiters.set(sentinelThreadId, observed);
+            yield* PubSub.publish(domainPubSub, {
+              id: `ev-flush-${tag}`,
+              type: "run.updated",
+              threadId: sentinelThreadId,
+              runId: sentinelRunId,
+              occurredAt: now,
+              payload: {
+                ...makeRun(sentinelRunId, 99),
+                threadId: sentinelThreadId,
+              },
+            } as OrchestrationV2DomainEvent);
+            yield* Deferred.await(observed);
+          });
 
         const mockOrchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
           streamDomainEvents: Stream.fromPubSub(domainPubSub),
         });
         const mockProjectionStore = Layer.mock(ProjectionStore.ProjectionStoreV2)({
-          getThreadShell: (threadId) =>
-            Effect.succeed(threadId === childThreadId ? childShell : null),
+          getThreadShell: (threadId) => {
+            const waiter = flushWaiters.get(threadId);
+            if (waiter !== undefined) {
+              flushWaiters.delete(threadId);
+              return Deferred.succeed(waiter, undefined).pipe(Effect.as(null));
+            }
+            return Effect.succeed(threadId === childThreadId ? childShell : null);
+          },
           getThreadRecords: ((threadId: ThreadId, fields: ReadonlyArray<string>) => {
             if (threadId === coordinatorThreadId && fields.includes("subagents")) {
               const subagent: OrchestrationV2Subagent = {
@@ -1705,6 +1761,12 @@ it.effect(
               return Effect.succeed({ subagents: [subagent] });
             }
             if (threadId === childThreadId) {
+              observedChildChecks.push({
+                taskResult,
+                transferCount: childTransfers.length,
+                subagentCount: childSubagents.length,
+                runIds: childRuns.map((run) => run.id),
+              });
               return Effect.succeed({
                 contextTransfers: childTransfers,
                 runs: childRuns,
@@ -1816,6 +1878,22 @@ it.effect(
             payload: delegatedRun,
           } as OrchestrationV2DomainEvent);
 
+          // Wait deterministically for the reactor to observe & finish ev-2 BEFORE flipping to finalized.
+          yield* flushReactor("open-delegated");
+          expect(observedChildChecks).toHaveLength(2);
+          expect(observedChildChecks[1]).toEqual({
+            taskResult: null,
+            transferCount: 0,
+            subagentCount: 0,
+            runIds: [intermediateRunId, delegatedRunId],
+          });
+          expect(
+            (yield* inbox.listRecent(projectId, 10)).map(
+              (e) => (e.payload as { runId?: string }).runId,
+            ),
+          ).toEqual([intermediateRunId]);
+          expect(wakePrompts).toHaveLength(1);
+
           // 3. Finalized delegated task with matching subagent_result transfer -> also suppressed.
           taskResult = "Delegated task finished";
           childTransfers = [
@@ -1849,6 +1927,22 @@ it.effect(
             occurredAt: now,
             payload: delegatedRun,
           } as OrchestrationV2DomainEvent);
+
+          // Wait deterministically for the reactor to evaluate ev-3 in the finalized state as well.
+          yield* flushReactor("finalized-delegated");
+          expect(observedChildChecks).toHaveLength(3);
+          expect(observedChildChecks[2]).toEqual({
+            taskResult: "Delegated task finished",
+            transferCount: 1,
+            subagentCount: 0,
+            runIds: [intermediateRunId, delegatedRunId],
+          });
+          expect(
+            (yield* inbox.listRecent(projectId, 10)).map(
+              (e) => (e.payload as { runId?: string }).runId,
+            ),
+          ).toEqual([intermediateRunId]);
+          expect(wakePrompts).toHaveLength(1);
 
           // 4. Subsequent unrelated manual run on the same child thread -> MUST enqueue thread_completed!
           const manualRun = makeRun(manualRunId, 3);
@@ -2377,6 +2471,267 @@ it.effect(
         });
         expect(deliveredWorkers).toHaveLength(3);
       }).pipe(Effect.provide(makeDurableLayer()));
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "crash while worker delivery marker is stuck in processing is cleared on startup recovery while completed markers still suppress replay",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-worker-crash-recovery");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-worker-crash-recovery");
+      const coordinatorThreadId = ThreadId.make("thread-crash-coord");
+      const workerThreadId = ThreadId.make("thread-crash-worker");
+
+      const notifyEntered = yield* Deferred.make<{
+        readonly commandId: CommandId | undefined;
+        readonly messageId: MessageId | undefined;
+      }>();
+      const neverRelease = yield* Deferred.make<void>();
+      let blockNextWorkerNotify = false;
+      const deliveredWorkers: Array<{
+        readonly workerThreadId: ThreadId;
+        readonly prompt: string;
+        readonly commandId: CommandId | undefined;
+        readonly messageId: MessageId | undefined;
+      }> = [];
+      const wokenCoordinatorPrompts: Array<string> = [];
+      const recoveredWakeReceived = yield* Deferred.make<string>();
+
+      const makeDispatcher = () =>
+        Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              wokenCoordinatorPrompts.push(prompt);
+              yield* Deferred.succeed(recoveredWakeReceived, prompt).pipe(Effect.ignore);
+              return { runId: RunId.make(`coord-crash-run-${wokenCoordinatorPrompts.length}`) };
+            }),
+          notifyWorker: ({ workerThreadId: targetWorker, prompt, commandId, messageId }) =>
+            Effect.gen(function* () {
+              if (blockNextWorkerNotify) {
+                blockNextWorkerNotify = false;
+                yield* Deferred.succeed(notifyEntered, { commandId, messageId });
+                yield* Deferred.await(neverRelease);
+              }
+              deliveredWorkers.push({
+                workerThreadId: targetWorker,
+                prompt,
+                commandId,
+                messageId,
+              });
+              return {
+                delivered: true,
+                runId: RunId.make(`worker-crash-run-${deliveredWorkers.length}`),
+              };
+            }),
+        });
+
+      const makeDurableLayer = () => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const contextBuilder = ProjectContextBuilder.layer.pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextBuilder));
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(makeDispatcher()),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1: complete one worker notice, leave a second worker notice stuck in 'processing'
+      // (simulating a crash mid-dispatch), and leave one genuine Coordinator inbox event stuck in 'processing'.
+      const { completedPost, crashedPost, interruptedIds } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+
+          const task = yield* board.createTask({
+            projectId,
+            title: "Crash recovery task",
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: task.id,
+            claimedByThreadId: workerThreadId,
+          });
+
+          const firstPost = yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Completed before crash",
+          });
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: firstPost,
+          });
+          expect(deliveredWorkers).toHaveLength(1);
+
+          const completedMarkerRows = yield* db.sql<{
+            readonly status: string;
+            readonly processed_at: string | null;
+          }>`
+            SELECT status, processed_at FROM hub_inbox_events
+            WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${firstPost.id}`}
+          `;
+          expect(completedMarkerRows).toHaveLength(1);
+          expect(completedMarkerRows[0]?.status).toBe("completed");
+          expect(completedMarkerRows[0]?.processed_at).not.toBeNull();
+
+          // Genuine Coordinator inbox event stuck in 'processing' across crash.
+          yield* inbox.enqueue({
+            projectId,
+            kind: "board_mention",
+            sourceType: "board",
+            sourceId: "genuine-post",
+            priority: 10,
+            payload: { body: "Genuine stuck coordinator event" },
+          });
+          const claimedBatch = yield* inbox.claimPendingBatch(projectId);
+          expect(claimedBatch?.events).toHaveLength(1);
+
+          // Second worker notice claims marker as 'processing' BEFORE notifyWorker returns; interrupt mid-flight.
+          const secondPost = yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Interrupted mid-dispatch",
+          });
+          blockNextWorkerNotify = true;
+          const inFlightFiber = yield* Effect.forkScoped(
+            runtime.handleBoardEvent({
+              type: "post_created",
+              projectId,
+              post: secondPost,
+            }),
+          );
+          const ids = yield* Deferred.await(notifyEntered);
+          expect(ids.commandId).toBe(
+            CommandId.make(`project-hub:worker-comment:${workerThreadId}:${secondPost.id}`),
+          );
+          expect(ids.messageId).toBe(
+            MessageId.make(`project-hub:worker-comment-msg:${workerThreadId}:${secondPost.id}`),
+          );
+
+          const inFlightMarkerRows = yield* db.sql<{
+            readonly status: string;
+            readonly processed_at: string | null;
+          }>`
+            SELECT status, processed_at FROM hub_inbox_events
+            WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${secondPost.id}`}
+          `;
+          expect(inFlightMarkerRows).toHaveLength(1);
+          expect(inFlightMarkerRows[0]?.status).toBe("processing");
+          expect(inFlightMarkerRows[0]?.processed_at).toBeNull();
+
+          // Simulate process crash while notifyWorker is in flight.
+          yield* Fiber.interrupt(inFlightFiber);
+
+          return { completedPost: firstPost, crashedPost: secondPost, interruptedIds: ids };
+        }).pipe(Effect.provide(makeDurableLayer())),
+      );
+
+      // Phase 2: full restart — runtime.start() runs recoverStuckProcessing().
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+
+          // Startup recovery must delete the stale 'processing' worker marker without re-queuing it,
+          // keep the 'completed' worker marker intact, and recover the genuine Coordinator inbox event.
+          const crashedMarkerAfterRecovery = yield* db.sql<{ readonly status: string }>`
+            SELECT status FROM hub_inbox_events
+            WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${crashedPost.id}`}
+          `;
+          expect(crashedMarkerAfterRecovery).toEqual([]);
+
+          const completedMarkerAfterRecovery = yield* db.sql<{ readonly status: string }>`
+            SELECT status FROM hub_inbox_events
+            WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${completedPost.id}`}
+          `;
+          expect(completedMarkerAfterRecovery).toEqual([{ status: "completed" }]);
+
+          // Genuine stuck Coordinator event is recovered and drained; no marker ever leaks into Coordinator wakeups.
+          const recoveredPrompt = yield* Deferred.await(recoveredWakeReceived);
+          expect(recoveredPrompt).toContain("Genuine stuck coordinator event");
+          expect(recoveredPrompt).not.toContain(crashedPost.id);
+          expect(recoveredPrompt).not.toContain(completedPost.id);
+          const recentInbox = yield* inbox.listRecent(projectId, 10);
+          expect(recentInbox).toHaveLength(1);
+          expect(recentInbox[0]?.sourceId).toBe("genuine-post");
+
+          // Replaying the already-completed post across restart stays suppressed.
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: completedPost,
+          });
+          expect(deliveredWorkers).toHaveLength(1);
+
+          // Replaying the crashed post delivers cleanly with the exact same deterministic commandId/messageId.
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: crashedPost,
+          });
+          expect(deliveredWorkers).toHaveLength(2);
+          expect(deliveredWorkers[1]?.prompt).toContain("Interrupted mid-dispatch");
+          expect(deliveredWorkers[1]?.commandId).toBe(interruptedIds.commandId);
+          expect(deliveredWorkers[1]?.messageId).toBe(interruptedIds.messageId);
+
+          const crashedMarkerAfterReplay = yield* db.sql<{
+            readonly status: string;
+            readonly processed_at: string | null;
+          }>`
+            SELECT status, processed_at FROM hub_inbox_events
+            WHERE id = ${`worker-delivery:${projectId}:${workerThreadId}:${crashedPost.id}`}
+          `;
+          expect(crashedMarkerAfterReplay).toHaveLength(1);
+          expect(crashedMarkerAfterReplay[0]?.status).toBe("completed");
+          expect(crashedMarkerAfterReplay[0]?.processed_at).not.toBeNull();
+
+          // A second replay after completion is suppressed.
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: crashedPost,
+          });
+          expect(deliveredWorkers).toHaveLength(2);
+        }).pipe(Effect.provide(makeDurableLayer())),
+      );
 
       yield* fs.remove(rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(NodeServices.layer)),
