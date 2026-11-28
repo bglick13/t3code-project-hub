@@ -19,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import * as NodeOS from "node:os";
 
@@ -36,11 +37,14 @@ import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
+import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import { isoFromEpochMs, makeSha256Hasher, parseIsoEpochMs } from "./projectHubUtils.ts";
+
+const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
 const makeTestEnv = (
   suffix: string,
@@ -1591,6 +1595,7 @@ it.effect(
             ProjectBoardService.layer,
             ProjectTimerService.layer,
             ProjectOutboxService.layer,
+            ProjectHubTransferService.layer,
           ).pipe(Layer.provideMerge(inboxLayer));
           const execLayer =
             dreamExecutor === undefined
@@ -1912,6 +1917,7 @@ it.effect(
             ProjectBoardService.layer,
             ProjectTimerService.layer,
             ProjectOutboxService.layer,
+            ProjectHubTransferService.layer,
           ).pipe(Layer.provideMerge(inboxLayer));
           const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
             consolidate: () =>
@@ -2230,6 +2236,7 @@ it.effect(
             ProjectBoardService.layer,
             ProjectTimerService.layer,
             ProjectOutboxService.layer,
+            ProjectHubTransferService.layer,
           ).pipe(Layer.provideMerge(inboxLayer));
           const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
             consolidate: () =>
@@ -2592,6 +2599,7 @@ it.effect(
             ProjectBoardService.layer,
             ProjectTimerService.layer,
             ProjectOutboxService.layer,
+            ProjectHubTransferService.layer,
           ).pipe(Layer.provideMerge(inboxLayer));
           const dreamLayer = ProjectDreamService.layer.pipe(
             Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
@@ -2741,6 +2749,7 @@ it.effect(
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
         const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
           consolidate: () =>
@@ -2913,6 +2922,7 @@ it.effect(
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
         const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
           consolidate: () =>
@@ -3039,6 +3049,7 @@ it.effect(
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
         const dreamLayer = ProjectDreamService.layer.pipe(
           Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
@@ -3227,6 +3238,7 @@ it.effect(
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
         const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
           consolidate: () =>
@@ -3371,6 +3383,7 @@ it.effect(
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
         ).pipe(Layer.provideMerge(inboxLayer));
         const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
           consolidate: () =>
@@ -3553,6 +3566,505 @@ it.effect(
               ProjectHubConflictError,
             );
           }
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-8 Finding #1: replacing a staged temp file with a different regular file (same parent dir, different ino) rejects rename and cleanup unlink with ProjectHubStorageError and leaves replacement untouched",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r8-temp-ino-",
+        });
+        const projectId = ProjectId.make("proj-r8-temp-ino");
+
+        let armTempInodeSwapForFile: string | null = null;
+        let replacementSentinel = "";
+        let swapCount = 0;
+        let swappedTempPath: string | null = null;
+        let swappedReplacementIno: bigint | null = null;
+        let swappedTempLstatCalls = 0;
+        const attemptedSwappedRenames: Array<string> = [];
+        const attemptedSwappedRemoves: Array<string> = [];
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              lstat: (targetPath: string) => {
+                if (
+                  armTempInodeSwapForFile !== null &&
+                  path.basename(targetPath).startsWith(`.${armTempInodeSwapForFile}.tmp-`)
+                ) {
+                  const sentinel = replacementSentinel;
+                  armTempInodeSwapForFile = null;
+                  return Effect.gen(function* () {
+                    const origInfo = yield* realFs.lstat(targetPath);
+                    // Stage a sibling file while targetPath still holds its original inode, then
+                    // rename it over targetPath so the OS guarantees a strictly different inode
+                    // inside the exact same parent directory.
+                    const siblingSwapPath = `${targetPath}.swap-src`;
+                    yield* realFs.writeFileString(siblingSwapPath, sentinel);
+                    yield* realFs.rename(siblingSwapPath, targetPath);
+                    const replacedInfo = yield* realFs.lstat(targetPath);
+                    expect(replacedInfo.type).toBe("File");
+                    expect(replacedInfo.ino).not.toEqual(origInfo.ino);
+                    swappedTempPath = targetPath;
+                    swappedReplacementIno =
+                      replacedInfo.ino._tag === "Some" ? replacedInfo.ino.value : null;
+                    swappedTempLstatCalls = 1;
+                    swapCount += 1;
+                    return replacedInfo;
+                  });
+                }
+                if (swappedTempPath !== null && targetPath === swappedTempPath) {
+                  swappedTempLstatCalls += 1;
+                }
+                return realFs.lstat(targetPath);
+              },
+              rename: (oldPath: string, newPath: string) => {
+                if (swappedTempPath !== null && oldPath === swappedTempPath) {
+                  attemptedSwappedRenames.push(oldPath);
+                }
+                return realFs.rename(oldPath, newPath);
+              },
+              remove: (...args: Parameters<FileSystem.FileSystem["remove"]>) => {
+                const [targetPath] = args;
+                if (swappedTempPath !== null && targetPath === swappedTempPath) {
+                  attemptedSwappedRemoves.push(targetPath);
+                }
+                return realFs.remove(...args);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update topics/ino-swap.md during dream",
+              updates: [
+                {
+                  relPath: "topics/ino-swap.md",
+                  content: "# Dream updated ino-swap content\n",
+                  summary: "Dream summary",
+                  pinned: false,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "topics/ino-swap.md",
+            content: "# Initial tracked content\n",
+            actorKind: "user",
+          });
+
+          const trackedFile = path.join(db.memoryDir(projectId), "topics", "ino-swap.md");
+
+          const verifyReplacementUntouched = Effect.fn("test.verifyReplacementUntouched")(
+            function* (exit: Exit.Exit<unknown, unknown>, expectedSentinel: string) {
+              expect(Exit.isFailure(exit)).toBe(true);
+              if (Exit.isFailure(exit)) {
+                const err = Cause.squash(exit.cause);
+                expect(err).toBeInstanceOf(ProjectHubStorageError);
+                if (isProjectHubStorageError(err)) {
+                  expect(String(err.cause)).toContain("changed identity (dev/ino mismatch)");
+                }
+              }
+              expect(swappedTempLstatCalls).toBeGreaterThanOrEqual(2);
+              expect(attemptedSwappedRenames).toEqual([]);
+              expect(attemptedSwappedRemoves).toEqual([]);
+              expect(swappedTempPath).not.toBeNull();
+              expect(yield* nodeFs.readFileString(swappedTempPath!)).toBe(expectedSentinel);
+              const postInfo = yield* nodeFs.lstat(swappedTempPath!);
+              expect(postInfo.ino._tag === "Some" ? postInfo.ino.value : null).toBe(
+                swappedReplacementIno,
+              );
+              // Clean up our synthetic replacement before the next sub-case.
+              yield* nodeFs.remove(swappedTempPath!, { force: true });
+              swappedTempPath = null;
+              swappedReplacementIno = null;
+              swappedTempLstatCalls = 0;
+            },
+          );
+
+          // 1. writeUnlocked: swap staged temp file with a different regular file (same parent dir, different ino).
+          replacementSentinel = "# Replacement regular file during writeUnlocked (MUST SURVIVE)\n";
+          armTempInodeSwapForFile = "ino-swap.md";
+          const writeExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/ino-swap.md",
+              content: "# Write whose staged temp was replaced\n",
+              actorKind: "user",
+            }),
+          );
+          expect(swapCount).toBe(1);
+          yield* verifyReplacementUntouched(writeExit, replacementSentinel);
+
+          // 2. reconcileProjectDiskUnlocked: corrupt live file, then swap staged temp file with a different regular file.
+          yield* nodeFs.writeFileString(trackedFile, "# Corrupted on disk\n");
+          replacementSentinel =
+            "# Replacement regular file during reconcileProjectDiskUnlocked (MUST SURVIVE)\n";
+          armTempInodeSwapForFile = "ino-swap.md";
+          const reconcileExit = yield* Effect.exit(memory.reconcileProjectDisk(projectId));
+          expect(swapCount).toBe(2);
+          yield* verifyReplacementUntouched(reconcileExit, replacementSentinel);
+
+          // 3. applyRevertBatchUnlocked (revertDreamRun): heal disk, run Dream, then swap staged temp file during revert.
+          yield* memory.reconcileProjectDisk(projectId);
+          const dreamRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun.status).toBe("completed");
+          replacementSentinel =
+            "# Replacement regular file during applyRevertBatchUnlocked (MUST SURVIVE)\n";
+          armTempInodeSwapForFile = "ino-swap.md";
+          const revertExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRun.id }),
+          );
+          expect(swapCount).toBe(3);
+          yield* verifyReplacementUntouched(revertExit, replacementSentinel);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-8 Finding #2: beforeRevisionId restores exact summary/pinned across same-bytes duplicates, while ambiguous legacy/manual duplicates fail closed and unambiguous legacy runs still revert",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r8-rev-id-",
+        });
+        const projectId = ProjectId.make("proj-r8-before-revision-id");
+
+        let dreamCounter = 0;
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () => {
+            dreamCounter += 1;
+            return Effect.succeed({
+              summary: `Dream consolidation #${dreamCounter}`,
+              updates: [
+                {
+                  relPath: "decisions.md",
+                  content: `# Dream Consolidated Decisions #${dreamCounter}\n`,
+                  summary: `Dream summary #${dreamCounter}`,
+                  pinned: false,
+                },
+              ],
+            });
+          },
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const sha256Hex = yield* makeSha256Hasher;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          const sameBytesContent = "# Same-Bytes Revision 9 Decisions\nIdentical bytes.\n";
+          const sameBytesSha = yield* sha256Hex(sameBytesContent);
+          const tiedTimestamp = "2026-01-15T00:00:00.000Z";
+
+          // Seed TWO historical rows at revision=9 with IDENTICAL content bytes and created_at,
+          // where the OLDER rowid has exact pre-dream (summary, pinned=1) and the NEWER rowid has
+          // wrong (summary, pinned=0).
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id, project_id, rel_path, revision, content, summary, pinned, reason, actor_thread_id, actor_kind, created_at
+            ) VALUES
+              ('rev-r8-exact-meta', ${projectId}, 'decisions.md', 9, ${sameBytesContent}, 'Exact pre-dream summary', 1, 'committed', NULL, 'user', ${tiedTimestamp}),
+              ('rev-r8-wrong-meta', ${projectId}, 'decisions.md', 9, ${sameBytesContent}, 'Wrong duplicate summary', 0, 'legacy-dup', NULL, 'user', ${tiedTimestamp})
+          `;
+          yield* db.sql`
+            UPDATE hub_memory_files
+            SET
+              revision = 9,
+              sha256 = ${sameBytesSha},
+              byte_size = ${Buffer.byteLength(sameBytesContent, "utf8")},
+              summary = 'Exact pre-dream summary',
+              pinned = 1,
+              updated_at = ${tiedTimestamp}
+            WHERE project_id = ${projectId} AND rel_path = 'decisions.md'
+          `;
+          yield* nodeFs.writeFileString(
+            path.join(db.memoryDir(projectId), "decisions.md"),
+            sameBytesContent,
+          );
+
+          // 1. Dream run persists exact beforeRevisionId alongside beforeSha256 and reverts cleanly,
+          //    restoring exact summary & pinned despite the newer same-bytes duplicate!
+          const dreamRun1 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun1.status).toBe("completed");
+          expect(dreamRun1.revisions).toHaveLength(1);
+          expect(dreamRun1.revisions[0]!.beforeRevision).toBe(9);
+          expect(dreamRun1.revisions[0]!.beforeRevisionId).toBe("rev-r8-exact-meta");
+          expect(dreamRun1.revisions[0]!.beforeSha256).toBe(sameBytesSha);
+
+          const reverted1 = yield* dreams.revertDreamRun({
+            projectId,
+            dreamRunId: dreamRun1.id,
+          });
+          expect(reverted1.status).toBe("reverted");
+          const afterRevert1 = yield* memory.read(projectId, "decisions.md");
+          expect(afterRevert1.content).toBe(sameBytesContent);
+          expect(afterRevert1.summary).toBe("Exact pre-dream summary");
+          expect(afterRevert1.pinned).toBe(true);
+
+          // 2. Tampering beforeRevisionId to a missing UUID fails closed with ProjectHubConflictError.
+          const dreamRunMissingId = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRunMissingId.status).toBe("completed");
+          yield* db.sql`
+            UPDATE hub_dream_runs
+            SET revisions_json = ${JSON.stringify(
+              dreamRunMissingId.revisions.map((entry) => ({
+                ...entry,
+                beforeRevisionId: "rev-does-not-exist",
+              })),
+            )}
+            WHERE id = ${dreamRunMissingId.id}
+          `;
+          const missingIdExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRunMissingId.id }),
+          );
+          expect(Exit.isFailure(missingIdExit)).toBe(true);
+          if (Exit.isFailure(missingIdExit)) {
+            expect(Cause.squash(missingIdExit.cause)).toBeInstanceOf(ProjectHubConflictError);
+          }
+
+          // 3. Legacy Dream run (without beforeRevisionId) targeting revision=9 with same-bytes
+          //    duplicates that disagree on summary/pinned MUST fail closed with ProjectHubConflictError.
+          yield* db.sql`
+            UPDATE hub_dream_runs
+            SET revisions_json = ${JSON.stringify(
+              dreamRunMissingId.revisions.map((entry) => ({
+                relPath: entry.relPath,
+                revisionId: entry.revisionId,
+                beforeRevision: 9,
+                beforeSha256: sameBytesSha,
+                afterRevision: entry.afterRevision,
+              })),
+            )}
+            WHERE id = ${dreamRunMissingId.id}
+          `;
+          const legacyAmbiguousExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRunMissingId.id }),
+          );
+          expect(Exit.isFailure(legacyAmbiguousExit)).toBe(true);
+          if (Exit.isFailure(legacyAmbiguousExit)) {
+            const err = Cause.squash(legacyAmbiguousExit.cause);
+            expect(err).toBeInstanceOf(ProjectHubConflictError);
+            expect(String(err)).toContain("ambiguous duplicate revision rows");
+          }
+
+          // 4. Manual memory.revert on duplicate rows disagreeing on summary, pinned, or content
+          //    MUST fail closed with ProjectHubConflictError.
+          const manualAmbiguousMetaExit = yield* Effect.exit(
+            memory.revert({
+              projectId,
+              relPath: "decisions.md",
+              targetRevision: 9,
+              expectedTargetSha256: sameBytesSha,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(manualAmbiguousMetaExit)).toBe(true);
+          if (Exit.isFailure(manualAmbiguousMetaExit)) {
+            const err = Cause.squash(manualAmbiguousMetaExit.cause);
+            expect(err).toBeInstanceOf(ProjectHubConflictError);
+            expect(String(err)).toContain("ambiguous duplicate revision rows");
+          }
+
+          // Duplicate rows disagreeing ONLY on pinned:
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id, project_id, rel_path, revision, content, summary, pinned, reason, actor_thread_id, actor_kind, created_at
+            ) VALUES
+              ('rev-r8-pin-a', ${projectId}, 'decisions.md', 50, '# Same Content\n', 'Same Summary', 1, 'a', NULL, 'user', ${tiedTimestamp}),
+              ('rev-r8-pin-b', ${projectId}, 'decisions.md', 50, '# Same Content\n', 'Same Summary', 0, 'b', NULL, 'user', ${tiedTimestamp})
+          `;
+          const manualAmbiguousPinExit = yield* Effect.exit(
+            memory.revert({
+              projectId,
+              relPath: "decisions.md",
+              targetRevision: 50,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(manualAmbiguousPinExit)).toBe(true);
+          if (Exit.isFailure(manualAmbiguousPinExit)) {
+            expect(Cause.squash(manualAmbiguousPinExit.cause)).toBeInstanceOf(
+              ProjectHubConflictError,
+            );
+          }
+
+          // Duplicate rows disagreeing on content (without expectedTargetSha256):
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id, project_id, rel_path, revision, content, summary, pinned, reason, actor_thread_id, actor_kind, created_at
+            ) VALUES
+              ('rev-r8-content-a', ${projectId}, 'decisions.md', 51, '# Content A\n', 'Same Summary', 1, 'a', NULL, 'user', ${tiedTimestamp}),
+              ('rev-r8-content-b', ${projectId}, 'decisions.md', 51, '# Content B\n', 'Same Summary', 1, 'b', NULL, 'user', ${tiedTimestamp})
+          `;
+          const manualAmbiguousContentExit = yield* Effect.exit(
+            memory.revert({
+              projectId,
+              relPath: "decisions.md",
+              targetRevision: 51,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(manualAmbiguousContentExit)).toBe(true);
+          if (Exit.isFailure(manualAmbiguousContentExit)) {
+            expect(Cause.squash(manualAmbiguousContentExit.cause)).toBeInstanceOf(
+              ProjectHubConflictError,
+            );
+          }
+
+          // 5. Unambiguous legacy Dream runs (without beforeRevisionId or beforeSha256) still revert
+          //    cleanly for BOTH (a) a single historical row and (b) identical duplicate rows.
+          const cleanWrite = yield* memory.write({
+            projectId,
+            relPath: "decisions.md",
+            content: "# Clean Unambiguous Pre-Dream\n",
+            summary: "Clean summary",
+            pinned: true,
+            actorKind: "user",
+          });
+          const dreamRunSingle = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRunSingle.status).toBe("completed");
+          // Strip BOTH beforeRevisionId and beforeSha256 to simulate a legacy Dream run.
+          yield* db.sql`
+            UPDATE hub_dream_runs
+            SET revisions_json = ${JSON.stringify(
+              dreamRunSingle.revisions.map((entry) => ({
+                relPath: entry.relPath,
+                revisionId: entry.revisionId,
+                beforeRevision: entry.beforeRevision,
+                afterRevision: entry.afterRevision,
+              })),
+            )}
+            WHERE id = ${dreamRunSingle.id}
+          `;
+          const revertedSingle = yield* dreams.revertDreamRun({
+            projectId,
+            dreamRunId: dreamRunSingle.id,
+          });
+          expect(revertedSingle.status).toBe("reverted");
+          const afterSingle = yield* memory.read(projectId, "decisions.md");
+          expect(afterSingle.content).toBe(cleanWrite.content);
+          expect(afterSingle.summary).toBe("Clean summary");
+          expect(afterSingle.pinned).toBe(true);
+
+          // Now insert an exact identical duplicate of afterSingle's revision row and verify a legacy
+          // Dream run (without beforeRevisionId or beforeSha256) STILL reverts cleanly!
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id, project_id, rel_path, revision, content, summary, pinned, reason, actor_thread_id, actor_kind, created_at
+            ) VALUES (
+              'rev-r8-identical-dup', ${projectId}, 'decisions.md', ${afterSingle.revision},
+              ${afterSingle.content}, ${afterSingle.summary}, ${afterSingle.pinned ? 1 : 0},
+              'identical-dup', NULL, 'user', ${tiedTimestamp}
+            )
+          `;
+          const dreamRunIdentical = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRunIdentical.status).toBe("completed");
+          yield* db.sql`
+            UPDATE hub_dream_runs
+            SET revisions_json = ${JSON.stringify(
+              dreamRunIdentical.revisions.map((entry) => ({
+                relPath: entry.relPath,
+                revisionId: entry.revisionId,
+                beforeRevision: entry.beforeRevision,
+                afterRevision: entry.afterRevision,
+              })),
+            )}
+            WHERE id = ${dreamRunIdentical.id}
+          `;
+          const revertedIdentical = yield* dreams.revertDreamRun({
+            projectId,
+            dreamRunId: dreamRunIdentical.id,
+          });
+          expect(revertedIdentical.status).toBe("reverted");
+          const afterIdentical = yield* memory.read(projectId, "decisions.md");
+          expect(afterIdentical.content).toBe(afterSingle.content);
+          expect(afterIdentical.summary).toBe("Clean summary");
+          expect(afterIdentical.pinned).toBe(true);
         }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

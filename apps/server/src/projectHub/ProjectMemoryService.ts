@@ -42,6 +42,11 @@ interface ParentDirIdentity {
   readonly ino: bigint | null;
 }
 
+interface TempFileIdentity {
+  readonly dev: bigint;
+  readonly ino: bigint;
+}
+
 const extractDirIdentity = (info: FileSystem.File.Info): ParentDirIdentity => ({
   dev: info.dev,
   ino: Option.getOrNull(info.ino),
@@ -49,6 +54,16 @@ const extractDirIdentity = (info: FileSystem.File.Info): ParentDirIdentity => ({
 
 const matchesDirIdentity = (actual: ParentDirIdentity, expected: ParentDirIdentity): boolean =>
   actual.dev === expected.dev && actual.ino === expected.ino;
+
+const extractTempFileIdentity = (info: FileSystem.File.Info): TempFileIdentity | null => {
+  const ino = Option.getOrNull(info.ino);
+  return ino === null ? null : { dev: info.dev, ino };
+};
+
+const matchesTempFileIdentity = (
+  actual: TempFileIdentity | null,
+  expected: TempFileIdentity,
+): boolean => actual !== null && actual.dev === expected.dev && actual.ino === expected.ino;
 
 interface MemoryFileRow {
   readonly project_id: string;
@@ -93,6 +108,7 @@ export type ProjectMemoryRevertBatchOp =
       readonly relPath: string;
       readonly targetRevision: number;
       readonly expectedRevision: number;
+      readonly expectedTargetRevisionId?: string | undefined;
       readonly expectedTargetSha256?: string | undefined;
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
@@ -137,6 +153,7 @@ export interface ProjectMemoryLockedAccess {
     readonly relPath: string;
     readonly targetRevision: number;
     readonly expectedRevision?: number | undefined;
+    readonly expectedTargetRevisionId?: string | undefined;
     readonly expectedTargetSha256?: string | undefined;
     readonly reason?: string | undefined;
     readonly actorThreadId?: ThreadId | null | undefined;
@@ -346,6 +363,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly relPath: string;
       readonly targetRevision: number;
       readonly expectedRevision?: number | undefined;
+      readonly expectedTargetRevisionId?: string | undefined;
       readonly expectedTargetSha256?: string | undefined;
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
@@ -632,6 +650,7 @@ const make = Effect.gen(function* () {
         readonly allowMissing: boolean;
         readonly operation: string;
         readonly expectedParentIdentity?: ParentDirIdentity | null | undefined;
+        readonly expectedTempIdentity?: TempFileIdentity | null | undefined;
       },
     ) {
       const relPath = yield* normalizeMemoryRelPath(rawRelPath).pipe(
@@ -748,6 +767,17 @@ const make = Effect.gen(function* () {
           ),
         });
       }
+      if (
+        options.expectedTempIdentity != null &&
+        !matchesTempFileIdentity(extractTempFileIdentity(tempInfo), options.expectedTempIdentity)
+      ) {
+        return yield* new ProjectHubStorageError({
+          operation: options.operation,
+          cause: new Error(
+            `Refusing memory temp operation: temp file '${candidateTempPath}' changed identity (dev/ino mismatch)`,
+          ),
+        });
+      }
       const realTemp = yield* fs
         .realPath(candidateTempPath)
         .pipe(
@@ -789,6 +819,7 @@ const make = Effect.gen(function* () {
       readonly targetRevision: number;
       readonly candidates: ReadonlyArray<MemoryRevisionRow>;
       readonly current: Pick<MemoryFileRow, "revision" | "sha256"> | undefined;
+      readonly expectedTargetRevisionId: string | undefined;
       readonly expectedTargetSha256: string | undefined;
     }) {
       if (input.candidates.length === 0) {
@@ -814,19 +845,64 @@ const make = Effect.gen(function* () {
 
       const expectedSha256 =
         input.expectedTargetSha256 ?? (targetsCurrentRevision ? input.current!.sha256 : null);
+
+      if (input.expectedTargetRevisionId !== undefined) {
+        const exactRow = input.candidates.find((row) => row.id === input.expectedTargetRevisionId);
+        if (exactRow === undefined) {
+          return yield* new ProjectHubConflictError({
+            entity: "MemoryRevision",
+            id: `${input.relPath}@${input.targetRevision}`,
+            reason: `expected revision row '${input.expectedTargetRevisionId}' for '${input.relPath}' at revision ${input.targetRevision} was not found`,
+          });
+        }
+        if (expectedSha256 !== null) {
+          const digest = yield* sha256Hex(exactRow.content);
+          if (digest !== expectedSha256) {
+            return yield* new ProjectHubConflictError({
+              entity: "MemoryRevision",
+              id: `${input.relPath}@${input.targetRevision}`,
+              reason: `revision row '${exactRow.id}' for '${input.relPath}' at revision ${input.targetRevision} has SHA-256 ${digest}, expected ${expectedSha256}`,
+            });
+          }
+        }
+        return exactRow;
+      }
+
+      let remaining: ReadonlyArray<MemoryRevisionRow> = input.candidates;
       if (expectedSha256 !== null) {
-        const matched = yield* findMatchingRevisionBySha256(input.candidates, expectedSha256);
-        if (matched === null) {
+        const matched: MemoryRevisionRow[] = [];
+        for (const candidate of input.candidates) {
+          const digest = yield* sha256Hex(candidate.content);
+          if (digest === expectedSha256) {
+            matched.push(candidate);
+          }
+        }
+        if (matched.length === 0) {
           return yield* new ProjectHubConflictError({
             entity: "MemoryRevision",
             id: `${input.relPath}@${input.targetRevision}`,
             reason: `no revision row for '${input.relPath}' at revision ${input.targetRevision} matches expected SHA-256 ${expectedSha256}`,
           });
         }
-        return matched;
+        remaining = matched;
       }
 
-      return input.candidates[0]!;
+      const first = remaining[0]!;
+      const hasAmbiguousDuplicate = remaining.some(
+        (candidate) =>
+          candidate.content !== first.content ||
+          candidate.summary !== first.summary ||
+          candidate.pinned !== first.pinned,
+      );
+      if (hasAmbiguousDuplicate) {
+        return yield* new ProjectHubConflictError({
+          entity: "MemoryRevision",
+          id: `${input.relPath}@${input.targetRevision}`,
+          reason: `ambiguous duplicate revision rows for '${input.relPath}' at revision ${input.targetRevision} disagree on content, summary, or pinned state`,
+        });
+      }
+
+      return first;
     },
   );
 
@@ -902,19 +978,35 @@ const make = Effect.gen(function* () {
     },
   );
 
-  // Node.js node:fs does not expose renameat/unlinkat, so parent (dev, ino) + O_NOFOLLOW + per-project mutex is the tightest boundary in pure Node stdlib.
+  // Node.js node:fs does not expose openat/renameat/unlinkat, so O_CREAT|O_EXCL|O_NOFOLLOW +
+  // parent (dev, ino) + opened temp-file (dev, ino) + per-project mutex is the tightest boundary in pure Node stdlib.
   const writeAndSyncTempFile = (
     tempPath: string,
     bytes: Uint8Array,
     operation: string,
-    onCreated: () => void,
+    onCreated: (fileIdentity: TempFileIdentity) => void,
   ) =>
     Effect.acquireUseRelease(
       Effect.tryPromise({
-        try: () => NodeFSP.open(tempPath, TEMP_FILE_OPEN_FLAGS, 0o600),
+        try: async () => {
+          const handle = await NodeFSP.open(tempPath, TEMP_FILE_OPEN_FLAGS, 0o600);
+          try {
+            const stat = await handle.stat({ bigint: true });
+            if (!stat.isFile()) {
+              throw new Error(
+                `Refusing memory temp operation: opened temp handle '${tempPath}' is not a regular file`,
+              );
+            }
+            const fileIdentity: TempFileIdentity = { dev: stat.dev, ino: stat.ino };
+            return { handle, fileIdentity };
+          } catch (error) {
+            await handle.close().catch(() => undefined);
+            throw error;
+          }
+        },
         catch: (cause) => new ProjectHubStorageError({ operation, cause }),
-      }).pipe(Effect.tap(() => Effect.sync(onCreated))),
-      (handle) =>
+      }).pipe(Effect.tap(({ fileIdentity }) => Effect.sync(() => onCreated(fileIdentity)))),
+      ({ handle, fileIdentity }) =>
         Effect.tryPromise({
           try: async () => {
             if (bytes.byteLength > 0) {
@@ -932,34 +1024,34 @@ const make = Effect.gen(function* () {
               }
             }
             await handle.sync();
+            return fileIdentity;
           },
           catch: (cause) => new ProjectHubStorageError({ operation, cause }),
         }),
-      (handle) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
+      ({ handle }) => Effect.promise(() => handle.close()).pipe(Effect.ignore),
     );
 
-  // Re-validates parent (dev, ino), every ancestor segment, and the temp file leaf via lstat +
+  // Re-validates parent (dev, ino), opened temp-file (dev, ino), every ancestor segment, and
   // realPath containment before unlinking so a mid-operation swap never deletes foreign files.
   const safeRemoveTempFile = Effect.fn("ProjectMemoryService.safeRemoveTempFile")(function* (
     memoryRoot: string,
     relPath: string,
     tempPath: string,
     expectedParentIdentity: ParentDirIdentity | null,
+    expectedTempIdentity: TempFileIdentity,
   ) {
     const validated = yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
       allowMissing: true,
       operation: "memory.cleanupTemp",
       expectedParentIdentity,
+      expectedTempIdentity,
     }).pipe(
       Effect.catch((cause) =>
-        Effect.logWarning(
-          "ProjectMemoryService refusing to remove unsafe temp file outside memory root",
-          {
-            relPath,
-            tempPath,
-            error: cause.message,
-          },
-        ).pipe(Effect.as({ safeTempPath: null as string | null })),
+        Effect.logWarning("ProjectMemoryService refusing to remove unsafe or replaced temp file", {
+          relPath,
+          tempPath,
+          error: cause.message,
+        }).pipe(Effect.as({ safeTempPath: null as string | null })),
       ),
     );
     if (validated.safeTempPath === null) {
@@ -1174,12 +1266,17 @@ const make = Effect.gen(function* () {
           prepared.dirPath,
           `.${path.basename(prepared.absPath)}.tmp-${yield* nextUuid()}`,
         );
-        let tempCreated = false;
+        let createdTempIdentity: TempFileIdentity | null = null;
         let renamed = false;
         yield* Effect.gen(function* () {
-          yield* writeAndSyncTempFile(tempPath, expectedBytes, "memory.reconcile.stage", () => {
-            tempCreated = true;
-          });
+          const expectedTempIdentity = yield* writeAndSyncTempFile(
+            tempPath,
+            expectedBytes,
+            "memory.reconcile.stage",
+            (fileIdentity) => {
+              createdTempIdentity = fileIdentity;
+            },
+          );
           yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
             createDirs: false,
             operation: "memory.reconcile.commit",
@@ -1189,6 +1286,7 @@ const make = Effect.gen(function* () {
             allowMissing: false,
             operation: "memory.reconcile.commit",
             expectedParentIdentity,
+            expectedTempIdentity,
           });
           yield* fs
             .rename(tempPath, prepared.absPath)
@@ -1201,8 +1299,14 @@ const make = Effect.gen(function* () {
           renamed = true;
         }).pipe(
           Effect.onExit(() =>
-            tempCreated && !renamed
-              ? safeRemoveTempFile(memoryRoot, row.rel_path, tempPath, expectedParentIdentity)
+            createdTempIdentity !== null && !renamed
+              ? safeRemoveTempFile(
+                  memoryRoot,
+                  row.rel_path,
+                  tempPath,
+                  expectedParentIdentity,
+                  createdTempIdentity,
+                )
               : Effect.void,
           ),
         );
@@ -1319,7 +1423,7 @@ const make = Effect.gen(function* () {
     const dirPath = path.dirname(absPath);
     const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${revisionId}`);
     let expectedParentIdentity: ParentDirIdentity | null = null;
-    let tempCreated = false;
+    let createdTempIdentity: TempFileIdentity | null = null;
     let renamed = false;
 
     yield* Effect.gen(function* () {
@@ -1328,12 +1432,12 @@ const make = Effect.gen(function* () {
         operation: "memory.mkdir",
       });
       expectedParentIdentity = prepared.parentIdentity;
-      yield* writeAndSyncTempFile(
+      const expectedTempIdentity = yield* writeAndSyncTempFile(
         tempPath,
         Buffer.from(input.content, "utf8"),
         "memory.stageFile",
-        () => {
-          tempCreated = true;
+        (fileIdentity) => {
+          createdTempIdentity = fileIdentity;
         },
       );
 
@@ -1453,6 +1557,7 @@ const make = Effect.gen(function* () {
             allowMissing: false,
             operation: "memory.commitFile",
             expectedParentIdentity,
+            expectedTempIdentity,
           });
           yield* fs
             .rename(tempPath, absPath)
@@ -1466,8 +1571,14 @@ const make = Effect.gen(function* () {
       );
     }).pipe(
       Effect.onExit(() =>
-        tempCreated && !renamed
-          ? safeRemoveTempFile(memoryRoot, relPath, tempPath, expectedParentIdentity)
+        createdTempIdentity !== null && !renamed
+          ? safeRemoveTempFile(
+              memoryRoot,
+              relPath,
+              tempPath,
+              expectedParentIdentity,
+              createdTempIdentity,
+            )
           : Effect.void,
       ),
     );
@@ -1605,6 +1716,7 @@ const make = Effect.gen(function* () {
       targetRevision: input.targetRevision,
       candidates: rows,
       current,
+      expectedTargetRevisionId: input.expectedTargetRevisionId,
       expectedTargetSha256: input.expectedTargetSha256,
     });
     return yield* writeUnlocked({
@@ -1833,6 +1945,7 @@ const make = Effect.gen(function* () {
         targetRevision: op.targetRevision,
         candidates: targetRows,
         current,
+        expectedTargetRevisionId: op.expectedTargetRevisionId,
         expectedTargetSha256: op.expectedTargetSha256,
       });
 
@@ -1882,9 +1995,12 @@ const make = Effect.gen(function* () {
     const memoryRoot = db.memoryDir(input.projectId);
     const stagedTempFiles = new Map<
       string,
-      { readonly relPath: string; readonly parentIdentity: ParentDirIdentity | null }
+      {
+        readonly relPath: string;
+        readonly parentIdentity: ParentDirIdentity | null;
+        readonly tempIdentity: TempFileIdentity;
+      }
     >();
-    const parentIdentityByTempPath = new Map<string, ParentDirIdentity | null>();
 
     const txResult = yield* Effect.gen(function* () {
       // Stage and fsync all reverted files (and validate all remove targets) without touching any
@@ -1901,15 +2017,15 @@ const make = Effect.gen(function* () {
           createDirs: true,
           operation: "memory.batch.mkdir",
         });
-        parentIdentityByTempPath.set(item.tempPath, prepared.parentIdentity);
         yield* writeAndSyncTempFile(
           item.tempPath,
           Buffer.from(item.content, "utf8"),
           "memory.batch.stageFile",
-          () => {
+          (tempIdentity) => {
             stagedTempFiles.set(item.tempPath, {
               relPath: item.relPath,
               parentIdentity: prepared.parentIdentity,
+              tempIdentity,
             });
           },
         );
@@ -2050,35 +2166,48 @@ const make = Effect.gen(function* () {
           let firstDiskError: ProjectHubStorageError | null = null;
           for (const item of plan) {
             if (item.kind === "revert") {
-              const expectedParentIdentity = parentIdentityByTempPath.get(item.tempPath) ?? null;
-              const renameErr = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
-                createDirs: false,
-                operation: "memory.batch.commitFile",
-                expectedParentIdentity,
-              }).pipe(
-                Effect.flatMap(() =>
-                  ensureSafeTempFilePath(memoryRoot, item.relPath, item.tempPath, {
-                    allowMissing: false,
-                    operation: "memory.batch.commitFile",
-                    expectedParentIdentity,
-                  }),
-                ),
-                Effect.flatMap(() =>
-                  fs.rename(item.tempPath, item.absPath).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new ProjectHubStorageError({
+              const staged = stagedTempFiles.get(item.tempPath);
+              const renameErr = yield* (
+                staged === undefined
+                  ? Effect.fail(
+                      new ProjectHubStorageError({
+                        operation: "memory.batch.commitFile",
+                        cause: new Error(
+                          `Refusing memory temp operation: missing staged temp identity for '${item.tempPath}'`,
+                        ),
+                      }),
+                    )
+                  : ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+                      createDirs: false,
+                      operation: "memory.batch.commitFile",
+                      expectedParentIdentity: staged.parentIdentity,
+                    }).pipe(
+                      Effect.flatMap(() =>
+                        ensureSafeTempFilePath(memoryRoot, item.relPath, item.tempPath, {
+                          allowMissing: false,
                           operation: "memory.batch.commitFile",
-                          cause,
+                          expectedParentIdentity: staged.parentIdentity,
+                          expectedTempIdentity: staged.tempIdentity,
                         }),
-                    ),
-                  ),
-                ),
-                Effect.tap(() =>
-                  Effect.sync(() => {
-                    stagedTempFiles.delete(item.tempPath);
-                  }),
-                ),
+                      ),
+                      Effect.flatMap(() =>
+                        fs.rename(item.tempPath, item.absPath).pipe(
+                          Effect.mapError(
+                            (cause) =>
+                              new ProjectHubStorageError({
+                                operation: "memory.batch.commitFile",
+                                cause,
+                              }),
+                          ),
+                        ),
+                      ),
+                      Effect.tap(() =>
+                        Effect.sync(() => {
+                          stagedTempFiles.delete(item.tempPath);
+                        }),
+                      ),
+                    )
+              ).pipe(
                 Effect.as(null),
                 Effect.catch((error) =>
                   Effect.logWarning("ProjectMemoryService post-commit revert rename failed", {
@@ -2135,7 +2264,13 @@ const make = Effect.gen(function* () {
       Effect.onExit(() =>
         Effect.gen(function* () {
           for (const [tempPath, staged] of stagedTempFiles) {
-            yield* safeRemoveTempFile(memoryRoot, staged.relPath, tempPath, staged.parentIdentity);
+            yield* safeRemoveTempFile(
+              memoryRoot,
+              staged.relPath,
+              tempPath,
+              staged.parentIdentity,
+              staged.tempIdentity,
+            );
           }
         }),
       ),

@@ -468,6 +468,7 @@ export const ProjectDreamRunRevision = Schema.Struct({
   relPath: TrimmedNonEmptyString,
   revisionId: TrimmedNonEmptyString,
   beforeRevision: Schema.NullOr(PositiveInt),
+  beforeRevisionId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   beforeSha256: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   afterRevision: PositiveInt,
 });
