@@ -1,4 +1,5 @@
 import * as NodeFS from "node:fs";
+import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
@@ -6,6 +7,10 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 
 import { resolveMobileAppConfig } from "../../app.config";
 import { DEFAULT_PERSONAL_HUB_ICON_PATH } from "./mobileAppConfig";
+
+const nodeRequire = NodeModule.createRequire(import.meta.url);
+const MOBILE_ROOT = NodePath.resolve(import.meta.dirname, "../..");
+const REPO_ROOT = NodePath.resolve(MOBILE_ROOT, "../..");
 
 const tempDirs: Array<string> = [];
 
@@ -155,5 +160,65 @@ describe("resolveMobileAppConfig", () => {
     expect(extra.eas.observe.endpointUrl).toBe("https://relay.local.t3.codes/v1/mobile/observe");
     expect(fakeProcessEnv.T3CODE_RELAY_URL).toBe("https://relay.local.t3.codes");
     expect(config.plugins).toContain("./plugins/withWidgetLogoAsset.cjs");
+  });
+
+  it("preserves the version literal contract consumed by fingerprint.config.js and .github/scripts/set-mobile-version.cjs", () => {
+    const appConfigPath = NodePath.join(MOBILE_ROOT, "app.config.ts");
+    const appConfigSource = NodeFS.readFileSync(appConfigPath, "utf8");
+    const fingerprintConfigPath = NodePath.join(MOBILE_ROOT, "fingerprint.config.js");
+    const setMobileVersionPath = NodePath.join(
+      REPO_ROOT,
+      ".github",
+      "scripts",
+      "set-mobile-version.cjs",
+    );
+
+    const { setMobileVersion } = nodeRequire(setMobileVersionPath) as {
+      readonly setMobileVersion: (source: string, version: string) => string;
+    };
+    const rewritten = setMobileVersion(appConfigSource, "9.8.7");
+    expect(rewritten).toMatch(/^ {2}version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "9\.8\.7",$/m);
+    expect(setMobileVersion(rewritten, "9.8.7")).toBe(rewritten);
+    const changedLines = rewritten
+      .split("\n")
+      .filter((line, index) => line !== appConfigSource.split("\n")[index]);
+    expect(changedLines).toHaveLength(1);
+
+    const previousVersion = process.env.T3CODE_MOBILE_VERSION;
+    try {
+      delete process.env.T3CODE_MOBILE_VERSION;
+      delete nodeRequire.cache[nodeRequire.resolve(fingerprintConfigPath)];
+      const defaultFingerprint = nodeRequire(fingerprintConfigPath) as {
+        readonly extraSources: ReadonlyArray<Record<string, unknown>>;
+      };
+      expect(defaultFingerprint.extraSources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "contents", id: "appMajorVersion", contents: "2" }),
+          expect.objectContaining({
+            type: "file",
+            filePath: "../../native/apple-speech/AppleSpeechEngine.swift",
+            reasons: ["appleSpeech"],
+          }),
+        ]),
+      );
+
+      process.env.T3CODE_MOBILE_VERSION = "3.0.0";
+      delete nodeRequire.cache[nodeRequire.resolve(fingerprintConfigPath)];
+      const overrideFingerprint = nodeRequire(fingerprintConfigPath) as {
+        readonly extraSources: ReadonlyArray<Record<string, unknown>>;
+      };
+      expect(overrideFingerprint.extraSources).toEqual(
+        expect.arrayContaining([
+          expect.objectContaining({ type: "contents", id: "appMajorVersion", contents: "3" }),
+        ]),
+      );
+    } finally {
+      delete nodeRequire.cache[nodeRequire.resolve(fingerprintConfigPath)];
+      if (previousVersion === undefined) {
+        delete process.env.T3CODE_MOBILE_VERSION;
+      } else {
+        process.env.T3CODE_MOBILE_VERSION = previousVersion;
+      }
+    }
   });
 });

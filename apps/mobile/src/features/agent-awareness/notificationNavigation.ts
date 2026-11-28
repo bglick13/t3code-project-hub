@@ -2,32 +2,31 @@ import * as Notifications from "expo-notifications";
 
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
-import {
-  projectHubDeepLinkOnScreen,
-  routeAgentNotificationResponseOnce,
-  threadDeepLinkOnScreen,
-} from "./notificationPayload";
+import { routeAgentNotificationResponseOnce } from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
-
-let deepLinkOnScreen: string | null = null;
+import {
+  getAgentNotificationDeepLinkOnScreen,
+  recordAgentNotificationPathname,
+} from "./notificationScreenState";
 
 /** Called with the workspace pathname on every root navigation state change. */
 export function setAgentNotificationPathname(pathname: string): void {
-  const threadOnScreen = threadDeepLinkOnScreen(pathname);
-  deepLinkOnScreen = threadOnScreen ?? projectHubDeepLinkOnScreen(pathname);
+  const threadOnScreen = recordAgentNotificationPathname(pathname);
   setAndroidThreadOnScreen(threadOnScreen);
 }
 
 /**
  * App-lifetime notification routing: foreground presentation suppresses the
- * thread already on screen, and taps (including the cold-start tap) open the
+ * thread or Project Hub pane already on screen, and taps (including the cold-start tap) open the
  * notification's deep link through `navigate`.
  */
 export function installAgentNotificationNavigation(navigate: (href: string) => void): () => void {
   const handledResponseIds = new Set<string>();
   Notifications.setNotificationHandler({
     handleNotification: (notification) =>
-      Promise.resolve(foregroundNotificationBehavior(notification, deepLinkOnScreen)),
+      Promise.resolve(
+        foregroundNotificationBehavior(notification, getAgentNotificationDeepLinkOnScreen()),
+      ),
   });
 
   const handleResponse = (response: Notifications.NotificationResponse): void => {

@@ -1,4 +1,5 @@
 import { HStack, Image, Spacer, Text, VStack } from "@expo/ui/swift-ui";
+import Constants from "expo-constants";
 import {
   containerBackground,
   font,
@@ -16,6 +17,7 @@ import type {
   AgentActivityProps,
   AgentActivityRowProps,
 } from "./AgentActivity";
+import { bindWidgetLayoutDefaultIdentity, resolveWidgetAppIdentity } from "./widgetAppIdentity";
 
 // Home-screen and Lock Screen counterpart of the AgentActivity Live Activity.
 // It shares the Live Activity's name, but expo-widgets stores widget and Live
@@ -208,4 +210,13 @@ export function AgentActivityWidget(
   );
 }
 
-export default createWidget<Partial<AgentActivityProps>>("AgentActivity", AgentActivityWidget);
+const defaultWidgetIdentity = resolveWidgetAppIdentity(Constants?.expoConfig, {
+  urlScheme: process.env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME,
+  appName: process.env.EXPO_PUBLIC_T3_WIDGET_APP_NAME,
+  personalOverlay: process.env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY,
+});
+
+export default createWidget<Partial<AgentActivityProps>>(
+  "AgentActivity",
+  bindWidgetLayoutDefaultIdentity(AgentActivityWidget, defaultWidgetIdentity),
+);

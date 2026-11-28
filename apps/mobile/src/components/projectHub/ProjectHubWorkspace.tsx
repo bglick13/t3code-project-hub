@@ -7,6 +7,10 @@ import { useEffect, useRef, useState } from "react";
 import { View, useWindowDimensions, type LayoutChangeEvent, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import {
+  clearVisibleProjectHubPane,
+  setVisibleProjectHubPane,
+} from "../../features/agent-awareness/notificationScreenState";
 import { useWorkspaceSettledContentWidth } from "../../features/layout/workspace-content-width";
 import {
   useNativeColumnLayoutMetrics,
@@ -304,6 +308,24 @@ export function ProjectHubWorkspace(props: {
 
   const showThreadPane = duoLayout.isSplitPane || viewState.compactPane === "thread";
   const showHubPane = duoLayout.isSplitPane || viewState.compactPane === "hub";
+  const [visiblePaneOwner] = useState(() => Symbol("ProjectHubWorkspace"));
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Syncs the active visible Project Hub tab and pane to the external notification handler for foreground suppression.
+  useEffect(() => {
+    setVisibleProjectHubPane(visiblePaneOwner, {
+      environmentId: String(props.environmentId),
+      projectId: String(props.projectId),
+      tab: viewState.activeTab,
+      hubVisible: showHubPane,
+    });
+  }, [visiblePaneOwner, props.environmentId, props.projectId, viewState.activeTab, showHubPane]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Clears visible Project Hub pane state from the external notification handler on workspace unmount.
+  useEffect(() => {
+    return () => {
+      clearVisibleProjectHubPane(visiblePaneOwner);
+    };
+  }, [visiblePaneOwner]);
 
   const threadPaneContent = (
     <View className="flex-1 bg-screen">
