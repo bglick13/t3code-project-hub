@@ -15,6 +15,20 @@ import { serverEnvironment } from "../../state/server";
 
 export type ProjectHubTab = "threads" | "board" | "memory" | "artifacts" | "overview";
 
+const PROJECT_HUB_TAB_SET: ReadonlySet<string> = new Set<ProjectHubTab>([
+  "threads",
+  "board",
+  "memory",
+  "artifacts",
+  "overview",
+]);
+
+export function parseProjectHubTab(raw: unknown): ProjectHubTab | undefined {
+  return typeof raw === "string" && PROJECT_HUB_TAB_SET.has(raw)
+    ? (raw as ProjectHubTab)
+    : undefined;
+}
+
 export const PROJECT_HUB_TABS: ReadonlyArray<{
   readonly value: ProjectHubTab;
   readonly label: string;

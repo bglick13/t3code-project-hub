@@ -34,7 +34,60 @@ export function startProjectHubNotifications(
 ): () => void {
   const gate = createProjectHubUrgentNotificationGate();
   const watched = new Map<EnvironmentId, () => void>();
-  const openNotifications = new Map<string, Notification>();
+  const openNotifications = new Map<
+    string,
+    {
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+      readonly notification: Notification;
+    }
+  >();
+  type ToastId = ReturnType<typeof toastManager.add>;
+  const openToasts = new Map<
+    string,
+    {
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+      readonly toastIds: Array<ToastId>;
+    }
+  >();
+
+  const hubKey = (environmentId: EnvironmentId, projectId: ProjectId): string =>
+    JSON.stringify([environmentId, projectId]);
+
+  const forgetToast = (key: string, toastId: ToastId) => {
+    const entry = openToasts.get(key);
+    if (!entry) return;
+    const remaining = entry.toastIds.filter((id) => id !== toastId);
+    if (remaining.length === 0) openToasts.delete(key);
+    else openToasts.set(key, { ...entry, toastIds: remaining });
+  };
+
+  const closeToasts = (
+    shouldClose: (entry: {
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }) => boolean,
+  ) => {
+    for (const [key, entry] of openToasts) {
+      if (!shouldClose(entry)) continue;
+      for (const toastId of entry.toastIds) toastManager.close(toastId);
+      openToasts.delete(key);
+    }
+  };
+
+  const closeOpenNotifications = (
+    shouldClose: (entry: {
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }) => boolean = () => true,
+  ) => {
+    for (const [tag, entry] of openNotifications) {
+      if (!shouldClose(entry)) continue;
+      entry.notification.close();
+      openNotifications.delete(tag);
+    }
+  };
 
   const resolveProjectTitle = (environmentId: EnvironmentId, projectId: ProjectId): string => {
     const shell = registry.get(environmentShell.stateValueAtom(environmentId));
@@ -45,24 +98,45 @@ export function startProjectHubNotifications(
     return projectId;
   };
 
-  const isViewingProjectHub = (environmentId: EnvironmentId, projectId: ProjectId): boolean => {
+  const activeProjectHub = (): {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+  } | null => {
     const match = router.state.matches.at(-1);
-    if (match?.routeId !== "/_chat/project-hub/$environmentId/$projectId") return false;
+    if (match?.routeId !== "/_chat/project-hub/$environmentId/$projectId") return null;
     const params = (match.params ?? {}) as {
       environmentId?: EnvironmentId;
       projectId?: ProjectId;
     };
-    return params.environmentId === environmentId && params.projectId === projectId;
+    if (!params.environmentId || !params.projectId) return null;
+    return { environmentId: params.environmentId, projectId: params.projectId };
+  };
+
+  const isViewingProjectHub = (environmentId: EnvironmentId, projectId: ProjectId): boolean => {
+    const active = activeProjectHub();
+    return active?.environmentId === environmentId && active.projectId === projectId;
+  };
+
+  const closeActiveHubAlerts = () => {
+    const active = activeProjectHub();
+    if (active === null) return;
+    const matchesActive = (entry: {
+      readonly environmentId: EnvironmentId;
+      readonly projectId: ProjectId;
+    }) => entry.environmentId === active.environmentId && entry.projectId === active.projectId;
+    closeToasts(matchesActive);
+    closeOpenNotifications(matchesActive);
   };
 
   const present = ({ environmentId, projectId, alert }: ProjectHubUrgentDelivery) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const projectTitle = resolveProjectTitle(environmentId, projectId);
     const headline = `${projectTitle}: ${alert.title}`;
-    const openHub = () => {
+    const openHubOutbox = () => {
       void router.navigate({
         to: "/project-hub/$environmentId/$projectId",
         params: { environmentId, projectId },
+        search: { tab: "overview" },
       });
     };
 
@@ -74,7 +148,9 @@ export function startProjectHubNotifications(
 
     const looking = document.visibilityState === "visible" && document.hasFocus();
     if (inAppNotificationsEnabled && looking && !isViewingProjectHub(environmentId, projectId)) {
-      const toastId = toastManager.add({
+      const toastKey = hubKey(environmentId, projectId);
+      const toastId: ToastId = toastManager.add({
+        onRemove: (): void => forgetToast(toastKey, toastId),
         type: "error",
         title: headline,
         description: alert.body || m(msg("Urgent project alert")),
@@ -88,9 +164,15 @@ export function startProjectHubNotifications(
           children: m(msg("Open Project Hub")),
           onClick: () => {
             toastManager.close(toastId);
-            openHub();
+            openHubOutbox();
           },
         },
+      });
+      const existingToastEntry = openToasts.get(toastKey);
+      openToasts.set(toastKey, {
+        environmentId,
+        projectId,
+        toastIds: [...(existingToastEntry?.toastIds ?? []), toastId],
       });
       return;
     }
@@ -106,16 +188,16 @@ export function startProjectHubNotifications(
 
     const tag = projectHubOutboxNotificationTag(environmentId, alert.id);
     try {
-      openNotifications.get(tag)?.close();
+      openNotifications.get(tag)?.notification.close();
       const notification = new Notification(headline, {
         body: alert.body || m(msg("Urgent project alert")),
         tag,
         silent: true,
         requireInteraction: isWindowsPlatform(navigator.platform),
       });
-      openNotifications.set(tag, notification);
+      openNotifications.set(tag, { environmentId, projectId, notification });
       notification.addEventListener("close", () => {
-        if (openNotifications.get(tag) === notification) {
+        if (openNotifications.get(tag)?.notification === notification) {
           openNotifications.delete(tag);
         }
       });
@@ -123,7 +205,7 @@ export function startProjectHubNotifications(
         notification.close();
         window.focus();
         void window.desktopBridge?.revealWindow().catch(() => undefined);
-        openHub();
+        openHubOutbox();
       });
     } catch {
       // Some browsers expose Notification but reject desktop presentation.
@@ -149,8 +231,13 @@ export function startProjectHubNotifications(
   const syncEnvironments = () => {
     const { notificationMode, inAppNotificationsEnabled } = getClientSettings();
     const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
+    if (!inAppNotificationsEnabled) closeToasts(() => true);
+    if (!hasDesktopNotifications(notificationMode)) closeOpenNotifications();
     const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
     const activeIds = new Set(environmentIds);
+
+    closeToasts((entry) => !activeIds.has(entry.environmentId));
+    closeOpenNotifications((entry) => !activeIds.has(entry.environmentId));
 
     for (const [environmentId, unsubscribe] of watched) {
       if (activeIds.has(environmentId)) continue;
@@ -164,6 +251,10 @@ export function startProjectHubNotifications(
     }
   };
 
+  const clearOnWindowFocus = () => closeOpenNotifications();
+  const unsubscribeBadgeClear = window.desktopBridge?.onNotificationBadgeClear(clearOnWindowFocus);
+  window.addEventListener("focus", clearOnWindowFocus);
+  const unsubscribeRoute = router.subscribe("onResolved", closeActiveHubAlerts);
   const unsubscribeSettings = subscribeClientSettings(syncEnvironments);
   const unsubscribeEnvironmentIds = registry.subscribe(
     environmentSummaries.environmentIdsAtom,
@@ -172,12 +263,15 @@ export function startProjectHubNotifications(
   syncEnvironments();
 
   return () => {
+    unsubscribeBadgeClear?.();
+    window.removeEventListener("focus", clearOnWindowFocus);
+    unsubscribeRoute();
     unsubscribeSettings();
     unsubscribeEnvironmentIds();
     for (const unsubscribe of watched.values()) unsubscribe();
     watched.clear();
-    for (const notification of openNotifications.values()) notification.close();
-    openNotifications.clear();
+    closeOpenNotifications();
+    closeToasts(() => true);
     gate.clear();
   };
 }

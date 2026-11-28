@@ -1,8 +1,11 @@
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
+
+import { resolvePersonalUserDataDir } from "./DesktopPersonalOverlay.ts";
 
 export class DesktopUserDataInitializationError extends Schema.TaggedError<DesktopUserDataInitializationError>()(
   "DesktopUserDataInitializationError",
@@ -36,9 +39,22 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     readonly appDataDirectory: string;
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
+    readonly userDataDirOverride?: Option.Option<string> | undefined;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    if (input.userDataDirOverride && Option.isSome(input.userDataDirOverride)) {
+      const resolvedOverride = resolvePersonalUserDataDir({
+        appDataDirectory: input.appDataDirectory,
+        override: input.userDataDirOverride.value,
+        isAbsolute: path.isAbsolute,
+        joinPath: path.join,
+        resolvePath: path.resolve,
+      });
+      if (resolvedOverride !== undefined) {
+        return resolvedOverride;
+      }
+    }
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }
       : { current: "t3code-v2", legacy: "T3 Code (Alpha)" };
