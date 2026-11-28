@@ -133,17 +133,27 @@ interface DreamRunRow {
   readonly reverted_at: string | null;
 }
 
-const DreamConsolidationOutputSchema = Schema.Struct({
+export const DreamConsolidationOutputSchema = Schema.Struct({
   summary: Schema.String,
   updates: Schema.Array(
     Schema.Struct({
       relPath: Schema.String,
       content: Schema.String,
-      summary: Schema.optional(Schema.String),
-      reason: Schema.optional(Schema.String),
+      summary: Schema.NullOr(Schema.String),
+      reason: Schema.NullOr(Schema.String),
     }),
   ),
 });
+
+const normalizeDreamConsolidationUpdates = (
+  updates: Schema.Schema.Type<typeof DreamConsolidationOutputSchema>["updates"],
+): ReadonlyArray<ProjectDreamMemoryUpdate> =>
+  updates.map((update) => ({
+    relPath: update.relPath,
+    content: update.content,
+    ...(typeof update.summary === "string" ? { summary: update.summary } : {}),
+    ...(typeof update.reason === "string" ? { reason: update.reason } : {}),
+  }));
 
 const LegacyDreamRunRevisionSchema = Schema.Struct({
   relPath: TrimmedNonEmptyString,
@@ -342,7 +352,7 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
     "- NEVER modify `INSTRUCTIONS.md`.",
     "- Record durable architectural/product decisions in `decisions.md` and deeper subject notes in `topics/*.md`.",
     "- Only emit updates for files that actually need changes. Return an empty `updates` array if nothing meaningful changed.",
-    '- Reply ONLY with valid JSON matching: {"summary": string, "updates": [{"relPath": string, "content": string, "summary"?: string, "reason"?: string}]}.',
+    '- Reply ONLY with valid JSON matching: {"summary": string, "updates": [{"relPath": string, "content": string, "summary": string | null, "reason": string | null}]}. Use `null` for `summary` or `reason` when unchanged or omitted.',
     "",
     `Project Goal: ${input.goal || "(not set)"}`,
     `Last Dream At: ${input.lastDreamAt ?? "never"}`,
@@ -567,7 +577,7 @@ export const layerDefaultDreamExecutor = Layer.effect(
             );
             return {
               summary: generated.summary.trim() || "Consolidated project memory.",
-              updates: generated.updates,
+              updates: normalizeDreamConsolidationUpdates(generated.updates),
             };
           }
         }
@@ -617,7 +627,7 @@ export const layerDefaultDreamExecutor = Layer.effect(
           if (outcome.ok) {
             return {
               summary: outcome.generated.summary.trim() || "Consolidated project memory.",
-              updates: outcome.generated.updates,
+              updates: normalizeDreamConsolidationUpdates(outcome.generated.updates),
             };
           }
         }
@@ -642,15 +652,99 @@ const maxIso = (...values: ReadonlyArray<string | null | undefined>): string | n
   return bestIso;
 };
 
+const MAX_ERROR_MESSAGE_CHARS = 500;
+const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
+const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+
+const sanitizeErrorText = (raw: string): string =>
+  raw.replace(ANSI_ESCAPE_RE, "").replace(/\s+/g, " ").trim();
+
+const truncateErrorMessage = (message: string, maxChars = MAX_ERROR_MESSAGE_CHARS): string => {
+  const sanitized = sanitizeErrorText(message);
+  if (sanitized.length <= maxChars) {
+    return sanitized;
+  }
+  const suffix = "...";
+  const end = Math.max(0, maxChars - suffix.length);
+  return `${sanitized.slice(0, end).trimEnd()}${suffix}`;
+};
+
+const extractCauseDetail = (
+  value: unknown,
+  seen: Set<unknown> = new Set(),
+  depth = 0,
+): string | null => {
+  if (value === null || value === undefined || depth >= 6) {
+    return null;
+  }
+  if (typeof value === "string") {
+    const cleaned = sanitizeErrorText(value);
+    return cleaned.length > 0 ? cleaned : null;
+  }
+  if (typeof value !== "object" || seen.has(value)) {
+    return null;
+  }
+  seen.add(value);
+
+  if (isProjectHubStorageError(value)) {
+    const inner = extractCauseDetail(value.cause, seen, depth + 1);
+    return inner !== null ? `${value.operation}: ${inner}` : sanitizeErrorText(value.message);
+  }
+
+  const record = value as Record<string, unknown>;
+  const nested = "cause" in record ? extractCauseDetail(record.cause, seen, depth + 1) : null;
+
+  if (typeof record.detail === "string") {
+    const detail = sanitizeErrorText(record.detail);
+    if (detail.length > 0) {
+      return nested !== null && !detail.includes(nested) ? `${detail} (${nested})` : detail;
+    }
+    if (nested !== null) {
+      return nested;
+    }
+  }
+
+  if (value instanceof Error) {
+    const message = sanitizeErrorText(value.message);
+    if (message.length > 0) {
+      return nested !== null && !message.includes(nested) ? `${message} (${nested})` : message;
+    }
+  } else if (typeof record.message === "string") {
+    const message = sanitizeErrorText(record.message);
+    if (message.length > 0) {
+      return nested !== null && !message.includes(nested) ? `${message} (${nested})` : message;
+    }
+  }
+
+  if (typeof record.reason === "string") {
+    const reason = sanitizeErrorText(record.reason);
+    if (reason.length > 0) {
+      return nested !== null && !reason.includes(nested) ? `${reason} (${nested})` : reason;
+    }
+  }
+
+  return nested;
+};
+
+const formatDreamErrorMessage = (
+  error: unknown,
+  fallback = "Dream consolidation failed.",
+): string => {
+  if (isProjectHubStorageError(error)) {
+    const detail = extractCauseDetail(error.cause);
+    const raw =
+      detail !== null && detail.length > 0 ? `${error.operation}: ${detail}` : error.message;
+    return truncateErrorMessage(raw);
+  }
+  const detail = extractCauseDetail(error);
+  return truncateErrorMessage(detail ?? fallback);
+};
+
 const formatCauseMessage = (cause: Cause.Cause<unknown>): string => {
   if (Cause.hasInterruptsOnly(cause)) {
     return "Dream consolidation interrupted";
   }
-  const squashed = Cause.squash(cause);
-  if (squashed instanceof Error && squashed.message.trim().length > 0) {
-    return squashed.message;
-  }
-  return Cause.pretty(cause);
+  return formatDreamErrorMessage(Cause.squash(cause), Cause.pretty(cause));
 };
 
 export class ProjectDreamService extends Context.Service<
@@ -1570,7 +1664,7 @@ const make = Effect.gen(function* () {
           );
 
         if (!executionResult.ok) {
-          return yield* persistFailure(executionResult.error.message);
+          return yield* persistFailure(formatDreamErrorMessage(executionResult.error));
         }
 
         // Validate and canonicalize every path before mutating any file; protect INSTRUCTIONS.md case-insensitively.
@@ -1590,7 +1684,7 @@ const make = Effect.gen(function* () {
             Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
           );
           if (!checked.ok) {
-            return yield* persistFailure(checked.error.message);
+            return yield* persistFailure(formatDreamErrorMessage(checked.error));
           }
           if (checked.value.kind === "blocked_instructions") continue;
           const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
@@ -1687,7 +1781,7 @@ const make = Effect.gen(function* () {
           );
 
           if (!writeOutcome.ok) {
-            return yield* persistFailure(writeOutcome.error.message);
+            return yield* persistFailure(formatDreamErrorMessage(writeOutcome.error));
           }
 
           const { written } = writeOutcome;
