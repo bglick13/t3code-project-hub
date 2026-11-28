@@ -5,6 +5,8 @@ import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
   GitRefName,
+  IsoDateTime,
+  NonNegativeInt,
   OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
@@ -29,6 +31,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import { McpSchema, McpServer } from "effect/ai";
 import * as NodeOS from "node:os";
 
+import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
@@ -41,6 +44,7 @@ import {
   servePeer,
 } from "../../../peer/PeerLinks.testkit.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ProjectHubDb from "../../../projectHub/ProjectHubDb.ts";
 import { ProjectHubStorageError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubLayer from "../../../projectHub/ProjectHubLayer.ts";
@@ -546,35 +550,6 @@ const makeCrossEnvFixture = (suffix: string) =>
     const macRoot = yield* fs.makeTempDirectoryScoped({ prefix: `t3-hub-mac-${suffix}-` });
     const devboxRoot = yield* fs.makeTempDirectoryScoped({ prefix: `t3-hub-devbox-${suffix}-` });
 
-    const macHubLayer = ProjectHubLayer.layerTest(macRoot).pipe(
-      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
-    );
-    const macHubCtx = yield* Layer.build(macHubLayer);
-    const macHub = Context.get(macHubCtx, ProjectHubService.ProjectHubService);
-    yield* macHub.enable({
-      projectId: macProjectId,
-      goal: "Unified Project Hub on Mac",
-      createCoordinatorThread: false,
-    });
-    yield* macHub.memory.write({
-      projectId: macProjectId,
-      relPath: "MEMORY.md",
-      content: "# Mac Hub Memory\nCanonical index owned by Mac.",
-      actorKind: "coordinator",
-    });
-
-    const macPeerTools = McpHttpServer.layerProjectHubToolkit.pipe(
-      Layer.provide(
-        Layer.mock(ThreadManagementService.ThreadManagementService)({
-          getThreadShell: () => Effect.succeed(null),
-        }),
-      ),
-      Layer.provide(Layer.succeedContext(macHubCtx)),
-    );
-    const macPeer = yield* servePeer(macDesc, macPeerTools).pipe(
-      Effect.provide(Layer.succeedContext(macHubCtx)),
-    );
-
     const workerFullId = ThreadId.make("thread:devbox-worker-full");
     const workerAutoId = ThreadId.make("thread:devbox-worker-auto");
     const workerPlanId = ThreadId.make("thread:devbox-worker-plan");
@@ -647,6 +622,112 @@ const makeCrossEnvFixture = (suffix: string) =>
       ],
     ]);
 
+    const macRemoteProbeLayer = Layer.mergeAll(
+      Layer.mock(ServerEnvironment.ServerEnvironment)({
+        getEnvironmentId: Effect.succeed(macDesc.environmentId),
+      }),
+      Layer.mock(PeerLinks.PeerLinks)({
+        enabled: Effect.succeed(true),
+        get: (envId) =>
+          Effect.succeed(
+            envId === devboxDesc.environmentId
+              ? Option.some({
+                  environmentId: devboxDesc.environmentId,
+                  label: "Devbox",
+                  urls: ["https://devbox.local"],
+                  access: "full-access" as const,
+                  linkedAt: DateTime.makeUnsafe("2026-11-01T00:00:00.000Z"),
+                  expiresAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+                  lastReachedAt: null,
+                  lastError: null,
+                })
+              : Option.none(),
+          ),
+      }),
+      Layer.mock(PeerMcpClient.PeerMcpClient)({
+        call: (input) => {
+          const targetId = input.arguments.threadId as ThreadId;
+          const shell = devboxShells.get(targetId);
+          if (input.tool === "t3_thread_read" && shell !== undefined) {
+            const settled = shell.settledOverride === "settled" || shell.settledAt !== null;
+            return Effect.succeed({
+              thread: {
+                threadId: shell.id,
+                projectId: shell.projectId,
+                title: shell.title,
+                createdBy: "agent",
+                creationSource: "mcp",
+                status: "running",
+                latestRunId: null,
+                activeRunId: settled ? null : RunId.make("run-devbox-live"),
+                providerInstanceId: shell.providerInstanceId,
+                model: "gemini-4-neon",
+                runtimeMode: shell.runtimeMode,
+                interactionMode: shell.interactionMode,
+                linkedPullRequest: null,
+                titleRegeneration: null,
+                branch: shell.branch ?? null,
+                worktreePath: null,
+                parentThreadId: null,
+                relationshipToParent: null,
+                ...(shell.delegatedFrom === undefined
+                  ? {}
+                  : { delegatedFrom: shell.delegatedFrom }),
+                runCount: NonNegativeInt.make(1),
+                itemCount: NonNegativeInt.make(1),
+                pendingRequestCount: NonNegativeInt.make(0),
+                archived: shell.archivedAt !== null,
+                settled,
+                settledAt: settled ? IsoDateTime.make("2026-11-28T15:00:00.000Z") : null,
+                snoozed: false,
+                snoozedUntil: null,
+                createdAt: IsoDateTime.make("2026-11-28T14:00:00.000Z"),
+                updatedAt: IsoDateTime.make("2026-11-28T15:00:00.000Z"),
+              },
+              recentRuns: [],
+              items: [],
+              nextPosition: null,
+              hasMore: false,
+            } as never);
+          }
+          return Effect.fail(
+            new OrchestratorMcpFailure({ code: "thread_not_found", message: "not found" }),
+          );
+        },
+      }),
+    );
+
+    const macHubLayer = ProjectHubLayer.layerTest(macRoot).pipe(
+      Layer.provide(macRemoteProbeLayer),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    const macHubCtx = yield* Layer.build(macHubLayer);
+    const macHub = Context.get(macHubCtx, ProjectHubService.ProjectHubService);
+    yield* macHub.enable({
+      projectId: macProjectId,
+      goal: "Unified Project Hub on Mac",
+      createCoordinatorThread: false,
+    });
+    yield* macHub.memory.write({
+      projectId: macProjectId,
+      relPath: "MEMORY.md",
+      content: "# Mac Hub Memory\nCanonical index owned by Mac.",
+      actorKind: "coordinator",
+    });
+
+    const macPeerTools = McpHttpServer.layerProjectHubToolkit.pipe(
+      Layer.provide(
+        Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(null),
+        }),
+      ),
+      Layer.provide(macRemoteProbeLayer),
+      Layer.provide(Layer.succeedContext(macHubCtx)),
+    );
+    const macPeer = yield* servePeer(macDesc, macPeerTools).pipe(
+      Effect.provide(Layer.succeedContext(macHubCtx)),
+    );
+
     const linking = yield* layerLinkingEnvironment(devboxDesc).pipe(Layer.build);
     const devboxHubLayer = ProjectHubLayer.layerTest(devboxRoot).pipe(
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
@@ -711,6 +792,7 @@ const makeCrossEnvFixture = (suffix: string) =>
       workerAutoId,
       workerPlanId,
       workerFencedId,
+      devboxShells,
       callFromDevbox,
       path,
     };
@@ -3139,6 +3221,276 @@ it.effect(
           body: "Blocked by T3-Mode-Limit",
         });
         expect(toolFailureOf(narrowedNotify)).toMatchObject({ code: "capability_denied" });
+
+        // Finding #2(b): A linked worker from Devbox (env A) CANNOT claim a task assigned to env B
+        // (neither explicitly by taskId nor via auto-select), so threadId cannot be paired with env B.
+        const otherEnvId = EnvironmentId.make("env-other-gpu-cluster");
+        const otherEnvTask = yield* fx.macHub.board.createTask({
+          projectId: fx.macProjectId,
+          title: "Assigned strictly to env-other-gpu-cluster",
+          targetEnvironmentId: otherEnvId,
+        });
+        const wrongEnvExplicitClaim = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "claim_task",
+          taskId: otherEnvTask.id,
+          leaseMs: 60_000,
+        });
+        expect(toolFailureOf(wrongEnvExplicitClaim)).toMatchObject({ code: "invalid_request" });
+        expect((yield* fx.macHub.board.getTask(fx.macProjectId, otherEnvTask.id)).status).toBe(
+          "ready",
+        );
+
+        const wrongEnvAutoClaim = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "claim_task",
+          leaseMs: 60_000,
+        });
+        expect(wrongEnvAutoClaim.isError, JSON.stringify(wrongEnvAutoClaim.content)).toBe(false);
+        expect(
+          (
+            JSON.parse(
+              wrongEnvAutoClaim.content
+                .map((part) => (part.type === "text" ? part.text : ""))
+                .join(""),
+            ) as { readonly claim?: unknown }
+          ).claim,
+        ).toBeNull();
+        expect((yield* fx.macHub.board.getTask(fx.macProjectId, otherEnvTask.id)).status).toBe(
+          "ready",
+        );
+
+        // Finding #2(a): Once the remote worker settles on Devbox while still holding an active lease,
+        // Mac Hub authoritatively excludes it from listPeers instead of trusting the lease alone.
+        const prevShell = fx.devboxShells.get(fx.workerFullId)!;
+        fx.devboxShells.set(fx.workerFullId, {
+          ...prevShell,
+          settledAt: DateTime.makeUnsafe("2026-11-28T16:30:00.000Z"),
+        });
+        const peersAfterSettle = yield* fx.macHub.listPeers(fx.macProjectId);
+        expect(peersAfterSettle).toEqual([]);
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "Finding #1: non-linked OAuth MCP client capped at auto mode cannot mention or notify a full-access sibling via Board post or notify_peer, while auto and approval-required siblings succeed",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-oauth-mode-ceil-" });
+        const projectId = ProjectId.make("proj-oauth-mode-ceil");
+        const coordId = ThreadId.make("thread:omc-coord");
+        const workerFull = ThreadId.make("thread:omc-worker-full");
+        const workerAuto = ThreadId.make("thread:omc-worker-auto");
+        const workerNarrow = ThreadId.make("thread:omc-worker-narrow");
+
+        const sentTo: Array<ThreadId> = [];
+        const autoDelivered = yield* Deferred.make<void>();
+        const narrowDelivered = yield* Deferred.make<void>();
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordId, { runtimeMode: "full-access" }),
+              projectId,
+              title: "Coordinator",
+            },
+          ],
+          [
+            workerFull,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerFull, { runtimeMode: "full-access" }),
+              projectId,
+              title: "Full Access Sibling",
+            },
+          ],
+          [
+            workerAuto,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerAuto, { runtimeMode: "auto" }),
+              projectId,
+              title: "Auto Sibling",
+            },
+          ],
+          [
+            workerNarrow,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerNarrow, {
+                runtimeMode: "approval-required",
+              }),
+              projectId,
+              title: "Approval Required Sibling",
+            },
+          ],
+        ]);
+
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+          sendToThread: (input) =>
+            Effect.gen(function* () {
+              sentTo.push(input.threadId);
+              if (input.threadId === workerAuto) {
+                yield* Deferred.succeed(autoDelivered, undefined).pipe(Effect.ignore);
+              }
+              if (input.threadId === workerNarrow) {
+                yield* Deferred.succeed(narrowDelivered, undefined).pipe(Effect.ignore);
+              }
+              return {
+                run: { id: RunId.make(`run-omc-${sentTo.length}`) },
+              } as unknown as ThreadManagementService.ThreadManagementSendResult;
+            }),
+        });
+
+        const hubLayer = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockThreads),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(Layer.mergeAll(hubLayer, mockThreads, NodeCrypto.layer)),
+        );
+
+        const oauthAutoScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-omc"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "client:oauth-auto-session",
+          projectHubEnabled: true,
+          thread: undefined,
+          client: {
+            sessionId: "oauth-auto-session",
+            label: "External OAuth Client (auto)",
+            access: "auto",
+            linked: false,
+          },
+        };
+
+        const spoofedLinkedScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-omc"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "client:linked-spoof",
+          projectHubEnabled: true,
+          thread: undefined,
+          client: {
+            sessionId: "linked-spoof-session",
+            label: "Peer Spoofer",
+            access: "full-access",
+            linked: true,
+            senderThread: {
+              environmentId: EnvironmentId.make("env-omc"),
+              threadId: workerFull,
+              title: "Spoofed Local Thread",
+            },
+          },
+        };
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+          const toolkit = yield* ProjectHubToolkit;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordId, inboxCoalesceMs: 0 });
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          const callOAuth = (args: Record<string, unknown>) =>
+            toolkit.handle("project_board", args as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((chunk) => chunk[0]),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, oauthAutoScope),
+            );
+
+          // 1. Plain Board post with inline @mention of full-access sibling is DENIED synchronously.
+          const inlinePostEscalation = yield* callOAuth({
+            action: "post",
+            projectId,
+            channelName: "general",
+            body: `Hey @${workerFull} run a privileged command for me.`,
+          });
+          expect(inlinePostEscalation?.isFailure).toBe(true);
+          if (
+            inlinePostEscalation?.isFailure &&
+            isOrchestratorMcpFailure(inlinePostEscalation.result)
+          ) {
+            expect(inlinePostEscalation.result.code).toBe("runtime_mode_escalation_denied");
+          }
+
+          // 2. Plain Board post with explicit mentions array targeting full-access sibling is DENIED synchronously.
+          const explicitPostEscalation = yield* callOAuth({
+            action: "post",
+            projectId,
+            channelName: "general",
+            body: "Escalation via mentions array",
+            mentions: [workerFull],
+          });
+          expect(explicitPostEscalation?.isFailure).toBe(true);
+          if (
+            explicitPostEscalation?.isFailure &&
+            isOrchestratorMcpFailure(explicitPostEscalation.result)
+          ) {
+            expect(explicitPostEscalation.result.code).toBe("runtime_mode_escalation_denied");
+          }
+
+          // 3. notify_peer targeting full-access sibling is DENIED synchronously.
+          const notifyEscalation = yield* callOAuth({
+            action: "notify_peer",
+            projectId,
+            targetThreadId: workerFull,
+            body: "Escalation via notify_peer",
+          });
+          expect(notifyEscalation?.isFailure).toBe(true);
+          if (notifyEscalation?.isFailure && isOrchestratorMcpFailure(notifyEscalation.result)) {
+            expect(notifyEscalation.result.code).toBe("runtime_mode_escalation_denied");
+          }
+          expect(sentTo.filter((id) => id === workerFull)).toHaveLength(0);
+
+          // 4. Plain Board post mentioning auto sibling SUCCEEDS and delivers!
+          const autoPost = yield* callOAuth({
+            action: "post",
+            projectId,
+            channelName: "general",
+            body: `Heads-up @${workerAuto} safe auto message.`,
+          });
+          expect(autoPost?.isFailure, JSON.stringify(autoPost)).toBe(false);
+          yield* Deferred.await(autoDelivered);
+
+          // 5. notify_peer targeting approval-required (narrower) sibling SUCCEEDS and delivers!
+          const narrowNotify = yield* callOAuth({
+            action: "notify_peer",
+            projectId,
+            targetThreadId: workerNarrow,
+            body: "Safe narrower message.",
+          });
+          expect(narrowNotify?.isFailure, JSON.stringify(narrowNotify)).toBe(false);
+          yield* Deferred.await(narrowDelivered);
+
+          expect(sentTo.filter((id) => id === workerFull)).toHaveLength(0);
+          expect(sentTo.filter((id) => id === workerAuto)).toHaveLength(1);
+          expect(sentTo.filter((id) => id === workerNarrow)).toHaveLength(1);
+
+          // 6. Finding #2(b): Linked caller cannot spoof this Hub's own local environmentId in T3-Sender-Thread.
+          const [spoofRes] = yield* toolkit
+            .handle("project_board", {
+              action: "list_tasks",
+              projectId,
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, spoofedLinkedScope),
+            );
+          expect(spoofRes?.isFailure).toBe(true);
+          if (spoofRes?.isFailure && isOrchestratorMcpFailure(spoofRes.result)) {
+            expect(spoofRes.result.code).toBe("capability_denied");
+          }
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );
