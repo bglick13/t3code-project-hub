@@ -665,6 +665,9 @@ const make = Effect.gen(function* () {
                   relPath: entry.relPath,
                   targetRevision: entry.beforeRevision,
                   expectedRevision: entry.afterRevision,
+                  ...(typeof entry.beforeSha256 === "string" && entry.beforeSha256.length > 0
+                    ? { expectedTargetSha256: entry.beforeSha256 }
+                    : {}),
                   reason: `Rolled back partial dream run ${dreamRunId}`,
                   actorKind: "system",
                 })
@@ -1159,10 +1162,16 @@ const make = Effect.gen(function* () {
           artifactService.list(input.projectId),
         ]);
 
-        const beforeRevisions = new Map<string, number>();
+        const beforeStateByPath = new Map<
+          string,
+          { readonly revision: number; readonly sha256: string }
+        >();
         const currentMemoryFiles: ProjectMemoryFile[] = [];
         for (const meta of memoryMetas) {
-          beforeRevisions.set(meta.relPath, meta.revision);
+          beforeStateByPath.set(meta.relPath, {
+            revision: meta.revision,
+            sha256: meta.sha256,
+          });
           const file = yield* memoryService
             .read(input.projectId, meta.relPath)
             .pipe(Effect.orElseSucceed(() => null));
@@ -1279,7 +1288,9 @@ const make = Effect.gen(function* () {
             continue;
           }
 
-          const beforeRevision = beforeRevisions.get(relPath) ?? null;
+          const beforeState = beforeStateByPath.get(relPath) ?? null;
+          const beforeRevision = beforeState?.revision ?? null;
+          const beforeSha256 = beforeState?.sha256 ?? null;
           const expectedRevision = beforeRevision ?? 0;
 
           // Record partial dream progress inside the SAME SQLite transaction as the memory write so
@@ -1301,6 +1312,7 @@ const make = Effect.gen(function* () {
                       relPath: written.relPath,
                       revisionId: written.revisionId,
                       beforeRevision,
+                      ...(beforeSha256 === null ? {} : { beforeSha256 }),
                       afterRevision: written.revision,
                     };
                     const nextChangedPaths = [...changedPaths, written.relPath];
@@ -1346,6 +1358,7 @@ const make = Effect.gen(function* () {
             relPath: written.relPath,
             revisionId: written.revisionId,
             beforeRevision,
+            ...(beforeSha256 === null ? {} : { beforeSha256 }),
             afterRevision: written.revision,
           });
         }
@@ -1592,6 +1605,9 @@ const make = Effect.gen(function* () {
                     relPath: entry.relPath,
                     targetRevision: entry.beforeRevision,
                     expectedRevision: entry.afterRevision,
+                    ...(typeof entry.beforeSha256 === "string" && entry.beforeSha256.length > 0
+                      ? { expectedTargetSha256: entry.beforeSha256 }
+                      : {}),
                     reason: revertReason,
                     actorKind: "user",
                   }

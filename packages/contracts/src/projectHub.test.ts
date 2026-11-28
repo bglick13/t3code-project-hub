@@ -3,12 +3,14 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  ProjectDreamRunRevision,
   ProjectHubConfig,
   ProjectHubSnapshot,
 } from "./projectHub.ts";
 
 const decodeProjectHubConfig = Schema.decodeUnknownSync(ProjectHubConfig);
 const decodeProjectHubSnapshot = Schema.decodeUnknownSync(ProjectHubSnapshot);
+const decodeProjectDreamRunRevision = Schema.decodeUnknownSync(ProjectDreamRunRevision);
 
 const LEGACY_CONFIG_WITHOUT_ROTATION = {
   projectId: "proj-legacy-109",
@@ -73,5 +75,24 @@ describe("ProjectHubConfig wire compatibility", () => {
       rotationConfig: customRotation,
     });
     expect(decoded.rotationConfig).toEqual(customRotation);
+  });
+
+  it("decodes both legacy ProjectDreamRunRevision entries without beforeSha256 and entries with beforeSha256", () => {
+    const legacy = decodeProjectDreamRunRevision({
+      relPath: "decisions.md",
+      revisionId: "rev-1",
+      beforeRevision: 1,
+      afterRevision: 2,
+    });
+    expect(legacy.beforeSha256).toBeUndefined();
+
+    const withSha = decodeProjectDreamRunRevision({
+      relPath: "decisions.md",
+      revisionId: "rev-2",
+      beforeRevision: 2,
+      beforeSha256: "a".repeat(64),
+      afterRevision: 3,
+    });
+    expect(withSha.beforeSha256).toBe("a".repeat(64));
   });
 });
