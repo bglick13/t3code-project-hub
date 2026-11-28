@@ -12,6 +12,7 @@ import {
   DEFAULT_APPLE_TEAM_ID,
   DEFAULT_EAS_PROJECT_ID,
   DEFAULT_EXPO_OWNER,
+  DEFAULT_EXPO_SLUG,
   DEFAULT_MOBILE_VERSION,
   DEFAULT_PERSONAL_HUB_APP_NAME,
   DEFAULT_PERSONAL_HUB_ICON_PATH,
@@ -54,6 +55,7 @@ export interface BuildIosTestFlightOptions {
   readonly outputDir: string | undefined;
   readonly easProjectId: string | undefined;
   readonly expoOwner: string | undefined;
+  readonly expoSlug: string | undefined;
   readonly ascAppId: string | undefined;
   readonly easEnvConfigured: boolean;
   readonly associatedDomains: string | undefined;
@@ -166,6 +168,7 @@ const DEFAULT_OPTIONS: BuildIosTestFlightOptions = {
   outputDir: undefined,
   easProjectId: undefined,
   expoOwner: undefined,
+  expoSlug: undefined,
   ascAppId: undefined,
   easEnvConfigured: false,
   associatedDomains: undefined,
@@ -206,6 +209,7 @@ export function formatBuildIosTestFlightHelp(): string {
     "  --associated-domains <csv> Optional comma-separated associated domains (rejects *.t3.codes).",
     "  --eas-project-id <uuid>    Personal EAS project UUID (required for --mode eas-local and eas-cloud).",
     "  --expo-owner <owner>       Personal Expo account/org owner (required for --mode eas-local and eas-cloud).",
+    `  --expo-slug <slug>         Optional Expo project slug (default: "${DEFAULT_EXPO_SLUG}"; overrides T3CODE_MOBILE_EXPO_SLUG).`,
     "  --asc-app-id <id>          Personal App Store Connect App ID (required for EAS --upload; rejects official Ping ID).",
     "  --eas-env-configured       Confirm T3CODE_MOBILE_* env vars are configured in EAS Environment Variables (eas-cloud).",
     "",
@@ -254,6 +258,7 @@ export function parseBuildIosTestFlightArgs(
   let outputDir = DEFAULT_OPTIONS.outputDir;
   let easProjectId = DEFAULT_OPTIONS.easProjectId;
   let expoOwner = DEFAULT_OPTIONS.expoOwner;
+  let expoSlug = DEFAULT_OPTIONS.expoSlug;
   let ascAppId = DEFAULT_OPTIONS.ascAppId;
   let easEnvConfigured = DEFAULT_OPTIONS.easEnvConfigured;
   let associatedDomains = DEFAULT_OPTIONS.associatedDomains;
@@ -308,6 +313,7 @@ export function parseBuildIosTestFlightArgs(
       arg === "--output-dir" ||
       arg === "--eas-project-id" ||
       arg === "--expo-owner" ||
+      arg === "--expo-slug" ||
       arg === "--asc-app-id" ||
       arg === "--associated-domains" ||
       arg === "--upload-method" ||
@@ -369,6 +375,9 @@ export function parseBuildIosTestFlightArgs(
         case "--expo-owner":
           expoOwner = next.value;
           break;
+        case "--expo-slug":
+          expoSlug = next.value;
+          break;
         case "--asc-app-id":
           ascAppId = next.value;
           break;
@@ -412,6 +421,7 @@ export function parseBuildIosTestFlightArgs(
       outputDir,
       easProjectId,
       expoOwner,
+      expoSlug,
       ascAppId,
       easEnvConfigured,
       associatedDomains,
@@ -1044,6 +1054,10 @@ export function buildPersonalOverlayEnv(input: {
     input.options.expoOwner ??
     input.baseEnv.T3CODE_MOBILE_EXPO_OWNER ??
     input.baseEnv.T3_MOBILE_EXPO_OWNER;
+  const expoSlug =
+    input.options.expoSlug ??
+    input.baseEnv.T3CODE_MOBILE_EXPO_SLUG ??
+    input.baseEnv.T3_MOBILE_EXPO_SLUG;
   const associatedDomains =
     input.options.associatedDomains ??
     input.baseEnv.T3CODE_MOBILE_ASSOCIATED_DOMAINS ??
@@ -1060,6 +1074,7 @@ export function buildPersonalOverlayEnv(input: {
   delete env.T3_MOBILE_ADAPTIVE_ICON_PATH;
   delete env.T3_MOBILE_EAS_PROJECT_ID;
   delete env.T3_MOBILE_EXPO_OWNER;
+  delete env.T3_MOBILE_EXPO_SLUG;
   delete env.T3_MOBILE_ASSOCIATED_DOMAINS;
   delete env.T3CODE_IOS_PERSONAL_TEAM;
   delete env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID;
@@ -1094,6 +1109,7 @@ export function buildPersonalOverlayEnv(input: {
   if (version !== undefined) env.T3CODE_MOBILE_VERSION = version;
   if (easProjectId !== undefined) env.T3CODE_MOBILE_EAS_PROJECT_ID = easProjectId;
   if (expoOwner !== undefined) env.T3CODE_MOBILE_EXPO_OWNER = expoOwner;
+  if (expoSlug !== undefined) env.T3CODE_MOBILE_EXPO_SLUG = expoSlug;
   if (associatedDomains !== undefined) env.T3CODE_MOBILE_ASSOCIATED_DOMAINS = associatedDomains;
 
   // Provide build-time widget defaults so expo-widgets' pre-launch layout registry inherits the personal overlay.
@@ -1363,7 +1379,7 @@ export function formatPersonalEasSubmitConfig(input: {
   const appJson: Record<string, unknown> = {
     expo: {
       name: input.identity.appName,
-      slug: "t3-code",
+      slug: input.identity.expoSlug,
       owner: input.identity.expoOwner,
       ios: {
         bundleIdentifier: input.identity.iosBundleIdentifier,
@@ -1652,7 +1668,7 @@ export function formatEasRemoteVersionWarning(input: {
   readonly explicitBuildNumber: string | undefined;
   readonly identity?: Pick<
     ResolvedMobileAppIdentity,
-    "iosBundleIdentifier" | "appleTeamId" | "expoOwner" | "easProjectId"
+    "iosBundleIdentifier" | "appleTeamId" | "expoOwner" | "expoSlug" | "easProjectId"
   >;
 }): string {
   const bundleId = input.identity?.iosBundleIdentifier ?? "$T3CODE_MOBILE_IOS_BUNDLE_ID";
@@ -1661,11 +1677,15 @@ export function formatEasRemoteVersionWarning(input: {
     input.identity && input.identity.expoOwner !== DEFAULT_EXPO_OWNER
       ? input.identity.expoOwner
       : "<your-expo-handle>";
+  const expoSlugPart =
+    input.identity && input.identity.expoSlug !== DEFAULT_EXPO_SLUG
+      ? ` T3CODE_MOBILE_EXPO_SLUG=${input.identity.expoSlug}`
+      : "";
   const easProjectId =
     input.identity && input.identity.easProjectId !== DEFAULT_EAS_PROJECT_ID
       ? input.identity.easProjectId
       : "<your-personal-eas-project-uuid>";
-  const scopedEnv = `T3CODE_MOBILE_PERSONAL_OVERLAY=1 T3CODE_MOBILE_IOS_BUNDLE_ID=${bundleId} T3CODE_MOBILE_APPLE_TEAM_ID=${teamId} T3CODE_MOBILE_EXPO_OWNER=${expoOwner} T3CODE_MOBILE_EAS_PROJECT_ID=${easProjectId}`;
+  const scopedEnv = `T3CODE_MOBILE_PERSONAL_OVERLAY=1 T3CODE_MOBILE_IOS_BUNDLE_ID=${bundleId} T3CODE_MOBILE_APPLE_TEAM_ID=${teamId} T3CODE_MOBILE_EXPO_OWNER=${expoOwner}${expoSlugPart} T3CODE_MOBILE_EAS_PROJECT_ID=${easProjectId}`;
   const counterHint = `(from apps/mobile with your personal overlay env, inspect/adjust via \`${scopedEnv} eas build:version:get --platform ios\` / \`${scopedEnv} eas build:version:set --platform ios\`)`;
   return input.explicitBuildNumber !== undefined
     ? `--mode ${input.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion. Local --build-number (${input.explicitBuildNumber}) only seeds an uninitialized remote counter and does NOT pin the final embedded IPA build number ${counterHint}.`

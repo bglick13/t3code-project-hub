@@ -323,7 +323,7 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
 
   return {
     name: resolvedIdentity.appName,
-    slug: "t3-code",
+    slug: resolvedIdentity.expoSlug,
     platforms: ["ios", "android"],
     scheme: resolvedIdentity.scheme,
     version: resolvedIdentity.version,
