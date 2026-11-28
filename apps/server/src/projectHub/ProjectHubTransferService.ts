@@ -2424,6 +2424,7 @@ const make = Effect.gen(function* () {
         const stagingArtifactsDir = path.join(stagingDir, "artifacts");
         const backupDir = path.join(projectsRoot, `.import-backup-${txUuid}`);
         const transferStatePath = path.join(projectsRoot, `.import-state-${txUuid}.json`);
+        const transferStateTmpPath = `${transferStatePath}.tmp`;
 
         let swapped = false;
         let backedUp = false;
@@ -2456,6 +2457,7 @@ const make = Effect.gen(function* () {
             }
           }
           yield* fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore);
+          yield* fs.remove(transferStateTmpPath, { force: true }).pipe(Effect.ignore);
           if (!backedUp && wroteTransferState) {
             yield* fs.remove(transferStatePath, { force: true }).pipe(Effect.ignore);
             wroteTransferState = false;
@@ -3074,12 +3076,12 @@ const make = Effect.gen(function* () {
                   });
                 }
 
-                // Persist and fsync the process-crash recovery marker with hadExistingTargetDir,
-                // priorUpdatedAt, and expectedUpdatedAt before the first rename so every crash point
-                // between marker creation and SQLite commit can be recovered without deleting original data.
+                // Atomically publish the process-crash recovery marker (write .tmp -> fsync ->
+                // rename to .import-state-<uuid>.json) before the first live directory rename so
+                // either a complete valid marker exists or only staging/.tmp debris exists.
                 yield* fs
                   .writeFileString(
-                    transferStatePath,
+                    transferStateTmpPath,
                     `${encodeJson({
                       phase: "pending_sql",
                       txUuid,
@@ -3105,25 +3107,34 @@ const make = Effect.gen(function* () {
                     Effect.mapError(
                       (cause) =>
                         new ProjectHubStorageError({
-                          operation: "transfer.import.writeState",
+                          operation: "transfer.import.writeStateTmp",
                           cause,
                         }),
                     ),
                   );
-                wroteTransferState = true;
                 yield* Effect.scoped(
                   fs
-                    .open(transferStatePath, { flag: "r+" })
+                    .open(transferStateTmpPath, { flag: "r+" })
                     .pipe(Effect.flatMap((file) => file.sync)),
                 ).pipe(
                   Effect.mapError(
                     (cause) =>
                       new ProjectHubStorageError({
-                        operation: "transfer.import.fsyncState",
+                        operation: "transfer.import.fsyncStateTmp",
                         cause,
                       }),
                   ),
                 );
+                yield* fs.rename(transferStateTmpPath, transferStatePath).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "transfer.import.publishState",
+                        cause,
+                      }),
+                  ),
+                );
+                wroteTransferState = true;
 
                 if (targetExists) {
                   yield* fs.rename(targetDir, backupDir).pipe(
