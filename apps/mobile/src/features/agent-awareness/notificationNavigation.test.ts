@@ -1,10 +1,13 @@
 import type { NotificationResponse } from "expo-notifications";
 import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
+import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 import {
+  encodeProjectHubDeepLink,
   extractAgentNotificationDeepLink,
+  projectHubDeepLinkOnScreen,
   routeAgentNotificationResponseOnce,
 } from "./notificationPayload";
 
@@ -85,6 +88,68 @@ describe("extractAgentNotificationDeepLink", () => {
         }),
       ),
     ).toBe("/threads/env/thread");
+  });
+
+  it("extracts Project Hub Overview deep links and ignores invalid Project Hub tabs", () => {
+    expect(
+      encodeProjectHubDeepLink({ environmentId: "env 1", projectId: "proj/2", tab: "overview" }),
+    ).toBe("/project-hub/env%201/proj%2F2/overview");
+
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          kind: "project-hub-outbox",
+          environmentId: "env-devbox",
+          projectId: "proj-1",
+          tab: "overview",
+          deepLink: "/project-hub/env-devbox/proj-1/overview",
+        }),
+      ),
+    ).toBe("/project-hub/env-devbox/proj-1/overview");
+
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          kind: "project-hub-outbox",
+          environmentId: "env-devbox",
+          projectId: "proj-1",
+        }),
+      ),
+    ).toBe("/project-hub/env-devbox/proj-1/overview");
+
+    expect(
+      extractAgentNotificationDeepLink(
+        responseWithData({
+          deepLink: "/project-hub/env-devbox/proj-1/invalid-tab",
+        }),
+      ),
+    ).toBeNull();
+  });
+
+  it("suppresses foreground banners only when already viewing that Project Hub Overview screen", () => {
+    const notification = responseWithData({
+      kind: "project-hub-outbox",
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      tab: "overview",
+      deepLink: "/project-hub/env-devbox/proj-1/overview",
+    }).notification as Parameters<typeof foregroundNotificationBehavior>[0];
+
+    expect(projectHubDeepLinkOnScreen("/project-hub/env-devbox/proj-1?linkEventId=2")).toBe(
+      "/project-hub/env-devbox/proj-1/overview",
+    );
+    expect(
+      foregroundNotificationBehavior(
+        notification,
+        projectHubDeepLinkOnScreen("/project-hub/env-devbox/proj-1"),
+      ).shouldShowBanner,
+    ).toBe(false);
+    expect(
+      foregroundNotificationBehavior(
+        notification,
+        projectHubDeepLinkOnScreen("/project-hub/env-devbox/proj-1/board"),
+      ).shouldShowBanner,
+    ).toBe(true);
   });
 
   it("ignores malformed or external links", () => {

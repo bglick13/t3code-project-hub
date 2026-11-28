@@ -5944,5 +5944,9 @@
   "4afedc0551b8dd38": "Kunde inte läsa in Projekthubb",
   "6d658b262064718e": "Läser in Projekthubb…",
   "19b74d27ffdb7949": "Öppna koordinator, tavla, delat minne och artefakter.",
-  "90c91fdb9582e2ed": "Öppna Projekthubb"
+  "90c91fdb9582e2ed": "Öppna Projekthubb",
+  "4666a1d537bd35c6": "Brådskande projektvarning",
+  "70dee5a35e97391e": "Lokala aviseringar",
+  "707b26a0f0788a08": "Brådskande aviseringar från Project Hub",
+  "bc23d103291f5a74": "Visa lokala aviseringar för brådskande utkorgsvarningar från Project Hub när du är ansluten."
 }

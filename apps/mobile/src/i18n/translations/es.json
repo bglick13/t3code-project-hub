@@ -5938,5 +5938,9 @@
   "4afedc0551b8dd38": "No se pudo cargar el Hub del proyecto",
   "6d658b262064718e": "Cargando Hub del proyecto…",
   "19b74d27ffdb7949": "Abre el coordinador, tablero, memoria compartida y artefactos.",
-  "90c91fdb9582e2ed": "Abrir Hub del proyecto"
+  "90c91fdb9582e2ed": "Abrir Hub del proyecto",
+  "4666a1d537bd35c6": "Alerta urgente del proyecto",
+  "70dee5a35e97391e": "Alertas locales",
+  "707b26a0f0788a08": "Alertas urgentes de Project Hub",
+  "bc23d103291f5a74": "Mostrar notificaciones locales para alertas urgentes de la bandeja de salida de Project Hub mientras haya conexión."
 }

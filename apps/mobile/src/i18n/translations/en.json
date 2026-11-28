@@ -5946,5 +5946,9 @@
   "4afedc0551b8dd38": "Could not load Project Hub",
   "6d658b262064718e": "Loading Project Hub…",
   "19b74d27ffdb7949": "Open coordinator, board, shared memory, and artifacts.",
-  "90c91fdb9582e2ed": "Open Project Hub"
+  "90c91fdb9582e2ed": "Open Project Hub",
+  "4666a1d537bd35c6": "Urgent project alert",
+  "70dee5a35e97391e": "Local alerts",
+  "707b26a0f0788a08": "Project Hub Urgent Alerts",
+  "bc23d103291f5a74": "Show local notifications for urgent Project Hub outbox alerts while connected."
 }

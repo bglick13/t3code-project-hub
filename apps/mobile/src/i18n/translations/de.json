@@ -5946,5 +5946,9 @@
   "4afedc0551b8dd38": "Projekt-Hub konnte nicht geladen werden",
   "6d658b262064718e": "Projekt-Hub wird geladen…",
   "19b74d27ffdb7949": "Koordinator, Board, geteilten Speicher und Artefakte öffnen.",
-  "90c91fdb9582e2ed": "Projekt-Hub öffnen"
+  "90c91fdb9582e2ed": "Projekt-Hub öffnen",
+  "4666a1d537bd35c6": "Dringende Projektbenachrichtigung",
+  "70dee5a35e97391e": "Lokale Hinweise",
+  "707b26a0f0788a08": "Dringende Project-Hub-Benachrichtigungen",
+  "bc23d103291f5a74": "Lokale Benachrichtigungen für dringende Project-Hub-Postausgangsmeldungen anzeigen, solange eine Verbindung besteht."
 }

@@ -2,15 +2,20 @@ import * as Notifications from "expo-notifications";
 
 import { setAndroidThreadOnScreen } from "./androidNotifications";
 import { foregroundNotificationBehavior } from "./foregroundNotificationBehavior";
-import { routeAgentNotificationResponseOnce, threadDeepLinkOnScreen } from "./notificationPayload";
+import {
+  projectHubDeepLinkOnScreen,
+  routeAgentNotificationResponseOnce,
+  threadDeepLinkOnScreen,
+} from "./notificationPayload";
 import { consumeLastAgentNotificationResponse } from "./notificationResponseConsumer";
 
 let deepLinkOnScreen: string | null = null;
 
 /** Called with the workspace pathname on every root navigation state change. */
 export function setAgentNotificationPathname(pathname: string): void {
-  deepLinkOnScreen = threadDeepLinkOnScreen(pathname);
-  setAndroidThreadOnScreen(deepLinkOnScreen);
+  const threadOnScreen = threadDeepLinkOnScreen(pathname);
+  deepLinkOnScreen = threadOnScreen ?? projectHubDeepLinkOnScreen(pathname);
+  setAndroidThreadOnScreen(threadOnScreen);
 }
 
 /**

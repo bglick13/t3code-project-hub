@@ -1,0 +1,1346 @@
+#!/usr/bin/env node
+
+import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Console from "effect/Console";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
+
+import {
+  DEFAULT_APPLE_TEAM_ID,
+  DEFAULT_EAS_PROJECT_ID,
+  DEFAULT_EXPO_OWNER,
+  DEFAULT_MOBILE_VERSION,
+  DEFAULT_PERSONAL_HUB_APP_NAME,
+  DEFAULT_PERSONAL_HUB_URL_SCHEME,
+  isOfficialT3AssetPath,
+  resolveMobileAppIdentity,
+  type MobileAppConfigEnv,
+  type ResolvedMobileAppIdentity,
+} from "./mobile-ios-overlay.ts";
+import { loadRepoEnv } from "../lib/public-config.ts";
+import {
+  evaluateRemoteSafety,
+  formatPlannedCommand,
+  inspectGitRemotes,
+  OFFICIAL_T3_RELAY_URL,
+  resolveRepoRoot,
+  runCommandCapture,
+  runGitCapture,
+  SENSITIVE_CHECK_ENV_VARS,
+  shellQuote,
+  type PlannedCommand,
+} from "./fork-safety.ts";
+
+export type IosTestFlightBuildMode = "xcodebuild" | "prebuild-only" | "eas-local" | "eas-cloud";
+export type IosTestFlightUploadMethod = "xcodebuild" | "altool";
+
+export interface BuildIosTestFlightOptions {
+  readonly mode: IosTestFlightBuildMode;
+  readonly bundleId: string | undefined;
+  readonly teamId: string | undefined;
+  readonly appName: string | undefined;
+  readonly scheme: string | undefined;
+  readonly allowOfficialScheme: boolean;
+  readonly version: string | undefined;
+  readonly buildNumber: string | undefined;
+  readonly iconPath: string | undefined;
+  readonly outputDir: string | undefined;
+  readonly easProjectId: string | undefined;
+  readonly expoOwner: string | undefined;
+  readonly associatedDomains: string | undefined;
+  readonly upload: boolean;
+  readonly uploadMethod: IosTestFlightUploadMethod;
+  readonly ascApiKeyPath: string | undefined;
+  readonly ascApiKeyId: string | undefined;
+  readonly ascApiIssuerId: string | undefined;
+  readonly keepCloudConfig: boolean;
+  readonly forkRemote: string;
+  readonly upstreamRemote: string;
+  readonly dryRun: boolean;
+  readonly allowDirty: boolean;
+}
+
+export type ParseIosTestFlightArgsResult =
+  | { readonly kind: "help" }
+  | { readonly kind: "options"; readonly options: BuildIosTestFlightOptions }
+  | { readonly kind: "error"; readonly message: string };
+
+export interface OutputDirValidationReport {
+  readonly ok: boolean;
+  readonly resolvedPath: string | undefined;
+  readonly errors: ReadonlyArray<string>;
+}
+
+export interface IconValidationReport {
+  readonly ok: boolean;
+  readonly resolvedAbsolutePath: string | undefined;
+  readonly mobileRelativePath: string | undefined;
+  readonly errors: ReadonlyArray<string>;
+}
+
+export interface AscCredentialsReport {
+  readonly ok: boolean;
+  readonly configured: boolean;
+  readonly resolvedKeyPath: string | undefined;
+  readonly keyId: string | undefined;
+  readonly issuerId: string | undefined;
+  readonly errors: ReadonlyArray<string>;
+}
+
+export interface RunBuildIosTestFlightOverrides {
+  readonly approvedForkPushUrls?: ReadonlyArray<string>;
+  readonly homeDir?: string;
+  readonly defaultOutputDir?: string;
+}
+
+export const DEFAULT_IOS_TESTFLIGHT_OUTPUT_DIR = "/tmp/t3-hub-ios-testflight";
+export const DEFAULT_PERSONAL_HUB_ICON_REPO_RELATIVE = "assets/personal-hub/hub-ios-1024.png";
+
+export const SCRUBBED_SECRET_ENV_VARS = [
+  ...SENSITIVE_CHECK_ENV_VARS,
+  "APP_STORE_CONNECT_API_KEY",
+  "ASC_API_KEY_CONTENT",
+  "CLERK_SECRET_KEY",
+  "EXPO_TOKEN",
+  "FASTLANE_APPLE_APPLICATION_SPECIFIC_PASSWORD",
+  "MATCH_PASSWORD",
+] as const;
+
+export const CLOUD_CONFIG_ENV_VARS = [
+  "T3CODE_CLERK_PUBLISHABLE_KEY",
+  "T3CODE_CLERK_JWT_TEMPLATE",
+  "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+  "T3CODE_RELAY_URL",
+  "EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY",
+  "EXPO_PUBLIC_CLERK_JWT_TEMPLATE",
+  "EXPO_PUBLIC_CLERK_GOOGLE_WEB_CLIENT_ID",
+  "EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID",
+  "EXPO_PUBLIC_CLERK_GOOGLE_ANDROID_CLIENT_ID",
+  "EXPO_PUBLIC_CLERK_GOOGLE_IOS_URL_SCHEME",
+  "VITE_CLERK_PUBLISHABLE_KEY",
+  "VITE_CLERK_JWT_TEMPLATE",
+  "VITE_T3CODE_RELAY_URL",
+] as const;
+
+const VALID_MODES: ReadonlySet<string> = new Set<IosTestFlightBuildMode>([
+  "xcodebuild",
+  "prebuild-only",
+  "eas-local",
+  "eas-cloud",
+]);
+
+const VALID_UPLOAD_METHODS: ReadonlySet<string> = new Set<IosTestFlightUploadMethod>([
+  "xcodebuild",
+  "altool",
+]);
+
+const ASC_KEY_ID_PATTERN = /^[A-Z0-9]{8,20}$/;
+const UUID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+
+const DEFAULT_OPTIONS: BuildIosTestFlightOptions = {
+  mode: "xcodebuild",
+  bundleId: undefined,
+  teamId: undefined,
+  appName: undefined,
+  scheme: undefined,
+  allowOfficialScheme: false,
+  version: undefined,
+  buildNumber: undefined,
+  iconPath: undefined,
+  outputDir: undefined,
+  easProjectId: undefined,
+  expoOwner: undefined,
+  associatedDomains: undefined,
+  upload: false,
+  uploadMethod: "xcodebuild",
+  ascApiKeyPath: undefined,
+  ascApiKeyId: undefined,
+  ascApiIssuerId: undefined,
+  keepCloudConfig: false,
+  forkRemote: "fork",
+  upstreamRemote: "origin",
+  dryRun: false,
+  allowDirty: false,
+};
+
+export function formatBuildIosTestFlightHelp(): string {
+  return [
+    "Usage: node scripts/projectHub/build-ios-testflight.ts [options]",
+    "",
+    "Build and optionally upload a personal iOS TestFlight release using the env-gated",
+    "personal overlay (zero edits to upstream apps/mobile/eas.json or .github/workflows/).",
+    "",
+    "Modes (--mode):",
+    "  xcodebuild                 expo prebuild --platform ios + xcodebuild archive + exportArchive (default).",
+    "  prebuild-only              expo prebuild --clean --platform ios with personal overlay env vars.",
+    "  eas-local                  eas build --platform ios --profile production --local into --output-dir.",
+    "  eas-cloud                  eas build --platform ios --profile production (requires personal EAS project).",
+    "",
+    "Identity & Versioning Options (CLI flags override matching T3CODE_MOBILE_* env vars):",
+    "  --bundle-id <id>           Personal iOS bundle ID (required; rejects com.t3tools.* / codes.t3.*).",
+    "  --team-id <id>             Personal 10-char Apple Developer Team ID (required; rejects official team).",
+    `  --app-name <name>          Display name (default: "${DEFAULT_PERSONAL_HUB_APP_NAME}"; rejects T3 marks).`,
+    `  --scheme <scheme>          URL scheme (default: "${DEFAULT_PERSONAL_HUB_URL_SCHEME}"; rejects t3code*).`,
+    "  --allow-official-scheme    Explicitly allow t3code/t3code-dev scheme (replacement mode only).",
+    `  --version <X.Y.Z>          Marketing version CFBundleShortVersionString (default: ${DEFAULT_MOBILE_VERSION}).`,
+    "  --build-number <int>       iOS build number CFBundleVersion (positive integer, default: 1).",
+    `  --icon <path>              Distinct 1024x1024 icon path (default: ${DEFAULT_PERSONAL_HUB_ICON_REPO_RELATIVE}).`,
+    "  --associated-domains <csv> Optional comma-separated associated domains (rejects *.t3.codes).",
+    "  --eas-project-id <uuid>    Personal EAS project UUID (required for --mode eas-cloud).",
+    "  --expo-owner <owner>       Personal Expo account/org owner (required for --mode eas-cloud).",
+    "",
+    "Output, Upload & Safety Options:",
+    `  --output-dir <dir>         Archive/IPA output directory outside ~/.t3 and repo (default: ${DEFAULT_IOS_TESTFLIGHT_OUTPUT_DIR}).`,
+    "  --upload                   Upload archive/IPA to TestFlight after building.",
+    "  --upload-method <method>   Upload tool for xcodebuild mode: xcodebuild | altool (default: xcodebuild).",
+    "  --asc-api-key-path <p8>    Path to App Store Connect API AuthKey_*.p8 (must live outside the git repo).",
+    "  --asc-api-key-id <id>      App Store Connect API Key ID (or ASC_API_KEY_ID).",
+    "  --asc-api-issuer-id <uuid> App Store Connect API Issuer UUID (or ASC_API_ISSUER_ID).",
+    "  --keep-cloud-config        Keep custom (non-official) relay/Clerk env vars instead of Tailscale-only mode.",
+    "  --fork-remote <name>       Private personal fork remote (default: fork).",
+    "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
+    "  --dry-run                  Validate everything and print exact commands with zero side effects.",
+    "  --allow-dirty              Allow building with uncommitted working-tree changes.",
+    "  -h, --help                 Show this help.",
+  ].join("\n");
+}
+
+function readFlagValue(
+  argv: ReadonlyArray<string>,
+  index: number,
+  flag: string,
+):
+  | { readonly ok: true; readonly value: string }
+  | { readonly ok: false; readonly message: string } {
+  const value = argv[index + 1];
+  if (!value || value.startsWith("-")) {
+    return { ok: false, message: `Missing value for ${flag}.` };
+  }
+  return { ok: true, value };
+}
+
+export function parseBuildIosTestFlightArgs(
+  argv: ReadonlyArray<string>,
+): ParseIosTestFlightArgsResult {
+  let mode: IosTestFlightBuildMode = DEFAULT_OPTIONS.mode;
+  let bundleId = DEFAULT_OPTIONS.bundleId;
+  let teamId = DEFAULT_OPTIONS.teamId;
+  let appName = DEFAULT_OPTIONS.appName;
+  let scheme = DEFAULT_OPTIONS.scheme;
+  let allowOfficialScheme = DEFAULT_OPTIONS.allowOfficialScheme;
+  let version = DEFAULT_OPTIONS.version;
+  let buildNumber = DEFAULT_OPTIONS.buildNumber;
+  let iconPath = DEFAULT_OPTIONS.iconPath;
+  let outputDir = DEFAULT_OPTIONS.outputDir;
+  let easProjectId = DEFAULT_OPTIONS.easProjectId;
+  let expoOwner = DEFAULT_OPTIONS.expoOwner;
+  let associatedDomains = DEFAULT_OPTIONS.associatedDomains;
+  let upload = DEFAULT_OPTIONS.upload;
+  let uploadMethod: IosTestFlightUploadMethod = DEFAULT_OPTIONS.uploadMethod;
+  let ascApiKeyPath = DEFAULT_OPTIONS.ascApiKeyPath;
+  let ascApiKeyId = DEFAULT_OPTIONS.ascApiKeyId;
+  let ascApiIssuerId = DEFAULT_OPTIONS.ascApiIssuerId;
+  let keepCloudConfig = DEFAULT_OPTIONS.keepCloudConfig;
+  let forkRemote = DEFAULT_OPTIONS.forkRemote;
+  let upstreamRemote = DEFAULT_OPTIONS.upstreamRemote;
+  let dryRun = DEFAULT_OPTIONS.dryRun;
+  let allowDirty = DEFAULT_OPTIONS.allowDirty;
+
+  for (let index = 0; index < argv.length; index += 1) {
+    const arg = argv[index]!;
+    if (arg === "-h" || arg === "--help") return { kind: "help" };
+    if (arg === "--dry-run") {
+      dryRun = true;
+      continue;
+    }
+    if (arg === "--allow-dirty") {
+      allowDirty = true;
+      continue;
+    }
+    if (arg === "--allow-official-scheme") {
+      allowOfficialScheme = true;
+      continue;
+    }
+    if (arg === "--upload") {
+      upload = true;
+      continue;
+    }
+    if (arg === "--keep-cloud-config") {
+      keepCloudConfig = true;
+      continue;
+    }
+
+    if (
+      arg === "--mode" ||
+      arg === "--bundle-id" ||
+      arg === "--team-id" ||
+      arg === "--app-name" ||
+      arg === "--scheme" ||
+      arg === "--version" ||
+      arg === "--build-number" ||
+      arg === "--icon" ||
+      arg === "--output-dir" ||
+      arg === "--eas-project-id" ||
+      arg === "--expo-owner" ||
+      arg === "--associated-domains" ||
+      arg === "--upload-method" ||
+      arg === "--asc-api-key-path" ||
+      arg === "--asc-api-key-id" ||
+      arg === "--asc-api-issuer-id" ||
+      arg === "--fork-remote" ||
+      arg === "--upstream-remote"
+    ) {
+      const next = readFlagValue(argv, index, arg);
+      if (!next.ok) return { kind: "error", message: next.message };
+      index += 1;
+      switch (arg) {
+        case "--mode":
+          if (!VALID_MODES.has(next.value)) {
+            return {
+              kind: "error",
+              message: `Invalid --mode "${next.value}". Expected one of: xcodebuild, prebuild-only, eas-local, eas-cloud.`,
+            };
+          }
+          mode = next.value as IosTestFlightBuildMode;
+          break;
+        case "--upload-method":
+          if (!VALID_UPLOAD_METHODS.has(next.value)) {
+            return {
+              kind: "error",
+              message: `Invalid --upload-method "${next.value}". Expected one of: xcodebuild, altool.`,
+            };
+          }
+          uploadMethod = next.value as IosTestFlightUploadMethod;
+          break;
+        case "--bundle-id":
+          bundleId = next.value;
+          break;
+        case "--team-id":
+          teamId = next.value;
+          break;
+        case "--app-name":
+          appName = next.value;
+          break;
+        case "--scheme":
+          scheme = next.value;
+          break;
+        case "--version":
+          version = next.value;
+          break;
+        case "--build-number":
+          buildNumber = next.value;
+          break;
+        case "--icon":
+          iconPath = next.value;
+          break;
+        case "--output-dir":
+          outputDir = next.value;
+          break;
+        case "--eas-project-id":
+          easProjectId = next.value;
+          break;
+        case "--expo-owner":
+          expoOwner = next.value;
+          break;
+        case "--associated-domains":
+          associatedDomains = next.value;
+          break;
+        case "--asc-api-key-path":
+          ascApiKeyPath = next.value;
+          break;
+        case "--asc-api-key-id":
+          ascApiKeyId = next.value;
+          break;
+        case "--asc-api-issuer-id":
+          ascApiIssuerId = next.value;
+          break;
+        case "--fork-remote":
+          forkRemote = next.value;
+          break;
+        case "--upstream-remote":
+          upstreamRemote = next.value;
+          break;
+      }
+      continue;
+    }
+
+    return { kind: "error", message: `Unknown argument: ${arg}` };
+  }
+
+  return {
+    kind: "options",
+    options: {
+      mode,
+      bundleId,
+      teamId,
+      appName,
+      scheme,
+      allowOfficialScheme,
+      version,
+      buildNumber,
+      iconPath,
+      outputDir,
+      easProjectId,
+      expoOwner,
+      associatedDomains,
+      upload,
+      uploadMethod,
+      ascApiKeyPath,
+      ascApiKeyId,
+      ascApiIssuerId,
+      keepCloudConfig,
+      forkRemote,
+      upstreamRemote,
+      dryRun,
+      allowDirty,
+    },
+  };
+}
+
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function expandTildePath(
+  rawPath: string,
+  homeDir: string | undefined,
+  pathApi: Path.Path,
+  label: string,
+): { readonly ok: true; readonly value: string } | { readonly ok: false; readonly error: string } {
+  if (rawPath === "~" || rawPath.startsWith("~/") || rawPath.startsWith("~\\")) {
+    if (!homeDir) {
+      return { ok: false, error: `Cannot expand ~ in ${label} because HOME is unset.` };
+    }
+    return {
+      ok: true,
+      value: rawPath === "~" ? homeDir : pathApi.join(homeDir, rawPath.slice(2)),
+    };
+  }
+  if (rawPath.startsWith("~")) {
+    return {
+      ok: false,
+      error: `Unsupported tilde user syntax in ${label}: ${shellQuote(rawPath)}.`,
+    };
+  }
+  return { ok: true, value: rawPath };
+}
+
+const canonicalizePathWithExistingParent = Effect.fn(
+  "projectHub.iosTestFlight.canonicalizePathWithExistingParent",
+)(function* (
+  targetPath: string,
+  depth = 0,
+): Effect.fn.Return<string, never, FileSystem.FileSystem | Path.Path> {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let current = path.resolve(targetPath);
+  const missingTail: Array<string> = [];
+
+  while (!(yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false)))) {
+    if (depth < 32) {
+      const linkTarget = yield* fs
+        .readLink(current)
+        .pipe(Effect.orElseSucceed(() => undefined as string | undefined));
+      if (linkTarget !== undefined) {
+        const resolvedLink = path.resolve(path.dirname(current), linkTarget);
+        const canonicalTarget = yield* canonicalizePathWithExistingParent(resolvedLink, depth + 1);
+        return missingTail.length > 0
+          ? path.join(canonicalTarget, ...missingTail)
+          : canonicalTarget;
+      }
+    }
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    missingTail.unshift(path.basename(current));
+    current = parent;
+  }
+
+  const realAncestor = (yield* fs.exists(current).pipe(Effect.orElseSucceed(() => false)))
+    ? yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current))
+    : current;
+
+  return missingTail.length > 0 ? path.join(realAncestor, ...missingTail) : realAncestor;
+});
+
+function isSameOrSubpath(
+  candidate: string,
+  forbiddenRoot: string,
+  pathApi: Path.Path,
+  caseInsensitive: boolean,
+): boolean {
+  const normalizedCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const normalizedRoot = caseInsensitive ? forbiddenRoot.toLowerCase() : forbiddenRoot;
+  const relative = pathApi.relative(normalizedRoot, normalizedCandidate);
+  const isOutside =
+    relative === ".." || relative.startsWith(`..${pathApi.sep}`) || pathApi.isAbsolute(relative);
+  return !isOutside;
+}
+
+export const validateIosOutputDir = Effect.fn("projectHub.validateIosOutputDir")(function* (
+  rawOutputDir: string | undefined,
+  options: {
+    readonly repoRoot: string;
+    readonly homeDir?: string;
+    readonly defaultOutputDir?: string;
+  },
+) {
+  const effectiveRaw =
+    rawOutputDir ?? options.defaultOutputDir ?? DEFAULT_IOS_TESTFLIGHT_OUTPUT_DIR;
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+
+  if (!effectiveRaw.trim() || hasControlChar(effectiveRaw)) {
+    return {
+      ok: false,
+      resolvedPath: undefined,
+      errors: ["Invalid --output-dir path: must be non-empty and contain no control characters."],
+    } satisfies OutputDirValidationReport;
+  }
+
+  const homeDir = options.homeDir ?? env.HOME ?? env.USERPROFILE;
+  const expanded = expandTildePath(effectiveRaw, homeDir, path, "--output-dir");
+  if (!expanded.ok) {
+    return {
+      ok: false,
+      resolvedPath: undefined,
+      errors: [expanded.error],
+    } satisfies OutputDirValidationReport;
+  }
+
+  const resolvedCandidate = path.resolve(options.repoRoot, expanded.value);
+  const canonicalCandidate = yield* canonicalizePathWithExistingParent(resolvedCandidate);
+  const canonicalRepoRoot = yield* canonicalizePathWithExistingParent(options.repoRoot);
+  const caseInsensitive = platform === "darwin" || platform === "win32";
+
+  if (isSameOrSubpath(canonicalCandidate, canonicalRepoRoot, path, caseInsensitive)) {
+    return {
+      ok: false,
+      resolvedPath: canonicalCandidate,
+      errors: [
+        `Refusing --output-dir ${shellQuote(effectiveRaw)} (resolves inside repository ${canonicalRepoRoot}): write iOS archives and IPAs outside the git worktree (for example ${DEFAULT_IOS_TESTFLIGHT_OUTPUT_DIR}).`,
+      ],
+    } satisfies OutputDirValidationReport;
+  }
+
+  if (homeDir) {
+    const canonicalLiveHome = yield* canonicalizePathWithExistingParent(path.join(homeDir, ".t3"));
+    const canonicalLiveUserdata = yield* canonicalizePathWithExistingParent(
+      path.join(homeDir, ".t3", "userdata"),
+    );
+    const derivedLiveUserdata = path.join(canonicalLiveHome, "userdata");
+    for (const forbidden of [canonicalLiveHome, canonicalLiveUserdata, derivedLiveUserdata]) {
+      if (isSameOrSubpath(canonicalCandidate, forbidden, path, caseInsensitive)) {
+        return {
+          ok: false,
+          resolvedPath: canonicalCandidate,
+          errors: [
+            `Refusing --output-dir ${shellQuote(effectiveRaw)} (resolves to ${canonicalCandidate}): output directory must never point to live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
+          ],
+        } satisfies OutputDirValidationReport;
+      }
+    }
+  }
+
+  return {
+    ok: true,
+    resolvedPath: canonicalCandidate,
+    errors: [],
+  } satisfies OutputDirValidationReport;
+});
+
+export const validatePersonalIconPath = Effect.fn("projectHub.validatePersonalIconPath")(function* (
+  rawIconPath: string | undefined,
+  options: { readonly repoRoot: string; readonly homeDir?: string },
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const effectiveRaw = rawIconPath?.trim() || DEFAULT_PERSONAL_HUB_ICON_REPO_RELATIVE;
+
+  if (hasControlChar(effectiveRaw)) {
+    return {
+      ok: false,
+      resolvedAbsolutePath: undefined,
+      mobileRelativePath: undefined,
+      errors: ["Invalid --icon path: must not contain control characters."],
+    } satisfies IconValidationReport;
+  }
+
+  const homeDir = options.homeDir ?? env.HOME ?? env.USERPROFILE;
+  const expanded = expandTildePath(effectiveRaw, homeDir, path, "--icon");
+  if (!expanded.ok) {
+    return {
+      ok: false,
+      resolvedAbsolutePath: undefined,
+      mobileRelativePath: undefined,
+      errors: [expanded.error],
+    } satisfies IconValidationReport;
+  }
+
+  const resolvedCandidate = path.isAbsolute(expanded.value)
+    ? path.resolve(expanded.value)
+    : path.resolve(options.repoRoot, expanded.value);
+  const exists = yield* fs.exists(resolvedCandidate).pipe(Effect.orElseSucceed(() => false));
+  if (!exists) {
+    return {
+      ok: false,
+      resolvedAbsolutePath: resolvedCandidate,
+      mobileRelativePath: undefined,
+      errors: [`Personal icon asset not found at ${resolvedCandidate}.`],
+    } satisfies IconValidationReport;
+  }
+
+  const canonicalIcon = yield* fs
+    .realPath(resolvedCandidate)
+    .pipe(Effect.orElseSucceed(() => resolvedCandidate));
+  const caseInsensitive = platform === "darwin" || platform === "win32";
+  const canonicalRepoRoot = yield* canonicalizePathWithExistingParent(options.repoRoot);
+  const canonicalMobileDir = path.join(canonicalRepoRoot, "apps", "mobile");
+  const forbiddenAssetDirs = [
+    path.join(canonicalRepoRoot, "assets", "prod"),
+    path.join(canonicalRepoRoot, "assets", "dev"),
+    path.join(canonicalRepoRoot, "assets", "nightly"),
+    path.join(canonicalRepoRoot, "apps", "mobile", "assets"),
+  ];
+  for (const forbidden of forbiddenAssetDirs) {
+    if (
+      isSameOrSubpath(canonicalIcon, forbidden, path, caseInsensitive) ||
+      isOfficialT3AssetPath(effectiveRaw)
+    ) {
+      return {
+        ok: false,
+        resolvedAbsolutePath: canonicalIcon,
+        mobileRelativePath: undefined,
+        errors: [
+          `Refusing --icon ${shellQuote(effectiveRaw)} (${canonicalIcon}): personal TestFlight builds must use distinct non-T3 artwork outside official brand asset directories (TRADEMARK.md).`,
+        ],
+      } satisfies IconValidationReport;
+    }
+  }
+
+  const lower = canonicalIcon.toLowerCase();
+  if (!lower.endsWith(".png") && !lower.endsWith(".icon")) {
+    return {
+      ok: false,
+      resolvedAbsolutePath: canonicalIcon,
+      mobileRelativePath: undefined,
+      errors: [
+        `Icon asset "${canonicalIcon}" must be a 1024x1024 opaque .png or Apple Icon Composer .icon bundle.`,
+      ],
+    } satisfies IconValidationReport;
+  }
+
+  const relativeFromMobile = path.relative(canonicalMobileDir, canonicalIcon).replaceAll("\\", "/");
+  const mobileRelativePath =
+    relativeFromMobile.startsWith(".") || path.isAbsolute(relativeFromMobile)
+      ? relativeFromMobile
+      : `./${relativeFromMobile}`;
+
+  return {
+    ok: true,
+    resolvedAbsolutePath: canonicalIcon,
+    mobileRelativePath,
+    errors: [],
+  } satisfies IconValidationReport;
+});
+
+export const validateAscCredentials = Effect.fn("projectHub.validateAscCredentials")(function* (
+  options: {
+    readonly upload: boolean;
+    readonly mode: IosTestFlightBuildMode;
+    readonly ascApiKeyPath: string | undefined;
+    readonly ascApiKeyId: string | undefined;
+    readonly ascApiIssuerId: string | undefined;
+  },
+  env: Readonly<Record<string, string | undefined>>,
+  context: { readonly repoRoot: string; readonly homeDir?: string },
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+
+  const rawKeyPath =
+    options.ascApiKeyPath?.trim() ||
+    env.APP_STORE_CONNECT_API_KEY_PATH?.trim() ||
+    env.ASC_API_KEY_PATH?.trim() ||
+    undefined;
+  const keyId =
+    options.ascApiKeyId?.trim() ||
+    env.APP_STORE_CONNECT_API_KEY_ID?.trim() ||
+    env.ASC_API_KEY_ID?.trim() ||
+    undefined;
+  const issuerId =
+    options.ascApiIssuerId?.trim() ||
+    env.APP_STORE_CONNECT_API_ISSUER_ID?.trim() ||
+    env.ASC_API_ISSUER_ID?.trim() ||
+    undefined;
+
+  const anyProvided = Boolean(rawKeyPath || keyId || issuerId);
+  const required = options.upload && options.mode === "xcodebuild";
+  const errors: Array<string> = [];
+
+  if (!anyProvided) {
+    if (required) {
+      errors.push(
+        "TestFlight upload in xcodebuild mode requires --asc-api-key-path, --asc-api-key-id, and --asc-api-issuer-id (or ASC_API_KEY_PATH / ASC_API_KEY_ID / ASC_API_ISSUER_ID).",
+      );
+    }
+    return {
+      ok: errors.length === 0,
+      configured: false,
+      resolvedKeyPath: undefined,
+      keyId: undefined,
+      issuerId: undefined,
+      errors,
+    } satisfies AscCredentialsReport;
+  }
+
+  if (!rawKeyPath) errors.push("Missing App Store Connect API key path (--asc-api-key-path).");
+  if (!keyId) errors.push("Missing App Store Connect API Key ID (--asc-api-key-id).");
+  if (!issuerId) errors.push("Missing App Store Connect API Issuer UUID (--asc-api-issuer-id).");
+
+  if (keyId && !ASC_KEY_ID_PATTERN.test(keyId)) {
+    errors.push(
+      `Invalid App Store Connect API Key ID "${keyId}". Expected 8-20 uppercase alphanumeric characters.`,
+    );
+  }
+  if (issuerId && !UUID_PATTERN.test(issuerId)) {
+    errors.push(
+      `Invalid App Store Connect API Issuer ID "${issuerId}". Expected a UUID (xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx).`,
+    );
+  }
+
+  let resolvedKeyPath: string | undefined;
+  if (rawKeyPath) {
+    if (hasControlChar(rawKeyPath)) {
+      errors.push("Invalid --asc-api-key-path: must not contain control characters.");
+    } else {
+      const expanded = expandTildePath(
+        rawKeyPath,
+        context.homeDir ?? env.HOME ?? env.USERPROFILE,
+        path,
+        "--asc-api-key-path",
+      );
+      if (!expanded.ok) {
+        errors.push(expanded.error);
+      } else {
+        const absolute = path.resolve(context.repoRoot, expanded.value);
+        const canonicalKey = yield* canonicalizePathWithExistingParent(absolute);
+        const canonicalRepoRoot = yield* canonicalizePathWithExistingParent(context.repoRoot);
+        const caseInsensitive = platform === "darwin" || platform === "win32";
+        resolvedKeyPath = canonicalKey;
+
+        if (!canonicalKey.toLowerCase().endsWith(".p8")) {
+          errors.push(
+            `App Store Connect API key "${canonicalKey}" must be a .p8 private key file.`,
+          );
+        }
+        if (isSameOrSubpath(canonicalKey, canonicalRepoRoot, path, caseInsensitive)) {
+          errors.push(
+            `Refusing App Store Connect API key inside git repository (${canonicalKey}). Store AuthKey_*.p8 strictly outside the repository (for example ~/.appstoreconnect/private_keys/).`,
+          );
+        } else {
+          const exists = yield* fs.exists(canonicalKey).pipe(Effect.orElseSucceed(() => false));
+          if (!exists) {
+            errors.push(`App Store Connect API key file not found at ${canonicalKey}.`);
+          }
+        }
+      }
+    }
+  }
+
+  return {
+    ok: errors.length === 0,
+    configured: errors.length === 0 && Boolean(resolvedKeyPath && keyId && issuerId),
+    resolvedKeyPath,
+    keyId,
+    issuerId,
+    errors,
+  } satisfies AscCredentialsReport;
+});
+
+export function buildPersonalOverlayEnv(input: {
+  readonly options: BuildIosTestFlightOptions;
+  readonly baseEnv: Readonly<Record<string, string | undefined>>;
+  readonly iconMobileRelativePath: string;
+}): Record<string, string> {
+  const env: Record<string, string> = {};
+  const blocked = new Set<string>(SCRUBBED_SECRET_ENV_VARS);
+  if (!input.options.keepCloudConfig) {
+    for (const key of CLOUD_CONFIG_ENV_VARS) {
+      blocked.add(key);
+    }
+  }
+
+  for (const [key, value] of Object.entries(input.baseEnv)) {
+    if (value !== undefined && !blocked.has(key)) {
+      env[key] = value;
+    }
+  }
+
+  const bundleId =
+    input.options.bundleId ??
+    input.baseEnv.T3CODE_MOBILE_IOS_BUNDLE_ID ??
+    input.baseEnv.T3_MOBILE_IOS_BUNDLE_ID;
+  const teamId =
+    input.options.teamId ??
+    input.baseEnv.T3CODE_MOBILE_APPLE_TEAM_ID ??
+    input.baseEnv.T3_MOBILE_APPLE_TEAM_ID;
+  const appName =
+    input.options.appName ??
+    input.baseEnv.T3CODE_MOBILE_APP_NAME ??
+    input.baseEnv.T3_MOBILE_APP_NAME;
+  const scheme =
+    input.options.scheme ??
+    input.baseEnv.T3CODE_MOBILE_URL_SCHEME ??
+    input.baseEnv.T3_MOBILE_URL_SCHEME;
+  const version = input.options.version ?? input.baseEnv.T3CODE_MOBILE_VERSION;
+  const buildNumber = input.options.buildNumber ?? input.baseEnv.T3CODE_MOBILE_BUILD_NUMBER ?? "1";
+  const easProjectId =
+    input.options.easProjectId ??
+    input.baseEnv.T3CODE_MOBILE_EAS_PROJECT_ID ??
+    input.baseEnv.T3_MOBILE_EAS_PROJECT_ID;
+  const expoOwner =
+    input.options.expoOwner ??
+    input.baseEnv.T3CODE_MOBILE_EXPO_OWNER ??
+    input.baseEnv.T3_MOBILE_EXPO_OWNER;
+  const associatedDomains =
+    input.options.associatedDomains ??
+    input.baseEnv.T3CODE_MOBILE_ASSOCIATED_DOMAINS ??
+    input.baseEnv.T3_MOBILE_ASSOCIATED_DOMAINS;
+
+  // Clear legacy alias keys whenever CLI overrides are supplied so mobileAppConfig never sees conflicts.
+  delete env.T3_MOBILE_IOS_BUNDLE_ID;
+  delete env.T3_MOBILE_APPLE_TEAM_ID;
+  delete env.T3_MOBILE_APP_NAME;
+  delete env.T3_MOBILE_URL_SCHEME;
+  delete env.T3_MOBILE_ICON_PATH;
+  delete env.T3_MOBILE_IOS_ICON_PATH;
+  delete env.T3_MOBILE_SPLASH_ICON_PATH;
+  delete env.T3_MOBILE_ADAPTIVE_ICON_PATH;
+  delete env.T3_MOBILE_EAS_PROJECT_ID;
+  delete env.T3_MOBILE_EXPO_OWNER;
+  delete env.T3_MOBILE_ASSOCIATED_DOMAINS;
+  delete env.T3CODE_IOS_PERSONAL_TEAM;
+  delete env.T3CODE_IOS_PERSONAL_TEAM_BUNDLE_ID;
+
+  env.APP_VARIANT = "production";
+  env.EXPO_NO_GIT_STATUS = "1";
+  env.EXPO_NO_TYPESCRIPT_SETUP = "1";
+  env.T3CODE_MOBILE_PERSONAL_OVERLAY = "1";
+  env.T3CODE_MOBILE_ICON_PATH = input.iconMobileRelativePath;
+  env.T3CODE_MOBILE_BUILD_NUMBER = buildNumber;
+  if (bundleId !== undefined) env.T3CODE_MOBILE_IOS_BUNDLE_ID = bundleId;
+  if (teamId !== undefined) env.T3CODE_MOBILE_APPLE_TEAM_ID = teamId;
+  if (appName !== undefined) env.T3CODE_MOBILE_APP_NAME = appName;
+  if (scheme !== undefined) env.T3CODE_MOBILE_URL_SCHEME = scheme;
+  if (input.options.allowOfficialScheme) env.T3CODE_MOBILE_ALLOW_OFFICIAL_SCHEME = "1";
+  if (version !== undefined) env.T3CODE_MOBILE_VERSION = version;
+  if (easProjectId !== undefined) env.T3CODE_MOBILE_EAS_PROJECT_ID = easProjectId;
+  if (expoOwner !== undefined) env.T3CODE_MOBILE_EXPO_OWNER = expoOwner;
+  if (associatedDomains !== undefined) env.T3CODE_MOBILE_ASSOCIATED_DOMAINS = associatedDomains;
+
+  return env;
+}
+
+export function sanitizeXcodeName(appName: string): string {
+  const cleaned = appName.replace(/[^A-Za-z0-9]/gu, "");
+  return cleaned.length > 0 ? cleaned : "ProjectHub";
+}
+
+export function formatExportOptionsPlist(input: {
+  readonly teamId: string;
+  readonly upload: boolean;
+}): string {
+  const destination = input.upload ? "upload" : "export";
+  return [
+    '<?xml version="1.0" encoding="UTF-8"?>',
+    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">',
+    '<plist version="1.0">',
+    "<dict>",
+    "  <key>destination</key>",
+    `  <string>${destination}</string>`,
+    "  <key>method</key>",
+    "  <string>app-store-connect</string>",
+    "  <key>signingStyle</key>",
+    "  <string>automatic</string>",
+    "  <key>stripSwiftSymbols</key>",
+    "  <true/>",
+    "  <key>teamID</key>",
+    `  <string>${input.teamId}</string>`,
+    "  <key>uploadSymbols</key>",
+    "  <true/>",
+    "</dict>",
+    "</plist>",
+    "",
+  ].join("\n");
+}
+
+export function planIosTestFlightCommands(input: {
+  readonly options: BuildIosTestFlightOptions;
+  readonly identity: ResolvedMobileAppIdentity;
+  readonly outputDir: string;
+  readonly asc: AscCredentialsReport;
+}): ReadonlyArray<PlannedCommand> {
+  const xcodeName = sanitizeXcodeName(input.identity.appName);
+  const archivePath = `${input.outputDir}/${xcodeName}.xcarchive`;
+  const exportDir = `${input.outputDir}/export`;
+  const exportOptionsPath = `${input.outputDir}/ExportOptions.plist`;
+  const ipaPath = `${exportDir}/${xcodeName}.ipa`;
+
+  if (input.options.mode === "prebuild-only") {
+    return [
+      {
+        label: "Prebuild personal iOS native project",
+        command: "npx",
+        args: ["expo", "prebuild", "--clean", "--platform", "ios"],
+      },
+    ];
+  }
+
+  if (input.options.mode === "eas-local") {
+    return [
+      {
+        label: "Build personal iOS IPA locally with EAS CLI",
+        command: "eas",
+        args: [
+          "build",
+          "--platform",
+          "ios",
+          "--profile",
+          "production",
+          "--local",
+          "--non-interactive",
+          "--output",
+          `${input.outputDir}/${xcodeName}.ipa`,
+        ],
+      },
+    ];
+  }
+
+  if (input.options.mode === "eas-cloud") {
+    const steps: Array<PlannedCommand> = [
+      {
+        label: "Build personal iOS release via personal EAS project",
+        command: "eas",
+        args: ["build", "--platform", "ios", "--profile", "production", "--non-interactive"],
+      },
+    ];
+    if (input.options.upload) {
+      steps.push({
+        label: "Submit latest personal iOS build to TestFlight via EAS",
+        command: "eas",
+        args: ["submit", "--platform", "ios", "--latest", "--non-interactive"],
+      });
+    }
+    return steps;
+  }
+
+  const ascAuthArgs =
+    input.asc.configured && input.asc.resolvedKeyPath && input.asc.keyId && input.asc.issuerId
+      ? [
+          "-authenticationKeyPath",
+          input.asc.resolvedKeyPath,
+          "-authenticationKeyID",
+          input.asc.keyId,
+          "-authenticationKeyIssuerID",
+          input.asc.issuerId,
+        ]
+      : [];
+
+  const steps: Array<PlannedCommand> = [
+    {
+      label: "Prebuild personal iOS native project",
+      command: "npx",
+      args: ["expo", "prebuild", "--clean", "--platform", "ios"],
+    },
+    {
+      label: "Archive personal iOS Release build",
+      command: "xcodebuild",
+      args: [
+        "-workspace",
+        `ios/${xcodeName}.xcworkspace`,
+        "-scheme",
+        xcodeName,
+        "-configuration",
+        "Release",
+        "-destination",
+        "generic/platform=iOS",
+        "-archivePath",
+        archivePath,
+        `DEVELOPMENT_TEAM=${input.identity.appleTeamId}`,
+        `MARKETING_VERSION=${input.identity.version}`,
+        ...(input.identity.iosBuildNumber
+          ? [`CURRENT_PROJECT_VERSION=${input.identity.iosBuildNumber}`]
+          : []),
+        "-allowProvisioningUpdates",
+        ...ascAuthArgs,
+        "archive",
+      ],
+    },
+    {
+      label:
+        input.options.upload && input.options.uploadMethod === "xcodebuild"
+          ? "Export and upload iOS archive to TestFlight"
+          : "Export signed App Store Connect IPA",
+      command: "xcodebuild",
+      args: [
+        "-exportArchive",
+        "-archivePath",
+        archivePath,
+        "-exportPath",
+        exportDir,
+        "-exportOptionsPlist",
+        exportOptionsPath,
+        "-allowProvisioningUpdates",
+        ...ascAuthArgs,
+      ],
+    },
+  ];
+
+  if (
+    input.options.upload &&
+    input.options.uploadMethod === "altool" &&
+    input.asc.keyId &&
+    input.asc.issuerId
+  ) {
+    steps.push({
+      label: "Upload exported IPA to TestFlight via xcrun altool",
+      command: "xcrun",
+      args: [
+        "altool",
+        "--upload-app",
+        "--type",
+        "ios",
+        "--file",
+        ipaPath,
+        "--apiKey",
+        input.asc.keyId,
+        "--apiIssuer",
+        input.asc.issuerId,
+      ],
+    });
+  }
+
+  return steps;
+}
+
+export function formatOverlaySummary(input: {
+  readonly identity: ResolvedMobileAppIdentity;
+  readonly outputDir: string;
+  readonly mode: IosTestFlightBuildMode;
+  readonly keepCloudConfig: boolean;
+  readonly upload: boolean;
+  readonly asc: AscCredentialsReport;
+}): string {
+  return [
+    "Resolved Personal iOS TestFlight Overlay:",
+    `  mode:             ${input.mode}`,
+    `  appName:          ${input.identity.appName}`,
+    `  bundleId:         ${input.identity.iosBundleIdentifier}`,
+    `  urlScheme:        ${input.identity.scheme}://`,
+    `  appleTeamId:      ${input.identity.appleTeamId}`,
+    `  version/build:    ${input.identity.version} (${input.identity.iosBuildNumber ?? "default"})`,
+    `  icon:             ${input.identity.iosIcon ?? "default"}`,
+    `  keychainGroups:   ${input.identity.keychainAccessGroups.join(", ")}`,
+    `  associatedDomain: ${input.identity.associatedDomains ? input.identity.associatedDomains.join(", ") : "(omitted — Tailscale/direct pairing)"}`,
+    `  expoUpdates:      ${input.identity.updatesEnabled ? (input.identity.updatesUrl ?? "enabled") : "disabled"}`,
+    `  cloudConfig:      ${input.keepCloudConfig ? "custom relay/Clerk preserved" : "stripped (Tailscale-direct mode)"}`,
+    `  outputDir:        ${input.outputDir}`,
+    `  upload:           ${input.upload ? (input.asc.configured ? `enabled (ASC Key ID ${input.asc.keyId}, key file outside repo)` : "enabled (EAS submit)") : "disabled (local archive/IPA only)"}`,
+  ].join("\n");
+}
+
+const probeCommandExists = Effect.fn("projectHub.iosTestFlight.probeCommandExists")(function* (
+  cwd: string,
+  command: string,
+  args: ReadonlyArray<string>,
+) {
+  return yield* runCommandCapture({ command, args, cwd }).pipe(
+    Effect.map((result) => result.exitCode === 0),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight")(function* (
+  options: BuildIosTestFlightOptions,
+  repoRootOverride?: string,
+  overrides?: RunBuildIosTestFlightOverrides,
+) {
+  const path = yield* Path.Path;
+  const fs = yield* FileSystem.FileSystem;
+  const platform = yield* HostProcess.Platform;
+  const baseEnv = yield* HostProcess.Environment;
+  const repoRoot = repoRootOverride ? path.resolve(repoRootOverride) : yield* resolveRepoRoot();
+  const mobileDir = path.join(repoRoot, "apps", "mobile");
+
+  const errors: Array<string> = [];
+  const warnings: Array<string> = [];
+
+  const statusResult = yield* runGitCapture(repoRoot, ["status", "--porcelain"]);
+  if (statusResult.exitCode !== 0) {
+    errors.push(
+      `Failed to inspect git working tree status (exit ${statusResult.exitCode}): ${statusResult.stderr.trim() || "unknown error"}`,
+    );
+  } else if (statusResult.stdout.trim().length > 0) {
+    if (options.allowDirty || options.dryRun) {
+      warnings.push("Working tree has uncommitted changes.");
+    } else {
+      errors.push("Working tree is dirty. Commit/stash changes or pass --allow-dirty.");
+    }
+  }
+
+  const remotes = yield* inspectGitRemotes(repoRoot, options.upstreamRemote, options.forkRemote);
+  const remoteSafety = evaluateRemoteSafety({
+    upstreamRemote: options.upstreamRemote,
+    upstreamFetchUrl: remotes.upstreamFetchUrl,
+    upstreamPushUrls: remotes.upstreamPushUrls,
+    upstreamExplicitPushUrls: remotes.upstreamExplicitPushUrls,
+    originPushUrls: remotes.originPushUrls,
+    originExplicitPushUrls: remotes.originExplicitPushUrls,
+    forkRemote: options.forkRemote,
+    forkPushUrls: remotes.forkPushUrls,
+    requireForkRemote: true,
+    urlRewriteRules: remotes.urlRewriteRules,
+    ...(remotes.urlRewriteInspectionError
+      ? { urlRewriteInspectionError: remotes.urlRewriteInspectionError }
+      : {}),
+    ...(overrides?.approvedForkPushUrls
+      ? { approvedForkPushUrls: overrides.approvedForkPushUrls }
+      : {}),
+  });
+  errors.push(...remoteSafety.errors);
+  warnings.push(...remoteSafety.warnings);
+
+  const outputDirReport = yield* validateIosOutputDir(options.outputDir, {
+    repoRoot,
+    ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+    ...(overrides?.defaultOutputDir ? { defaultOutputDir: overrides.defaultOutputDir } : {}),
+  });
+  errors.push(...outputDirReport.errors);
+
+  const iconReport = yield* validatePersonalIconPath(options.iconPath, {
+    repoRoot,
+    ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+  });
+  errors.push(...iconReport.errors);
+
+  const mergedRepoEnv = loadRepoEnv({ baseEnv, repoRoot });
+  if (options.keepCloudConfig) {
+    const relayUrl = mergedRepoEnv.T3CODE_RELAY_URL?.trim().replace(/\/+$/u, "");
+    if (relayUrl === OFFICIAL_T3_RELAY_URL) {
+      errors.push(
+        `--keep-cloud-config cannot be used with official ${OFFICIAL_T3_RELAY_URL} because Ping's relay only signs APNs push for Ping's Apple Team ID (${DEFAULT_APPLE_TEAM_ID}). Omit --keep-cloud-config for Tailscale direct pairing, or point T3CODE_RELAY_URL at your self-hosted relay.`,
+      );
+    }
+  } else if (mergedRepoEnv.T3CODE_RELAY_URL?.trim()) {
+    warnings.push(
+      "Official/repo cloud config detected in .env; stripping cloud vars for Tailscale-direct personal TestFlight build (pass --keep-cloud-config only with a self-hosted relay).",
+    );
+  }
+
+  const ascReport = yield* validateAscCredentials(
+    {
+      upload: options.upload,
+      mode: options.mode,
+      ascApiKeyPath: options.ascApiKeyPath,
+      ascApiKeyId: options.ascApiKeyId,
+      ascApiIssuerId: options.ascApiIssuerId,
+    },
+    baseEnv,
+    {
+      repoRoot,
+      ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+    },
+  );
+  errors.push(...ascReport.errors);
+
+  const overlayEnv = buildPersonalOverlayEnv({
+    options,
+    baseEnv: mergedRepoEnv,
+    iconMobileRelativePath:
+      iconReport.mobileRelativePath ?? "../../assets/personal-hub/hub-ios-1024.png",
+  });
+
+  const identityResolution = yield* Effect.try({
+    try: () =>
+      resolveMobileAppIdentity({
+        variant: {
+          appName: "T3 Code",
+          scheme: "t3code",
+          iosBundleIdentifier: "com.t3tools.t3code",
+          relyingParty: "clerk.t3.codes",
+          hostedAppHost: "app.t3.codes",
+        },
+        env: overlayEnv as MobileAppConfigEnv,
+      }),
+    catch: (error) => (error instanceof Error ? error.message : String(error)),
+  }).pipe(
+    Effect.match({
+      onFailure: (message) => ({ ok: false as const, message }),
+      onSuccess: (value) => ({ ok: true as const, value }),
+    }),
+  );
+  const identity: ResolvedMobileAppIdentity | undefined = identityResolution.ok
+    ? identityResolution.value
+    : undefined;
+  if (!identityResolution.ok) {
+    errors.push(identityResolution.message);
+  }
+
+  if (options.mode === "eas-cloud" && identity) {
+    if (identity.easProjectId === DEFAULT_EAS_PROJECT_ID) {
+      errors.push(
+        `--mode eas-cloud requires a personal --eas-project-id (cannot target upstream EAS project ${DEFAULT_EAS_PROJECT_ID}).`,
+      );
+    }
+    if (identity.expoOwner === DEFAULT_EXPO_OWNER) {
+      errors.push(
+        `--mode eas-cloud requires a personal --expo-owner (cannot target upstream Expo owner "${DEFAULT_EXPO_OWNER}").`,
+      );
+    }
+  }
+
+  if (options.mode === "xcodebuild" && platform !== "darwin") {
+    const message = "Local xcodebuild TestFlight builds require macOS with Xcode installed.";
+    if (options.dryRun) warnings.push(message);
+    else errors.push(message);
+  }
+
+  if (!options.dryRun && errors.length === 0) {
+    if (options.mode === "xcodebuild") {
+      const [hasXcodebuild, hasXcrun] = yield* Effect.all(
+        [
+          probeCommandExists(mobileDir, "xcodebuild", ["-version"]),
+          probeCommandExists(mobileDir, "xcrun", ["--version"]),
+        ],
+        { concurrency: 2 },
+      );
+      if (!hasXcodebuild)
+        errors.push("Missing `xcodebuild` (install full Xcode from the App Store).");
+      if (!hasXcrun) errors.push("Missing `xcrun` (install Xcode Command Line Tools).");
+    } else if (options.mode === "eas-local" || options.mode === "eas-cloud") {
+      const hasEas = yield* probeCommandExists(mobileDir, "eas", ["--version"]);
+      if (!hasEas) errors.push("Missing `eas` CLI (`npm i -g eas-cli`).");
+    }
+  }
+
+  if (warnings.length > 0) {
+    yield* Console.log("Preflight warnings:");
+    for (const warning of warnings) {
+      yield* Console.log(`  - ${warning}`);
+    }
+  }
+
+  if (errors.length > 0 || !identity || !outputDirReport.resolvedPath) {
+    yield* Console.error("Personal iOS TestFlight preflight failed:");
+    for (const error of errors) {
+      yield* Console.error(`  - ${error}`);
+    }
+    return 1;
+  }
+
+  const outputDir = outputDirReport.resolvedPath;
+  const steps = planIosTestFlightCommands({
+    options,
+    identity,
+    outputDir,
+    asc: ascReport,
+  });
+
+  yield* Console.log(
+    formatOverlaySummary({
+      identity,
+      outputDir,
+      mode: options.mode,
+      keepCloudConfig: options.keepCloudConfig,
+      upload: options.upload,
+      asc: ascReport,
+    }),
+  );
+  yield* Console.log("");
+  yield* Console.log(
+    options.dryRun
+      ? "Dry-run command plan (zero side effects; no directories or files written):"
+      : "Executing personal iOS TestFlight build plan:",
+  );
+  for (const step of steps) {
+    yield* Console.log(`  [${step.label}] (cwd: ${mobileDir})`);
+    yield* Console.log(`    ${formatPlannedCommand(step)}`);
+  }
+
+  if (options.dryRun) {
+    return 0;
+  }
+
+  yield* fs.makeDirectory(outputDir, { recursive: true });
+  if (options.mode === "xcodebuild") {
+    const plistPath = path.join(outputDir, "ExportOptions.plist");
+    yield* fs.writeFileString(
+      plistPath,
+      formatExportOptionsPlist({
+        teamId: identity.appleTeamId,
+        upload: options.upload && options.uploadMethod === "xcodebuild",
+      }),
+    );
+  }
+
+  for (const step of steps) {
+    const stepEnv = { ...overlayEnv };
+    if (
+      step.command === "xcrun" &&
+      step.args[0] === "altool" &&
+      ascReport.resolvedKeyPath !== undefined
+    ) {
+      stepEnv.API_PRIVATE_KEYS_DIR = path.dirname(ascReport.resolvedKeyPath);
+    }
+    yield* Console.log(`\n==> ${step.label}`);
+    const result = yield* runCommandCapture({
+      command: step.command,
+      args: step.args,
+      cwd: mobileDir,
+      env: stepEnv,
+    });
+    if (result.stdout.trim()) yield* Console.log(result.stdout.trimEnd());
+    if (result.stderr.trim()) yield* Console.error(result.stderr.trimEnd());
+    if (result.exitCode !== 0) {
+      yield* Console.error(`Step "${step.label}" failed with exit code ${result.exitCode}.`);
+      return result.exitCode;
+    }
+  }
+
+  yield* Console.log(`\nPersonal iOS TestFlight build completed in ${outputDir}.`);
+  return 0;
+});
+
+const main = Effect.fn("projectHub.buildIosTestFlight.main")(function* () {
+  const argv = yield* HostProcess.Arguments;
+  const parsed = parseBuildIosTestFlightArgs(argv.slice(2));
+  if (parsed.kind === "help") {
+    yield* Console.log(formatBuildIosTestFlightHelp());
+    return;
+  }
+  if (parsed.kind === "error") {
+    yield* Console.error(`Error: ${parsed.message}`);
+    yield* Console.error("Run with --help for usage.");
+    process.exitCode = 2;
+    return;
+  }
+  const code = yield* runBuildIosTestFlight(parsed.options);
+  if (code !== 0) {
+    process.exitCode = code;
+  }
+});
+
+if (import.meta.main) {
+  main().pipe(Effect.provide(NodeServices.layer), NodeRuntime.runMain);
+}
