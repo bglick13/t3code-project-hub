@@ -55,10 +55,14 @@ interface StagedTempHandle {
   readonly markRenamed: () => void;
 }
 
-const isTempMemoryFileName = (fileName: string): boolean =>
-  fileName.includes(".tmp-") ||
-  fileName.endsWith(".tmp") ||
-  (fileName.startsWith(".") && (fileName.includes(".tmp.") || fileName.includes(".restore-")));
+const isTempMemoryFileName = (fileName: string): boolean => {
+  const lower = fileName.toLowerCase();
+  return (
+    lower.includes(".tmp-") ||
+    lower.endsWith(".tmp") ||
+    (lower.startsWith(".") && (lower.includes(".tmp.") || lower.includes(".restore-")))
+  );
+};
 
 const extractDirIdentity = (info: FileSystem.File.Info): ParentDirIdentity => ({
   dev: info.dev,
@@ -1038,7 +1042,7 @@ const make = Effect.gen(function* () {
 
   // Keeps the exclusively-opened temp FD pinned through write, fsync, pre-rename validation,
   // rename, and (on error) guarded unlink so the kernel cannot recycle (dev, ino) mid-operation.
-  // Pure Node node:fs has no openat/renameat/unlinkat; this + per-project mutex is the tightest stdlib boundary.
+  // Pure Node node:fs has no openat/renameat/unlinkat; this + service-wide writeMutex is the tightest stdlib boundary.
   const acquireStagedTempFile = Effect.fn("ProjectMemoryService.acquireStagedTempFile")(
     function* (input: {
       readonly memoryRoot: string;
@@ -1166,7 +1170,7 @@ const make = Effect.gen(function* () {
       const walkMemoryDir: (
         dirPath: string,
         relPrefix: string,
-      ) => Effect.Effect<void, ProjectHubStorageError> = Effect.fn(
+      ) => Effect.Effect<boolean, ProjectHubStorageError> = Effect.fn(
         "ProjectMemoryService.walkMemoryDir",
       )(function* (dirPath: string, relPrefix: string) {
         const entries = yield* fs
@@ -1177,7 +1181,14 @@ const make = Effect.gen(function* () {
                 new ProjectHubStorageError({ operation: "memory.reconcile.readDir", cause }),
             ),
           );
+        let hasProtectedEntry = false;
         for (const entry of entries) {
+          // Never touch temp/staging names regardless of entry type (file, directory, or symlink);
+          // only owned temp handles guarded by an open FD and verified (dev, ino) are unlinked.
+          if (isTempMemoryFileName(entry)) {
+            hasProtectedEntry = true;
+            continue;
+          }
           const fullPath = path.join(dirPath, entry);
           const info = yield* fs
             .lstat(fullPath)
@@ -1189,6 +1200,7 @@ const make = Effect.gen(function* () {
             );
           // Skip symlinks and any path resolving outside the project's memory directory.
           if (info.type === "SymbolicLink") {
+            hasProtectedEntry = true;
             continue;
           }
           const realEntryPath = yield* fs
@@ -1200,12 +1212,17 @@ const make = Effect.gen(function* () {
               ),
             );
           if (!realEntryPath.startsWith(realRootPrefix)) {
+            hasProtectedEntry = true;
             continue;
           }
 
           if (info.type === "Directory") {
             const childRel = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
-            yield* walkMemoryDir(fullPath, childRel);
+            const childHasProtected = yield* walkMemoryDir(fullPath, childRel);
+            if (childHasProtected) {
+              hasProtectedEntry = true;
+              continue;
+            }
             const remaining = yield* fs
               .readDirectory(fullPath)
               .pipe(
@@ -1227,27 +1244,47 @@ const make = Effect.gen(function* () {
                   ),
                 );
                 if (realDirPath.startsWith(realRootPrefix)) {
-                  yield* fs.remove(fullPath, { recursive: true, force: true }).pipe(
-                    Effect.mapError(
-                      (cause) =>
-                        new ProjectHubStorageError({
-                          operation: "memory.reconcile.removeEmptyDir",
-                          cause,
-                        }),
-                    ),
-                  );
+                  const removed = yield* Effect.tryPromise({
+                    try: async () => {
+                      try {
+                        await NodeFSP.rmdir(fullPath);
+                        return true;
+                      } catch (cause) {
+                        const code =
+                          typeof cause === "object" && cause !== null && "code" in cause
+                            ? (cause as { readonly code?: unknown }).code
+                            : undefined;
+                        if (code === "ENOENT") {
+                          return true;
+                        }
+                        if (code === "ENOTEMPTY" || code === "EEXIST") {
+                          return false;
+                        }
+                        throw cause;
+                      }
+                    },
+                    catch: (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "memory.reconcile.removeEmptyDir",
+                        cause,
+                      }),
+                  });
+                  if (!removed) {
+                    hasProtectedEntry = true;
+                  }
+                } else {
+                  hasProtectedEntry = true;
                 }
+              } else if (dirInfo !== null) {
+                hasProtectedEntry = true;
               }
+            } else {
+              hasProtectedEntry = true;
             }
             continue;
           }
 
           if (info.type === "File") {
-            // Never unlink temp files by name; only owned temp handles guarded by an open FD and
-            // verified (dev, ino) are ever removed by safeRemoveTempFile.
-            if (isTempMemoryFileName(entry)) {
-              continue;
-            }
             const entryRelPath = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
             if (!authoritativeCanonicalPaths.has(entryRelPath.normalize("NFC"))) {
               yield* fs.remove(fullPath, { force: true }).pipe(
@@ -1259,9 +1296,14 @@ const make = Effect.gen(function* () {
                     }),
                 ),
               );
+            } else {
+              hasProtectedEntry = true;
             }
+          } else {
+            hasProtectedEntry = true;
           }
         }
+        return hasProtectedEntry;
       });
 
       yield* walkMemoryDir(memoryRoot, "");
@@ -1327,26 +1369,30 @@ const make = Effect.gen(function* () {
               expectedParentIdentity,
               operation: "memory.reconcile.stage",
             });
-            yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
-              createDirs: false,
-              operation: "memory.reconcile.commit",
-              expectedParentIdentity,
-            });
-            yield* ensureSafeTempFilePath(memoryRoot, row.rel_path, tempPath, {
-              allowMissing: false,
-              operation: "memory.reconcile.commit",
-              expectedParentIdentity,
-              expectedTempIdentity: staged.fileIdentity,
-            });
-            yield* fs
-              .rename(tempPath, prepared.absPath)
-              .pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProjectHubStorageError({ operation: "memory.reconcile.commit", cause }),
-                ),
-              );
-            staged.markRenamed();
+            yield* Effect.uninterruptible(
+              Effect.gen(function* () {
+                yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
+                  createDirs: false,
+                  operation: "memory.reconcile.commit",
+                  expectedParentIdentity,
+                });
+                yield* ensureSafeTempFilePath(memoryRoot, row.rel_path, tempPath, {
+                  allowMissing: false,
+                  operation: "memory.reconcile.commit",
+                  expectedParentIdentity,
+                  expectedTempIdentity: staged.fileIdentity,
+                });
+                yield* fs
+                  .rename(tempPath, prepared.absPath)
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectHubStorageError({ operation: "memory.reconcile.commit", cause }),
+                    ),
+                  );
+                staged.markRenamed();
+              }),
+            );
           }),
         );
       }).pipe(
