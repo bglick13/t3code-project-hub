@@ -117,6 +117,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
+  resolveSidebarProjectHubTarget,
   resolveSidebarProjectScopeKeys,
   getSidebarProjectSettingsKey,
   type SidebarProjectSnapshot,
@@ -1303,26 +1304,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
-  const resolveProjectHubTarget = (group: SidebarProjectSnapshot) => {
-    const hubRefs = group.memberProjectRefs.filter(
-      (ref) => serverConfigs.get(ref.environmentId)?.environment?.capabilities?.projectHub === true,
-    );
-    if (hubRefs.length === 0) return null;
-    const [entry] = buildSidebarProjectPickerEntries({
-      groups: [group],
+  const resolveProjectHubTarget = (group: SidebarProjectSnapshot) =>
+    resolveSidebarProjectHubTarget({
+      group,
       preferredProjectRef: resolveThreadActionProjectRef({
         ...newThreadContext,
         activeThread: newThreadContext.activeThread ?? undefined,
       }),
+      hasProjectHubCapability: (environmentId) =>
+        serverConfigs.get(environmentId)?.environment?.capabilities?.projectHub === true,
     });
-    const candidate = entry?.targetProject ?? group;
-    if (
-      serverConfigs.get(candidate.environmentId)?.environment?.capabilities?.projectHub === true
-    ) {
-      return { environmentId: candidate.environmentId, projectId: candidate.id };
-    }
-    return hubRefs[0]!;
-  };
   const openProjectHub = useStableCallback((group: SidebarProjectSnapshot) => {
     const target = resolveProjectHubTarget(group);
     if (target === null) return;

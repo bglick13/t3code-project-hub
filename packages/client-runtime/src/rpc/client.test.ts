@@ -1,7 +1,6 @@
 import {
   EnvironmentId,
   ProjectId,
-  ProjectHubRequestError,
   type ProjectHubSnapshot,
   type ProjectHubSummariesSnapshot,
   type RelayClientInstallProgressEvent,
@@ -40,6 +39,7 @@ import {
   subscribeProjectHub,
   subscribeProjectHubSummaries,
   refreshVcsBranch,
+  type ProjectHubSubscriptionState,
 } from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
@@ -724,40 +724,188 @@ describe("Project Hub capability-gated subscriptions", () => {
       }),
   );
 
+  const makeProjectHubSnapshot = (projectId: ProjectId, revision: number): ProjectHubSnapshot => ({
+    projectId,
+    config: null,
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    revision,
+  });
+
   it.effect(
-    "fails projectHub.subscribe cleanly without calling RPC when capabilities.projectHub is absent",
+    "keeps subscribeProjectHub alive across unsupported -> supported server upgrades without calling RPC on unsupported sessions",
     () =>
       Effect.gen(function* () {
         const { activeSession, supervisor } = yield* makeHarness();
-        let rpcCalls = 0;
-        const client = {
+        const projectId = ProjectId.make("proj-1");
+        let unsupportedCalls = 0;
+        let supportedCalls = 0;
+        const snapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+        const unsupportedClient = {
           [WS_METHODS.projectHubSubscribe]: () => {
-            rpcCalls += 1;
-            return Stream.empty as Stream.Stream<ProjectHubSnapshot>;
+            unsupportedCalls += 1;
+            return Stream.die("unsupported server should never receive projectHub.subscribe");
+          },
+        } as unknown as WsRpcProtocolClient;
+
+        const supportedClient = {
+          [WS_METHODS.projectHubSubscribe]: () => {
+            supportedCalls += 1;
+            return Stream.fromQueue(snapshots);
           },
         } as unknown as WsRpcProtocolClient;
 
         yield* SubscriptionRef.set(
           activeSession,
           Option.some({
-            ...session(client),
+            ...session(unsupportedClient),
             initialConfig: Effect.succeed({
               environment: { capabilities: {} },
             } as ServerConfig),
           }),
         );
 
-        const error = yield* subscribeProjectHub({ projectId: ProjectId.make("proj-1") }).pipe(
-          Stream.runDrain,
-          Effect.flip,
+        const observed: ProjectHubSubscriptionState[] = [];
+        const unsupportedSeen = yield* Deferred.make<void>();
+        const supportedSeen = yield* Deferred.make<void>();
+        const fiber = yield* subscribeProjectHub({ projectId }).pipe(
+          Stream.runForEach((state) =>
+            Effect.gen(function* () {
+              observed.push(state);
+              if (observed.length === 1) {
+                yield* Deferred.succeed(unsupportedSeen, undefined);
+              } else if (observed.length === 2) {
+                yield* Deferred.succeed(supportedSeen, undefined);
+              }
+            }),
+          ),
           Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
         );
-        expect(rpcCalls).toBe(0);
-        expect(error).toBeInstanceOf(ProjectHubRequestError);
-        expect(error._tag).toBe("ProjectHubRequestError");
-        if (error._tag === "ProjectHubRequestError") {
-          expect(error.code).toBe("not_enabled");
-        }
+
+        yield* Deferred.await(unsupportedSeen);
+        expect(unsupportedCalls).toBe(0);
+        expect(observed).toEqual([{ status: "unsupported" }]);
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(supportedClient),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { projectHub: true } },
+            } as ServerConfig),
+          }),
+        );
+        const upgradedSnapshot = makeProjectHubSnapshot(projectId, 1);
+        yield* Queue.offer(snapshots, upgradedSnapshot);
+
+        yield* Deferred.await(supportedSeen);
+        yield* Fiber.interrupt(fiber);
+        expect(unsupportedCalls).toBe(0);
+        expect(supportedCalls).toBe(1);
+        expect(observed[1]).toEqual({ status: "supported", snapshot: upgradedSnapshot });
+      }),
+  );
+
+  it.effect(
+    "recovers subscribeProjectHub cleanly across supported -> unsupported -> supported transitions",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const projectId = ProjectId.make("proj-2");
+        let unsupportedCalls = 0;
+        let supportedCalls = 0;
+        const firstSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+        const secondSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+        const unsupportedClient = {
+          [WS_METHODS.projectHubSubscribe]: () => {
+            unsupportedCalls += 1;
+            return Stream.die("unsupported server should never receive projectHub.subscribe");
+          },
+        } as unknown as WsRpcProtocolClient;
+
+        const makeSupportedClient = (queue: Queue.Queue<ProjectHubSnapshot>) =>
+          ({
+            [WS_METHODS.projectHubSubscribe]: () => {
+              supportedCalls += 1;
+              return Stream.fromQueue(queue);
+            },
+          }) as unknown as WsRpcProtocolClient;
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(makeSupportedClient(firstSnapshots)),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { projectHub: true } },
+            } as ServerConfig),
+          }),
+        );
+
+        const observed: ProjectHubSubscriptionState[] = [];
+        const firstSupportedSeen = yield* Deferred.make<void>();
+        const downgradedSeen = yield* Deferred.make<void>();
+        const recoveredSeen = yield* Deferred.make<void>();
+        const fiber = yield* subscribeProjectHub({ projectId }).pipe(
+          Stream.runForEach((state) =>
+            Effect.gen(function* () {
+              observed.push(state);
+              if (observed.length === 1) {
+                yield* Deferred.succeed(firstSupportedSeen, undefined);
+              } else if (observed.length === 2) {
+                yield* Deferred.succeed(downgradedSeen, undefined);
+              } else if (observed.length === 3) {
+                yield* Deferred.succeed(recoveredSeen, undefined);
+              }
+            }),
+          ),
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+
+        const snap1 = makeProjectHubSnapshot(projectId, 1);
+        yield* Queue.offer(firstSnapshots, snap1);
+        yield* Deferred.await(firstSupportedSeen);
+        expect(observed[0]).toEqual({ status: "supported", snapshot: snap1 });
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(unsupportedClient),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: {} },
+            } as ServerConfig),
+          }),
+        );
+        yield* Deferred.await(downgradedSeen);
+        expect(observed[1]).toEqual({ status: "unsupported" });
+        expect(unsupportedCalls).toBe(0);
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(makeSupportedClient(secondSnapshots)),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { projectHub: true } },
+            } as ServerConfig),
+          }),
+        );
+        const snap2 = makeProjectHubSnapshot(projectId, 2);
+        yield* Queue.offer(secondSnapshots, snap2);
+        yield* Deferred.await(recoveredSeen);
+        yield* Fiber.interrupt(fiber);
+
+        expect(unsupportedCalls).toBe(0);
+        expect(supportedCalls).toBe(2);
+        expect(observed[2]).toEqual({ status: "supported", snapshot: snap2 });
       }),
   );
 });

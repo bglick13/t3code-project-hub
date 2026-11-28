@@ -196,6 +196,101 @@ describe("sidebar project folder new thread", () => {
 
     expect(startThread).toHaveBeenCalledExactlyOnceWith(dev1ProjectRef);
   });
+
+  it("opens Project Hub on the canonical deduplicated hub-capable member in a mixed-version group", async () => {
+    using stack = new DisposableStack();
+    const previousSettings = getClientSettings();
+    stack.defer(() => __setClientSettingsForTests(previousSettings));
+    __setClientSettingsForTests({ ...DEFAULT_CLIENT_SETTINGS, boringSidebarEnabled: true });
+    const primary = EnvironmentId.make("local");
+    const dev1 = EnvironmentId.make("dev1");
+    const repositoryIdentity = {
+      canonicalKey: "github.com/acme/demo-repo",
+      locator: {
+        source: "git-remote" as const,
+        remoteName: "origin",
+        remoteUrl: "https://github.com/acme/demo-repo.git",
+      },
+      displayName: "acme/demo-repo",
+    };
+    const primaryCopy = {
+      ...project("demo-primary"),
+      workspaceRoot: "/local/demo-repo",
+      repositoryIdentity,
+    };
+    const staleDev1Duplicate = {
+      ...project("demo-dev1-stale"),
+      environmentId: dev1,
+      workspaceRoot: "/remote/demo-repo",
+      repositoryIdentity: null,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    };
+    const canonicalDev1Copy = {
+      ...project("demo-dev1-canonical"),
+      environmentId: dev1,
+      workspaceRoot: "/remote/demo-repo",
+      repositoryIdentity: {
+        ...repositoryIdentity,
+        rootPath: "/remote/demo-repo",
+      },
+      updatedAt: "2026-02-01T00:00:00.000Z",
+    };
+    vi.mocked(usePrimaryEnvironmentId).mockReturnValue(primary);
+    vi.mocked(useConnectedEnvironmentIds).mockReturnValue([primary, dev1]);
+    vi.mocked(useProjects).mockReturnValue([primaryCopy, staleDev1Duplicate, canonicalDev1Copy]);
+    vi.mocked(useServerConfigs).mockReturnValue(
+      new Map([
+        [
+          primary,
+          {
+            environment: { capabilities: {} },
+          } as unknown as EnvironmentServerConfig,
+        ],
+        [
+          dev1,
+          {
+            environment: { capabilities: { projectHub: true } },
+          } as unknown as EnvironmentServerConfig,
+        ],
+      ]),
+    );
+    const primaryThread = makeThreadFixture({
+      environmentId: primary,
+      id: ThreadId.make("primary-thread"),
+      projectId: primaryCopy.id,
+      title: "primary work",
+    });
+    vi.mocked(useQuietThreadShells).mockReturnValue([primaryThread]);
+    const threadRef = scopeThreadRef(primary, primaryThread.id);
+    vi.mocked(useThreadRouteTarget).mockReturnValue({ kind: "server", threadRef });
+    vi.mocked(useHandleNewThread).mockReturnValue({
+      activeDraftThread: null,
+      activeThread: primaryThread,
+      defaultProjectRef: scopeProjectRef(primary, primaryCopy.id),
+      defaultProjectFallbackReady: true,
+      handleNewThread: vi.fn().mockResolvedValue(null),
+      routeDraftId: null,
+      routeThreadRef: threadRef,
+    });
+
+    await using screen = await render(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    const navigateSpy = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+    await userEvent.click(
+      screen.getByRole("button", { name: "Open Project Hub for acme/demo-repo" }).first(),
+    );
+
+    expect(navigateSpy).toHaveBeenCalledExactlyOnceWith({
+      to: "/project-hub/$environmentId/$projectId",
+      params: {
+        environmentId: dev1,
+        projectId: canonicalDev1Copy.id,
+      },
+    });
+  });
 });
 
 // regression: #38623 unsent drafts are listed above threads but mod+1..9 skipped them

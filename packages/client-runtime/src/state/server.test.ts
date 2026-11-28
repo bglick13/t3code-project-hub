@@ -1,5 +1,7 @@
 import {
   EnvironmentId,
+  ProjectId,
+  type ProjectHubSnapshot,
   ProviderDriverKind,
   ServerSelfUpdateError,
   ProviderInstanceId,
@@ -1983,5 +1985,245 @@ describe("resource telemetry history", () => {
           vi.useRealTimers();
         }
       }),
+  );
+});
+
+describe("projectHubLive capability transitions", () => {
+  const makeSnapshot = (projectId: ProjectId, revision: number): ProjectHubSnapshot => ({
+    projectId,
+    config: null,
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    revision,
+  });
+
+  const makeProjectHubAtomHarness = Effect.fn("makeProjectHubAtomHarness")(function* (
+    initialSession: RpcSession,
+  ) {
+    const activeSession = yield* SubscriptionRef.make(Option.some(initialSession));
+    const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+      target: TARGET,
+      state: yield* SubscriptionRef.make<SupervisorConnectionState>({
+        ...AVAILABLE_CONNECTION_STATE,
+        phase: "connected",
+      }),
+      session: activeSession,
+      prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+      connect: Effect.void,
+      disconnect: Effect.void,
+      retryNow: Effect.void,
+    });
+    const environments = EnvironmentRegistry.EnvironmentRegistry.of({
+      run: (_id, effect) =>
+        Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+      followStream: (_id, stream) =>
+        Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+    } as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+    const runtime = Atom.runtime(
+      Layer.merge(
+        Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environments),
+        Layer.succeed(Persistence.EnvironmentCacheStore, {
+          loadServerConfig: () => Effect.succeedNone,
+        } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+      ),
+    );
+    const atoms = createServerEnvironmentAtoms(runtime, {
+      initialConfigValueAtom: () => Atom.make(CONFIG),
+    });
+    const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+      Effect.sync(() => value.dispose()),
+    );
+    return { activeSession, atoms, registry };
+  });
+
+  it.effect(
+    "recovers projectHubLive atom across unsupported -> supported upgrades without caching a failure",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const projectId = ProjectId.make("proj-atom-upgrade");
+          let unsupportedCalls = 0;
+          let supportedCalls = 0;
+          const snapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+          const unsupportedSession: RpcSession = {
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                unsupportedCalls += 1;
+                return Stream.die("unsupported server must not receive projectHub.subscribe");
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: {} },
+            } as unknown as ServerConfig),
+          };
+          const supportedSession: RpcSession = {
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                supportedCalls += 1;
+                return Stream.fromQueue(snapshots);
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: { projectHub: true } },
+            } as unknown as ServerConfig),
+          };
+
+          const { activeSession, atoms, registry } =
+            yield* makeProjectHubAtomHarness(unsupportedSession);
+          const hubAtom = atoms.projectHubLive({
+            environmentId: TARGET.environmentId,
+            input: { projectId },
+          });
+
+          const sawUnsupported = yield* Deferred.make<void>();
+          const firstUnmount = registry.mount(hubAtom);
+          const cancelInitialWatch = registry.subscribe(
+            hubAtom,
+            (result) => {
+              if (AsyncResult.isSuccess(result) && result.value.status === "unsupported") {
+                Deferred.doneUnsafe(sawUnsupported, Effect.void);
+              }
+            },
+            { immediate: true },
+          );
+          yield* Deferred.await(sawUnsupported);
+          cancelInitialWatch();
+          expect(unsupportedCalls).toBe(0);
+
+          // Simulate unmounting while unsupported, upgrading while idle within TTL, then remounting.
+          firstUnmount();
+          const upgraded = makeSnapshot(projectId, 1);
+          yield* SubscriptionRef.set(activeSession, Option.some(supportedSession));
+          yield* Queue.offer(snapshots, upgraded);
+
+          const recovered = yield* Deferred.make<void>();
+          const secondUnmount = registry.mount(hubAtom);
+          const cancelRecoveredWatch = registry.subscribe(
+            hubAtom,
+            (result) => {
+              if (
+                AsyncResult.isSuccess(result) &&
+                result.value.status === "supported" &&
+                result.value.snapshot.revision === 1
+              ) {
+                Deferred.doneUnsafe(recovered, Effect.void);
+              }
+            },
+            { immediate: true },
+          );
+
+          yield* Deferred.await(recovered);
+          cancelRecoveredWatch();
+          secondUnmount();
+
+          expect(unsupportedCalls).toBe(0);
+          expect(supportedCalls).toBe(1);
+          const latest = registry.get(hubAtom);
+          expect(AsyncResult.isSuccess(latest)).toBe(true);
+          if (AsyncResult.isSuccess(latest)) {
+            expect(latest.value).toEqual({ status: "supported", snapshot: upgraded });
+          }
+        }),
+      ),
+  );
+
+  it.effect(
+    "transitions projectHubLive atom across supported -> unsupported -> supported sessions",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const projectId = ProjectId.make("proj-atom-cycle");
+          let unsupportedCalls = 0;
+          let supportedCalls = 0;
+          const firstSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+          const secondSnapshots = yield* Queue.unbounded<ProjectHubSnapshot>();
+
+          const makeSupportedSession = (queue: Queue.Queue<ProjectHubSnapshot>): RpcSession => ({
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                supportedCalls += 1;
+                return Stream.fromQueue(queue);
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: { projectHub: true } },
+            } as unknown as ServerConfig),
+          });
+          const unsupportedSession: RpcSession = {
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => {
+                unsupportedCalls += 1;
+                return Stream.die("unsupported server must not receive projectHub.subscribe");
+              },
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              ...CONFIG,
+              environment: { capabilities: {} },
+            } as unknown as ServerConfig),
+          };
+
+          const { activeSession, atoms, registry } = yield* makeProjectHubAtomHarness(
+            makeSupportedSession(firstSnapshots),
+          );
+          const hubAtom = atoms.projectHubLive({
+            environmentId: TARGET.environmentId,
+            input: { projectId },
+          });
+          const unmount = registry.mount(hubAtom);
+
+          const snap1 = makeSnapshot(projectId, 1);
+          const snap2 = makeSnapshot(projectId, 2);
+          const sawSnap1 = yield* Deferred.make<void>();
+          const sawUnsupported = yield* Deferred.make<void>();
+          const sawSnap2 = yield* Deferred.make<void>();
+          const cancelWatch = registry.subscribe(hubAtom, (result) => {
+            if (!AsyncResult.isSuccess(result)) return;
+            if (result.value.status === "supported" && result.value.snapshot.revision === 1) {
+              Deferred.doneUnsafe(sawSnap1, Effect.void);
+            } else if (result.value.status === "unsupported") {
+              Deferred.doneUnsafe(sawUnsupported, Effect.void);
+            } else if (
+              result.value.status === "supported" &&
+              result.value.snapshot.revision === 2
+            ) {
+              Deferred.doneUnsafe(sawSnap2, Effect.void);
+            }
+          });
+
+          yield* Queue.offer(firstSnapshots, snap1);
+          yield* Deferred.await(sawSnap1);
+
+          yield* SubscriptionRef.set(activeSession, Option.some(unsupportedSession));
+          yield* Deferred.await(sawUnsupported);
+          expect(unsupportedCalls).toBe(0);
+
+          yield* SubscriptionRef.set(
+            activeSession,
+            Option.some(makeSupportedSession(secondSnapshots)),
+          );
+          yield* Queue.offer(secondSnapshots, snap2);
+          yield* Deferred.await(sawSnap2);
+
+          cancelWatch();
+          unmount();
+          expect(unsupportedCalls).toBe(0);
+          expect(supportedCalls).toBe(2);
+          const latest = registry.get(hubAtom);
+          expect(AsyncResult.isSuccess(latest)).toBe(true);
+          if (AsyncResult.isSuccess(latest)) {
+            expect(latest.value).toEqual({ status: "supported", snapshot: snap2 });
+          }
+        }),
+      ),
   );
 });

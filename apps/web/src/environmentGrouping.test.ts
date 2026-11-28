@@ -8,6 +8,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
+  resolveSidebarProjectHubTarget,
   resolveSidebarProjectScopeKey,
   getSidebarProjectSettingsKey,
 } from "./sidebarProjectGrouping";
@@ -340,5 +341,133 @@ describe("environment grouping", () => {
       preferredProjectRef: { environmentId: current.environmentId, projectId: current.id },
     });
     expect(entries.map((entry) => entry.group.displayName)).toEqual(["current", "pinned", "other"]);
+  });
+
+  it("picks the canonical deduplicated hub-capable member over an older duplicate registration in mixed-version groups", () => {
+    const primaryUnsupported = makeProject({
+      id: ProjectId.make("project-primary-unsupported"),
+      environmentId: primaryEnvironmentId,
+      workspaceRoot: "/local/shared-repo",
+      repositoryIdentity,
+    });
+    const staleRemoteDuplicate = makeProject({
+      id: ProjectId.make("project-remote-stale"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo",
+      repositoryIdentity: null,
+      updatedAt: "2026-01-01T00:00:00.000Z",
+    });
+    const canonicalRemote = makeProject({
+      id: ProjectId.make("project-remote-canonical"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo",
+      repositoryIdentity: {
+        ...repositoryIdentity,
+        rootPath: "/remote/shared-repo",
+      },
+      updatedAt: "2026-02-01T00:00:00.000Z",
+    });
+
+    const [group] = buildSidebarProjectSnapshots({
+      projects: [primaryUnsupported, staleRemoteDuplicate, canonicalRemote],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: (environmentId) =>
+        environmentId === remoteEnvironmentId ? "devbox" : "mac",
+    });
+    expect(group).toBeDefined();
+    expect(group?.memberProjectRefs).toEqual([
+      { environmentId: primaryEnvironmentId, projectId: primaryUnsupported.id },
+      { environmentId: remoteEnvironmentId, projectId: staleRemoteDuplicate.id },
+      { environmentId: remoteEnvironmentId, projectId: canonicalRemote.id },
+    ]);
+
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: group!,
+        preferredProjectRef: {
+          environmentId: primaryEnvironmentId,
+          projectId: primaryUnsupported.id,
+        },
+        hasProjectHubCapability: (environmentId) => environmentId === remoteEnvironmentId,
+      }),
+    ).toEqual({
+      environmentId: remoteEnvironmentId,
+      projectId: canonicalRemote.id,
+    });
+
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: group!,
+        preferredProjectRef: {
+          environmentId: remoteEnvironmentId,
+          projectId: staleRemoteDuplicate.id,
+        },
+        hasProjectHubCapability: (environmentId) => environmentId === remoteEnvironmentId,
+      }),
+    ).toEqual({
+      environmentId: remoteEnvironmentId,
+      projectId: canonicalRemote.id,
+    });
+  });
+
+  it("prefers the repository root on hub-capable environments and excludes archived hub members", () => {
+    const primaryUnsupported = makeProject({
+      id: ProjectId.make("project-primary"),
+      environmentId: primaryEnvironmentId,
+      workspaceRoot: "/local/shared-repo",
+      repositoryIdentity,
+    });
+    const remoteIdentity = {
+      ...repositoryIdentity,
+      rootPath: "/remote/shared-repo",
+    };
+    const remoteSubfolder = makeProject({
+      id: ProjectId.make("project-remote-sub"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo/apps/web",
+      repositoryIdentity: remoteIdentity,
+    });
+    const remoteRoot = makeProject({
+      id: ProjectId.make("project-remote-root"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo",
+      repositoryIdentity: remoteIdentity,
+    });
+    const [group] = buildSidebarProjectSnapshots({
+      projects: [primaryUnsupported, remoteSubfolder, remoteRoot],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: () => null,
+    });
+
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: group!,
+        preferredProjectRef: null,
+        hasProjectHubCapability: (environmentId) => environmentId === remoteEnvironmentId,
+      }),
+    ).toEqual({
+      environmentId: remoteEnvironmentId,
+      projectId: remoteRoot.id,
+    });
+
+    const archivedRemote = makeProject({
+      ...remoteRoot,
+      archivedAt: "2026-03-01T00:00:00.000Z",
+    });
+    const [archivedGroup] = buildSidebarProjectSnapshots({
+      projects: [primaryUnsupported, archivedRemote],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: () => null,
+    });
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: archivedGroup!,
+        preferredProjectRef: null,
+        hasProjectHubCapability: (environmentId) => environmentId === remoteEnvironmentId,
+      }),
+    ).toBeNull();
   });
 });
