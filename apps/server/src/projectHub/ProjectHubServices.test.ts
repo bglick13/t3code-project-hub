@@ -5,11 +5,15 @@ import {
   CommandId,
   ContextTransferId,
   EnvironmentId,
+  EventId,
+  IsoDateTime,
   MessageId,
   NodeId,
+  NonNegativeInt,
   type OrchestrationV2ContextTransfer,
   type OrchestrationV2DomainEvent,
   type OrchestrationV2Run,
+  type OrchestrationV2StoredEvent,
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   ProjectId,
@@ -39,6 +43,8 @@ import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ProviderSessionManager from "../orchestration-v2/ProviderSessionManager.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
+import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { ThreadWorktreeRestore } from "../workspace/restoreMissingWorktree.ts";
@@ -3798,12 +3804,16 @@ it.effect(
       const workerThreadId = ThreadId.make("thread-worker-replay-r6");
 
       interface SentCall {
+        readonly threadId: ThreadId;
         readonly commandId: CommandId;
         readonly messageId: MessageId;
         readonly text: string;
       }
       const allSendCalls: Array<SentCall> = [];
-      const uniqueCommandRuns = new Map<CommandId, RunId>();
+      const uniqueCommandRuns = new Map<
+        CommandId,
+        { readonly threadId: ThreadId; readonly runId: RunId }
+      >();
 
       const phase1CompleteBatchFailed = yield* Deferred.make<string>();
       const phase2Batch1Completed = yield* Deferred.make<string>();
@@ -3883,18 +3893,27 @@ it.effect(
                 ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
               >[0],
             ) =>
-              Effect.sync(() => {
+              Effect.gen(function* () {
                 allSendCalls.push({
+                  threadId: input.threadId,
                   commandId: input.commandId,
                   messageId: input.messageId,
                   text: input.text,
                 });
-                const existingRunId = uniqueCommandRuns.get(input.commandId);
-                const runId =
-                  existingRunId ?? RunId.make(`idempotent-run-${uniqueCommandRuns.size + 1}`);
-                if (existingRunId === undefined) {
-                  uniqueCommandRuns.set(input.commandId, runId);
+                const existing = uniqueCommandRuns.get(input.commandId);
+                if (existing !== undefined) {
+                  if (existing.threadId !== input.threadId) {
+                    return yield* new Orchestrator.OrchestratorCommandIdConflictError({
+                      commandId: input.commandId,
+                      commandType: "message.dispatch",
+                      receiptThreadId: existing.threadId,
+                      commandThreadId: input.threadId,
+                    });
+                  }
+                  return { run: { id: existing.runId } } as never;
                 }
+                const runId = RunId.make(`idempotent-run-${uniqueCommandRuns.size + 1}`);
+                uniqueCommandRuns.set(input.commandId, { threadId: input.threadId, runId });
                 return { run: { id: runId } } as never;
               }),
           } as unknown as ThreadManagementService.ThreadManagementService["Service"],
@@ -4078,5 +4097,695 @@ it.effect(
       );
 
       yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Coordinator reassignment across restart reconciles committed receipts without dispatching to new Coordinator or failing webhook dedupe",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-coord-reassign-a-r7");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-coord-reassign-a-r7");
+      const coordinatorA = ThreadId.make("thread-coord-A-r7");
+      const coordinatorB = ThreadId.make("thread-coord-B-r7");
+      const webhookDedupeKey = "webhook:github:delivery-coord-reassign-42";
+
+      interface SentCall {
+        readonly threadId: ThreadId;
+        readonly commandId: CommandId;
+        readonly messageId: MessageId;
+        readonly text: string;
+      }
+      interface CommittedReceiptRecord {
+        readonly threadId: ThreadId;
+        readonly runId: RunId;
+        readonly messageId: MessageId;
+        readonly sequence: number;
+      }
+      const allSendCalls: Array<SentCall> = [];
+      const committedReceipts = new Map<CommandId, CommittedReceiptRecord>();
+      const acceptedAt = IsoDateTime.make("2026-11-28T10:00:00.000Z");
+
+      const phase1CompleteBatchFailed = yield* Deferred.make<string>();
+      const phase2Batch1Completed = yield* Deferred.make<string>();
+      const phase2Batch2Completed = yield* Deferred.make<string>();
+
+      const makeDurableLayer = (options?: {
+        readonly failCompleteBatch?: boolean;
+        readonly onCompleteBatch?: (batchId: string) => Effect.Effect<void>;
+        readonly onCompleteBatchFailed?: (batchId: string) => Effect.Effect<void>;
+      }) => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const inboxLayer =
+          options?.failCompleteBatch || options?.onCompleteBatch !== undefined
+            ? Layer.effect(
+                ProjectInboxService.ProjectInboxService,
+                Effect.gen(function* () {
+                  const inner = yield* ProjectInboxService.ProjectInboxService;
+                  return ProjectInboxService.ProjectInboxService.of({
+                    ...inner,
+                    completeBatch: (pId, batchId, runId, completeOptions) =>
+                      options.failCompleteBatch
+                        ? (options.onCompleteBatchFailed
+                            ? options.onCompleteBatchFailed(batchId)
+                            : Effect.void
+                          ).pipe(
+                            Effect.andThen(
+                              Effect.fail(
+                                new ProjectHubStorageError({
+                                  operation: "inbox.completeBatch",
+                                  cause: new Error("simulated crash before completeBatch"),
+                                }),
+                              ),
+                            ),
+                          )
+                        : inner
+                            .completeBatch(pId, batchId, runId, completeOptions)
+                            .pipe(
+                              Effect.tap(() =>
+                                options.onCompleteBatch
+                                  ? options.onCompleteBatch(batchId)
+                                  : Effect.void,
+                              ),
+                            ),
+                  });
+                }),
+              ).pipe(Layer.provideMerge(rawInboxLayer))
+            : rawInboxLayer;
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(feedersLayer));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: () => Effect.succeed(null),
+            sendToThread: (
+              input: Parameters<
+                ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
+              >[0],
+            ) =>
+              Effect.gen(function* () {
+                allSendCalls.push({
+                  threadId: input.threadId,
+                  commandId: input.commandId,
+                  messageId: input.messageId,
+                  text: input.text,
+                });
+                const existing = committedReceipts.get(input.commandId);
+                if (existing !== undefined) {
+                  if (existing.threadId !== input.threadId) {
+                    return yield* new Orchestrator.OrchestratorCommandIdConflictError({
+                      commandId: input.commandId,
+                      commandType: "message.dispatch",
+                      receiptThreadId: existing.threadId,
+                      commandThreadId: input.threadId,
+                    });
+                  }
+                  return { run: { id: existing.runId } } as never;
+                }
+                const sequence = committedReceipts.size + 1;
+                const runId = RunId.make(`run-${input.threadId}-${sequence}`);
+                committedReceipts.set(input.commandId, {
+                  threadId: input.threadId,
+                  runId,
+                  messageId: input.messageId,
+                  sequence,
+                });
+                return { run: { id: runId } } as never;
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+
+        const receiptRepoLayer = Layer.succeed(
+          OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+          {
+            insertIfAbsent: () => Effect.succeed(true),
+            upsert: () => Effect.void,
+            getByCommandId: ({ commandId }) => {
+              const existing = committedReceipts.get(commandId);
+              if (existing === undefined) {
+                return Effect.succeedNone;
+              }
+              return Effect.succeedSome({
+                commandId,
+                aggregateKind: "thread" as const,
+                aggregateId: existing.threadId,
+                commandType: "message.dispatch",
+                acceptedAt,
+                resultSequence: NonNegativeInt.make(existing.sequence),
+                status: "accepted" as const,
+                error: null,
+              });
+            },
+          },
+        );
+
+        const eventStoreLayer = Layer.mock(OrchestrationEventStore.OrchestrationEventStore)({
+          readAgentEvents: (input) => {
+            const commandId = input?.commandId;
+            if (commandId === undefined) return Stream.empty;
+            const existing = committedReceipts.get(commandId);
+            if (existing === undefined) return Stream.empty;
+            const storedEvent: OrchestrationV2StoredEvent = {
+              sequence: NonNegativeInt.make(existing.sequence),
+              commandId,
+              event: {
+                id: EventId.make(`evt-${existing.sequence}`),
+                type: "message.updated",
+                threadId: existing.threadId,
+                runId: existing.runId,
+                nodeId: NodeId.make(`node-${existing.sequence}`),
+                providerInstanceId: ProviderInstanceId.make("codex"),
+                occurredAt: DateTime.makeUnsafe("2026-11-28T10:00:00.000Z"),
+                payload: {
+                  id: existing.messageId,
+                  threadId: existing.threadId,
+                  runId: existing.runId,
+                  nodeId: NodeId.make(`node-${existing.sequence}`),
+                  role: "user",
+                  text: "",
+                  attachments: [],
+                  createdBy: "system",
+                  creationSource: "server",
+                  createdAt: DateTime.makeUnsafe("2026-11-28T10:00:00.000Z"),
+                  updatedAt: DateTime.makeUnsafe("2026-11-28T10:00:00.000Z"),
+                },
+              } as unknown as OrchestrationV2DomainEvent,
+            };
+            return Stream.make(storedEvent);
+          },
+        });
+
+        const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              threadManagementLayer,
+              receiptRepoLayer,
+              eventStoreLayer,
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(defaultDispatcher),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1: Coordinator A commits sendToThread for a webhook event, then crashes before completeBatch.
+      const preCrashBatchId = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId: coordinatorA,
+            inboxCoalesceMs: 0,
+          });
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          const enqueued = yield* inbox.enqueueIfUnseen({
+            projectId,
+            kind: "webhook_received",
+            sourceType: "webhook",
+            sourceId: "delivery-42",
+            dedupeKey: webhookDedupeKey,
+            priority: 10,
+            payload: { action: "opened", prNumber: 42 },
+          });
+          expect(enqueued).not.toBeNull();
+
+          return yield* Deferred.await(phase1CompleteBatchFailed);
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer({
+              failCompleteBatch: true,
+              onCompleteBatchFailed: (batchId) =>
+                Deferred.succeed(phase1CompleteBatchFailed, batchId).pipe(Effect.asVoid),
+            }),
+          ),
+        ),
+      );
+
+      const preCrashCommandId = CommandId.make(`command:project-hub:inbox:${preCrashBatchId}`);
+      const committedOnA = committedReceipts.get(preCrashCommandId);
+      expect(committedOnA?.threadId).toBe(coordinatorA);
+      expect(allSendCalls).toHaveLength(1);
+      expect(allSendCalls[0]?.threadId).toBe(coordinatorA);
+
+      // Downtime: reassign Coordinator from A -> B and enqueue a newer pending event.
+      const downtimePostId = "post-after-coord-reassignment";
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+        yield* config.updateExisting({
+          projectId,
+          coordinatorThreadId: coordinatorB,
+        });
+
+        const stuck = (yield* inbox.listRecent(projectId, 10)).find(
+          (e) => e.dedupeKey === webhookDedupeKey,
+        );
+        expect(stuck?.status).toBe("processing");
+        expect(stuck?.coalescedIntoBatchId).toBe(preCrashBatchId);
+
+        yield* inbox.enqueue({
+          projectId,
+          kind: "board_comment",
+          sourceType: "board",
+          sourceId: downtimePostId,
+          dedupeKey: `board-post:${downtimePostId}`,
+          priority: 15,
+          payload: { postId: downtimePostId, body: "Fresh comment for Coordinator B" },
+        });
+      }).pipe(Effect.provide(makeDurableLayer()));
+
+      // Phase 2: Boot fresh runtime on Coordinator B.
+      const completedBatchIds: Array<string> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+          const reconciledBatchId = yield* Deferred.await(phase2Batch1Completed);
+          const freshBatchId = yield* Deferred.await(phase2Batch2Completed);
+          yield* Effect.yieldNow;
+
+          expect(reconciledBatchId).toBe(preCrashBatchId);
+          expect(freshBatchId).not.toBe(preCrashBatchId);
+
+          // Zero dispatch to Coordinator B for the already-committed pre-crash batch.
+          const callsForPreCrashBatch = allSendCalls.filter(
+            (call) => call.commandId === preCrashCommandId,
+          );
+          expect(callsForPreCrashBatch).toHaveLength(1);
+          expect(callsForPreCrashBatch[0]?.threadId).toBe(coordinatorA);
+
+          // Only the fresh downtime event was dispatched to Coordinator B.
+          const callsToB = allSendCalls.filter((call) => call.threadId === coordinatorB);
+          expect(callsToB).toHaveLength(1);
+          expect(callsToB[0]?.commandId).toBe(
+            CommandId.make(`command:project-hub:inbox:${freshBatchId}`),
+          );
+          expect(callsToB[0]?.text).toContain("Fresh comment for Coordinator B");
+          expect(callsToB[0]?.text).not.toContain("delivery-42");
+
+          // Zero failed rows; pre-crash webhook settled 'completed' with A's runId.
+          const recent = yield* inbox.listRecent(projectId, 20);
+          expect(recent.filter((e) => e.status === "failed")).toHaveLength(0);
+          const webhookRow = recent.find((e) => e.dedupeKey === webhookDedupeKey);
+          expect(webhookRow?.status).toBe("completed");
+          expect(webhookRow?.coordinatorRunId).toBe(committedOnA?.runId);
+          expect(recent.find((e) => e.sourceId === downtimePostId)?.status).toBe("completed");
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+
+          // Redelivering the same webhook must dedupe against the 'completed' row (zero re-execution).
+          const redelivered = yield* inbox.enqueueIfUnseen({
+            projectId,
+            kind: "webhook_received",
+            sourceType: "webhook",
+            sourceId: "delivery-42",
+            dedupeKey: webhookDedupeKey,
+            priority: 10,
+            payload: { action: "opened", prNumber: 42 },
+          });
+          expect(redelivered).toBeNull();
+          expect(allSendCalls).toHaveLength(2);
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer({
+              onCompleteBatch: (batchId) =>
+                Effect.gen(function* () {
+                  completedBatchIds.push(batchId);
+                  if (completedBatchIds.length === 1) {
+                    yield* Deferred.succeed(phase2Batch1Completed, batchId).pipe(Effect.ignore);
+                  } else if (completedBatchIds.length === 2) {
+                    yield* Deferred.succeed(phase2Batch2Completed, batchId).pipe(Effect.ignore);
+                  }
+                }),
+            }),
+          ),
+        ),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Coordinator reassignment after crash before sendToThread commits delivers preserved batch once to new Coordinator",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-coord-reassign-b-r7");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-coord-reassign-b-r7");
+      const coordinatorA = ThreadId.make("thread-coord-A-uncommitted-r7");
+      const coordinatorB = ThreadId.make("thread-coord-B-uncommitted-r7");
+
+      interface SentCall {
+        readonly threadId: ThreadId;
+        readonly commandId: CommandId;
+        readonly messageId: MessageId;
+        readonly text: string;
+      }
+      const allSendCalls: Array<SentCall> = [];
+      const committedReceipts = new Map<
+        CommandId,
+        { readonly threadId: ThreadId; readonly runId: RunId; readonly sequence: number }
+      >();
+      const acceptedAt = IsoDateTime.make("2026-11-28T10:05:00.000Z");
+      const phase2Completed = yield* Deferred.make<string>();
+
+      const makeDurableLayer = (options?: {
+        readonly onCompleteBatch?: (batchId: string) => Effect.Effect<void>;
+      }) => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const inboxLayer =
+          options?.onCompleteBatch !== undefined
+            ? Layer.effect(
+                ProjectInboxService.ProjectInboxService,
+                Effect.gen(function* () {
+                  const inner = yield* ProjectInboxService.ProjectInboxService;
+                  return ProjectInboxService.ProjectInboxService.of({
+                    ...inner,
+                    completeBatch: (pId, batchId, runId, completeOptions) =>
+                      inner
+                        .completeBatch(pId, batchId, runId, completeOptions)
+                        .pipe(Effect.tap(() => options.onCompleteBatch!(batchId))),
+                  });
+                }),
+              ).pipe(Layer.provideMerge(rawInboxLayer))
+            : rawInboxLayer;
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(feedersLayer));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: () => Effect.succeed(null),
+            sendToThread: (
+              input: Parameters<
+                ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
+              >[0],
+            ) =>
+              Effect.gen(function* () {
+                allSendCalls.push({
+                  threadId: input.threadId,
+                  commandId: input.commandId,
+                  messageId: input.messageId,
+                  text: input.text,
+                });
+                const existing = committedReceipts.get(input.commandId);
+                if (existing !== undefined) {
+                  if (existing.threadId !== input.threadId) {
+                    return yield* new Orchestrator.OrchestratorCommandIdConflictError({
+                      commandId: input.commandId,
+                      commandType: "message.dispatch",
+                      receiptThreadId: existing.threadId,
+                      commandThreadId: input.threadId,
+                    });
+                  }
+                  return { run: { id: existing.runId } } as never;
+                }
+                const sequence = committedReceipts.size + 1;
+                const runId = RunId.make(`run-${input.threadId}-${sequence}`);
+                committedReceipts.set(input.commandId, {
+                  threadId: input.threadId,
+                  runId,
+                  sequence,
+                });
+                return { run: { id: runId } } as never;
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+
+        const receiptRepoLayer = Layer.succeed(
+          OrchestrationCommandReceipts.OrchestrationCommandReceiptRepository,
+          {
+            insertIfAbsent: () => Effect.succeed(true),
+            upsert: () => Effect.void,
+            getByCommandId: ({ commandId }) => {
+              const existing = committedReceipts.get(commandId);
+              if (existing === undefined) {
+                return Effect.succeedNone;
+              }
+              return Effect.succeedSome({
+                commandId,
+                aggregateKind: "thread" as const,
+                aggregateId: existing.threadId,
+                commandType: "message.dispatch",
+                acceptedAt,
+                resultSequence: NonNegativeInt.make(existing.sequence),
+                status: "accepted" as const,
+                error: null,
+              });
+            },
+          },
+        );
+
+        const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(Layer.mergeAll(threadManagementLayer, receiptRepoLayer, NodeCrypto.layer)),
+        );
+
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(defaultDispatcher),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1: Claim a pending batch under Coordinator A, simulating crash BEFORE sendToThread commits.
+      const preCrashBatchId = yield* Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* config.updateExisting({
+          projectId,
+          coordinatorThreadId: coordinatorA,
+          inboxCoalesceMs: 0,
+        });
+
+        yield* inbox.enqueue({
+          projectId,
+          kind: "board_comment",
+          sourceType: "board",
+          sourceId: "post-uncommitted-crash",
+          dedupeKey: "board-post:post-uncommitted-crash",
+          priority: 10,
+          payload: { postId: "post-uncommitted-crash", body: "Crash before Coordinator A commit" },
+        });
+        const claimed = yield* inbox.claimPendingBatch(projectId);
+        expect(claimed).not.toBeNull();
+        return claimed!.batchId;
+      }).pipe(Effect.provide(makeDurableLayer()));
+
+      expect(allSendCalls).toHaveLength(0);
+      expect(committedReceipts.size).toBe(0);
+
+      // Downtime: reassign project Coordinator from A -> B.
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        yield* config.updateExisting({ projectId, coordinatorThreadId: coordinatorB });
+      }).pipe(Effect.provide(makeDurableLayer()));
+
+      // Phase 2: Boot fresh runtime; Coordinator B cleanly receives the preserved batch once.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+          const completedBatchId = yield* Deferred.await(phase2Completed);
+          yield* Effect.yieldNow;
+
+          expect(completedBatchId).toBe(preCrashBatchId);
+          expect(allSendCalls).toHaveLength(1);
+          expect(allSendCalls[0]?.threadId).toBe(coordinatorB);
+          expect(allSendCalls[0]?.commandId).toBe(
+            CommandId.make(`command:project-hub:inbox:${preCrashBatchId}`),
+          );
+          expect(allSendCalls[0]?.messageId).toBe(
+            MessageId.make(`message:project-hub:inbox:${preCrashBatchId}`),
+          );
+          expect(allSendCalls[0]?.text).toContain("Crash before Coordinator A commit");
+
+          const recent = yield* inbox.listRecent(projectId, 10);
+          expect(recent.filter((e) => e.status === "failed")).toHaveLength(0);
+          const row = recent.find((e) => e.sourceId === "post-uncommitted-crash");
+          expect(row?.status).toBe("completed");
+          expect(row?.coordinatorRunId).toBe(RunId.make(`run-${coordinatorB}-1`));
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer({
+              onCompleteBatch: (batchId) =>
+                Deferred.succeed(phase2Completed, batchId).pipe(Effect.asVoid),
+            }),
+          ),
+        ),
+      );
+
+      // Phase 3: Subsequent restart produces zero duplicate dispatches.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+          yield* runtime.start();
+          yield* TestClock.adjust("5 seconds");
+          yield* Effect.yieldNow;
+          expect(allSendCalls).toHaveLength(1);
+        }).pipe(Effect.provide(makeDurableLayer())),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "concurrent Coordinator receipt commit between pre-check and wakeCoordinator settles completed on thread-mismatch error",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-coord-race-r7");
+      const projectId = ProjectId.make("proj-coord-race-r7");
+      const coordinatorA = ThreadId.make("thread-coord-race-A");
+      const coordinatorB = ThreadId.make("thread-coord-race-B");
+      const committedRunId = RunId.make("run-coord-race-A-committed");
+
+      let committedReceipt: { readonly threadId: ThreadId; readonly runId: RunId } | null = null;
+      let lookupCalls = 0;
+
+      const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        findCommittedCoordinatorDispatch: () =>
+          Effect.sync(() => {
+            lookupCalls += 1;
+            return committedReceipt;
+          }),
+        wakeCoordinator: (input) =>
+          Effect.gen(function* () {
+            // Simulate Coordinator A committing the commandId right before Coordinator B dispatches.
+            committedReceipt = { threadId: coordinatorA, runId: committedRunId };
+            return yield* new ProjectHubStorageError({
+              operation: "coordinator.wake",
+              cause: new Orchestrator.OrchestratorCommandIdConflictError({
+                commandId: input.commandId ?? CommandId.make("command:project-hub:inbox:race"),
+                commandType: "message.dispatch",
+                receiptThreadId: coordinatorA,
+                commandThreadId: input.coordinatorThreadId,
+              }),
+            });
+          }),
+      });
+
+      const env = ProjectHubLayer.layerTest(rootDir, dispatcher);
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* config.updateExisting({
+          projectId,
+          coordinatorThreadId: coordinatorB,
+          inboxCoalesceMs: 0,
+        });
+
+        const webhookKey = "webhook:race:delivery-99";
+        yield* inbox.enqueueIfUnseen({
+          projectId,
+          kind: "webhook_received",
+          sourceType: "webhook",
+          sourceId: "delivery-99",
+          dedupeKey: webhookKey,
+          priority: 10,
+          payload: { action: "synchronize", prNumber: 99 },
+        });
+
+        const drained = yield* runtime.drainProjectNow(projectId);
+        expect(drained).toBe(true);
+        expect(lookupCalls).toBe(2);
+
+        const recent = yield* inbox.listRecent(projectId, 10);
+        expect(recent.filter((e) => e.status === "failed")).toHaveLength(0);
+        const row = recent.find((e) => e.dedupeKey === webhookKey);
+        expect(row?.status).toBe("completed");
+        expect(row?.coordinatorRunId).toBe(committedRunId);
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+
+        const redelivered = yield* inbox.enqueueIfUnseen({
+          projectId,
+          kind: "webhook_received",
+          sourceType: "webhook",
+          sourceId: "delivery-99",
+          dedupeKey: webhookKey,
+          priority: 10,
+          payload: { action: "synchronize", prNumber: 99 },
+        });
+        expect(redelivered).toBeNull();
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
