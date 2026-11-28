@@ -334,7 +334,7 @@ const make = Effect.gen(function* () {
     const sourcePath =
       input.sourcePath !== undefined ? input.sourcePath : (existing?.source_path ?? null);
     const hash = yield* sha256Hex(preparedContent);
-    const storageRelPath = `${artifactId}/v${nextVersion}.${EXT_BY_KIND[input.kind]}`;
+    const storageRelPath = `${artifactId}/v${nextVersion}-${versionId}.${EXT_BY_KIND[input.kind]}`;
     const absPath = path.join(db.artifactsDir(input.projectId), storageRelPath);
 
     yield* fs
