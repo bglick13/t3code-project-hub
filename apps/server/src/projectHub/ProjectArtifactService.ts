@@ -147,6 +147,9 @@ export class ProjectArtifactService extends Context.Service<
       readonly sourceThreadId?: ThreadId | null | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly sourcePath?: string | null | undefined;
+      readonly onInTransaction?: (
+        published: ProjectArtifactContent,
+      ) => Effect.Effect<void, ProjectHubStorageError>;
     }) => Effect.Effect<ProjectArtifactContent, ProjectHubValidationError | ProjectHubStorageError>;
     readonly pin: (
       projectId: ProjectId,
@@ -351,6 +354,38 @@ const make = Effect.gen(function* () {
 
     const createdAt = existing?.created_at ?? now;
     const changeNote = input.changeNote ?? "";
+    const published: ProjectArtifactContent = {
+      artifact: {
+        id: artifactId,
+        projectId: input.projectId,
+        slug,
+        title: input.title,
+        kind: input.kind,
+        mimeType,
+        summary,
+        tags,
+        pinned,
+        currentVersion: nextVersion,
+        sourceThreadId,
+        sourceRunId,
+        sourcePath,
+        createdAt,
+        updatedAt: now,
+        archivedAt: null,
+      },
+      version: {
+        id: versionId,
+        artifactId,
+        version: nextVersion,
+        sha256: hash,
+        byteSize,
+        changeNote,
+        createdByThreadId: sourceThreadId,
+        createdByRunId: sourceRunId,
+        createdAt: now,
+      },
+      content: preparedContent,
+    };
 
     yield* db.sql
       .withTransaction(
@@ -437,48 +472,23 @@ const make = Effect.gen(function* () {
               ${now}
             )
           `;
+
+          if (input.onInTransaction !== undefined) {
+            yield* input.onInTransaction(published);
+          }
         }),
       )
       .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "artifact.publishTx", cause }),
-        ),
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new ProjectHubStorageError({ operation: "artifact.publishTx", cause })),
+        }),
+        Effect.tapError(() => Effect.ignore(fs.remove(absPath))),
       );
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
 
-    return {
-      artifact: {
-        id: artifactId,
-        projectId: input.projectId,
-        slug,
-        title: input.title,
-        kind: input.kind,
-        mimeType,
-        summary,
-        tags,
-        pinned,
-        currentVersion: nextVersion,
-        sourceThreadId,
-        sourceRunId,
-        sourcePath,
-        createdAt,
-        updatedAt: now,
-        archivedAt: null,
-      },
-      version: {
-        id: versionId,
-        artifactId,
-        version: nextVersion,
-        sha256: hash,
-        byteSize,
-        changeNote,
-        createdByThreadId: sourceThreadId,
-        createdByRunId: sourceRunId,
-        createdAt: now,
-      },
-      content: preparedContent,
-    };
+    return published;
   });
 
   const pin: ProjectArtifactService["Service"]["pin"] = Effect.fn("ProjectArtifactService.pin")(

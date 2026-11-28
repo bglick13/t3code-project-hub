@@ -25,3 +25,14 @@ export {
   workflow,
 } from "./workflow.ts";
 export { agent, ask } from "./workflowAgent.ts";
+
+import * as ProjectHubWorkflowBridge from "../projectHub/ProjectHubWorkflowBridge.ts";
+
+export const projectHub = {
+  createBoardTask: ProjectHubWorkflowBridge.createBoardTask,
+  awaitBoardTask: ProjectHubWorkflowBridge.awaitBoardTask,
+  readArtifact: ProjectHubWorkflowBridge.readArtifact,
+  publishArtifact: ProjectHubWorkflowBridge.publishArtifact,
+  appendEpisodicMemory: ProjectHubWorkflowBridge.appendEpisodicMemory,
+  enqueueInboxEvent: ProjectHubWorkflowBridge.enqueueInboxEvent,
+} as const;

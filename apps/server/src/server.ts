@@ -801,8 +801,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(ProjectSettingsOverrideSweep.sweep),
 ).pipe(
   Layer.provideMerge(layerOrchestrationApplication),
-  // Shared hubs that both runtime feeders and orchestration services publish to.
-  Layer.provideMerge(Layer.merge(MilestoneHub.layer, ProjectHubLayer.layerFeeders)),
+  // Shared hubs that runtime feeders, workflows, and orchestration services share via layer memoization.
+  Layer.provideMerge(Layer.merge(MilestoneHub.layer, ProjectHubLayer.layerWorkflowBridge)),
   Layer.provideMerge(Layer.merge(layerTaskFolders, LayoutCommandApprovalWrites.layer)),
   Layer.provideMerge(RuntimeLayer.layerEventInfrastructure),
   // Settlement registers queued settle scripts in PendingSettleScripts; storage cleanup reads them.

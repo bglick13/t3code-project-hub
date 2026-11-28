@@ -27,6 +27,28 @@ const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, 
   );
 };
 
+const makeBridgeCoreLayer = <E, R>(
+  feedersLayer: Layer.Layer<
+    | ProjectHubDb.ProjectHubDb
+    | ProjectHubConfigService.ProjectHubConfigService
+    | ProjectInboxService.ProjectInboxService
+    | ProjectHubEventFeeders.ProjectHubEventFeeders,
+    E,
+    R
+  >,
+) => {
+  const bridgeDeps = Layer.mergeAll(
+    ProjectMemoryService.layer,
+    ProjectArtifactService.layer,
+    ProjectBoardService.layer,
+  ).pipe(Layer.provideMerge(feedersLayer), Layer.provide(NodeCrypto.layer));
+
+  return ProjectHubWorkflowBridge.layer.pipe(
+    Layer.provideMerge(bridgeDeps),
+    Layer.provide(NodeCrypto.layer),
+  );
+};
+
 const makeServicesLayer = <
   E,
   R,
@@ -37,11 +59,15 @@ const makeServicesLayer = <
   ME = never,
   MR = never,
 >(
-  feedersLayer: Layer.Layer<
+  bridgeLayer: Layer.Layer<
     | ProjectHubDb.ProjectHubDb
     | ProjectHubConfigService.ProjectHubConfigService
     | ProjectInboxService.ProjectInboxService
-    | ProjectHubEventFeeders.ProjectHubEventFeeders,
+    | ProjectHubEventFeeders.ProjectHubEventFeeders
+    | ProjectMemoryService.ProjectMemoryService
+    | ProjectArtifactService.ProjectArtifactService
+    | ProjectBoardService.ProjectBoardService
+    | ProjectHubWorkflowBridge.ProjectHubWorkflowBridge,
     E,
     R
   >,
@@ -54,22 +80,14 @@ const makeServicesLayer = <
   dreamExecutorLayer: Layer.Layer<ProjectDreamService.ProjectDreamExecutor, ME, MR>,
 ) => {
   const core = Layer.mergeAll(
-    ProjectMemoryService.layer,
-    ProjectArtifactService.layer,
-    ProjectBoardService.layer,
     ProjectTimerService.layer,
     ProjectOutboxService.layer,
     ProjectHubTransferService.layer,
-  ).pipe(Layer.provideMerge(feedersLayer));
-
-  const workflowBridge = ProjectHubWorkflowBridge.layer.pipe(
-    Layer.provideMerge(core),
-    Layer.provide(NodeCrypto.layer),
-  );
+  ).pipe(Layer.provideMerge(bridgeLayer));
 
   const dream = ProjectDreamService.layer.pipe(
     Layer.provide(dreamExecutorLayer),
-    Layer.provideMerge(workflowBridge),
+    Layer.provideMerge(core),
   );
   const contextAndRotation = Layer.mergeAll(
     ProjectContextBuilder.layer,
@@ -85,11 +103,13 @@ const makeServicesLayer = <
   return runtime;
 };
 
-/** Shared by runtime feeders (PR watch, webhooks) and ProjectHubLayer via Effect layer memoization. */
-export const layerFeeders = makeFeedersLayer(ProjectHubDb.layer);
+const layerFeeders = makeFeedersLayer(ProjectHubDb.layer);
+
+/** Shared by runtime feeders (PR watch, webhooks), WorkflowRuntime, and ProjectHubLayer via Effect layer memoization. */
+export const layerWorkflowBridge = makeBridgeCoreLayer(layerFeeders);
 
 export const layer = makeServicesLayer(
-  layerFeeders,
+  layerWorkflowBridge,
   ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
   ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
   ProjectDreamService.layerDefaultDreamExecutor,
@@ -102,7 +122,7 @@ export const layerTest = (
   dreamExecutorLayer?: Layer.Layer<ProjectDreamService.ProjectDreamExecutor>,
 ) =>
   makeServicesLayer(
-    makeFeedersLayer(ProjectHubDb.layerMemory(rootDir)),
+    makeBridgeCoreLayer(makeFeedersLayer(ProjectHubDb.layerMemory(rootDir))),
     dispatcherLayer ?? ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
     rotationPortLayer ??
       ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,

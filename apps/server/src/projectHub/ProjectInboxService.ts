@@ -138,6 +138,10 @@ export class ProjectInboxService extends Context.Service<
       readonly dedupeKey: string;
       readonly priority?: number;
       readonly payload: Schema.Json;
+      readonly includeAllStatuses?: boolean | undefined;
+      readonly onInTransaction?: (
+        inserted: ProjectInboxEvent,
+      ) => Effect.Effect<void, ProjectHubStorageError>;
     }) => Effect.Effect<ProjectInboxEvent | null, ProjectHubStorageError>;
     readonly enqueueTrackTransitionIfChanged: (input: {
       readonly projectId: ProjectId;
@@ -371,16 +375,24 @@ const make = Effect.gen(function* () {
     const now = yield* nowIso;
     const newId = yield* nextUuid();
 
-    const row = yield* db.sql
+    const decoded = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
-          const existing = yield* db.sql<{ readonly id: string }>`
-            SELECT id FROM hub_inbox_events
-            WHERE project_id = ${input.projectId}
-              AND dedupe_key = ${input.dedupeKey}
-              AND status IN ('pending', 'processing', 'completed')
-            LIMIT 1
-          `;
+          const existing =
+            input.includeAllStatuses === true
+              ? yield* db.sql<{ readonly id: string }>`
+                  SELECT id FROM hub_inbox_events
+                  WHERE project_id = ${input.projectId}
+                    AND dedupe_key = ${input.dedupeKey}
+                  LIMIT 1
+                `
+              : yield* db.sql<{ readonly id: string }>`
+                  SELECT id FROM hub_inbox_events
+                  WHERE project_id = ${input.projectId}
+                    AND dedupe_key = ${input.dedupeKey}
+                    AND status IN ('pending', 'processing', 'completed')
+                  LIMIT 1
+                `;
           if (existing[0] !== undefined) {
             return null;
           }
@@ -410,17 +422,21 @@ const make = Effect.gen(function* () {
             )
             RETURNING *
           `;
-          return inserted[0]!;
+          const event = decodeRow(inserted[0]!);
+          if (input.onInTransaction !== undefined) {
+            yield* input.onInTransaction(event);
+          }
+          return event;
         }),
       )
       .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "inbox.enqueueIfUnseen", cause }),
-        ),
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new ProjectHubStorageError({ operation: "inbox.enqueueIfUnseen", cause })),
+        }),
       );
 
-    if (row === null) return null;
-    const decoded = decodeRow(row);
+    if (decoded === null) return null;
     yield* PubSub.publish(enqueuedPubSub, {
       projectId: input.projectId,
       priority: decoded.priority,
