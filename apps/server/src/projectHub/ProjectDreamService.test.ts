@@ -9,6 +9,8 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
@@ -29,7 +31,8 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
-import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import { ProjectHubConflictError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
@@ -2453,6 +2456,7 @@ it.effect(
             artifactLayer,
             boardLayer,
             inboxLayer,
+            ProjectHubEventFeeders.layer.pipe(Layer.provideMerge(inboxLayer)),
             outboxLayer,
             ProjectTimerService.layer.pipe(Layer.provideMerge(inboxLayer)),
           );
@@ -2844,8 +2848,6 @@ it.effect(
         yield* nodeFs.writeFileString(externalTargetFile, "# External target sentinel\n");
 
         let armSwapForFile: string | null = null;
-        let pendingSwap = false;
-        let lastStagedTempName: string | null = null;
         let swapCount = 0;
         const externalVictimFiles: Array<string> = [];
         const attemptedExternalRemoves: Array<string> = [];
@@ -2857,32 +2859,29 @@ it.effect(
             const realFs = yield* FileSystem.FileSystem;
             return {
               ...realFs,
-              open: (...args: Parameters<FileSystem.FileSystem["open"]>) => {
-                const [targetPath] = args;
-                if (
-                  armSwapForFile !== null &&
-                  path.basename(targetPath).startsWith(`.${armSwapForFile}.tmp-`)
-                ) {
-                  lastStagedTempName = path.basename(targetPath);
-                  pendingSwap = true;
-                }
-                return realFs.open(...args);
-              },
               lstat: (targetPath: string) => {
-                if (pendingSwap && targetPath.endsWith(topicsSuffix)) {
-                  pendingSwap = false;
-                  const tempName = lastStagedTempName!;
-                  const victimPath = path.join(externalDir, tempName);
+                if (armSwapForFile !== null && targetPath.endsWith(topicsSuffix)) {
+                  const prefix = `.${armSwapForFile}.tmp-`;
                   return Effect.gen(function* () {
-                    yield* realFs.remove(targetPath, { recursive: true, force: true });
-                    yield* realFs.symlink(externalDir, targetPath);
-                    yield* realFs.writeFileString(
-                      victimPath,
-                      "# External temp-named victim sentinel (MUST NOT BE DELETED)\n",
-                    );
-                    externalVictimFiles.push(victimPath);
-                    swapCount += 1;
-                    return yield* realFs.lstat(targetPath);
+                    const currentInfo = yield* realFs.lstat(targetPath);
+                    if (currentInfo.type === "Directory") {
+                      const entries = yield* realFs.readDirectory(targetPath);
+                      const stagedTempName = entries.find((entry) => entry.startsWith(prefix));
+                      if (stagedTempName !== undefined) {
+                        armSwapForFile = null;
+                        const victimPath = path.join(externalDir, stagedTempName);
+                        yield* realFs.remove(targetPath, { recursive: true, force: true });
+                        yield* realFs.symlink(externalDir, targetPath);
+                        yield* realFs.writeFileString(
+                          victimPath,
+                          "# External temp-named victim sentinel (MUST NOT BE DELETED)\n",
+                        );
+                        externalVictimFiles.push(victimPath);
+                        swapCount += 1;
+                        return yield* realFs.lstat(targetPath);
+                      }
+                    }
+                    return currentInfo;
                   });
                 }
                 return realFs.lstat(targetPath);
@@ -3119,6 +3118,441 @@ it.effect(
           expect(appended.content).not.toContain("Wrong Duplicate");
           expect((yield* memory.read(projectId, "decisions.md")).content).toBe(expectedAppended);
           expect(yield* nodeFs.readFileString(decisionsPath)).toBe(expectedAppended);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-7 Finding #1: exclusive temp-file open failure (EEXIST) never deletes a pre-existing file, and parent dir (dev, ino) replacement blocks rename and cleanup",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r7-eexist-",
+        });
+        const projectId = ProjectId.make("proj-r7-eexist-ownership");
+
+        const queuedUuids: Array<string> = [];
+        let plantPreexistingOnReadPath: {
+          readonly readSuffix: string;
+          readonly preExistingPath: string;
+          readonly sentinel: string;
+        } | null = null;
+        let armInodeSwapForFile: string | null = null;
+        let inodeSwapCount = 0;
+        let replacementDirVictimPath: string | null = null;
+        const topicsSuffix = `${path.sep}topics`;
+
+        const deterministicRandomLayer = Layer.effect(
+          SecureRandom.SecureRandom,
+          Effect.gen(function* () {
+            const realRandom = yield* SecureRandom.SecureRandom;
+            return {
+              ...realRandom,
+              uuidV4: () => {
+                const next = queuedUuids.shift();
+                return next !== undefined ? Effect.succeed(next) : realRandom.uuidV4();
+              },
+            };
+          }),
+        ).pipe(Layer.provide(NodeCrypto.layer));
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              readFile: (targetPath: string) => {
+                if (
+                  plantPreexistingOnReadPath !== null &&
+                  targetPath.endsWith(plantPreexistingOnReadPath.readSuffix)
+                ) {
+                  const planted = plantPreexistingOnReadPath;
+                  plantPreexistingOnReadPath = null;
+                  return Effect.gen(function* () {
+                    const bytes = yield* realFs.readFile(targetPath);
+                    yield* realFs.writeFileString(planted.preExistingPath, planted.sentinel);
+                    return bytes;
+                  });
+                }
+                return realFs.readFile(targetPath);
+              },
+              lstat: (targetPath: string) => {
+                if (armInodeSwapForFile !== null && targetPath.endsWith(topicsSuffix)) {
+                  const prefix = `.${armInodeSwapForFile}.tmp-`;
+                  return Effect.gen(function* () {
+                    const currentInfo = yield* realFs.lstat(targetPath);
+                    if (currentInfo.type === "Directory") {
+                      const entries = yield* realFs.readDirectory(targetPath);
+                      const stagedTempName = entries.find((entry) => entry.startsWith(prefix));
+                      if (stagedTempName !== undefined) {
+                        armInodeSwapForFile = null;
+                        // Replace topics/ with a brand-new real directory (different inode!)
+                        // inside memory/ containing a foreign file with the exact same temp name.
+                        yield* realFs.remove(targetPath, { recursive: true, force: true });
+                        yield* realFs.makeDirectory(targetPath, { recursive: false });
+                        const victimPath = path.join(targetPath, stagedTempName);
+                        yield* realFs.writeFileString(
+                          victimPath,
+                          "# Foreign file inside replaced directory (MUST NOT BE DELETED)\n",
+                        );
+                        replacementDirVictimPath = victimPath;
+                        inodeSwapCount += 1;
+                        return yield* realFs.lstat(targetPath);
+                      }
+                    }
+                    return currentInfo;
+                  });
+                }
+                return realFs.lstat(targetPath);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update decisions.md during dream",
+              updates: [
+                {
+                  relPath: "decisions.md",
+                  content: "# Dream consolidated decisions\n",
+                  summary: "Dream summary",
+                  pinned: false,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer, deterministicRandomLayer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const memoryRoot = db.memoryDir(projectId);
+
+          // 1. writeUnlocked: pre-create the exact staged tempPath so O_CREAT|O_EXCL fails with EEXIST.
+          const writeUuid = "11111111-1111-4111-8111-111111111111";
+          const writePreexisting = path.join(memoryRoot, `.decisions.md.tmp-${writeUuid}`);
+          const writeSentinel = "# Pre-existing temp collision for write (MUST SURVIVE)\n";
+          yield* nodeFs.writeFileString(writePreexisting, writeSentinel);
+          queuedUuids.push(writeUuid);
+
+          const writeExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "decisions.md",
+              content: "# Should fail with EEXIST without removing preexisting temp\n",
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(writeExit)).toBe(true);
+          expect(yield* nodeFs.readFileString(writePreexisting)).toBe(writeSentinel);
+          yield* nodeFs.remove(writePreexisting, { force: true });
+
+          // 2. applyRevertBatchUnlocked (revertDreamRun): run a clean Dream, then pre-create the
+          //    exact staged tempPath before revertDreamRun so O_CREAT|O_EXCL fails with EEXIST.
+          const dreamRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun.status).toBe("completed");
+
+          const revertUuid = "22222222-2222-4222-8222-222222222222";
+          const revertPreexisting = path.join(memoryRoot, `.decisions.md.tmp-${revertUuid}`);
+          const revertSentinel = "# Pre-existing temp collision for revert batch (MUST SURVIVE)\n";
+          yield* nodeFs.writeFileString(revertPreexisting, revertSentinel);
+          queuedUuids.push(revertUuid);
+
+          const revertExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRun.id }),
+          );
+          expect(Exit.isFailure(revertExit)).toBe(true);
+          expect(yield* nodeFs.readFileString(revertPreexisting)).toBe(revertSentinel);
+          yield* nodeFs.remove(revertPreexisting, { force: true });
+
+          // 3. reconcileProjectDiskUnlocked: corrupt decisions.md on disk and plant the colliding
+          //    tempPath right after orphan cleanup and immediately before staging.
+          const decisionsPath = path.join(memoryRoot, "decisions.md");
+          yield* nodeFs.writeFileString(decisionsPath, "# Corrupted on disk\n");
+          const reconcileUuid = "33333333-3333-4333-8333-333333333333";
+          const reconcilePreexisting = path.join(memoryRoot, `.decisions.md.tmp-${reconcileUuid}`);
+          const reconcileSentinel = "# Pre-existing temp collision for reconcile (MUST SURVIVE)\n";
+          plantPreexistingOnReadPath = {
+            readSuffix: `${path.sep}decisions.md`,
+            preExistingPath: reconcilePreexisting,
+            sentinel: reconcileSentinel,
+          };
+          queuedUuids.push(reconcileUuid);
+
+          const reconcileExit = yield* Effect.exit(memory.reconcileProjectDisk(projectId));
+          expect(Exit.isFailure(reconcileExit)).toBe(true);
+          expect(yield* nodeFs.readFileString(reconcilePreexisting)).toBe(reconcileSentinel);
+          yield* nodeFs.remove(reconcilePreexisting, { force: true });
+
+          // 4. Parent directory (dev, ino) replacement inside memory/: replacing topics/ with a new
+          //    real directory between staging and pre-rename blocks BOTH rename AND cleanup.
+          yield* memory.write({
+            projectId,
+            relPath: "topics/inode-check.md",
+            content: "# Initial inode check content\n",
+            actorKind: "user",
+          });
+          armInodeSwapForFile = "inode-check.md";
+          const inodeSwapExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/inode-check.md",
+              content: "# Updated content that must fail on parent dir inode change\n",
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(inodeSwapExit)).toBe(true);
+          expect(inodeSwapCount).toBe(1);
+          expect(replacementDirVictimPath).not.toBeNull();
+          expect(yield* nodeFs.readFileString(replacementDirVictimPath!)).toBe(
+            "# Foreign file inside replaced directory (MUST NOT BE DELETED)\n",
+          );
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-7 Finding #2: dream revert verifies beforeSha256 across duplicate historical revisions and fails closed when expected SHA-256 has no match",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r7-sha256-",
+        });
+        const projectId = ProjectId.make("proj-r7-sha256-revert");
+
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Consolidate decisions.md after duplicate historical revision 9",
+              updates: [
+                {
+                  relPath: "decisions.md",
+                  content: "# Dream Revision 10 Decisions\n",
+                  summary: "Dream summary rev 10",
+                  pinned: false,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const sha256Hex = yield* makeSha256Hasher;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          const preDreamExactContent =
+            "# Exact Pre-Dream Revision 9 Decisions\nMust be restored verbatim.\n";
+          const wrongHistoricalDuplicate =
+            "# Wrong Historical Revision 9 Duplicate (MUST NEVER BE RESTORED)\n";
+          const preDreamSha256 = yield* sha256Hex(preDreamExactContent);
+          const tiedTimestamp = "2026-01-12T00:00:00.000Z";
+
+          // Seed duplicate historical (project_id, rel_path, revision=9) rows with identical
+          // created_at where the OLDER rowid holds the exact pre-dream bytes and the NEWER rowid
+          // holds wrong duplicate bytes.
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id, project_id, rel_path, revision, content, summary, pinned, reason, actor_thread_id, actor_kind, created_at
+            ) VALUES
+              ('rev-r7-older-exact', ${projectId}, 'decisions.md', 9, ${preDreamExactContent}, 'Exact pre-dream summary', 1, 'committed', NULL, 'user', ${tiedTimestamp}),
+              ('rev-r7-newer-wrong', ${projectId}, 'decisions.md', 9, ${wrongHistoricalDuplicate}, 'Wrong duplicate summary', 0, 'legacy-dup', NULL, 'user', ${tiedTimestamp})
+          `;
+          yield* db.sql`
+            UPDATE hub_memory_files
+            SET
+              revision = 9,
+              sha256 = ${preDreamSha256},
+              byte_size = ${Buffer.byteLength(preDreamExactContent, "utf8")},
+              summary = 'Exact pre-dream summary',
+              pinned = 1,
+              updated_at = ${tiedTimestamp}
+            WHERE project_id = ${projectId} AND rel_path = 'decisions.md'
+          `;
+          const decisionsPath = path.join(db.memoryDir(projectId), "decisions.md");
+          yield* nodeFs.writeFileString(decisionsPath, preDreamExactContent);
+
+          // 1. Trigger a dream run -> must capture beforeRevision=9 AND beforeSha256=preDreamSha256.
+          const dreamRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun.status).toBe("completed");
+          expect(dreamRun.revisions).toHaveLength(1);
+          expect(dreamRun.revisions[0]!.beforeRevision).toBe(9);
+          expect(dreamRun.revisions[0]!.beforeSha256).toBe(preDreamSha256);
+          expect(dreamRun.revisions[0]!.afterRevision).toBe(10);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(
+            "# Dream Revision 10 Decisions\n",
+          );
+
+          // 2. Revert the dream run -> MUST use beforeSha256 to restore the OLDER rowid's exact
+          //    pre-dream bytes instead of the NEWER wrong duplicate row!
+          const reverted = yield* dreams.revertDreamRun({ projectId, dreamRunId: dreamRun.id });
+          expect(reverted.status).toBe("reverted");
+          const afterRevert = yield* memory.read(projectId, "decisions.md");
+          expect(afterRevert.content).toBe(preDreamExactContent);
+          expect(afterRevert.sha256).toBe(preDreamSha256);
+          expect(afterRevert.summary).toBe("Exact pre-dream summary");
+          expect(afterRevert.pinned).toBe(true);
+          expect(yield* nodeFs.readFileString(decisionsPath)).toBe(preDreamExactContent);
+
+          // 3. Fail-closed in revertUnlocked when expectedTargetSha256 has no matching revision row.
+          const badExpectedSha = "0".repeat(64);
+          const revertBadExplicitExit = yield* Effect.exit(
+            memory.revert({
+              projectId,
+              relPath: "decisions.md",
+              targetRevision: 9,
+              expectedTargetSha256: badExpectedSha,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(revertBadExplicitExit)).toBe(true);
+          if (Exit.isFailure(revertBadExplicitExit)) {
+            expect(Cause.squash(revertBadExplicitExit.cause)).toBeInstanceOf(
+              ProjectHubConflictError,
+            );
+          }
+
+          // 4. Fail-closed in revertDreamRun (applyRevertBatchUnlocked) when a dream run's
+          //    recorded beforeSha256 matches no candidate revision row.
+          const dreamRun2 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun2.status).toBe("completed");
+          const tamperedRevisions = dreamRun2.revisions.map((entry) => ({
+            ...entry,
+            beforeSha256: "f".repeat(64),
+          }));
+          yield* db.sql`
+            UPDATE hub_dream_runs
+            SET revisions_json = ${JSON.stringify(tamperedRevisions)}
+            WHERE id = ${dreamRun2.id}
+          `;
+          const badDreamRevertExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRun2.id }),
+          );
+          expect(Exit.isFailure(badDreamRevertExit)).toBe(true);
+          if (Exit.isFailure(badDreamRevertExit)) {
+            expect(Cause.squash(badDreamRevertExit.cause)).toBeInstanceOf(ProjectHubConflictError);
+          }
+          // Dream run remains completed (atomic abort before any SQLite or disk mutation).
+          const runsAfterFailedRevert = yield* dreams.listRuns(projectId);
+          expect(runsAfterFailedRevert.find((r) => r.id === dreamRun2.id)?.status).toBe(
+            "completed",
+          );
+
+          // 5. Fail-closed in BOTH revertUnlocked AND applyRevertBatchUnlocked when targeting the
+          //    current revision whose hub_memory_files.sha256 matches no revision row.
+          const currentRev = (yield* memory.read(projectId, "decisions.md")).revision;
+          yield* db.sql`
+            UPDATE hub_memory_files
+            SET sha256 = ${"e".repeat(64)}
+            WHERE project_id = ${projectId} AND rel_path = 'decisions.md'
+          `;
+          const revertCurrentMismatchExit = yield* Effect.exit(
+            memory.revert({
+              projectId,
+              relPath: "decisions.md",
+              targetRevision: currentRev,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(revertCurrentMismatchExit)).toBe(true);
+          if (Exit.isFailure(revertCurrentMismatchExit)) {
+            expect(Cause.squash(revertCurrentMismatchExit.cause)).toBeInstanceOf(
+              ProjectHubConflictError,
+            );
+          }
+
+          const batchCurrentMismatchExit = yield* Effect.exit(
+            memory.withWriteLock((locked) =>
+              locked.applyRevertBatch({
+                projectId,
+                operations: [
+                  {
+                    kind: "revert",
+                    relPath: "decisions.md",
+                    targetRevision: currentRev,
+                    expectedRevision: currentRev,
+                    actorKind: "user",
+                  },
+                ],
+                onInTransaction: () => Effect.succeed("should-not-commit"),
+              }),
+            ),
+          );
+          expect(Exit.isFailure(batchCurrentMismatchExit)).toBe(true);
+          if (Exit.isFailure(batchCurrentMismatchExit)) {
+            expect(Cause.squash(batchCurrentMismatchExit.cause)).toBeInstanceOf(
+              ProjectHubConflictError,
+            );
+          }
         }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
