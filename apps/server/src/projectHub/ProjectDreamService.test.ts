@@ -5048,6 +5048,20 @@ it.effect(
             reason: "Dream update",
             actorKind: "dream",
           });
+          const createdNull = yield* memory.write({
+            projectId,
+            relPath: "topics/legacy-created-null.md",
+            content: "# Legacy created with null fromRevision\n",
+            reason: "Dream creation",
+            actorKind: "dream",
+          });
+          const createdZero = yield* memory.write({
+            projectId,
+            relPath: "topics/legacy-created-zero.md",
+            content: "# Legacy created with zero fromRevision\n",
+            reason: "Dream creation",
+            actorKind: "dream",
+          });
 
           // 1. Pre-existing legacy row with resolvable (MEMORY.md, 1 -> 2).
           yield* db.sql`
@@ -5064,6 +5078,48 @@ it.effect(
               NULL,
               '2026-11-27T02:00:00.000Z',
               '2026-11-27T02:01:00.000Z',
+              NULL
+            )
+          `;
+
+          // 1b. Pre-existing legacy creation row with explicit null and 0 sentinels.
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-legacy-create', ${projectId}, 'idle', 'completed',
+              ${JSON.stringify({ instanceId: "codex", model: "gpt-6.2-sol" })},
+              'Legacy explicit creation sentinels',
+              ${JSON.stringify(["topics/legacy-created-null.md", "topics/legacy-created-zero.md"])},
+              ${JSON.stringify([
+                { relPath: "topics/legacy-created-null.md", fromRevision: null, toRevision: 1 },
+                { relPath: "topics/legacy-created-zero.md", fromRevision: 0, toRevision: 1 },
+              ])},
+              NULL,
+              '2026-11-27T01:55:00.000Z',
+              '2026-11-27T01:56:00.000Z',
+              NULL
+            )
+          `;
+
+          // 1c. Pre-existing legacy row omitting fromRevision while MEMORY.md is at revision 2.
+          //     MUST NOT be treated as file creation and MUST fail closed on revertDreamRun.
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-missing-from-rev', ${projectId}, 'idle', 'completed',
+              ${JSON.stringify({ instanceId: "codex", model: "gpt-6.2-sol" })},
+              'Legacy row missing fromRevision',
+              ${JSON.stringify(["MEMORY.md"])},
+              ${JSON.stringify([{ relPath: "MEMORY.md", toRevision: 2 }])},
+              NULL,
+              '2026-11-27T01:45:00.000Z',
+              '2026-11-27T01:46:00.000Z',
               NULL
             )
           `;
@@ -5112,7 +5168,7 @@ it.effect(
           const snapshot = yield* hub.getSnapshot(projectId);
           const encoded = encodeProjectHubSnapshot(snapshot);
           const encodedRuns = encoded.recentDreamRuns ?? [];
-          expect(encodedRuns).toHaveLength(3);
+          expect(encodedRuns).toHaveLength(5);
 
           const legacyOk = encodedRuns.find((r) => r.id === "dream-legacy-ok");
           expect(legacyOk?.revisionIds).toEqual([rev2.revisionId]);
@@ -5126,6 +5182,30 @@ it.effect(
             }),
           ]);
 
+          const legacyCreate = encodedRuns.find((r) => r.id === "dream-legacy-create");
+          expect(legacyCreate?.revisionIds).toEqual([
+            createdNull.revisionId,
+            createdZero.revisionId,
+          ]);
+          expect(legacyCreate?.revisions).toEqual([
+            expect.objectContaining({
+              relPath: "topics/legacy-created-null.md",
+              revisionId: createdNull.revisionId,
+              beforeRevision: null,
+              afterRevision: 1,
+            }),
+            expect.objectContaining({
+              relPath: "topics/legacy-created-zero.md",
+              revisionId: createdZero.revisionId,
+              beforeRevision: null,
+              afterRevision: 1,
+            }),
+          ]);
+
+          const missingFromRev = encodedRuns.find((r) => r.id === "dream-missing-from-rev");
+          expect(missingFromRev?.revisionIds).toEqual([]);
+          expect(missingFromRev?.revisions).toEqual([]);
+
           const malformed = encodedRuns.find((r) => r.id === "dream-malformed-entries");
           expect(malformed?.modelSelection).toBeNull();
           expect(malformed?.changedPaths).toEqual(["MEMORY.md"]);
@@ -5138,6 +5218,34 @@ it.effect(
           expect(corrupt?.changedPaths).toEqual([]);
           expect(corrupt?.revisionIds).toEqual([]);
           expect(corrupt?.revisions).toEqual([]);
+
+          // Attempting to revert a row omitting fromRevision MUST fail closed without deleting MEMORY.md!
+          const revertMissingFromExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: "dream-missing-from-rev" }),
+          );
+          expect(Exit.isFailure(revertMissingFromExit)).toBe(true);
+          if (Exit.isFailure(revertMissingFromExit)) {
+            const err = Cause.squash(revertMissingFromExit.cause) as { _tag?: string };
+            expect(err._tag).toBe("ProjectHubValidationError");
+          }
+          expect((yield* memory.read(projectId, "MEMORY.md")).revision).toBe(2);
+
+          // Explicit legacy creation sentinels (fromRevision: null and 0) still revert cleanly!
+          const revertedCreate = yield* dreams.revertDreamRun({
+            projectId,
+            dreamRunId: "dream-legacy-create",
+          });
+          expect(revertedCreate.status).toBe("reverted");
+          expect(
+            Exit.isFailure(
+              yield* Effect.exit(memory.read(projectId, "topics/legacy-created-null.md")),
+            ),
+          ).toBe(true);
+          expect(
+            Exit.isFailure(
+              yield* Effect.exit(memory.read(projectId, "topics/legacy-created-zero.md")),
+            ),
+          ).toBe(true);
 
           // Attempting to revert a row with invalid/unresolvable revisions MUST fail closed!
           const revertMalformedExit = yield* Effect.exit(
