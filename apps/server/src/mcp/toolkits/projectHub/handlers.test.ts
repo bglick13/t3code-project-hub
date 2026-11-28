@@ -15,6 +15,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
@@ -25,7 +26,9 @@ import { McpSchema, McpServer } from "effect/ai";
 import * as NodeOS from "node:os";
 
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
+import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../../../project/ProjectService.ts";
 import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import {
   descriptorOf,
@@ -518,6 +521,14 @@ const toolFailureOf = (result: McpSchema.CallToolResult) => {
     : undefined;
 };
 
+const toolPayloadOf = <T>(result: McpSchema.CallToolResult): T => {
+  const first = result.content[0];
+  if (first?.type !== "text") {
+    throw new Error(`Expected text tool payload, got ${JSON.stringify(result.content)}`);
+  }
+  return JSON.parse(first.text) as T;
+};
+
 const makeCrossEnvFixture = (suffix: string) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -563,8 +574,18 @@ const makeCrossEnvFixture = (suffix: string) =>
     const workerAutoId = ThreadId.make("thread:devbox-worker-auto");
     const workerPlanId = ThreadId.make("thread:devbox-worker-plan");
     const workerFencedId = ThreadId.make("thread:devbox-worker-fenced");
+    const devboxCoordId = ThreadId.make("thread:devbox-coord");
 
     const devboxShells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+      [
+        devboxCoordId,
+        {
+          ...McpToolAccessTestkit.liveThreadShell(devboxCoordId, { runtimeMode: "full-access" }),
+          projectId: devboxProjectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Devbox Project Coordinator",
+        },
+      ],
       [
         workerFullId,
         {
@@ -625,6 +646,8 @@ const makeCrossEnvFixture = (suffix: string) =>
     const devboxHubLayer = ProjectHubLayer.layerTest(devboxRoot).pipe(
       Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
     );
+    const devboxHubCtx = yield* Layer.build(devboxHubLayer);
+    const devboxHub = Context.get(devboxHubCtx, ProjectHubService.ProjectHubService);
     const devboxThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
       getThreadShell: (id) => Effect.succeed(devboxShells.get(id) ?? null),
     });
@@ -633,7 +656,7 @@ const makeCrossEnvFixture = (suffix: string) =>
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(PeerForwarding.layer),
       Layer.provide(Layer.succeedContext(linking)),
-      Layer.provide(devboxHubLayer),
+      Layer.provide(Layer.succeedContext(devboxHubCtx)),
       Layer.provide(devboxThreads),
       Layer.provide(NodeCrypto.layer),
       Layer.fresh,
@@ -671,8 +694,10 @@ const makeCrossEnvFixture = (suffix: string) =>
       macProjectId,
       devboxProjectId,
       macHub,
+      devboxHub,
       macPeer,
       devboxLinks: Context.get(linking, PeerLinks.PeerLinks),
+      devboxCoordId,
       workerFullId,
       workerAutoId,
       workerPlanId,
@@ -1813,4 +1838,401 @@ it.effect(
         Effect.provide(env),
       );
     }),
+);
+
+it.effect(
+  "T-210 MCP project_hub federation: list_hubs, one-shot bootstrap_project, cross-project message_project, hop limit, opt-out, and strict Coordinator-only fencing",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-t210-mcp-" });
+
+        const projA = ProjectId.make("proj-fed-a");
+        const projB = ProjectId.make("proj-fed-b");
+        const coordA = ThreadId.make("thread:fed-coord-a");
+        const workerA = ThreadId.make("thread:fed-worker-a");
+        const linkedCoord = ThreadId.make("thread:fed-linked-coord");
+        const launchedCoordB = ThreadId.make("thread:fed-coord-b-launched");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordA,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordA),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Alpha Coordinator",
+            },
+          ],
+          [
+            workerA,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerA),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Alpha Worker",
+            },
+          ],
+          [
+            linkedCoord,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(linkedCoord),
+              projectId: projA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Linked Thread",
+              linkOrigin: {
+                sessionId: "peer-session-1",
+                label: "T3 Code · Peer",
+                access: "full-access",
+              },
+            },
+          ],
+        ]);
+
+        const launchedThreads: Array<{ readonly projectId: ProjectId; readonly title: string }> =
+          [];
+        const threadLaunchMock = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) => {
+            launchedThreads.push({ projectId: input.projectId, title: input.title });
+            return Effect.succeed({
+              threadId: launchedCoordB,
+              projectId: input.projectId,
+              modelSelection: input.modelSelection,
+              runId: null,
+              status: null,
+            } as never);
+          },
+        });
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              id === projA
+                ? Option.some({
+                    id: projA,
+                    title: "Alpha Platform",
+                    workspaceRoot: "/repos/alpha",
+                    defaultModelSelection: {
+                      instanceId: ProviderInstanceId.make("antigravity"),
+                      model: "gemini-4-neon",
+                    },
+                  } as never)
+                : id === projB
+                  ? Option.some({
+                      id: projB,
+                      title: "Beta App",
+                      workspaceRoot: "/repos/beta",
+                      defaultModelSelection: {
+                        instanceId: ProviderInstanceId.make("antigravity"),
+                        model: "gemini-4-neon",
+                      },
+                    } as never)
+                  : Option.none(),
+            ),
+          listShells: (options) =>
+            Effect.succeed(
+              [
+                { id: projA, title: "Alpha Platform", workspaceRoot: "/repos/alpha" },
+                { id: projB, title: "Beta App", workspaceRoot: "/repos/beta" },
+              ].filter((p) => !options?.projectIds || options.projectIds.includes(p.id)) as never,
+            ),
+        });
+
+        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(
+            ProjectHubLayer.layerTest(rootDir).pipe(
+              Layer.provide(Layer.mergeAll(threadLaunchMock, projectServiceMock)),
+            ),
+          ),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              projectServiceMock,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        const scopeOf = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: EnvironmentId.make("env-fed-local"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `fed:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({
+            projectId: projA,
+            goal: "Alpha Platform",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+
+          const call = (threadId: ThreadId, params: Record<string, unknown>) =>
+            toolkit.handle("project_hub", params as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((chunk) => chunk[0]),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(threadId)),
+            );
+
+          // 1. Non-Coordinator worker MUST fail closed on list_hubs, bootstrap_project, and message_project.
+          for (const forbidden of [
+            { action: "list_hubs" },
+            { action: "bootstrap_project", projectId: projB, goal: "Unauthorized" },
+            { action: "message_project", targetProjectId: projB, body: "Unauthorized" },
+          ]) {
+            const res = yield* call(workerA, forbidden);
+            expect(res?.isFailure).toBe(true);
+            if (res?.isFailure && isOrchestratorMcpFailure(res.result)) {
+              expect(res.result.code).toBe("capability_denied");
+            }
+          }
+
+          // 2. Peer-linked thread (linkOrigin) CANNOT act as Coordinator for federation actions.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: linkedCoord });
+          const linkedList = yield* call(linkedCoord, { action: "list_hubs" });
+          expect(linkedList?.isFailure).toBe(true);
+          if (linkedList?.isFailure && isOrchestratorMcpFailure(linkedList.result)) {
+            expect(linkedList.result.code).toBe("capability_denied");
+          }
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+
+          // 3. Authorized Coordinator bootstraps Project B in one shot (Claude Projects migration flow).
+          const bootstrapRes = yield* call(coordA, {
+            action: "bootstrap_project",
+            projectId: projB,
+            goal: "Ship Beta v1",
+            instructions: "# Beta Operating Rules\nKeep bundle under 200KB.",
+            memory: "# Beta Memory\nImported from Claude Projects handoff.",
+            channels: ["friction"],
+            artifacts: [
+              {
+                slug: "migration-brief",
+                title: "Claude Projects Migration Brief",
+                content: "# Context\nAll historical decisions live here.",
+                pinned: true,
+              },
+            ],
+            tasks: [{ title: "Verify Beta CI", priority: 10, labels: ["ci"] }],
+            createCoordinatorThread: true,
+            handoffPrompt: "Bootstrap complete. Triage Verify Beta CI first.",
+          });
+          expect(bootstrapRes?.isFailure, JSON.stringify(bootstrapRes)).toBe(false);
+          if (bootstrapRes && !bootstrapRes.isFailure) {
+            const out = bootstrapRes.result as {
+              readonly bootstrap?: {
+                readonly config: { readonly coordinatorThreadId: string | null };
+                readonly seededMemoryPaths: ReadonlyArray<string>;
+                readonly publishedArtifacts: ReadonlyArray<{ readonly slug: string }>;
+                readonly createdTasks: ReadonlyArray<{ readonly title: string }>;
+                readonly handoffEvent: { readonly kind: string } | null;
+              };
+            };
+            expect(out.bootstrap?.config.coordinatorThreadId).toBe(launchedCoordB);
+            expect(out.bootstrap?.seededMemoryPaths).toEqual(["INSTRUCTIONS.md", "MEMORY.md"]);
+            expect(out.bootstrap?.publishedArtifacts.map((a) => a.slug)).toEqual([
+              "migration-brief",
+            ]);
+            expect(out.bootstrap?.createdTasks.map((t) => t.title)).toEqual(["Verify Beta CI"]);
+            expect(out.bootstrap?.handoffEvent?.kind).toBe("cross_project_message");
+            expect(launchedThreads).toEqual([{ projectId: projB, title: "Project Coordinator" }]);
+          }
+
+          // 4. Hub discovery returns both Alpha and Beta with metadata & channels.
+          const listRes = yield* call(coordA, { action: "list_hubs" });
+          expect(listRes?.isFailure, JSON.stringify(listRes)).toBe(false);
+          if (listRes && !listRes.isFailure) {
+            const out = listRes.result as {
+              readonly hubs?: ReadonlyArray<{
+                readonly projectId: string;
+                readonly title: string;
+                readonly workspaceRoot: string | null;
+                readonly channels: ReadonlyArray<string>;
+                readonly allowCrossProjectMessages: boolean;
+                readonly environmentId: string;
+              }>;
+            };
+            expect(out.hubs).toHaveLength(2);
+            const beta = out.hubs?.find((h) => h.projectId === projB);
+            expect(beta).toMatchObject({
+              projectId: projB,
+              title: "Beta App",
+              workspaceRoot: "/repos/beta",
+              allowCrossProjectMessages: true,
+              environmentId: "env-fed-local",
+            });
+            expect(beta?.channels).toContain("friction");
+          }
+
+          // 5. Coordinator A messages Project B #friction channel & wakes Coordinator B.
+          const msgRes = yield* call(coordA, {
+            action: "message_project",
+            targetProjectId: projB,
+            channelName: "#friction",
+            subject: "CLI flag typo",
+            body: "Running `beta sync --dryrun` fails; expected `--dry-run`.",
+            dedupeKey: "cli-flag-typo",
+          });
+          expect(msgRes?.isFailure, JSON.stringify(msgRes)).toBe(false);
+          if (msgRes && !msgRes.isFailure) {
+            const out = msgRes.result as {
+              readonly crossProjectMessage?: {
+                readonly post: { readonly authorLabel: string; readonly body: string } | null;
+                readonly inboxEvent: {
+                  readonly kind: string;
+                  readonly payload: Record<string, unknown>;
+                } | null;
+                readonly deduplicated: boolean;
+                readonly hopCount: number;
+              };
+            };
+            expect(out.crossProjectMessage?.deduplicated).toBe(false);
+            expect(out.crossProjectMessage?.hopCount).toBe(1);
+            expect(out.crossProjectMessage?.post?.authorLabel).toBe("Coordinator (Alpha Platform)");
+            expect(out.crossProjectMessage?.inboxEvent?.kind).toBe("cross_project_message");
+            expect(out.crossProjectMessage?.inboxEvent?.payload).toMatchObject({
+              sourceProjectId: projA,
+              sourceProjectTitle: "Alpha Platform",
+              sourceThreadId: coordA,
+              hopCount: 1,
+            });
+          }
+
+          // 6. Anti-loop guard: hopCount > 2 rejected, self-message rejected.
+          const hopTooDeep = yield* call(coordA, {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "Ping-pong loop",
+            hopCount: 3,
+          });
+          expect(hopTooDeep?.isFailure).toBe(true);
+          if (hopTooDeep?.isFailure && isOrchestratorMcpFailure(hopTooDeep.result)) {
+            expect(hopTooDeep.result.code).toBe("invalid_request");
+          }
+
+          const selfMsg = yield* call(coordA, {
+            action: "message_project",
+            targetProjectId: projA,
+            body: "Self message",
+          });
+          expect(selfMsg?.isFailure).toBe(true);
+          if (selfMsg?.isFailure && isOrchestratorMcpFailure(selfMsg.result)) {
+            expect(selfMsg.result.code).toBe("invalid_request");
+          }
+
+          // 7. Opt-out guard: allowCrossProjectMessages = false rejects incoming messages.
+          yield* hub.updateConfig({ projectId: projB, allowCrossProjectMessages: false });
+          const optedOut = yield* call(coordA, {
+            action: "message_project",
+            targetProjectId: projB,
+            body: "After opt-out",
+          });
+          expect(optedOut?.isFailure).toBe(true);
+          if (optedOut?.isFailure && isOrchestratorMcpFailure(optedOut.result)) {
+            expect(optedOut.result.code).toBe("capability_denied");
+          }
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "T-210 peer-linked cross-project federation: includeLinkedEnvironments discovery, remote message_project, Coordinator-only fencing, and PeerLinks mode ceilings",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fx = yield* makeCrossEnvFixture("t210-peer-fed");
+        yield* fx.devboxHub.enable({
+          projectId: fx.devboxProjectId,
+          goal: "Devbox Hub",
+          createCoordinatorThread: false,
+        });
+        yield* fx.devboxHub.updateConfig({
+          projectId: fx.devboxProjectId,
+          coordinatorThreadId: fx.devboxCoordId,
+        });
+        yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
+
+        // 1. Regular worker on Devbox (even with full-access link) CANNOT call list_hubs or message_project on Mac.
+        const workerListRemote = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          action: "list_hubs",
+        });
+        expect(toolFailureOf(workerListRemote)).toMatchObject({ code: "capability_denied" });
+
+        const workerMsgRemote = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          action: "message_project",
+          targetProjectId: fx.macProjectId,
+          body: "Worker trying remote cross-project message",
+        });
+        expect(toolFailureOf(workerMsgRemote)).toMatchObject({ code: "capability_denied" });
+
+        // 2. Authorized Devbox Coordinator discovers BOTH local Devbox Hub and linked Mac Hub.
+        const discovered = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "list_hubs",
+          includeLinkedEnvironments: true,
+        });
+        expect(discovered.isError, JSON.stringify(discovered.content)).toBe(false);
+        const discoveredPayload = toolPayloadOf<{
+          readonly hubs: ReadonlyArray<{
+            readonly projectId: string;
+            readonly environmentId: string;
+            readonly environmentLabel?: string;
+          }>;
+        }>(discovered);
+        expect(discoveredPayload.hubs.map((h) => h.projectId)).toContain(fx.devboxProjectId);
+        expect(discoveredPayload.hubs).toContainEqual(
+          expect.objectContaining({
+            projectId: fx.macProjectId,
+            environmentId: fx.macDesc.environmentId,
+          }),
+        );
+
+        // 3. Devbox Coordinator sends remote #friction message to Mac Hub over full-access link.
+        const remoteMsg = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "message_project",
+          targetEnvironmentId: fx.macDesc.environmentId,
+          targetProjectId: fx.macProjectId,
+          channelName: "friction",
+          subject: "Remote build timeout",
+          body: "Linux devbox runner timed out pulling fixture.",
+          dedupeKey: "remote-timeout-1",
+        });
+        expect(remoteMsg.isError, JSON.stringify(remoteMsg.content)).toBe(false);
+        const macInbox = yield* fx.macHub.inbox.listRecent(fx.macProjectId, 10);
+        expect(macInbox.some((e) => e.kind === "cross_project_message")).toBe(true);
+
+        // 4. Read-only peer link enforces PeerLinks mode ceiling: list_hubs succeeds, message_project fails closed.
+        yield* fx.devboxLinks.unlink(fx.macDesc.environmentId);
+        yield* linkTo(fx.devboxLinks, fx.macPeer, "read-only");
+
+        const readOnlyList = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "list_hubs",
+          includeLinkedEnvironments: true,
+        });
+        expect(readOnlyList.isError, JSON.stringify(readOnlyList.content)).toBe(false);
+
+        const readOnlyMsg = yield* fx.callFromDevbox(fx.devboxCoordId, "project_hub", {
+          action: "message_project",
+          targetEnvironmentId: fx.macDesc.environmentId,
+          targetProjectId: fx.macProjectId,
+          body: "Should be blocked by read-only link",
+        });
+        expect(toolFailureOf(readOnlyMsg)).toMatchObject({ code: "capability_denied" });
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
 );

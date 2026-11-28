@@ -89,6 +89,7 @@ const ProjectHubBundleConfig = Schema.Struct({
   attentionPolicy: ProjectHubAttentionPolicy,
   dreamConfig: ProjectHubDreamConfig,
   rotationConfig: Schema.optional(Schema.NullOr(Schema.Json)),
+  allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -349,6 +350,7 @@ interface HubProjectRow {
   readonly attention_policy_json: string;
   readonly dream_config_json: string;
   readonly rotation_config_json?: string | null;
+  readonly allow_cross_project_messages?: number | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -522,6 +524,7 @@ interface DreamRunRow {
 interface HubSchemaCapabilities {
   readonly projectHasWorkerPrefs: boolean;
   readonly projectHasRotationConfig: boolean;
+  readonly projectHasAllowCrossProjectMessages: boolean;
   readonly memoryRevisionHasSummary: boolean;
   readonly memoryRevisionHasPinned: boolean;
   readonly taskHasTargetEnvironmentId: boolean;
@@ -1339,6 +1342,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
   return {
     projectHasWorkerPrefs: projectCols.has("worker_model_preferences_json"),
     projectHasRotationConfig: projectCols.has("rotation_config_json"),
+    projectHasAllowCrossProjectMessages: projectCols.has("allow_cross_project_messages"),
     memoryRevisionHasSummary: memoryRevCols.has("summary"),
     memoryRevisionHasPinned: memoryRevCols.has("pinned"),
     taskHasTargetEnvironmentId: taskCols.has("target_environment_id"),
@@ -2446,6 +2450,11 @@ const make = Effect.gen(function* () {
           attentionPolicy: decodeAttentionPolicy(projectRow.attention_policy_json),
           dreamConfig: decodeJson<ProjectHubDreamConfig>(projectRow.dream_config_json),
           ...(decodedRotationConfig === undefined ? {} : { rotationConfig: decodedRotationConfig }),
+          ...(schema.projectHasAllowCrossProjectMessages &&
+          projectRow.allow_cross_project_messages !== undefined &&
+          projectRow.allow_cross_project_messages !== null
+            ? { allowCrossProjectMessages: projectRow.allow_cross_project_messages !== 0 }
+            : {}),
           inboxCoalesceMs: Number(projectRow.inbox_coalesce_ms),
           createdAt: projectRow.created_at,
           updatedAt: projectRow.updated_at,
@@ -2975,6 +2984,12 @@ const make = Effect.gen(function* () {
                       ? null
                       : encodeJson(payload.config.rotationConfig);
                   projectColumns.push(["rotation_config_json", rotationJson]);
+                }
+                if (destSchema.projectHasAllowCrossProjectMessages) {
+                  projectColumns.push([
+                    "allow_cross_project_messages",
+                    payload.config.allowCrossProjectMessages === false ? 0 : 1,
+                  ]);
                 }
                 yield* insertDynamicRow(db.sql, "hub_projects", projectColumns);
 

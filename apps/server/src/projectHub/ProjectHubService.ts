@@ -2,7 +2,8 @@ import {
   CommandId,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
-  type EnvironmentId,
+  EnvironmentId,
+  MAX_CROSS_PROJECT_HOP_COUNT,
   type ModelSelection,
   type ProjectArtifactContent,
   type ProjectArtifactKind,
@@ -16,7 +17,12 @@ import {
   type ProjectBoardTask,
   type ProjectBoardTaskStatus,
   type ProjectDreamRun,
+  type ProjectHubBootstrapArtifactInput,
+  type ProjectHubBootstrapResult,
+  type ProjectHubBootstrapTaskInput,
   type ProjectHubConfig,
+  type ProjectHubCrossProjectMessageResult,
+  type ProjectHubDirectoryEntry,
   type ProjectHubResetCircuitBreakerResult,
   type ProjectHubRotateCoordinatorResult,
   type ProjectHubSnapshot,
@@ -43,6 +49,7 @@ import * as Option from "effect/Option";
 import * as Ref from "effect/Ref";
 import * as Stream from "effect/Stream";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
@@ -53,10 +60,12 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import {
+  ProjectHubCrossProjectDeniedError,
   type ProjectHubDomainError,
   ProjectHubNotEnabledError,
   ProjectHubNotFoundError,
   ProjectHubStorageError,
+  ProjectHubValidationError,
 } from "./ProjectHubErrors.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -64,6 +73,13 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import { makeUuidGenerator } from "./projectHubUtils.ts";
+
+const CROSS_PROJECT_CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+
+const normalizeCrossProjectChannelName = (raw: string): string | null => {
+  const normalized = raw.replace(/^#+/, "").trim().toLowerCase();
+  return CROSS_PROJECT_CHANNEL_NAME_PATTERN.test(normalized) ? normalized : null;
+};
 
 export class ProjectHubService extends Context.Service<
   ProjectHubService,
@@ -77,6 +93,7 @@ export class ProjectHubService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
+      readonly allowCrossProjectMessages?: boolean | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly updateConfig: (input: {
@@ -89,8 +106,42 @@ export class ProjectHubService extends Context.Service<
       readonly attentionPolicy?: ProjectHubConfig["attentionPolicy"] | undefined;
       readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
       readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
+      readonly allowCrossProjectMessages?: boolean | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
+    readonly listHubs: (options?: {
+      readonly environmentId?: EnvironmentId | undefined;
+    }) => Effect.Effect<ReadonlyArray<ProjectHubDirectoryEntry>, ProjectHubStorageError>;
+    readonly bootstrapProject: (input: {
+      readonly projectId: ProjectId;
+      readonly goal?: string | undefined;
+      readonly instructions?: string | undefined;
+      readonly memory?: string | undefined;
+      readonly allowCrossProjectMessages?: boolean | undefined;
+      readonly channels?: ReadonlyArray<string> | undefined;
+      readonly artifacts?: ReadonlyArray<ProjectHubBootstrapArtifactInput> | undefined;
+      readonly tasks?: ReadonlyArray<ProjectHubBootstrapTaskInput> | undefined;
+      readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly createCoordinatorThread?: boolean | undefined;
+      readonly handoffPrompt?: string | undefined;
+      readonly sourceProjectId?: ProjectId | undefined;
+      readonly sourceProjectTitle?: string | undefined;
+      readonly sourceThreadId?: ThreadId | null | undefined;
+    }) => Effect.Effect<ProjectHubBootstrapResult, ProjectHubDomainError>;
+    readonly sendCrossProjectMessage: (input: {
+      readonly targetProjectId: ProjectId;
+      readonly sourceProjectId: ProjectId;
+      readonly sourceProjectTitle: string;
+      readonly sourceThreadId: ThreadId | null;
+      readonly sourceEnvironmentId?: EnvironmentId | undefined;
+      readonly channelName?: string | undefined;
+      readonly subject?: string | undefined;
+      readonly body: string;
+      readonly kind?: ProjectBoardPostKind | undefined;
+      readonly hopCount?: number | undefined;
+      readonly dedupeKey?: string | undefined;
+      readonly priority?: number | undefined;
+    }) => Effect.Effect<ProjectHubCrossProjectMessageResult, ProjectHubDomainError>;
     readonly wake: (input: {
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
@@ -333,6 +384,7 @@ const make = Effect.gen(function* () {
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const nextUuid = yield* makeUuidGenerator;
 
   const snapshotRevisionRef = yield* Ref.make(0);
@@ -417,6 +469,9 @@ const make = Effect.gen(function* () {
             ...(input.workerModelPreferences === undefined
               ? {}
               : { workerModelPreferences: input.workerModelPreferences }),
+            ...(input.allowCrossProjectMessages === undefined
+              ? {}
+              : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
           });
           if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
             rotation.clearDeferredRotation(input.projectId);
@@ -450,6 +505,371 @@ const make = Effect.gen(function* () {
     }
     return yield* configService.updateExisting(input);
   });
+
+  const ensureChannelExists = Effect.fn("ProjectHubService.ensureChannelExists")(function* (
+    projectId: ProjectId,
+    channelName: string,
+    description: string,
+  ) {
+    const existingChannels = yield* board.listChannels(projectId);
+    if (existingChannels.some((channel) => channel.name === channelName)) {
+      return;
+    }
+    yield* board
+      .createChannel({
+        projectId,
+        name: channelName,
+        description,
+      })
+      .pipe(Effect.catchTags({ ProjectHubConflictError: () => Effect.void }), Effect.asVoid);
+  });
+
+  const listHubs: ProjectHubService["Service"]["listHubs"] = Effect.fn(
+    "ProjectHubService.listHubs",
+  )(function* (options) {
+    const enabledConfigs = yield* configService.listEnabledConfigs();
+    const environmentId =
+      options?.environmentId ??
+      (Option.isSome(serverEnvironmentOpt)
+        ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(
+            Effect.orElseSucceed(() => EnvironmentId.make("local")),
+          )
+        : EnvironmentId.make("local"));
+
+    const shellsById = new Map<
+      ProjectId,
+      { readonly title: string; readonly workspaceRoot: string }
+    >();
+    if (enabledConfigs.length > 0 && Option.isSome(projectServiceOpt)) {
+      const shells = yield* projectServiceOpt.value
+        .listShells({ projectIds: enabledConfigs.map((cfg) => cfg.projectId) })
+        .pipe(Effect.orElseSucceed(() => []));
+      for (const shell of shells) {
+        shellsById.set(shell.id, {
+          title: shell.title,
+          workspaceRoot: shell.workspaceRoot,
+        });
+      }
+    }
+
+    return yield* Effect.forEach(enabledConfigs, (cfg) =>
+      Effect.gen(function* () {
+        const channels = yield* board.listChannels(cfg.projectId);
+        const shell = shellsById.get(cfg.projectId);
+        return {
+          projectId: cfg.projectId,
+          title: shell?.title ?? cfg.projectId,
+          workspaceRoot: shell?.workspaceRoot ?? null,
+          goal: cfg.goal,
+          coordinatorThreadId: cfg.coordinatorThreadId,
+          channels: channels.map((channel) => channel.name),
+          allowCrossProjectMessages: cfg.allowCrossProjectMessages,
+          environmentId,
+        } satisfies ProjectHubDirectoryEntry;
+      }),
+    );
+  });
+
+  const bootstrapProject: ProjectHubService["Service"]["bootstrapProject"] = Effect.fn(
+    "ProjectHubService.bootstrapProject",
+  )(function* (input) {
+    if (Option.isSome(projectServiceOpt)) {
+      const projectOpt = yield* projectServiceOpt.value
+        .getById(input.projectId)
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "bootstrap.lookupProject", cause }),
+          ),
+        );
+      if (Option.isNone(projectOpt)) {
+        return yield* new ProjectHubNotFoundError({
+          entity: "Project",
+          id: input.projectId,
+        });
+      }
+    }
+
+    const normalizedChannels: Array<string> = [];
+    for (const rawChannel of input.channels ?? []) {
+      const normalized = normalizeCrossProjectChannelName(rawChannel);
+      if (normalized === null) {
+        return yield* new ProjectHubValidationError({
+          field: "channels",
+          reason: `Invalid channel name '${rawChannel}' (use lowercase alphanumeric, '-' or '_').`,
+        });
+      }
+      normalizedChannels.push(normalized);
+    }
+
+    const normalizedTaskChannels: Array<{
+      readonly task: ProjectHubBootstrapTaskInput;
+      readonly channelName: string | undefined;
+    }> = [];
+    for (const task of input.tasks ?? []) {
+      if (task.channelName === undefined) {
+        normalizedTaskChannels.push({ task, channelName: undefined });
+        continue;
+      }
+      const normalized = normalizeCrossProjectChannelName(task.channelName);
+      if (normalized === null) {
+        return yield* new ProjectHubValidationError({
+          field: "tasks.channelName",
+          reason: `Invalid channel name '${task.channelName}' (use lowercase alphanumeric, '-' or '_').`,
+        });
+      }
+      normalizedTaskChannels.push({ task, channelName: normalized });
+    }
+
+    const config = yield* enable({
+      projectId: input.projectId,
+      ...(input.goal === undefined ? {} : { goal: input.goal }),
+      ...(input.coordinatorModelSelection === undefined
+        ? {}
+        : { coordinatorModelSelection: input.coordinatorModelSelection }),
+      ...(input.allowCrossProjectMessages === undefined
+        ? {}
+        : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
+      createCoordinatorThread: input.createCoordinatorThread ?? true,
+    });
+
+    for (const channelName of normalizedChannels) {
+      yield* ensureChannelExists(
+        input.projectId,
+        channelName,
+        channelName === "friction"
+          ? "Cross-project friction reports, bugs, and ergonomics feedback"
+          : `Project channel #${channelName}`,
+      );
+    }
+
+    const seededMemoryPaths: Array<string> = [];
+    if (input.instructions !== undefined) {
+      yield* memory.write({
+        projectId: input.projectId,
+        relPath: "INSTRUCTIONS.md",
+        content: input.instructions,
+        summary: "Project-wide instructions seeded during Hub bootstrap",
+        pinned: true,
+        reason: "Bootstrap INSTRUCTIONS.md",
+        actorKind: "coordinator",
+        actorThreadId: input.sourceThreadId ?? null,
+      });
+      seededMemoryPaths.push("INSTRUCTIONS.md");
+    }
+    if (input.memory !== undefined) {
+      yield* memory.write({
+        projectId: input.projectId,
+        relPath: "MEMORY.md",
+        content: input.memory,
+        summary: "Project memory index seeded during Hub bootstrap",
+        pinned: true,
+        reason: "Bootstrap MEMORY.md",
+        actorKind: "coordinator",
+        actorThreadId: input.sourceThreadId ?? null,
+      });
+      seededMemoryPaths.push("MEMORY.md");
+    }
+
+    const publishedArtifacts: Array<ProjectArtifactMeta> = [];
+    for (const artifactInput of input.artifacts ?? []) {
+      const published = yield* artifacts.publish({
+        projectId: input.projectId,
+        slug: artifactInput.slug,
+        title: artifactInput.title,
+        kind: artifactInput.kind ?? "markdown",
+        content: artifactInput.content,
+        ...(artifactInput.summary === undefined ? {} : { summary: artifactInput.summary }),
+        ...(artifactInput.tags === undefined ? {} : { tags: artifactInput.tags }),
+        pinned: artifactInput.pinned ?? true,
+        changeNote: "Seeded during Project Hub bootstrap",
+        sourceThreadId: input.sourceThreadId ?? null,
+      });
+      publishedArtifacts.push(published.artifact);
+    }
+
+    const createdTasks: Array<ProjectBoardTask> = [];
+    for (const { task, channelName } of normalizedTaskChannels) {
+      if (channelName !== undefined) {
+        yield* ensureChannelExists(input.projectId, channelName, `Project channel #${channelName}`);
+      }
+      const created = yield* board.createTask({
+        projectId: input.projectId,
+        ...(channelName === undefined ? {} : { channelName }),
+        title: task.title,
+        ...(task.description === undefined ? {} : { description: task.description }),
+        ...(task.priority === undefined ? {} : { priority: task.priority }),
+        ...(task.labels === undefined ? {} : { labels: task.labels }),
+        createdByThreadId: input.sourceThreadId ?? null,
+      });
+      createdTasks.push(created);
+    }
+
+    const trimmedHandoff = input.handoffPrompt?.trim() ?? "";
+    const handoffEvent =
+      trimmedHandoff.length > 0
+        ? yield* inbox.enqueue({
+            projectId: input.projectId,
+            kind: input.sourceProjectId !== undefined ? "cross_project_message" : "manual_wake",
+            sourceType: "system",
+            sourceId: input.sourceProjectId ?? null,
+            priority: 5,
+            payload: {
+              bootstrap: true,
+              prompt: trimmedHandoff,
+              ...(input.sourceProjectId === undefined
+                ? {}
+                : { sourceProjectId: input.sourceProjectId }),
+              ...(input.sourceProjectTitle === undefined
+                ? {}
+                : { sourceProjectTitle: input.sourceProjectTitle }),
+              ...(input.sourceThreadId === undefined
+                ? {}
+                : { sourceThreadId: input.sourceThreadId }),
+              hopCount: 1,
+            },
+          })
+        : null;
+
+    return {
+      config,
+      seededMemoryPaths,
+      publishedArtifacts,
+      createdTasks,
+      handoffEvent,
+    } satisfies ProjectHubBootstrapResult;
+  });
+
+  const sendCrossProjectMessage: ProjectHubService["Service"]["sendCrossProjectMessage"] =
+    Effect.fn("ProjectHubService.sendCrossProjectMessage")(function* (input) {
+      const trimmedBody = input.body.trim();
+      if (trimmedBody.length === 0) {
+        return yield* new ProjectHubValidationError({
+          field: "body",
+          reason: "Message body must not be empty.",
+        });
+      }
+
+      const hopCount = input.hopCount ?? 1;
+      if (!Number.isInteger(hopCount) || hopCount < 1) {
+        return yield* new ProjectHubValidationError({
+          field: "hopCount",
+          reason: "hopCount must be a positive integer.",
+        });
+      }
+      if (hopCount > MAX_CROSS_PROJECT_HOP_COUNT) {
+        return yield* new ProjectHubValidationError({
+          field: "hopCount",
+          reason: `Cross-project message hopCount (${hopCount}) exceeds the maximum hop depth of ${MAX_CROSS_PROJECT_HOP_COUNT}. Handle locally or notify the user instead of bouncing back.`,
+        });
+      }
+
+      let normalizedChannel: string | null = null;
+      if (input.channelName !== undefined) {
+        normalizedChannel = normalizeCrossProjectChannelName(input.channelName);
+        if (normalizedChannel === null) {
+          return yield* new ProjectHubValidationError({
+            field: "channelName",
+            reason: `Invalid channel name '${input.channelName}' (use lowercase alphanumeric, '-' or '_').`,
+          });
+        }
+      }
+
+      const targetConfig = yield* configService.get(input.targetProjectId);
+      if (targetConfig === null || !targetConfig.enabled) {
+        return yield* new ProjectHubNotEnabledError({ projectId: input.targetProjectId });
+      }
+      if (!targetConfig.allowCrossProjectMessages) {
+        return yield* new ProjectHubCrossProjectDeniedError({
+          projectId: input.targetProjectId,
+          reason: "Target project has disabled incoming cross-project messages.",
+        });
+      }
+
+      const trimmedSubject = input.subject?.trim();
+      const explicitDedupeKey = input.dedupeKey?.trim();
+      const dedupeKey =
+        explicitDedupeKey && explicitDedupeKey.length > 0
+          ? `cross-project:${input.sourceProjectId}:${explicitDedupeKey}`
+          : `cross-project:${input.sourceProjectId}:${normalizedChannel ?? "inbox"}:${trimmedSubject ?? ""}:${trimmedBody.slice(0, 120)}`;
+
+      const payload = {
+        sourceProjectId: input.sourceProjectId,
+        sourceProjectTitle: input.sourceProjectTitle,
+        sourceThreadId: input.sourceThreadId,
+        ...(input.sourceEnvironmentId === undefined
+          ? {}
+          : { sourceEnvironmentId: input.sourceEnvironmentId }),
+        ...(normalizedChannel === null ? {} : { channelName: normalizedChannel }),
+        ...(trimmedSubject ? { subject: trimmedSubject } : {}),
+        body: trimmedBody,
+        hopCount,
+      };
+
+      const inboxEvent =
+        explicitDedupeKey && explicitDedupeKey.length > 0
+          ? yield* inbox.enqueueIfUnseen({
+              projectId: input.targetProjectId,
+              kind: "cross_project_message",
+              sourceType: "system",
+              sourceId: input.sourceProjectId,
+              dedupeKey,
+              priority: input.priority ?? 20,
+              payload,
+            })
+          : yield* inbox.enqueue({
+              projectId: input.targetProjectId,
+              kind: "cross_project_message",
+              sourceType: "system",
+              sourceId: input.sourceProjectId,
+              dedupeKey,
+              priority: input.priority ?? 20,
+              payload,
+            });
+
+      if (inboxEvent === null) {
+        return {
+          targetProjectId: input.targetProjectId,
+          post: null,
+          inboxEvent: null,
+          deduplicated: true,
+          hopCount,
+        } satisfies ProjectHubCrossProjectMessageResult;
+      }
+
+      let post: ProjectBoardPost | null = null;
+      if (normalizedChannel !== null) {
+        yield* ensureChannelExists(
+          input.targetProjectId,
+          normalizedChannel,
+          normalizedChannel === "friction"
+            ? "Cross-project friction reports, bugs, and ergonomics feedback"
+            : `Cross-project channel #${normalizedChannel}`,
+        );
+        const formattedBody = [
+          ...(trimmedSubject ? [`**${trimmedSubject}**`, ""] : []),
+          trimmedBody,
+          "",
+          `_Cross-project message from ${input.sourceProjectTitle} (\`${input.sourceProjectId}\`, hop ${hopCount}/${MAX_CROSS_PROJECT_HOP_COUNT})_`,
+        ].join("\n");
+        post = yield* board.post({
+          projectId: input.targetProjectId,
+          channelName: normalizedChannel,
+          authorKind: "coordinator",
+          authorThreadId: null,
+          authorLabel: `Coordinator (${input.sourceProjectTitle})`,
+          kind: input.kind ?? "handoff",
+          body: formattedBody,
+        });
+      }
+
+      return {
+        targetProjectId: input.targetProjectId,
+        post,
+        inboxEvent,
+        deduplicated: false,
+        hopCount,
+      } satisfies ProjectHubCrossProjectMessageResult;
+    });
 
   const wake: ProjectHubService["Service"]["wake"] = Effect.fn("ProjectHubService.wake")(
     function* (input) {
@@ -587,6 +1007,9 @@ const make = Effect.gen(function* () {
     getConfig: configService.get,
     enable,
     updateConfig,
+    listHubs,
+    bootstrapProject,
+    sendCrossProjectMessage,
     wake,
     resetCircuitBreaker,
     rotateCoordinator,
@@ -694,6 +1117,11 @@ export const layerDisabled = Layer.succeed(
     }),
     enable: disabledFail,
     updateConfig: disabledFail,
+    listHubs: Effect.fn("ProjectHubService.disabled.listHubs")(function* () {
+      return yield* Effect.succeed([]);
+    }),
+    bootstrapProject: disabledFail,
+    sendCrossProjectMessage: disabledFail,
     wake: disabledFail,
     resetCircuitBreaker: disabledFail,
     rotateCoordinator: disabledFail,

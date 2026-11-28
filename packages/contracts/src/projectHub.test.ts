@@ -43,6 +43,15 @@ describe("ProjectHubConfig wire compatibility", () => {
   it("decodes a legacy ProjectHubConfig payload without rotationConfig using defaults", () => {
     const decoded = decodeProjectHubConfig(LEGACY_CONFIG_WITHOUT_ROTATION);
     expect(decoded.rotationConfig).toEqual(DEFAULT_PROJECT_HUB_ROTATION_CONFIG);
+    expect(decoded.allowCrossProjectMessages).toBe(true);
+  });
+
+  it("preserves explicit allowCrossProjectMessages false when present", () => {
+    const decoded = decodeProjectHubConfig({
+      ...LEGACY_CONFIG_WITHOUT_ROTATION,
+      allowCrossProjectMessages: false,
+    });
+    expect(decoded.allowCrossProjectMessages).toBe(false);
   });
 
   it("decodes a legacy ProjectHubSnapshot whose config omits rotationConfig", () => {

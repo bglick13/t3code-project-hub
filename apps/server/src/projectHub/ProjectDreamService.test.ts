@@ -132,6 +132,7 @@ it.effect(
         [4, "004_OutboxAttentionEngine"],
         [5, "005_CoordinatorRotationConfig"],
         [6, "006_BoardTaskTargetEnvironment"],
+        [7, "007_CrossProjectMessaging"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`
