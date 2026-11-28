@@ -1768,63 +1768,95 @@ it.effect(
             return { fixtureHome, fixtureHubRoot };
           });
 
-        // Matrix 0: Symlinked <baseDir>/userdata/project-hub -> external populated hub root.
-        const symlinkCliHome = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-symlink-",
-        });
-        const symlinkCliOutside = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-outside-",
-        });
-        yield* fs.makeDirectory(path.join(symlinkCliHome, "userdata"), { recursive: true });
-        yield* fs.symlink(symlinkCliOutside, path.join(symlinkCliHome, "userdata", "project-hub"));
-        expectSymlinkRejection(
-          yield* Effect.exit(
-            runCli([
-              "project-hub",
-              "import",
-              destProjectId,
-              bundleFile,
-              "--base-dir",
-              symlinkCliHome,
-              "--json",
-            ]),
-          ),
-          "symlinked ancestor or hub root violates project hub storage containment",
-        );
-        expect(yield* fs.exists(path.join(symlinkCliOutside, "project-hub.sqlite"))).toBe(false);
+        // Matrix 0: Symlinked <baseDir>/userdata/project-hub -> external populated hub root
+        //           (and empty external target) rejected by ALL 3 CLI commands (list, export, import).
+        {
+          const symlinkCliHome = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-symlink-",
+          });
+          const symlinkCliOutside = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-outside-",
+          });
+          yield* fs.makeDirectory(path.join(symlinkCliHome, "userdata"), { recursive: true });
+          yield* fs.symlink(
+            symlinkCliOutside,
+            path.join(symlinkCliHome, "userdata", "project-hub"),
+          );
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                symlinkCliHome,
+                "--json",
+              ]),
+            ),
+            "symlinked ancestor or hub root violates project hub storage containment",
+          );
+          expect(yield* fs.exists(path.join(symlinkCliOutside, "project-hub.sqlite"))).toBe(false);
 
-        const symlinkOutsidePopulated = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-outside-pop-",
-        });
-        yield* fs.copy(macHubRoot, symlinkOutsidePopulated);
-        const symlinkCliPopHome = yield* fs.makeTempDirectoryScoped({
-          prefix: "t3-hub-cli-symlink-pop-",
-        });
-        yield* fs.makeDirectory(path.join(symlinkCliPopHome, "userdata"), { recursive: true });
-        yield* fs.symlink(
-          symlinkOutsidePopulated,
-          path.join(symlinkCliPopHome, "userdata", "project-hub"),
-        );
-        expectSymlinkRejection(
-          yield* Effect.exit(
-            runCli(["project-hub", "list", "--base-dir", symlinkCliPopHome, "--json"]),
-          ),
-          "symlinked ancestor or hub root violates project hub storage containment",
-        );
-        expectSymlinkRejection(
-          yield* Effect.exit(
-            runCli([
-              "project-hub",
-              "export",
-              sourceProjectId,
-              path.join(symlinkCliPopHome, "no-export.json"),
-              "--base-dir",
-              symlinkCliPopHome,
-              "--json",
-            ]),
-          ),
-          "symlinked ancestor or hub root violates project hub storage containment",
-        );
+          const symlinkOutsidePopulated = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-outside-pop-",
+          });
+          yield* fs.copy(macHubRoot, symlinkOutsidePopulated);
+          yield* fs.remove(path.join(symlinkOutsidePopulated, "project-hub.sqlite-wal"), {
+            force: true,
+          });
+          yield* fs.remove(path.join(symlinkOutsidePopulated, "project-hub.sqlite-shm"), {
+            force: true,
+          });
+          const symlinkCliPopHome = yield* fs.makeTempDirectoryScoped({
+            prefix: "t3-hub-cli-symlink-pop-",
+          });
+          yield* fs.makeDirectory(path.join(symlinkCliPopHome, "userdata"), { recursive: true });
+          yield* fs.symlink(
+            symlinkOutsidePopulated,
+            path.join(symlinkCliPopHome, "userdata", "project-hub"),
+          );
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli(["project-hub", "list", "--base-dir", symlinkCliPopHome, "--json"]),
+            ),
+            "symlinked ancestor or hub root violates project hub storage containment",
+          );
+          const noExportFile = path.join(symlinkCliPopHome, "no-export.json");
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "export",
+                sourceProjectId,
+                noExportFile,
+                "--base-dir",
+                symlinkCliPopHome,
+                "--json",
+              ]),
+            ),
+            "symlinked ancestor or hub root violates project hub storage containment",
+          );
+          expect(yield* fs.exists(noExportFile)).toBe(false);
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli([
+                "project-hub",
+                "import",
+                destProjectId,
+                bundleFile,
+                "--base-dir",
+                symlinkCliPopHome,
+                "--overwrite",
+                "--json",
+              ]),
+            ),
+            "symlinked ancestor or hub root violates project hub storage containment",
+          );
+          expect(
+            yield* fs.exists(path.join(symlinkOutsidePopulated, "projects", destProjectId)),
+          ).toBe(false);
+        }
 
         const symlinkOutsideDir = yield* fs.makeTempDirectoryScoped({
           prefix: "t3-hub-cli-symdb-out-",
@@ -2059,8 +2091,9 @@ it.effect(
           expect(yield* fs.exists(path.join(externalProjectsTarget, destProjectId))).toBe(false);
         }
 
-        // Matrix 5: Symlinked target <projectId> directory on a valid initialized Hub fixture
-        //           rejected by export (for sourceProjectId) and import (for destProjectId).
+        // Matrix 5: Symlinked <projectId> directory on a valid initialized Hub fixture
+        //           rejected by ALL 3 CLI commands: list, export (for sourceProjectId), and import
+        //           (for destProjectId).
         {
           const { fixtureHome, fixtureHubRoot } =
             yield* createValidHubFixture("t3-hub-cli-symtgt-");
@@ -2082,9 +2115,12 @@ it.effect(
             externalSourceProjDir,
             path.join(fixtureHubRoot, "projects", sourceProjectId),
           );
-          yield* fs.symlink(
-            externalDestProjDir,
-            path.join(fixtureHubRoot, "projects", destProjectId),
+
+          expectSymlinkRejection(
+            yield* Effect.exit(
+              runCli(["project-hub", "list", "--base-dir", fixtureHome, "--json"]),
+            ),
+            `symlinked project directory '${sourceProjectId}' violates project hub storage containment`,
           );
 
           const noExportFile = path.join(fixtureHome, "no-export-target.json");
@@ -2104,6 +2140,10 @@ it.effect(
           );
           expect(yield* fs.exists(noExportFile)).toBe(false);
 
+          yield* fs.symlink(
+            externalDestProjDir,
+            path.join(fixtureHubRoot, "projects", destProjectId),
+          );
           expectSymlinkRejection(
             yield* Effect.exit(
               runCli([
