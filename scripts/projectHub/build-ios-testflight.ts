@@ -191,8 +191,8 @@ export function formatBuildIosTestFlightHelp(): string {
     "Modes (--mode):",
     "  xcodebuild                 expo prebuild --platform ios + xcodebuild archive + exportArchive (default).",
     "  prebuild-only              expo prebuild --clean --platform ios with personal overlay env vars.",
-    "  eas-local                  eas build --platform ios --profile production --local into --output-dir.",
-    "  eas-cloud                  eas build --platform ios --profile production (requires personal EAS project).",
+    "  eas-local                  eas build --platform ios --profile production --local into --output-dir (uses EAS remote build numbering).",
+    "  eas-cloud                  eas build --platform ios --profile production (requires personal EAS project; uses EAS remote build numbering).",
     "",
     "Identity & Versioning Options (CLI flags override matching T3CODE_MOBILE_* env vars):",
     "  --bundle-id <id>           Personal iOS bundle ID (required; rejects com.t3tools.* / codes.t3.*).",
@@ -201,7 +201,7 @@ export function formatBuildIosTestFlightHelp(): string {
     `  --scheme <scheme>          URL scheme (default: "${DEFAULT_PERSONAL_HUB_URL_SCHEME}"; rejects t3code*).`,
     "  --allow-official-scheme    Explicitly allow t3code/t3code-dev scheme (replacement mode only).",
     `  --version <X.Y.Z>          Marketing version CFBundleShortVersionString (default: ${DEFAULT_MOBILE_VERSION}).`,
-    "  --build-number <int>       iOS build number CFBundleVersion (positive integer, default: 1).",
+    "  --build-number <int>       iOS build number CFBundleVersion for xcodebuild/prebuild-only (positive integer, default: 1; in eas-local/eas-cloud modes EAS remote auto-increment controls the embedded IPA build number and --build-number only seeds an uninitialized remote counter).",
     `  --icon <path>              Distinct 1024x1024 .png or Apple .icon bundle (default: ${DEFAULT_PERSONAL_HUB_ICON_REPO_RELATIVE}).`,
     "  --associated-domains <csv> Optional comma-separated associated domains (rejects *.t3.codes).",
     "  --eas-project-id <uuid>    Personal EAS project UUID (required for --mode eas-local and eas-cloud).",
@@ -1661,6 +1661,10 @@ export function formatOverlaySummary(input: {
     : input.asc.configured
       ? `enabled (ASC Key ID ${input.asc.keyId}, key file outside repo${input.ascAppId ? `, ASC App ID ${input.ascAppId}` : ""})`
       : `enabled (EAS submit to ASC App ID ${input.ascAppId ?? "unset"})`;
+  const isEasRemoteBuildNumberMode = input.mode === "eas-local" || input.mode === "eas-cloud";
+  const buildNumberSummary = isEasRemoteBuildNumberMode
+    ? "EAS remote auto-increment (apps/mobile/eas.json appVersionSource=remote, autoIncrement=true; --build-number only seeds an uninitialized remote counter)"
+    : (input.identity.iosBuildNumber ?? "default");
 
   return [
     "Resolved Personal iOS TestFlight Overlay:",
@@ -1669,7 +1673,7 @@ export function formatOverlaySummary(input: {
     `  bundleId:         ${input.identity.iosBundleIdentifier}`,
     `  urlScheme:        ${input.identity.scheme}://`,
     `  appleTeamId:      ${input.identity.appleTeamId}`,
-    `  version/build:    ${input.identity.version} (${input.identity.iosBuildNumber ?? "default"})`,
+    `  version/build:    ${input.identity.version} (${buildNumberSummary})`,
     `  icon:             ${input.identity.iosIcon ?? "default"}`,
     `  splashIcon:       ${input.identity.splashIcon ?? "default"}`,
     `  keychainGroups:   ${input.identity.keychainAccessGroups.join(", ")}`,
@@ -1849,6 +1853,15 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
         `--mode ${options.mode} requires a personal --expo-owner (cannot target upstream Expo owner "${DEFAULT_EXPO_OWNER}").`,
       );
     }
+  }
+
+  if (options.mode === "eas-local" || options.mode === "eas-cloud") {
+    const explicitBuildNumber = options.buildNumber ?? mergedRepoEnv.T3CODE_MOBILE_BUILD_NUMBER;
+    warnings.push(
+      explicitBuildNumber !== undefined
+        ? `--mode ${options.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion. Local --build-number (${explicitBuildNumber}) only seeds an uninitialized remote counter and does NOT pin the final embedded IPA build number (inspect/adjust with \`eas build:version:get --platform ios\` / \`eas build:version:set --platform ios\`).`
+        : `--mode ${options.mode} uses apps/mobile/eas.json profile "production" (appVersionSource: "remote", autoIncrement: true): EAS remote auto-increment controls the embedded IPA CFBundleVersion (inspect/adjust with \`eas build:version:get --platform ios\` / \`eas build:version:set --platform ios\`).`,
+    );
   }
 
   if (options.mode === "eas-cloud") {

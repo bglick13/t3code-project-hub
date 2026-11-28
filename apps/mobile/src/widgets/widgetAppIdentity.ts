@@ -8,6 +8,7 @@ export interface WidgetAppIdentityFallbackEnv {
   readonly urlScheme?: string | undefined;
   readonly appName?: string | undefined;
   readonly personalOverlay?: string | undefined;
+  readonly allowOfficialScheme?: string | undefined;
 }
 
 export interface WidgetAppIdentity {
@@ -22,9 +23,21 @@ export const DEFAULT_WIDGET_APP_IDENTITY: WidgetAppIdentity = {
   showBrandLogo: true,
 };
 
+const DEFAULT_PERSONAL_WIDGET_APP_NAME = "Project Hub";
+const DEFAULT_PERSONAL_WIDGET_URL_SCHEME = "project-hub";
+
 function isTruthyOverlayFlag(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();
   return normalized === "1" || normalized === "true";
+}
+
+function isPersonalOverlayEnabled(
+  expoConfig?: WidgetExpoConfigLike | null,
+  fallbackEnv?: WidgetAppIdentityFallbackEnv,
+): boolean {
+  return expoConfig?.extra !== undefined
+    ? expoConfig.extra.personalOverlay === true
+    : isTruthyOverlayFlag(fallbackEnv?.personalOverlay);
 }
 
 export function resolveConfiguredWidgetScheme(
@@ -35,13 +48,19 @@ export function resolveConfiguredWidgetScheme(
   const trimmed = typeof raw === "string" ? raw.trim() : "";
   if (trimmed.length > 0) return trimmed;
   const envScheme = fallbackEnv?.urlScheme?.trim() ?? "";
-  return envScheme.length > 0 ? envScheme : DEFAULT_WIDGET_APP_IDENTITY.urlScheme;
+  if (envScheme.length > 0) return envScheme;
+  const isPersonalOverlay = isPersonalOverlayEnabled(expoConfig, fallbackEnv);
+  if (isPersonalOverlay && !isTruthyOverlayFlag(fallbackEnv?.allowOfficialScheme)) {
+    return DEFAULT_PERSONAL_WIDGET_URL_SCHEME;
+  }
+  return DEFAULT_WIDGET_APP_IDENTITY.urlScheme;
 }
 
 export function resolveWidgetAppIdentity(
   expoConfig?: WidgetExpoConfigLike | null,
   fallbackEnv?: WidgetAppIdentityFallbackEnv,
 ): WidgetAppIdentity {
+  const isPersonalOverlay = isPersonalOverlayEnabled(expoConfig, fallbackEnv);
   const urlScheme = resolveConfiguredWidgetScheme(expoConfig, fallbackEnv);
   const rawName = typeof expoConfig?.name === "string" ? expoConfig.name.trim() : "";
   const envName = fallbackEnv?.appName?.trim() ?? "";
@@ -50,11 +69,9 @@ export function resolveWidgetAppIdentity(
       ? rawName
       : envName.length > 0
         ? envName
-        : DEFAULT_WIDGET_APP_IDENTITY.appName;
-  const isPersonalOverlay =
-    expoConfig?.extra !== undefined
-      ? expoConfig.extra.personalOverlay === true
-      : isTruthyOverlayFlag(fallbackEnv?.personalOverlay);
+        : isPersonalOverlay
+          ? DEFAULT_PERSONAL_WIDGET_APP_NAME
+          : DEFAULT_WIDGET_APP_IDENTITY.appName;
   return {
     urlScheme,
     appName,

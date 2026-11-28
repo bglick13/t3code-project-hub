@@ -7,11 +7,12 @@ import { consumeLastAgentNotificationResponse } from "./notificationResponseCons
 import {
   getAgentNotificationDeepLinkOnScreen,
   recordAgentNotificationPathname,
+  type AgentNotificationRouteTarget,
 } from "./notificationScreenState";
 
-/** Called with the workspace pathname on every root navigation state change. */
-export function setAgentNotificationPathname(pathname: string): void {
-  const threadOnScreen = recordAgentNotificationPathname(pathname);
+/** Called with the active foreground route on every root navigation state change. */
+export function setAgentNotificationPathname(target: string | AgentNotificationRouteTarget): void {
+  const threadOnScreen = recordAgentNotificationPathname(target);
   setAndroidThreadOnScreen(threadOnScreen);
 }
 

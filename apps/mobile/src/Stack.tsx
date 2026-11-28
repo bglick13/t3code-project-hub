@@ -159,6 +159,7 @@ import { deriveLayout } from "./lib/layout";
 import { useNativeLayoutMetrics } from "./native/native-layout-metrics";
 import { isPresentedRoute } from "./native/workspace-stack-projection";
 import { workspaceDetailRouter } from "./features/layout/workspace/workspace-detail-selection";
+import type { AgentNotificationRouteTarget } from "./features/agent-awareness/notificationScreenState";
 
 const settingsPage = () => pageRoute({ itemStyle: "standard" });
 
@@ -922,6 +923,31 @@ registerPresentedRoutes(
     return options && typeof options === "object" && isPresentedRoute(options) ? [name] : [];
   }),
 );
+
+const FULLSCREEN_MODAL_ROUTES: ReadonlySet<string> = new Set(
+  Object.entries(RootStackConfig.config.screens ?? {}).flatMap(([name, screen]) => {
+    const presentation = (screen as { readonly options?: { readonly presentation?: string } })
+      .options?.presentation;
+    return presentation === "fullScreenModal" || presentation === "modal" ? [name] : [];
+  }),
+);
+
+export function agentNotificationRouteFromState(
+  state: NavigationState,
+): AgentNotificationRouteTarget {
+  const workspaceLocation = workspaceLocationFromState(state);
+  const topRoute = state.routes[state.index];
+  return {
+    workspacePathname: workspaceLocation.pathname,
+    topRouteName: topRoute?.name,
+    topRouteParams:
+      topRoute?.params && typeof topRoute.params === "object"
+        ? (topRoute.params as Readonly<Record<string, unknown>>)
+        : undefined,
+    topRouteIsOverlay: topRoute !== undefined && isWorkspaceOverlayRoute(topRoute.name),
+    topRouteIsFullscreenModal: topRoute !== undefined && FULLSCREEN_MODAL_ROUTES.has(topRoute.name),
+  };
+}
 
 export const RootStack = RootStackConfig.with(function AdaptiveRootStack({ Navigator }) {
   const { width, height } = useWindowDimensions();

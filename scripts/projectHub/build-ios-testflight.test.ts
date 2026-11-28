@@ -685,6 +685,49 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.notInclude(localSubmitCmd, "--asc-app-id");
         assert.notInclude(localSubmitCmd, "--apple-team-id");
         assert.include(localSteps[1]!.cwd ?? "", outDir);
+
+        // Both eas-local and eas-cloud must state that EAS remote auto-increment controls the embedded IPA build number.
+        const easLocalSummary = formatOverlaySummary({
+          identity: { ...identity, iosBuildNumber: "202611281027" },
+          outputDir: outDir,
+          mode: "eas-local",
+          keepCloudConfig: false,
+          upload: true,
+          asc: {
+            ok: true,
+            configured: false,
+            resolvedKeyPath: undefined,
+            keyId: undefined,
+            issuerId: undefined,
+            errors: [],
+          },
+          ascAppId: "9876543210",
+        });
+        assert.include(easLocalSummary, "EAS remote auto-increment");
+        assert.notInclude(easLocalSummary, "(202611281027)");
+
+        const easCloudSummary = formatOverlaySummary({
+          identity: { ...identity, iosBuildNumber: "202611281027" },
+          outputDir: outDir,
+          mode: "eas-cloud",
+          keepCloudConfig: false,
+          upload: true,
+          asc: {
+            ok: true,
+            configured: false,
+            resolvedKeyPath: undefined,
+            keyId: undefined,
+            issuerId: undefined,
+            errors: [],
+          },
+          ascAppId: "9876543210",
+        });
+        assert.include(easCloudSummary, "EAS remote auto-increment");
+        assert.notInclude(easCloudSummary, "(202611281027)");
+
+        const helpText = formatBuildIosTestFlightHelp();
+        assert.include(helpText, "EAS remote build numbering");
+        assert.include(helpText, "seeds an uninitialized remote counter");
       }),
   );
 

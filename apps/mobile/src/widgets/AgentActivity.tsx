@@ -429,10 +429,22 @@ function AgentActivity(
   };
 }
 
+const runtimeEnv = typeof process !== "undefined" ? process.env : undefined;
 const defaultWidgetIdentity = resolveWidgetAppIdentity(Constants?.expoConfig, {
-  urlScheme: process.env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME,
-  appName: process.env.EXPO_PUBLIC_T3_WIDGET_APP_NAME,
-  personalOverlay: process.env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY,
+  urlScheme:
+    process.env.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME ??
+    runtimeEnv?.T3CODE_MOBILE_URL_SCHEME ??
+    runtimeEnv?.T3_MOBILE_URL_SCHEME,
+  appName:
+    process.env.EXPO_PUBLIC_T3_WIDGET_APP_NAME ??
+    runtimeEnv?.T3CODE_MOBILE_APP_NAME ??
+    runtimeEnv?.T3_MOBILE_APP_NAME,
+  personalOverlay:
+    process.env.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY ??
+    runtimeEnv?.T3CODE_MOBILE_PERSONAL_OVERLAY ??
+    runtimeEnv?.T3_MOBILE_PERSONAL_OVERLAY,
+  allowOfficialScheme:
+    runtimeEnv?.T3CODE_MOBILE_ALLOW_OFFICIAL_SCHEME ?? runtimeEnv?.T3_MOBILE_ALLOW_OFFICIAL_SCHEME,
 });
 
 export { AgentActivity as AgentActivityLayout };

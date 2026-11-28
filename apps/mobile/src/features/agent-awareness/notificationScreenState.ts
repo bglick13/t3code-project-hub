@@ -1,5 +1,6 @@
 import {
   encodeProjectHubDeepLink,
+  encodeThreadDeepLink,
   projectHubDeepLinkOnScreen,
   threadDeepLinkOnScreen,
 } from "./notificationPayload";
@@ -11,10 +12,18 @@ export interface VisibleProjectHubPane {
   readonly hubVisible: boolean;
 }
 
+export interface AgentNotificationRouteTarget {
+  readonly workspacePathname: string;
+  readonly topRouteName?: string | undefined;
+  readonly topRouteParams?: Readonly<Record<string, unknown>> | undefined;
+  readonly topRouteIsOverlay?: boolean | undefined;
+  readonly topRouteIsFullscreenModal?: boolean | undefined;
+}
+
 let routePathnameOnScreen = "";
-let visibleProjectHubOwner: symbol | null = null;
-// `undefined` = workspace not yet mounted on this route; `null` = workspace explicitly unmounted.
-let visibleProjectHubPane: VisibleProjectHubPane | null | undefined = undefined;
+// Keyed by workspace owner symbol so mounted ProjectHubWorkspace state survives push/pop
+// and stacked workspaces without erasing live tab/pane selections until actual unmount.
+const mountedProjectHubPanes = new Map<symbol, VisibleProjectHubPane>();
 
 function parseProjectHubRouteTarget(
   pathname: string,
@@ -33,6 +42,61 @@ function parseProjectHubRouteTarget(
   }
 }
 
+function findMountedProjectHubPane(
+  environmentId: string,
+  projectId: string,
+): VisibleProjectHubPane | null {
+  let matched: VisibleProjectHubPane | null = null;
+  for (const pane of mountedProjectHubPanes.values()) {
+    if (pane.environmentId === environmentId && pane.projectId === projectId) {
+      matched = pane;
+    }
+  }
+  return matched;
+}
+
+/** Resolves the effective foreground screen pathname, accounting for modals and overlays above the workspace. */
+export function resolveAgentNotificationPathname(
+  target: string | AgentNotificationRouteTarget,
+): string {
+  if (typeof target === "string") {
+    return target;
+  }
+
+  const {
+    workspacePathname,
+    topRouteName,
+    topRouteParams,
+    topRouteIsOverlay,
+    topRouteIsFullscreenModal,
+  } = target;
+
+  if (topRouteIsOverlay || topRouteIsFullscreenModal) {
+    if (topRouteName === "ThreadInspectorFullscreen") {
+      const environmentId = topRouteParams?.environmentId;
+      const threadId = topRouteParams?.threadId;
+      if (typeof environmentId === "string" && typeof threadId === "string") {
+        return encodeThreadDeepLink({ environmentId, threadId }) ?? "";
+      }
+      return "";
+    }
+    if (topRouteIsFullscreenModal || projectHubDeepLinkOnScreen(workspacePathname) !== null) {
+      return "";
+    }
+    return workspacePathname;
+  }
+
+  if (
+    topRouteName !== undefined &&
+    topRouteName !== "ProjectHub" &&
+    projectHubDeepLinkOnScreen(workspacePathname) !== null
+  ) {
+    return "";
+  }
+
+  return workspacePathname;
+}
+
 /** Resolves the currently visible screen deep link for foreground notification suppression. */
 export function getAgentNotificationDeepLinkOnScreen(): string | null {
   const threadOnScreen = threadDeepLinkOnScreen(routePathnameOnScreen);
@@ -45,63 +109,36 @@ export function getAgentNotificationDeepLinkOnScreen(): string | null {
     return null;
   }
 
-  if (visibleProjectHubPane === null) {
+  const mountedPane = findMountedProjectHubPane(
+    routeHubTarget.environmentId,
+    routeHubTarget.projectId,
+  );
+  if (mountedPane === null || !mountedPane.hubVisible) {
     return null;
   }
-  if (
-    visibleProjectHubPane !== undefined &&
-    visibleProjectHubPane.environmentId === routeHubTarget.environmentId &&
-    visibleProjectHubPane.projectId === routeHubTarget.projectId
-  ) {
-    if (!visibleProjectHubPane.hubVisible) {
-      return null;
-    }
-    return encodeProjectHubDeepLink({
-      environmentId: visibleProjectHubPane.environmentId,
-      projectId: visibleProjectHubPane.projectId,
-      tab: visibleProjectHubPane.tab,
-    });
-  }
 
-  return projectHubDeepLinkOnScreen(routePathnameOnScreen);
+  return encodeProjectHubDeepLink({
+    environmentId: mountedPane.environmentId,
+    projectId: mountedPane.projectId,
+    tab: mountedPane.tab,
+  });
 }
 
 /** Syncs the active visible Project Hub pane/tab so foreground suppression tracks in-screen tab switches. */
 export function setVisibleProjectHubPane(owner: symbol, pane: VisibleProjectHubPane): void {
-  visibleProjectHubOwner = owner;
-  visibleProjectHubPane = pane;
+  mountedProjectHubPanes.delete(owner);
+  mountedProjectHubPanes.set(owner, pane);
 }
 
 /** Clears visible Project Hub pane state when its owning workspace unmounts. */
 export function clearVisibleProjectHubPane(owner: symbol): void {
-  if (visibleProjectHubOwner !== owner) return;
-  visibleProjectHubOwner = null;
-  visibleProjectHubPane = null;
+  mountedProjectHubPanes.delete(owner);
 }
 
-/** Updates the active workspace route pathname tracked for foreground notification suppression. */
-export function recordAgentNotificationPathname(pathname: string): string | null {
-  const prevTarget = parseProjectHubRouteTarget(routePathnameOnScreen);
-  const nextTarget = parseProjectHubRouteTarget(pathname);
-  routePathnameOnScreen = pathname;
-
-  if (
-    nextTarget === null ||
-    prevTarget === null ||
-    prevTarget.environmentId !== nextTarget.environmentId ||
-    prevTarget.projectId !== nextTarget.projectId
-  ) {
-    if (
-      visibleProjectHubPane === null ||
-      (visibleProjectHubPane !== undefined &&
-        (nextTarget === null ||
-          visibleProjectHubPane.environmentId !== nextTarget.environmentId ||
-          visibleProjectHubPane.projectId !== nextTarget.projectId))
-    ) {
-      visibleProjectHubOwner = null;
-      visibleProjectHubPane = undefined;
-    }
-  }
-
-  return threadDeepLinkOnScreen(pathname);
+/** Updates the active foreground route tracked for foreground notification suppression. */
+export function recordAgentNotificationPathname(
+  target: string | AgentNotificationRouteTarget,
+): string | null {
+  routePathnameOnScreen = resolveAgentNotificationPathname(target);
+  return threadDeepLinkOnScreen(routePathnameOnScreen);
 }

@@ -1,3 +1,4 @@
+import * as NodeChildProcess from "node:child_process";
 import * as NodeFS from "node:fs";
 import * as NodeModule from "node:module";
 import * as NodeOS from "node:os";
@@ -78,6 +79,9 @@ describe("resolveMobileAppConfig", () => {
     expect(fakeProcessEnv.EXPO_PUBLIC_CLERK_GOOGLE_IOS_CLIENT_ID).toBeUndefined();
     expect(fakeProcessEnv.VITE_T3CODE_RELAY_URL).toBeUndefined();
     expect(fakeProcessEnv.EXPO_NO_TYPESCRIPT_SETUP).toBe("1");
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY).toBe("1");
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_APP_NAME).toBe("Project Hub");
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME).toBe("project-hub");
 
     const extra = config.extra as {
       readonly personalOverlay: boolean;
@@ -133,13 +137,21 @@ describe("resolveMobileAppConfig", () => {
 
   it("preserves upstream .env/.env.local cloud backfill and widget logo plugin when flags are unset", () => {
     const repoRoot = createTempRepoWithCloudEnv();
-    const fakeProcessEnv: Record<string, string | undefined> = {};
+    const fakeProcessEnv: Record<string, string | undefined> = {
+      EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY: "1",
+      EXPO_PUBLIC_T3_WIDGET_APP_NAME: "Stale Personal Hub",
+      EXPO_PUBLIC_T3_WIDGET_URL_SCHEME: "stale-hub",
+    };
 
     const config = resolveMobileAppConfig({
       repoRoot,
       baseEnv: {},
       processEnv: fakeProcessEnv,
     });
+
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY).toBeUndefined();
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_APP_NAME).toBeUndefined();
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME).toBeUndefined();
 
     const extra = config.extra as {
       readonly personalOverlay: boolean;
@@ -220,5 +232,95 @@ describe("resolveMobileAppConfig", () => {
         process.env.T3CODE_MOBILE_VERSION = previousVersion;
       }
     }
+  });
+
+  it("emits personal widget identity from Expo's real iOS widget registry builder using only documented B1/B2 overlay env vars", () => {
+    const workDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-widget-registry-test-"));
+    tempDirs.push(workDir);
+    const configPath = NodePath.join(workDir, "ExpoWidgetsLayoutRegistry.config.json");
+    NodeFS.writeFileSync(
+      configPath,
+      JSON.stringify(
+        {
+          widgets: [
+            {
+              name: "AgentActivity",
+              initialLayout: "./src/widgets/AgentActivityWidget.tsx",
+            },
+          ],
+        },
+        null,
+        2,
+      ),
+      "utf8",
+    );
+
+    const registryScript = nodeRequire.resolve("expo-widgets/scripts/build-layout-registry.mjs", {
+      paths: [MOBILE_ROOT],
+    });
+
+    const baseEnv: NodeJS.ProcessEnv = { NODE_ENV: "production" };
+    for (const [key, value] of Object.entries(process.env)) {
+      if (
+        value !== undefined &&
+        key !== "NODE_ENV" &&
+        !key.startsWith("EXPO_PUBLIC_T3_WIDGET_") &&
+        !key.startsWith("T3CODE_MOBILE_") &&
+        !key.startsWith("T3_MOBILE_")
+      ) {
+        baseEnv[key] = value;
+      }
+    }
+
+    const personalOut = NodePath.join(workDir, "personal-registry.json");
+    const personalRun = NodeChildProcess.spawnSync(
+      process.execPath,
+      [registryScript, MOBILE_ROOT, "ios", personalOut, configPath],
+      {
+        cwd: MOBILE_ROOT,
+        encoding: "utf8",
+        env: {
+          ...baseEnv,
+          APP_VARIANT: "production",
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_DISABLE_CLOUD_CONFIG: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_APP_NAME: "Project Hub",
+          T3CODE_MOBILE_URL_SCHEME: "project-hub",
+          T3CODE_MOBILE_VERSION: "2.5.0",
+        },
+      },
+    );
+    expect(personalRun.status, personalRun.stderr || personalRun.stdout).toBe(0);
+    const personalRegistry = JSON.parse(NodeFS.readFileSync(personalOut, "utf8")) as {
+      readonly widgets: { readonly AgentActivity?: { readonly layout: string } };
+    };
+    const personalLayout = personalRegistry.widgets.AgentActivity?.layout ?? "";
+    expect(personalLayout).toContain(
+      '{"urlScheme":"project-hub","appName":"Project Hub","showBrandLogo":false}',
+    );
+
+    const upstreamOut = NodePath.join(workDir, "upstream-registry.json");
+    const upstreamRun = NodeChildProcess.spawnSync(
+      process.execPath,
+      [registryScript, MOBILE_ROOT, "ios", upstreamOut, configPath],
+      {
+        cwd: MOBILE_ROOT,
+        encoding: "utf8",
+        env: {
+          ...baseEnv,
+          APP_VARIANT: "production",
+        },
+      },
+    );
+    expect(upstreamRun.status, upstreamRun.stderr || upstreamRun.stdout).toBe(0);
+    const upstreamRegistry = JSON.parse(NodeFS.readFileSync(upstreamOut, "utf8")) as {
+      readonly widgets: { readonly AgentActivity?: { readonly layout: string } };
+    };
+    const upstreamLayout = upstreamRegistry.widgets.AgentActivity?.layout ?? "";
+    expect(upstreamLayout).toContain(
+      '{"urlScheme":"t3code","appName":"T3 Code","showBrandLogo":true}',
+    );
   });
 });

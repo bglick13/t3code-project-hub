@@ -274,4 +274,27 @@ describe("AgentActivity", () => {
       showBrandLogo: true,
     });
   });
+
+  it("derives personal widget defaults when only personal overlay env flag is present without EXPO_PUBLIC_T3_WIDGET_APP_NAME/URL_SCHEME", () => {
+    expect(
+      resolveWidgetAppIdentity(undefined, {
+        personalOverlay: "1",
+      }),
+    ).toEqual({
+      urlScheme: "project-hub",
+      appName: "Project Hub",
+      showBrandLogo: false,
+    });
+
+    expect(
+      resolveWidgetAppIdentity(undefined, {
+        personalOverlay: "1",
+        allowOfficialScheme: "1",
+      }),
+    ).toEqual({
+      urlScheme: "t3code",
+      appName: "Project Hub",
+      showBrandLogo: false,
+    });
+  });
 });
