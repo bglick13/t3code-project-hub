@@ -1,5 +1,6 @@
 import {
   type EnvironmentId,
+  MessageId,
   type OrchestrationV2ThreadShell,
   OrchestratorMcpThreadReadResult,
   type PeerLink,
@@ -28,6 +29,17 @@ export const MAX_PEER_OUTBOUND_PER_WINDOW = 12;
 export const PEER_LOOP_WINDOW_MS = 10 * 60_000;
 export const PEER_DELIVERY_COMMAND_PREFIX = "project-hub:peer-mention:";
 export const PEER_DELIVERY_MESSAGE_PREFIX = "project-hub:peer-mention-msg:";
+export const REMOTE_PEER_DELIVERY_MESSAGE_PREFIX = "project-hub:remote-peer-mention-msg:";
+
+export const remotePeerDeliveryMessageId = (
+  sessionId: string,
+  threadId: ThreadId,
+  postId: string,
+): MessageId =>
+  MessageId.make(
+    `${REMOTE_PEER_DELIVERY_MESSAGE_PREFIX}${encodeURIComponent(sessionId)}:${threadId}:${encodeURIComponent(postId)}`,
+  );
+
 const DEFAULT_LIST_PEERS_LIMIT = 25;
 const MAX_LIST_PEERS_LIMIT = 50;
 const MAX_UNCLAIMED_THREAD_SCAN = 20;
@@ -37,6 +49,12 @@ export type ThreadManagementPort = ThreadManagementService.ThreadManagementServi
 export interface PeerCallerLimits {
   readonly runtimeMode: RuntimeMode;
   readonly interactionMode: ProviderInteractionMode;
+}
+
+export interface PeerDeliveryTarget {
+  readonly threadId: ThreadId;
+  readonly environmentId: EnvironmentId | null;
+  readonly taskId?: string | null | undefined;
 }
 
 export interface RemotePeerProbe {
@@ -57,6 +75,22 @@ export interface VerifiedRemotePeerThread {
   readonly linkAccess: PeerLink["access"];
 }
 
+export type RemotePeerThreadVerificationResult =
+  | { readonly status: "eligible"; readonly thread: VerifiedRemotePeerThread }
+  | { readonly status: "ineligible"; readonly reason: string }
+  | { readonly status: "transient_error"; readonly reason: string };
+
+export interface TransientRemotePeerProbeError {
+  readonly environmentId: EnvironmentId;
+  readonly threadId: ThreadId;
+  readonly reason: string;
+}
+
+export interface ResolvePeerMentionTargetsResult {
+  readonly targets: ReadonlyArray<ResolvedPeerTarget>;
+  readonly transientErrors: ReadonlyArray<TransientRemotePeerProbeError>;
+}
+
 export const extractBoardMentions = (
   body: string,
   explicit?: ReadonlyArray<string>,
@@ -72,13 +106,19 @@ export const extractBoardMentions = (
   return Array.from(found);
 };
 
-const peerMemberKey = (
+export const peerMemberKey = (
   environmentId: EnvironmentId | null | undefined,
   threadId: ThreadId,
   localEnvironmentId: EnvironmentId | null,
-): string => `${environmentId ?? localEnvironmentId ?? "local"}\0${threadId}`;
+): string => {
+  const normalizedEnv =
+    environmentId == null || (localEnvironmentId !== null && environmentId === localEnvironmentId)
+      ? "local"
+      : environmentId;
+  return `${normalizedEnv}\0${threadId}`;
+};
 
-const isSamePeerMember = (
+export const isSamePeerMember = (
   candidateEnvId: EnvironmentId | null | undefined,
   candidateThreadId: ThreadId,
   otherEnvId: EnvironmentId | null | undefined,
@@ -86,7 +126,9 @@ const isSamePeerMember = (
   localEnvironmentId: EnvironmentId | null,
 ): boolean => {
   if (otherThreadId == null || candidateThreadId !== otherThreadId) return false;
-  if (otherEnvId == null) return true;
+  if (otherEnvId == null) {
+    return !isRemoteEnvironment(candidateEnvId, localEnvironmentId);
+  }
   const normalizedCandidateEnv = candidateEnvId ?? localEnvironmentId;
   return normalizedCandidateEnv === null || normalizedCandidateEnv === otherEnvId;
 };
@@ -175,16 +217,30 @@ const shellPeerStatus = (shell: OrchestrationV2ThreadShell): ProjectBoardPeerSta
 
 const fallbackPeerTitle = (threadId: ThreadId): string => `Worker ${threadId.slice(0, 8)}`;
 
-const isRemoteEnvironment = (
+export const isRemoteEnvironment = (
   targetEnvironmentId: EnvironmentId | null | undefined,
   localEnvironmentId: EnvironmentId | null,
 ): targetEnvironmentId is EnvironmentId =>
   targetEnvironmentId != null &&
   (localEnvironmentId === null || targetEnvironmentId !== localEnvironmentId);
 
+const isAuthoritativeRemoteReadRefusal = (error: unknown): boolean => {
+  if (typeof error !== "object" || error === null || !("code" in error)) return false;
+  const code = (error as { readonly code?: unknown }).code;
+  return (
+    code === "thread_not_found" ||
+    code === "invalid_request" ||
+    code === "capability_denied" ||
+    code === "runtime_mode_escalation_denied" ||
+    code === "interaction_mode_escalation_denied"
+  );
+};
+
 /**
  * Authoritatively checks remote thread state on its owning environment so an active lease alone
  * never exposes or wakes a settled, archived, missing, or cross-project remote thread.
+ * Distinguishes authoritative ineligibility from transient network/peer errors so fanout intents
+ * are retained across brief peer outages.
  */
 export const verifyRemotePeerThread = Effect.fn("projectHubPeers.verifyRemotePeerThread")(
   function* (input: {
@@ -192,30 +248,48 @@ export const verifyRemotePeerThread = Effect.fn("projectHubPeers.verifyRemotePee
     readonly targetEnvironmentId: EnvironmentId;
     readonly workerThreadId: ThreadId;
     readonly localEnvironmentId: EnvironmentId | null;
+    readonly threadManagement?: ThreadManagementPort | null | undefined;
     readonly remoteProbe: RemotePeerProbe | null;
     readonly nowMs: number;
-  }): Effect.fn.Return<VerifiedRemotePeerThread | null> {
+  }): Effect.fn.Return<RemotePeerThreadVerificationResult> {
     if (input.remoteProbe === null) {
-      return null;
+      return { status: "ineligible", reason: "remote peer probe unavailable" };
     }
-    const linksEnabled = yield* input.remoteProbe.peerLinks.enabled.pipe(
-      Effect.catchCause(() => Effect.succeed(false)),
+    const linksEnabledResult = yield* input.remoteProbe.peerLinks.enabled.pipe(
+      Effect.map((enabled) => ({ ok: true as const, enabled })),
+      Effect.catchCause((cause) => Effect.succeed({ ok: false as const, cause })),
     );
-    if (!linksEnabled) {
-      return null;
+    if (!linksEnabledResult.ok) {
+      return { status: "transient_error", reason: "failed to read linked environments setting" };
     }
-    const linkOpt = yield* input.remoteProbe.peerLinks
-      .get(input.targetEnvironmentId)
-      .pipe(Effect.catchCause(() => Effect.succeed(Option.none<PeerLink>())));
-    if (Option.isNone(linkOpt)) {
-      return null;
+    if (!linksEnabledResult.enabled) {
+      return { status: "ineligible", reason: "linked environments disabled" };
     }
-    const link = linkOpt.value;
+    const linkResult = yield* input.remoteProbe.peerLinks.get(input.targetEnvironmentId).pipe(
+      Effect.map((linkOpt) => ({ ok: true as const, linkOpt })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+      Effect.catchCause((cause) => Effect.succeed({ ok: false as const, error: cause })),
+    );
+    if (!linkResult.ok) {
+      const reason =
+        typeof linkResult.error === "object" &&
+        linkResult.error !== null &&
+        "reason" in linkResult.error
+          ? String((linkResult.error as { readonly reason?: unknown }).reason)
+          : "storage";
+      return reason === "unknown_link" || reason === "expired"
+        ? { status: "ineligible", reason: `peer link ${reason}` }
+        : { status: "transient_error", reason: `peer link lookup failed (${reason})` };
+    }
+    if (Option.isNone(linkResult.linkOpt)) {
+      return { status: "ineligible", reason: "peer link not found" };
+    }
+    const link = linkResult.linkOpt.value;
     if (DateTime.toEpochMillis(link.expiresAt) <= input.nowMs) {
-      return null;
+      return { status: "ineligible", reason: "peer link expired" };
     }
 
-    const readResult = yield* input.remoteProbe.peerMcpClient
+    const readOutcome = yield* input.remoteProbe.peerMcpClient
       .call({
         environmentId: input.targetEnvironmentId,
         tool: "t3_thread_read",
@@ -230,9 +304,32 @@ export const verifyRemotePeerThread = Effect.fn("projectHubPeers.verifyRemotePee
         },
         success: OrchestratorMcpThreadReadResult,
       })
-      .pipe(Effect.catchCause(() => Effect.succeed(null)));
+      .pipe(
+        Effect.map((result) => ({ ok: true as const, result })),
+        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        Effect.catchCause((cause) => Effect.succeed({ ok: false as const, error: cause })),
+      );
+    if (!readOutcome.ok) {
+      if (isAuthoritativeRemoteReadRefusal(readOutcome.error)) {
+        return {
+          status: "ineligible",
+          reason: `remote thread read refused (${String((readOutcome.error as { readonly code?: unknown }).code)})`,
+        };
+      }
+      return {
+        status: "transient_error",
+        reason:
+          typeof readOutcome.error === "object" &&
+          readOutcome.error !== null &&
+          "message" in readOutcome.error
+            ? String((readOutcome.error as { readonly message?: unknown }).message)
+            : "transient remote peer probe failure",
+      };
+    }
+
+    const readResult = readOutcome.result;
     if (readResult === null || readResult.thread === undefined) {
-      return null;
+      return { status: "ineligible", reason: "remote thread missing from response" };
     }
 
     const thread = readResult.thread;
@@ -242,27 +339,58 @@ export const verifyRemotePeerThread = Effect.fn("projectHubPeers.verifyRemotePee
       thread.settled ||
       thread.settledAt !== null
     ) {
-      return null;
+      return { status: "ineligible", reason: "remote thread archived, settled, or mismatched" };
     }
+
     const delegatedFromEnv = thread.delegatedFrom?.environmentId ?? null;
-    const belongsToExpectedProjectOrHub =
-      thread.projectId === input.projectId ||
-      (input.localEnvironmentId !== null && delegatedFromEnv === input.localEnvironmentId);
-    if (!belongsToExpectedProjectOrHub) {
-      return null;
+    let belongsToExpectedProject = thread.projectId === input.projectId;
+    if (
+      !belongsToExpectedProject &&
+      input.localEnvironmentId !== null &&
+      thread.delegatedFrom !== undefined &&
+      delegatedFromEnv === input.localEnvironmentId
+    ) {
+      const tm = input.threadManagement ?? null;
+      if (tm !== null) {
+        const parentOutcome = yield* Effect.suspend(() =>
+          tm.getThreadShell(thread.delegatedFrom!.threadId),
+        ).pipe(
+          Effect.map((shell) => ({ ok: true as const, shell })),
+          Effect.catchCause((cause) => Effect.succeed({ ok: false as const, cause })),
+        );
+        if (!parentOutcome.ok) {
+          return {
+            status: "transient_error",
+            reason: "failed to verify local delegating parent thread project",
+          };
+        }
+        belongsToExpectedProject =
+          parentOutcome.shell !== null &&
+          parentOutcome.shell.deletedAt === null &&
+          parentOutcome.shell.projectId === input.projectId;
+      }
+    }
+    if (!belongsToExpectedProject) {
+      return {
+        status: "ineligible",
+        reason: `remote thread belongs to project '${thread.projectId}', not '${input.projectId}'`,
+      };
     }
 
     return {
-      environmentId: input.targetEnvironmentId,
-      threadId: thread.threadId,
-      projectId: thread.projectId,
-      title: thread.title,
-      branch: thread.branch,
-      runtimeMode: thread.runtimeMode,
-      interactionMode: thread.interactionMode,
-      status: "remote",
-      delegatedFromEnvironmentId: delegatedFromEnv,
-      linkAccess: link.access,
+      status: "eligible",
+      thread: {
+        environmentId: input.targetEnvironmentId,
+        threadId: thread.threadId,
+        projectId: thread.projectId,
+        title: thread.title,
+        branch: thread.branch,
+        runtimeMode: thread.runtimeMode,
+        interactionMode: thread.interactionMode,
+        status: "remote",
+        delegatedFromEnvironmentId: delegatedFromEnv,
+        linkAccess: link.access,
+      },
     };
   },
 );
@@ -357,20 +485,21 @@ export const listActiveProjectPeers = Effect.fn("projectHubPeers.listActiveProje
           targetEnvironmentId: targetEnvId,
           workerThreadId,
           localEnvironmentId: input.localEnvironmentId,
+          threadManagement: input.threadManagement,
           remoteProbe,
           nowMs: input.nowMs,
         });
-        if (verified === null) {
+        if (verified.status !== "eligible") {
           continue;
         }
         seen.add(memberKey);
         peers.push({
           threadId: workerThreadId,
-          title: verified.title || fallbackPeerTitle(workerThreadId),
+          title: verified.thread.title || fallbackPeerTitle(workerThreadId),
           taskId: task.id,
           taskSeq: task.seq,
           taskTitle: task.title,
-          linkedBranch: task.linkedBranch ?? verified.branch ?? null,
+          linkedBranch: task.linkedBranch ?? verified.thread.branch ?? null,
           targetEnvironmentId: targetEnvId,
           status: "remote",
           leaseExpiresAt: task.leaseExpiresAt,
@@ -456,15 +585,18 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
     readonly remoteProbe?: RemotePeerProbe | null | undefined;
     readonly authorThreadId?: ThreadId | null | undefined;
     readonly authorEnvironmentId?: EnvironmentId | null | undefined;
+    readonly targetEnvironmentId?: EnvironmentId | null | undefined;
+    readonly explicitTargets?: ReadonlyArray<PeerDeliveryTarget> | undefined;
     readonly excludeThreadIds?: ReadonlySet<ThreadId> | undefined;
+    readonly excludeMembers?: ReadonlySet<string> | undefined;
     readonly maxTargets?: number | undefined;
-  }): Effect.fn.Return<ReadonlyArray<ResolvedPeerTarget>> {
+  }): Effect.fn.Return<ResolvePeerMentionTargetsResult> {
     const coordinatorThreadId = input.config?.coordinatorThreadId ?? null;
     const authorThreadId = input.authorThreadId ?? null;
     const authorEnvironmentId = input.authorEnvironmentId ?? null;
     const remoteProbe = input.remoteProbe ?? null;
     const maxTargets = Math.max(1, input.maxTargets ?? MAX_PEER_MENTIONS_PER_POST);
-    const { byThreadId: claimedByThreadId } = buildClaimedTaskIndex(
+    const { byMember: claimedByMember, byThreadId: claimedByThreadId } = buildClaimedTaskIndex(
       input.tasks,
       coordinatorThreadId,
       input.localEnvironmentId,
@@ -478,15 +610,34 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
     }
 
     const targets: Array<ResolvedPeerTarget> = [];
+    const transientErrors: Array<TransientRemotePeerProbeError> = [];
     const seen = new Set<string>();
+    const seenTransient = new Set<string>();
 
-    const tryPushClaimedTaskTarget = Effect.fn(
-      "projectHubPeers.resolvePeerMentionTargets.tryPushClaimedTaskTarget",
-    )(function* (task: ProjectBoardTask) {
-      const workerThreadId = task.claimedByThreadId;
-      if (workerThreadId === null) return false;
-      const targetEnvId = task.targetEnvironmentId ?? null;
-      const remote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
+    const matchesTargetEnvironmentFilter = (targetEnvId: EnvironmentId | null): boolean => {
+      if (input.targetEnvironmentId === undefined) return true;
+      const filterRemote = isRemoteEnvironment(input.targetEnvironmentId, input.localEnvironmentId);
+      const targetRemote = isRemoteEnvironment(targetEnvId, input.localEnvironmentId);
+      if (!filterRemote) return !targetRemote;
+      return targetRemote && targetEnvId === input.targetEnvironmentId;
+    };
+
+    const isExcluded = (memberKey: string, workerThreadId: ThreadId): boolean =>
+      Boolean(input.excludeMembers?.has(memberKey) || input.excludeThreadIds?.has(workerThreadId));
+
+    const tryPushMemberTarget = Effect.fn(
+      "projectHubPeers.resolvePeerMentionTargets.tryPushMemberTarget",
+    )(function* (
+      workerThreadId: ThreadId,
+      rawTargetEnvId: EnvironmentId | null,
+      task: ProjectBoardTask | null,
+      respectEnvFilter: boolean,
+    ) {
+      const remote = isRemoteEnvironment(rawTargetEnvId, input.localEnvironmentId);
+      const targetEnvId = remote ? rawTargetEnvId : null;
+      if (respectEnvFilter && !matchesTargetEnvironmentFilter(targetEnvId)) {
+        return false;
+      }
       const memberKey = peerMemberKey(targetEnvId, workerThreadId, input.localEnvironmentId);
       if (
         (!remote && workerThreadId === coordinatorThreadId) ||
@@ -497,7 +648,7 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
           authorThreadId,
           input.localEnvironmentId,
         ) ||
-        input.excludeThreadIds?.has(workerThreadId) ||
+        isExcluded(memberKey, workerThreadId) ||
         seen.has(memberKey)
       ) {
         return false;
@@ -506,31 +657,43 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
       if (remote) {
         const verified = yield* verifyRemotePeerThread({
           projectId: input.projectId,
-          targetEnvironmentId: targetEnvId,
+          targetEnvironmentId: rawTargetEnvId,
           workerThreadId,
           localEnvironmentId: input.localEnvironmentId,
+          threadManagement: input.threadManagement,
           remoteProbe,
           nowMs: input.nowMs,
         });
-        if (verified === null) {
+        if (verified.status === "transient_error") {
+          if (!seenTransient.has(memberKey)) {
+            seenTransient.add(memberKey);
+            transientErrors.push({
+              environmentId: rawTargetEnvId,
+              threadId: workerThreadId,
+              reason: verified.reason,
+            });
+          }
+          return false;
+        }
+        if (verified.status !== "eligible") {
           return false;
         }
         seen.add(memberKey);
         targets.push({
           peer: {
             threadId: workerThreadId,
-            title: verified.title || fallbackPeerTitle(workerThreadId),
-            taskId: task.id,
-            taskSeq: task.seq,
-            taskTitle: task.title,
-            linkedBranch: task.linkedBranch ?? verified.branch ?? null,
-            targetEnvironmentId: targetEnvId,
+            title: verified.thread.title || fallbackPeerTitle(workerThreadId),
+            taskId: task?.id ?? null,
+            taskSeq: task?.seq ?? null,
+            taskTitle: task?.title ?? null,
+            linkedBranch: task?.linkedBranch ?? verified.thread.branch ?? null,
+            targetEnvironmentId: rawTargetEnvId,
             status: "remote",
-            leaseExpiresAt: task.leaseExpiresAt,
+            leaseExpiresAt: task?.leaseExpiresAt ?? null,
           },
           task,
           shell: null,
-          remoteThread: verified,
+          remoteThread: verified.thread,
         });
         return true;
       }
@@ -544,13 +707,13 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
         peer: {
           threadId: workerThreadId,
           title: shell?.title || fallbackPeerTitle(workerThreadId),
-          taskId: task.id,
-          taskSeq: task.seq,
-          taskTitle: task.title,
-          linkedBranch: task.linkedBranch ?? shell?.branch ?? null,
-          targetEnvironmentId: targetEnvId,
+          taskId: task?.id ?? null,
+          taskSeq: task?.seq ?? null,
+          taskTitle: task?.title ?? null,
+          linkedBranch: task?.linkedBranch ?? shell?.branch ?? null,
+          targetEnvironmentId: null,
           status: shell !== null ? shellPeerStatus(shell) : "active",
-          leaseExpiresAt: task.leaseExpiresAt,
+          leaseExpiresAt: task?.leaseExpiresAt ?? null,
         },
         task,
         shell,
@@ -558,6 +721,23 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
       });
       return true;
     });
+
+    if (input.explicitTargets !== undefined && input.explicitTargets.length > 0) {
+      for (const entry of input.explicitTargets) {
+        if (targets.length >= maxTargets) break;
+        const memberKey = peerMemberKey(
+          entry.environmentId,
+          entry.threadId,
+          input.localEnvironmentId,
+        );
+        const task =
+          (entry.taskId != null ? taskById.get(entry.taskId) : undefined) ??
+          claimedByMember.get(memberKey) ??
+          null;
+        yield* tryPushMemberTarget(entry.threadId, entry.environmentId, task, false);
+      }
+      return { targets, transientErrors };
+    }
 
     for (const raw of input.mentions) {
       if (targets.length >= maxTargets) break;
@@ -570,10 +750,19 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
       if (taskRef !== null) {
         const task =
           taskRef.kind === "seq" ? taskBySeq.get(taskRef.seq) : taskById.get(taskRef.taskId);
-        if (task === undefined || !isTaskLeaseActive(task, input.nowMs)) {
+        if (
+          task === undefined ||
+          !isTaskLeaseActive(task, input.nowMs) ||
+          task.claimedByThreadId === null
+        ) {
           continue;
         }
-        yield* tryPushClaimedTaskTarget(task);
+        yield* tryPushMemberTarget(
+          task.claimedByThreadId,
+          task.targetEnvironmentId ?? null,
+          task,
+          true,
+        );
         continue;
       }
 
@@ -582,52 +771,22 @@ export const resolvePeerMentionTargets = Effect.fn("projectHubPeers.resolvePeerM
       if (claimedTasks !== undefined && claimedTasks.length > 0) {
         for (const claimedTask of claimedTasks) {
           if (targets.length >= maxTargets) break;
-          yield* tryPushClaimedTaskTarget(claimedTask);
+          if (claimedTask.claimedByThreadId === null) continue;
+          yield* tryPushMemberTarget(
+            claimedTask.claimedByThreadId,
+            claimedTask.targetEnvironmentId ?? null,
+            claimedTask,
+            true,
+          );
         }
-        continue;
       }
 
-      const localMemberKey = peerMemberKey(null, candidateThreadId, input.localEnvironmentId);
-      if (
-        candidateThreadId === coordinatorThreadId ||
-        isSamePeerMember(
-          null,
-          candidateThreadId,
-          authorEnvironmentId,
-          authorThreadId,
-          input.localEnvironmentId,
-        ) ||
-        input.excludeThreadIds?.has(candidateThreadId) ||
-        seen.has(localMemberKey)
-      ) {
-        continue;
-      }
-
+      if (targets.length >= maxTargets) break;
       if (input.threadManagement !== null) {
-        const shell = yield* safeGetThreadShell(input.threadManagement, candidateThreadId);
-        if (!isActiveLocalThreadShell(shell, input.projectId)) {
-          continue;
-        }
-        seen.add(localMemberKey);
-        targets.push({
-          peer: {
-            threadId: candidateThreadId,
-            title: shell.title || fallbackPeerTitle(candidateThreadId),
-            taskId: null,
-            taskSeq: null,
-            taskTitle: null,
-            linkedBranch: shell.branch ?? null,
-            targetEnvironmentId: null,
-            status: shellPeerStatus(shell),
-            leaseExpiresAt: null,
-          },
-          task: null,
-          shell,
-          remoteThread: null,
-        });
+        yield* tryPushMemberTarget(candidateThreadId, null, null, true);
       }
     }
 
-    return targets;
+    return { targets, transientErrors };
   },
 );

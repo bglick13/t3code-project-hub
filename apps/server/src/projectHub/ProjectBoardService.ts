@@ -30,6 +30,7 @@ import {
   extractBoardMentions,
   hasPotentialPeerMentions,
   type PeerCallerLimits,
+  type PeerDeliveryTarget,
 } from "./projectHubPeers.ts";
 import {
   decodeJson,
@@ -61,6 +62,7 @@ export interface ProjectBoardPostPeerDeliveryContext {
   readonly authorEnvironmentId?: EnvironmentId | null | undefined;
   readonly callerLimits?: PeerCallerLimits | null | undefined;
   readonly enforceCallerLimits?: boolean | undefined;
+  readonly explicitTargets?: ReadonlyArray<PeerDeliveryTarget> | undefined;
 }
 
 export type ProjectBoardDomainEvent =
@@ -548,7 +550,10 @@ const make = Effect.gen(function* () {
       const authorThreadId = input.authorThreadId ?? null;
 
       const isUserTaskComment = input.authorKind === "user" && taskId !== null;
-      const mentionsPeer = hasPotentialPeerMentions(mentions);
+      const hasExplicitTargets =
+        input.peerDeliveryContext?.explicitTargets !== undefined &&
+        input.peerDeliveryContext.explicitTargets.length > 0;
+      const mentionsPeer = hasExplicitTargets || hasPotentialPeerMentions(mentions);
       const mentionsCoordinator = mentions.some((m) => m.toLowerCase() === "coordinator");
       const shouldPersistPeerFanoutIntent =
         input.authorKind !== "system" &&
@@ -595,6 +600,9 @@ const make = Effect.gen(function* () {
                 authorEnvironmentId: input.peerDeliveryContext?.authorEnvironmentId ?? null,
                 callerLimits: input.peerDeliveryContext?.callerLimits ?? null,
                 enforceCallerLimits: input.peerDeliveryContext?.enforceCallerLimits === true,
+                ...(hasExplicitTargets
+                  ? { explicitTargets: input.peerDeliveryContext!.explicitTargets }
+                  : {}),
                 skipCoordinatorMention: input.authorKind === "coordinator" || isUserTaskComment,
                 excludeTaskOwnerFromPeerMentions: isUserTaskComment,
                 createdAt: now,

@@ -272,6 +272,10 @@ const make = Effect.gen(function* () {
   const random = yield* SecureRandom.SecureRandom;
   const digester = yield* Digest.Digest;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const localEnvironmentId = Option.isSome(serverEnvironmentOpt)
+    ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => undefined))
+    : undefined;
   const linksEnabled = serverSettings.getSettings.pipe(
     Effect.map((settings) => settings.linkedEnvironmentsEnabled),
     Effect.orElseSucceed(() => false),
@@ -374,6 +378,16 @@ const make = Effect.gen(function* () {
         });
       }
       const peerEnvironmentId = peerLink ? metadata.peer_environment_id : undefined;
+      if (
+        peerEnvironmentId !== undefined &&
+        localEnvironmentId !== undefined &&
+        peerEnvironmentId === localEnvironmentId
+      ) {
+        return yield* new AuthMcpRegistrationError({
+          error: "invalid_client_metadata",
+          error_description: "A peer link cannot register with this environment's own ID.",
+        });
+      }
       const clientId = yield* signClientId(name, redirectUris, peerLink, peerEnvironmentId);
       if (
         redirectUris.length > MAX_UNBOUNDED_CLIENT_ID_REDIRECT_URIS &&

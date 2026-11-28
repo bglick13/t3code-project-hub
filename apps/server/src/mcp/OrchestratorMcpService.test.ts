@@ -5595,6 +5595,165 @@ describe("OrchestratorMcpService thread lookup", () => {
     }),
   );
 
+  it.effect(
+    "sendToThread enforces abortIfSettled, verifies peerDelivery project binding, and ignores peerDelivery from non-linked callers",
+    () =>
+      Effect.gen(function* () {
+        const projectA = ProjectId.make("project:peer-send-a");
+        const projectB = ProjectId.make("project:peer-send-b");
+        const target = {
+          ...liveThreadShell(ThreadId.make("thread:peer-send-target")),
+          projectId: projectA,
+        };
+        const makeLinkedScope = (
+          peerDelivery: NonNullable<McpInvocationScope["client"]>["peerDelivery"],
+        ): McpInvocationScope => ({
+          ...client,
+          client: {
+            sessionId: "link-session-1",
+            label: "Hub A",
+            access: "full-access",
+            linked: true,
+            peerEnvironmentId: EnvironmentId.make("env-hub-a"),
+            peerDelivery,
+          },
+        });
+        const inputs: Array<ThreadManagementService.ThreadManagementSendInput> = [];
+        const sent = yield* Ref.make(0);
+
+        // 1. Linked peerDelivery with matching project stamps remote peer-delivery messageId & passes abortIfSettled.
+        const okSent = yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* mcp.sendToThread(
+            makeLinkedScope({
+              expectedProjectId: projectA,
+              postId: "post-123",
+              abortIfSettled: true,
+            }),
+            {
+              threadId: target.id,
+              message: "peer notice",
+              mode: "queue",
+            },
+          );
+        }).pipe(
+          Effect.provide(
+            service([target], sent, {
+              getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+              sendToThread: (input) => {
+                inputs.push(input);
+                return Effect.succeed({
+                  run: { id: RunId.make("run:peer-ok"), status: "queued" },
+                  delivery: "queued",
+                } as never);
+              },
+            }),
+          ),
+        );
+        assert.isTrue(okSent.messageId.startsWith("project-hub:remote-peer-mention-msg:"));
+        assert.equal(inputs[0]?.abortIfSettled, true);
+        assert.equal(inputs[0]?.messageId, okSent.messageId);
+
+        // 2. Linked peerDelivery with mismatched expectedProjectId is denied before dispatch.
+        const wrongProjectErr = yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* mcp
+            .sendToThread(
+              makeLinkedScope({
+                expectedProjectId: projectB,
+                postId: "post-wrong",
+                abortIfSettled: true,
+              }),
+              {
+                threadId: target.id,
+                message: "wrong project notice",
+                mode: "queue",
+              },
+            )
+            .pipe(Effect.flip);
+        }).pipe(
+          Effect.provide(
+            service([target], sent, {
+              getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+              sendToThread: () => Effect.die("must not dispatch to mismatched project"),
+            }),
+          ),
+        );
+        assert.equal(wrongProjectErr.code, "capability_denied");
+
+        // 3. Settled target with abortIfSettled: true fails with thread_not_sendable instead of reviving.
+        const settledErr = yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* mcp
+            .sendToThread(
+              makeLinkedScope({
+                expectedProjectId: projectA,
+                postId: "post-settled",
+                abortIfSettled: true,
+              }),
+              {
+                threadId: target.id,
+                message: "settled peer notice",
+                mode: "queue",
+              },
+            )
+            .pipe(Effect.flip);
+        }).pipe(
+          Effect.provide(
+            service([target], sent, {
+              getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+              sendToThread: () =>
+                Effect.fail(
+                  new ThreadManagementService.ThreadManagementThreadSettledError({
+                    threadId: target.id,
+                  }),
+                ),
+            }),
+          ),
+        );
+        assert.equal(settledErr.code, "thread_not_sendable");
+
+        // 4. Non-linked external client carrying peerDelivery metadata is ignored and gets a standard MCP messageId.
+        const nonLinkedSent = yield* Effect.gen(function* () {
+          const mcp = yield* OrchestratorMcpService.OrchestratorMcpService;
+          return yield* mcp.sendToThread(
+            {
+              ...client,
+              client: {
+                sessionId: "external-oauth",
+                label: "Outside Client",
+                access: "full-access",
+                linked: false,
+                peerDelivery: {
+                  expectedProjectId: projectA,
+                  postId: "post-forged",
+                  abortIfSettled: true,
+                },
+              },
+            },
+            {
+              threadId: target.id,
+              message: "forged peer notice",
+              mode: "queue",
+            },
+          );
+        }).pipe(
+          Effect.provide(
+            service([target], sent, {
+              getProjectThreadRecords: () => Effect.succeed(idleThreadProjection(target)),
+              sendToThread: () =>
+                Effect.succeed({
+                  run: { id: RunId.make("run:non-linked"), status: "queued" },
+                  delivery: "queued",
+                } as never),
+            }),
+          ),
+        );
+        assert.isFalse(nonLinkedSent.messageId.startsWith("project-hub:remote-peer-mention-msg:"));
+        assert.isTrue(nonLinkedSent.messageId.startsWith("message:mcp:"));
+      }),
+  );
+
   it.effect("refuses waiting without orchestration capability before reading the target", () =>
     Effect.gen(function* () {
       const sent = yield* Ref.make(0);

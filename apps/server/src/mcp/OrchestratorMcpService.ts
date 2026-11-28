@@ -116,6 +116,8 @@ import {
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import { placeholderThreadTitle } from "../orchestration-v2/placeholderThreadTitle.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ProjectInboxService from "../projectHub/ProjectInboxService.ts";
+import { remotePeerDeliveryMessageId } from "../projectHub/projectHubPeers.ts";
 import * as GitVcsDriver from "../vcs/GitVcsDriver.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import { userFacingDispatchErrorMessage } from "../orchestration-v2/UserFacingErrors.ts";
@@ -1397,6 +1399,7 @@ const make = Effect.gen(function* () {
     return selection;
   });
   const secretRequests = yield* SecretRequests.SecretRequests;
+  const projectInboxOpt = yield* Effect.serviceOption(ProjectInboxService.ProjectInboxService);
 
   const requireCapability = (scope: McpInvocationScope) =>
     scope.capabilities.has("orchestration")
@@ -3766,13 +3769,45 @@ const make = Effect.gen(function* () {
       yield* assertLiveCallerForOtherThread(scope, parent, target);
       yield* assertTargetWithinLimits(limits, target.thread);
 
+      const peerDelivery = scope.client?.linked === true ? scope.client.peerDelivery : undefined;
+      if (peerDelivery !== undefined) {
+        const projectMatches = target.thread.projectId === peerDelivery.expectedProjectId;
+        const delegationMatches =
+          peerDelivery.requireDelegatedFromPeer !== true ||
+          (scope.client?.peerEnvironmentId !== undefined &&
+            target.thread.delegatedFrom?.environmentId === scope.client.peerEnvironmentId);
+        if (!projectMatches || !delegationMatches) {
+          return yield* failure(
+            "capability_denied",
+            `Thread ${input.threadId} does not match expected project '${peerDelivery.expectedProjectId}' for this peer delivery.`,
+          );
+        }
+      }
+
       const mode = input.mode ?? "auto";
       const key = yield* requestKey(input.clientRequestId);
-      const messageId = stableOperationMessageId({
-        scope,
-        requestKey: key,
-        operation: "thread-send",
-      });
+      const messageId =
+        peerDelivery !== undefined && scope.client !== undefined
+          ? remotePeerDeliveryMessageId(scope.client.sessionId, input.threadId, peerDelivery.postId)
+          : stableOperationMessageId({
+              scope,
+              requestKey: key,
+              operation: "thread-send",
+            });
+      if (peerDelivery !== undefined && Option.isSome(projectInboxOpt)) {
+        // Record inbound remote peer-delivery provenance BEFORE dispatch so a fast-finishing turn
+        // is immediately recognized as peer-only and does not wake this environment's Coordinator.
+        yield* projectInboxOpt.value
+          .recordInboundRemotePeerDelivery({
+            projectId: target.thread.projectId,
+            workerThreadId: input.threadId,
+            messageId,
+            postId: peerDelivery.postId,
+            authorEnvironmentId: scope.client?.peerEnvironmentId ?? null,
+            authorThreadId: scope.client?.senderThread?.threadId ?? null,
+          })
+          .pipe(Effect.ignore);
+      }
       const result = yield* threadManagement
         .sendToThread({
           projectId: target.thread.projectId,
@@ -3791,6 +3826,7 @@ const make = Effect.gen(function* () {
           text: input.message,
           attachments: [],
           mode,
+          ...(peerDelivery?.abortIfSettled === true ? { abortIfSettled: true } : {}),
           ...(input.freshContext ? { freshContext: true } : {}),
           ...(input.outputSchema === undefined ? {} : { outputSchema: input.outputSchema }),
           createdBy: "agent",
@@ -3806,6 +3842,16 @@ const make = Effect.gen(function* () {
                 ),
           ),
         );
+      if (peerDelivery !== undefined && Option.isSome(projectInboxOpt)) {
+        yield* projectInboxOpt.value
+          .attachInboundRemotePeerDeliveryRun({
+            projectId: target.thread.projectId,
+            workerThreadId: input.threadId,
+            messageId,
+            runId: result.run.id,
+          })
+          .pipe(Effect.ignore);
+      }
       return {
         threadId: input.threadId,
         link: threadLinkFor(scope, input.threadId, target.thread.title),

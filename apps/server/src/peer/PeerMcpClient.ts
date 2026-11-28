@@ -51,6 +51,8 @@ export class PeerMcpClient extends Context.Service<
       readonly sender?: OrchestrationV2LinkedSender;
       /** Verified Coordinator provenance for cross-project Hub federation (`T3-Federation-Source`). */
       readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+      /** Project Hub peer-delivery provenance, sent as `T3-Peer-Delivery`. */
+      readonly peerDelivery?: McpInvocationContext.McpPeerDeliveryContext;
       readonly success: S;
     }) => Effect.Effect<S["Type"], OrchestratorMcpFailure>;
   }
@@ -228,6 +230,19 @@ const make = Effect.gen(function* () {
                 .map((part) => encodeURIComponent(part.toWellFormed()))
                 .join("/"),
             };
+      const peerDeliveryHeader =
+        input.peerDelivery === undefined
+          ? {}
+          : {
+              [McpInvocationContext.PEER_DELIVERY_HEADER]: [
+                input.peerDelivery.expectedProjectId,
+                input.peerDelivery.postId,
+                input.peerDelivery.abortIfSettled ? "1" : "0",
+                input.peerDelivery.requireDelegatedFromPeer === true ? "1" : "0",
+              ]
+                .map((part) => encodeURIComponent(part))
+                .join("/"),
+            };
       const sessionKey = `${input.environmentId} ${resolved.url}`;
       const callOnce = (sessionId: string) =>
         post(
@@ -243,6 +258,7 @@ const make = Effect.gen(function* () {
             ...limitHeader,
             ...senderHeader,
             ...federationSourceHeader,
+            ...peerDeliveryHeader,
             "mcp-session-id": sessionId,
             "mcp-protocol-version": PROTOCOL_VERSION,
           },

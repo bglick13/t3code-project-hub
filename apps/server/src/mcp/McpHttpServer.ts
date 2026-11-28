@@ -267,11 +267,23 @@ const withModeLimit = (
 
 const decodeSenderThread = Schema.decodeUnknownOption(OrchestrationV2LinkedSender);
 
-/** Records the thread a linked environment calls for; a malformed header only loses the name. */
+const invalidSenderThread = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_sender_thread",
+    message: "T3-Sender-Thread environmentId does not match the authenticated peer link.",
+  },
+  { status: 403, headers: { "cache-control": "no-store" } },
+);
+
+/**
+ * Records the thread a linked environment calls for, strictly bound to the authenticated peer
+ * link session's server-verified `peerEnvironmentId`. Returns undefined when the header claims
+ * a mismatched or local environmentId.
+ */
 const withSenderThread = (
   invocation: McpInvocationContext.McpInvocationScope,
   request: HttpServerRequest.HttpServerRequest,
-): McpInvocationContext.McpInvocationScope => {
+): McpInvocationContext.McpInvocationScope | undefined => {
   const header = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
   if (header === undefined || invocation.client?.linked !== true) return invocation;
   const [environmentId, threadId, title, ...rest] = header.trim().split("/");
@@ -289,14 +301,85 @@ const withSenderThread = (
     return invocation;
   }
   if (Option.isNone(decoded)) return invocation;
+  if (decoded.value.environmentId === invocation.environmentId) {
+    return undefined;
+  }
   const boundPeerEnvironmentId = invocation.client.peerEnvironmentId;
-  if (
-    boundPeerEnvironmentId !== undefined &&
-    decoded.value.environmentId !== boundPeerEnvironmentId
-  ) {
+  if (boundPeerEnvironmentId === undefined) {
+    // Legacy peer link session without a cryptographically bound peer environment ID: ignore
+    // caller-supplied sender identity rather than trusting an unverified environment ID.
     return invocation;
   }
-  return { ...invocation, client: { ...invocation.client, senderThread: decoded.value } };
+  if (decoded.value.environmentId !== boundPeerEnvironmentId) {
+    return undefined;
+  }
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      senderThread: {
+        ...decoded.value,
+        environmentId: boundPeerEnvironmentId,
+      },
+    },
+  };
+};
+
+const invalidPeerDelivery = HttpServerResponse.jsonUnsafe(
+  {
+    error: "invalid_peer_delivery",
+    message:
+      "T3-Peer-Delivery must be <expectedProjectId>/<postId>/<0|1>/<0|1> on an authenticated peer link.",
+  },
+  { status: 400, headers: { "cache-control": "no-store" } },
+);
+
+const decodePeerDelivery = Schema.decodeUnknownOption(
+  Schema.Struct({
+    expectedProjectId: ProjectId,
+    postId: Schema.String.check(Schema.isMinLength(1)),
+  }),
+);
+
+/** Records Project Hub peer-delivery provenance from an authenticated peer link; ignored otherwise. */
+const withPeerDelivery = (
+  invocation: McpInvocationContext.McpInvocationScope,
+  request: HttpServerRequest.HttpServerRequest,
+): McpInvocationContext.McpInvocationScope | undefined => {
+  const header = request.headers[McpInvocationContext.PEER_DELIVERY_HEADER];
+  if (header === undefined || invocation.client?.linked !== true) return invocation;
+  const [expectedProjectId, postId, abortFlag, delegatedFlag, ...rest] = header.trim().split("/");
+  if (
+    expectedProjectId === undefined ||
+    postId === undefined ||
+    (abortFlag !== "0" && abortFlag !== "1") ||
+    (delegatedFlag !== "0" && delegatedFlag !== "1") ||
+    rest.length > 0
+  ) {
+    return undefined;
+  }
+  let decoded: Option.Option<{ readonly expectedProjectId: ProjectId; readonly postId: string }>;
+  try {
+    decoded = decodePeerDelivery({
+      expectedProjectId: decodeURIComponent(expectedProjectId),
+      postId: decodeURIComponent(postId),
+    });
+  } catch {
+    return undefined;
+  }
+  if (Option.isNone(decoded)) return undefined;
+  return {
+    ...invocation,
+    client: {
+      ...invocation.client,
+      peerDelivery: {
+        expectedProjectId: decoded.value.expectedProjectId,
+        postId: decoded.value.postId,
+        abortIfSettled: abortFlag === "1",
+        ...(delegatedFlag === "1" ? { requireDelegatedFromPeer: true } : {}),
+      },
+    },
+  };
 };
 
 const decodeFederationSource = Schema.decodeUnknownOption(
@@ -502,7 +585,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         offerOAuth: Option.isSome(clients) && !looksLikeProviderToken(token),
       });
     }
-    const asked = withModeLimit(withSenderThread(invocation, request), request);
+    const withSender = withSenderThread(invocation, request);
+    if (withSender === undefined) {
+      return request.headers[McpInvocationContext.FEDERATION_SOURCE_HEADER] !== undefined
+        ? invalidFederationSource
+        : invalidSenderThread;
+    }
+    const withPeer = withPeerDelivery(withSender, request);
+    if (withPeer === undefined) return invalidPeerDelivery;
+    const asked = withModeLimit(withPeer, request);
     if (asked === undefined) return invalidModeLimit;
     const { linkedEnvironments, agentFeedback, workflows } = yield* settingsFlags;
     if (asked.client?.linked === true && !linkedEnvironments) return linkedEnvironmentsOff;
