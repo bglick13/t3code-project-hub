@@ -51,6 +51,34 @@ const makeIsolatedEnv = (
   return hubLayer.pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 };
 
+const canonicalStringifyForTest = (value: unknown): string => {
+  if (value === null) return "null";
+  if (typeof value === "boolean" || typeof value === "string") return JSON.stringify(value);
+  if (typeof value === "number") return Number.isFinite(value) ? JSON.stringify(value) : "null";
+  if (Array.isArray(value)) {
+    return `[${value
+      .map((item) =>
+        item === undefined || typeof item === "function" || typeof item === "symbol"
+          ? "null"
+          : canonicalStringifyForTest(item),
+      )
+      .join(",")}]`;
+  }
+  if (typeof value === "object") {
+    const record = value as Record<string, unknown>;
+    const entries: Array<string> = [];
+    for (const key of Object.keys(record).sort()) {
+      const entry = Object.getOwnPropertyDescriptor(record, key)?.value;
+      if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") {
+        continue;
+      }
+      entries.push(`${JSON.stringify(key)}:${canonicalStringifyForTest(entry)}`);
+    }
+    return `{${entries.join(",")}}`;
+  }
+  return "null";
+};
+
 const computeCanonicalEnvelopeSha256 = (envelope: {
   readonly formatVersion: number;
   readonly exportedAt: string;
@@ -59,21 +87,9 @@ const computeCanonicalEnvelopeSha256 = (envelope: {
 }) =>
   Effect.gen(function* () {
     const digester = yield* Digest.Digest;
-    const canonical = (value: unknown): unknown => {
-      if (Array.isArray(value)) return value.map(canonical);
-      if (value !== null && typeof value === "object") {
-        const out: Record<string, unknown> = {};
-        for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-          const v = (value as Record<string, unknown>)[key];
-          if (v !== undefined) out[key] = canonical(v);
-        }
-        return out;
-      }
-      return value;
-    };
     const digest = yield* digester.digest(
       Digest.sha256,
-      new TextEncoder().encode(encodeJson(canonical(envelope))),
+      new TextEncoder().encode(canonicalStringifyForTest(envelope)),
     );
     return Hex.encode(digest);
   });
@@ -568,10 +584,17 @@ it.effect(
         // Part A: Fail ONLY the staged rename (stagingDir -> targetDir) AFTER backup succeeded!
         let failStagingSwap = true;
         let failBackupRestore = false;
+        let lastWrittenImportState: string | null = null;
         const faultInjectedFsLayer = Layer.succeed(
           FileSystem.FileSystem,
           FileSystem.FileSystem.of({
             ...fs,
+            writeFileString: (targetPath, content, options) => {
+              if (targetPath.includes(".import-state-")) {
+                lastWrittenImportState = content;
+              }
+              return fs.writeFileString(targetPath, content, options);
+            },
             rename: (oldPath, newPath) => {
               if (
                 failStagingSwap &&
@@ -683,7 +706,47 @@ it.effect(
 
           const recoveryEntries = yield* fs.readDirectory(path.join(destRoot, "projects"));
           expect(recoveryEntries.some((entry) => entry.startsWith(".import-backup-"))).toBe(true);
-          expect(recoveryEntries.some((entry) => entry.startsWith(".import-state-"))).toBe(true);
+          const stateFileName = recoveryEntries.find((entry) => entry.startsWith(".import-state-"));
+          expect(stateFileName).toBeDefined();
+          const stateFileContent = yield* fs.readFileString(
+            path.join(destRoot, "projects", stateFileName!),
+          );
+          const parsedUncommittedState = JSON.parse(stateFileContent) as {
+            phase: string;
+            targetProjectId: string;
+            expectedUpdatedAt: string;
+            backupDir: string;
+            stagingDir: string;
+            targetDir: string;
+          };
+          expect(parsedUncommittedState.phase).toBe("pending_sql");
+          expect(parsedUncommittedState.targetProjectId).toBe(destProjectId);
+          expect(parsedUncommittedState.expectedUpdatedAt).toBeTruthy();
+
+          // Uncommitted SQLite row has old updated_at !== expectedUpdatedAt -> unambiguous rollback signal!
+          const preCommitConfig = yield* cfg.get(destProjectId);
+          expect(preCommitConfig?.updatedAt).not.toBe(parsedUncommittedState.expectedUpdatedAt);
+
+          // Manually restore backup and clean up marker, then run a successful overwrite import
+          // and verify committed hub_projects.updated_at === state.expectedUpdatedAt!
+          yield* fs.rename(parsedUncommittedState.backupDir, parsedUncommittedState.targetDir);
+          yield* fs.remove(path.join(destRoot, "projects", stateFileName!), { force: true });
+          failStagingSwap = false;
+          failBackupRestore = false;
+          lastWrittenImportState = null;
+
+          yield* transfer.importProjectHubBundle(destProjectId, bundle, { overwrite: true });
+          expect(lastWrittenImportState).not.toBeNull();
+          const parsedCommittedState = JSON.parse(lastWrittenImportState!) as {
+            phase: string;
+            expectedUpdatedAt: string;
+          };
+          expect(parsedCommittedState.phase).toBe("pending_sql");
+          const postCommitConfig = yield* cfg.get(destProjectId);
+          expect(postCommitConfig?.updatedAt).toBe(parsedCommittedState.expectedUpdatedAt);
+          expect(postCommitConfig?.updatedAt).not.toBe(preCommitConfig?.updatedAt);
+          const afterCommitEntries = yield* fs.readDirectory(path.join(destRoot, "projects"));
+          expect(afterCommitEntries.some((entry) => entry.startsWith(".import-"))).toBe(false);
         }).pipe(Effect.provide(buildFaultEnv()));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -739,7 +802,7 @@ it.effect(
 );
 
 it.effect(
-  "Finding 3: dynamically exports and imports optional Hub DB v3-v6 columns and hub_dream_runs, tolerating older destination schemas",
+  "Finding 3: dynamically exports and imports optional Hub DB v3-v6 columns and hub_dream_runs, failing closed on lossy downgrade unless allowLossyDowngrade is enabled",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -865,10 +928,33 @@ it.effect(
           expect(dreamRows).toEqual([{ id: "dream-run-1", summary: "Consolidated memory notes" }]);
         }).pipe(Effect.provide(makeIsolatedEnv(destV6Root)));
 
-        // 2. Import the same bundle into a stock v4 destination (without v3/v5/v6 additions) -> succeeds gracefully!
+        // 2a. Default import of a bundle containing v3/v5/v6 data into a stock v4 destination
+        //     MUST fail closed with ProjectHubValidationError listing the missing tables/columns!
         yield* Effect.gen(function* () {
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-          const summary = yield* transfer.importProjectHubBundle(destV4ProjectId, exportedBundle);
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          const defaultExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destV4ProjectId, exportedBundle),
+          );
+          const err = expectFailureError(defaultExit) as {
+            _tag?: string;
+            field?: string;
+            message?: string;
+          };
+          expect(err._tag).toBe("ProjectHubValidationError");
+          expect(err.field).toBe("schema");
+          expect(err.message).toContain("hub_dream_runs");
+          expect(err.message).toContain("hub_projects.rotation_config_json");
+          expect(err.message).toContain("hub_memory_revisions.summary");
+          expect(err.message).toContain("hub_memory_revisions.pinned");
+          expect(err.message).toContain("hub_tasks.target_environment_id");
+          expect(yield* fs.exists(db.projectDir(destV4ProjectId))).toBe(false);
+
+          // 2b. Explicit allowLossyDowngrade: true succeeds cleanly!
+          const summary = yield* transfer.importProjectHubBundle(destV4ProjectId, exportedBundle, {
+            allowLossyDowngrade: true,
+          });
           expect(summary.targetProjectId).toBe(destV4ProjectId);
           expect(summary.dreamRunCount).toBe(0);
         }).pipe(Effect.provide(makeIsolatedEnv(destV4Root)));
@@ -1070,6 +1156,65 @@ it.effect(
           expect(Exit.isFailure(pkCollisionExit)).toBe(true);
           expect(yield* fs.exists(db.projectDir(safeProjectId))).toBe(false);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+
+        // 9. Symlinked Hub root (<baseDir>/userdata/project-hub -> outsideDir) and symlinked stateDir
+        //    (<baseDir>/userdata -> outsideDir) MUST be rejected on both export AND import!
+        const symlinkHubBaseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-root-symlink-",
+        });
+        const symlinkHubStateDir = path.join(symlinkHubBaseDir, "userdata");
+        const symlinkHubRoot = path.join(symlinkHubStateDir, "project-hub");
+        yield* fs.makeDirectory(symlinkHubStateDir, { recursive: true });
+        yield* fs.symlink(outsideDir, symlinkHubRoot);
+
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const importSymlinkHubExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, validBundle),
+          );
+          expect((expectFailureError(importSymlinkHubExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubValidationError",
+          );
+          const exportSymlinkHubExit = yield* Effect.exit(
+            transfer.exportProjectHubBundle(sourceProjectId),
+          );
+          expect((expectFailureError(exportSymlinkHubExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubValidationError",
+          );
+        }).pipe(Effect.provide(makeIsolatedEnv(symlinkHubRoot)));
+
+        // Also test symlinked <baseDir>/userdata -> outsideStateTarget where project-hub inside it is a real dir.
+        const symlinkUserdataBaseDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-userdata-symlink-",
+        });
+        const outsideUserdataTarget = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-outside-userdata-",
+        });
+        yield* fs.makeDirectory(path.join(outsideUserdataTarget, "project-hub"), {
+          recursive: true,
+        });
+        yield* fs.symlink(outsideUserdataTarget, path.join(symlinkUserdataBaseDir, "userdata"));
+        const hubUnderSymlinkedUserdata = path.join(
+          symlinkUserdataBaseDir,
+          "userdata",
+          "project-hub",
+        );
+
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const importUserdataSymlinkExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, validBundle),
+          );
+          expect((expectFailureError(importUserdataSymlinkExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubValidationError",
+          );
+          const exportUserdataSymlinkExit = yield* Effect.exit(
+            transfer.exportProjectHubBundle(sourceProjectId),
+          );
+          expect((expectFailureError(exportUserdataSymlinkExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubValidationError",
+          );
+        }).pipe(Effect.provide(makeIsolatedEnv(hubUnderSymlinkedUserdata)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
@@ -1148,6 +1293,68 @@ it.effect(
           expect(reExportedVer?.byteSize).toBe(expectedBomBytes.byteLength);
           expect(reExportedVer?.content).toBe(bomContent);
           expect((yield* artifacts.list(destProjectId)).map((a) => a.slug)).toContain("bom-doc");
+
+          // Nested `"__proto__"` keys in JSON payloads MUST be covered by canonical digest tamper detection!
+          const protoPayload = JSON.parse(
+            '{"meta":{"__proto__":{"role":"original"},"ok":true}}',
+          ) as Record<string, unknown>;
+          const protoInboxEvent = {
+            id: "inbox-proto-1",
+            kind: "manual_wake" as const,
+            sourceType: "user" as const,
+            sourceId: null,
+            dedupeKey: null,
+            priority: 10,
+            payload: protoPayload,
+            status: "pending" as const,
+            coalescedIntoBatchId: null,
+            coordinatorRunId: null,
+            createdAt: "2026-11-27T00:00:00.000Z",
+            processedAt: null,
+          };
+          const protoBundlePayload = {
+            ...bundle.payload,
+            inboxEvents: [protoInboxEvent],
+          };
+          const protoBundleSha = yield* computeCanonicalEnvelopeSha256({
+            formatVersion: bundle.formatVersion,
+            exportedAt: bundle.exportedAt,
+            sourceProjectId: bundle.sourceProjectId,
+            payload: protoBundlePayload,
+          });
+          const validProtoBundle = {
+            ...bundle,
+            bundleSha256: protoBundleSha,
+            payload: protoBundlePayload,
+          };
+
+          // Tamper ONLY the value under the nested `"__proto__"` key while keeping bundleSha256 unchanged!
+          const tamperedProtoPayload = JSON.parse(
+            '{"meta":{"__proto__":{"role":"tampered"},"ok":true}}',
+          ) as Record<string, unknown>;
+          const tamperedProtoBundle = {
+            ...validProtoBundle,
+            payload: {
+              ...protoBundlePayload,
+              inboxEvents: [{ ...protoInboxEvent, payload: tamperedProtoPayload }],
+            },
+          };
+          const tamperedProtoExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, tamperedProtoBundle, {
+              overwrite: true,
+            }),
+          );
+          const tamperedProtoErr = expectFailureError(tamperedProtoExit) as {
+            _tag?: string;
+            field?: string;
+          };
+          expect(tamperedProtoErr._tag).toBe("ProjectHubValidationError");
+          expect(tamperedProtoErr.field).toBe("bundleSha256");
+
+          // Valid untouched bundle with nested `"__proto__"` key imports cleanly!
+          yield* transfer.importProjectHubBundle(destProjectId, validProtoBundle, {
+            overwrite: true,
+          });
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
@@ -1284,6 +1491,29 @@ it.effect(
         expect(Exit.isFailure(badBundleExit)).toBe(true);
         expect(yield* fs.exists(path.join(badDestHome, "userdata", "project-hub"))).toBe(false);
 
+        // 3b. Import rejects symlinked <baseDir>/userdata/project-hub BEFORE creating SQLite in target!
+        const symlinkCliHome = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-cli-symlink-",
+        });
+        const symlinkCliOutside = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-cli-outside-",
+        });
+        yield* fs.makeDirectory(path.join(symlinkCliHome, "userdata"), { recursive: true });
+        yield* fs.symlink(symlinkCliOutside, path.join(symlinkCliHome, "userdata", "project-hub"));
+        const symlinkCliExit = yield* Effect.exit(
+          runCli([
+            "project-hub",
+            "import",
+            destProjectId,
+            bundleFile,
+            "--base-dir",
+            symlinkCliHome,
+            "--json",
+          ]),
+        );
+        expect(Exit.isFailure(symlinkCliExit)).toBe(true);
+        expect(yield* fs.exists(path.join(symlinkCliOutside, "project-hub.sqlite"))).toBe(false);
+
         // 4. Valid import succeeds with explicit --base-dir.
         yield* runCli([
           "project-hub",
@@ -1415,8 +1645,9 @@ it.effect(
           expect(summary.coordinatorLaunchError).toContain("ThreadLaunchService is unavailable");
         }).pipe(Effect.provide(makeIsolatedEnv(destUnavailRoot)));
 
-        // 4. Config persist failure after thread launch -> reports persist_failed, keeps coordinatorThreadId=null,
-        //    and surfaces createdCoordinatorThreadId so caller knows which thread was created!
+        // 4. Config persist failure after thread launch -> reports persist_failed, keeps both
+        //    coordinatorThreadId and createdCoordinatorThreadId null, and records the unwired thread
+        //    only in unpersistedCoordinatorThreadId + coordinatorLaunchError!
         const persistFailLayer = Layer.effect(
           ProjectHubConfigService.ProjectHubConfigService,
           Effect.gen(function* () {
@@ -1451,9 +1682,11 @@ it.effect(
             createCoordinatorThread: true,
           });
           expect(summary.coordinatorThreadId).toBeNull();
-          expect(summary.createdCoordinatorThreadId).toBe(freshThreadId);
+          expect(summary.createdCoordinatorThreadId).toBeNull();
+          expect(summary.unpersistedCoordinatorThreadId).toBe(freshThreadId);
           expect(summary.coordinatorLaunchStatus).toBe("persist_failed");
           expect(summary.coordinatorLaunchError).toContain("persisting coordinatorThreadId");
+          expect(summary.coordinatorLaunchError).toContain(freshThreadId);
           expect((yield* config.get(destProjectId))?.coordinatorThreadId).toBeNull();
         }).pipe(Effect.provide(persistFailEnv));
       }),

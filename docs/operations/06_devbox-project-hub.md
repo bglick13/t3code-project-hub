@@ -38,21 +38,13 @@ Enable lingering once so the user manager keeps running with no SSH session open
 sudo loginctl enable-linger "$USER"
 ```
 
-Choose **one** of the two systemd setups below and use its unit name consistently in the cutover/upgrade commands:
+Choose **one** of the two systemd setups below based on whether you are running a local fork build or a published upstream release, and use its unit name consistently in the cutover/upgrade commands:
 
-### Option A (`t3code.service`, recommended with built CLI)
+### Option A (`t3code-project-hub.service`, required for local `fork/feat/project-hub` builds)
 
-Use T3 Code's built-in service manager, which writes `~/.config/systemd/user/t3code.service` with cgroup/OOM protection and wires Tailscale Serve or T3 Connect automatically:
+> **Why not `t3 service install` / `t3 up` for a local fork build?** T3 Code's built-in service manager (`service install` and `up`) downloads and pins a published release binary under `~/.t3/runtime/versions/<version>/t3` rather than running `~/.local/share/t3-fork/current-bin.mjs`. To run your source-built `fork/feat/project-hub` bundle persistently, create a direct systemd user unit pointing at `current-bin.mjs`.
 
-```sh
-node ~/.local/share/t3-fork/current-bin.mjs service install
-node ~/.local/share/t3-fork/current-bin.mjs service protect
-node ~/.local/share/t3-fork/current-bin.mjs up
-```
-
-### Option B (`t3code-project-hub.service`, direct source-built unit)
-
-Create `~/.config/systemd/user/t3code-project-hub.service` logging directly to `journald` (no pre-created log directory required). Enable remote reachability by EITHER passing `--tailscale-serve` (requires `tailscale` authenticated on the devbox) OR enabling T3 Connect (`t3 connect enable` after building with `.env`):
+Create `~/.config/systemd/user/t3code-project-hub.service` logging directly to `journald` (no pre-created log directory required). Enable remote reachability by EITHER passing `--tailscale-serve` (requires `tailscale` authenticated on the devbox) OR authorizing T3 Connect with `node ~/.local/share/t3-fork/current-bin.mjs connect link --base-dir ~/.t3` (after building with `.env`):
 
 ```ini
 [Unit]
@@ -87,7 +79,15 @@ SyslogIdentifier=t3code-project-hub
 WantedBy=default.target
 ```
 
-(If using T3 Connect instead of Tailscale Serve, remove `T3CODE_TAILSCALE_SERVE=true` and `--tailscale-serve`, run `node ~/.local/share/t3-fork/current-bin.mjs connect enable` once, and keep `--host 127.0.0.1` or `--host 0.0.0.0` as desired.)
+If using T3 Connect instead of Tailscale Serve:
+
+1. Remove `Environment=T3CODE_TAILSCALE_SERVE=true` and `--tailscale-serve` from the unit file (and use `--host 127.0.0.1` if you do not want direct LAN/tailnet listening).
+2. Authorize the environment once without installing the pinned upstream service:
+   ```sh
+   node ~/.local/share/t3-fork/current-bin.mjs connect link --base-dir ~/.t3
+   ```
+   (Use `connect status --base-dir ~/.t3` to inspect reachability and `connect unlink --base-dir ~/.t3` to disable T3 Connect.)
+3. Start or restart `t3code-project-hub.service` so the fork server brings up the managed tunnel.
 
 Enable and start the unit, and view logs via `journalctl`:
 
@@ -96,6 +96,16 @@ systemctl --user daemon-reload
 systemctl --user enable --now t3code-project-hub.service
 systemctl --user status t3code-project-hub.service
 journalctl --user -u t3code-project-hub.service -f
+```
+
+### Option B (`t3code.service`, upstream / published release builds only)
+
+Once Project Hub is shipped in an official published T3 Code release (not a local `fork/feat/project-hub` build), you can use T3 Code's built-in service manager, which installs a pinned release runtime under `~/.t3/runtime/versions/`, writes `~/.config/systemd/user/t3code.service` with cgroup/OOM protection, and configures T3 Connect or LAN/tailnet access via `t3 up`:
+
+```sh
+t3 service install
+t3 service protect
+t3 up
 ```
 
 ## 3. Migrate Project Hub state from Mac to Devbox (single-active cutover)
@@ -124,7 +134,7 @@ Keep the Mac project's Project Hub disabled (or keep the Mac Coordinator stopped
 
 ### Step B — Stop Devbox server, back up, and import
 
-On the devbox, set `UNIT` to match whichever unit you installed (`t3code.service` for Option A or `t3code-project-hub.service` for Option B):
+On the devbox, set `UNIT` to match whichever unit you installed (`t3code-project-hub.service` for Option A fork builds, or `t3code.service` for Option B published releases):
 
 ```sh
 UNIT=t3code-project-hub.service # or: UNIT=t3code.service
@@ -137,13 +147,15 @@ node ~/.local/share/t3-fork/current-bin.mjs project add /path/to/repo --base-dir
 # 2. REQUIRED: Stop the devbox service cleanly before backup & import
 systemctl --user stop "$UNIT"
 
-# 3. Back up any existing devbox project-hub directory (DB + projects/ files; leaves statev2.sqlite untouched)
+# 3. Back up any existing devbox project-hub directory while stopped (DB + projects/ files; leaves statev2.sqlite untouched)
 if [ -d ~/.t3/userdata/project-hub ]; then
   cp -a ~/.t3/userdata/project-hub ~/.t3/userdata/project-hub.bak-$(date +%Y%m%d%H%M%S)
 fi
 
 # 4. Import the bundle (requires explicit --base-dir <dir> or --allow-default-base-dir)
 #    Resets coordinatorThreadId to null, claimed task leases to ready, and processing inbox rows to pending.
+#    Fails closed if the destination DB schema lacks tables/columns needed by non-empty bundle data
+#    (pass --allow-lossy-downgrade only if you explicitly accept dropping newer-schema fields).
 node ~/.local/share/t3-fork/current-bin.mjs project-hub import <DEVBOX_PROJECT_ID> /tmp/t3code-hub-bundle.json --base-dir ~/.t3
 
 # 5. Start the devbox service and remove the temporary bundle
@@ -151,7 +163,17 @@ systemctl --user start "$UNIT"
 rm -f /tmp/t3code-hub-bundle.json
 ```
 
-Pass `--overwrite` to `project-hub import` only when intentionally replacing an existing Project Hub on the destination project (both DB row and on-disk directory are checked). If a crash interrupts a swap, inspect `~/.t3/userdata/project-hub/projects/.import-state-*.json` and restore the recorded `.import-backup-*` directory back to the project directory before starting the service.
+Pass `--overwrite` to `project-hub import` only when intentionally replacing an existing Project Hub on the destination project (both DB row and on-disk directory are checked).
+
+**Unambiguous crash recovery:** If a hard crash (`SIGKILL` / power loss) interrupts an import while the service is stopped, inspect `~/.t3/userdata/project-hub/projects/.import-state-*.json` (`phase: "pending_sql"`, `targetProjectId`, `expectedUpdatedAt`, `targetDir`, `backupDir`, `stagingDir`) and query SQLite before restarting `"$UNIT"`:
+
+```sh
+sqlite3 ~/.t3/userdata/project-hub/project-hub.sqlite \
+  "SELECT updated_at FROM hub_projects WHERE project_id = '<DEVBOX_PROJECT_ID>';"
+```
+
+- If `updated_at` **equals** `expectedUpdatedAt`: SQLite committed the import. Keep `targetDir` and delete `backupDir`, `stagingDir`, and the `.import-state-*.json` file.
+- If `updated_at` **does not equal** `expectedUpdatedAt` (or no row exists): SQLite rolled back. Remove any partial `targetDir`, restore `backupDir -> targetDir` (if `backupDir` exists), and delete `stagingDir` and the `.import-state-*.json` file.
 
 ### Step C — Create the Devbox Coordinator thread
 
@@ -161,16 +183,16 @@ After starting the service, open the devbox project's **Project Hub** tab from t
 
 Because `~/.t3/userdata/statev2.sqlite`, `environment-id`, and `secrets/` are never altered by Project Hub:
 
-1. **Upgrade:**
-   - Stop the service first (`systemctl --user stop "$UNIT"`) so SQLite WAL frames flush cleanly, then capture the entire `~/.t3/userdata/project-hub/` directory (both `project-hub.sqlite` and `projects/` files):
+1. **Upgrade (offline consistent backup required):**
+   - **Stop the service first** (`systemctl --user stop "$UNIT"`) before taking the backup so SQLite (`project-hub.sqlite` + WAL/SHM) and `projects/` files are captured at the exact same consistent point in time (do not copy `projects/` separately while the server is running):
      ```sh
+     UNIT=t3code-project-hub.service
      BACKUP_DIR="$HOME/.t3/userdata/project-hub.bak-$(date +%Y%m%d%H%M%S)"
      systemctl --user stop "$UNIT"
      cp -a ~/.t3/userdata/project-hub "$BACKUP_DIR"
      ```
-     (If you must take a live SQLite snapshot before stopping, use `sqlite3 ~/.t3/userdata/project-hub/project-hub.sqlite ".backup '$BACKUP_DIR/project-hub.sqlite'"` together with `cp -a ~/.t3/userdata/project-hub/projects "$BACKUP_DIR/projects"`, never a raw `cp` of only `project-hub.sqlite` while running in WAL mode.)
    - Fetch and build the new `fork/feat/project-hub` commit, repoint `~/.local/share/t3-fork/current-bin.mjs`, and run `systemctl --user start "$UNIT"`.
-2. **Rollback:** repoint `~/.local/share/t3-fork/current-bin.mjs` to the previous build (or reinstall official `t3` Nightly) and restart `"$UNIT"`. Same-host upgrades and rollbacks preserve the Devbox's `environment-id`, Tailscale/T3 Connect pairing, and `t3code-peer-link` sessions with zero re-pairing. (Note: migrating _initially_ from laptop to a newly provisioned Devbox pairs your Mac/iPhone clients to the new Devbox environment identity once via `t3 pair`.)
+2. **Rollback:** stop `"$UNIT"`, repoint `~/.local/share/t3-fork/current-bin.mjs` to the previous build (or switch back to a published upstream `t3` release), restore `"$BACKUP_DIR"` if needed, and start `"$UNIT"`. Same-host upgrades and rollbacks preserve the Devbox's `environment-id`, Tailscale/T3 Connect pairing, and `t3code-peer-link` sessions with zero re-pairing. (Note: migrating _initially_ from laptop to a newly provisioned Devbox pairs your Mac/iPhone clients to the new Devbox environment identity once via `t3 pair`.)
 
 ## 5. Laptop-closed continuity verification
 

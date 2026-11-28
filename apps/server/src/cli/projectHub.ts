@@ -28,6 +28,13 @@ const overwriteFlag = Flag.Boolean("overwrite").pipe(
   Flag.withDefault(false),
 );
 
+const allowLossyDowngradeFlag = Flag.Boolean("allow-lossy-downgrade").pipe(
+  Flag.withDescription(
+    "Allow importing into an older destination Project Hub schema by dropping tables/columns absent on the destination DB.",
+  ),
+  Flag.withDefault(false),
+);
+
 const preserveCoordinatorThreadFlag = Flag.Boolean("preserve-coordinator-thread").pipe(
   Flag.withDescription(
     "Keep the source coordinatorThreadId instead of resetting it to null on import.",
@@ -123,8 +130,14 @@ const listCommand = Command.make("list", {
     Effect.fn("cli.projectHub.list")(function* (flags) {
       yield* withOptionalQuietLogs(
         Effect.gen(function* () {
-          const { hubRootDir, hubDbPath } = yield* resolveHubPaths(flags.baseDir);
+          const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(
+            flags.baseDir,
+          );
           const fs = yield* FileSystem.FileSystem;
+          const [, , TransferModule] = yield* loadTransferModules();
+          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir).pipe(
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
 
           if (!(yield* fs.exists(hubDbPath))) {
             if (flags.json) {
@@ -188,8 +201,14 @@ const exportCommand = Command.make("export", {
     Effect.fn("cli.projectHub.export")(function* (flags) {
       yield* withOptionalQuietLogs(
         Effect.gen(function* () {
-          const { hubRootDir, hubDbPath } = yield* resolveHubPaths(flags.baseDir);
+          const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(
+            flags.baseDir,
+          );
           const fs = yield* FileSystem.FileSystem;
+          const [, , TransferModule] = yield* loadTransferModules();
+          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir).pipe(
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
 
           if (!(yield* fs.exists(hubDbPath))) {
             return yield* failCliUserError(`No Project Hub database found at ${hubDbPath}.`);
@@ -260,6 +279,7 @@ const importCommand = Command.make("import", {
   ...projectLocationFlags,
   json: jsonFlag,
   overwrite: overwriteFlag,
+  allowLossyDowngrade: allowLossyDowngradeFlag,
   preserveCoordinatorThread: preserveCoordinatorThreadFlag,
   allowDefaultBaseDir: allowDefaultBaseDirFlag,
   projectId: Argument.String("projectId").pipe(
@@ -276,19 +296,24 @@ const importCommand = Command.make("import", {
     Effect.fn("cli.projectHub.import")(function* (flags) {
       yield* withOptionalQuietLogs(
         Effect.gen(function* () {
-          const { hubRootDir, hasExplicitBaseDirFlag } = yield* resolveHubPaths(flags.baseDir);
+          const { baseDir, stateDir, hubRootDir, hasExplicitBaseDirFlag } = yield* resolveHubPaths(
+            flags.baseDir,
+          );
           if (!hasExplicitBaseDirFlag && !flags.allowDefaultBaseDir) {
             return yield* failCliUserError(
               "Refusing to mutate the default T3 Code home without explicit confirmation. Pass --base-dir <dir> to target a specific T3 Code home, or pass --allow-default-base-dir to import into the default home (stop the destination server first).",
             );
           }
 
-          // Validate bundle schema, envelope SHA-256, and per-file checksums BEFORE touching any
-          // destination directory or opening SQLite.
+          // Validate bundle schema, envelope SHA-256, per-file checksums, and Hub root symlink
+          // containment BEFORE touching any destination directory or opening SQLite.
           const expandedInFile = yield* expandHomePath(flags.inFile);
           const [, , TransferModule] = yield* loadTransferModules();
           const validated = yield* TransferModule.validateProjectHubBundleFile(expandedInFile).pipe(
             Effect.provide(NodeCrypto.layer),
+            Effect.catch((error) => failCliUserError(error.message)),
+          );
+          yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir).pipe(
             Effect.catch((error) => failCliUserError(error.message)),
           );
 
@@ -302,6 +327,7 @@ const importCommand = Command.make("import", {
               validated.bundle,
               {
                 overwrite: flags.overwrite,
+                allowLossyDowngrade: flags.allowLossyDowngrade,
                 preserveCoordinatorThreadId: flags.preserveCoordinatorThread,
               },
             );
