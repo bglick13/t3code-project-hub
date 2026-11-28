@@ -12,8 +12,10 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  TextGenerationError,
   ThreadId,
 } from "@t3tools/contracts";
+import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Cause from "effect/Cause";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
@@ -80,6 +82,9 @@ vi.mock("node:fs/promises", async (importOriginal) => {
 
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 const encodeProjectHubSnapshot = Schema.encodeSync(ProjectHubSnapshot);
+const decodeDreamConsolidationReply = Schema.decodeEffect(
+  Schema.fromJsonString(ProjectDreamService.DreamConsolidationOutputSchema),
+);
 
 const makeTestEnv = (
   suffix: string,
@@ -5475,6 +5480,260 @@ it.effect(
           expect(removeEvents).toEqual(["remove:start", "remove:resolved", "mutex:acquired"]);
           expect(yield* nodeFs.exists(orphanFilePath)).toBe(false);
         }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+const assertOpenAiStrictJsonSchema = (node: unknown, path = "$"): void => {
+  expect(node).toBeTypeOf("object");
+  expect(node).not.toBeNull();
+  const schema = node as Record<string, unknown>;
+
+  if (schema.type === "object" || schema.properties !== undefined) {
+    expect(schema.additionalProperties, `${path}.additionalProperties`).toBe(false);
+    expect(schema.properties, `${path}.properties`).toBeTypeOf("object");
+    const propertyKeys = Object.keys(schema.properties as Record<string, unknown>);
+    expect(Array.isArray(schema.required), `${path}.required must be an array`).toBe(true);
+    expect([...(schema.required as ReadonlyArray<string>)].toSorted(), `${path}.required`).toEqual(
+      [...propertyKeys].toSorted(),
+    );
+    for (const [key, propSchema] of Object.entries(schema.properties as Record<string, unknown>)) {
+      assertOpenAiStrictJsonSchema(propSchema, `${path}.properties.${key}`);
+    }
+  }
+
+  if (schema.items !== undefined) {
+    assertOpenAiStrictJsonSchema(schema.items, `${path}.items`);
+  }
+
+  if (Array.isArray(schema.anyOf)) {
+    for (let i = 0; i < schema.anyOf.length; i += 1) {
+      assertOpenAiStrictJsonSchema(schema.anyOf[i], `${path}.anyOf[${i}]`);
+    }
+  }
+
+  if (schema.$defs !== undefined && typeof schema.$defs === "object" && schema.$defs !== null) {
+    for (const [defName, defSchema] of Object.entries(schema.$defs as Record<string, unknown>)) {
+      assertOpenAiStrictJsonSchema(defSchema, `${path}.$defs.${defName}`);
+    }
+  }
+};
+
+it("Friction #8: DreamConsolidationOutputSchema produces an OpenAI/Codex strict-compatible JSON Schema", () => {
+  const jsonSchema = toJsonSchemaObject(ProjectDreamService.DreamConsolidationOutputSchema) as {
+    readonly type: string;
+    readonly additionalProperties: boolean;
+    readonly required: ReadonlyArray<string>;
+    readonly properties: {
+      readonly updates: {
+        readonly items: {
+          readonly additionalProperties: boolean;
+          readonly required: ReadonlyArray<string>;
+          readonly properties: {
+            readonly summary: unknown;
+            readonly reason: unknown;
+          };
+        };
+      };
+    };
+  };
+
+  assertOpenAiStrictJsonSchema(jsonSchema);
+  expect(jsonSchema.type).toBe("object");
+  expect(jsonSchema.required).toEqual(["summary", "updates"]);
+  expect(jsonSchema.properties.updates.items.required).toEqual([
+    "relPath",
+    "content",
+    "summary",
+    "reason",
+  ]);
+  expect(jsonSchema.properties.updates.items.properties.summary).toEqual({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
+  expect(jsonSchema.properties.updates.items.properties.reason).toEqual({
+    anyOf: [{ type: "string" }, { type: "null" }],
+  });
+});
+
+it.effect(
+  "Friction #8: null summary/reason updates decode cleanly and preserve existing file summary without writing 'null'",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-null-fields-",
+        });
+        const configuredSelection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-sol",
+        };
+        const rawLlmJson = JSON.stringify({
+          summary: "Consolidated with nullable metadata fields",
+          updates: [
+            {
+              relPath: "decisions.md",
+              content:
+                "# Architectural & Product Decisions\n\n- Keep strict JSON Schema outputs.\n",
+              summary: null,
+              reason: null,
+            },
+          ],
+        });
+
+        const capturedPrompts: Array<string> = [];
+        const mockTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: ((request) =>
+            Effect.gen(function* () {
+              expect(request.outputSchema).toBe(ProjectDreamService.DreamConsolidationOutputSchema);
+              capturedPrompts.push(request.prompt);
+              return yield* decodeDreamConsolidationReply(rawLlmJson).pipe(Effect.orDie);
+            })) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockTextGeneration),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          const projectId = ProjectId.make("proj-dream-null-fields");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "decisions.md",
+            content: "# Decisions\n\n- Initial decision.\n",
+            summary: "Authoritative architectural decisions log",
+            actorKind: "user",
+          });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: configuredSelection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          const run = yield* hub.triggerDream({ projectId });
+          expect(run.status).toBe("completed");
+          expect(run.changedPaths).toEqual(["decisions.md"]);
+          expect(capturedPrompts[0]).toContain('"summary": string | null');
+          expect(capturedPrompts[0]).toContain('"reason": string | null');
+
+          const decisionsAfter = yield* memory.read(projectId, "decisions.md");
+          expect(decisionsAfter.content).toContain("Keep strict JSON Schema outputs.");
+          expect(decisionsAfter.summary).toBe("Authoritative architectural decisions log");
+          expect(decisionsAfter.summary).not.toBe("null");
+
+          const history = yield* memory.history(projectId, "decisions.md");
+          expect(history[0]?.reason).toBe(`Dream consolidation (${run.id})`);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Friction #8: failed Dream run preserves underlying TextGenerationError detail in hub_dream_runs.error_message",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-error-detail-",
+        });
+        const configuredSelection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-sol",
+        };
+        const providerDetail =
+          "Codex CLI command failed: Invalid schema for response_format: 'required' must include every key in properties";
+
+        const mockTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: (() =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generatePrContent",
+                detail: `${String.fromCharCode(27)}[31m${providerDetail}${String.fromCharCode(27)}[0m\n  extra context`,
+              }),
+            )) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockTextGeneration),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          const projectId = ProjectId.make("proj-dream-error-detail");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: configuredSelection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          const run = yield* hub.triggerDream({ projectId });
+          expect(run.status).toBe("failed");
+          expect(run.errorMessage).toBe(`dream.executor.llm: ${providerDetail} extra context`);
+
+          const listed = yield* dreams.listRuns(projectId);
+          expect(listed[0]?.errorMessage).toBe(run.errorMessage);
+        }).pipe(Effect.provide(stack));
+
+        // Also verify overly long provider diagnostics are sanitized and capped at 500 chars.
+        const longDetail = `Codex CLI failed: ${"x".repeat(700)}`;
+        const rootDirLong = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-error-cap-",
+        });
+        const mockLongError = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: (() =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generatePrContent",
+                detail: longDetail,
+              }),
+            )) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+        const stackLong = ProjectHubLayer.layerTest(rootDirLong).pipe(
+          Layer.provide(mockLongError),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const projectId = ProjectId.make("proj-dream-error-cap");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: configuredSelection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          const run = yield* hub.triggerDream({ projectId });
+          expect(run.status).toBe("failed");
+          expect(run.errorMessage).not.toBeNull();
+          expect(run.errorMessage!.startsWith("dream.executor.llm: Codex CLI failed:")).toBe(true);
+          expect(run.errorMessage!.endsWith("...")).toBe(true);
+          expect(run.errorMessage!.length).toBeLessThanOrEqual(500);
+        }).pipe(Effect.provide(stackLong));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
