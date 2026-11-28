@@ -12,6 +12,7 @@ import {
   inspectGitRemotes,
   isUpstreamRepositoryUrl,
   parseGitHubRepoSlug,
+  parseGitUrlRewriteRules,
   runCommandCapture,
   runGitCapture,
   SENSITIVE_CHECK_ENV_VARS,
@@ -22,6 +23,7 @@ import {
   buildAtomicForkPushArgs,
   inspectForkTargetTip,
   parseBehindAheadCounts,
+  parseGitWorktreeList,
   parseLsRemoteRefOid,
   parseSyncUpstreamArgs,
   planSyncCommands,
@@ -1023,6 +1025,301 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           forkFetchBare,
         ])).stdout.trim();
         assert.equal(fetchBareAfter, fetchBareBefore);
+      }),
+  );
+
+  it.effect(
+    "rejects url.*.pushInsteadOf and url.*.insteadOf rules that match the approved push URL",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-url-rewrite-" });
+
+        assert.deepStrictEqual(
+          parseGitUrlRewriteRules(
+            "url.https://github.com/pingdotgg/t3code.git.pushinsteadof\nhttps://github.com/bglick13/t3code-project-hub.git\0url.https://github.com/pingdotgg/t3code.git.insteadof\nhttps://github.com/bglick13/\0",
+          ),
+          [
+            {
+              kind: "pushInsteadOf",
+              base: "https://github.com/pingdotgg/t3code.git",
+              prefix: "https://github.com/bglick13/t3code-project-hub.git",
+            },
+            {
+              kind: "insteadOf",
+              base: "https://github.com/pingdotgg/t3code.git",
+              prefix: "https://github.com/bglick13/",
+            },
+          ],
+        );
+
+        const inspectionErrorReport = evaluateRemoteSafety({
+          upstreamRemote: "origin",
+          upstreamFetchUrl: "https://github.com/pingdotgg/t3code.git",
+          upstreamPushUrls: ["DISABLED"],
+          upstreamExplicitPushUrls: ["DISABLED"],
+          forkRemote: "fork",
+          forkPushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
+          requireForkRemote: true,
+          urlRewriteInspectionError: "simulated config parse failure",
+        });
+        assert.equal(inspectionErrorReport.ok, false);
+        assert.match(inspectionErrorReport.errors[0]!, /simulated config parse failure/);
+
+        const repoDir = path.join(sandbox, "repo");
+        yield* fs.makeDirectory(repoDir, { recursive: true });
+        const git = (args: ReadonlyArray<string>, cwd = repoDir) =>
+          runGitCapture(cwd, args).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                assert.equal(result.exitCode, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+              }),
+            ),
+          );
+
+        yield* git(["init", "-b", "main"]);
+        yield* git(["remote", "add", "origin", "https://github.com/pingdotgg/t3code.git"]);
+        yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* git(["remote", "add", "fork", "https://github.com/bglick13/t3code-project-hub.git"]);
+        yield* git([
+          "remote",
+          "set-url",
+          "--push",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        // 1) Explicit remote.fork.pushurl bypasses pushInsteadOf during `remote get-url --push`,
+        //    but `git push <pushUrl>` would re-apply pushInsteadOf -> guard MUST fail closed!
+        yield* git([
+          "config",
+          "url.https://github.com/pingdotgg/t3code.git.pushInsteadOf",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+        const pushInsteadOfInspected = yield* inspectGitRemotes(repoDir, "origin", "fork");
+        assert.deepStrictEqual(pushInsteadOfInspected.forkPushUrls, [
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+        const pushInsteadOfReport = evaluateRemoteSafety({
+          upstreamRemote: "origin",
+          upstreamFetchUrl: pushInsteadOfInspected.upstreamFetchUrl,
+          upstreamPushUrls: pushInsteadOfInspected.upstreamPushUrls,
+          upstreamExplicitPushUrls: pushInsteadOfInspected.upstreamExplicitPushUrls,
+          originPushUrls: pushInsteadOfInspected.originPushUrls,
+          originExplicitPushUrls: pushInsteadOfInspected.originExplicitPushUrls,
+          forkRemote: "fork",
+          forkPushUrls: pushInsteadOfInspected.forkPushUrls,
+          requireForkRemote: true,
+          urlRewriteRules: pushInsteadOfInspected.urlRewriteRules,
+        });
+        assert.equal(pushInsteadOfReport.ok, false);
+        assert.match(pushInsteadOfReport.errors[0]!, /pushInsteadOf/);
+        assert.match(pushInsteadOfReport.errors[0]!, /pingdotgg\/t3code/);
+
+        yield* git([
+          "config",
+          "--unset-all",
+          "url.https://github.com/pingdotgg/t3code.git.pushInsteadOf",
+        ]);
+
+        // 2) Chained insteadOf: remote.fork.url rewrites once to the approved fork URL in `remote get-url`,
+        //    then passing that literal URL to `git ls-remote` / `git push` would trigger a second rewrite to upstream!
+        yield* git(["config", "--unset-all", "remote.fork.pushurl"]);
+        yield* git(["remote", "set-url", "fork", "fork-alias:"]);
+        yield* git([
+          "config",
+          "url.https://github.com/bglick13/t3code-project-hub.git.insteadOf",
+          "fork-alias:",
+        ]);
+        yield* git([
+          "config",
+          "url.https://github.com/pingdotgg/t3code.git.insteadOf",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+        const insteadOfInspected = yield* inspectGitRemotes(repoDir, "origin", "fork");
+        assert.deepStrictEqual(insteadOfInspected.forkPushUrls, [
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+        const insteadOfReport = evaluateRemoteSafety({
+          upstreamRemote: "origin",
+          upstreamFetchUrl: insteadOfInspected.upstreamFetchUrl,
+          upstreamPushUrls: insteadOfInspected.upstreamPushUrls,
+          upstreamExplicitPushUrls: insteadOfInspected.upstreamExplicitPushUrls,
+          originPushUrls: insteadOfInspected.originPushUrls,
+          originExplicitPushUrls: insteadOfInspected.originExplicitPushUrls,
+          forkRemote: "fork",
+          forkPushUrls: insteadOfInspected.forkPushUrls,
+          requireForkRemote: true,
+          urlRewriteRules: insteadOfInspected.urlRewriteRules,
+        });
+        assert.equal(insteadOfReport.ok, false);
+        assert.match(insteadOfReport.errors[0]!, /insteadOf/);
+        assert.match(insteadOfReport.errors[0]!, /pingdotgg\/t3code/);
+
+        // 3) End-to-end runSyncUpstream --push refuses before touching main or pushing when pushInsteadOf redirects fork pushurl
+        const originBare = path.join(sandbox, "origin.git");
+        const forkBare = path.join(sandbox, "fork.git");
+        const e2eRepo = path.join(sandbox, "e2e-repo");
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", originBare]);
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", forkBare]);
+        yield* runGitCapture(sandbox, ["init", "-b", "main", e2eRepo]);
+        yield* git(["config", "user.name", "Test User"], e2eRepo);
+        yield* git(["config", "user.email", "test@example.com"], e2eRepo);
+        yield* fs.writeFileString(path.join(e2eRepo, "a.txt"), "a\n");
+        yield* git(["add", "a.txt"], e2eRepo);
+        yield* git(["commit", "-m", "initial"], e2eRepo);
+        yield* git(["remote", "add", "origin", originBare], e2eRepo);
+        yield* git(["push", "origin", "main"], e2eRepo);
+        yield* git(["remote", "set-url", "--push", "origin", "DISABLED"], e2eRepo);
+        yield* git(["remote", "add", "fork", forkBare], e2eRepo);
+        yield* git(["remote", "set-url", "--push", "fork", forkBare], e2eRepo);
+        yield* git(["push", forkBare, "main"], e2eRepo);
+        yield* git(["checkout", "-b", "feat/project-hub"], e2eRepo);
+        yield* fs.writeFileString(path.join(e2eRepo, "hub.txt"), "hub\n");
+        yield* git(["add", "hub.txt"], e2eRepo);
+        yield* git(["commit", "-m", "hub"], e2eRepo);
+        yield* git(["push", forkBare, "feat/project-hub"], e2eRepo);
+        yield* git(["fetch", "origin"], e2eRepo);
+        yield* git(["config", `url.${originBare}.pushInsteadOf`, forkBare], e2eRepo);
+
+        const pushBlocked = yield* runSyncUpstream(
+          {
+            dryRun: false,
+            push: true,
+            runChecks: false,
+            fetchUpstream: false,
+            forceInstall: false,
+            branch: "feat/project-hub",
+            mainBranch: "main",
+            upstreamRemote: "origin",
+            upstreamBranch: "main",
+            forkRemote: "fork",
+          },
+          e2eRepo,
+          { approvedForkPushUrls: [forkBare] },
+        );
+        assert.equal(pushBlocked, false);
+        const originRefsAfter = (yield* runGitCapture(e2eRepo, [
+          "ls-remote",
+          "--heads",
+          originBare,
+          "refs/heads/feat/project-hub",
+        ])).stdout.trim();
+        assert.equal(originRefsAfter, "");
+      }),
+  );
+
+  it.effect(
+    "preserves trailing spaces in worktree paths via --porcelain -z and fails closed on uninspectable worktrees",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-wt-z-" });
+
+        // NUL-delimited parser preserves exact trailing spaces in worktree paths
+        const parsed = parseGitWorktreeList(
+          "worktree /tmp/repo\0HEAD 0123456789abcdef0123456789abcdef01234567\0branch refs/heads/main\0\0worktree /tmp/rebase-wt \0HEAD 0123456789abcdef0123456789abcdef01234567\0detached\0\0",
+        );
+        assert.deepStrictEqual(parsed, [
+          { path: "/tmp/repo", branch: "refs/heads/main", bare: false },
+          { path: "/tmp/rebase-wt ", branch: undefined, bare: false },
+        ]);
+
+        const originBare = path.join(sandbox, "origin.git");
+        const repoDir = path.join(sandbox, "repo");
+        const trailingSpaceWtDir = path.join(sandbox, "rebase-wt ");
+
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", originBare]);
+        yield* runGitCapture(sandbox, ["init", "-b", "main", repoDir]);
+
+        const git = (args: ReadonlyArray<string>, cwd = repoDir) =>
+          runGitCapture(cwd, args).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                assert.equal(result.exitCode, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+              }),
+            ),
+          );
+
+        yield* git(["config", "user.name", "Test User"]);
+        yield* git(["config", "user.email", "test@example.com"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "base\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "base"]);
+        yield* git(["remote", "add", "origin", originBare]);
+        yield* git(["push", "origin", "main"]);
+        yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
+
+        yield* git(["checkout", "-b", "feat/project-hub"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "hub\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "hub"]);
+
+        yield* git(["checkout", "main"]);
+        yield* git(["checkout", "-b", "conflict-base"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "conflict\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "conflict"]);
+        yield* git(["checkout", "main"]);
+        yield* git(["fetch", "origin"]);
+
+        // 1) Linked worktree whose path ends with a trailing space, paused mid-rebase on feat/project-hub
+        yield* git(["worktree", "add", trailingSpaceWtDir, "feat/project-hub"]);
+        const pausedRebase = yield* runGitCapture(trailingSpaceWtDir, ["rebase", "conflict-base"]);
+        assert.notEqual(pausedRebase.exitCode, 0);
+
+        const trailingSpacePreflight = yield* validateLiveSyncPreflight(repoDir, {
+          branch: "feat/project-hub",
+          mainBranch: "main",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+        });
+        assert.equal(trailingSpacePreflight.ok, false);
+        assert.match(trailingSpacePreflight.errors[0]!, /paused in a rebase in another worktree/);
+
+        yield* git(["rebase", "--abort"], trailingSpaceWtDir);
+        yield* git(["worktree", "remove", "--force", trailingSpaceWtDir]);
+
+        // 2) Linked worktree whose `.git` file is corrupted (rev-parse --git-dir fails) -> MUST fail closed!
+        const brokenWtDir = path.join(sandbox, "broken-wt");
+        yield* git(["worktree", "add", "--detach", brokenWtDir, "main"]);
+        yield* fs.writeFileString(
+          path.join(brokenWtDir, ".git"),
+          "gitdir: /nonexistent/broken/gitdir\n",
+        );
+        const brokenPreflight = yield* validateLiveSyncPreflight(repoDir, {
+          branch: "feat/project-hub",
+          mainBranch: "main",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+        });
+        assert.equal(brokenPreflight.ok, false);
+        assert.match(
+          brokenPreflight.errors[0]!,
+          /Failed to inspect git metadata for linked worktree/,
+        );
+
+        // 3) Missing linked worktree directory on disk -> MUST also fail closed instead of silently skipping!
+        yield* fs.remove(brokenWtDir, { recursive: true, force: true });
+        const missingWtPreflight = yield* validateLiveSyncPreflight(repoDir, {
+          branch: "feat/project-hub",
+          mainBranch: "main",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+        });
+        assert.equal(missingWtPreflight.ok, false);
+        assert.match(missingWtPreflight.errors[0]!, /Cannot inspect linked worktree/);
+
+        yield* git(["worktree", "prune"]);
+        const cleanPreflight = yield* validateLiveSyncPreflight(repoDir, {
+          branch: "feat/project-hub",
+          mainBranch: "main",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+        });
+        assert.equal(cleanPreflight.ok, true);
       }),
   );
 });
