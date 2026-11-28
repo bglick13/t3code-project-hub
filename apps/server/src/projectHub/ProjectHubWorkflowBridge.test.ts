@@ -5,6 +5,7 @@ import { ProjectId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ClusterWorkflowEngine, SingleRunner } from "effect/cluster";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -1272,6 +1273,111 @@ it.effect(
         yield* Effect.yieldNow;
         assert.equal(yield* Queue.size(wakeQueue), 1);
         yield* Fiber.interrupt(wakeFiber);
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "concurrent artifact publish rollback removes only its own blob and preserves the committed version",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-wf-concurrent-art-" });
+      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+      const projectId = ProjectId.make("proj-wf-concurrent-art");
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        yield* config.upsert({ projectId, enabled: true });
+
+        const v1 = yield* artifacts.publish({
+          projectId,
+          slug: "concurrent-report",
+          title: "Concurrent Report",
+          kind: "markdown",
+          content: "# Version 1",
+        });
+        assert.equal(v1.version.version, 1);
+
+        const [firstExit, secondExit] = yield* Effect.all(
+          [
+            Effect.exit(
+              artifacts.publish({
+                projectId,
+                slug: "concurrent-report",
+                title: "Concurrent Report",
+                kind: "markdown",
+                content: "# Version 2 Winner",
+              }),
+            ),
+            Effect.exit(
+              artifacts.publish({
+                projectId,
+                slug: "concurrent-report",
+                title: "Concurrent Report",
+                kind: "markdown",
+                content: "# Version 2 Loser",
+              }),
+            ),
+          ],
+          { concurrency: "unbounded" },
+        );
+
+        const successes = [firstExit, secondExit].filter(Exit.isSuccess);
+        const failures = [firstExit, secondExit].filter(Exit.isFailure);
+        assert.isAtLeast(successes.length, 1);
+        if (failures.length > 0) {
+          const winner = successes[0]!.value;
+          assert.equal(winner.version.version, 2);
+          const readBack = yield* artifacts.read(projectId, "concurrent-report", 2);
+          assert.equal(readBack.content, winner.content);
+        }
+
+        // Also deterministically force a second v2 publish to roll back after v2 is committed
+        // and verify rollback removes only the failed attempt's blob.
+        const current = yield* artifacts.read(projectId, "concurrent-report");
+        const nextExpectedVersion = current.version.version + 1;
+        const committed = yield* artifacts.publish({
+          projectId,
+          slug: "concurrent-report",
+          title: "Concurrent Report",
+          kind: "markdown",
+          content: `# Committed v${nextExpectedVersion}`,
+        });
+        assert.equal(committed.version.version, nextExpectedVersion);
+
+        const rollbackExit = yield* Effect.exit(
+          artifacts.publish({
+            projectId,
+            slug: "concurrent-report",
+            title: "Concurrent Report",
+            kind: "markdown",
+            content: "# Rolled back attempt",
+            onInTransaction: () =>
+              Effect.fail(
+                new ProjectHubStorageError({
+                  operation: "test.forcedRollback",
+                  cause: new Error("rollback"),
+                }),
+              ),
+          }),
+        );
+        assert.isTrue(Exit.isFailure(rollbackExit));
+
+        const rereadCommitted = yield* artifacts.read(
+          projectId,
+          "concurrent-report",
+          nextExpectedVersion,
+        );
+        assert.equal(rereadCommitted.content, `# Committed v${nextExpectedVersion}`);
+
+        const artifactDir = path.join(db.artifactsDir(projectId), v1.artifact.id);
+        const filesOnDisk = yield* fs.readDirectory(artifactDir);
+        const versionsInDb = yield* artifacts.history(projectId, "concurrent-report");
+        assert.equal(filesOnDisk.length, versionsInDb.length);
       }).pipe(Effect.provide(hubLayer));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

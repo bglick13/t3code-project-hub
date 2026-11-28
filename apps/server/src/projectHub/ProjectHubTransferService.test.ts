@@ -196,7 +196,10 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       mimeType: "image/png",
       content: "placeholder",
     });
-    const imageBlobPath = path.join(db.artifactsDir(projectId), `${imageArt.artifact.id}/v1.bin`);
+    const imageBlobPath = path.join(
+      db.artifactsDir(projectId),
+      `${imageArt.artifact.id}/v1-${imageArt.version.id}.bin`,
+    );
     yield* fs.writeFile(imageBlobPath, pngBytes);
     const pngSha256 = Hex.encode(yield* digester.digest(Digest.sha256, pngBytes));
     yield* db.sql`
@@ -478,7 +481,7 @@ it.effect(
 
           const destImagePath = path.join(
             db.artifactsDir(destProjectId),
-            `${exported.seeded.imageArt.artifact.id}/v1.bin`,
+            `${exported.seeded.imageArt.artifact.id}/v1-${exported.seeded.imageArt.version.id}.bin`,
           );
           const destImageBytes = yield* fs.readFile(destImagePath);
           expect(Array.from(destImageBytes)).toEqual(Array.from(exported.seeded.pngBytes));
@@ -953,7 +956,7 @@ it.effect(
           yield* fs.writeFile(memPath, origMem);
           const artPath = path.join(
             db.artifactsDir(sourceProjectId),
-            `${seeded.specV1.artifact.id}/v1.md`,
+            `${seeded.specV1.artifact.id}/v1-${seeded.specV1.version.id}.md`,
           );
           yield* fs.writeFileString(artPath, "TAMPERED ARTIFACT BLOB");
 
@@ -1404,7 +1407,7 @@ it.effect(
         const expectedBomBytes = new Uint8Array(Buffer.from(bomContent, "utf8"));
         expect(Array.from(expectedBomBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
 
-        const { bundle, bomArtifactId } = yield* Effect.gen(function* () {
+        const { bundle, bomArtifactId, bomVersionId } = yield* Effect.gen(function* () {
           const hub = yield* ProjectHubService.ProjectHubService;
           const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
           yield* hub.enable({
@@ -1420,7 +1423,11 @@ it.effect(
             content: bomContent,
           });
           const exported = yield* hub.exportBundle(sourceProjectId);
-          return { bundle: exported, bomArtifactId: published.artifact.id };
+          return {
+            bundle: exported,
+            bomArtifactId: published.artifact.id,
+            bomVersionId: published.version.id,
+          };
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
         yield* Effect.gen(function* () {
@@ -1450,7 +1457,7 @@ it.effect(
           yield* transfer.importProjectHubBundle(destProjectId, bundle);
           const importedBlobPath = path.join(
             db.artifactsDir(destProjectId),
-            `${bomArtifactId}/v1.md`,
+            `${bomArtifactId}/v1-${bomVersionId}.md`,
           );
           const diskBytes = yield* fs.readFile(importedBlobPath);
           expect(Array.from(diskBytes)).toEqual(Array.from(expectedBomBytes));
