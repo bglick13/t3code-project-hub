@@ -1,5 +1,6 @@
 import { EnvironmentId, ProjectId, ThreadId, type ProjectHubSnapshot } from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import "../../index.css";
@@ -88,6 +89,8 @@ function makeSnapshot(): ProjectHubSnapshot {
   const now = "2026-11-27T20:00:00.000Z";
   const channelId = "chan-general";
   const longUrl = `https://example.com/${"very-long-segment-".repeat(12)}end`;
+  const longTaskTitle = `RenderMarkdownInBoard_${"UnbrokenTitleSegment".repeat(5)}`;
+  const longAuthorLabel = `CoordinatorAgent_${"UnbrokenAuthorLabel".repeat(4)}`;
   return {
     projectId: PROJECT_ID,
     config: {
@@ -96,6 +99,7 @@ function makeSnapshot(): ProjectHubSnapshot {
       goal: "Ship markdown rendering",
       coordinatorThreadId: null,
       coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
       attentionPolicy: { mode: "balanced", digestIntervalMinutes: 30 },
       dreamConfig: {
         enabled: false,
@@ -123,9 +127,13 @@ function makeSnapshot(): ProjectHubSnapshot {
         projectId: PROJECT_ID,
         channelId,
         seq: 108,
-        title: "Render Markdown in Board",
+        title: longTaskTitle,
         description: [
           "Render **bold summary** with `ChatMarkdown` and [Docs](https://example.com/docs).",
+          "",
+          "# Compact section heading",
+          "",
+          "## Compact subheading",
           "",
           "- First bullet item",
           `- See worker [Fix markdown worker](t3-thread://v2/${ENV_ID}/${THREAD_ID})`,
@@ -161,12 +169,20 @@ function makeSnapshot(): ProjectHubSnapshot {
         taskId: "task-md-1",
         authorKind: "coordinator",
         authorThreadId: null,
-        authorLabel: "Coordinator",
+        authorLabel: longAuthorLabel,
         kind: "status",
         body: [
           "Update with **strong text**, `inline_code`, and [Release Notes](https://example.com/notes).",
           "",
           "- Check [Fix markdown worker](t3-thread://v2/env-board/worker-thread-42)",
+          "",
+          "| Surface | TargetColumnAlpha | TargetColumnBeta | TargetColumnGamma | FinalColumnMarker |",
+          "| --- | --- | --- | --- | --- |",
+          "| BoardRail | WideValueTokenAlpha001 | WideValueTokenBeta002 | WideValueTokenGamma003 | ReachableTailCell |",
+          "",
+          "```ts",
+          `export const boardDiscussionLongLine = "${"rail_code_segment_".repeat(12)}end";`,
+          "```",
           "",
           longUrl,
         ].join("\n"),
@@ -184,9 +200,10 @@ function makeSnapshot(): ProjectHubSnapshot {
   };
 }
 
-it("renders Markdown formatting and clickable thread links in board tasks and posts without overflow", async () => {
+it("renders compact Markdown, navigates clicked thread links, wraps long headers, and keeps wide blocks scrollable", async () => {
+  await page.viewport(1200, 800);
   const container = document.createElement("div");
-  container.className = "flex h-[720px] w-[960px] flex-col";
+  container.className = "flex h-[720px] w-[1080px] flex-col";
   await using screen = await render(
     <ProjectHubBoardTab
       environmentId={ENV_ID}
@@ -232,6 +249,47 @@ it("renders Markdown formatting and clickable thread links in board tasks and po
   expect(taskThreadLink).not.toBeNull();
   expect(taskThreadLink!.textContent).toContain("Fix markdown worker");
 
+  // Compact board Markdown rules win over unlayered chat-markdown defaults.
+  const taskHeading = taskCard!.querySelector<HTMLElement>(".project-hub-board-markdown h1");
+  const taskSubheading = taskCard!.querySelector<HTMLElement>(".project-hub-board-markdown h2");
+  expect(taskHeading).not.toBeNull();
+  expect(taskSubheading).not.toBeNull();
+  const headingStyle = getComputedStyle(taskHeading!);
+  expect(Number.parseFloat(headingStyle.fontSize)).toBeLessThanOrEqual(14);
+  expect(Number.parseFloat(headingStyle.marginTop)).toBeLessThanOrEqual(8.5);
+  expect(Number.parseFloat(getComputedStyle(taskSubheading!).fontSize)).toBeLessThanOrEqual(12);
+
+  const taskFirstParagraph = taskCard!.querySelector<HTMLElement>(".project-hub-board-markdown p");
+  expect(taskFirstParagraph).not.toBeNull();
+  const paragraphStyle = getComputedStyle(taskFirstParagraph!);
+  expect(Number.parseFloat(paragraphStyle.marginTop)).toBe(0);
+  expect(Number.parseFloat(paragraphStyle.marginBottom)).toBeLessThanOrEqual(6.5);
+
+  // Cards do not apply card-wide overflow-hidden; long unbroken headers wrap cleanly without clipping.
+  expect(getComputedStyle(taskCard!).overflowX).toBe("visible");
+  expect(getComputedStyle(postCard!).overflowX).toBe("visible");
+
+  const taskTitleEl = [...taskCard!.querySelectorAll<HTMLElement>("span")].find((el) =>
+    el.textContent?.startsWith("RenderMarkdownInBoard_"),
+  );
+  const postAuthorEl = [...postCard!.querySelectorAll<HTMLElement>("span")].find((el) =>
+    el.textContent?.startsWith("CoordinatorAgent_"),
+  );
+  expect(taskTitleEl).not.toBeNull();
+  expect(postAuthorEl).not.toBeNull();
+  expect(taskTitleEl!.getBoundingClientRect().right).toBeLessThanOrEqual(
+    taskCard!.getBoundingClientRect().right + 1,
+  );
+  expect(taskTitleEl!.getBoundingClientRect().height).toBeGreaterThan(
+    Number.parseFloat(getComputedStyle(taskTitleEl!).lineHeight) * 1.5,
+  );
+  expect(postAuthorEl!.getBoundingClientRect().right).toBeLessThanOrEqual(
+    postCard!.getBoundingClientRect().right + 1,
+  );
+  expect(postAuthorEl!.getBoundingClientRect().height).toBeGreaterThan(
+    Number.parseFloat(getComputedStyle(postAuthorEl!).lineHeight) * 1.5,
+  );
+
   // Board post body renders Markdown HTML and clickable thread links instead of raw syntax.
   const postStrongs = [...postCard!.querySelectorAll("strong")].map((el) => el.textContent);
   expect(postStrongs).toContain("strong text");
@@ -255,7 +313,54 @@ it("renders Markdown formatting and clickable thread links in board tasks and po
   expect(postThreadLink).not.toBeNull();
   expect(postThreadLink!.textContent).toContain("Fix markdown worker");
 
-  // Cards and board container do not overflow horizontally with code blocks or long URLs.
+  // Cards stay contained inside the split columns while wide tables and code blocks scroll horizontally.
   expect(taskCard!.scrollWidth).toBeLessThanOrEqual(taskCard!.clientWidth);
   expect(postCard!.scrollWidth).toBeLessThanOrEqual(postCard!.clientWidth);
+  expect(postCard!.getBoundingClientRect().width).toBeLessThan(480);
+
+  const postTable = postCard!.querySelector<HTMLTableElement>(".project-hub-board-markdown table");
+  expect(postTable).not.toBeNull();
+  expect(Number.parseFloat(getComputedStyle(postTable!).fontSize)).toBeLessThanOrEqual(12);
+
+  const tableViewport = postCard!.querySelector<HTMLElement>(
+    '.chat-markdown-table-container [data-slot="scroll-area-viewport"]',
+  );
+  expect(tableViewport).not.toBeNull();
+  expect(tableViewport!.scrollWidth).toBeGreaterThan(tableViewport!.clientWidth);
+  tableViewport!.scrollLeft = tableViewport!.scrollWidth;
+  expect(tableViewport!.scrollLeft).toBeGreaterThan(0);
+
+  const tailCell = [...postTable!.querySelectorAll<HTMLElement>("td")].find(
+    (cell) => cell.textContent?.trim() === "ReachableTailCell",
+  );
+  expect(tailCell).not.toBeNull();
+  expect(tailCell!.getBoundingClientRect().right).toBeLessThanOrEqual(
+    tableViewport!.getBoundingClientRect().right + 1,
+  );
+
+  const postCodeBlock = postCard!.querySelector<HTMLElement>(".chat-markdown-codeblock");
+  expect(postCodeBlock).not.toBeNull();
+  if (postCodeBlock!.getAttribute("data-wrap") === "true") {
+    const disableWrapButton = postCodeBlock!.querySelector<HTMLButtonElement>(
+      'button[aria-label="Disable line wrap"]',
+    );
+    expect(disableWrapButton).not.toBeNull();
+    await userEvent.click(disableWrapButton!);
+  }
+  await vi.waitFor(() => {
+    const postCodePre = postCodeBlock!.querySelector<HTMLElement>("pre");
+    expect(postCodePre).not.toBeNull();
+    expect(postCodePre!.scrollWidth).toBeGreaterThan(postCodePre!.clientWidth);
+  });
+  const postCodePre = postCodeBlock!.querySelector<HTMLElement>("pre")!;
+  postCodePre.scrollLeft = postCodePre.scrollWidth;
+  expect(postCodePre.scrollLeft).toBeGreaterThan(0);
+  expect(postCard!.scrollWidth).toBeLessThanOrEqual(postCard!.clientWidth);
+
+  // Clicking a rendered t3-thread:// link navigates to the target thread route.
+  expect(screen.router?.state.location.pathname).toBe("/");
+  await userEvent.click(postThreadLink!);
+  await vi.waitFor(() =>
+    expect(screen.router?.state.location.pathname).toBe(`/${ENV_ID}/${THREAD_ID}`),
+  );
 });
