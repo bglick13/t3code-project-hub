@@ -273,6 +273,9 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           "~/.t3",
           "~/.t3/userdata",
           "~/.t3/userdata/nested",
+          "~/.t3/..staging",
+          "~/.t3/..staging/userdata",
+          path.join(liveT3, "..staging", "userdata"),
           liveT3,
           liveUserdata,
           symlinkToLive,
@@ -287,13 +290,18 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           assert.match(result.errors[0]!, /must never point to live/);
         }
 
-        const safeIsolated = path.join(sandbox, "isolated-staging");
-        const okResult = yield* validateStagingBaseDir(safeIsolated, {
-          cwd: sandbox,
-          homeDir: fakeHome,
-        });
-        assert.equal(okResult.ok, true);
-        assert.deepStrictEqual(okResult.errors, []);
+        for (const safeCandidate of [
+          path.join(sandbox, "isolated-staging"),
+          "~/.t3-staging",
+          path.join(fakeHome, ".t3-staging"),
+        ]) {
+          const okResult = yield* validateStagingBaseDir(safeCandidate, {
+            cwd: sandbox,
+            homeDir: fakeHome,
+          });
+          assert.equal(okResult.ok, true, `expected ${safeCandidate} to be allowed`);
+          assert.deepStrictEqual(okResult.errors, []);
+        }
 
         // Safe-looking base directory whose `userdata` entry symlinks to live ~/.t3/userdata MUST be rejected
         const poisonedBase = path.join(sandbox, "safe-looking-base");

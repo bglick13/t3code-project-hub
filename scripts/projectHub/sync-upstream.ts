@@ -245,23 +245,33 @@ export function parseLsRemoteRefOid(stdout: string, expectedRef: string): string
   return undefined;
 }
 
-export function parseGitWorktreeList(
-  stdout: string,
-): ReadonlyArray<{ readonly path: string; readonly branch: string | undefined }> {
-  const entries: Array<{ path: string; branch: string | undefined }> = [];
+function stripTrailingNewline(value: string): string {
+  return value.replace(/\r?\n$/u, "");
+}
+
+export interface GitWorktreeEntry {
+  readonly path: string;
+  readonly branch: string | undefined;
+  readonly bare: boolean;
+}
+
+export function parseGitWorktreeList(stdout: string): ReadonlyArray<GitWorktreeEntry> {
+  const entries: Array<GitWorktreeEntry> = [];
   let currentPath: string | undefined;
   let currentBranch: string | undefined;
+  let currentBare = false;
 
   const flush = () => {
     if (currentPath !== undefined) {
-      entries.push({ path: currentPath, branch: currentBranch });
+      entries.push({ path: currentPath, branch: currentBranch, bare: currentBare });
     }
     currentPath = undefined;
     currentBranch = undefined;
+    currentBare = false;
   };
 
-  for (const rawLine of stdout.split(/\r?\n/u)) {
-    const line = rawLine.trimEnd();
+  const lines = stdout.includes("\0") ? stdout.split("\0") : stdout.split(/\r?\n/u);
+  for (const line of lines) {
     if (line.length === 0) {
       flush();
       continue;
@@ -273,6 +283,10 @@ export function parseGitWorktreeList(
     }
     if (line.startsWith("branch ")) {
       currentBranch = line.slice("branch ".length);
+      continue;
+    }
+    if (line === "bare") {
+      currentBare = true;
     }
   }
   flush();
@@ -436,11 +450,12 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
     const errors: Array<string> = [];
 
     const gitDirResult = yield* runGitCapture(repoRoot, ["rev-parse", "--git-dir"]);
-    if (gitDirResult.exitCode !== 0 || !gitDirResult.stdout.trim()) {
+    const rawGitDir = stripTrailingNewline(gitDirResult.stdout);
+    if (gitDirResult.exitCode !== 0 || rawGitDir.length === 0) {
       errors.push(gitDirResult.stderr.trim() || "Failed to locate git metadata directory.");
       return { ok: false, errors } satisfies LiveSyncPreflightReport;
     }
-    const gitDir = path.resolve(repoRoot, gitDirResult.stdout.trim());
+    const gitDir = path.resolve(repoRoot, rawGitDir);
 
     for (const marker of IN_PROGRESS_GIT_MARKERS) {
       if (yield* fs.exists(path.join(gitDir, marker))) {
@@ -488,19 +503,20 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
     const [topLevelResult, worktreeListResult] = yield* Effect.all(
       [
         runGitCapture(repoRoot, ["rev-parse", "--show-toplevel"]),
-        runGitCapture(repoRoot, ["worktree", "list", "--porcelain"]),
+        runGitCapture(repoRoot, ["worktree", "list", "--porcelain", "-z"]),
       ],
       { concurrency: 2 },
     );
 
-    if (topLevelResult.exitCode !== 0 || !topLevelResult.stdout.trim()) {
+    const rawTopLevel = stripTrailingNewline(topLevelResult.stdout);
+    if (topLevelResult.exitCode !== 0 || rawTopLevel.length === 0) {
       errors.push(topLevelResult.stderr.trim() || "Failed to resolve current worktree root.");
     } else if (worktreeListResult.exitCode !== 0) {
       errors.push(worktreeListResult.stderr.trim() || "Failed to inspect linked git worktrees.");
     } else {
       const currentTop = yield* fs
-        .realPath(topLevelResult.stdout.trim())
-        .pipe(Effect.orElseSucceed(() => path.resolve(topLevelResult.stdout.trim())));
+        .realPath(rawTopLevel)
+        .pipe(Effect.orElseSucceed(() => path.resolve(rawTopLevel)));
       const worktrees = parseGitWorktreeList(worktreeListResult.stdout);
       for (const worktree of worktrees) {
         const worktreeRealPath = yield* fs
@@ -519,18 +535,42 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
           );
           continue;
         }
-        // A worktree paused mid-rebase appears detached in `worktree list --porcelain`,
+        if (worktree.bare) continue;
+        // A worktree paused mid-rebase appears detached in `worktree list --porcelain -z`,
         // but Git still locks the rebasing branch via `<gitdir>/rebase-{merge,apply}/head-name`.
-        if (!(yield* fs.exists(worktree.path))) continue;
-        const wtGitDirResult = yield* runGitCapture(worktree.path, ["rev-parse", "--git-dir"]);
-        if (wtGitDirResult.exitCode !== 0 || !wtGitDirResult.stdout.trim()) continue;
-        const wtGitDir = path.resolve(worktree.path, wtGitDirResult.stdout.trim());
+        if (!(yield* fs.exists(worktree.path))) {
+          errors.push(
+            `Cannot inspect linked worktree (${worktree.path}): directory does not exist (run \`git worktree prune\` if it was removed) so active rebase state cannot be verified.`,
+          );
+          continue;
+        }
+        const wtGitDirResult = yield* runGitCapture(worktree.path, ["rev-parse", "--git-dir"]).pipe(
+          Effect.catch((cause) =>
+            Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
+          ),
+        );
+        const rawWtGitDir = stripTrailingNewline(wtGitDirResult.stdout);
+        if (wtGitDirResult.exitCode !== 0 || rawWtGitDir.length === 0) {
+          errors.push(
+            `Failed to inspect git metadata for linked worktree (${worktree.path}): ${wtGitDirResult.stderr.trim() || `git rev-parse --git-dir exited ${wtGitDirResult.exitCode}`}. Resolve or prune the worktree before running sync-upstream.`,
+          );
+          continue;
+        }
+        const wtGitDir = path.resolve(worktree.path, rawWtGitDir);
         for (const rebaseDir of ["rebase-merge", "rebase-apply"] as const) {
           const headNamePath = path.join(wtGitDir, rebaseDir, "head-name");
           if (!(yield* fs.exists(headNamePath))) continue;
-          const headName = (yield* fs
-            .readFileString(headNamePath)
-            .pipe(Effect.orElseSucceed(() => ""))).trim();
+          const headNameRead = yield* fs.readFileString(headNamePath).pipe(
+            Effect.map((content) => ({ ok: true as const, value: content.trim() })),
+            Effect.catch((cause) => Effect.succeed({ ok: false as const, error: String(cause) })),
+          );
+          if (!headNameRead.ok) {
+            errors.push(
+              `Failed to read rebase state (${headNamePath}) in linked worktree (${worktree.path}): ${headNameRead.error}`,
+            );
+            continue;
+          }
+          const headName = headNameRead.value;
           if (headName === branchFullRef) {
             errors.push(
               `Target branch "${options.branch}" is currently paused in a rebase in another worktree (${worktree.path}). Finish or abort that rebase before running sync-upstream.`,
@@ -830,6 +870,10 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     forkPushUrls: remotes.forkPushUrls,
     requireForkRemote: options.push,
     requireSingleForkPushUrl: options.push,
+    urlRewriteRules: remotes.urlRewriteRules,
+    ...(remotes.urlRewriteInspectionError
+      ? { urlRewriteInspectionError: remotes.urlRewriteInspectionError }
+      : {}),
     ...(overrides?.approvedForkPushUrls
       ? { approvedForkPushUrls: overrides.approvedForkPushUrls }
       : {}),

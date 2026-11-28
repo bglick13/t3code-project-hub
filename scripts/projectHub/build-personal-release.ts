@@ -515,7 +515,9 @@ function isSameOrSubpath(
   const normalizedCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
   const normalizedRoot = caseInsensitive ? forbiddenRoot.toLowerCase() : forbiddenRoot;
   const relative = pathApi.relative(normalizedRoot, normalizedCandidate);
-  return relative === "" || (!relative.startsWith("..") && !pathApi.isAbsolute(relative));
+  const isOutside =
+    relative === ".." || relative.startsWith(`..${pathApi.sep}`) || pathApi.isAbsolute(relative);
+  return !isOutside;
 }
 
 export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseDir")(function* (
@@ -761,6 +763,10 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
       forkRemote: options.forkRemote,
       forkPushUrls: remotes.forkPushUrls,
       requireForkRemote: true,
+      urlRewriteRules: remotes.urlRewriteRules,
+      ...(remotes.urlRewriteInspectionError
+        ? { urlRewriteInspectionError: remotes.urlRewriteInspectionError }
+        : {}),
       ...(overrides?.approvedForkPushUrls
         ? { approvedForkPushUrls: overrides.approvedForkPushUrls }
         : {}),

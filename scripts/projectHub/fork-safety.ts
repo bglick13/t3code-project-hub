@@ -34,6 +34,12 @@ export interface PlannedCommand {
   readonly unsetEnv?: ReadonlyArray<string>;
 }
 
+export interface GitUrlRewriteRule {
+  readonly kind: "insteadOf" | "pushInsteadOf";
+  readonly base: string;
+  readonly prefix: string;
+}
+
 export interface RemoteSafetyInput {
   readonly upstreamRemote: string;
   readonly upstreamFetchUrl: string | undefined;
@@ -47,6 +53,8 @@ export interface RemoteSafetyInput {
   readonly requireSingleForkPushUrl?: boolean;
   readonly approvedForkRepo?: string;
   readonly approvedForkPushUrls?: ReadonlyArray<string>;
+  readonly urlRewriteRules?: ReadonlyArray<GitUrlRewriteRule>;
+  readonly urlRewriteInspectionError?: string;
 }
 
 export interface RemoteSafetyReport {
@@ -62,6 +70,8 @@ export interface InspectedGitRemotes {
   readonly originPushUrls: ReadonlyArray<string>;
   readonly originExplicitPushUrls: ReadonlyArray<string>;
   readonly forkPushUrls: ReadonlyArray<string>;
+  readonly urlRewriteRules: ReadonlyArray<GitUrlRewriteRule>;
+  readonly urlRewriteInspectionError?: string;
 }
 
 export interface CommandResult {
@@ -168,6 +178,33 @@ export function isApprovedForkUrl(
   return actualSlug === expectedSlug;
 }
 
+export function parseGitUrlRewriteRules(stdout: string): ReadonlyArray<GitUrlRewriteRule> {
+  const rules: Array<GitUrlRewriteRule> = [];
+  for (const record of stdout.split("\0")) {
+    if (record.length === 0) continue;
+    const newlineIndex = record.indexOf("\n");
+    if (newlineIndex === -1) continue;
+    const key = record.slice(0, newlineIndex);
+    const prefix = record.slice(newlineIndex + 1);
+    if (prefix.length === 0) continue;
+    const match = /^url\.([\s\S]+)\.(push)?insteadof$/iu.exec(key);
+    if (!match) continue;
+    rules.push({
+      kind: match[2] ? "pushInsteadOf" : "insteadOf",
+      base: match[1]!,
+      prefix,
+    });
+  }
+  return rules;
+}
+
+export function findMatchingUrlRewriteRules(
+  rawUrl: string,
+  rules: ReadonlyArray<GitUrlRewriteRule>,
+): ReadonlyArray<GitUrlRewriteRule> {
+  return rules.filter((rule) => rule.prefix.length > 0 && rawUrl.startsWith(rule.prefix));
+}
+
 function normalizeUrlList(urls: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
   if (!urls) return [];
   return urls.map((url) => url.trim()).filter((url) => url.length > 0);
@@ -211,6 +248,13 @@ export function evaluateRemoteSafety(input: RemoteSafetyInput): RemoteSafetyRepo
         : originEffective;
 
   const forkPushUrls = normalizeUrlList(input.forkPushUrls);
+  const urlRewriteRules = input.urlRewriteRules ?? [];
+
+  if (input.urlRewriteInspectionError) {
+    errors.push(
+      `Failed to inspect Git url.*.insteadOf / url.*.pushInsteadOf rewrite rules: ${input.urlRewriteInspectionError}`,
+    );
+  }
 
   const requireDisabled = (
     remoteName: string,
@@ -222,6 +266,13 @@ export function evaluateRemoteSafety(input: RemoteSafetyInput): RemoteSafetyRepo
       const explicitSummary = explicit.length > 0 ? JSON.stringify(explicit) : "unset";
       errors.push(
         `Remote "${remoteName}" must have exactly one explicit, effective pushurl set to "DISABLED" (effective=${effectiveSummary}, explicit=${explicitSummary}). Fix with: ${formatDisabledPushFix(remoteName)}`,
+      );
+      return;
+    }
+    for (const rule of findMatchingUrlRewriteRules("DISABLED", urlRewriteRules)) {
+      const rewrittenUrl = `${rule.base}${"DISABLED".slice(rule.prefix.length)}`;
+      errors.push(
+        `Git config rule url.${rule.base}.${rule.kind}=${JSON.stringify(rule.prefix)} matches disabled push sentinel "DISABLED" on remote "${remoteName}" (would rewrite to "${rewrittenUrl}"). Remove that rewrite rule.`,
       );
     }
   };
@@ -259,6 +310,12 @@ export function evaluateRemoteSafety(input: RemoteSafetyInput): RemoteSafetyRepo
     } else if (!isApprovedForkUrl(pushUrl, approvedForkRepo, input.approvedForkPushUrls)) {
       errors.push(
         `Refusing unapproved push destination on remote "${forkRemote}" (${pushUrl}). Every push destination must target approved fork "${approvedForkRepo}".`,
+      );
+    }
+    for (const rule of findMatchingUrlRewriteRules(pushUrl, urlRewriteRules)) {
+      const rewrittenUrl = `${rule.base}${pushUrl.slice(rule.prefix.length)}`;
+      errors.push(
+        `Git config rule url.${rule.base}.${rule.kind}=${JSON.stringify(rule.prefix)} matches fork push destination "${pushUrl}" on remote "${forkRemote}" (would rewrite to "${rewrittenUrl}"). Remove or narrow that rewrite rule so \`git ls-remote\` and \`git push\` cannot redirect the approved push URL.`,
       );
     }
   }
@@ -374,6 +431,7 @@ export const inspectGitRemotes = Effect.fn("projectHub.inspectGitRemotes")(funct
     forkPushAll,
     originPushAll,
     originExplicitPushAll,
+    urlRewritesResult,
   ] = yield* Effect.all(
     [
       runGitCapture(cwd, ["remote", "get-url", upstreamRemote]),
@@ -386,12 +444,20 @@ export const inspectGitRemotes = Effect.fn("projectHub.inspectGitRemotes")(funct
       inspectOriginSeparately
         ? runGitCapture(cwd, ["config", "--get-all", `remote.${REQUIRED_DISABLED_REMOTE}.pushurl`])
         : Effect.succeed<CommandResult | undefined>(undefined),
+      runGitCapture(cwd, ["config", "--null", "--get-regexp", "^url\\..*\\.(push)?insteadOf$"]),
     ],
-    { concurrency: 6 },
+    { concurrency: 7 },
   );
 
   const upstreamPushUrls = parseNonEmptyLines(upstreamPushAll);
   const upstreamExplicitPushUrls = parseNonEmptyLines(upstreamExplicitPushAll);
+  const urlRewriteRules =
+    urlRewritesResult.exitCode === 0 ? parseGitUrlRewriteRules(urlRewritesResult.stdout) : [];
+  const urlRewriteInspectionError =
+    urlRewritesResult.exitCode === 0 || urlRewritesResult.exitCode === 1
+      ? undefined
+      : urlRewritesResult.stderr.trim() ||
+        `git config --null --get-regexp failed (exit ${urlRewritesResult.exitCode}).`;
 
   return {
     upstreamFetchUrl: upstreamFetch.exitCode === 0 ? upstreamFetch.stdout.trim() : undefined,
@@ -402,5 +468,7 @@ export const inspectGitRemotes = Effect.fn("projectHub.inspectGitRemotes")(funct
       ? parseNonEmptyLines(originExplicitPushAll)
       : upstreamExplicitPushUrls,
     forkPushUrls: parseNonEmptyLines(forkPushAll),
+    urlRewriteRules,
+    ...(urlRewriteInspectionError ? { urlRewriteInspectionError } : {}),
   } satisfies InspectedGitRemotes;
 });
