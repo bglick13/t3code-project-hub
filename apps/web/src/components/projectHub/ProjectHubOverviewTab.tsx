@@ -1,3 +1,5 @@
+import { useAtomValue } from "@effect/atom-react";
+import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import type {
   EnvironmentId,
   ModelSelection,
@@ -97,10 +99,12 @@ type TimerFormMode = "followup" | "interval" | "fixed_time";
 export function ProjectHubOverviewTab({
   environmentId,
   projectId,
+  workspaceRoot,
   snapshot,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly workspaceRoot?: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
 }) {
   const gt = useGT();
@@ -112,8 +116,12 @@ export function ProjectHubOverviewTab({
   const workerModelPreferences: ProjectHubWorkerModelPreferences =
     config?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES;
 
+  const canUpdateConfig = useAtomValue(
+    serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
+  );
   const providersByEnvironment = useEnvironmentProviders();
-  const providers = providersByEnvironment.get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
+  const rawProviders = providersByEnvironment.get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
+  const providers = resolveProvidersForCwd(rawProviders, workspaceRoot ?? null);
   const environmentSettings = useEnvironmentSettings(environmentId);
   const providerEntries = providerInstanceEntriesFor(providers, environmentSettings, projectId);
   const fallbackWorkerSelection =
@@ -133,7 +141,9 @@ export function ProjectHubOverviewTab({
   }
 
   const [savingGoal, setSavingGoal] = useState(false);
-  const [busyWorkerRole, setBusyWorkerRole] = useState<WorkerModelRole | null>(null);
+  const [busyWorkerRoles, setBusyWorkerRoles] = useState<ReadonlySet<WorkerModelRole>>(
+    () => new Set(),
+  );
   const [waking, setWaking] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
@@ -217,19 +227,26 @@ export function ProjectHubOverviewTab({
     role: WorkerModelRole,
     nextSelection: ModelSelection | null,
   ) => {
-    if (!config) return;
-    setBusyWorkerRole(role);
+    if (!config || !canUpdateConfig) return;
+    setBusyWorkerRoles((prev) => {
+      const next = new Set(prev);
+      next.add(role);
+      return next;
+    });
     const result = await updateConfig({
       environmentId,
       input: {
         projectId,
         workerModelPreferences: {
-          ...workerModelPreferences,
           [role]: nextSelection,
         },
       },
     });
-    setBusyWorkerRole(null);
+    setBusyWorkerRoles((prev) => {
+      const next = new Set(prev);
+      next.delete(role);
+      return next;
+    });
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
@@ -511,7 +528,8 @@ export function ProjectHubOverviewTab({
                     pickerSelection.model,
                   )
                 : null;
-              const isBusy = busyWorkerRole === roleItem.role;
+              const isBusy = busyWorkerRoles.has(roleItem.role);
+              const controlsDisabled = isBusy || config === null || !canUpdateConfig;
 
               return (
                 <div
@@ -531,13 +549,14 @@ export function ProjectHubOverviewTab({
                       <>
                         <ProviderModelPicker
                           environmentId={environmentId}
+                          workspaceCwd={workspaceRoot ?? null}
                           activeInstanceId={pickerSelection.instanceId}
                           model={pickerSelection.model}
                           lockedProvider={null}
                           instanceEntries={providerEntries}
                           modelOptionsByInstance={modelOptionsByInstance}
                           isComposerOwned={false}
-                          disabled={isBusy || config === null}
+                          disabled={controlsDisabled}
                           triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                           triggerAriaLabel={resolveMessage(roleItem.pickerAriaLabel)}
                           {...(selection === null
@@ -567,7 +586,7 @@ export function ProjectHubOverviewTab({
                             model={selection.model}
                             modelOptions={selection.options ?? []}
                             allowPromptInjectedEffort={false}
-                            disabled={isBusy || config === null}
+                            disabled={controlsDisabled}
                             triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
                             onModelOptionsChange={(options) =>
                               void handleWorkerModelChange(
@@ -585,7 +604,7 @@ export function ProjectHubOverviewTab({
                           <Button
                             size="xs"
                             variant="ghost"
-                            disabled={isBusy || config === null}
+                            disabled={controlsDisabled}
                             aria-label={resolveMessage(roleItem.resetAriaLabel)}
                             onClick={() => void handleWorkerModelChange(roleItem.role, null)}
                           >

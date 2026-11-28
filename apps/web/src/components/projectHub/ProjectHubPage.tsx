@@ -576,6 +576,7 @@ function ProjectHubSplitWorkspace({
               <ProjectHubOverviewTab
                 environmentId={environmentId}
                 projectId={projectId}
+                workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
               />
             )}

@@ -1,17 +1,21 @@
 import {
-  type ModelSelection,
+  ModelSelection,
   type ProjectHubAttentionPolicy,
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubSummary,
   type ProjectHubWorkerModelPreferences,
+  type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -69,6 +73,16 @@ interface HubSummaryRow {
   readonly pending_inbox_count: number;
 }
 
+const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
+const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
+const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+
+const decodeStoredModelSelection = (value: unknown): ModelSelection | null => {
+  if (value === null || value === undefined) return null;
+  const decoded = decodeModelSelectionOption(value);
+  return Option.isSome(decoded) ? decoded.value : null;
+};
+
 const decodeWorkerModelPreferences = (
   raw: string | null | undefined,
 ): ProjectHubWorkerModelPreferences => {
@@ -76,17 +90,29 @@ const decodeWorkerModelPreferences = (
     return DEFAULT_WORKER_MODEL_PREFERENCES;
   }
   try {
-    const parsed = decodeJson<Partial<ProjectHubWorkerModelPreferences> | null>(raw);
-    if (parsed === null || typeof parsed !== "object") {
+    const parsed = decodeJson<Record<string, unknown> | null>(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
       return DEFAULT_WORKER_MODEL_PREFERENCES;
     }
     return {
-      implementation: parsed.implementation ?? null,
-      review: parsed.review ?? null,
+      implementation: decodeStoredModelSelection(parsed.implementation),
+      review: decodeStoredModelSelection(parsed.review),
     };
   } catch {
     return DEFAULT_WORKER_MODEL_PREFERENCES;
   }
+};
+
+const mergeWorkerModelPreferences = (
+  existing: ProjectHubWorkerModelPreferences,
+  patch: ProjectHubWorkerModelPreferencesPatch | undefined,
+): ProjectHubWorkerModelPreferences => {
+  if (patch === undefined) return existing;
+  return {
+    implementation:
+      patch.implementation !== undefined ? patch.implementation : existing.implementation,
+    review: patch.review !== undefined ? patch.review : existing.review,
+  };
 };
 
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
@@ -123,7 +149,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
-      readonly workerModelPreferences?: ProjectHubWorkerModelPreferences | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -134,7 +160,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
-      readonly workerModelPreferences?: ProjectHubWorkerModelPreferences | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -151,6 +177,7 @@ export class ProjectHubConfigService extends Context.Service<
 const make = Effect.gen(function* () {
   const { sql } = yield* ProjectHubDb.ProjectHubDb;
   const hub = yield* PubSub.unbounded<ProjectHubChangeSignal>();
+  const writeMutex = Semaphore.makeUnsafe(1);
 
   const notifyChange: ProjectHubConfigService["Service"]["notifyChange"] = (signal) =>
     PubSub.publish(hub, signal).pipe(Effect.asVoid);
@@ -186,104 +213,128 @@ const make = Effect.gen(function* () {
       return rows.map((row) => row.project_id as ProjectId);
     });
 
+  const upsertLocked = Effect.fn("ProjectHubConfigService.upsertLocked")(function* (
+    input: Parameters<ProjectHubConfigService["Service"]["upsert"]>[0],
+    requireExisting: boolean,
+  ) {
+    const saved = yield* sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const existing = yield* get(input.projectId);
+          if (requireExisting && existing === null) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "ProjectHubConfig",
+              id: input.projectId,
+            });
+          }
+          const now = yield* nowIso;
+          const enabled = input.enabled ?? existing?.enabled ?? true;
+          const goal = input.goal ?? existing?.goal ?? "";
+          const coordinatorThreadId =
+            input.coordinatorThreadId !== undefined
+              ? input.coordinatorThreadId
+              : (existing?.coordinatorThreadId ?? null);
+          const coordinatorModelSelection =
+            input.coordinatorModelSelection !== undefined
+              ? input.coordinatorModelSelection
+              : (existing?.coordinatorModelSelection ?? null);
+          const workerModelPreferences = mergeWorkerModelPreferences(
+            existing?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES,
+            input.workerModelPreferences,
+          );
+          const workerModelPreferencesJson =
+            workerModelPreferences.implementation === null && workerModelPreferences.review === null
+              ? null
+              : encodeJson(workerModelPreferences);
+          const attentionPolicy =
+            input.attentionPolicy ?? existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
+          const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
+          const inboxCoalesceMs =
+            input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
+          const createdAt = existing?.createdAt ?? now;
+
+          yield* sql`
+            INSERT INTO hub_projects (
+              project_id,
+              enabled,
+              goal,
+              coordinator_thread_id,
+              coordinator_model_json,
+              worker_model_preferences_json,
+              attention_policy_json,
+              dream_config_json,
+              inbox_coalesce_ms,
+              created_at,
+              updated_at
+            ) VALUES (
+              ${input.projectId},
+              ${enabled ? 1 : 0},
+              ${goal},
+              ${coordinatorThreadId},
+              ${coordinatorModelSelection === null ? null : encodeJson(coordinatorModelSelection)},
+              ${workerModelPreferencesJson},
+              ${encodeJson(attentionPolicy)},
+              ${encodeJson(dreamConfig)},
+              ${inboxCoalesceMs},
+              ${createdAt},
+              ${now}
+            )
+            ON CONFLICT(project_id) DO UPDATE SET
+              enabled = excluded.enabled,
+              goal = excluded.goal,
+              coordinator_thread_id = excluded.coordinator_thread_id,
+              coordinator_model_json = excluded.coordinator_model_json,
+              worker_model_preferences_json = excluded.worker_model_preferences_json,
+              attention_policy_json = excluded.attention_policy_json,
+              dream_config_json = excluded.dream_config_json,
+              inbox_coalesce_ms = excluded.inbox_coalesce_ms,
+              updated_at = excluded.updated_at
+          `;
+
+          return {
+            projectId: input.projectId,
+            enabled,
+            goal,
+            coordinatorThreadId,
+            coordinatorModelSelection,
+            workerModelPreferences,
+            attentionPolicy,
+            dreamConfig,
+            inboxCoalesceMs,
+            createdAt,
+            updatedAt: now,
+          } satisfies ProjectHubConfig;
+        }),
+      )
+      .pipe(
+        Effect.mapError((cause) =>
+          isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+            ? cause
+            : new ProjectHubStorageError({ operation: "config.upsert", cause }),
+        ),
+      );
+
+    yield* notifyChange({ projectId: input.projectId, area: "config" });
+    return saved;
+  });
+
   const upsert: ProjectHubConfigService["Service"]["upsert"] = Effect.fn(
     "ProjectHubConfigService.upsert",
   )(function* (input) {
-    const existing = yield* get(input.projectId);
-    const now = yield* nowIso;
-    const enabled = input.enabled ?? existing?.enabled ?? true;
-    const goal = input.goal ?? existing?.goal ?? "";
-    const coordinatorThreadId =
-      input.coordinatorThreadId !== undefined
-        ? input.coordinatorThreadId
-        : (existing?.coordinatorThreadId ?? null);
-    const coordinatorModelSelection =
-      input.coordinatorModelSelection !== undefined
-        ? input.coordinatorModelSelection
-        : (existing?.coordinatorModelSelection ?? null);
-    const workerModelPreferences: ProjectHubWorkerModelPreferences =
-      input.workerModelPreferences ??
-      existing?.workerModelPreferences ??
-      DEFAULT_WORKER_MODEL_PREFERENCES;
-    const workerModelPreferencesJson =
-      workerModelPreferences.implementation === null && workerModelPreferences.review === null
-        ? null
-        : encodeJson(workerModelPreferences);
-    const attentionPolicy =
-      input.attentionPolicy ?? existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
-    const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
-    const inboxCoalesceMs =
-      input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
-    const createdAt = existing?.createdAt ?? now;
-
-    yield* sql`
-      INSERT INTO hub_projects (
-        project_id,
-        enabled,
-        goal,
-        coordinator_thread_id,
-        coordinator_model_json,
-        worker_model_preferences_json,
-        attention_policy_json,
-        dream_config_json,
-        inbox_coalesce_ms,
-        created_at,
-        updated_at
-      ) VALUES (
-        ${input.projectId},
-        ${enabled ? 1 : 0},
-        ${goal},
-        ${coordinatorThreadId},
-        ${coordinatorModelSelection === null ? null : encodeJson(coordinatorModelSelection)},
-        ${workerModelPreferencesJson},
-        ${encodeJson(attentionPolicy)},
-        ${encodeJson(dreamConfig)},
-        ${inboxCoalesceMs},
-        ${createdAt},
-        ${now}
-      )
-      ON CONFLICT(project_id) DO UPDATE SET
-        enabled = excluded.enabled,
-        goal = excluded.goal,
-        coordinator_thread_id = excluded.coordinator_thread_id,
-        coordinator_model_json = excluded.coordinator_model_json,
-        worker_model_preferences_json = excluded.worker_model_preferences_json,
-        attention_policy_json = excluded.attention_policy_json,
-        dream_config_json = excluded.dream_config_json,
-        inbox_coalesce_ms = excluded.inbox_coalesce_ms,
-        updated_at = excluded.updated_at
-    `.pipe(
-      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "config.upsert", cause })),
+    return yield* writeMutex.withPermits(1)(
+      upsertLocked(input, false).pipe(
+        Effect.catchTags({
+          ProjectHubNotFoundError: (cause) =>
+            Effect.fail(new ProjectHubStorageError({ operation: "config.upsert", cause })),
+        }),
+      ),
     );
-
-    const saved: ProjectHubConfig = {
-      projectId: input.projectId,
-      enabled,
-      goal,
-      coordinatorThreadId,
-      coordinatorModelSelection,
-      workerModelPreferences,
-      attentionPolicy,
-      dreamConfig,
-      inboxCoalesceMs,
-      createdAt,
-      updatedAt: now,
-    };
-    yield* notifyChange({ projectId: input.projectId, area: "config" });
-    return saved;
   });
 
   const updateExisting: ProjectHubConfigService["Service"]["updateExisting"] = Effect.fn(
     "ProjectHubConfigService.updateExisting",
   )(function* (input) {
-    const existing = yield* get(input.projectId);
-    if (existing === null) {
-      return yield* new ProjectHubNotFoundError({
-        entity: "ProjectHubConfig",
-        id: input.projectId,
-      });
-    }
-    return yield* upsert(input);
+    return yield* writeMutex.withPermits(1)(upsertLocked(input, true));
   });
 
   const listSummaries: ProjectHubConfigService["Service"]["listSummaries"] = Effect.fn(

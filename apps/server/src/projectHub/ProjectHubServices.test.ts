@@ -335,6 +335,35 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       });
       expect(workerCtx).not.toContain("### Preferred Worker Models");
 
+      // A huge project goal or oversized option must never drop or truncate target JSON.
+      yield* config.updateExisting({
+        projectId,
+        goal: "G".repeat(4_500),
+        workerModelPreferences: {
+          implementation: {
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            options: [
+              { id: "thought_level", value: "high" },
+              { id: "oversized", value: "x".repeat(600) },
+            ],
+          },
+        },
+      });
+      const budgetedCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: coordinatorThreadId,
+      });
+      expect(budgetedCtx).toContain("### Preferred Worker Models");
+      expect(budgetedCtx).toContain(
+        '{"providerInstanceId":"antigravity","model":"gemini-4-neon","options":{"thought_level":"high"}}',
+      );
+      expect(budgetedCtx).toContain(
+        '{"providerInstanceId":"codex","model":"gpt-6.2-sol","options":{"reasoningEffort":"high"}}',
+      );
+      expect(budgetedCtx.length).toBeLessThanOrEqual(3_850);
+      yield* config.updateExisting({ projectId, goal: "Autonomous self-hosting loop" });
+
       // Dedupe coalescing in inbox.
       yield* inbox.enqueue({
         projectId,
