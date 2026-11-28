@@ -11,9 +11,13 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
 
+import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
+import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 
 const makeTestLayer = (suffix: string) =>
   Layer.unwrap(
@@ -546,6 +550,297 @@ it.effect(
             targetEnvironmentId: null,
           });
           expect(cleared.targetEnvironmentId).toBeNull();
+        }).pipe(Effect.provide(upgradedLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Finding #8: migration v3 backfills summary and pinned into latest pre-upgrade revisions so first Dream revert restores metadata",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-v2-backfill-",
+        });
+        const dbPath = path.join(rootDir, "project-hub.sqlite");
+        const projectId = ProjectId.make("proj-v2-upgrade");
+        const memDir = path.join(rootDir, "projects", "proj-v2-upgrade", "memory");
+        yield* fs.makeDirectory(memDir, { recursive: true });
+        yield* fs.writeFileString(path.join(memDir, "MEMORY.md"), "# Legacy Memory v2\n");
+        yield* fs.writeFileString(path.join(memDir, "decisions.md"), "# Legacy Decisions v1\n");
+
+        // Seed a legacy v2 database (without hub_dream_runs or summary/pinned columns on hub_memory_revisions).
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const sqlCtx = yield* Layer.build(
+              NodeSqliteClient.layer({
+                filename: dbPath,
+                readerWorker: false,
+                writerWorker: false,
+              }),
+            );
+            const sql = Context.get(sqlCtx, SqlClient.SqlClient);
+            yield* sql`
+              CREATE TABLE hub_schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_projects (
+                project_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                goal TEXT NOT NULL DEFAULT '',
+                coordinator_thread_id TEXT,
+                coordinator_model_json TEXT,
+                worker_model_preferences_json TEXT,
+                attention_policy_json TEXT NOT NULL,
+                dream_config_json TEXT NOT NULL,
+                inbox_coalesce_ms INTEGER NOT NULL DEFAULT 5000,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_memory_files (
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                rel_path TEXT NOT NULL,
+                revision INTEGER NOT NULL DEFAULT 1,
+                sha256 TEXT NOT NULL,
+                byte_size INTEGER NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                updated_by_thread_id TEXT,
+                updated_by_actor TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                PRIMARY KEY (project_id, rel_path)
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_memory_revisions (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                rel_path TEXT NOT NULL,
+                revision INTEGER NOT NULL,
+                content TEXT NOT NULL,
+                reason TEXT NOT NULL DEFAULT '',
+                actor_thread_id TEXT,
+                actor_kind TEXT NOT NULL,
+                created_at TEXT NOT NULL
+              )
+            `;
+            yield* sql`
+              CREATE VIRTUAL TABLE hub_memory_fts USING fts5(
+                project_id UNINDEXED,
+                rel_path,
+                content
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_artifacts (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                slug TEXT NOT NULL,
+                title TEXT NOT NULL,
+                kind TEXT NOT NULL,
+                mime_type TEXT NOT NULL,
+                summary TEXT NOT NULL DEFAULT '',
+                tags_json TEXT NOT NULL DEFAULT '[]',
+                pinned INTEGER NOT NULL DEFAULT 0,
+                current_version INTEGER NOT NULL DEFAULT 1,
+                source_thread_id TEXT,
+                source_run_id TEXT,
+                source_path TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                archived_at TEXT,
+                UNIQUE (project_id, slug)
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_channels (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE (project_id, name)
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_tasks (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                channel_id TEXT NOT NULL REFERENCES hub_channels(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 50,
+                labels_json TEXT NOT NULL DEFAULT '[]',
+                claimed_by_thread_id TEXT,
+                lease_token TEXT,
+                lease_expires_at TEXT,
+                result_summary TEXT,
+                result_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+                linked_pr_url TEXT,
+                linked_branch TEXT,
+                created_by_thread_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE (project_id, seq)
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_inbox_events (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                kind TEXT NOT NULL,
+                source_type TEXT NOT NULL,
+                source_id TEXT,
+                dedupe_key TEXT,
+                priority INTEGER NOT NULL DEFAULT 50,
+                payload_json TEXT NOT NULL,
+                status TEXT NOT NULL,
+                coalesced_into_batch_id TEXT,
+                coordinator_run_id TEXT,
+                created_at TEXT NOT NULL,
+                processed_at TEXT
+              )
+            `;
+            yield* sql`
+              INSERT INTO hub_schema_migrations (version, name, applied_at)
+              VALUES
+                (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z'),
+                (2, '002_WorkerModelPreferences', '2026-01-02T00:00:00.000Z')
+            `;
+            yield* sql`
+              INSERT INTO hub_projects (
+                project_id, enabled, goal, coordinator_thread_id, coordinator_model_json,
+                worker_model_preferences_json, attention_policy_json, dream_config_json,
+                inbox_coalesce_ms, created_at, updated_at
+              ) VALUES (
+                ${projectId}, 1, 'Legacy v2 project', NULL, NULL,
+                NULL,
+                '{"mode":"balanced","digestIntervalMinutes":60}',
+                '{"enabled":false,"modelSelection":null,"idleMinutes":30,"minEvents":5,"lastDreamAt":null}',
+                5000, '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z'
+              )
+            `;
+            yield* sql`
+              INSERT INTO hub_memory_files (
+                project_id, rel_path, revision, sha256, byte_size, summary, pinned,
+                updated_by_thread_id, updated_by_actor, updated_at
+              ) VALUES
+                (${projectId}, 'MEMORY.md', 2, 'hash-mem-2', 19, 'Custom pre-upgrade index', 1, NULL, 'user', '2026-01-02T00:00:00.000Z'),
+                (${projectId}, 'decisions.md', 1, 'hash-dec-1', 22, 'Custom pre-upgrade decisions', 0, NULL, 'user', '2026-01-02T00:00:00.000Z')
+            `;
+            yield* sql`
+              INSERT INTO hub_memory_revisions (
+                id, project_id, rel_path, revision, content, reason, actor_thread_id, actor_kind, created_at
+              ) VALUES
+                ('rev-mem-1', ${projectId}, 'MEMORY.md', 1, '# Legacy Memory v1\n', 'v1', NULL, 'system', '2026-01-01T00:00:00.000Z'),
+                ('rev-mem-2', ${projectId}, 'MEMORY.md', 2, '# Legacy Memory v2\n', 'v2', NULL, 'user', '2026-01-02T00:00:00.000Z'),
+                ('rev-dec-1', ${projectId}, 'decisions.md', 1, '# Legacy Decisions v1\n', 'v1', NULL, 'user', '2026-01-02T00:00:00.000Z')
+            `;
+          }),
+        );
+
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const memoryLayer = ProjectMemoryService.layer.pipe(Layer.provideMerge(configLayer));
+        const artifactLayer = ProjectArtifactService.layer.pipe(Layer.provideMerge(configLayer));
+        const boardLayer = ProjectBoardService.layer.pipe(Layer.provideMerge(configLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "First post-upgrade dream",
+              updates: [
+                {
+                  relPath: "MEMORY.md",
+                  content: "# Dream Overwritten Index\n",
+                  summary: "Dream index summary",
+                  pinned: false,
+                },
+                {
+                  relPath: "decisions.md",
+                  content: "# Dream Overwritten Decisions\n",
+                  summary: "Dream decisions summary",
+                  pinned: true,
+                },
+              ],
+            }),
+        });
+        const upgradedLayer = ProjectDreamService.layer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              dbLayer,
+              configLayer,
+              memoryLayer,
+              artifactLayer,
+              boardLayer,
+              inboxLayer,
+              execLayer,
+            ),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          // Verify migration v3 backfilled ONLY each file's current revision from hub_memory_files.
+          const revRows = yield* db.sql<{
+            readonly id: string;
+            readonly summary: string | null;
+            readonly pinned: number | null;
+          }>`
+            SELECT id, summary, pinned FROM hub_memory_revisions
+            WHERE project_id = ${projectId}
+            ORDER BY id ASC
+          `;
+          const byId = new Map(revRows.map((row) => [row.id, row]));
+          expect(byId.get("rev-mem-1")).toEqual({
+            id: "rev-mem-1",
+            summary: null,
+            pinned: null,
+          });
+          expect(byId.get("rev-mem-2")).toEqual({
+            id: "rev-mem-2",
+            summary: "Custom pre-upgrade index",
+            pinned: 1,
+          });
+          expect(byId.get("rev-dec-1")).toEqual({
+            id: "rev-dec-1",
+            summary: "Custom pre-upgrade decisions",
+            pinned: 0,
+          });
+
+          // First Dream run mutates content, summary, and pinned -> revert restores all pre-upgrade metadata!
+          const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(run.status).toBe("completed");
+          expect((yield* memory.read(projectId, "MEMORY.md")).pinned).toBe(false);
+          expect((yield* memory.read(projectId, "decisions.md")).pinned).toBe(true);
+
+          const reverted = yield* dreams.revertDreamRun({ projectId, dreamRunId: run.id });
+          expect(reverted.status).toBe("reverted");
+
+          const restoredMem = yield* memory.read(projectId, "MEMORY.md");
+          expect(restoredMem.content).toBe("# Legacy Memory v2\n");
+          expect(restoredMem.summary).toBe("Custom pre-upgrade index");
+          expect(restoredMem.pinned).toBe(true);
+
+          const restoredDec = yield* memory.read(projectId, "decisions.md");
+          expect(restoredDec.content).toBe("# Legacy Decisions v1\n");
+          expect(restoredDec.summary).toBe("Custom pre-upgrade decisions");
+          expect(restoredDec.pinned).toBe(false);
         }).pipe(Effect.provide(upgradedLayer));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

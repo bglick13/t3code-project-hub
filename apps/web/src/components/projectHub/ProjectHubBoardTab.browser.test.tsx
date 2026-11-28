@@ -203,6 +203,7 @@ function makeSnapshot(): ProjectHubSnapshot {
     timers: [],
     outbox: [],
     recentInbox: [],
+    recentDreamRuns: [],
     revision: 1,
   };
 }
