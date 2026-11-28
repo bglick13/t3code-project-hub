@@ -48,6 +48,12 @@ const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
 
+const workerDeliveryCommandId = (workerThreadId: ThreadId, postId: string): CommandId =>
+  CommandId.make(`project-hub:worker-comment:${workerThreadId}:${postId}`);
+
+const workerDeliveryMessageId = (workerThreadId: ThreadId, postId: string): MessageId =>
+  MessageId.make(`project-hub:worker-comment-msg:${workerThreadId}:${postId}`);
+
 export interface CoordinatorDispatchPort {
   readonly wakeCoordinator: (input: {
     readonly projectId: ProjectId;
@@ -58,6 +64,8 @@ export interface CoordinatorDispatchPort {
     readonly projectId: ProjectId;
     readonly workerThreadId: ThreadId;
     readonly prompt: string;
+    readonly commandId?: CommandId;
+    readonly messageId?: MessageId;
   }) => Effect.Effect<
     { readonly delivered: boolean; readonly runId: RunId | null },
     ProjectHubStorageError
@@ -122,9 +130,9 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
         return yield* threadManagementOpt.value
           .sendToThread({
             projectId: input.projectId,
-            commandId: CommandId.make(yield* nextUuid()),
+            commandId: input.commandId ?? CommandId.make(yield* nextUuid()),
             threadId: input.workerThreadId,
-            messageId: MessageId.make(yield* nextUuid()),
+            messageId: input.messageId ?? MessageId.make(yield* nextUuid()),
             text: input.prompt,
             attachments: [],
             mode: "queue",
@@ -640,13 +648,35 @@ const make = Effect.gen(function* () {
                     projectId: event.projectId,
                     workerThreadId,
                     prompt,
+                    commandId: workerDeliveryCommandId(workerThreadId, event.post.id),
+                    messageId: workerDeliveryMessageId(workerThreadId, event.post.id),
                   })
                   .pipe(
                     Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
                     Effect.catch((error) => Effect.succeed({ ok: false, error })),
                   );
                 delivered = result.ok;
-                if (!delivered) {
+                if (delivered) {
+                  if (claimResult.ok && claimResult.claimed) {
+                    yield* inboxService
+                      .completeWorkerDelivery({
+                        projectId: event.projectId,
+                        workerThreadId,
+                        postId: event.post.id,
+                      })
+                      .pipe(
+                        Effect.catch((error) =>
+                          Effect.logWarning("ProjectHub worker delivery marker completion failed", {
+                            projectId: event.projectId,
+                            taskId: task.id,
+                            workerThreadId,
+                            postId: event.post.id,
+                            error: String(error),
+                          }),
+                        ),
+                      );
+                  }
+                } else {
                   if (claimResult.ok && claimResult.claimed) {
                     yield* inboxService
                       .releaseWorkerDelivery({

@@ -166,6 +166,11 @@ export class ProjectInboxService extends Context.Service<
       readonly workerThreadId: ThreadId;
       readonly postId: string;
     }) => Effect.Effect<boolean, ProjectHubStorageError>;
+    readonly completeWorkerDelivery: (input: {
+      readonly projectId: ProjectId;
+      readonly workerThreadId: ThreadId;
+      readonly postId: string;
+    }) => Effect.Effect<void, ProjectHubStorageError>;
     readonly releaseWorkerDelivery: (input: {
       readonly projectId: ProjectId;
       readonly workerThreadId: ThreadId;
@@ -717,18 +722,32 @@ const make = Effect.gen(function* () {
 
   const recoverStuckProcessing: ProjectInboxService["Service"]["recoverStuckProcessing"] =
     Effect.fn("ProjectInboxService.recoverStuckProcessing")(function* () {
-      const rows = yield* db.sql<{ readonly id: string }>`
-        UPDATE hub_inbox_events
-        SET status = 'pending', coalesced_into_batch_id = NULL
-        WHERE status = 'processing'
-        RETURNING id
-      `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "inbox.recoverStuckProcessing", cause }),
-        ),
-      );
-      return rows.length;
+      return yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            // Interrupted pre-completion worker-delivery claims must be cleared so replay retries them,
+            // never re-queued as Coordinator inbox events.
+            yield* db.sql`
+              DELETE FROM hub_inbox_events
+              WHERE status = 'processing'
+                AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+            `;
+            const rows = yield* db.sql<{ readonly id: string }>`
+              UPDATE hub_inbox_events
+              SET status = 'pending', coalesced_into_batch_id = NULL
+              WHERE status = 'processing'
+                AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+              RETURNING id
+            `;
+            return rows.length;
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "inbox.recoverStuckProcessing", cause }),
+          ),
+        );
     });
 
   const tryClaimWorkerDelivery: ProjectInboxService["Service"]["tryClaimWorkerDelivery"] =
@@ -763,10 +782,10 @@ const make = Effect.gen(function* () {
           ${dedupeKey},
           15,
           ${payloadJson},
-          'completed',
+          'processing',
           ${WORKER_DELIVERY_MARKER_BATCH_ID},
           ${now},
-          ${now}
+          NULL
         )
         RETURNING id
       `.pipe(
@@ -778,6 +797,24 @@ const make = Effect.gen(function* () {
       return inserted.length > 0;
     });
 
+  const completeWorkerDelivery: ProjectInboxService["Service"]["completeWorkerDelivery"] =
+    Effect.fn("ProjectInboxService.completeWorkerDelivery")(function* (input) {
+      const markerId = workerDeliveryMarkerId(input.projectId, input.workerThreadId, input.postId);
+      const now = yield* nowIso;
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET status = 'completed', processed_at = ${now}
+        WHERE id = ${markerId}
+          AND project_id = ${input.projectId}
+          AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.completeWorkerDelivery", cause }),
+        ),
+      );
+    });
+
   const releaseWorkerDelivery: ProjectInboxService["Service"]["releaseWorkerDelivery"] = Effect.fn(
     "ProjectInboxService.releaseWorkerDelivery",
   )(function* (input) {
@@ -787,6 +824,7 @@ const make = Effect.gen(function* () {
       WHERE id = ${markerId}
         AND project_id = ${input.projectId}
         AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+        AND status = 'processing'
     `.pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "inbox.releaseWorkerDelivery", cause }),
@@ -808,6 +846,7 @@ const make = Effect.gen(function* () {
     failBatch,
     recoverStuckProcessing,
     tryClaimWorkerDelivery,
+    completeWorkerDelivery,
     releaseWorkerDelivery,
   });
 });
