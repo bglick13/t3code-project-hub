@@ -37,7 +37,7 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
-import { isoFromEpochMs, parseIsoEpochMs } from "./projectHubUtils.ts";
+import { isoFromEpochMs, makeSha256Hasher, parseIsoEpochMs } from "./projectHubUtils.ts";
 
 const makeTestEnv = (
   suffix: string,
@@ -84,6 +84,7 @@ it.effect(
         [3, "003_ProjectDreamRuns"],
         [4, "004_OutboxAttentionEngine"],
         [5, "005_CoordinatorRotationConfig"],
+        [6, "006_BoardTaskTargetEnvironment"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`
@@ -2819,6 +2820,305 @@ it.effect(
           // Both memory.read and raw disk now match the appended post-revert content!
           expect((yield* memory.read(projectId, "decisions.md")).content).toBe(expectedAppended);
           expect(yield* fs.readFileString(decisionsPath)).toBe(expectedAppended);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-6 Finding #1: swapping a parent directory to an external symlink between staging a temp file and pre-rename validation blocks BOTH rename and temp-file cleanup outside memory/",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r6-toctou-",
+        });
+        const externalDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r6-external-",
+        });
+        const projectId = ProjectId.make("proj-r6-toctou-cleanup");
+
+        const externalTargetFile = path.join(externalDir, "toctou-swap.md");
+        yield* nodeFs.writeFileString(externalTargetFile, "# External target sentinel\n");
+
+        let armSwapForFile: string | null = null;
+        let pendingSwap = false;
+        let lastStagedTempName: string | null = null;
+        let swapCount = 0;
+        const externalVictimFiles: Array<string> = [];
+        const attemptedExternalRemoves: Array<string> = [];
+        const topicsSuffix = `${path.sep}topics`;
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              open: (...args: Parameters<FileSystem.FileSystem["open"]>) => {
+                const [targetPath] = args;
+                if (
+                  armSwapForFile !== null &&
+                  path.basename(targetPath).startsWith(`.${armSwapForFile}.tmp-`)
+                ) {
+                  lastStagedTempName = path.basename(targetPath);
+                  pendingSwap = true;
+                }
+                return realFs.open(...args);
+              },
+              lstat: (targetPath: string) => {
+                if (pendingSwap && targetPath.endsWith(topicsSuffix)) {
+                  pendingSwap = false;
+                  const tempName = lastStagedTempName!;
+                  const victimPath = path.join(externalDir, tempName);
+                  return Effect.gen(function* () {
+                    yield* realFs.remove(targetPath, { recursive: true, force: true });
+                    yield* realFs.symlink(externalDir, targetPath);
+                    yield* realFs.writeFileString(
+                      victimPath,
+                      "# External temp-named victim sentinel (MUST NOT BE DELETED)\n",
+                    );
+                    externalVictimFiles.push(victimPath);
+                    swapCount += 1;
+                    return yield* realFs.lstat(targetPath);
+                  });
+                }
+                return realFs.lstat(targetPath);
+              },
+              remove: (...args: Parameters<FileSystem.FileSystem["remove"]>) => {
+                const [targetPath] = args;
+                if (
+                  targetPath.startsWith(externalDir) ||
+                  path.basename(targetPath).startsWith(".toctou-swap.md.tmp-")
+                ) {
+                  attemptedExternalRemoves.push(targetPath);
+                }
+                return realFs.remove(...args);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update topics/toctou-swap.md during dream",
+              updates: [
+                {
+                  relPath: "topics/toctou-swap.md",
+                  content: "# Dream updated toctou-swap content\n",
+                  summary: "Dream toctou summary",
+                  pinned: false,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "topics/toctou-swap.md",
+            content: "# Initial tracked content\n",
+            actorKind: "user",
+          });
+
+          const topicsDir = path.join(db.memoryDir(projectId), "topics");
+          const trackedFile = path.join(topicsDir, "toctou-swap.md");
+
+          // 1. reconcileProjectDiskUnlocked: corrupt disk, arm TOCTOU swap after temp staging.
+          yield* nodeFs.writeFileString(trackedFile, "# Corrupted on disk\n");
+          armSwapForFile = "toctou-swap.md";
+          const reconcileExit = yield* Effect.exit(memory.reconcileProjectDisk(projectId));
+          armSwapForFile = null;
+          expect(Exit.isFailure(reconcileExit)).toBe(true);
+          expect(swapCount).toBe(1);
+
+          // 2. writeUnlocked: restore real topics/ dir, arm TOCTOU swap after temp staging.
+          yield* nodeFs.remove(topicsDir, { force: true });
+          yield* nodeFs.makeDirectory(topicsDir, { recursive: true });
+          yield* nodeFs.writeFileString(trackedFile, "# Initial tracked content\n");
+          armSwapForFile = "toctou-swap.md";
+          const writeExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/toctou-swap.md",
+              content: "# Write attempt that must not reach externalDir\n",
+              actorKind: "user",
+            }),
+          );
+          armSwapForFile = null;
+          expect(Exit.isFailure(writeExit)).toBe(true);
+          expect(swapCount).toBe(2);
+
+          // 3. applyRevertBatchUnlocked (revertDreamRun): restore real topics/ dir, run Dream, then
+          //    arm TOCTOU swap after staging during revertDreamRun.
+          yield* nodeFs.remove(topicsDir, { force: true });
+          yield* nodeFs.makeDirectory(topicsDir, { recursive: true });
+          yield* memory.reconcileProjectDisk(projectId);
+          const dreamRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun.status).toBe("completed");
+
+          armSwapForFile = "toctou-swap.md";
+          const revertExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRun.id }),
+          );
+          armSwapForFile = null;
+          expect(Exit.isFailure(revertExit)).toBe(true);
+          expect(swapCount).toBe(3);
+
+          // External target file AND ALL 3 temp-named victim files inside externalDir MUST survive
+          // untouched — neither rename nor error cleanup traversed the swapped symlink!
+          expect(attemptedExternalRemoves).toEqual([]);
+          expect(yield* nodeFs.readFileString(externalTargetFile)).toBe(
+            "# External target sentinel\n",
+          );
+          expect(externalVictimFiles).toHaveLength(3);
+          for (const victimPath of externalVictimFiles) {
+            expect(yield* nodeFs.readFileString(victimPath)).toBe(
+              "# External temp-named victim sentinel (MUST NOT BE DELETED)\n",
+            );
+          }
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-6 Finding #2: duplicate (project_id, rel_path, revision) rows with identical created_at select the exact committed bytes matching hub_memory_files.sha256",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r6-dup-rev-",
+        });
+        const projectId = ProjectId.make("proj-r6-dup-revisions");
+
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const sha256Hex = yield* makeSha256Hasher;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          const committedContent = "# Committed Revision 9 Decisions\nExact committed bytes.\n";
+          const wrongDuplicateContent =
+            "# Wrong Duplicate Revision 9 Content (MUST NEVER BE SELECTED)\n";
+          const committedHash = yield* sha256Hex(committedContent);
+          const tiedTimestamp = "2026-01-10T00:00:00.000Z";
+
+          // Seed duplicate (project_id, rel_path, revision) rows with identical created_at where
+          // the OLDER rowid matches hub_memory_files.sha256 and the NEWER rowid has different bytes.
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id, project_id, rel_path, revision, content, summary, pinned, reason, actor_thread_id, actor_kind, created_at
+            ) VALUES
+              ('rev-dup-older-committed', ${projectId}, 'decisions.md', 9, ${committedContent}, 'Committed summary', 1, 'committed', NULL, 'user', ${tiedTimestamp}),
+              ('rev-dup-newer-wrong', ${projectId}, 'decisions.md', 9, ${wrongDuplicateContent}, 'Wrong summary', 0, 'legacy-dup', NULL, 'user', ${tiedTimestamp})
+          `;
+          yield* db.sql`
+            UPDATE hub_memory_files
+            SET
+              revision = 9,
+              sha256 = ${committedHash},
+              byte_size = ${Buffer.byteLength(committedContent, "utf8")},
+              summary = 'Committed summary',
+              pinned = 1,
+              updated_at = ${tiedTimestamp}
+            WHERE project_id = ${projectId} AND rel_path = 'decisions.md'
+          `;
+
+          const decisionsPath = path.join(db.memoryDir(projectId), "decisions.md");
+          yield* nodeFs.writeFileString(decisionsPath, "# Stale Corrupted Disk Content\n");
+
+          // 1. memory.read MUST pick the exact committed row matching hub_memory_files.sha256.
+          const readResult = yield* memory.read(projectId, "decisions.md");
+          expect(readResult.revision).toBe(9);
+          expect(readResult.sha256).toBe(committedHash);
+          expect(readResult.content).toBe(committedContent);
+
+          // 2. reconcileProjectDisk MUST rewrite disk with the exact committed bytes, NOT the wrong duplicate.
+          yield* memory.reconcileProjectDisk(projectId);
+          expect(yield* nodeFs.readFileString(decisionsPath)).toBe(committedContent);
+
+          // 3. memory.append (even with stale disk) MUST build on the exact committed bytes matching sha256.
+          yield* nodeFs.writeFileString(decisionsPath, "# Corrupted Again Before Append\n");
+          const appended = yield* memory.append({
+            projectId,
+            relPath: "decisions.md",
+            text: "Appended onto exact committed revision.",
+            reason: "Verify append uses sha256-matched revision",
+            actorKind: "user",
+          });
+          const expectedAppended = `${committedContent}\nAppended onto exact committed revision.`;
+          expect(appended.revision).toBe(10);
+          expect(appended.content).toBe(expectedAppended);
+          expect(appended.content).not.toContain("Wrong Duplicate");
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(expectedAppended);
+          expect(yield* nodeFs.readFileString(decisionsPath)).toBe(expectedAppended);
         }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

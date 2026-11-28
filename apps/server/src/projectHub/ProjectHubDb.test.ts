@@ -18,6 +18,7 @@ import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import { makeSha256Hasher } from "./projectHubUtils.ts";
 
 const makeTestLayer = (suffix: string) =>
   Layer.unwrap(
@@ -749,13 +750,16 @@ it.effect(
                 5000, '2026-01-01T00:00:00.000Z', '2026-01-02T00:00:00.000Z'
               )
             `;
+            const sha256Hex = yield* makeSha256Hasher;
+            const memV2Hash = yield* sha256Hex("# Legacy Memory v2\n");
+            const decV1Hash = yield* sha256Hex("# Legacy Decisions v1\n");
             yield* sql`
               INSERT INTO hub_memory_files (
                 project_id, rel_path, revision, sha256, byte_size, summary, pinned,
                 updated_by_thread_id, updated_by_actor, updated_at
               ) VALUES
-                (${projectId}, 'MEMORY.md', 2, 'hash-mem-2', 19, 'Custom pre-upgrade index', 1, NULL, 'user', '2026-01-02T00:00:00.000Z'),
-                (${projectId}, 'decisions.md', 1, 'hash-dec-1', 22, 'Custom pre-upgrade decisions', 0, NULL, 'user', '2026-01-02T00:00:00.000Z')
+                (${projectId}, 'MEMORY.md', 2, ${memV2Hash}, 19, 'Custom pre-upgrade index', 1, NULL, 'user', '2026-01-02T00:00:00.000Z'),
+                (${projectId}, 'decisions.md', 1, ${decV1Hash}, 22, 'Custom pre-upgrade decisions', 0, NULL, 'user', '2026-01-02T00:00:00.000Z')
             `;
             yield* sql`
               INSERT INTO hub_memory_revisions (
