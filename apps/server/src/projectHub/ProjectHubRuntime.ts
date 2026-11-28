@@ -54,6 +54,12 @@ const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
 
+const coordinatorBatchCommandId = (batchId: string): CommandId =>
+  CommandId.make(`command:project-hub:inbox:${batchId}`);
+
+const coordinatorBatchMessageId = (batchId: string): MessageId =>
+  MessageId.make(`message:project-hub:inbox:${batchId}`);
+
 const workerDeliveryCommandId = (workerThreadId: ThreadId, postId: string): CommandId =>
   CommandId.make(`project-hub:worker-comment:${workerThreadId}:${postId}`);
 
@@ -65,6 +71,9 @@ export interface CoordinatorDispatchPort {
     readonly projectId: ProjectId;
     readonly coordinatorThreadId: ThreadId;
     readonly prompt: string;
+    readonly batchId?: string;
+    readonly commandId?: CommandId;
+    readonly messageId?: MessageId;
   }) => Effect.Effect<{ readonly runId: RunId | null }, ProjectHubStorageError>;
   readonly notifyWorker?: (input: {
     readonly projectId: ProjectId;
@@ -96,12 +105,22 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
           if (Option.isNone(threadManagementOpt)) {
             return { runId: null };
           }
+          const commandId =
+            input.commandId ??
+            (input.batchId !== undefined
+              ? coordinatorBatchCommandId(input.batchId)
+              : CommandId.make(yield* nextUuid()));
+          const messageId =
+            input.messageId ??
+            (input.batchId !== undefined
+              ? coordinatorBatchMessageId(input.batchId)
+              : MessageId.make(yield* nextUuid()));
           const sent = yield* threadManagementOpt.value
             .sendToThread({
               projectId: input.projectId,
-              commandId: CommandId.make(yield* nextUuid()),
+              commandId,
               threadId: input.coordinatorThreadId,
-              messageId: MessageId.make(yield* nextUuid()),
+              messageId,
               text: input.prompt,
               attachments: [],
               mode: "auto",
@@ -420,6 +439,9 @@ const make = Effect.gen(function* () {
                 projectId,
                 coordinatorThreadId,
                 prompt,
+                batchId: batch.batchId,
+                commandId: coordinatorBatchCommandId(batch.batchId),
+                messageId: coordinatorBatchMessageId(batch.batchId),
               }),
             ).pipe(
               Effect.map((ok) => ({ ok: true as const, runId: ok.runId })),

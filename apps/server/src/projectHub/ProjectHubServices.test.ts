@@ -49,6 +49,7 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
@@ -2345,13 +2346,17 @@ it.effect(
         const dbLayer = ProjectHubDb.layerAtDir(rootDir);
         const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
         const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
+        ).pipe(Layer.provideMerge(feedersLayer));
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -2563,13 +2568,17 @@ it.effect(
                   });
                 }),
               ).pipe(Layer.provideMerge(rawInboxLayer));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
+        ).pipe(Layer.provideMerge(feedersLayer));
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -2841,13 +2850,17 @@ it.effect(
                   });
                 }),
               ).pipe(Layer.provideMerge(rawInboxLayer));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
+        ).pipe(Layer.provideMerge(feedersLayer));
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3051,13 +3064,17 @@ it.effect(
                   });
                 }),
               ).pipe(Layer.provideMerge(rawInboxLayer));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
+        ).pipe(Layer.provideMerge(feedersLayer));
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3357,13 +3374,17 @@ it.effect(
                   });
                 }),
               ).pipe(Layer.provideMerge(rawInboxLayer));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
+        ).pipe(Layer.provideMerge(feedersLayer));
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3577,13 +3598,17 @@ it.effect(
                   });
                 }),
               ).pipe(Layer.provideMerge(rawInboxLayer));
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
         const core = Layer.mergeAll(
           ProjectMemoryService.layer,
           ProjectArtifactService.layer,
           ProjectBoardService.layer,
           ProjectTimerService.layer,
           ProjectOutboxService.layer,
-        ).pipe(Layer.provideMerge(inboxLayer));
+        ).pipe(Layer.provideMerge(feedersLayer));
         const contextAndRotation = Layer.mergeAll(
           ProjectContextBuilder.layer,
           ProjectCoordinatorRotationService.layer.pipe(
@@ -3752,6 +3777,303 @@ it.effect(
             workerThreadId: liveExpiredWorkerThreadId,
             leaseExpired: true,
           });
+        }).pipe(Effect.provide(makeDurableLayer())),
+      );
+
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "restarts after Coordinator sendToThread commits but before completeBatch replay exact batchId, commandId, and messageId without duplicate delivery",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const fs = yield* FileSystem.FileSystem;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-coord-replay-r6");
+      yield* fs.remove(rootDir, { recursive: true, force: true }).pipe(Effect.ignore);
+
+      const projectId = ProjectId.make("proj-coord-replay-r6");
+      const coordinatorThreadId = ThreadId.make("thread-coord-replay-r6");
+      const workerThreadId = ThreadId.make("thread-worker-replay-r6");
+
+      interface SentCall {
+        readonly commandId: CommandId;
+        readonly messageId: MessageId;
+        readonly text: string;
+      }
+      const allSendCalls: Array<SentCall> = [];
+      const uniqueCommandRuns = new Map<CommandId, RunId>();
+
+      const phase1CompleteBatchFailed = yield* Deferred.make<string>();
+      const phase2Batch1Completed = yield* Deferred.make<string>();
+      const phase2Batch2Completed = yield* Deferred.make<string>();
+
+      const makeDurableLayer = (options?: {
+        readonly failCompleteBatch?: boolean;
+        readonly onCompleteBatch?: (batchId: string) => Effect.Effect<void>;
+        readonly onCompleteBatchFailed?: (batchId: string) => Effect.Effect<void>;
+      }) => {
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const base = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const rawInboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(base));
+        const inboxLayer =
+          options?.failCompleteBatch || options?.onCompleteBatch !== undefined
+            ? Layer.effect(
+                ProjectInboxService.ProjectInboxService,
+                Effect.gen(function* () {
+                  const inner = yield* ProjectInboxService.ProjectInboxService;
+                  return ProjectInboxService.ProjectInboxService.of({
+                    ...inner,
+                    completeBatch: (pId, batchId, runId, completeOptions) =>
+                      options.failCompleteBatch
+                        ? (options.onCompleteBatchFailed
+                            ? options.onCompleteBatchFailed(batchId)
+                            : Effect.void
+                          ).pipe(
+                            Effect.andThen(
+                              Effect.fail(
+                                new ProjectHubStorageError({
+                                  operation: "inbox.completeBatch",
+                                  cause: new Error("simulated crash before completeBatch"),
+                                }),
+                              ),
+                            ),
+                          )
+                        : inner
+                            .completeBatch(pId, batchId, runId, completeOptions)
+                            .pipe(
+                              Effect.tap(() =>
+                                options.onCompleteBatch
+                                  ? options.onCompleteBatch(batchId)
+                                  : Effect.void,
+                              ),
+                            ),
+                  });
+                }),
+              ).pipe(Layer.provideMerge(rawInboxLayer))
+            : rawInboxLayer;
+        const feedersLayer = ProjectHubEventFeeders.layer.pipe(
+          Layer.provideMerge(inboxLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(feedersLayer));
+        const contextAndRotation = Layer.mergeAll(
+          ProjectContextBuilder.layer,
+          ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+          ),
+        ).pipe(Layer.provideMerge(core));
+        const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: () => Effect.succeed(null),
+            sendToThread: (
+              input: Parameters<
+                ThreadManagementService.ThreadManagementService["Service"]["sendToThread"]
+              >[0],
+            ) =>
+              Effect.sync(() => {
+                allSendCalls.push({
+                  commandId: input.commandId,
+                  messageId: input.messageId,
+                  text: input.text,
+                });
+                const existingRunId = uniqueCommandRuns.get(input.commandId);
+                const runId =
+                  existingRunId ?? RunId.make(`idempotent-run-${uniqueCommandRuns.size + 1}`);
+                if (existingRunId === undefined) {
+                  uniqueCommandRuns.set(input.commandId, runId);
+                }
+                return { run: { id: runId } } as never;
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+
+        const defaultDispatcher = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(threadManagementLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        return ProjectHubRuntime.layer.pipe(
+          Layer.provide(defaultDispatcher),
+          Layer.provideMerge(facade),
+          Layer.provide(NodeCrypto.layer),
+        );
+      };
+
+      // Phase 1: Route a user task comment fallback to Coordinator; sendToThread commits,
+      // then process crashes BEFORE completeBatch marks the 'processing' row 'completed'.
+      const { preCrashBatchId, fallbackPostId } = yield* Effect.scoped(
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+
+          const task = yield* board.createTask({
+            projectId,
+            title: "Task whose fallback crashes after sendToThread",
+          });
+          yield* board.claimTask({
+            projectId,
+            taskId: task.id,
+            claimedByThreadId: workerThreadId,
+          });
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          // Worker thread shell is null so notifyWorker falls back to Coordinator inbox.
+          const fallbackPost = yield* board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "note",
+            body: "Fallback comment that crashes before completeBatch",
+          });
+
+          const batchId = yield* Deferred.await(phase1CompleteBatchFailed);
+          return {
+            preCrashBatchId: batchId,
+            fallbackPostId: fallbackPost.id,
+          };
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer({
+              failCompleteBatch: true,
+              onCompleteBatchFailed: (batchId) =>
+                Deferred.succeed(phase1CompleteBatchFailed, batchId).pipe(Effect.asVoid),
+            }),
+          ),
+        ),
+      );
+
+      expect(allSendCalls).toHaveLength(1);
+      expect(uniqueCommandRuns.size).toBe(1);
+      const preCrashCall = allSendCalls[0]!;
+      expect(preCrashCall.commandId).toBe(
+        CommandId.make(`command:project-hub:inbox:${preCrashBatchId}`),
+      );
+      expect(preCrashCall.messageId).toBe(
+        MessageId.make(`message:project-hub:inbox:${preCrashBatchId}`),
+      );
+      expect(preCrashCall.text).toContain("Fallback comment that crashes before completeBatch");
+
+      // Downtime (no runtime running): verify the interrupted row is still stuck in 'processing'
+      // with its coalesced_into_batch_id preserved, and enqueue a newer pending event.
+      const downtimePostId = "post-during-downtime";
+      yield* Effect.gen(function* () {
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const recentAfterCrash = yield* inbox.listRecent(projectId, 10);
+        const stuckEvent = recentAfterCrash.find((e) => e.sourceId === fallbackPostId);
+        expect(stuckEvent?.status).toBe("processing");
+        expect(stuckEvent?.coalescedIntoBatchId).toBe(preCrashBatchId);
+
+        const downtimeEvent = yield* inbox.enqueue({
+          projectId,
+          kind: "board_comment",
+          sourceType: "board",
+          sourceId: downtimePostId,
+          dedupeKey: `board-post:${downtimePostId}`,
+          priority: 15,
+          payload: { postId: downtimePostId, body: "Arrived during downtime" },
+        });
+        expect(downtimeEvent.coalescedIntoBatchId).toBeNull();
+      }).pipe(Effect.provide(makeDurableLayer()));
+
+      // Phase 2: Boot a fresh runtime via runtime.start() with normal completeBatch.
+      const completedBatchIds: Array<string> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+          const firstRecoveredBatchId = yield* Deferred.await(phase2Batch1Completed);
+          const secondFreshBatchId = yield* Deferred.await(phase2Batch2Completed);
+          yield* Effect.yieldNow;
+
+          // Batch 1 replayed the exact interrupted batchId; Batch 2 drained the newer downtime event separately.
+          expect(firstRecoveredBatchId).toBe(preCrashBatchId);
+          expect(secondFreshBatchId).not.toBe(preCrashBatchId);
+
+          expect(allSendCalls).toHaveLength(3);
+          const replayedCall = allSendCalls[1]!;
+          const downtimeCall = allSendCalls[2]!;
+
+          // Replayed call has IDENTICAL commandId, messageId, and prompt (without the downtime event mixed in).
+          expect(replayedCall.commandId).toBe(preCrashCall.commandId);
+          expect(replayedCall.messageId).toBe(preCrashCall.messageId);
+          expect(replayedCall.text).toBe(preCrashCall.text);
+          expect(replayedCall.text).not.toContain("Arrived during downtime");
+
+          // Downtime event was dispatched in its own batch with fresh deterministic commandId/messageId.
+          expect(downtimeCall.commandId).toBe(
+            CommandId.make(`command:project-hub:inbox:${secondFreshBatchId}`),
+          );
+          expect(downtimeCall.messageId).toBe(
+            MessageId.make(`message:project-hub:inbox:${secondFreshBatchId}`),
+          );
+          expect(downtimeCall.text).toContain("Arrived during downtime");
+          expect(downtimeCall.text).not.toContain(
+            "Fallback comment that crashes before completeBatch",
+          );
+
+          // Idempotent orchestrator deduplicated the replayed batch to 1 execution (2 unique total: fallback + downtime).
+          expect(uniqueCommandRuns.size).toBe(2);
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          const recent = yield* inbox.listRecent(projectId, 10);
+          expect(recent.find((e) => e.sourceId === fallbackPostId)?.status).toBe("completed");
+          expect(recent.find((e) => e.sourceId === downtimePostId)?.status).toBe("completed");
+        }).pipe(
+          Effect.provide(
+            makeDurableLayer({
+              onCompleteBatch: (batchId) =>
+                Effect.gen(function* () {
+                  completedBatchIds.push(batchId);
+                  if (completedBatchIds.length === 1) {
+                    yield* Deferred.succeed(phase2Batch1Completed, batchId).pipe(Effect.ignore);
+                  } else if (completedBatchIds.length === 2) {
+                    yield* Deferred.succeed(phase2Batch2Completed, batchId).pipe(Effect.ignore);
+                  }
+                }),
+            }),
+          ),
+        ),
+      );
+
+      // Phase 3: Subsequent restart after completeBatch committed produces zero further dispatches.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* runtime.start();
+          yield* TestClock.adjust("5 seconds");
+          yield* Effect.yieldNow;
+
+          expect(yield* inbox.countPending(projectId)).toBe(0);
+          expect(allSendCalls).toHaveLength(3);
+          expect(uniqueCommandRuns.size).toBe(2);
         }).pipe(Effect.provide(makeDurableLayer())),
       );
 

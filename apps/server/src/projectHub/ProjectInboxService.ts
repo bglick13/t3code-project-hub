@@ -247,7 +247,7 @@ const make = Effect.gen(function* () {
             SELECT * FROM hub_inbox_events
             WHERE project_id = ${input.projectId}
               AND dedupe_key = ${dedupeKey}
-              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+              AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
               AND status IN ('pending', 'processing', 'completed')
             ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END, created_at DESC
             LIMIT 1
@@ -256,12 +256,12 @@ const make = Effect.gen(function* () {
             SELECT * FROM hub_inbox_events
             WHERE project_id = ${input.projectId}
               AND dedupe_key = ${dedupeKey}
-              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+              AND coalesced_into_batch_id IS NULL
               AND status = 'pending'
             LIMIT 1
           `;
       if (existing[0] !== undefined) {
-        if (existing[0].status !== "pending") {
+        if (existing[0].status !== "pending" || existing[0].coalesced_into_batch_id !== null) {
           return { row: existing[0], shouldNotify: false };
         }
         const nextPriority = Math.min(Number(existing[0].priority), priority);
@@ -572,7 +572,7 @@ const make = Effect.gen(function* () {
       SELECT COUNT(*) AS count FROM hub_inbox_events
       WHERE project_id = ${projectId}
         AND status = 'pending'
-        AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+        AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
     `.pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "inbox.countPending", cause }),
@@ -586,7 +586,7 @@ const make = Effect.gen(function* () {
       const rows = yield* db.sql<{ readonly project_id: string }>`
         SELECT DISTINCT project_id FROM hub_inbox_events
         WHERE status = 'pending'
-          AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+          AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
       `.pipe(
         Effect.mapError(
           (cause) =>
@@ -599,30 +599,71 @@ const make = Effect.gen(function* () {
   const claimPendingBatch: ProjectInboxService["Service"]["claimPendingBatch"] = Effect.fn(
     "ProjectInboxService.claimPendingBatch",
   )(function* (projectId) {
-    const batchId = yield* nextUuid();
-    const rows = yield* db.sql
+    const freshBatchId = yield* nextUuid();
+    const claimed = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
+          // Reclaim any recovered interrupted batch first with its preserved batchId so retries
+          // replay identical deterministic commandId/messageId without mixing in newer events.
+          const interruptedBatch = yield* db.sql<{ readonly coalesced_into_batch_id: string }>`
+            SELECT coalesced_into_batch_id FROM hub_inbox_events
+            WHERE project_id = ${projectId}
+              AND status = 'pending'
+              AND coalesced_into_batch_id IS NOT NULL
+              AND coalesced_into_batch_id NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
+            ORDER BY created_at ASC, rowid ASC
+            LIMIT 1
+          `;
+          const preservedBatchId = interruptedBatch[0]?.coalesced_into_batch_id;
+          if (preservedBatchId !== undefined) {
+            const recoveredRows = yield* db.sql<InboxRow>`
+              SELECT * FROM hub_inbox_events
+              WHERE project_id = ${projectId}
+                AND status = 'pending'
+                AND coalesced_into_batch_id = ${preservedBatchId}
+              ORDER BY priority ASC, created_at ASC, rowid ASC
+            `;
+            if (recoveredRows.length > 0) {
+              yield* db.sql`
+                UPDATE hub_inbox_events
+                SET status = 'processing'
+                WHERE project_id = ${projectId}
+                  AND status = 'pending'
+                  AND coalesced_into_batch_id = ${preservedBatchId}
+              `;
+              return {
+                batchId: preservedBatchId,
+                rows: recoveredRows.map((row) => ({
+                  ...row,
+                  status: "processing" as const,
+                })),
+              };
+            }
+          }
+
           const pending = yield* db.sql<InboxRow>`
             SELECT * FROM hub_inbox_events
             WHERE project_id = ${projectId}
               AND status = 'pending'
-              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
-            ORDER BY priority ASC, created_at ASC
+              AND coalesced_into_batch_id IS NULL
+            ORDER BY priority ASC, created_at ASC, rowid ASC
           `;
-          if (pending.length === 0) return [];
+          if (pending.length === 0) return null;
           yield* db.sql`
             UPDATE hub_inbox_events
-            SET status = 'processing', coalesced_into_batch_id = ${batchId}
+            SET status = 'processing', coalesced_into_batch_id = ${freshBatchId}
             WHERE project_id = ${projectId}
               AND status = 'pending'
-              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+              AND coalesced_into_batch_id IS NULL
           `;
-          return pending.map((row) => ({
-            ...row,
-            status: "processing" as const,
-            coalesced_into_batch_id: batchId,
-          }));
+          return {
+            batchId: freshBatchId,
+            rows: pending.map((row) => ({
+              ...row,
+              status: "processing" as const,
+              coalesced_into_batch_id: freshBatchId,
+            })),
+          };
         }),
       )
       .pipe(
@@ -631,11 +672,11 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    if (rows.length === 0) return null;
+    if (claimed === null || claimed.rows.length === 0) return null;
     yield* configService.notifyChange({ projectId, area: "inbox" });
     return {
-      batchId,
-      events: rows.map(decodeRow),
+      batchId: claimed.batchId,
+      events: claimed.rows.map(decodeRow),
     };
   });
 
@@ -716,7 +757,7 @@ const make = Effect.gen(function* () {
     if (requeue) {
       yield* db.sql`
         UPDATE hub_inbox_events
-        SET status = 'pending', coalesced_into_batch_id = NULL
+        SET status = 'pending'
         WHERE project_id = ${projectId} AND coalesced_into_batch_id = ${batchId}
       `.pipe(
         Effect.mapError(
@@ -790,13 +831,13 @@ const make = Effect.gen(function* () {
       return yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
-            // Interrupted worker-delivery markers remain in 'processing' until ProjectHubRuntime
-            // finishes recovering them (never re-queued as Coordinator inbox events).
+            // Preserve coalesced_into_batch_id on stuck Coordinator rows so recovery replays the exact
+            // interrupted batch with identical deterministic commandId/messageId.
             const rows = yield* db.sql<{ readonly id: string }>`
               UPDATE hub_inbox_events
-              SET status = 'pending', coalesced_into_batch_id = NULL
+              SET status = 'pending'
               WHERE status = 'processing'
-                AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+                AND COALESCE(coalesced_into_batch_id, '') NOT IN (${WORKER_DELIVERY_MARKER_BATCH_ID}, ${TRACK_STATE_MARKER_BATCH_ID})
               RETURNING id
             `;
             return rows.length;
