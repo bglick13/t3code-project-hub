@@ -1,15 +1,21 @@
 import {
+  isValidIanaTimezone,
+  MAX_ATTENTION_WINDOW_MINUTES,
   ModelSelection,
-  type ProjectHubAttentionPolicy,
+  ProjectHubAttentionPolicy,
+  type ProjectHubAttentionMode,
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
+  type ProjectHubQuietHours,
   type ProjectHubSummary,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
+  type ProjectOutboxUrgentAlert,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -27,9 +33,123 @@ export interface ProjectHubChangeSignal {
   readonly area: "config" | "memory" | "artifacts" | "board" | "inbox" | "timers" | "outbox";
 }
 
-const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
+export const DEFAULT_DEDUPE_WINDOW_MINUTES = 60;
+
+const DEFAULT_QUIET_HOURS: ProjectHubQuietHours = {
+  enabled: false,
+  startHour: 22,
+  endHour: 7,
+};
+
+export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
   mode: "balanced",
   digestIntervalMinutes: 60,
+  quietHours: DEFAULT_QUIET_HOURS,
+  dedupeWindowMinutes: DEFAULT_DEDUPE_WINDOW_MINUTES,
+};
+
+const MAX_URGENT_ALERTS_PER_SUMMARY = 10;
+const MAX_URGENT_BODY_PREVIEW_CHARS = 500;
+
+const VALID_ATTENTION_MODES: ReadonlySet<string> = new Set<ProjectHubAttentionMode>([
+  "quiet",
+  "balanced",
+  "active",
+]);
+
+const decodeAttentionPolicyOption = Schema.decodeUnknownOption(ProjectHubAttentionPolicy);
+
+const clampHour = (value: unknown, fallback: number): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(0, Math.min(23, Math.trunc(value)));
+};
+
+const normalizeAttentionMinutes = (value: unknown, fallback: number): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const truncated = Math.trunc(value);
+  if (truncated < 1) return fallback;
+  return Math.min(truncated, MAX_ATTENTION_WINDOW_MINUTES);
+};
+
+const normalizeTimezone = (value: unknown): string | undefined => {
+  if (typeof value !== "string") return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  if (!isValidIanaTimezone(trimmed)) return undefined;
+  return Option.isSome(DateTime.zoneFromString(trimmed)) ? trimmed : undefined;
+};
+
+const normalizeQuietHours = (
+  raw: unknown,
+  fallback: ProjectHubQuietHours | null = DEFAULT_QUIET_HOURS,
+): ProjectHubQuietHours | null => {
+  if (raw === null) return null;
+  if (raw === undefined) return fallback;
+  if (typeof raw !== "object" || Array.isArray(raw)) return fallback;
+  const record = raw as Record<string, unknown>;
+  const fallbackQuietHours = fallback ?? DEFAULT_QUIET_HOURS;
+  const enabled = typeof record.enabled === "boolean" ? record.enabled : fallbackQuietHours.enabled;
+  const timezone = normalizeTimezone(record.timezone);
+  return {
+    enabled,
+    startHour: clampHour(record.startHour, fallbackQuietHours.startHour),
+    endHour: clampHour(record.endHour, fallbackQuietHours.endHour),
+    ...(timezone === undefined ? {} : { timezone }),
+  };
+};
+
+const normalizeAttentionPolicy = (
+  raw: unknown,
+  fallback: ProjectHubAttentionPolicy = DEFAULT_ATTENTION_POLICY,
+): ProjectHubAttentionPolicy => {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return fallback;
+  }
+  const record = raw as Record<string, unknown>;
+  const mode: ProjectHubAttentionMode =
+    typeof record.mode === "string" && VALID_ATTENTION_MODES.has(record.mode)
+      ? (record.mode as ProjectHubAttentionMode)
+      : fallback.mode;
+  const digestIntervalMinutes = normalizeAttentionMinutes(
+    record.digestIntervalMinutes,
+    fallback.digestIntervalMinutes,
+  );
+  const quietHours = normalizeQuietHours(
+    record.quietHours,
+    fallback.quietHours === undefined ? DEFAULT_QUIET_HOURS : fallback.quietHours,
+  );
+  const dedupeWindowMinutes = normalizeAttentionMinutes(
+    record.dedupeWindowMinutes,
+    fallback.dedupeWindowMinutes ?? DEFAULT_DEDUPE_WINDOW_MINUTES,
+  );
+  return {
+    mode,
+    digestIntervalMinutes,
+    quietHours,
+    dedupeWindowMinutes,
+  };
+};
+
+const decodeAttentionPolicy = (raw: string | null | undefined): ProjectHubAttentionPolicy => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) {
+    return DEFAULT_ATTENTION_POLICY;
+  }
+  try {
+    const parsed = decodeJson<unknown>(raw);
+    const decoded = decodeAttentionPolicyOption(parsed);
+    if (Option.isSome(decoded)) {
+      const value = decoded.value;
+      return {
+        mode: value.mode,
+        digestIntervalMinutes: value.digestIntervalMinutes,
+        quietHours: value.quietHours === undefined ? DEFAULT_QUIET_HOURS : value.quietHours,
+        dedupeWindowMinutes: value.dedupeWindowMinutes ?? DEFAULT_DEDUPE_WINDOW_MINUTES,
+      };
+    }
+    return normalizeAttentionPolicy(parsed, DEFAULT_ATTENTION_POLICY);
+  } catch {
+    return DEFAULT_ATTENTION_POLICY;
+  }
 };
 
 const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
@@ -67,6 +187,7 @@ interface HubSummaryRow {
   readonly goal: string;
   readonly coordinator_thread_id: string | null;
   readonly unread_outbox_count: number;
+  readonly urgent_unread_count: number;
   readonly ready_task_count: number;
   readonly claimed_task_count: number;
   readonly blocked_task_count: number;
@@ -115,6 +236,15 @@ const mergeWorkerModelPreferences = (
   };
 };
 
+interface HubUrgentOutboxRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly title: string;
+  readonly body: string;
+  readonly created_at: string;
+  readonly delivered_at: string | null;
+}
+
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   projectId: row.project_id as ProjectId,
   enabled: row.enabled === 1,
@@ -125,7 +255,7 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
       ? null
       : decodeJson<ModelSelection>(row.coordinator_model_json),
   workerModelPreferences: decodeWorkerModelPreferences(row.worker_model_preferences_json),
-  attentionPolicy: decodeJson<ProjectHubAttentionPolicy>(row.attention_policy_json),
+  attentionPolicy: decodeAttentionPolicy(row.attention_policy_json),
   dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
   inboxCoalesceMs: Number(row.inbox_coalesce_ms),
   createdAt: row.created_at,
@@ -247,7 +377,12 @@ const make = Effect.gen(function* () {
               ? null
               : encodeJson(workerModelPreferences);
           const attentionPolicy =
-            input.attentionPolicy ?? existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
+            input.attentionPolicy !== undefined
+              ? normalizeAttentionPolicy(
+                  input.attentionPolicy,
+                  existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY,
+                )
+              : (existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY);
           const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
           const inboxCoalesceMs =
             input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
@@ -346,7 +481,8 @@ const make = Effect.gen(function* () {
         p.enabled,
         p.goal,
         p.coordinator_thread_id,
-        (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status IN ('pending', 'delivered') AND o.level IN ('attention', 'urgent')) AS unread_outbox_count,
+        (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level IN ('digest', 'attention', 'urgent')) AS unread_outbox_count,
+        (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'urgent') AS urgent_unread_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'ready') AS ready_task_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'claimed') AS claimed_task_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'blocked') AS blocked_task_count,
@@ -358,12 +494,45 @@ const make = Effect.gen(function* () {
         (cause) => new ProjectHubStorageError({ operation: "config.listSummaries", cause }),
       ),
     );
+
+    const urgentByProject = new Map<string, Array<ProjectOutboxUrgentAlert>>();
+    if (rows.some((row) => Number(row.urgent_unread_count) > 0)) {
+      const urgentRows = yield* sql<HubUrgentOutboxRow>`
+        SELECT id, project_id, title, body, created_at, delivered_at
+        FROM hub_outbox_messages
+        WHERE status = 'delivered' AND level = 'urgent'
+        ORDER BY COALESCE(delivered_at, created_at) DESC, id DESC
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "config.listSummaries.urgentOutbox", cause }),
+        ),
+      );
+      for (const urgentRow of urgentRows) {
+        const list = urgentByProject.get(urgentRow.project_id) ?? [];
+        if (list.length >= MAX_URGENT_ALERTS_PER_SUMMARY) continue;
+        list.push({
+          id: urgentRow.id,
+          title: urgentRow.title,
+          body:
+            urgentRow.body.length > MAX_URGENT_BODY_PREVIEW_CHARS
+              ? `${urgentRow.body.slice(0, MAX_URGENT_BODY_PREVIEW_CHARS)}…`
+              : urgentRow.body,
+          createdAt: urgentRow.created_at,
+          deliveredAt: urgentRow.delivered_at,
+        });
+        urgentByProject.set(urgentRow.project_id, list);
+      }
+    }
+
     return rows.map((row): ProjectHubSummary => ({
       projectId: row.project_id as ProjectId,
       enabled: row.enabled === 1,
       goal: row.goal,
       coordinatorThreadId: row.coordinator_thread_id as ThreadId | null,
       unreadOutboxCount: Number(row.unread_outbox_count),
+      urgentUnreadCount: Number(row.urgent_unread_count),
+      unreadUrgentOutbox: urgentByProject.get(row.project_id) ?? [],
       readyTaskCount: Number(row.ready_task_count),
       claimedTaskCount: Number(row.claimed_task_count),
       blockedTaskCount: Number(row.blocked_task_count),

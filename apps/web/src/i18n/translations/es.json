@@ -13456,5 +13456,29 @@
   "1158c438d5a8dad6": "Elige los modelos y niveles de razonamiento preferidos para los workers delegados de implementación y revisión de código. Déjalo sin configurar para heredar el modelo predeterminado.",
   "d647f7590225354a": "Limpiar",
   "a37e8767f3b979f2": "Project Hub no está disponible en este entorno",
-  "e124c8e20c3bf05e": "Este servidor no anuncia compatibilidad con Project Hub. Actualízalo a una compilación con Project Hub habilitado para usar este espacio de trabajo."
+  "e124c8e20c3bf05e": "Este servidor no anuncia compatibilidad con Project Hub. Actualízalo a una compilación con Project Hub habilitado para usar este espacio de trabajo.",
+  "4666a1d537bd35c6": "Alerta urgente del proyecto",
+  "90c91fdb9582e2ed": "Abrir Project Hub",
+  "b3e5398e72bd0a51": "Filtrar notificaciones de salida",
+  "51509d13588f358b": "Pospuesto hasta {when}",
+  "67bdfce0ccaf3c55": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " urgentes"
+  ],
+  "34ef403e58538506": "No leídos",
+  "f953128b9ec2b034": "Urgentes",
+  "aa3c0b5745366e9d": [
+    "Todos (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e054b5710c585e5a": "No hay alertas urgentes."
 }

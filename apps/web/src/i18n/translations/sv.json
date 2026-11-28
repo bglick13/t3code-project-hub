@@ -13468,5 +13468,29 @@
   "1158c438d5a8dad6": "Välj föredragna modeller och resonemangsnivåer för delegerade implementations- och kodgransknings-workers. Lämna oangivet för att ärva standardmodellen.",
   "d647f7590225354a": "Rensa",
   "a37e8767f3b979f2": "Project Hub är inte tillgängligt i den här miljön",
-  "e124c8e20c3bf05e": "Den här servern annonserar inte stöd för Project Hub. Uppgradera den till en version med Project Hub aktiverat för att använda den här arbetsytan."
+  "e124c8e20c3bf05e": "Den här servern annonserar inte stöd för Project Hub. Uppgradera den till en version med Project Hub aktiverat för att använda den här arbetsytan.",
+  "4666a1d537bd35c6": "Brådskande projektvarning",
+  "90c91fdb9582e2ed": "Öppna Project Hub",
+  "b3e5398e72bd0a51": "Filtrera utkorgsaviseringar",
+  "51509d13588f358b": "Uppskjuten till {when}",
+  "67bdfce0ccaf3c55": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " brådskande"
+  ],
+  "34ef403e58538506": "Olästa",
+  "f953128b9ec2b034": "Brådskande",
+  "aa3c0b5745366e9d": [
+    "Alla (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e054b5710c585e5a": "Inga brådskande varningar."
 }

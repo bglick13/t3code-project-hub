@@ -13461,5 +13461,29 @@
   "1158c438d5a8dad6": "Wählen Sie bevorzugte Modelle und Reasoning-Levels für delegierte Implementierungs- und Code-Review-Worker. Leer lassen, um das Standardmodell zu übernehmen.",
   "d647f7590225354a": "Zurücksetzen",
   "a37e8767f3b979f2": "Project Hub ist in dieser Umgebung nicht verfügbar",
-  "e124c8e20c3bf05e": "Dieser Server meldet keine Unterstützung für Project Hub. Aktualisiere ihn auf einen Build mit aktiviertem Project Hub, um diesen Arbeitsbereich zu verwenden."
+  "e124c8e20c3bf05e": "Dieser Server meldet keine Unterstützung für Project Hub. Aktualisiere ihn auf einen Build mit aktiviertem Project Hub, um diesen Arbeitsbereich zu verwenden.",
+  "4666a1d537bd35c6": "Dringende Projektbenachrichtigung",
+  "90c91fdb9582e2ed": "Project Hub öffnen",
+  "b3e5398e72bd0a51": "Postausgangsbenachrichtigungen filtern",
+  "51509d13588f358b": "Zurückgestellt bis {when}",
+  "67bdfce0ccaf3c55": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " dringend"
+  ],
+  "34ef403e58538506": "Ungelesen",
+  "f953128b9ec2b034": "Dringend",
+  "aa3c0b5745366e9d": [
+    "Alle (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e054b5710c585e5a": "Keine dringenden Benachrichtigungen."
 }

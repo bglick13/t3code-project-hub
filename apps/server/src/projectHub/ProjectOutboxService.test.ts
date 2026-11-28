@@ -1,0 +1,846 @@
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  MAX_ATTENTION_WINDOW_MINUTES,
+  ProjectHubAttentionPolicy,
+  ProjectId,
+} from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
+import * as NodeOS from "node:os";
+
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectHubLayer from "./ProjectHubLayer.ts";
+import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
+import * as ProjectHubService from "./ProjectHubService.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
+
+const makeTestEnv = (suffix: string) =>
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), `t3-project-hub-outbox-${suffix}`);
+      return ProjectHubLayer.layerTest(rootDir);
+    }),
+  ).pipe(Layer.provideMerge(NodeServices.layer));
+
+it.effect("quiet hours helper handles overnight wrap, daytime spans, and IANA timezones", () =>
+  Effect.sync(() => {
+    const overnight = { enabled: true, startHour: 22, endHour: 7, timezone: "UTC" } as const;
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-27T21:59:00.000Z"), overnight),
+    ).toBe(false);
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-27T22:00:00.000Z"), overnight),
+    ).toBe(true);
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-28T03:30:00.000Z"), overnight),
+    ).toBe(true);
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-28T06:59:00.000Z"), overnight),
+    ).toBe(true);
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-28T07:00:00.000Z"), overnight),
+    ).toBe(false);
+    expect(
+      ProjectOutboxService.computeQuietHoursEndIso(
+        Date.parse("2026-11-27T22:15:00.000Z"),
+        overnight,
+      ),
+    ).toBe("2026-11-28T07:00:00.000Z");
+
+    const daytime = { enabled: true, startHour: 9, endHour: 17, timezone: "UTC" } as const;
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-27T08:59:00.000Z"), daytime),
+    ).toBe(false);
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-27T12:00:00.000Z"), daytime),
+    ).toBe(true);
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-27T17:00:00.000Z"), daytime),
+    ).toBe(false);
+
+    // 03:00Z on 2026-11-28 is 22:00 EST (UTC-5) in America/New_York -> inside 22..7 quiet hours.
+    const estOvernight = {
+      enabled: true,
+      startHour: 22,
+      endHour: 7,
+      timezone: "America/New_York",
+    } as const;
+    expect(
+      ProjectOutboxService.isWithinQuietHours(Date.parse("2026-11-28T03:00:00.000Z"), estOvernight),
+    ).toBe(true);
+    // 12:00Z on 2026-11-28 is 07:00 EST -> quiet hours end.
+    expect(
+      ProjectOutboxService.computeQuietHoursEndIso(
+        Date.parse("2026-11-28T03:15:00.000Z"),
+        estOvernight,
+      ),
+    ).toBe("2026-11-28T12:00:00.000Z");
+  }),
+);
+
+it.effect(
+  "quiet hours defers attention & digest, lets urgent break through, and flushes at end",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+      const projectId = ProjectId.make("proj-quiet-hours");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 30,
+          quietHours: { enabled: true, startHour: 22, endHour: 7, timezone: "UTC" },
+          dedupeWindowMinutes: 60,
+        },
+      });
+
+      // Publish during overnight quiet hours (23:10 UTC).
+      const deferredAttention = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "PR #42 ready",
+        body: "All checks green",
+        nowIso: "2026-11-27T23:10:00.000Z",
+      });
+      expect(deferredAttention.status).toBe("pending");
+      expect(deferredAttention.deliveredAt).toBeNull();
+      expect(deferredAttention.deliverAfter).toBe("2026-11-28T07:00:00.000Z");
+
+      const deferredDigest = yield* outbox.publish({
+        projectId,
+        level: "digest",
+        title: "Nightly build passed",
+        body: "248 tests green",
+        nowIso: "2026-11-27T23:30:00.000Z",
+      });
+      expect(deferredDigest.status).toBe("pending");
+      expect(deferredDigest.deliverAfter).toBe("2026-11-28T07:00:00.000Z");
+
+      // Deferred items do not inflate unread count during quiet hours.
+      expect(yield* outbox.unreadCount(projectId)).toBe(0);
+
+      // Urgent items always break through quiet hours immediately.
+      const urgentAlert = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Production deploy failed",
+        body: "Rollback required",
+        nowIso: "2026-11-28T01:00:00.000Z",
+      });
+      expect(urgentAlert.status).toBe("delivered");
+      expect(urgentAlert.deliveredAt).toBe("2026-11-28T01:00:00.000Z");
+      expect(yield* outbox.unreadCount(projectId)).toBe(1);
+      expect(yield* outbox.urgentUnreadCount(projectId)).toBe(1);
+
+      const summariesDuringQuiet = yield* config.listSummaries();
+      expect(summariesDuringQuiet[0]).toMatchObject({
+        projectId,
+        unreadOutboxCount: 1,
+        urgentUnreadCount: 1,
+      });
+      expect(summariesDuringQuiet[0]?.unreadUrgentOutbox.map((item) => item.id)).toEqual([
+        urgentAlert.id,
+      ]);
+
+      // Sweeping while still inside quiet hours (06:30 UTC) delivers nothing.
+      const midQuietSweep = yield* runtime.sweepOnce("2026-11-28T06:30:00.000Z");
+      expect(midQuietSweep.flushedOutboxMessages).toBe(0);
+      expect(yield* outbox.unreadCount(projectId)).toBe(1);
+
+      // Sweeping once quiet hours end (07:00 UTC) delivers deferred attention + elapsed digest.
+      const postQuietSweep = yield* runtime.sweepOnce("2026-11-28T07:00:00.000Z");
+      expect(postQuietSweep.flushedOutboxMessages).toBe(2);
+      expect(yield* outbox.unreadCount(projectId)).toBe(3);
+
+      const messages = yield* outbox.list(projectId, 20);
+      const flushedAttention = messages.find((m) => m.id === deferredAttention.id);
+      const flushedDigest = messages.find((m) => m.id === deferredDigest.id);
+      expect(flushedAttention?.status).toBe("delivered");
+      expect(flushedAttention?.deliveredAt).toBe("2026-11-28T07:00:00.000Z");
+      expect(flushedAttention?.deliverAfter).toBeNull();
+      expect(flushedDigest?.status).toBe("delivered");
+      expect(flushedDigest?.deliveredAt).toBe("2026-11-28T07:00:00.000Z");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("quiet-hours"))),
+);
+
+it.effect("quiet mode suppresses digest, defers attention in quiet hours, allows urgent", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-quiet-mode");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* config.updateExisting({
+      projectId,
+      attentionPolicy: {
+        mode: "quiet",
+        digestIntervalMinutes: 30,
+        quietHours: { enabled: true, startHour: 22, endHour: 7, timezone: "UTC" },
+        dedupeWindowMinutes: 60,
+      },
+    });
+
+    const digest = yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Routine sync",
+      body: "No action needed",
+      nowIso: "2026-11-27T14:00:00.000Z",
+    });
+    expect(digest.status).toBe("suppressed");
+
+    const quietAttention = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Need review",
+      body: "Deferred overnight",
+      nowIso: "2026-11-27T23:00:00.000Z",
+    });
+    expect(quietAttention.status).toBe("pending");
+
+    const quietUrgent = yield* outbox.publish({
+      projectId,
+      level: "urgent",
+      title: "Circuit breaker tripped",
+      body: "Immediate check needed",
+      nowIso: "2026-11-27T23:05:00.000Z",
+    });
+    expect(quietUrgent.status).toBe("delivered");
+    expect(yield* outbox.unreadCount(projectId)).toBe(1);
+    expect(yield* outbox.urgentUnreadCount(projectId)).toBe(1);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("quiet-mode"))),
+);
+
+it.effect("digest batching rolls up multiple pending digests after digestIntervalMinutes", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-digest-batch");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* config.updateExisting({
+      projectId,
+      attentionPolicy: {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "UTC" },
+        dedupeWindowMinutes: 60,
+      },
+    });
+
+    const d1 = yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Task T-1 completed",
+      body: "Schema added",
+      dedupeKey: "digest:t1",
+      nowIso: "2026-11-27T10:00:00.000Z",
+    });
+    const d2 = yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Task T-2 completed",
+      body: "Tests passing",
+      dedupeKey: "digest:t2",
+      nowIso: "2026-11-27T10:25:00.000Z",
+    });
+    expect(d1.status).toBe("pending");
+    expect(d2.status).toBe("pending");
+    expect(yield* outbox.unreadCount(projectId)).toBe(0);
+
+    // Before 60 minutes have elapsed -> still pending.
+    const earlyFlush = yield* outbox.flushPendingDigests("2026-11-27T10:45:00.000Z");
+    expect(earlyFlush.deliveredDigestBatches).toBe(0);
+    expect(yield* outbox.unreadCount(projectId)).toBe(0);
+
+    // At 60 minutes -> rolled up into a single delivered digest summary.
+    const flush = yield* outbox.flushPendingDigests("2026-11-27T11:00:00.000Z");
+    expect(flush.deliveredDigestBatches).toBe(1);
+    expect(flush.rolledUpDigestItems).toBe(2);
+    expect(flush.deliveredMessages).toHaveLength(1);
+
+    const summary = flush.deliveredMessages[0]!;
+    expect(summary.level).toBe("digest");
+    expect(summary.status).toBe("delivered");
+    expect(summary.title).toBe("Project digest (2 updates)");
+    expect(summary.body).toBe(
+      "- Task T-1 completed: Schema added\n- Task T-2 completed: Tests passing",
+    );
+    expect(summary.body).not.toContain("**");
+
+    // Rolled-up children must not double-count as unread.
+    expect(yield* outbox.unreadCount(projectId)).toBe(1);
+
+    const allMessages = yield* outbox.list(projectId, 20);
+    const child1 = allMessages.find((m) => m.id === d1.id);
+    const child2 = allMessages.find((m) => m.id === d2.id);
+    expect(child1?.status).toBe("suppressed");
+    expect(child1?.digestBatchId).toBe(summary.id);
+    expect(child2?.status).toBe("suppressed");
+    expect(child2?.digestBatchId).toBe(summary.id);
+
+    // Dedupe still honors rolled-up digest children within dedupeWindowMinutes.
+    const naggedDigest = yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Task T-1 completed again",
+      body: "Duplicate ping",
+      dedupeKey: "digest:t1",
+      nowIso: "2026-11-27T10:55:00.000Z",
+    });
+    expect(naggedDigest.status).toBe("suppressed");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("digest-batch"))),
+);
+
+it.effect(
+  "dedupeWindowMinutes suppresses duplicates even after read or dismiss until cooldown expires",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-dedupe");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          quietHours: { enabled: false, startHour: 22, endHour: 7 },
+          dedupeWindowMinutes: 60,
+        },
+      });
+
+      // 1. Mark read -> still suppressed within 60-minute cooldown.
+      const first = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "CI flaky test",
+        body: "Retry failed",
+        dedupeKey: "ci:flaky",
+        nowIso: "2026-11-27T10:00:00.000Z",
+      });
+      expect(first.status).toBe("delivered");
+      yield* outbox.markRead(projectId, first.id, "2026-11-27T10:00:00.000Z");
+
+      const dupAfterRead = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "CI flaky test",
+        body: "Still failing",
+        dedupeKey: "ci:flaky",
+        nowIso: "2026-11-27T10:30:00.000Z",
+      });
+      expect(dupAfterRead.status).toBe("suppressed");
+
+      // Suppressed duplicate at 10:30 does not extend cooldown anchored to 10:00; 11:01 delivers again.
+      const afterCooldown = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "CI flaky test",
+        body: "Still failing after 1h",
+        dedupeKey: "ci:flaky",
+        nowIso: "2026-11-27T11:01:00.000Z",
+      });
+      expect(afterCooldown.status).toBe("delivered");
+
+      // 2. Dismiss -> also suppressed within cooldown window.
+      yield* outbox.dismiss(projectId, afterCooldown.id);
+      const dupAfterDismiss = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "CI flaky test",
+        body: "Nagged right after dismiss",
+        dedupeKey: "ci:flaky",
+        nowIso: "2026-11-27T11:20:00.000Z",
+      });
+      expect(dupAfterDismiss.status).toBe("suppressed");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("dedupe"))),
+);
+
+it.effect(
+  "decodes legacy attention_policy_json rows with sensible defaults and preserves fields on partial update",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+      const projectId = ProjectId.make("proj-legacy-policy");
+      const legacyPolicyJson = JSON.stringify({ mode: "active", digestIntervalMinutes: 45 });
+      const dreamJson = JSON.stringify({
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      });
+      const ts = "2026-11-27T00:00:00.000Z";
+
+      yield* db.sql`
+      INSERT INTO hub_projects (
+        project_id,
+        enabled,
+        goal,
+        coordinator_thread_id,
+        coordinator_model_json,
+        attention_policy_json,
+        dream_config_json,
+        inbox_coalesce_ms,
+        created_at,
+        updated_at
+      ) VALUES (
+        ${projectId},
+        1,
+        'Legacy goal',
+        NULL,
+        NULL,
+        ${legacyPolicyJson},
+        ${dreamJson},
+        5000,
+        ${ts},
+        ${ts}
+      )
+    `;
+
+      const loaded = yield* config.get(projectId);
+      expect(loaded).not.toBeNull();
+      expect(loaded?.attentionPolicy).toEqual({
+        mode: "active",
+        digestIntervalMinutes: 45,
+        quietHours: { enabled: false, startHour: 22, endHour: 7 },
+        dedupeWindowMinutes: 60,
+      });
+
+      // Save custom quiet hours + dedupe window, then perform a legacy-shaped mode-only update.
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 30,
+          quietHours: { enabled: true, startHour: 23, endHour: 6, timezone: "UTC" },
+          dedupeWindowMinutes: 120,
+        },
+      });
+      const afterPartial = yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "quiet",
+          digestIntervalMinutes: 30,
+        },
+      });
+      expect(afterPartial.attentionPolicy).toEqual({
+        mode: "quiet",
+        digestIntervalMinutes: 30,
+        quietHours: { enabled: true, startHour: 23, endHour: 6, timezone: "UTC" },
+        dedupeWindowMinutes: 120,
+      });
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("legacy-policy"))),
+);
+
+it.effect("concurrent overlapping sweeps publish only one digest summary", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-concurrent-sweep");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* config.updateExisting({
+      projectId,
+      attentionPolicy: {
+        mode: "balanced",
+        digestIntervalMinutes: 30,
+        quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "UTC" },
+        dedupeWindowMinutes: 60,
+      },
+    });
+
+    yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Worker A done",
+      body: "Added schema",
+      nowIso: "2026-11-27T10:00:00.000Z",
+    });
+    yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Worker B done",
+      body: "Added tests",
+      nowIso: "2026-11-27T10:10:00.000Z",
+    });
+
+    const results = yield* Effect.all(
+      [
+        outbox.flushPendingDigests("2026-11-27T10:45:00.000Z"),
+        outbox.flushPendingDigests("2026-11-27T10:45:00.000Z"),
+        outbox.flushPendingDigests("2026-11-27T10:45:00.000Z"),
+        outbox.flushPendingDigests("2026-11-27T10:45:00.000Z"),
+      ],
+      { concurrency: "unbounded" },
+    );
+
+    const totalBatches = results.reduce((sum, item) => sum + item.deliveredDigestBatches, 0);
+    const totalDelivered = results.reduce((sum, item) => sum + item.deliveredMessages.length, 0);
+    expect(totalBatches).toBe(1);
+    expect(totalDelivered).toBe(1);
+    expect(yield* outbox.unreadCount(projectId)).toBe(1);
+
+    const deliveredSummaries = (yield* outbox.list(projectId, 20)).filter(
+      (message) => message.status === "delivered" && message.level === "digest",
+    );
+    expect(deliveredSummaries).toHaveLength(1);
+    expect(deliveredSummaries[0]?.body).toBe(
+      "- Worker A done: Added schema\n- Worker B done: Added tests",
+    );
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("concurrent-sweep"))),
+);
+
+it.effect(
+  "concurrent publish dedupes atomically and overnight deferred alerts anchor cooldown to read/delivery",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-dedupe-overnight");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          quietHours: { enabled: true, startHour: 22, endHour: 7, timezone: "UTC" },
+          dedupeWindowMinutes: 60,
+        },
+      });
+
+      // Concurrent publish with the same dedupeKey allows only one non-suppressed row.
+      const raced = yield* Effect.all(
+        [
+          outbox.publish({
+            projectId,
+            level: "urgent",
+            title: "Build broken",
+            body: "Attempt 1",
+            dedupeKey: "race:build",
+            nowIso: "2026-11-27T14:00:00.000Z",
+          }),
+          outbox.publish({
+            projectId,
+            level: "urgent",
+            title: "Build broken",
+            body: "Attempt 2",
+            dedupeKey: "race:build",
+            nowIso: "2026-11-27T14:00:00.000Z",
+          }),
+          outbox.publish({
+            projectId,
+            level: "urgent",
+            title: "Build broken",
+            body: "Attempt 3",
+            dedupeKey: "race:build",
+            nowIso: "2026-11-27T14:00:00.000Z",
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+      expect(raced.filter((message) => message.status === "delivered")).toHaveLength(1);
+      expect(raced.filter((message) => message.status === "suppressed")).toHaveLength(2);
+
+      // Alert created at 23:00 during quiet hours is deferred until 07:00, then read at 07:10.
+      const overnight = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "PR needs review",
+        body: "Ready overnight",
+        dedupeKey: "pr:overnight",
+        nowIso: "2026-11-27T23:00:00.000Z",
+      });
+      expect(overnight.status).toBe("pending");
+
+      const flushed = yield* outbox.flushPendingDigests("2026-11-28T07:00:00.000Z");
+      expect(flushed.deliveredAttentionCount).toBe(1);
+
+      yield* outbox.markRead(projectId, overnight.id, "2026-11-28T07:10:00.000Z");
+
+      // 07:45 is >8h after created_at (23:00) but only 35m after read_at (07:10) -> still suppressed.
+      const withinReadCooldown = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "PR needs review",
+        body: "Still waiting",
+        dedupeKey: "pr:overnight",
+        nowIso: "2026-11-28T07:45:00.000Z",
+      });
+      expect(withinReadCooldown.status).toBe("suppressed");
+
+      // 08:11 is 61m after read_at (07:10) -> cooldown expired, delivers again.
+      const afterReadCooldown = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "PR needs review",
+        body: "Reminder after cooldown",
+        dedupeKey: "pr:overnight",
+        nowIso: "2026-11-28T08:11:00.000Z",
+      });
+      expect(afterReadCooldown.status).toBe("delivered");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("dedupe-overnight"))),
+);
+
+it.effect(
+  "validates attention policies at schema boundary and safely recovers malformed DB rows",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const decodePolicy = Schema.decodeUnknownOption(ProjectHubAttentionPolicy);
+      expect(
+        Option.isNone(
+          decodePolicy({
+            mode: "balanced",
+            digestIntervalMinutes: MAX_ATTENTION_WINDOW_MINUTES + 1,
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          decodePolicy({
+            mode: "balanced",
+            digestIntervalMinutes: 60,
+            dedupeWindowMinutes: 999_999_999,
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          decodePolicy({
+            mode: "balanced",
+            digestIntervalMinutes: 60,
+            quietHours: {
+              enabled: true,
+              startHour: 22,
+              endHour: 7,
+              timezone: "Mars/Olympus",
+            },
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        Option.isNone(
+          decodePolicy({
+            mode: "balanced",
+            digestIntervalMinutes: 60,
+            quietHours: {
+              enabled: "false",
+              startHour: 22,
+              endHour: 7,
+            },
+          }),
+        ),
+      ).toBe(true);
+      expect(
+        Option.isSome(
+          decodePolicy({
+            mode: "balanced",
+            digestIntervalMinutes: 60,
+            dedupeWindowMinutes: MAX_ATTENTION_WINDOW_MINUTES,
+            quietHours: {
+              enabled: true,
+              startHour: 22,
+              endHour: 7,
+              timezone: "America/New_York",
+            },
+          }),
+        ),
+      ).toBe(true);
+
+      const projectId = ProjectId.make("proj-malformed-policy");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      // Corrupt JSON in DB must never throw on configService.get.
+      yield* db.sql`
+        UPDATE hub_projects
+        SET attention_policy_json = '{not valid json'
+        WHERE project_id = ${projectId}
+      `;
+      const recoveredFromInvalidJson = yield* config.get(projectId);
+      expect(recoveredFromInvalidJson?.attentionPolicy).toEqual(
+        ProjectHubConfigService.DEFAULT_ATTENTION_POLICY,
+      );
+
+      // Corrupted fields: string "false" must NOT coerce to true, huge windows clamp, invalid timezone drops to local.
+      const corruptedPolicy = JSON.stringify({
+        mode: "balanced",
+        digestIntervalMinutes: 9_999_999_999,
+        dedupeWindowMinutes: 1e15,
+        quietHours: {
+          enabled: "false",
+          startHour: 22,
+          endHour: 7,
+          timezone: "Mars/Olympus",
+        },
+      });
+      yield* db.sql`
+        UPDATE hub_projects
+        SET attention_policy_json = ${corruptedPolicy}
+        WHERE project_id = ${projectId}
+      `;
+      const loaded = yield* config.get(projectId);
+      expect(loaded?.attentionPolicy).toEqual({
+        mode: "balanced",
+        digestIntervalMinutes: MAX_ATTENTION_WINDOW_MINUTES,
+        dedupeWindowMinutes: MAX_ATTENTION_WINDOW_MINUTES,
+        quietHours: {
+          enabled: false,
+          startHour: 22,
+          endHour: 7,
+        },
+      });
+
+      // Publishing with bounded dedupe window succeeds without Date overflow.
+      const published = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Recovered delivery",
+        body: "No date overflow",
+        dedupeKey: "recovered:1",
+        nowIso: "2026-11-27T15:00:00.000Z",
+      });
+      expect(published.status).toBe("delivered");
+
+      // Invalid timezone in quiet-hours helper falls back to local timezone, not UTC.
+      const sampleMs = Date.parse("2026-11-27T15:00:00.000Z");
+      const localHour = DateTime.getPart(
+        DateTime.setZone(DateTime.makeUnsafe(sampleMs), DateTime.zoneMakeLocal()),
+        "hour",
+      );
+      expect(
+        ProjectOutboxService.isWithinQuietHours(sampleMs, {
+          enabled: true,
+          startHour: localHour,
+          endHour: (localHour + 1) % 24,
+          timezone: "Mars/Olympus",
+        }),
+      ).toBe(true);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("malformed-policy"))),
+);
+
+it.effect("getSnapshot keeps unread urgent alerts even after >50 newer suppressed rows", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-urgent-snapshot");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+    const urgentAlert = yield* outbox.publish({
+      projectId,
+      level: "urgent",
+      title: "Database failover required",
+      body: "Primary replica unresponsive",
+      nowIso: "2026-11-27T10:00:00.000Z",
+    });
+    expect(urgentAlert.status).toBe("delivered");
+
+    for (let i = 1; i <= 55; i += 1) {
+      const minute = String(i).padStart(2, "0");
+      yield* outbox.publish({
+        projectId,
+        level: "silent",
+        title: `Background heartbeat ${i}`,
+        body: "Suppressed telemetry",
+        nowIso: `2026-11-27T11:${minute}:00.000Z`,
+      });
+    }
+
+    const [snapshot, summaries] = yield* Effect.all([
+      hub.getSnapshot(projectId),
+      config.listSummaries(),
+    ]);
+    const summary = summaries.find((item) => item.projectId === projectId);
+    expect(summary?.urgentUnreadCount).toBe(1);
+
+    const snapshotUrgent = snapshot.outbox.filter(
+      (item) => item.status === "delivered" && item.level === "urgent",
+    );
+    expect(snapshotUrgent.map((item) => item.id)).toEqual([urgentAlert.id]);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("urgent-snapshot"))),
+);
+
+it.effect(
+  "computeQuietHoursEndIso resolves 46-hour DST spring-forward quiet schedules (03->02)",
+  () =>
+    Effect.sync(() => {
+      // On 2026-03-08 America/New_York springs forward 01:59 EST -> 03:00 EDT (skipping hour 02).
+      // Quiet hours 03->02 starting 2026-03-07 03:00 EST (08:00Z) stay quiet for 46 hours until
+      // 2026-03-09 02:00 EDT (06:00Z).
+      const springForwardQuiet = {
+        enabled: true,
+        startHour: 3,
+        endHour: 2,
+        timezone: "America/New_York",
+      } as const;
+      expect(
+        ProjectOutboxService.computeQuietHoursEndIso(
+          Date.parse("2026-03-07T08:00:00.000Z"),
+          springForwardQuiet,
+        ),
+      ).toBe("2026-03-09T06:00:00.000Z");
+    }),
+);

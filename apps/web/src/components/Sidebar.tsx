@@ -3185,6 +3185,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     hubCapableProjectGroups[0] ??
     null;
   let activeProjectHubUnreadCount = 0;
+  let activeProjectHubUrgentCount = 0;
   if (activeProjectHubGroup) {
     for (const ref of activeProjectHubGroup.memberProjectRefs) {
       const summary = projectHubSummaries.get(
@@ -3192,6 +3193,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       );
       if (summary?.enabled) {
         activeProjectHubUnreadCount += summary.unreadOutboxCount;
+        activeProjectHubUrgentCount += summary.urgentUnreadCount;
       }
     }
   }
@@ -3217,7 +3219,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                     {activeProjectHubUnreadCount > 0 ? (
                       <span
                         aria-hidden="true"
-                        className="absolute right-1 top-1 size-1.5 rounded-full bg-warning"
+                        className={cn(
+                          "absolute right-1 top-1 size-1.5 rounded-full",
+                          activeProjectHubUrgentCount > 0 ? "bg-destructive" : "bg-warning",
+                        )}
                       />
                     ) : null}
                   </SidebarHeaderIconButton>
@@ -3789,12 +3794,14 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                           const folderRow = sidebarFolderRowId(folder.group.projectKey);
                           const showMore = !folder.collapsed && folder.hiddenThreads.length > 0;
                           let hubUnreadCount = 0;
+                          let hubUrgentCount = 0;
                           for (const ref of folder.group.memberProjectRefs) {
                             const summary = projectHubSummaries.get(
                               projectHubSummaryKey(ref.environmentId, ref.projectId),
                             );
                             if (summary?.enabled) {
                               hubUnreadCount += summary.unreadOutboxCount;
+                              hubUrgentCount += summary.urgentUnreadCount;
                             }
                           }
                           items.push(
@@ -3804,6 +3811,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               collapsed={folder.collapsed}
                               hiddenThreads={folder.hiddenThreads}
                               hubUnreadCount={hubUnreadCount}
+                              hubUrgentCount={hubUrgentCount}
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
                               {...(resolveProjectHubTarget(folder.group) !== null

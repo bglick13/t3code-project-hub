@@ -156,6 +156,23 @@ it.effect(
             )
           `;
             yield* sql`
+            CREATE TABLE hub_outbox_messages (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+              level TEXT NOT NULL,
+              title TEXT NOT NULL,
+              body TEXT NOT NULL,
+              dedupe_key TEXT,
+              source_run_id TEXT,
+              related_task_id TEXT,
+              related_artifact_id TEXT,
+              status TEXT NOT NULL,
+              created_at TEXT NOT NULL,
+              delivered_at TEXT,
+              read_at TEXT
+            )
+          `;
+            yield* sql`
             INSERT INTO hub_schema_migrations (version, name, applied_at)
             VALUES (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z')
           `;
@@ -199,13 +216,20 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
+          expect(migrations[2]?.name).toBe("004_OutboxAttentionEngine");
 
           const columns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_projects)
         `;
           expect(columns.some((col) => col.name === "worker_model_preferences_json")).toBe(true);
+
+          const outboxColumns = yield* db.sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_outbox_messages)
+        `;
+          expect(outboxColumns.some((col) => col.name === "deliver_after")).toBe(true);
+          expect(outboxColumns.some((col) => col.name === "digest_batch_id")).toBe(true);
 
           const legacyProjectId = ProjectId.make("proj-v1");
           const legacyConfig = yield* configService.get(legacyProjectId);

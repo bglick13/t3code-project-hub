@@ -13461,5 +13461,29 @@
   "1158c438d5a8dad6": "Choisissez les modèles et niveaux de raisonnement préférés pour les workers délégués d'implémentation et de revue de code. Laissez vide pour hériter du modèle par défaut.",
   "d647f7590225354a": "Effacer",
   "a37e8767f3b979f2": "Project Hub n’est pas disponible dans cet environnement",
-  "e124c8e20c3bf05e": "Ce serveur n’annonce pas la prise en charge de Project Hub. Mettez-le à jour vers une version incluant Project Hub pour utiliser cet espace de travail."
+  "e124c8e20c3bf05e": "Ce serveur n’annonce pas la prise en charge de Project Hub. Mettez-le à jour vers une version incluant Project Hub pour utiliser cet espace de travail.",
+  "4666a1d537bd35c6": "Alerte de projet urgente",
+  "90c91fdb9582e2ed": "Ouvrir Project Hub",
+  "b3e5398e72bd0a51": "Filtrer les notifications sortantes",
+  "51509d13588f358b": "Différé jusqu’à {when}",
+  "67bdfce0ccaf3c55": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " urgentes"
+  ],
+  "34ef403e58538506": "Non lus",
+  "f953128b9ec2b034": "Urgents",
+  "aa3c0b5745366e9d": [
+    "Tout (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e054b5710c585e5a": "Aucune alerte urgente."
 }

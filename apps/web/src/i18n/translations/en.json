@@ -13469,5 +13469,29 @@
   "1158c438d5a8dad6": "Choose preferred models and reasoning levels for delegated implementation and code review workers. Leave unset to inherit the default model.",
   "d647f7590225354a": "Clear",
   "a37e8767f3b979f2": "Project Hub is not available on this environment",
-  "e124c8e20c3bf05e": "This server does not advertise Project Hub support. Upgrade it to a build with Project Hub enabled to use this workspace."
+  "e124c8e20c3bf05e": "This server does not advertise Project Hub support. Upgrade it to a build with Project Hub enabled to use this workspace.",
+  "4666a1d537bd35c6": "Urgent project alert",
+  "90c91fdb9582e2ed": "Open Project Hub",
+  "b3e5398e72bd0a51": "Filter outbox notifications",
+  "51509d13588f358b": "Deferred until {when}",
+  "67bdfce0ccaf3c55": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " urgent"
+  ],
+  "34ef403e58538506": "Unread",
+  "f953128b9ec2b034": "Urgent",
+  "aa3c0b5745366e9d": [
+    "All (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e054b5710c585e5a": "No urgent alerts."
 }

@@ -48,6 +48,7 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
+import { Toggle, ToggleGroup } from "../ui/toggle-group";
 import {
   formatHubTimestamp,
   formatTimerSchedule,
@@ -95,6 +96,7 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
 };
 
 type TimerFormMode = "followup" | "interval" | "fixed_time";
+type OutboxFilter = "unread" | "urgent" | "all";
 
 export function ProjectHubOverviewTab({
   environmentId,
@@ -145,7 +147,7 @@ export function ProjectHubOverviewTab({
     () => new Set(),
   );
   const [waking, setWaking] = useState(false);
-  const [showAllOutbox, setShowAllOutbox] = useState(false);
+  const [outboxFilter, setOutboxFilter] = useState<OutboxFilter>("unread");
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
   const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
 
@@ -172,11 +174,22 @@ export function ProjectHubOverviewTab({
   const memoryFileCount = snapshot.memoryFiles.length;
   const activeArtifactCount = snapshot.artifacts.filter((a) => a.archivedAt === null).length;
 
-  const visibleOutbox = showAllOutbox
-    ? snapshot.outbox
-    : snapshot.outbox.filter((item) => item.status === "pending" || item.status === "delivered");
-  const unreadOutboxCount = snapshot.outbox.filter(
-    (item) => item.status === "pending" || item.status === "delivered",
+  const visibleOutbox =
+    outboxFilter === "all"
+      ? snapshot.outbox
+      : outboxFilter === "urgent"
+        ? snapshot.outbox.filter(
+            (item) =>
+              item.level === "urgent" &&
+              item.status !== "suppressed" &&
+              item.status !== "dismissed",
+          )
+        : snapshot.outbox.filter(
+            (item) => item.status === "delivered" || item.status === "pending",
+          );
+  const unreadOutboxCount = snapshot.outbox.filter((item) => item.status === "delivered").length;
+  const urgentUnreadCount = snapshot.outbox.filter(
+    (item) => item.status === "delivered" && item.level === "urgent",
   ).length;
   const activeTimers = snapshot.timers.filter((timer) => timer.enabled);
 
@@ -210,8 +223,8 @@ export function ProjectHubOverviewTab({
       input: {
         projectId,
         attentionPolicy: {
+          ...config.attentionPolicy,
           mode,
-          digestIntervalMinutes: config.attentionPolicy.digestIntervalMinutes,
         },
       },
     });
@@ -632,6 +645,13 @@ export function ProjectHubOverviewTab({
               <h2 className="text-sm font-semibold text-foreground">
                 <T>Outbox Notifications</T>
               </h2>
+              {urgentUnreadCount > 0 ? (
+                <Badge variant="destructive" size="sm">
+                  <T>
+                    <Var>{urgentUnreadCount}</Var> urgent
+                  </T>
+                </Badge>
+              ) : null}
               {unreadOutboxCount > 0 ? (
                 <Badge variant="warning" size="sm">
                   <T>
@@ -640,21 +660,36 @@ export function ProjectHubOverviewTab({
                 </Badge>
               ) : null}
             </div>
-            <Button size="xs" variant="ghost" onClick={() => setShowAllOutbox((prev) => !prev)}>
-              {showAllOutbox ? (
-                <T>Show unread only</T>
-              ) : (
+            <ToggleGroup
+              value={[outboxFilter]}
+              onValueChange={(next) => {
+                const picked = next[0];
+                if (picked === "unread" || picked === "urgent" || picked === "all") {
+                  setOutboxFilter(picked);
+                }
+              }}
+              aria-label={gt("Filter outbox notifications")}
+            >
+              <Toggle value="unread">
+                <T>Unread</T>
+              </Toggle>
+              <Toggle value="urgent">
+                <T>Urgent</T>
+              </Toggle>
+              <Toggle value="all">
                 <T>
-                  Show all (<Var>{snapshot.outbox.length}</Var>)
+                  All (<Var>{snapshot.outbox.length}</Var>)
                 </T>
-              )}
-            </Button>
+              </Toggle>
+            </ToggleGroup>
           </div>
 
           {visibleOutbox.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">
-              {showAllOutbox ? (
+              {outboxFilter === "all" ? (
                 <T>No outbox notifications yet.</T>
+              ) : outboxFilter === "urgent" ? (
+                <T>No urgent alerts.</T>
               ) : (
                 <T>All caught up. No unread alerts.</T>
               )}
@@ -681,6 +716,13 @@ export function ProjectHubOverviewTab({
                         <span className="text-xs text-muted-foreground">
                           {formatHubTimestamp(message.createdAt, resolveMessage)}
                         </span>
+                        {message.status === "pending" && message.deliverAfter ? (
+                          <span className="text-xs text-muted-foreground">
+                            {gt("Deferred until {when}", {
+                              when: formatHubTimestamp(message.deliverAfter, resolveMessage),
+                            })}
+                          </span>
+                        ) : null}
                       </div>
                       {message.body ? (
                         <p className="whitespace-pre-wrap text-xs text-muted-foreground">
