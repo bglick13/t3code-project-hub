@@ -1,3 +1,6 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect FileSystem has no lstat for symlink detection.
+import * as NodeFS from "node:fs";
+
 import {
   CommandId,
   IsoDateTime,
@@ -52,7 +55,9 @@ import {
 import {
   decodeJson,
   encodeJson,
+  isoFromEpochMs,
   makeUuidGenerator,
+  nowEpochMs,
   nowIso,
   parseIsoEpochMs,
 } from "./projectHubUtils.ts";
@@ -292,6 +297,7 @@ export type ProjectHubTransferBundle = typeof ProjectHubTransferBundleSchema.Typ
 
 export interface ProjectHubImportOptions {
   readonly overwrite?: boolean | undefined;
+  readonly allowLossyDowngrade?: boolean | undefined;
   readonly preserveCoordinatorThreadId?: boolean | undefined;
   readonly coordinatorThreadId?: ThreadId | null | undefined;
   readonly createCoordinatorThread?: boolean | undefined;
@@ -310,6 +316,7 @@ export interface ProjectHubImportSummary {
   readonly bundleSha256: string;
   readonly coordinatorThreadId: ThreadId | null;
   readonly createdCoordinatorThreadId: ThreadId | null;
+  readonly unpersistedCoordinatorThreadId: ThreadId | null;
   readonly coordinatorLaunchStatus: ProjectHubCoordinatorLaunchStatus;
   readonly coordinatorLaunchError: string | null;
   readonly memoryFileCount: number;
@@ -552,25 +559,43 @@ const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
 const isProjectHubValidationError = Schema.is(ProjectHubValidationError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
-const canonicalizeValue = (value: unknown): unknown => {
+// Serialize directly to canonical JSON without intermediate plain objects so valid nested
+// `"__proto__"` keys are never dropped by object property assignment.
+const canonicalJsonStringify = (value: unknown): string => {
+  if (value === null) return "null";
+  if (typeof value === "boolean" || typeof value === "string") {
+    return JSON.stringify(value);
+  }
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? JSON.stringify(value) : "null";
+  }
   if (Array.isArray(value)) {
-    return value.map(canonicalizeValue);
+    return `[${value
+      .map((item) =>
+        item === undefined || typeof item === "function" || typeof item === "symbol"
+          ? "null"
+          : canonicalJsonStringify(item),
+      )
+      .join(",")}]`;
   }
-  if (value !== null && typeof value === "object") {
-    const record = value as Record<string, unknown>;
-    const sorted: Record<string, unknown> = {};
-    for (const key of Object.keys(record).sort()) {
-      const entry = record[key];
-      if (entry !== undefined) {
-        sorted[key] = canonicalizeValue(entry);
-      }
+  if (typeof value === "object") {
+    const maybeToJson = (value as { readonly toJSON?: unknown }).toJSON;
+    if (typeof maybeToJson === "function") {
+      return canonicalJsonStringify((maybeToJson as () => unknown).call(value));
     }
-    return sorted;
+    const record = value as Record<string, unknown>;
+    const entries: Array<string> = [];
+    for (const key of Object.keys(record).sort()) {
+      const entry = Object.getOwnPropertyDescriptor(record, key)?.value;
+      if (entry === undefined || typeof entry === "function" || typeof entry === "symbol") {
+        continue;
+      }
+      entries.push(`${JSON.stringify(key)}:${canonicalJsonStringify(entry)}`);
+    }
+    return `{${entries.join(",")}}`;
   }
-  return value;
+  return "null";
 };
-
-const canonicalJsonStringify = (value: unknown): string => encodeJson(canonicalizeValue(value));
 
 const computeBundleEnvelopeDigest = (
   digester: Digest.Digest["Service"],
@@ -701,6 +726,16 @@ const resolveJailedPath = (
 
 // Internal filesystem containment helpers share the enclosing transfer span.
 const isSymlink = Effect.fnUntraced(function* (fs: FileSystem.FileSystem, candidate: string) {
+  const lstatIsSymlink = yield* Effect.sync(() => {
+    try {
+      return NodeFS.lstatSync(candidate).isSymbolicLink();
+    } catch {
+      return false;
+    }
+  });
+  if (lstatIsSymlink) {
+    return true;
+  }
   return yield* fs.readLink(candidate).pipe(
     Effect.as(true),
     Effect.orElseSucceed(() => false),
@@ -720,6 +755,117 @@ const pathExistsOrSymlink = Effect.fnUntraced(function* (
     .pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })));
 });
 
+// Resolve trusted baseDir via realPath once (allowing macOS /var -> /private/var above baseDir),
+// then reject any symlink at stateDir, project-hub root, or any segment in between.
+const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  baseDir: string,
+  stateDir: string,
+  hubRootDir: string,
+  field: string,
+) {
+  const resolvedBase = path.resolve(baseDir);
+  const resolvedState = path.resolve(stateDir);
+  const resolvedHub = path.resolve(hubRootDir);
+
+  if (
+    !isWithinDir(path, resolvedBase, resolvedState, false) ||
+    !isWithinDir(path, resolvedState, resolvedHub, false)
+  ) {
+    return yield* new ProjectHubValidationError({
+      field,
+      reason: "project hub root escapes the configured T3 Code home directory",
+    });
+  }
+
+  const relativeToBase = path.relative(resolvedBase, resolvedHub);
+  const segments = relativeToBase.split(path.sep).filter((segment) => segment.length > 0);
+  let cursor = resolvedBase;
+  let deepestExisting = resolvedBase;
+  const baseExists = yield* fs
+    .exists(resolvedBase)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "transfer.hubRoot.baseExists", cause }),
+      ),
+    );
+
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    if (yield* isSymlink(fs, cursor)) {
+      return yield* new ProjectHubValidationError({
+        field,
+        reason: "symlinked ancestor or hub root violates project hub storage containment",
+      });
+    }
+    const exists = yield* fs
+      .exists(cursor)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "transfer.hubRoot.exists", cause }),
+        ),
+      );
+    if (exists) {
+      deepestExisting = cursor;
+    } else {
+      break;
+    }
+  }
+
+  if (baseExists && deepestExisting !== resolvedBase) {
+    const realBase = yield* fs
+      .realPath(resolvedBase)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "transfer.hubRoot.realBase", cause }),
+        ),
+      );
+    const realDeepest = yield* fs
+      .realPath(deepestExisting)
+      .pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "transfer.hubRoot.realDeepest", cause }),
+        ),
+      );
+    if (!isWithinDir(path, realBase, realDeepest, false)) {
+      return yield* new ProjectHubValidationError({
+        field,
+        reason: "resolved project hub root escapes the configured T3 Code home directory",
+      });
+    }
+  }
+});
+
+export const assertSafeHubRootHierarchy = Effect.fn(
+  "ProjectHubTransferService.assertSafeHubRootHierarchy",
+)(function* (baseDir: string, stateDir: string, hubRootDir: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  yield* assertSafeHubRootHierarchyImpl(fs, path, baseDir, stateDir, hubRootDir, "hubRoot");
+});
+
+const assertSafeHubRoot = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  rootDir: string,
+  field: string,
+) {
+  const resolvedRoot = path.resolve(rootDir);
+  if (yield* isSymlink(fs, resolvedRoot)) {
+    return yield* new ProjectHubValidationError({
+      field,
+      reason: "symlinked project hub storage root violates storage containment",
+    });
+  }
+  const parentDir = path.dirname(resolvedRoot);
+  if (path.basename(resolvedRoot) === "project-hub" && path.basename(parentDir) === "userdata") {
+    const baseDir = path.dirname(parentDir);
+    yield* assertSafeHubRootHierarchyImpl(fs, path, baseDir, parentDir, resolvedRoot, field);
+  }
+});
+
 const assertRealContainedPath = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   path: Path.Path,
@@ -737,6 +883,8 @@ const assertRealContainedPath = Effect.fnUntraced(function* (
       reason: "resolved path escapes the project hub storage root",
     });
   }
+
+  yield* assertSafeHubRoot(fs, path, resolvedRoot, field);
 
   const realRoot = yield* fs
     .realPath(resolvedRoot)
@@ -965,6 +1113,80 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
   } satisfies HubSchemaCapabilities;
 });
+
+const findMissingDestinationSchemaFeatures = (
+  destSchema: HubSchemaCapabilities,
+  prepared: PreparedTransferBundle,
+): ReadonlyArray<string> => {
+  const missing: Array<string> = [];
+  const { payload } = prepared.bundle;
+  if (
+    !destSchema.projectHasWorkerPrefs &&
+    (payload.config.workerModelPreferences.implementation !== null ||
+      payload.config.workerModelPreferences.review !== null)
+  ) {
+    missing.push("hub_projects.worker_model_preferences_json");
+  }
+  if (
+    !destSchema.projectHasRotationConfig &&
+    payload.config.rotationConfig !== undefined &&
+    payload.config.rotationConfig !== null
+  ) {
+    missing.push("hub_projects.rotation_config_json");
+  }
+  if (
+    !destSchema.memoryRevisionHasSummary &&
+    prepared.preparedMemoryRevisions.some(
+      ({ revision }) =>
+        revision.summary !== undefined && revision.summary !== null && revision.summary.length > 0,
+    )
+  ) {
+    missing.push("hub_memory_revisions.summary");
+  }
+  if (
+    !destSchema.memoryRevisionHasPinned &&
+    prepared.preparedMemoryRevisions.some(
+      ({ revision }) => revision.pinned !== undefined && revision.pinned !== null,
+    )
+  ) {
+    missing.push("hub_memory_revisions.pinned");
+  }
+  if (
+    !destSchema.taskHasTargetEnvironmentId &&
+    payload.tasks.some(
+      (task) =>
+        task.targetEnvironmentId !== undefined &&
+        task.targetEnvironmentId !== null &&
+        task.targetEnvironmentId.length > 0,
+    )
+  ) {
+    missing.push("hub_tasks.target_environment_id");
+  }
+  if (
+    !destSchema.outboxHasDeliverAfter &&
+    prepared.outboxMessages.some(
+      (msg) =>
+        msg.deliverAfter !== undefined && msg.deliverAfter !== null && msg.deliverAfter.length > 0,
+    )
+  ) {
+    missing.push("hub_outbox_messages.deliver_after");
+  }
+  if (
+    !destSchema.outboxHasDigestBatchId &&
+    prepared.outboxMessages.some(
+      (msg) =>
+        msg.digestBatchId !== undefined &&
+        msg.digestBatchId !== null &&
+        msg.digestBatchId.length > 0,
+    )
+  ) {
+    missing.push("hub_outbox_messages.digest_batch_id");
+  }
+  if (!destSchema.hasDreamRunsTable && prepared.dreamRuns.length > 0) {
+    missing.push("hub_dream_runs");
+  }
+  return missing;
+};
 
 const insertDynamicRow = (
   sql: SqlClient.SqlClient,
@@ -1507,6 +1729,8 @@ const make = Effect.gen(function* () {
 
   const exportProjectHubBundle: ProjectHubTransferService["Service"]["exportProjectHubBundle"] =
     Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(function* (projectId) {
+      yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
+
       // Read all SQLite tables inside a single deferred read transaction for point-in-time consistency.
       const snapshot = yield* NodeSqliteClient.readOnly(
         db.sql.withTransaction(
@@ -1963,6 +2187,10 @@ const make = Effect.gen(function* () {
         }
 
         const overwrite = options?.overwrite === true;
+        const allowLossyDowngrade = options?.allowLossyDowngrade === true;
+        const prepared = yield* validateAndPrepareBundle(rawBundle).pipe(
+          Effect.provideService(Digest.Digest, digester),
+        );
         const {
           bundle,
           preparedMemoryFiles,
@@ -1971,9 +2199,7 @@ const make = Effect.gen(function* () {
           outboxMessages,
           inboxEvents,
           dreamRuns,
-        } = yield* validateAndPrepareBundle(rawBundle).pipe(
-          Effect.provideService(Digest.Digest, digester),
-        );
+        } = prepared;
         const { payload } = bundle;
 
         // Precondition: the destination Project Hub must be offline during import so crash
@@ -1981,9 +2207,28 @@ const make = Effect.gen(function* () {
         const projectsRoot = path.join(db.rootDir, "projects");
         const targetDir = db.projectDir(targetProjectId);
 
-        // Verify storage containment before checking or creating any destination paths.
+        // Verify Hub root hierarchy and storage containment before touching destination paths.
+        yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
         yield* assertRealContainedPath(fs, path, db.rootDir, projectsRoot, "projectsRoot");
         yield* assertRealContainedPath(fs, path, db.rootDir, targetDir, "targetProjectId");
+
+        // Fail closed before staging if destination DB lacks schema tables/columns for bundle data.
+        const precheckSchema = yield* inspectHubSchema(db.sql).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "transfer.import.inspectSchema", cause }),
+          ),
+        );
+        const precheckMissingSchema = findMissingDestinationSchemaFeatures(
+          precheckSchema,
+          prepared,
+        );
+        if (precheckMissingSchema.length > 0 && !allowLossyDowngrade) {
+          return yield* new ProjectHubValidationError({
+            field: "schema",
+            reason: `destination Project Hub database is missing required schema tables/columns for data in this bundle (${precheckMissingSchema.join(", ")}); upgrade the destination server or pass allowLossyDowngrade (--allow-lossy-downgrade) to drop those fields`,
+          });
+        }
 
         // Check both the SQLite row AND existing on-disk directory (plus sanitized dir collisions).
         const existingProjectRows = yield* db.sql<{ readonly project_id: string }>`
@@ -2217,8 +2462,19 @@ const make = Effect.gen(function* () {
             .withTransaction(
               Effect.gen(function* () {
                 const destSchema = yield* inspectHubSchema(db.sql);
-                const allProjectRows = yield* db.sql<{ readonly project_id: string }>`
-                  SELECT project_id FROM hub_projects
+                const missingSchema = findMissingDestinationSchemaFeatures(destSchema, prepared);
+                if (missingSchema.length > 0 && !allowLossyDowngrade) {
+                  return yield* new ProjectHubValidationError({
+                    field: "schema",
+                    reason: `destination Project Hub database is missing required schema tables/columns for data in this bundle (${missingSchema.join(", ")}); upgrade the destination server or pass allowLossyDowngrade (--allow-lossy-downgrade) to drop those fields`,
+                  });
+                }
+
+                const allProjectRows = yield* db.sql<{
+                  readonly project_id: string;
+                  readonly updated_at: string;
+                }>`
+                  SELECT project_id, updated_at FROM hub_projects
                 `;
                 for (const row of allProjectRows) {
                   if (row.project_id === targetProjectId) continue;
@@ -2234,10 +2490,22 @@ const make = Effect.gen(function* () {
                   }
                 }
 
-                const existingInTx = allProjectRows.some(
+                const existingProjectRow = allProjectRows.find(
                   (row) => row.project_id === targetProjectId,
                 );
-                if (existingInTx) {
+                // Generate a strictly distinct updated_at commit fingerprint so .import-state
+                // unambiguously distinguishes pre-commit vs post-commit crash recovery.
+                const nowMs = yield* nowEpochMs;
+                let expectedUpdatedAt = isoFromEpochMs(nowMs);
+                if (
+                  existingProjectRow !== undefined &&
+                  existingProjectRow.updated_at === expectedUpdatedAt
+                ) {
+                  const parsedMs = parseIsoEpochMs(expectedUpdatedAt);
+                  expectedUpdatedAt = isoFromEpochMs((parsedMs ?? nowMs) + 1);
+                }
+
+                if (existingProjectRow !== undefined) {
                   if (!overwrite) {
                     return yield* new ProjectHubConflictError({
                       entity: "ProjectHubConfig",
@@ -2273,7 +2541,7 @@ const make = Effect.gen(function* () {
                   ["dream_config_json", encodeJson(payload.config.dreamConfig)],
                   ["inbox_coalesce_ms", payload.config.inboxCoalesceMs],
                   ["created_at", payload.config.createdAt],
-                  ["updated_at", payload.config.updatedAt],
+                  ["updated_at", expectedUpdatedAt],
                 ];
                 if (destSchema.projectHasWorkerPrefs) {
                   projectColumns.push([
@@ -2665,19 +2933,21 @@ const make = Effect.gen(function* () {
                   });
                 }
 
-                // Persist crash-recovery journal before modifying targetDir so an interrupted swap
-                // can be cleanly recovered while the destination server remains stopped.
+                // Persist crash-recovery journal with expectedUpdatedAt before touching targetDir
+                // so recovery checks SQLite hub_projects.updated_at to distinguish pre-commit vs post-commit crash.
                 yield* fs
                   .writeFileString(
                     transferStatePath,
                     `${encodeJson({
+                      phase: "pending_sql",
                       txUuid,
                       targetProjectId,
                       targetDir,
                       backupDir,
                       stagingDir,
+                      expectedUpdatedAt,
                       startedAt,
-                      note: "Destination server must remain offline during import. If interrupted, restore backupDir -> targetDir before restarting.",
+                      note: "Check hub_projects.updated_at for targetProjectId in project-hub.sqlite: if it equals expectedUpdatedAt, SQLite committed (keep targetDir and delete backupDir/stagingDir/this file); otherwise SQLite rolled back (remove partial targetDir and restore backupDir -> targetDir before starting).",
                     })}\n`,
                   )
                   .pipe(
@@ -2772,6 +3042,7 @@ const make = Effect.gen(function* () {
 
         let finalCoordinatorThreadId = resolvedInitialCoordinatorThreadId;
         let createdCoordinatorThreadId: ThreadId | null = null;
+        let unpersistedCoordinatorThreadId: ThreadId | null = null;
         let coordinatorLaunchStatus: ProjectHubCoordinatorLaunchStatus = "skipped";
         let coordinatorLaunchError: string | null = null;
 
@@ -2814,7 +3085,6 @@ const make = Effect.gen(function* () {
                 );
               } else {
                 const launchedThreadId = launchExit.value.threadId;
-                createdCoordinatorThreadId = launchedThreadId;
                 const persistExit = yield* Effect.exit(
                   configService.updateExisting({
                     projectId: targetProjectId,
@@ -2823,13 +3093,14 @@ const make = Effect.gen(function* () {
                 );
                 if (Exit.isFailure(persistExit)) {
                   coordinatorLaunchStatus = "persist_failed";
-                  coordinatorLaunchError =
-                    "Coordinator thread was created, but persisting coordinatorThreadId to Project Hub config failed.";
+                  unpersistedCoordinatorThreadId = launchedThreadId;
+                  coordinatorLaunchError = `Coordinator thread '${launchedThreadId}' was created, but persisting coordinatorThreadId to Project Hub config failed.`;
                   yield* Effect.logError(
                     "Project Hub import launched a Coordinator thread, but persisting coordinatorThreadId failed",
                     { targetProjectId, launchedThreadId, cause: persistExit.cause },
                   );
                 } else {
+                  createdCoordinatorThreadId = launchedThreadId;
                   finalCoordinatorThreadId = launchedThreadId;
                   coordinatorLaunchStatus = "created";
                 }
@@ -2854,6 +3125,7 @@ const make = Effect.gen(function* () {
           bundleSha256: bundle.bundleSha256,
           coordinatorThreadId: finalCoordinatorThreadId,
           createdCoordinatorThreadId,
+          unpersistedCoordinatorThreadId,
           coordinatorLaunchStatus,
           coordinatorLaunchError,
           memoryFileCount: preparedMemoryFiles.length,
