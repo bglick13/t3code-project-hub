@@ -1398,28 +1398,61 @@ it.effect(
             expect(crossProjRead.result.code).toBe("capability_denied");
           }
 
-          // Local non-Coordinator worker and full-access linkOrigin thread CANNOT invoke project_hub controls.
-          for (const unauthorizedThread of [workerAId, linkedFullId]) {
-            const [unauthNotify] = yield* toolkit
-              .handle("project_hub", {
-                action: "notify_user",
-                level: "attention",
-                title: "Blocked",
-                body: "Not coordinator",
-              })
+          // Local non-Coordinator worker CANNOT invoke project_hub controls.
+          const [workerNotify] = yield* toolkit
+            .handle("project_hub", {
+              action: "notify_user",
+              level: "attention",
+              title: "Blocked",
+              body: "Not coordinator",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(workerAId)),
+            );
+          expect(workerNotify?.isFailure).toBe(true);
+          if (workerNotify?.isFailure && isOrchestratorMcpFailure(workerNotify.result)) {
+            expect(workerNotify.result.code).toBe("capability_denied");
+          }
+
+          // Even when the thread ID equals config.coordinatorThreadId, linkOrigin alone
+          // strips Coordinator authority for project_hub control mutations.
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: linkedFullId });
+          for (const controlInput of [
+            {
+              action: "notify_user" as const,
+              level: "attention" as const,
+              title: "Blocked",
+              body: "Linked thread cannot act as coordinator",
+            },
+            {
+              action: "schedule_timer" as const,
+              kind: "followup" as const,
+              title: "Blocked timer",
+              promptHint: "Linked thread cannot schedule",
+              schedule: { type: "once" as const, runAt: "2099-01-03T00:00:00.000Z" },
+            },
+          ]) {
+            const [linkedCoordDenied] = yield* toolkit
+              .handle("project_hub", controlInput)
               .pipe(
                 Stream.unwrap,
                 Stream.runCollect,
                 Effect.provideService(
                   McpInvocationContext.McpInvocationContext,
-                  scopeOf(unauthorizedThread),
+                  scopeOf(linkedFullId),
                 ),
               );
-            expect(unauthNotify?.isFailure).toBe(true);
-            if (unauthNotify?.isFailure && isOrchestratorMcpFailure(unauthNotify.result)) {
-              expect(unauthNotify.result.code).toBe("capability_denied");
+            expect(linkedCoordDenied?.isFailure).toBe(true);
+            if (
+              linkedCoordDenied?.isFailure &&
+              isOrchestratorMcpFailure(linkedCoordDenied.result)
+            ) {
+              expect(linkedCoordDenied.result.code).toBe("capability_denied");
             }
           }
+          yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordId });
 
           // Two local workers with distinct leases: Worker B cannot update Worker A's claimed task,
           // while Worker A with leaseToken and local Coordinator without leaseToken succeed.

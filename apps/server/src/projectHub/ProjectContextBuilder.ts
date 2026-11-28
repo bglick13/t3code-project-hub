@@ -19,6 +19,7 @@ const MAX_WORKER_TARGET_CHARS = 320;
 const MAX_INSTRUCTIONS_CHARS = 1_200;
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
+const MAX_ROLE_CLAIMED_LIST = 8;
 const MAX_TASK_TITLE_CHARS = 120;
 const MAX_ID_CHARS = 128;
 const MAX_LIST_SUMMARY_CHARS = 120;
@@ -26,6 +27,8 @@ const MAX_CONTEXT_CHARS = 3_800;
 const MAX_BODY_CHARS = MAX_CONTEXT_CHARS - CONTEXT_OPEN_TAG.length - CONTEXT_CLOSE_TAG.length;
 
 const CONTEXT_TAG_PATTERN = /<\s*(\/?)\s*t3_project_context/gi;
+const CONTEXT_TAG_CHECK_PATTERN = /<\s*\/?\s*t3_project_context/i;
+const UNSAFE_ROUTING_ID_PATTERN = /[\r\n\u2028\u2029\x00-\x1f\x7f`]/;
 
 const neutralizeContextTags = (text: string): string =>
   text.replace(CONTEXT_TAG_PATTERN, "[$1t3_project_context");
@@ -42,6 +45,7 @@ const capInline = (text: string, maxChars: number): string => {
 
 const sanitizeInlineText = (raw: string, maxChars: number): string => {
   const collapsed = neutralizeContextTags(raw)
+    .replace(/`/g, "")
     .split(/[\r\n\u2028\u2029]+/)
     .map((line) => line.trim().replace(/^#+\s*/, ""))
     .filter((line) => line.length > 0)
@@ -52,8 +56,23 @@ const sanitizeInlineText = (raw: string, maxChars: number): string => {
   return capInline(collapsed, maxChars);
 };
 
-const sanitizeInlineId = (raw: string): string =>
-  sanitizeInlineText(raw.replace(/`/g, ""), MAX_ID_CHARS);
+const sanitizeInlineId = (raw: string): string => sanitizeInlineText(raw, MAX_ID_CHARS);
+
+// Routing IDs must be emitted verbatim or omitted—never truncated with an ellipsis.
+const sanitizeExactRoutingId = (raw: string): string | null => {
+  if (raw.length === 0 || raw.length > MAX_ID_CHARS) return null;
+  if (raw.trim() !== raw) return null;
+  if (UNSAFE_ROUTING_ID_PATTERN.test(raw)) return null;
+  if (raw.startsWith("#")) return null;
+  if (CONTEXT_TAG_CHECK_PATTERN.test(raw)) return null;
+  return raw;
+};
+
+const formatClaimedRoleRefs = (tasks: ReadonlyArray<{ readonly seq: number }>): string => {
+  const shown = tasks.slice(0, MAX_ROLE_CLAIMED_LIST).map((t) => `#${t.seq}`);
+  const extra = tasks.length - shown.length;
+  return extra > 0 ? `${shown.join(", ")} (+${extra} more)` : shown.join(", ");
+};
 
 const truncate = (text: string, maxChars: number): string => {
   const trimmed = text.trim();
@@ -72,17 +91,18 @@ const appendCompleteRows = (
   header: string,
   rows: ReadonlyArray<string>,
   maxChars: number,
+  extraOmitted = 0,
 ): string => {
   if (header.length > maxChars) return "";
   let out = header;
   let added = 0;
   for (const row of rows) {
     const candidate = `${out}\n${row}`;
-    if (candidate.length > maxChars) break;
+    if (candidate.length > maxChars) continue;
     out = candidate;
     added += 1;
   }
-  const remaining = rows.length - added;
+  const remaining = rows.length - added + extraOmitted;
   if (remaining > 0) {
     const omittedLine = `\n- ...(+${remaining} more)`;
     if (out.length + omittedLine.length <= maxChars) {
@@ -180,37 +200,8 @@ const make = Effect.gen(function* () {
     const roleLine = isCoordinator
       ? "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, and use `project_hub` outbox `notify_user` only when human attention is warranted."
       : claimedByThisThread.length > 0
-        ? `Role: Project Worker Thread (claimed ${claimedByThisThread.map((t) => `#${t.seq}`).join(", ")}). Complete your claimed task, publish durable outputs to \`project_artifact\`, update \`project_memory\` with reusable findings, and finish via \`project_board\` \`complete_task\`.`
+        ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Complete your claimed task, publish durable outputs to \`project_artifact\`, update \`project_memory\` with reusable findings, and finish via \`project_board\` \`complete_task\`.`
         : "Role: Project Thread. Shared memory, artifacts, and coordination board are available via `project_memory`, `project_artifact`, and `project_board` MCP tools.";
-
-    const headerLines: string[] = [
-      "## T3 Project Hub Context",
-      roleLine,
-      ...(config.goal.trim().length > 0
-        ? [`Project Goal: ${truncate(neutralizeContextTags(config.goal), MAX_GOAL_CHARS)}`]
-        : []),
-    ];
-
-    const requiredPrefixSections: string[] = [headerLines.join("\n\n")];
-
-    if (isCoordinator) {
-      const workerLines: string[] = [];
-      if (config.workerModelPreferences.implementation !== null) {
-        workerLines.push(
-          `- Implementation (\`role: "implementation"\`): \`${neutralizeContextTags(formatWorkerTarget(config.workerModelPreferences.implementation))}\``,
-        );
-      }
-      if (config.workerModelPreferences.review !== null) {
-        workerLines.push(
-          `- Code Review (\`role: "review"\`): \`${neutralizeContextTags(formatWorkerTarget(config.workerModelPreferences.review))}\``,
-        );
-      }
-      if (workerLines.length > 0) {
-        requiredPrefixSections.push(
-          `### Preferred Worker Models\nUse these \`delegate_task\` \`target\` settings when dispatching workers:\n${workerLines.join("\n")}`,
-        );
-      }
-    }
 
     const remoteTargetedTasks = isCoordinator
       ? tasks
@@ -226,24 +217,22 @@ const make = Effect.gen(function* () {
         ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
         : null;
 
-    // Reserve a bounded sub-budget for Board Summary + remote routing coordinates so optional
-    // memory/artifact sections never drop or split Hub IDs mid-token.
-    const requiredPrefix = requiredPrefixSections.join("\n\n");
-    const boardBudget = Math.min(
-      MAX_BOARD_SECTION_CHARS,
-      Math.max(0, MAX_BODY_CHARS - requiredPrefix.length - 2),
-    );
+    // Render Board Summary + Hub Routing FIRST within its reserved budget so long preceding
+    // header, goal, memory, or artifact sections can never push it past the 3,800-char cap.
+    const boardBudget = MAX_BOARD_SECTION_CHARS;
     let boardSection = `### Project Board Summary\nReady: ${readyCount} | Claimed: ${claimedCount} | Blocked: ${blockedCount}`;
 
     if (claimedByThisThread.length > 0) {
       const claimedBudget =
         remoteTargetedTasks.length > 0 ? Math.max(0, boardBudget - 600) : boardBudget;
       const claimedRows = claimedByThisThread.map((task) => {
-        const safeId = sanitizeInlineId(task.id);
+        const safeId = sanitizeExactRoutingId(task.id);
         const safeEnv =
-          task.targetEnvironmentId != null ? sanitizeInlineId(task.targetEnvironmentId) : null;
+          task.targetEnvironmentId != null
+            ? sanitizeExactRoutingId(task.targetEnvironmentId)
+            : null;
         const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
-        return `- #${task.seq} (${safeId})${safeEnv !== null ? ` [env: ${safeEnv}]` : ""}: ${safeTitle}`;
+        return `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""}${safeEnv !== null ? ` [env: ${safeEnv}]` : ""}: ${safeTitle}`;
       });
       const claimedHeader = `${boardSection}\nYour active claimed tasks:`;
       const withClaimed = appendCompleteRows(claimedHeader, claimedRows, claimedBudget);
@@ -253,46 +242,115 @@ const make = Effect.gen(function* () {
     }
 
     if (remoteTargetedTasks.length > 0) {
-      const safeProjectId = sanitizeInlineId(projectId);
-      const safeHubEnvId = hubEnvironmentId !== null ? sanitizeInlineId(hubEnvironmentId) : null;
-      const remoteHeader = `${boardSection}\nRemote-targeted tasks (delegate with \`target.environmentId\`; pass Hub \`projectId: ${safeProjectId}\`${
-        safeHubEnvId !== null ? ` and \`environmentId: ${safeHubEnvId}\`` : ""
-      } so workers access this Hub):`;
-      const remoteRows = remoteTargetedTasks.map((task) => {
-        const safeId = sanitizeInlineId(task.id);
-        const safeTargetEnv = sanitizeInlineId(task.targetEnvironmentId!);
+      const safeProjectId = sanitizeExactRoutingId(projectId);
+      const safeHubEnvId =
+        hubEnvironmentId !== null ? sanitizeExactRoutingId(hubEnvironmentId) : null;
+      const routingCoords: string[] = [];
+      if (safeProjectId !== null) {
+        routingCoords.push(`\`projectId: ${safeProjectId}\``);
+      }
+      if (safeHubEnvId !== null) {
+        routingCoords.push(`\`environmentId: ${safeHubEnvId}\``);
+      }
+      const routingHint =
+        routingCoords.length > 0
+          ? `; pass Hub ${routingCoords.join(" and ")} so workers access this Hub`
+          : "";
+      const remoteHeader = `${boardSection}\nRemote-targeted tasks (delegate with \`target.environmentId\`${routingHint}):`;
+      const remoteRows: string[] = [];
+      let skippedRemoteCount = 0;
+      for (const task of remoteTargetedTasks) {
+        const safeTargetEnv = sanitizeExactRoutingId(task.targetEnvironmentId!);
+        if (safeTargetEnv === null) {
+          skippedRemoteCount += 1;
+          continue;
+        }
+        const safeId = sanitizeExactRoutingId(task.id);
         const safeTitle = sanitizeInlineText(task.title, MAX_TASK_TITLE_CHARS) || "(untitled)";
-        return `- #${task.seq} (${safeId}) [${task.status} → ${safeTargetEnv}]: ${safeTitle}`;
-      });
-      const withRemote = appendCompleteRows(remoteHeader, remoteRows, boardBudget);
-      if (withRemote.length > 0) {
-        boardSection = withRemote;
+        remoteRows.push(
+          `- #${task.seq}${safeId !== null ? ` (${safeId})` : ""} [${task.status} → ${safeTargetEnv}]: ${safeTitle}`,
+        );
+      }
+      if (remoteRows.length > 0) {
+        const withRemote = appendCompleteRows(
+          remoteHeader,
+          remoteRows,
+          boardBudget,
+          skippedRemoteCount,
+        );
+        if (withRemote.length > 0) {
+          boardSection = withRemote;
+        }
       }
     }
 
-    let remainingOptional = Math.max(
-      0,
-      MAX_BODY_CHARS - requiredPrefix.length - 2 - boardSection.length,
-    );
-    const optionalSections: string[] = [];
+    const precedingSections: string[] = [];
+    let remainingBeforeBoard = Math.max(0, MAX_BODY_CHARS - boardSection.length - 2);
+
+    const pushPrecedingSection = (section: string): boolean => {
+      if (section.length === 0) return false;
+      const separatorLen = precedingSections.length > 0 ? 2 : 0;
+      if (separatorLen + section.length > remainingBeforeBoard) return false;
+      precedingSections.push(section);
+      remainingBeforeBoard -= separatorLen + section.length;
+      return true;
+    };
+
+    const headerBase = ["## T3 Project Hub Context", roleLine].join("\n\n");
+    const trimmedGoal = config.goal.trim();
+    if (trimmedGoal.length > 0) {
+      const goalPrefix = "Project Goal: ";
+      const maxGoalAvailable = Math.min(
+        MAX_GOAL_CHARS,
+        Math.max(0, remainingBeforeBoard - headerBase.length - 2 - goalPrefix.length),
+      );
+      if (maxGoalAvailable > 0) {
+        pushPrecedingSection(
+          `${headerBase}\n\n${goalPrefix}${truncate(neutralizeContextTags(trimmedGoal), maxGoalAvailable)}`,
+        );
+      } else {
+        pushPrecedingSection(headerBase);
+      }
+    } else {
+      pushPrecedingSection(headerBase);
+    }
+
+    if (isCoordinator) {
+      const workerLines: string[] = [];
+      if (config.workerModelPreferences.implementation !== null) {
+        workerLines.push(
+          `- Implementation (\`role: "implementation"\`): \`${neutralizeContextTags(formatWorkerTarget(config.workerModelPreferences.implementation))}\``,
+        );
+      }
+      if (config.workerModelPreferences.review !== null) {
+        workerLines.push(
+          `- Code Review (\`role: "review"\`): \`${neutralizeContextTags(formatWorkerTarget(config.workerModelPreferences.review))}\``,
+        );
+      }
+      if (workerLines.length > 0) {
+        pushPrecedingSection(
+          `### Preferred Worker Models\nUse these \`delegate_task\` \`target\` settings when dispatching workers:\n${workerLines.join("\n")}`,
+        );
+      }
+    }
 
     const pushTruncatedSection = (heading: string, rawContent: string, capChars: number) => {
-      const available = remainingOptional - 2;
+      const separatorLen = precedingSections.length > 0 ? 2 : 0;
+      const available = remainingBeforeBoard - separatorLen;
       const minUsable = heading.length + 1 + TRUNCATION_SUFFIX.length + 16;
       if (available < minUsable) return;
       const contentBudget = Math.min(capChars, available - heading.length - 1);
       const rendered = `${heading}\n${truncate(neutralizeContextTags(rawContent), contentBudget)}`;
-      optionalSections.push(rendered);
-      remainingOptional -= 2 + rendered.length;
+      pushPrecedingSection(rendered);
     };
 
     const pushListSection = (heading: string, rows: ReadonlyArray<string>) => {
-      const available = remainingOptional - 2;
+      const separatorLen = precedingSections.length > 0 ? 2 : 0;
+      const available = remainingBeforeBoard - separatorLen;
       if (available <= heading.length + 2) return;
       const rendered = appendCompleteRows(heading, rows, available);
       if (rendered.length <= heading.length) return;
-      optionalSections.push(rendered);
-      remainingOptional -= 2 + rendered.length;
+      pushPrecedingSection(rendered);
     };
 
     if (instructionsFile !== null && instructionsFile.content.trim().length > 0) {
@@ -342,9 +400,7 @@ const make = Effect.gen(function* () {
       );
     }
 
-    const body = neutralizeContextTags(
-      [requiredPrefix, ...optionalSections, boardSection].join("\n\n"),
-    );
+    const body = neutralizeContextTags([...precedingSections, boardSection].join("\n\n"));
     return `${CONTEXT_OPEN_TAG}${truncate(body, MAX_BODY_CHARS)}${CONTEXT_CLOSE_TAG}`;
   });
 
