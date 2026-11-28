@@ -8,20 +8,26 @@ import {
   DEFAULT_APPLE_TEAM_ID,
   DEFAULT_EAS_PROJECT_ID,
   DEFAULT_PERSONAL_HUB_APP_NAME,
+  DEFAULT_PERSONAL_HUB_ICON_PATH,
   DEFAULT_PERSONAL_HUB_URL_SCHEME,
+  OFFICIAL_T3_ASC_APP_ID,
   resolveMobileAppIdentity,
 } from "./mobile-ios-overlay.ts";
 import {
   buildPersonalOverlayEnv,
+  discoverIosXcodeWorkspace,
   formatBuildIosTestFlightHelp,
   formatExportOptionsPlist,
   formatOverlaySummary,
   parseBuildIosTestFlightArgs,
+  parseEasBuildIdFromJson,
   planIosTestFlightCommands,
   runBuildIosTestFlight,
   sanitizeXcodeName,
   validateAscCredentials,
+  validateIosOutputChildPaths,
   validateIosOutputDir,
+  validatePersonalAscAppId,
   validatePersonalIconPath,
 } from "./build-ios-testflight.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
@@ -256,6 +262,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.equal(env.EXPO_PUBLIC_CLERK_PUBLISHABLE_KEY, undefined);
         assert.equal(env.T3_MOBILE_IOS_BUNDLE_ID, undefined);
         assert.equal(env.T3CODE_MOBILE_PERSONAL_OVERLAY, "1");
+        assert.equal(env.T3CODE_MOBILE_DISABLE_CLOUD_CONFIG, "1");
         assert.equal(env.T3CODE_MOBILE_IOS_BUNDLE_ID, "com.example.projecthub");
         assert.equal(env.T3CODE_MOBILE_APPLE_TEAM_ID, "AB12CD34EF");
         assert.equal(env.T3CODE_MOBILE_BUILD_NUMBER, "107");
@@ -388,6 +395,358 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         });
         assert.equal(failCode, 1);
         assert.equal(yield* fs.exists(dryRunOut), false);
+      }),
+  );
+
+  it.effect(
+    "enforces EAS submit safety, rejects prebuild-only --upload, rejects official Ping ascAppId, and pins build IDs",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-eas-safety-test-" });
+        const repoRoot = path.join(tmp, "repo");
+        const fakeHome = path.join(tmp, "home");
+        const outDir = path.join(tmp, "out");
+        yield* fs.makeDirectory(path.join(repoRoot, "assets", "personal-hub"), { recursive: true });
+        yield* fs.makeDirectory(path.join(repoRoot, "apps", "mobile"), { recursive: true });
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(repoRoot, "assets", "personal-hub", "hub-ios-1024.png"),
+          "png",
+        );
+
+        yield* runGitCapture(repoRoot, ["init"]);
+        yield* runGitCapture(repoRoot, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+        ]);
+        yield* runGitCapture(repoRoot, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* runGitCapture(repoRoot, [
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        // Reject --upload in prebuild-only mode.
+        const prebuildUpload = parseBuildIosTestFlightArgs([
+          "--mode",
+          "prebuild-only",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--output-dir",
+          outDir,
+          "--upload",
+          "--dry-run",
+        ]);
+        assert.equal(prebuildUpload.kind, "options");
+        if (prebuildUpload.kind !== "options") return;
+        assert.equal(
+          yield* runBuildIosTestFlight(prebuildUpload.options, repoRoot, { homeDir: fakeHome }),
+          1,
+        );
+
+        // Reject official Ping ascAppId from eas.json.
+        assert.equal(validatePersonalAscAppId(OFFICIAL_T3_ASC_APP_ID, true).ok, false);
+        assert.equal(validatePersonalAscAppId(undefined, true).ok, false);
+        assert.equal(validatePersonalAscAppId("1234567890", true).ok, true);
+
+        const officialAscApp = parseBuildIosTestFlightArgs([
+          "--mode",
+          "eas-cloud",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--expo-owner",
+          "my-expo-handle",
+          "--eas-project-id",
+          "11111111-2222-3333-4444-555555555555",
+          "--asc-app-id",
+          OFFICIAL_T3_ASC_APP_ID,
+          "--eas-env-configured",
+          "--output-dir",
+          outDir,
+          "--upload",
+          "--dry-run",
+        ]);
+        assert.equal(officialAscApp.kind, "options");
+        if (officialAscApp.kind !== "options") return;
+        assert.equal(
+          yield* runBuildIosTestFlight(officialAscApp.options, repoRoot, { homeDir: fakeHome }),
+          1,
+        );
+
+        // Reject eas-local without personal --eas-project-id / --expo-owner.
+        const easLocalMissingProject = parseBuildIosTestFlightArgs([
+          "--mode",
+          "eas-local",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--output-dir",
+          outDir,
+          "--dry-run",
+        ]);
+        assert.equal(easLocalMissingProject.kind, "options");
+        if (easLocalMissingProject.kind !== "options") return;
+        assert.equal(
+          yield* runBuildIosTestFlight(easLocalMissingProject.options, repoRoot, {
+            homeDir: fakeHome,
+          }),
+          1,
+        );
+
+        // Plan eas-cloud + --upload with --json and pinned --id (never --latest).
+        const easCloudUpload = parseBuildIosTestFlightArgs([
+          "--mode",
+          "eas-cloud",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--expo-owner",
+          "my-expo-handle",
+          "--eas-project-id",
+          "11111111-2222-3333-4444-555555555555",
+          "--asc-app-id",
+          "9876543210",
+          "--eas-env-configured",
+          "--output-dir",
+          outDir,
+          "--upload",
+          "--dry-run",
+        ]);
+        assert.equal(easCloudUpload.kind, "options");
+        if (easCloudUpload.kind !== "options") return;
+        assert.equal(
+          yield* runBuildIosTestFlight(easCloudUpload.options, repoRoot, { homeDir: fakeHome }),
+          0,
+        );
+
+        const identity = resolveMobileAppIdentity({
+          variant: {
+            appName: "T3 Code",
+            scheme: "t3code",
+            iosBundleIdentifier: "com.t3tools.t3code",
+          },
+          env: buildPersonalOverlayEnv({
+            options: easCloudUpload.options,
+            baseEnv: {},
+            iconMobileRelativePath: DEFAULT_PERSONAL_HUB_ICON_PATH,
+          }),
+        });
+        const cloudSteps = planIosTestFlightCommands({
+          options: easCloudUpload.options,
+          identity,
+          outputDir: outDir,
+          asc: {
+            ok: true,
+            configured: false,
+            resolvedKeyPath: undefined,
+            keyId: undefined,
+            issuerId: undefined,
+            errors: [],
+          },
+          ascAppId: "9876543210",
+          easBuildId: "eas-build-uuid-1234",
+        });
+        assert.equal(cloudSteps.length, 2);
+        assert.include(formatPlannedCommand(cloudSteps[0]!), "--wait --json");
+        assert.include(formatPlannedCommand(cloudSteps[1]!), "--id eas-build-uuid-1234");
+        assert.include(formatPlannedCommand(cloudSteps[1]!), "--asc-app-id 9876543210");
+        assert.include(formatPlannedCommand(cloudSteps[1]!), "--apple-team-id AB12CD34EF");
+        assert.notInclude(formatPlannedCommand(cloudSteps[1]!), "--latest");
+
+        // Parse build ID from JSON formats.
+        assert.equal(parseEasBuildIdFromJson('{"id":"b-123"}'), "b-123");
+        assert.equal(parseEasBuildIdFromJson('[{"id":"b-456"}]'), "b-456");
+        assert.equal(parseEasBuildIdFromJson('Starting build...\n{"id":"b-789"}\n'), "b-789");
+        assert.equal(parseEasBuildIdFromJson("no json here"), undefined);
+
+        // Plan eas-local + --upload with --path and explicit --asc-app-id.
+        const easLocalUpload = parseBuildIosTestFlightArgs([
+          "--mode",
+          "eas-local",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--expo-owner",
+          "my-expo-handle",
+          "--eas-project-id",
+          "11111111-2222-3333-4444-555555555555",
+          "--asc-app-id",
+          "9876543210",
+          "--output-dir",
+          outDir,
+          "--upload",
+          "--dry-run",
+        ]);
+        assert.equal(easLocalUpload.kind, "options");
+        if (easLocalUpload.kind !== "options") return;
+        const localSteps = planIosTestFlightCommands({
+          options: easLocalUpload.options,
+          identity,
+          outputDir: outDir,
+          asc: {
+            ok: true,
+            configured: false,
+            resolvedKeyPath: undefined,
+            keyId: undefined,
+            issuerId: undefined,
+            errors: [],
+          },
+          ascAppId: "9876543210",
+        });
+        assert.equal(localSteps.length, 2);
+        assert.include(formatPlannedCommand(localSteps[1]!), "--path");
+        assert.include(formatPlannedCommand(localSteps[1]!), "--asc-app-id 9876543210");
+        assert.notInclude(formatPlannedCommand(localSteps[1]!), "--latest");
+      }),
+  );
+
+  it.effect(
+    "rejects symlinked ExportOptions.plist or child output paths pointing at the repo or ~/.t3",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-child-symlink-test-" });
+        const repoRoot = path.join(tmp, "repo");
+        const fakeHome = path.join(tmp, "home");
+        const outDir = path.join(tmp, "out");
+        const repoTarget = path.join(repoRoot, "ExportOptions.plist");
+        const liveTarget = path.join(fakeHome, ".t3", "userdata", "pwned");
+
+        yield* fs.makeDirectory(path.join(repoRoot, "assets", "personal-hub"), { recursive: true });
+        yield* fs.makeDirectory(path.join(repoRoot, "apps", "mobile"), { recursive: true });
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+        yield* fs.makeDirectory(outDir, { recursive: true });
+        yield* fs.writeFileString(
+          path.join(repoRoot, "assets", "personal-hub", "hub-ios-1024.png"),
+          "png",
+        );
+
+        // Symlink ExportOptions.plist inside --output-dir -> repo target (even dangling!).
+        yield* fs.symlink(repoTarget, path.join(outDir, "ExportOptions.plist"));
+        const repoLinkReport = yield* validateIosOutputChildPaths({
+          outputDir: outDir,
+          xcodeName: "ProjectHub",
+          repoRoot,
+          homeDir: fakeHome,
+        });
+        assert.equal(repoLinkReport.ok, false);
+        assert.match(repoLinkReport.errors.join("\n"), /Refusing symlinked output path/);
+
+        // Replace with symlinked export dir -> ~/.t3/userdata.
+        yield* fs.remove(path.join(outDir, "ExportOptions.plist"));
+        yield* fs.symlink(liveTarget, path.join(outDir, "export"));
+        const homeLinkReport = yield* validateIosOutputChildPaths({
+          outputDir: outDir,
+          xcodeName: "ProjectHub",
+          repoRoot,
+          homeDir: fakeHome,
+        });
+        assert.equal(homeLinkReport.ok, false);
+        assert.match(homeLinkReport.errors.join("\n"), /Refusing symlinked output path/);
+      }),
+  );
+
+  it.effect(
+    "transliterates accented names, discovers actual .xcworkspace, separates .icon from splash PNG, and validates altool AuthKey filename",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-workspace-test-" });
+        const repoRoot = path.join(tmp, "repo");
+        const iosDir = path.join(repoRoot, "apps", "mobile", "ios");
+        const workspaceDir = path.join(iosDir, "CafeHub.xcworkspace");
+        const schemeDir = path.join(iosDir, "CafeHub.xcodeproj", "xcshareddata", "xcschemes");
+        const iconBundleDir = path.join(repoRoot, "assets", "personal-hub", "CafeHub.icon");
+        const keysDir = path.join(tmp, "keys");
+
+        yield* fs.makeDirectory(workspaceDir, { recursive: true });
+        yield* fs.makeDirectory(schemeDir, { recursive: true });
+        yield* fs.makeDirectory(iconBundleDir, { recursive: true });
+        yield* fs.makeDirectory(keysDir, { recursive: true });
+        yield* fs.writeFileString(path.join(schemeDir, "CafeHub.xcscheme"), "<Scheme/>");
+
+        assert.equal(sanitizeXcodeName("Café Hub"), "CafeHub");
+        const discovered = yield* discoverIosXcodeWorkspace(iosDir, sanitizeXcodeName("Café Hub"));
+        assert.equal(discovered.ok, true);
+        if (discovered.ok) {
+          assert.equal(discovered.workspace.workspaceRelativePath, "ios/CafeHub.xcworkspace");
+          assert.equal(discovered.workspace.scheme, "CafeHub");
+        }
+
+        // .icon directory maps to T3CODE_MOBILE_IOS_ICON_PATH only; splash stays raster PNG.
+        const iconReport = yield* validatePersonalIconPath("assets/personal-hub/CafeHub.icon", {
+          repoRoot,
+        });
+        assert.equal(iconReport.ok, true);
+        assert.equal(iconReport.isIconBundle, true);
+
+        const parsedIcon = parseBuildIosTestFlightArgs([
+          "--bundle-id",
+          "com.example.cafehub",
+          "--team-id",
+          "AB12CD34EF",
+          "--app-name",
+          "Café Hub",
+        ]);
+        assert.equal(parsedIcon.kind, "options");
+        if (parsedIcon.kind !== "options") return;
+        const iconEnv = buildPersonalOverlayEnv({
+          options: parsedIcon.options,
+          baseEnv: {},
+          iconMobileRelativePath: iconReport.mobileRelativePath!,
+        });
+        assert.equal(iconEnv.T3CODE_MOBILE_IOS_ICON_PATH, "../../assets/personal-hub/CafeHub.icon");
+        assert.equal(iconEnv.T3CODE_MOBILE_ICON_PATH, DEFAULT_PERSONAL_HUB_ICON_PATH);
+        assert.equal(iconEnv.T3CODE_MOBILE_SPLASH_ICON_PATH, DEFAULT_PERSONAL_HUB_ICON_PATH);
+
+        // altool upload rejects mismatched .p8 filename in preflight.
+        const badKey = path.join(keysDir, "my-key.p8");
+        const goodKey = path.join(keysDir, "AuthKey_ABCD1234EF.p8");
+        yield* fs.writeFileString(badKey, "KEY");
+        yield* fs.writeFileString(goodKey, "KEY");
+
+        const mismatchedAltool = yield* validateAscCredentials(
+          {
+            upload: true,
+            mode: "xcodebuild",
+            uploadMethod: "altool",
+            ascApiKeyPath: badKey,
+            ascApiKeyId: "ABCD1234EF",
+            ascApiIssuerId: "11111111-2222-3333-4444-555555555555",
+          },
+          {},
+          { repoRoot },
+        );
+        assert.equal(mismatchedAltool.ok, false);
+        assert.match(mismatchedAltool.errors.join("\n"), /AuthKey_ABCD1234EF\.p8/);
+
+        const matchedAltool = yield* validateAscCredentials(
+          {
+            upload: true,
+            mode: "xcodebuild",
+            uploadMethod: "altool",
+            ascApiKeyPath: goodKey,
+            ascApiKeyId: "ABCD1234EF",
+            ascApiIssuerId: "11111111-2222-3333-4444-555555555555",
+          },
+          {},
+          { repoRoot },
+        );
+        assert.equal(matchedAltool.ok, true);
       }),
   );
 });

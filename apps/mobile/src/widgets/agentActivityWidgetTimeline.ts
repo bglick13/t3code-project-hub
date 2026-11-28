@@ -4,6 +4,7 @@ import { msg } from "gt-react-native";
 import { m, type MessageResolver } from "../i18n/messages";
 
 import type { AgentActivityProps, AgentActivityText } from "./AgentActivity";
+import { DEFAULT_WIDGET_APP_IDENTITY, type WidgetAppIdentity } from "./widgetAppIdentity";
 
 // The widget only refreshes while the app is open, so after this long it stops
 // claiming an agent is still working. Matches the Live Activity's stale date.
@@ -68,12 +69,19 @@ export function agentActivityWidgetTimeline(
   source: AgentActivityWidgetSource,
   now: number,
   resolve: MessageResolver = m,
+  identity: WidgetAppIdentity = DEFAULT_WIDGET_APP_IDENTITY,
 ) {
   const updatedAt = new Date(now).toISOString();
+  const identityProps = {
+    urlScheme: identity.urlScheme,
+    appName: identity.appName,
+    showBrandLogo: identity.showBrandLogo,
+  };
   if (source.kind !== "snapshot" || !source.aggregate) {
     const props: AgentActivityProps = {
+      ...identityProps,
       text: agentActivityText(0, resolve),
-      title: "T3 Code",
+      title: identity.appName,
       subtitle:
         source.kind === "signed-out"
           ? resolve(msg("Sign in to {product} to see agents", { product: "T3 Connect" }))
@@ -91,8 +99,9 @@ export function agentActivityWidgetTimeline(
 
   const { aggregate } = source;
   const props: AgentActivityProps = {
+    ...identityProps,
     text: agentActivityText(Math.max(aggregate.activeCount, aggregate.activities.length), resolve),
-    title: aggregate.title,
+    title: identity.showBrandLogo ? aggregate.title : identity.appName,
     subtitle: aggregate.subtitle,
     activeCount: aggregate.activeCount,
     updatedAt: aggregate.updatedAt,

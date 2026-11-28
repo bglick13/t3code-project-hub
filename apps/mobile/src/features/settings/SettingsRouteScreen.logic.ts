@@ -2,6 +2,65 @@ import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 
+export interface SettingsConnectionRowModel {
+  readonly id: string;
+  readonly icon: "person.crop.circle" | "desktopcomputer" | "bell.badge";
+  readonly label: string;
+  readonly value?: string;
+  readonly valuePosition?: "trailing";
+  readonly disabled?: boolean;
+  readonly target?: "SettingsEnvironments" | "SettingsNotifications";
+  readonly onPress?: () => void;
+}
+
+export interface BuildSettingsConnectionRowsInput {
+  readonly cloudConfigured: boolean;
+  readonly environmentCount: number;
+  readonly labels: {
+    readonly account?: string;
+    readonly environments: string;
+    readonly notifications: string;
+  };
+  readonly account?: {
+    readonly value: string;
+    readonly disabled: boolean;
+    readonly onPress: () => void;
+  };
+}
+
+export function buildSettingsConnectionRows(
+  input: BuildSettingsConnectionRowsInput,
+): ReadonlyArray<SettingsConnectionRowModel> {
+  const rows: Array<SettingsConnectionRowModel> = [];
+  if (input.cloudConfigured && input.account && input.labels.account) {
+    rows.push({
+      id: "account",
+      icon: "person.crop.circle",
+      label: input.labels.account,
+      value: input.account.value,
+      disabled: input.account.disabled,
+      onPress: input.account.onPress,
+    });
+  }
+  rows.push(
+    {
+      id: "SettingsEnvironments",
+      icon: "desktopcomputer",
+      label: input.labels.environments,
+      value: `${input.environmentCount}`,
+      valuePosition: "trailing",
+      target: "SettingsEnvironments",
+    },
+    {
+      id: "SettingsNotifications",
+      icon: "bell.badge",
+      label: input.labels.notifications,
+      target: "SettingsNotifications",
+    },
+  );
+  return rows;
+}
+
 export function resolveAgentAwarenessPlatformPresentation(
   platform: string,
   resolve: MessageResolver = m,

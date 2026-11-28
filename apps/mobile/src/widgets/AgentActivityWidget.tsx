@@ -93,16 +93,18 @@ export function AgentActivityWidget(
               ? (text?.done ?? "Done")
               : "";
   const summaryTint = rows[0] ? phaseTint(rows[0].phase) : secondaryForeground;
+  const brandName = props.appName?.trim() || "T3 Code";
+  const urlScheme = props.urlScheme?.trim() || "t3code";
+  const showBrandLogo = props.showBrandLogo !== false;
   const emptyMessage = loaded
     ? (props.subtitle ?? text?.noActiveAgents ?? "No active agents")
-    : "Open T3 Code to load agent activity";
+    : `Open ${brandName} to load agent activity`;
 
-  // Widget taps open the containing app, and every build accepts the prod
-  // scheme as a link prefix, so dev and preview builds route this too.
+  // Widget taps target the containing app's configured URL scheme so personal coexistence builds open themselves.
   const linkRow = rows[0];
   const deepLink =
     linkRow && linkRow.deepLink.startsWith("/") && !linkRow.deepLink.startsWith("//")
-      ? `t3code://${linkRow.deepLink.slice(1)}`
+      ? `${urlScheme}://${linkRow.deepLink.slice(1)}`
       : null;
 
   const background = accessory ? "clear" : isLightScheme ? "#ffffff" : "#1c1c1e";
@@ -115,9 +117,16 @@ export function AgentActivityWidget(
   // and tint it through a container the resizable image fills.
   const renderLogo = (height: number) => (
     <HStack
-      modifiers={[frame({ width: height * 1.5, height }), foregroundStyle(primaryForeground)]}
+      modifiers={[
+        frame({ width: showBrandLogo ? height * 1.5 : height, height }),
+        foregroundStyle(primaryForeground),
+      ]}
     >
-      <Image assetName="T3Mark" modifiers={[resizable()]} />
+      {showBrandLogo ? (
+        <Image assetName="T3Mark" modifiers={[resizable()]} />
+      ) : (
+        <Image systemName="square.grid.2x2.fill" modifiers={[resizable()]} />
+      )}
     </HStack>
   );
 
@@ -181,7 +190,7 @@ export function AgentActivityWidget(
             lineLimit(1),
           ]}
         >
-          {summary || (accessory ? "T3 Code" : "")}
+          {summary || (accessory ? brandName : "")}
         </Text>
         <Spacer minLength={0} />
       </HStack>

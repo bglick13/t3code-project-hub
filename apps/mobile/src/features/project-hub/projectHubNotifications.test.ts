@@ -308,4 +308,158 @@ describe("startProjectHubNotificationCoordinator", () => {
     ]);
     expect(resolveSupportedConnectedProjectHubEnvironments([ENV_B], configs)).toEqual([]);
   });
+
+  it("skips scheduling if an alert is acknowledged while permission lookup is pending", async () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([[ENV_A, makeServerConfig(true)]]);
+    let emitA: ((summaries: ReadonlyArray<ProjectHubSummary>) => void) | undefined;
+    let resolvePermission: ((granted: boolean) => void) | undefined;
+    const schedule = vi.fn(() => Promise.resolve());
+    const dismiss = vi.fn(() => Promise.resolve());
+
+    const dispose = startProjectHubNotificationCoordinator({
+      getConnectedEnvironmentIds: () => [ENV_A],
+      getServerConfigs: () => configs,
+      subscribeTopology: () => () => {},
+      subscribeSummaries: (_envId, onSummaries) => {
+        emitA = onSummaries;
+        return () => {};
+      },
+      resolveProjectTitle: () => "Devbox",
+      adapter: {
+        isSupportedPlatform: () => true,
+        hasPermission: () =>
+          new Promise<boolean>((resolve) => {
+            resolvePermission = resolve;
+          }),
+        schedule,
+        dismiss,
+      },
+    });
+
+    emitA?.([makeSummary(PROJ_1, [])]);
+    emitA?.([makeSummary(PROJ_1, [makeAlert("race-perm", { seq: 1 })])]);
+
+    // Acknowledge before permission check resolves.
+    emitA?.([makeSummary(PROJ_1, [])]);
+    resolvePermission?.(true);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(schedule).not.toHaveBeenCalled();
+    dispose();
+  });
+
+  it("immediately dismisses if an alert is acknowledged while native scheduleNotificationAsync is in flight", async () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([[ENV_A, makeServerConfig(true)]]);
+    let emitA: ((summaries: ReadonlyArray<ProjectHubSummary>) => void) | undefined;
+    let resolveSchedule: (() => void) | undefined;
+    const schedule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSchedule = resolve;
+        }),
+    );
+    const dismiss = vi.fn(() => Promise.resolve());
+
+    const dispose = startProjectHubNotificationCoordinator({
+      getConnectedEnvironmentIds: () => [ENV_A],
+      getServerConfigs: () => configs,
+      subscribeTopology: () => () => {},
+      subscribeSummaries: (_envId, onSummaries) => {
+        emitA = onSummaries;
+        return () => {};
+      },
+      resolveProjectTitle: () => "Devbox",
+      adapter: {
+        isSupportedPlatform: () => true,
+        hasPermission: () => Promise.resolve(true),
+        schedule,
+        dismiss,
+      },
+    });
+
+    const expectedId = projectHubNotificationIdentifier(ENV_A, PROJ_1, "race-ack");
+    emitA?.([makeSummary(PROJ_1, [])]);
+    emitA?.([makeSummary(PROJ_1, [makeAlert("race-ack", { seq: 1 })])]);
+    await Promise.resolve();
+    expect(schedule).toHaveBeenCalledTimes(1);
+
+    // Alert is acknowledged while native schedule() is still pending.
+    emitA?.([makeSummary(PROJ_1, [])]);
+    const dismissCallsBeforeScheduleResolves = dismiss.mock.calls.length;
+    expect(dismissCallsBeforeScheduleResolves).toBe(1);
+
+    // Once schedule() resolves, coordinator must dismiss again to remove the late-scheduled notification.
+    resolveSchedule?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(dismiss).toHaveBeenCalledTimes(2);
+    expect(dismiss).toHaveBeenLastCalledWith(expectedId);
+    dispose();
+  });
+
+  it("immediately dismisses if the environment disconnects while native scheduleNotificationAsync is in flight", async () => {
+    let connectedIds: ReadonlyArray<EnvironmentId> = [ENV_A];
+    const configs = new Map<EnvironmentId, ServerConfig>([[ENV_A, makeServerConfig(true)]]);
+    const topologyListeners = new Set<() => void>();
+    let emitA: ((summaries: ReadonlyArray<ProjectHubSummary>) => void) | undefined;
+    let resolveSchedule: (() => void) | undefined;
+    const schedule = vi.fn(
+      () =>
+        new Promise<void>((resolve) => {
+          resolveSchedule = resolve;
+        }),
+    );
+    const dismiss = vi.fn(() => Promise.resolve());
+
+    const dispose = startProjectHubNotificationCoordinator({
+      getConnectedEnvironmentIds: () => connectedIds,
+      getServerConfigs: () => configs,
+      subscribeTopology: (onChange) => {
+        topologyListeners.add(onChange);
+        return () => {
+          topologyListeners.delete(onChange);
+        };
+      },
+      subscribeSummaries: (_envId, onSummaries) => {
+        emitA = onSummaries;
+        return () => {};
+      },
+      resolveProjectTitle: () => "Devbox",
+      adapter: {
+        isSupportedPlatform: () => true,
+        hasPermission: () => Promise.resolve(true),
+        schedule,
+        dismiss,
+      },
+    });
+
+    const expectedId = projectHubNotificationIdentifier(ENV_A, PROJ_1, "race-disconnect");
+    emitA?.([makeSummary(PROJ_1, [])]);
+    emitA?.([makeSummary(PROJ_1, [makeAlert("race-disconnect", { seq: 1 })])]);
+    await Promise.resolve();
+    expect(schedule).toHaveBeenCalledTimes(1);
+
+    // Disconnect ENV_A while schedule() is in flight.
+    connectedIds = [];
+    for (const listener of topologyListeners) {
+      listener();
+    }
+    expect(dismiss).toHaveBeenCalledTimes(1);
+
+    // Even if ENV_A reconnects before schedule() finishes, generation mismatch triggers cleanup.
+    connectedIds = [ENV_A];
+    for (const listener of topologyListeners) {
+      listener();
+    }
+
+    resolveSchedule?.();
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(dismiss).toHaveBeenCalledTimes(2);
+    expect(dismiss).toHaveBeenLastCalledWith(expectedId);
+    dispose();
+  });
 });

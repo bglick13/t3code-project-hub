@@ -99,6 +99,14 @@ function compareWatermarks(a: MobileProjectHubWatermark, b: MobileProjectHubWate
   return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
 }
 
+function projectHubAlertKey(
+  environmentId: EnvironmentId,
+  projectId: ProjectId,
+  alertId: string,
+): string {
+  return `${environmentId}:${projectId}:${alertId}`;
+}
+
 export function projectHubNotificationIdentifier(
   environmentId: EnvironmentId,
   projectId: ProjectId,
@@ -189,7 +197,7 @@ export function createMobileProjectHubNotificationGate() {
         if (!summary.enabled) continue;
         for (const alert of summary.unreadUrgentOutbox as ReadonlyArray<MobileProjectHubOutboxAlert>) {
           if (!isNotifiableLevel(alert.level)) continue;
-          const alertKey = `${environmentId}:${summary.projectId}:${alert.id}`;
+          const alertKey = projectHubAlertKey(environmentId, summary.projectId, alert.id);
           const identifier = projectHubNotificationIdentifier(
             environmentId,
             summary.projectId,
@@ -232,6 +240,12 @@ export function createMobileProjectHubNotificationGate() {
       return { toNotify, toDismissIdentifiers };
     },
 
+    isAlertActive(environmentId: EnvironmentId, alertKey: string): boolean {
+      return (
+        stateByEnvironment.get(environmentId)?.activeIdentifiersByAlertKey.has(alertKey) ?? false
+      );
+    },
+
     disconnectEnvironment(environmentId: EnvironmentId): ReadonlyArray<string> {
       const existing = stateByEnvironment.get(environmentId);
       if (!existing) return [];
@@ -252,6 +266,11 @@ export function createMobileProjectHubNotificationGate() {
   };
 }
 
+interface WatchedEnvironmentEntry {
+  readonly generation: number;
+  unsubscribe: () => void;
+}
+
 /**
  * Pure, testable coordinator loop driving local notifications for capability-gated Project Hub
  * environments; `projectHubNotifications.ts` supplies the Expo + AtomRegistry bindings.
@@ -264,7 +283,8 @@ export function startProjectHubNotificationCoordinator(
   }
 
   const gate = createMobileProjectHubNotificationGate();
-  const watched = new Map<EnvironmentId, () => void>();
+  const watched = new Map<EnvironmentId, WatchedEnvironmentEntry>();
+  let nextSubscriptionGeneration = 0;
   let disposed = false;
 
   const dismissIdentifiers = (identifiers: ReadonlyArray<string>): void => {
@@ -273,15 +293,40 @@ export function startProjectHubNotificationCoordinator(
     }
   };
 
-  const deliverUrgentAlert = async (delivery: MobileProjectHubUrgentDelivery): Promise<void> => {
-    if (disposed) return;
+  const isDeliveryStillValid = (
+    environmentId: EnvironmentId,
+    subscriptionGeneration: number,
+    alertKey: string,
+  ): boolean => {
+    if (disposed) return false;
+    const entry = watched.get(environmentId);
+    if (!entry || entry.generation !== subscriptionGeneration) return false;
+    return gate.isAlertActive(environmentId, alertKey);
+  };
+
+  const deliverUrgentAlert = async (
+    delivery: MobileProjectHubUrgentDelivery,
+    subscriptionGeneration: number,
+  ): Promise<void> => {
+    const alertKey = projectHubAlertKey(
+      delivery.environmentId,
+      delivery.projectId,
+      delivery.alert.id,
+    );
+    if (!isDeliveryStillValid(delivery.environmentId, subscriptionGeneration, alertKey)) return;
+
     let permitted = false;
     try {
       permitted = await source.adapter.hasPermission();
     } catch {
       return;
     }
-    if (!permitted || disposed || !watched.has(delivery.environmentId)) return;
+    if (
+      !permitted ||
+      !isDeliveryStillValid(delivery.environmentId, subscriptionGeneration, alertKey)
+    ) {
+      return;
+    }
 
     const content = buildProjectHubUrgentNotificationContent({
       environmentId: delivery.environmentId,
@@ -290,6 +335,8 @@ export function startProjectHubNotificationCoordinator(
       alert: delivery.alert,
       ...(source.resolveMessage ? { resolveMessage: source.resolveMessage } : {}),
     });
+
+    let scheduled = false;
     try {
       await source.adapter.schedule({
         identifier: content.identifier,
@@ -297,8 +344,16 @@ export function startProjectHubNotificationCoordinator(
         body: content.body,
         data: content.data,
       });
+      scheduled = true;
     } catch {
       // Gracefully ignore scheduling failures in unsupported or restricted runtimes.
+    }
+
+    if (
+      scheduled &&
+      !isDeliveryStillValid(delivery.environmentId, subscriptionGeneration, alertKey)
+    ) {
+      void source.adapter.dismiss(content.identifier).catch(() => {});
     }
   };
 
@@ -310,24 +365,31 @@ export function startProjectHubNotificationCoordinator(
     );
     const eligibleSet = new Set(eligibleIds);
 
-    for (const [environmentId, unsubscribe] of watched) {
+    for (const [environmentId, entry] of watched) {
       if (eligibleSet.has(environmentId)) continue;
-      unsubscribe();
+      entry.unsubscribe();
       watched.delete(environmentId);
       dismissIdentifiers(gate.disconnectEnvironment(environmentId));
     }
 
     for (const environmentId of eligibleIds) {
       if (watched.has(environmentId)) continue;
-      const unsubscribe = source.subscribeSummaries(environmentId, (summaries) => {
+      const subscriptionGeneration = ++nextSubscriptionGeneration;
+      const entry: WatchedEnvironmentEntry = {
+        generation: subscriptionGeneration,
+        unsubscribe: () => {},
+      };
+      watched.set(environmentId, entry);
+      entry.unsubscribe = source.subscribeSummaries(environmentId, (summaries) => {
         if (disposed) return;
+        const current = watched.get(environmentId);
+        if (!current || current.generation !== subscriptionGeneration) return;
         const observation = gate.observe(environmentId, summaries);
         dismissIdentifiers(observation.toDismissIdentifiers);
         for (const delivery of observation.toNotify) {
-          void deliverUrgentAlert(delivery);
+          void deliverUrgentAlert(delivery, subscriptionGeneration);
         }
       });
-      watched.set(environmentId, unsubscribe);
     }
   };
 
@@ -337,7 +399,7 @@ export function startProjectHubNotificationCoordinator(
   return () => {
     disposed = true;
     unsubscribeTopology();
-    for (const unsubscribe of watched.values()) unsubscribe();
+    for (const entry of watched.values()) entry.unsubscribe();
     watched.clear();
     dismissIdentifiers(gate.clear());
   };

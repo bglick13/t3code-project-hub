@@ -379,4 +379,79 @@ describe("resolveMobileAppIdentity", () => {
       }),
     ).toThrow(/Conflicting values/);
   });
+
+  it("rejects enabling Expo OTA updates in personal overlay mode without a validated personal EAS project ID", () => {
+    for (const flagKey of [
+      "T3CODE_MOBILE_UPDATES_ENABLED",
+      "T3CODE_MOBILE_ENABLE_UPDATES",
+      "T3_MOBILE_UPDATES_ENABLED",
+    ] as const) {
+      expect(() =>
+        resolveMobileAppIdentity({
+          variant: PROD_VARIANT,
+          env: {
+            T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+            T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+            T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+            [flagKey]: "1",
+          },
+        }),
+      ).toThrow(/Cannot enable Expo OTA updates in personal overlay mode/);
+    }
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_EAS_PROJECT_ID: DEFAULT_EAS_PROJECT_ID,
+          T3CODE_MOBILE_ENABLE_UPDATES: "1",
+        },
+      }),
+    ).toThrow(/official Ping EAS project/);
+
+    const allowed = resolveMobileAppIdentity({
+      variant: PROD_VARIANT,
+      env: {
+        T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+        T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+        T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+        T3CODE_MOBILE_EAS_PROJECT_ID: "22222222-3333-4444-5555-666666666666",
+        T3CODE_MOBILE_ENABLE_UPDATES: "1",
+      },
+    });
+    expect(allowed.updatesEnabled).toBe(true);
+    expect(allowed.updatesUrl).toBe("https://u.expo.dev/22222222-3333-4444-5555-666666666666");
+  });
+
+  it("keeps splashIcon and raster app icons PNG when an Apple .icon bundle is provided", () => {
+    const resolved = resolveMobileAppIdentity({
+      variant: PROD_VARIANT,
+      env: {
+        T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+        T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+        T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+        T3CODE_MOBILE_ICON_PATH: "../../assets/personal-hub/MyHub.icon",
+      },
+    });
+
+    expect(resolved.iosIcon).toBe("../../assets/personal-hub/MyHub.icon");
+    expect(resolved.appIcon).toBe(DEFAULT_PERSONAL_HUB_ICON_PATH);
+    expect(resolved.splashIcon).toBe(DEFAULT_PERSONAL_HUB_ICON_PATH);
+    expect(resolved.androidAdaptiveForeground).toBe(DEFAULT_PERSONAL_HUB_ICON_PATH);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_SPLASH_ICON_PATH: "../../assets/personal-hub/MyHub.icon",
+        },
+      }),
+    ).toThrow(/raster image/);
+  });
 });

@@ -41,6 +41,7 @@ import {
   type AgentActivityWidgetSource,
 } from "../../widgets/agentActivityWidgetTimeline";
 import { publishAgentActivityWidget } from "../../widgets/publishAgentActivityWidget";
+import { resolveWidgetAppIdentity } from "../../widgets/widgetAppIdentity";
 import {
   dismissEndedAgentLiveActivities,
   getAgentLiveActivities,
@@ -525,10 +526,14 @@ function armAgentAwarenessLiveActivityForLocalWorkNow(input: {
       return;
     }
     const nowIso = new Date(Date.now()).toISOString();
+    const widgetIdentity = resolveWidgetAppIdentity(Constants.expoConfig);
     const activity = startAgentLiveActivity(
       {
         text: agentActivityText(1, m),
-        title: "T3 Code",
+        urlScheme: widgetIdentity.urlScheme,
+        appName: widgetIdentity.appName,
+        showBrandLogo: widgetIdentity.showBrandLogo,
+        title: widgetIdentity.appName,
         subtitle: m(msg("Agent work in progress")),
         activeCount: 1,
         updatedAt: nowIso,
@@ -1122,6 +1127,7 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
         activities = [...armedMeanwhile];
       } else if (snapshot?.aggregate && snapshot.aggregate.activeCount > 0) {
         const aggregate = snapshot.aggregate;
+        const widgetIdentity = resolveWidgetAppIdentity(Constants.expoConfig);
         const primed = yield* Effect.try({
           try: () =>
             startAgentLiveActivity(
@@ -1130,7 +1136,10 @@ export const refreshActiveLiveActivityRemoteRegistration = Effect.fn(
                   Math.max(aggregate.activeCount, aggregate.activities.length),
                   m,
                 ),
-                title: aggregate.title,
+                urlScheme: widgetIdentity.urlScheme,
+                appName: widgetIdentity.appName,
+                showBrandLogo: widgetIdentity.showBrandLogo,
+                title: widgetIdentity.showBrandLogo ? aggregate.title : widgetIdentity.appName,
                 subtitle: aggregate.subtitle,
                 activeCount: aggregate.activeCount,
                 updatedAt: aggregate.updatedAt,
