@@ -8,6 +8,7 @@ import {
 } from "../errors/translatable.ts";
 import {
   EnvironmentAuthorizationError,
+  ProjectHubRequestError,
   clientRpcRequiredScopes,
   authScopeRequiredResponse,
   type AuthEnvironmentScope,
@@ -597,6 +598,64 @@ export const refreshVcsBranch = Effect.fn("EnvironmentRpc.refreshVcsBranch")(fun
   }
   // Older hosts retain their existing status stream without adding per-row wake scans.
 });
+
+const mapInitialConfigDefect = (error: { readonly message: string }) =>
+  new RpcClientError.RpcClientError({
+    reason: new RpcClientError.RpcClientDefect({
+      message: error.message,
+      cause: error,
+    }),
+  });
+
+/**
+ * Only subscribes to `projectHub.summariesSubscribe` when the environment advertises
+ * `capabilities.projectHub`; older/upstream servers stay quiet without retry churn and
+ * recover automatically if a new session advertises the capability after an upgrade.
+ */
+export const subscribeProjectHubSummaries = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.projectHubSummariesSubscribe,
+    () => Effect.succeed(input),
+    (session, _input, stream) =>
+      Stream.unwrap(
+        session.initialConfig.pipe(
+          Effect.mapError(mapInitialConfigDefect),
+          Effect.map((config) =>
+            config.environment.capabilities.projectHub === true
+              ? stream
+              : Stream.succeed({ summaries: [] }),
+          ),
+        ),
+      ),
+  );
+
+/** Refuses `projectHub.subscribe` on servers that do not advertise `capabilities.projectHub`. */
+export const subscribeProjectHub = (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>,
+) =>
+  subscribeDynamicMapped(
+    WS_METHODS.projectHubSubscribe,
+    () => Effect.succeed(input),
+    (session, _input, stream) =>
+      Stream.unwrap(
+        session.initialConfig.pipe(
+          Effect.mapError(mapInitialConfigDefect),
+          Effect.map((config) =>
+            config.environment.capabilities.projectHub === true
+              ? stream
+              : Stream.fail(
+                  new ProjectHubRequestError({
+                    code: "not_enabled",
+                    message:
+                      "Project Hub is not available on this environment. Update the server to a build with Project Hub support.",
+                  }),
+                ),
+          ),
+        ),
+      ),
+  );
 
 export const request = <TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>>(
   tag: TTag,

@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
   ThreadId,
@@ -12,6 +13,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as NodeOS from "node:os";
 
@@ -24,6 +26,8 @@ import * as McpToolAccess from "../../McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../../McpToolAccess.testkit.ts";
 import * as ProjectHubHandlers from "./handlers.ts";
 import { ProjectHubToolkit } from "./tools.ts";
+
+const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
 const makeTestLayer = (projectId: ProjectId, threadId: ThreadId, suffix: string) =>
   Layer.unwrap(
@@ -198,5 +202,132 @@ it.effect(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provide(env),
       );
+    }),
+);
+
+it.effect(
+  "fences non-full-access peer links from writing Project Hub while allowing reads and full-access links",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-peer");
+      const threadId = ThreadId.make("thread-mcp-peer");
+      const env = makeTestLayer(projectId, threadId, "peer-fencing");
+
+      const baseScope: Omit<McpInvocationContext.McpInvocationScope, "client"> = {
+        environmentId: EnvironmentId.make("env-target"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "peer-test",
+        projectHubEnabled: true,
+        thread: undefined,
+      };
+
+      const fencedPeerScope: McpInvocationContext.McpInvocationScope = {
+        ...baseScope,
+        client: {
+          sessionId: "peer-session-auto",
+          label: "T3 Code · Mac",
+          access: "auto",
+          linked: true,
+        },
+      };
+
+      const readOnlyPeerScope: McpInvocationContext.McpInvocationScope = {
+        ...baseScope,
+        client: {
+          sessionId: "peer-session-ro",
+          label: "T3 Code · Mac",
+          access: "read-only",
+          linked: true,
+        },
+      };
+
+      const fullAccessPeerScope: McpInvocationContext.McpInvocationScope = {
+        ...baseScope,
+        client: {
+          sessionId: "peer-session-full",
+          label: "T3 Code · Mac",
+          access: "full-access",
+          linked: true,
+        },
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Peer fencing check",
+          createCoordinatorThread: false,
+        });
+
+        const [fencedRead] = yield* toolkit
+          .handle("project_memory", { action: "list", projectId })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, fencedPeerScope),
+          );
+        expect(fencedRead?.isFailure).toBe(false);
+
+        const [fencedWrite] = yield* toolkit
+          .handle("project_memory", {
+            action: "write",
+            projectId,
+            relPath: "topics/fenced.md",
+            content: "blocked",
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, fencedPeerScope),
+          );
+        expect(fencedWrite?.isFailure).toBe(true);
+        if (fencedWrite?.isFailure) {
+          expect(isOrchestratorMcpFailure(fencedWrite.result)).toBe(true);
+          if (isOrchestratorMcpFailure(fencedWrite.result)) {
+            expect(fencedWrite.result.code).toBe("capability_denied");
+            expect(fencedWrite.result.message).toContain("change this environment's Project Hub");
+          }
+        }
+
+        const [readOnlyWrite] = yield* toolkit
+          .handle("project_board", {
+            action: "create_task",
+            projectId,
+            title: "Should fail",
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, readOnlyPeerScope),
+          );
+        expect(readOnlyWrite?.isFailure).toBe(true);
+        if (readOnlyWrite?.isFailure) {
+          expect(isOrchestratorMcpFailure(readOnlyWrite.result)).toBe(true);
+          if (isOrchestratorMcpFailure(readOnlyWrite.result)) {
+            expect(readOnlyWrite.result.code).toBe("capability_denied");
+          }
+        }
+
+        const [fullAccessWrite] = yield* toolkit
+          .handle("project_memory", {
+            action: "write",
+            projectId,
+            relPath: "topics/full-access-peer.md",
+            content: "# Written via full-access peer link",
+          })
+          .pipe(
+            Stream.unwrap,
+            Stream.runCollect,
+            Effect.provideService(McpInvocationContext.McpInvocationContext, fullAccessPeerScope),
+          );
+        expect(fullAccessWrite?.isFailure, JSON.stringify(fullAccessWrite)).toBe(false);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
     }),
 );

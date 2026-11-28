@@ -80,6 +80,8 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
   };
 });
 
+const PROJECT_HUB_WRITE_ACCESS = { what: "change this environment's Project Hub" } as const;
+
 export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
   project_memory: McpToolAccess.either(
     (input) => isIn(PROJECT_MEMORY_READ_ACTIONS, input.action),
@@ -110,61 +112,63 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
         };
       }),
     ),
-    McpToolAccess.writes((input) =>
-      Effect.gen(function* () {
-        const { hub, projectId, threadId, memoryActor } = yield* resolveCallerProject(
-          input.projectId,
-        );
-        const relPath = yield* required(input.relPath, "relPath");
-        if (input.action === "append") {
-          const text = yield* required(input.text, "text");
+    McpToolAccess.writes(
+      (input) =>
+        Effect.gen(function* () {
+          const { hub, projectId, threadId, memoryActor } = yield* resolveCallerProject(
+            input.projectId,
+          );
+          const relPath = yield* required(input.relPath, "relPath");
+          if (input.action === "append") {
+            const text = yield* required(input.text, "text");
+            return {
+              file: yield* hub.memory
+                .append({
+                  projectId,
+                  relPath,
+                  text,
+                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                  actorThreadId: threadId,
+                  actorKind: memoryActor,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "revert") {
+            const targetRevision = yield* required(input.targetRevision, "targetRevision");
+            return {
+              file: yield* hub.memory
+                .revert({
+                  projectId,
+                  relPath,
+                  targetRevision,
+                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                  actorThreadId: threadId,
+                  actorKind: memoryActor,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          const content = yield* required(input.content, "content");
           return {
             file: yield* hub.memory
-              .append({
+              .write({
                 projectId,
                 relPath,
-                text,
+                content,
+                ...(input.summary === undefined ? {} : { summary: input.summary }),
+                ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+                ...(input.expectedRevision === undefined
+                  ? {}
+                  : { expectedRevision: input.expectedRevision }),
                 ...(input.reason === undefined ? {} : { reason: input.reason }),
                 actorThreadId: threadId,
                 actorKind: memoryActor,
               })
               .pipe(Effect.mapError(mapDomainError)),
           };
-        }
-        if (input.action === "revert") {
-          const targetRevision = yield* required(input.targetRevision, "targetRevision");
-          return {
-            file: yield* hub.memory
-              .revert({
-                projectId,
-                relPath,
-                targetRevision,
-                ...(input.reason === undefined ? {} : { reason: input.reason }),
-                actorThreadId: threadId,
-                actorKind: memoryActor,
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        const content = yield* required(input.content, "content");
-        return {
-          file: yield* hub.memory
-            .write({
-              projectId,
-              relPath,
-              content,
-              ...(input.summary === undefined ? {} : { summary: input.summary }),
-              ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
-              ...(input.expectedRevision === undefined
-                ? {}
-                : { expectedRevision: input.expectedRevision }),
-              ...(input.reason === undefined ? {} : { reason: input.reason }),
-              actorThreadId: threadId,
-              actorKind: memoryActor,
-            })
-            .pipe(Effect.mapError(mapDomainError)),
-        };
-      }),
+        }),
+      PROJECT_HUB_WRITE_ACCESS,
     ),
   ),
 
@@ -206,55 +210,57 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
         };
       }),
     ),
-    McpToolAccess.writes((input) =>
-      Effect.gen(function* () {
-        const { hub, projectId, threadId } = yield* resolveCallerProject(input.projectId);
-        if (input.action === "pin") {
-          const artifactId = yield* required(
-            input.artifactId ?? input.artifactIdOrSlug,
-            "artifactId",
-          );
-          const pinned = yield* required(input.pinned, "pinned");
+    McpToolAccess.writes(
+      (input) =>
+        Effect.gen(function* () {
+          const { hub, projectId, threadId } = yield* resolveCallerProject(input.projectId);
+          if (input.action === "pin") {
+            const artifactId = yield* required(
+              input.artifactId ?? input.artifactIdOrSlug,
+              "artifactId",
+            );
+            const pinned = yield* required(input.pinned, "pinned");
+            return {
+              artifact: yield* hub.artifacts
+                .pin(projectId, artifactId, pinned)
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "archive") {
+            const artifactId = yield* required(
+              input.artifactId ?? input.artifactIdOrSlug,
+              "artifactId",
+            );
+            const archived = input.archived ?? true;
+            return {
+              artifact: yield* hub.artifacts
+                .archive(projectId, artifactId, archived)
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          const slug = yield* required(input.slug, "slug");
+          const title = yield* required(input.title, "title");
+          const kind = yield* required(input.kind, "kind");
+          const content = yield* required(input.content, "content");
           return {
-            artifact: yield* hub.artifacts
-              .pin(projectId, artifactId, pinned)
+            content: yield* hub.artifacts
+              .publish({
+                projectId,
+                slug,
+                title,
+                kind,
+                ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
+                ...(input.summary === undefined ? {} : { summary: input.summary }),
+                ...(input.tags === undefined ? {} : { tags: input.tags }),
+                ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
+                content,
+                ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
+                sourceThreadId: threadId,
+              })
               .pipe(Effect.mapError(mapDomainError)),
           };
-        }
-        if (input.action === "archive") {
-          const artifactId = yield* required(
-            input.artifactId ?? input.artifactIdOrSlug,
-            "artifactId",
-          );
-          const archived = input.archived ?? true;
-          return {
-            artifact: yield* hub.artifacts
-              .archive(projectId, artifactId, archived)
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        const slug = yield* required(input.slug, "slug");
-        const title = yield* required(input.title, "title");
-        const kind = yield* required(input.kind, "kind");
-        const content = yield* required(input.content, "content");
-        return {
-          content: yield* hub.artifacts
-            .publish({
-              projectId,
-              slug,
-              title,
-              kind,
-              ...(input.mimeType === undefined ? {} : { mimeType: input.mimeType }),
-              ...(input.summary === undefined ? {} : { summary: input.summary }),
-              ...(input.tags === undefined ? {} : { tags: input.tags }),
-              ...(input.pinned === undefined ? {} : { pinned: input.pinned }),
-              content,
-              ...(input.changeNote === undefined ? {} : { changeNote: input.changeNote }),
-              sourceThreadId: threadId,
-            })
-            .pipe(Effect.mapError(mapDomainError)),
-        };
-      }),
+        }),
+      PROJECT_HUB_WRITE_ACCESS,
     ),
   ),
 
@@ -298,153 +304,159 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
         };
       }),
     ),
-    McpToolAccess.writes((input) =>
-      Effect.gen(function* () {
-        const { hub, projectId, threadId, boardAuthor, authorLabel, isCoordinator } =
-          yield* resolveCallerProject(input.projectId);
-        if (input.action === "create_channel") {
-          const name = yield* required(input.name, "name");
-          return {
-            channel: yield* hub.board
-              .createChannel({
-                projectId,
-                name,
-                ...(input.description === undefined ? {} : { description: input.description }),
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        if (input.action === "post") {
-          const body = yield* required(input.body, "body");
-          return {
-            post: yield* hub.board
-              .post({
-                projectId,
-                ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
-                ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
-                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-                authorKind: boardAuthor,
-                authorThreadId: threadId,
-                authorLabel,
-                ...(input.kind === undefined ? {} : { kind: input.kind }),
-                body,
-                ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
-                ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        if (input.action === "create_task") {
-          const title = yield* required(input.title, "title");
-          return {
-            task: yield* hub.board
-              .createTask({
-                projectId,
-                ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
-                title,
-                ...(input.description === undefined ? {} : { description: input.description }),
-                ...(input.priority === undefined ? {} : { priority: input.priority }),
-                ...(input.labels === undefined ? {} : { labels: input.labels }),
-                ...(input.dependsOn === undefined ? {} : { dependsOn: input.dependsOn }),
-                createdByThreadId: threadId,
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        if (input.action === "claim_task") {
-          return {
-            claim: yield* hub.board
-              .claimTask({
-                projectId,
-                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-                ...(input.labels === undefined ? {} : { labels: input.labels }),
-                claimedByThreadId: threadId,
-                ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        if (input.action === "renew_lease") {
-          const taskId = yield* required(input.taskId, "taskId");
-          const leaseToken = yield* required(input.leaseToken, "leaseToken");
-          return {
-            claim: yield* hub.board
-              .renewLease({
-                projectId,
-                taskId,
-                leaseToken,
-                ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        if (input.action === "release_lease") {
-          const taskId = yield* required(input.taskId, "taskId");
-          return {
-            task: yield* hub.board
-              .releaseLease({
+    McpToolAccess.writes(
+      (input) =>
+        Effect.gen(function* () {
+          const { hub, projectId, threadId, boardAuthor, authorLabel, isCoordinator } =
+            yield* resolveCallerProject(input.projectId);
+          if (input.action === "create_channel") {
+            const name = yield* required(input.name, "name");
+            return {
+              channel: yield* hub.board
+                .createChannel({
+                  projectId,
+                  name,
+                  ...(input.description === undefined ? {} : { description: input.description }),
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "post") {
+            const body = yield* required(input.body, "body");
+            return {
+              post: yield* hub.board
+                .post({
+                  projectId,
+                  ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+                  ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+                  ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                  authorKind: boardAuthor,
+                  authorThreadId: threadId,
+                  authorLabel,
+                  ...(input.kind === undefined ? {} : { kind: input.kind }),
+                  body,
+                  ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
+                  ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "create_task") {
+            const title = yield* required(input.title, "title");
+            return {
+              task: yield* hub.board
+                .createTask({
+                  projectId,
+                  ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+                  title,
+                  ...(input.description === undefined ? {} : { description: input.description }),
+                  ...(input.priority === undefined ? {} : { priority: input.priority }),
+                  ...(input.labels === undefined ? {} : { labels: input.labels }),
+                  ...(input.dependsOn === undefined ? {} : { dependsOn: input.dependsOn }),
+                  createdByThreadId: threadId,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "claim_task") {
+            return {
+              claim: yield* hub.board
+                .claimTask({
+                  projectId,
+                  ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                  ...(input.labels === undefined ? {} : { labels: input.labels }),
+                  claimedByThreadId: threadId,
+                  ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "renew_lease") {
+            const taskId = yield* required(input.taskId, "taskId");
+            const leaseToken = yield* required(input.leaseToken, "leaseToken");
+            return {
+              claim: yield* hub.board
+                .renewLease({
+                  projectId,
+                  taskId,
+                  leaseToken,
+                  ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "release_lease") {
+            const taskId = yield* required(input.taskId, "taskId");
+            return {
+              task: yield* hub.board
+                .releaseLease({
+                  projectId,
+                  taskId,
+                  ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                  force: isCoordinator,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "update_task") {
+            const taskId = yield* required(input.taskId, "taskId");
+            return {
+              task: yield* hub.board
+                .updateTask({
+                  projectId,
+                  taskId,
+                  ...(input.title === undefined ? {} : { title: input.title }),
+                  ...(input.description === undefined ? {} : { description: input.description }),
+                  ...(input.status === undefined ? {} : { status: input.status }),
+                  ...(input.priority === undefined ? {} : { priority: input.priority }),
+                  ...(input.labels === undefined ? {} : { labels: input.labels }),
+                  ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
+                  ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
+                  ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "complete_task") {
+            const taskId = yield* required(input.taskId, "taskId");
+            const result = yield* hub.board
+              .completeTask({
                 projectId,
                 taskId,
                 ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
-                force: isCoordinator,
-              })
-              .pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        if (input.action === "update_task") {
-          const taskId = yield* required(input.taskId, "taskId");
-          return {
-            task: yield* hub.board
-              .updateTask({
-                projectId,
-                taskId,
-                ...(input.title === undefined ? {} : { title: input.title }),
-                ...(input.description === undefined ? {} : { description: input.description }),
-                ...(input.status === undefined ? {} : { status: input.status }),
-                ...(input.priority === undefined ? {} : { priority: input.priority }),
-                ...(input.labels === undefined ? {} : { labels: input.labels }),
+                force: isCoordinator && input.leaseToken === undefined,
+                ...(input.resultSummary === undefined
+                  ? {}
+                  : { resultSummary: input.resultSummary }),
+                ...(input.resultArtifactIds === undefined
+                  ? {}
+                  : { resultArtifactIds: input.resultArtifactIds }),
                 ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
                 ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
+              })
+              .pipe(Effect.mapError(mapDomainError));
+            return {
+              task: result.task,
+              unblockedTasks: result.unblockedTasks,
+            };
+          }
+          const taskId = yield* required(input.taskId, "taskId");
+          return {
+            task: yield* hub.board
+              .failTask({
+                projectId,
+                taskId,
                 ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                force: isCoordinator && input.leaseToken === undefined,
+                ...(input.resultSummary === undefined
+                  ? {}
+                  : { resultSummary: input.resultSummary }),
+                ...(input.blocked === undefined ? {} : { blocked: input.blocked }),
               })
               .pipe(Effect.mapError(mapDomainError)),
           };
-        }
-        if (input.action === "complete_task") {
-          const taskId = yield* required(input.taskId, "taskId");
-          const result = yield* hub.board
-            .completeTask({
-              projectId,
-              taskId,
-              ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
-              force: isCoordinator && input.leaseToken === undefined,
-              ...(input.resultSummary === undefined ? {} : { resultSummary: input.resultSummary }),
-              ...(input.resultArtifactIds === undefined
-                ? {}
-                : { resultArtifactIds: input.resultArtifactIds }),
-              ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
-              ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
-            })
-            .pipe(Effect.mapError(mapDomainError));
-          return {
-            task: result.task,
-            unblockedTasks: result.unblockedTasks,
-          };
-        }
-        const taskId = yield* required(input.taskId, "taskId");
-        return {
-          task: yield* hub.board
-            .failTask({
-              projectId,
-              taskId,
-              ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
-              force: isCoordinator && input.leaseToken === undefined,
-              ...(input.resultSummary === undefined ? {} : { resultSummary: input.resultSummary }),
-              ...(input.blocked === undefined ? {} : { blocked: input.blocked }),
-            })
-            .pipe(Effect.mapError(mapDomainError)),
-        };
-      }),
+        }),
+      PROJECT_HUB_WRITE_ACCESS,
     ),
   ),
 
@@ -476,56 +488,60 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
         };
       }),
     ),
-    McpToolAccess.writes((input) =>
-      Effect.gen(function* () {
-        const { hub, projectId, threadId } = yield* resolveCallerProject(input.projectId);
-        if (input.action === "schedule_timer") {
-          const kind = input.kind ?? "followup";
+    McpToolAccess.writes(
+      (input) =>
+        Effect.gen(function* () {
+          const { hub, projectId, threadId } = yield* resolveCallerProject(input.projectId);
+          if (input.action === "schedule_timer") {
+            const kind = input.kind ?? "followup";
+            const title = yield* required(input.title, "title");
+            const promptHint = yield* required(input.promptHint, "promptHint");
+            const schedule = yield* required(input.schedule, "schedule");
+            return {
+              timer: yield* hub.timers
+                .create({
+                  projectId,
+                  kind,
+                  title,
+                  promptHint,
+                  schedule,
+                  ...(input.cancelOnEventKey === undefined
+                    ? {}
+                    : { cancelOnEventKey: input.cancelOnEventKey }),
+                  createdByThreadId: threadId,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "cancel_timer") {
+            const timerId = yield* required(input.timerId, "timerId");
+            yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
+            return {
+              timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          const level = input.level ?? "attention";
           const title = yield* required(input.title, "title");
-          const promptHint = yield* required(input.promptHint, "promptHint");
-          const schedule = yield* required(input.schedule, "schedule");
+          const body = yield* required(input.body, "body");
           return {
-            timer: yield* hub.timers
-              .create({
+            outboxMessage: yield* hub.outbox
+              .publish({
                 projectId,
-                kind,
+                level,
                 title,
-                promptHint,
-                schedule,
-                ...(input.cancelOnEventKey === undefined
+                body,
+                ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
+                ...(input.relatedTaskId === undefined
                   ? {}
-                  : { cancelOnEventKey: input.cancelOnEventKey }),
-                createdByThreadId: threadId,
+                  : { relatedTaskId: input.relatedTaskId }),
+                ...(input.relatedArtifactId === undefined
+                  ? {}
+                  : { relatedArtifactId: input.relatedArtifactId }),
               })
               .pipe(Effect.mapError(mapDomainError)),
           };
-        }
-        if (input.action === "cancel_timer") {
-          const timerId = yield* required(input.timerId, "timerId");
-          yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
-          return {
-            timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
-          };
-        }
-        const level = input.level ?? "attention";
-        const title = yield* required(input.title, "title");
-        const body = yield* required(input.body, "body");
-        return {
-          outboxMessage: yield* hub.outbox
-            .publish({
-              projectId,
-              level,
-              title,
-              body,
-              ...(input.dedupeKey === undefined ? {} : { dedupeKey: input.dedupeKey }),
-              ...(input.relatedTaskId === undefined ? {} : { relatedTaskId: input.relatedTaskId }),
-              ...(input.relatedArtifactId === undefined
-                ? {}
-                : { relatedArtifactId: input.relatedArtifactId }),
-            })
-            .pipe(Effect.mapError(mapDomainError)),
-        };
-      }),
+        }),
+      PROJECT_HUB_WRITE_ACCESS,
     ),
   ),
 });

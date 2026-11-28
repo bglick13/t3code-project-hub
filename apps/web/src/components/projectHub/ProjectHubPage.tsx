@@ -27,6 +27,7 @@ import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import {
   useProject,
   useQuietThreadShell,
+  useServerConfigs,
   useThreadShellsForProjectRefs,
 } from "../../state/entities";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
@@ -595,12 +596,17 @@ export function ProjectHubPage() {
   const projectId = ProjectId.make(params.projectId);
   const project = useProject({ environmentId, projectId });
   const projectName = project?.title ?? projectId;
+  const serverConfig = useServerConfigs().get(environmentId);
+  const projectHubUnsupported =
+    serverConfig !== undefined && serverConfig.environment?.capabilities?.projectHub !== true;
 
   const live = useEnvironmentQuery(
-    serverEnvironment.projectHubLive({
-      environmentId,
-      input: { projectId },
-    }),
+    projectHubUnsupported
+      ? null
+      : serverEnvironment.projectHubLive({
+          environmentId,
+          input: { projectId },
+        }),
   );
 
   const snapshot = live.data;
@@ -641,7 +647,26 @@ export function ProjectHubPage() {
           </WorkspaceBreadcrumb>
         </WorkspacePageHeader>
 
-        {live.error ? (
+        {projectHubUnsupported ? (
+          <div className="flex min-h-0 flex-1 items-center justify-center p-6">
+            <Empty>
+              <EmptyHeader>
+                <EmptyMedia variant="icon">
+                  <OrbitIcon />
+                </EmptyMedia>
+                <EmptyTitle>
+                  <T>Project Hub is not available on this environment</T>
+                </EmptyTitle>
+                <EmptyDescription>
+                  <T>
+                    This server does not advertise Project Hub support. Upgrade it to a build with
+                    Project Hub enabled to use this workspace.
+                  </T>
+                </EmptyDescription>
+              </EmptyHeader>
+            </Empty>
+          </div>
+        ) : live.error ? (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6">
             <Empty>
               <EmptyHeader>
