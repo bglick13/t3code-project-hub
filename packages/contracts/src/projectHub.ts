@@ -2,6 +2,7 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
+  EnvironmentId,
   IsoDateTime,
   NonNegativeInt,
   PositiveInt,
@@ -282,6 +283,7 @@ export const ProjectBoardTask = Schema.Struct({
   resultArtifactIds: Schema.Array(TrimmedNonEmptyString),
   linkedPrUrl: Schema.NullOr(Schema.String),
   linkedBranch: Schema.NullOr(Schema.String),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -652,6 +654,7 @@ export const ProjectHubBoardCreateTaskInput = Schema.Struct({
   priority: Schema.optional(NonNegativeInt),
   labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   dependsOn: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
 });
 export type ProjectHubBoardCreateTaskInput = typeof ProjectHubBoardCreateTaskInput.Type;
 
@@ -665,6 +668,7 @@ export const ProjectHubBoardUpdateTaskInput = Schema.Struct({
   labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
   linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
   linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
 });
 export type ProjectHubBoardUpdateTaskInput = typeof ProjectHubBoardUpdateTaskInput.Type;
 

@@ -363,16 +363,27 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
   const projectHubOfThread = yield* Cache.make({
     capacity: 1_000,
     timeToLive: Duration.seconds(15),
-    lookup: (threadId: ThreadId): Effect.Effect<boolean> =>
+    lookup: (
+      threadId: ThreadId,
+    ): Effect.Effect<{
+      readonly localEnabled: boolean;
+      readonly remoteLinked: boolean;
+    }> =>
       Option.isNone(projectHub) || Option.isNone(projections)
-        ? Effect.succeed(false)
+        ? Effect.succeed({ localEnabled: false, remoteLinked: false })
         : projections.value.getThreadShell(threadId).pipe(
             Effect.flatMap((thread) =>
               thread === null
-                ? Effect.succeed(false)
-                : projectHub.value.isEnabled(thread.projectId),
+                ? Effect.succeed({ localEnabled: false, remoteLinked: false })
+                : projectHub.value.isEnabled(thread.projectId).pipe(
+                    Effect.map((localEnabled) => ({
+                      localEnabled,
+                      remoteLinked:
+                        thread.delegatedFrom !== undefined || thread.linkOrigin !== undefined,
+                    })),
+                  ),
             ),
-            Effect.orElseSucceed(() => false),
+            Effect.orElseSucceed(() => ({ localEnabled: false, remoteLinked: false })),
           ),
   });
   const authenticateRequest = Effect.fn("McpHttpServer.authenticateRequest")(function* (
@@ -412,10 +423,15 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       limited.thread === undefined
         ? undefined
         : yield* Cache.get(forgeOfThread, limited.thread.threadId);
+    const threadProjectHub =
+      limited.thread === undefined
+        ? undefined
+        : yield* Cache.get(projectHubOfThread, limited.thread.threadId);
     const projectHubEnabled =
       limited.thread === undefined
         ? Option.isSome(projectHub)
-        : yield* Cache.get(projectHubOfThread, limited.thread.threadId);
+        : threadProjectHub !== undefined &&
+          (threadProjectHub.localEnabled || (linkedEnvironments && threadProjectHub.remoteLinked));
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -1525,7 +1541,10 @@ export const layerOrchestratorToolkit = toolkitRegistration(
 
 export const layerThreadToolkit = toolkitRegistration(ThreadToolkit, ThreadHandlers.layer);
 const layerWorkflowToolkit = toolkitRegistration(WorkflowToolkit, WorkflowHandlers.layer);
-const layerProjectHubToolkit = toolkitRegistration(ProjectHubToolkit, ProjectHubHandlers.layer);
+export const layerProjectHubToolkit = toolkitRegistration(
+  ProjectHubToolkit,
+  ProjectHubHandlers.layer,
+);
 
 export const layerMessageToolkit = toolkitRegistration(MessageToolkit, MessageHandlers.layer);
 
