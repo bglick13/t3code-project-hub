@@ -187,6 +187,27 @@ export function resolveMobileAppConfig(options: ResolveMobileAppConfigOptions = 
     env: resolvedRepoEnv,
   });
   const { isIosPersonalTeamBuild, iosBundleIdentifier } = resolvedIdentity;
+  // Propagate resolved widget identity so Expo's iOS widget registry builder and Metro inlining
+  // inherit personal overlay defaults automatically from T3CODE_MOBILE_* without manual duplication.
+  if (options.processEnv !== undefined) {
+    if (resolvedIdentity.isPersonalOverlay) {
+      options.processEnv.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY = "1";
+      options.processEnv.EXPO_PUBLIC_T3_WIDGET_APP_NAME = resolvedIdentity.appName;
+      options.processEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME = resolvedIdentity.scheme;
+    } else {
+      delete options.processEnv.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY;
+      if (resolvedIdentity.appName !== variant.appName) {
+        options.processEnv.EXPO_PUBLIC_T3_WIDGET_APP_NAME = resolvedIdentity.appName;
+      } else {
+        delete options.processEnv.EXPO_PUBLIC_T3_WIDGET_APP_NAME;
+      }
+      if (resolvedIdentity.scheme !== variant.scheme) {
+        options.processEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME = resolvedIdentity.scheme;
+      } else {
+        delete options.processEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME;
+      }
+    }
+  }
   const permissionAppName = resolvedIdentity.isPersonalOverlay
     ? resolvedIdentity.appName
     : "T3 Code";
