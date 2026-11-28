@@ -8,20 +8,21 @@ import {
   type ThreadPullRequestSnapshot,
   type ThreadPullRequestWatch,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
 
 import { type PullRequestWatchChange } from "../orchestration-v2/pullRequestWatch.ts";
-import { redactQuery, type WebhookRequest } from "../scheduledTasks/webhookTemplate.ts";
+import { type WebhookRequest } from "../scheduledTasks/webhookTemplate.ts";
 import {
   threadPullRequestKeyOf,
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
-import { makeSha256Hasher } from "./projectHubUtils.ts";
+import { encodeJson, makeSha256Hasher } from "./projectHubUtils.ts";
 
 export interface FeedResult {
   readonly enqueued: boolean;
@@ -69,9 +70,11 @@ export interface WebhookDeliveryFeedInput {
   readonly taskId: ScheduledTaskId;
   readonly taskTitle: string;
   readonly deliveryId: string;
+  readonly source?: "direct" | "relay";
   readonly relayDeliveryId?: string;
   readonly receivedAt: string;
   readonly signatureVerified: boolean;
+  readonly signatureHeaderName?: string;
   readonly request: Pick<WebhookRequest, "method" | "path" | "query" | "headers" | "bodyText">;
 }
 
@@ -87,33 +90,49 @@ export interface ScheduledTaskCompletedFeedInput {
   readonly error?: string | null;
 }
 
-const MAX_TITLE_CHARS = 200;
-const MAX_SNIPPET_CHARS = 240;
-const MAX_ERROR_CHARS = 400;
-const MAX_LISTED_CHECKS = 15;
-const MAX_LISTED_REMARKS = 10;
-const MAX_SAFE_HEADERS = 20;
-const MAX_HEADER_VALUE_CHARS = 256;
-const MAX_QUERY_CHARS = 512;
-const MAX_BODY_TEXT_CHARS = 1_000;
-const MAX_JSON_DEPTH = 4;
-const MAX_JSON_KEYS = 25;
-const MAX_JSON_ARRAY = 15;
-const MAX_JSON_STRING_CHARS = 300;
+const MAX_EVENT_PAYLOAD_CHARS = 1_500;
+const MAX_TITLE_CHARS = 160;
+const MAX_LABEL_CHARS = 100;
+const MAX_URL_CHARS = 240;
+const MAX_PATH_CHARS = 160;
+const MAX_METHOD_CHARS = 16;
+const MAX_SNIPPET_CHARS = 200;
+const MAX_ERROR_CHARS = 300;
+const MAX_LISTED_CHECKS = 10;
+const MAX_LISTED_REMARKS = 6;
+const MAX_HEADER_VALUE_CHARS = 128;
+const MAX_USER_AGENT_CHARS = 96;
+const MAX_JSON_DEPTH = 2;
+const MAX_JSON_KEYS = 12;
+const MAX_JSON_KEY_CHARS = 48;
+const MAX_JSON_STRING_CHARS = 120;
+const MAX_TRACKED_PR_STATES = 2_000;
 const REDACTED = "[redacted]";
 
-const SENSITIVE_KEY_PATTERN =
-  /^(authorization|proxy-authorization|cookie|set-cookie|x-t3-relay-.*)$|token|secret|signature|password|passwd|api[_-]?key|private[_-]?key|access[_-]?key|client[_-]?secret|credential|auth|hmac|jwt|bearer|assertion/i;
+const ALLOWED_WEBHOOK_HEADERS = new Set<string>([
+  "content-type",
+  "x-github-event",
+  "x-gitlab-event",
+  "x-event-type",
+  "x-hook-event",
+  "x-gitea-event",
+  "x-forgejo-event",
+  "x-bitbucket-event-key",
+  "user-agent",
+]);
 
 const DELIVERY_ID_HEADERS = [
   "x-github-delivery",
   "x-gitlab-event-uuid",
+  "svix-id",
+  "webhook-id",
+  "x-webhook-id",
   "x-hook-delivery",
   "x-delivery-id",
   "delivery-id",
-  "x-webhook-id",
   "idempotency-key",
   "x-idempotency-key",
+  "x-request-id",
 ] as const;
 
 const EVENT_TYPE_HEADERS = [
@@ -121,9 +140,143 @@ const EVENT_TYPE_HEADERS = [
   "x-gitlab-event",
   "x-event-type",
   "x-hook-event",
+  "x-gitea-event",
+  "x-forgejo-event",
+  "x-bitbucket-event-key",
 ] as const;
 
+const ALLOWED_WEBHOOK_PRIMITIVE_KEYS = new Set<string>([
+  "event",
+  "type",
+  "event_type",
+  "action",
+  "status",
+  "state",
+  "conclusion",
+  "result",
+  "outcome",
+  "reason",
+  "severity",
+  "level",
+  "priority",
+  "phase",
+  "stage",
+  "id",
+  "number",
+  "iid",
+  "slug",
+  "name",
+  "full_name",
+  "title",
+  "ref",
+  "branch",
+  "head_branch",
+  "base_branch",
+  "target_branch",
+  "default_branch",
+  "sha",
+  "head_sha",
+  "after",
+  "before",
+  "commit_sha",
+  "release",
+  "version",
+  "tag",
+  "tag_name",
+  "environment",
+  "env",
+  "service",
+  "project",
+  "namespace",
+  "merged",
+  "draft",
+  "is_draft",
+  "success",
+  "ok",
+  "created_at",
+  "updated_at",
+  "completed_at",
+  "started_at",
+  "timestamp",
+  "login",
+  "username",
+]);
+
+const ALLOWED_WEBHOOK_URL_KEYS = new Set<string>(["html_url", "url", "web_url", "target_url"]);
+
+const ALLOWED_WEBHOOK_CONTAINER_KEYS = new Set<string>([
+  "repository",
+  "repo",
+  "workflow",
+  "workflow_run",
+  "workflow_job",
+  "check_run",
+  "check_suite",
+  "pull_request",
+  "merge_request",
+  "issue",
+  "deployment",
+  "deployment_status",
+  "build",
+  "pipeline",
+  "job",
+  "run",
+  "sender",
+  "author",
+  "actor",
+  "review",
+  "alert",
+  "incident",
+  "object_attributes",
+  "head_commit",
+]);
+
+const CORE_BOUNDED_PAYLOAD_KEYS = [
+  "origin",
+  "prKey",
+  "number",
+  "repository",
+  "state",
+  "threadId",
+  "taskId",
+  "taskTitle",
+  "deliveryId",
+  "source",
+  "receivedAt",
+  "signatureVerified",
+  "eventType",
+  "method",
+  "path",
+  "bodyBytes",
+  "status",
+  "trigger",
+  "startedAt",
+  "runId",
+  "title",
+  "headSha",
+  "headBranch",
+  "baseBranch",
+  "isDraft",
+  "mergeability",
+  "rebaseRequired",
+  "reviewDecision",
+  "checksState",
+  "mergeReady",
+  "mergeCommitSha",
+  "mergedBy",
+  "url",
+  "error",
+] as const;
+
+type PullRequestTrack = "watch" | "ended" | "review" | "snapshot";
+
+interface TrackState {
+  readonly gen: number;
+  readonly state: string;
+}
+
 function truncate(value: string, maxChars: number): string {
+  if (maxChars <= 3) return value.slice(0, Math.max(0, maxChars));
   return value.length <= maxChars ? value : `${value.slice(0, maxChars - 3)}...`;
 }
 
@@ -144,84 +297,125 @@ function scrubInlineSecrets(value: string): string {
     );
 }
 
-function sanitizeJsonValue(value: unknown, depth: number): Schema.Json {
-  if (value === null || typeof value === "boolean" || typeof value === "number") {
-    return typeof value === "number" && !Number.isFinite(value) ? null : value;
+function sanitizeSafeUrl(raw: string | null | undefined): string | null {
+  if (raw === null || raw === undefined || raw.trim() === "") return null;
+  try {
+    const parsed = new URL(raw);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") return null;
+    parsed.username = "";
+    parsed.password = "";
+    parsed.search = "";
+    parsed.hash = "";
+    return truncate(parsed.toString(), MAX_URL_CHARS);
+  } catch {
+    return null;
   }
-  if (typeof value === "string") {
-    return truncate(scrubInlineSecrets(value), MAX_JSON_STRING_CHARS);
-  }
-  if (depth >= MAX_JSON_DEPTH) {
-    return Array.isArray(value) ? `[array(${value.length})]` : "[object]";
-  }
-  if (Array.isArray(value)) {
-    return value.slice(0, MAX_JSON_ARRAY).map((item) => sanitizeJsonValue(item, depth + 1));
-  }
-  if (typeof value === "object") {
-    const result: Record<string, Schema.Json> = {};
-    let count = 0;
-    for (const [key, entry] of Object.entries(value as Record<string, unknown>)) {
-      if (count >= MAX_JSON_KEYS) break;
-      result[key] = SENSITIVE_KEY_PATTERN.test(key)
-        ? REDACTED
-        : sanitizeJsonValue(entry, depth + 1);
-      count += 1;
-    }
-    return result;
-  }
-  return null;
 }
 
-function sanitizeWebhookHeaders(headers: Readonly<Record<string, string>>): Record<string, string> {
+function sanitizeWebhookHeaders(
+  headers: Readonly<Record<string, string>>,
+  excludedHeader: string | undefined,
+): Record<string, string> {
   const safe: Record<string, string> = {};
-  let count = 0;
   for (const [rawName, value] of Object.entries(headers)) {
-    const name = rawName.toLowerCase();
-    if (SENSITIVE_KEY_PATTERN.test(name)) continue;
-    if (count >= MAX_SAFE_HEADERS) break;
-    safe[name] = truncate(scrubInlineSecrets(value), MAX_HEADER_VALUE_CHARS);
-    count += 1;
+    const name = rawName.trim().toLowerCase();
+    if (excludedHeader !== undefined && name === excludedHeader) continue;
+    if (!ALLOWED_WEBHOOK_HEADERS.has(name)) continue;
+    const cap = name === "user-agent" ? MAX_USER_AGENT_CHARS : MAX_HEADER_VALUE_CHARS;
+    safe[name] = truncate(scrubInlineSecrets(value.trim()), cap);
   }
   return safe;
 }
 
-function sanitizeWebhookPath(path: string): string {
-  const match = /^(\/api\/hooks\/[^/?#]+)\/[^/?#]+/.exec(path);
-  return match?.[1] ?? path;
+function sanitizeWebhookMethod(method: string): string {
+  return truncate(method.trim().toUpperCase(), MAX_METHOD_CHARS);
 }
 
-function parseWebhookBody(request: Pick<WebhookRequest, "headers" | "bodyText">): {
-  readonly parsed: unknown;
-  readonly isStructured: boolean;
-} {
+function sanitizeWebhookPath(path: string): string {
+  const withoutQuery = path.split(/[?#]/, 1)[0] ?? "";
+  const match = /^(\/api\/hooks\/[^/]+)\/[^/]+/.exec(withoutQuery);
+  return truncate(scrubInlineSecrets(match?.[1] ?? withoutQuery), MAX_PATH_CHARS);
+}
+
+function parseWebhookBody(request: Pick<WebhookRequest, "headers" | "bodyText">): unknown {
   const contentType = (request.headers["content-type"] ?? "").toLowerCase();
   if (contentType.includes("application/x-www-form-urlencoded")) {
-    return {
-      parsed: Object.fromEntries(new URLSearchParams(request.bodyText)),
-      isStructured: true,
-    };
+    return Object.fromEntries(new URLSearchParams(request.bodyText));
   }
   try {
-    return { parsed: JSON.parse(request.bodyText) as unknown, isStructured: true };
+    return JSON.parse(request.bodyText) as unknown;
   } catch {
-    return { parsed: undefined, isStructured: false };
+    return undefined;
   }
+}
+
+function sanitizeWebhookBodyObject(
+  value: unknown,
+  depth: number,
+): Record<string, Schema.Json> | null {
+  if (value === null || typeof value !== "object" || Array.isArray(value)) return null;
+  const result: Record<string, Schema.Json> = {};
+  let count = 0;
+  for (const [rawKey, entry] of Object.entries(value as Record<string, unknown>)) {
+    if (count >= MAX_JSON_KEYS) break;
+    const normalizedKey = rawKey.trim().toLowerCase();
+    const safeKey = truncate(rawKey.trim(), MAX_JSON_KEY_CHARS);
+    if (safeKey === "") continue;
+
+    if (ALLOWED_WEBHOOK_URL_KEYS.has(normalizedKey)) {
+      if (typeof entry === "string") {
+        const safeUrl = sanitizeSafeUrl(entry);
+        if (safeUrl !== null) {
+          result[safeKey] = safeUrl;
+          count += 1;
+        }
+      }
+      continue;
+    }
+
+    if (ALLOWED_WEBHOOK_PRIMITIVE_KEYS.has(normalizedKey)) {
+      if (entry === null || typeof entry === "boolean") {
+        result[safeKey] = entry;
+        count += 1;
+      } else if (typeof entry === "number") {
+        if (Number.isFinite(entry)) {
+          result[safeKey] = entry;
+          count += 1;
+        }
+      } else if (typeof entry === "string") {
+        result[safeKey] = truncate(scrubInlineSecrets(entry), MAX_JSON_STRING_CHARS);
+        count += 1;
+      }
+      continue;
+    }
+
+    if (ALLOWED_WEBHOOK_CONTAINER_KEYS.has(normalizedKey) && depth < MAX_JSON_DEPTH) {
+      const nested = sanitizeWebhookBodyObject(entry, depth + 1);
+      if (nested !== null) {
+        result[safeKey] = nested;
+        count += 1;
+      }
+    }
+  }
+  return count > 0 ? result : null;
 }
 
 function deriveWebhookEventType(
-  headers: Readonly<Record<string, string>>,
+  safeHeaders: Readonly<Record<string, string>>,
   parsedBody: unknown,
 ): string | null {
   for (const headerName of EVENT_TYPE_HEADERS) {
-    const value = headers[headerName]?.trim();
+    const value = safeHeaders[headerName]?.trim();
     if (value) {
       const action =
         parsedBody !== null &&
         typeof parsedBody === "object" &&
+        !Array.isArray(parsedBody) &&
         typeof (parsedBody as Record<string, unknown>).action === "string"
           ? ((parsedBody as Record<string, unknown>).action as string).trim()
           : "";
-      return action ? `${value}.${action}` : value;
+      const combined = action ? `${value}.${action}` : value;
+      return truncate(scrubInlineSecrets(combined), MAX_LABEL_CHARS);
     }
   }
   if (parsedBody !== null && typeof parsedBody === "object" && !Array.isArray(parsedBody)) {
@@ -233,28 +427,73 @@ function deriveWebhookEventType(
           ? record.type.trim()
           : "";
     const action = typeof record.action === "string" ? record.action.trim() : "";
-    if (base && action && base !== action) return `${base}.${action}`;
-    if (base) return base;
-    if (action) return action;
+    const combined = base && action && base !== action ? `${base}.${action}` : base || action || "";
+    if (combined !== "") return truncate(scrubInlineSecrets(combined), MAX_LABEL_CHARS);
   }
   return null;
 }
 
-function deriveWebhookDedupeKey(input: WebhookDeliveryFeedInput): string {
-  if (input.relayDeliveryId !== undefined && input.relayDeliveryId.trim() !== "") {
-    return `webhook:${input.taskId}:relay:${input.relayDeliveryId.trim().slice(0, 128)}`;
+function compactScalarValue(value: Schema.Json, maxStringChars: number): Schema.Json | undefined {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") return truncate(value, maxStringChars);
+  return undefined;
+}
+
+function shrinkJsonValue(
+  value: Schema.Json,
+  maxStringChars: number,
+  maxArray: number,
+  depth = 0,
+): Schema.Json {
+  if (value === null || typeof value === "boolean" || typeof value === "number") return value;
+  if (typeof value === "string") return truncate(value, maxStringChars);
+  if (Array.isArray(value)) {
+    return value
+      .slice(0, maxArray)
+      .map((item) => shrinkJsonValue(item, maxStringChars, maxArray, depth + 1));
   }
-  const lowered = new Map<string, string>();
-  for (const [name, value] of Object.entries(input.request.headers)) {
-    lowered.set(name.toLowerCase(), value);
+  const next: Record<string, Schema.Json> = {};
+  const maxKeys = depth === 0 ? 20 : 8;
+  let count = 0;
+  for (const [key, entry] of Object.entries(value)) {
+    if (count >= maxKeys) break;
+    if (key === "url" && depth > 0 && maxStringChars < 80) continue;
+    next[truncate(key, MAX_JSON_KEY_CHARS)] = shrinkJsonValue(
+      entry,
+      maxStringChars,
+      maxArray,
+      depth + 1,
+    );
+    count += 1;
   }
-  for (const headerName of DELIVERY_ID_HEADERS) {
-    const value = lowered.get(headerName)?.trim();
-    if (value) {
-      return `webhook:${input.taskId}:event:${value.slice(0, 128)}`;
+  return next;
+}
+
+function boundEventPayload(payload: Schema.Json, maxChars = MAX_EVENT_PAYLOAD_CHARS): Schema.Json {
+  if (encodeJson(payload).length <= maxChars) return payload;
+
+  if (payload !== null && typeof payload === "object" && !Array.isArray(payload)) {
+    const record = payload as Record<string, Schema.Json>;
+    const compacted: Record<string, Schema.Json> = {
+      ...(shrinkJsonValue(record, 64, 3) as Record<string, Schema.Json>),
+      truncated: true,
+    };
+    if (encodeJson(compacted).length <= maxChars) return compacted;
+
+    const minimal: Record<string, Schema.Json> = { truncated: true };
+    for (const key of CORE_BOUNDED_PAYLOAD_KEYS) {
+      if (!Object.hasOwn(record, key)) continue;
+      const scalar = compactScalarValue(record[key]!, 80);
+      if (scalar === undefined) continue;
+      const candidate = { ...minimal, [key]: scalar };
+      if (encodeJson(candidate).length <= maxChars) {
+        minimal[key] = scalar;
+      }
     }
+    return encodeJson(minimal).length <= maxChars ? minimal : { truncated: true };
   }
-  return `webhook:${input.taskId}:delivery:${input.deliveryId}`;
+
+  return { truncated: true };
 }
 
 function compactRemarkSnippet(body: string): string {
@@ -315,9 +554,9 @@ function summarizeWatchChange(change: PullRequestWatchChange): Schema.Json {
         kind: change.kind,
         failedCount: change.failed.length,
         failed: change.failed.slice(0, MAX_LISTED_CHECKS).map((check) => ({
-          name: check.name,
+          name: truncate(check.name, MAX_LABEL_CHARS),
           status: check.status,
-          url: check.url,
+          url: sanitizeSafeUrl(check.url),
         })),
       };
     case "checks-finished":
@@ -326,9 +565,9 @@ function summarizeWatchChange(change: PullRequestWatchChange): Schema.Json {
         passedCount: change.passed,
         failingCount: change.failing.length,
         failing: change.failing.slice(0, MAX_LISTED_CHECKS).map((check) => ({
-          name: check.name,
+          name: truncate(check.name, MAX_LABEL_CHARS),
           status: check.status,
-          url: check.url,
+          url: sanitizeSafeUrl(check.url),
         })),
       };
     case "checks-passed":
@@ -341,8 +580,8 @@ function summarizeWatchChange(change: PullRequestWatchChange): Schema.Json {
       return {
         kind: change.kind,
         checks: change.checks.slice(0, MAX_LISTED_CHECKS).map((check) => ({
-          name: check.name,
-          url: check.url,
+          name: truncate(check.name, MAX_LABEL_CHARS),
+          url: sanitizeSafeUrl(check.url),
         })),
       };
     case "remarks":
@@ -350,12 +589,15 @@ function summarizeWatchChange(change: PullRequestWatchChange): Schema.Json {
         kind: change.kind,
         count: change.remarks.length,
         remarks: change.remarks.slice(0, MAX_LISTED_REMARKS).map((remark) => ({
-          id: remark.id,
-          author: remark.author?.login ?? null,
-          path: remark.path,
+          id: truncate(remark.id, MAX_LABEL_CHARS),
+          author:
+            remark.author?.login === undefined || remark.author.login === null
+              ? null
+              : truncate(remark.author.login, MAX_LABEL_CHARS),
+          path: remark.path === null ? null : truncate(remark.path, MAX_LABEL_CHARS),
           reviewState: normalizeReviewState(remark.reviewState) ?? remark.reviewState,
           snippet: compactRemarkSnippet(remark.body),
-          url: remark.url,
+          url: sanitizeSafeUrl(remark.url),
         })),
       };
     case "no-checks":
@@ -364,7 +606,10 @@ function summarizeWatchChange(change: PullRequestWatchChange): Schema.Json {
     case "needs-rebase":
       return { kind: change.kind };
     case "merge-queue-removed":
-      return { kind: change.kind, reason: change.reason };
+      return {
+        kind: change.kind,
+        reason: change.reason === null ? null : truncate(change.reason, MAX_LABEL_CHARS),
+      };
   }
 }
 
@@ -412,9 +657,20 @@ function isSnapshotMergeReady(snapshot: ThreadPullRequestSnapshot): boolean {
   );
 }
 
+function parseTrackDedupeKey(dedupeKey: string, prefix: string): TrackState | null {
+  if (!dedupeKey.startsWith(prefix)) return null;
+  const rest = dedupeKey.slice(prefix.length);
+  const match = /^g(\d+):(.*)$/.exec(rest);
+  if (match !== null) {
+    return { gen: Number(match[1]), state: match[2]! };
+  }
+  return { gen: 1, state: rest };
+}
+
 export class ProjectHubEventFeeders extends Context.Service<
   ProjectHubEventFeeders,
   {
+    readonly isEnabledFast: (projectId: ProjectId) => boolean;
     readonly onPullRequestWatchTransition: (
       input: PullRequestWatchTransitionInput,
     ) => Effect.Effect<FeedResult>;
@@ -434,10 +690,85 @@ const make = Effect.gen(function* () {
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const sha256 = yield* makeSha256Hasher;
 
-  const isHubEnabled = Effect.fnUntraced(function* (projectId: ProjectId) {
-    return yield* configService.isEnabled(projectId).pipe(Effect.orElseSucceed(() => false));
+  const prTrackStates = new Map<string, TrackState>();
+
+  const trackMapKey = (projectId: ProjectId, prKey: string, track: PullRequestTrack): string =>
+    `${projectId}\u0000${prKey}\u0000${track}`;
+
+  const trackPrefix = (prKey: string, track: PullRequestTrack): string => `pr:${prKey}:${track}:`;
+
+  const setTrackedState = (
+    projectId: ProjectId,
+    prKey: string,
+    track: PullRequestTrack,
+    state: TrackState,
+  ): void => {
+    const key = trackMapKey(projectId, prKey, track);
+    prTrackStates.delete(key);
+    prTrackStates.set(key, state);
+    if (prTrackStates.size > MAX_TRACKED_PR_STATES) {
+      const oldest = prTrackStates.keys().next().value;
+      if (oldest !== undefined) prTrackStates.delete(oldest);
+    }
+  };
+
+  // Internal helper covered by the enclosing feeder operation's span.
+  const loadTrackState = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    prKey: string,
+    track: PullRequestTrack,
+  ): Effect.fn.Return<TrackState | null> {
+    const key = trackMapKey(projectId, prKey, track);
+    const cached = prTrackStates.get(key);
+    if (cached !== undefined) return cached;
+    const prefix = trackPrefix(prKey, track);
+    const latestKey = yield* inboxService
+      .getLatestDedupeKeyByPrefix(projectId, prKey, prefix)
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed<string | null>(null),
+        ),
+      );
+    if (latestKey === null) return null;
+    const parsed = parseTrackDedupeKey(latestKey, prefix);
+    if (parsed !== null) setTrackedState(projectId, prKey, track, parsed);
+    return parsed;
   });
 
+  // Internal helper covered by the enclosing feeder operation's span.
+  const recordIntermediateTrackState = Effect.fnUntraced(function* (
+    projectId: ProjectId,
+    prKey: string,
+    track: PullRequestTrack,
+    state: string,
+  ): Effect.fn.Return<void> {
+    const prev = yield* loadTrackState(projectId, prKey, track);
+    if (prev !== null && prev.state !== state) {
+      setTrackedState(projectId, prKey, track, { gen: prev.gen, state });
+    }
+  });
+
+  const isEnabledFast: ProjectHubEventFeeders["Service"]["isEnabledFast"] = (projectId) => {
+    try {
+      return configService.isEnabledSync(projectId);
+    } catch {
+      return false;
+    }
+  };
+
+  const isHubEnabled = (projectId: ProjectId): Effect.Effect<boolean> =>
+    Effect.sync(() => configService.isEnabledSync(projectId)).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("ProjectHub event feeder failed to check enabled state", {
+              projectId,
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as(false)),
+      ),
+    );
+
+  // Internal helper covered by the enclosing feeder operation's span.
   const enqueueGuarded = Effect.fnUntraced(function* (input: {
     readonly projectId: ProjectId;
     readonly kind: "pr_status_changed" | "webhook_received" | "timer_fired";
@@ -447,16 +778,21 @@ const make = Effect.gen(function* () {
     readonly priority: number;
     readonly payload: Schema.Json;
   }): Effect.fn.Return<FeedResult> {
-    const inserted = yield* inboxService.enqueueIfUnseen(input).pipe(
-      Effect.map((event) => ({ ok: true as const, event })),
-      Effect.catch((error) =>
-        Effect.logWarning("ProjectHub event feeder failed to enqueue inbox event", {
-          projectId: input.projectId,
-          kind: input.kind,
-          operation: error._tag,
-        }).pipe(Effect.as({ ok: false as const })),
-      ),
-    );
+    const boundedPayload = boundEventPayload(input.payload, MAX_EVENT_PAYLOAD_CHARS);
+    const inserted = yield* inboxService
+      .enqueueIfUnseen({ ...input, payload: boundedPayload })
+      .pipe(
+        Effect.map((event) => ({ ok: true as const, event })),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("ProjectHub event feeder failed to enqueue inbox event", {
+                projectId: input.projectId,
+                kind: input.kind,
+                cause: Cause.pretty(cause),
+              }).pipe(Effect.as({ ok: false as const })),
+        ),
+      );
     if (!inserted.ok) {
       return { enqueued: false, reason: "error", dedupeKey: input.dedupeKey };
     }
@@ -465,279 +801,408 @@ const make = Effect.gen(function* () {
       : { enqueued: true, reason: "enqueued", dedupeKey: input.dedupeKey };
   });
 
+  // Internal helper covered by the enclosing feeder operation's span.
+  const enqueueTrackTransition = Effect.fnUntraced(function* (input: {
+    readonly projectId: ProjectId;
+    readonly prKey: string;
+    readonly track: PullRequestTrack;
+    readonly stateSignature: string;
+    readonly priority: number;
+    readonly payload: Schema.Json;
+  }): Effect.fn.Return<FeedResult> {
+    const prefix = trackPrefix(input.prKey, input.track);
+    const prev = yield* loadTrackState(input.projectId, input.prKey, input.track);
+    if (prev !== null && prev.state === input.stateSignature) {
+      return {
+        enqueued: false,
+        reason: "deduplicated",
+        dedupeKey: `${prefix}g${prev.gen}:${prev.state}`,
+      };
+    }
+    const nextGen = (prev?.gen ?? 0) + 1;
+    const dedupeKey = `${prefix}g${nextGen}:${input.stateSignature}`;
+    const result = yield* enqueueGuarded({
+      projectId: input.projectId,
+      kind: "pr_status_changed",
+      sourceType: "system",
+      sourceId: input.prKey,
+      dedupeKey,
+      priority: input.priority,
+      payload: input.payload,
+    });
+    if (result.reason !== "error") {
+      setTrackedState(input.projectId, input.prKey, input.track, {
+        gen: nextGen,
+        state: input.stateSignature,
+      });
+    }
+    return result;
+  });
+
+  // Internal helper covered by the enclosing feeder operation's span.
+  const deriveWebhookDedupeKey = Effect.fnUntraced(function* (
+    input: WebhookDeliveryFeedInput,
+    excludedHeader: string | undefined,
+  ): Effect.fn.Return<string> {
+    const lowered = new Map<string, string>();
+    for (const [name, value] of Object.entries(input.request.headers)) {
+      const normalized = name.trim().toLowerCase();
+      if (excludedHeader !== undefined && normalized === excludedHeader) continue;
+      lowered.set(normalized, value);
+    }
+    for (const headerName of DELIVERY_ID_HEADERS) {
+      const value = lowered.get(headerName)?.trim();
+      if (value) {
+        const digest = (yield* sha256(`${headerName}:${value}`)).slice(0, 24);
+        return `webhook:${input.taskId}:event:${digest}`;
+      }
+    }
+    if (input.relayDeliveryId !== undefined && input.relayDeliveryId.trim() !== "") {
+      const digest = (yield* sha256(input.relayDeliveryId.trim())).slice(0, 24);
+      return `webhook:${input.taskId}:relay:${digest}`;
+    }
+    return `webhook:${input.taskId}:delivery:${input.deliveryId}`;
+  });
+
+  const guardFeeder = <A>(
+    operation: string,
+    projectId: ProjectId,
+    fallback: A,
+    effect: Effect.Effect<A>,
+  ): Effect.Effect<A> =>
+    effect.pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("ProjectHub event feeder aborted unexpectedly", {
+              operation,
+              projectId,
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as(fallback)),
+      ),
+    );
+
   const onPullRequestWatchTransition: ProjectHubEventFeeders["Service"]["onPullRequestWatchTransition"] =
     Effect.fn("ProjectHubEventFeeders.onPullRequestWatchTransition")(function* (input) {
-      if (input.changes.length === 0) {
-        return { enqueued: false, reason: "ignored" as const };
-      }
-      if (!(yield* isHubEnabled(input.projectId))) {
-        return { enqueued: false, reason: "not_enabled" as const };
-      }
-      const prKey = threadPullRequestKeyOf(input.link);
-      const headSha = input.nextWatch.headSha ?? input.detail.headSha ?? "unknown";
-      const fingerprintSource = input.changes.map(changeFingerprintPart).toSorted().join("|");
-      const fingerprintHash = (yield* sha256(fingerprintSource)).slice(0, 16);
-      const dedupeKey = `pr:${prKey}:watch:${headSha.slice(0, 12)}:${fingerprintHash}`;
+      return yield* guardFeeder(
+        "onPullRequestWatchTransition",
+        input.projectId,
+        { enqueued: false, reason: "error" } satisfies FeedResult,
+        Effect.gen(function* () {
+          if (input.changes.length === 0) {
+            return { enqueued: false, reason: "ignored" as const };
+          }
+          if (!(yield* isHubEnabled(input.projectId))) {
+            return { enqueued: false, reason: "not_enabled" as const };
+          }
+          const prKey = threadPullRequestKeyOf(input.link);
+          if (input.detail.state === "open") {
+            yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
+          }
+          const headSha = input.nextWatch.headSha ?? input.detail.headSha ?? "unknown";
+          const fingerprintSource = input.changes.map(changeFingerprintPart).toSorted().join("|");
+          const fingerprintHash = (yield* sha256(fingerprintSource)).slice(0, 16);
+          const stateSignature = `${headSha.slice(0, 12)}:${fingerprintHash}`;
 
-      const reviewStates = input.changes.flatMap((change) =>
-        change.kind === "remarks"
-          ? change.remarks
-              .map((remark) => normalizeReviewState(remark.reviewState))
-              .filter((state): state is NonNullable<typeof state> => state !== null)
-          : [],
+          const reviewStates = input.changes.flatMap((change) =>
+            change.kind === "remarks"
+              ? change.remarks
+                  .map((remark) => normalizeReviewState(remark.reviewState))
+                  .filter((state): state is NonNullable<typeof state> => state !== null)
+              : [],
+          );
+
+          return yield* enqueueTrackTransition({
+            projectId: input.projectId,
+            prKey,
+            track: "watch",
+            stateSignature,
+            priority: watchChangesPriority(input.changes),
+            payload: {
+              prKey: truncate(prKey, MAX_LABEL_CHARS),
+              number: input.link.number,
+              repository: truncate(input.link.repository, MAX_LABEL_CHARS),
+              url: sanitizeSafeUrl(input.link.url),
+              title: truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS),
+              state: input.detail.state,
+              headBranch: truncate(input.detail.headBranch, MAX_LABEL_CHARS),
+              baseBranch: truncate(input.detail.baseBranch, MAX_LABEL_CHARS),
+              headSha: input.nextWatch.headSha ?? input.detail.headSha ?? null,
+              isDraft: input.detail.isDraft,
+              mergeability: input.detail.mergeability,
+              rebaseRequired: input.detail.rebaseRequired ?? false,
+              threadId: input.threadId,
+              reviewSignals: [...new Set(reviewStates)],
+              changes: input.changes.map(summarizeWatchChange),
+            },
+          });
+        }),
       );
-
-      return yield* enqueueGuarded({
-        projectId: input.projectId,
-        kind: "pr_status_changed",
-        sourceType: "system",
-        sourceId: prKey,
-        dedupeKey,
-        priority: watchChangesPriority(input.changes),
-        payload: {
-          prKey,
-          number: input.link.number,
-          repository: input.link.repository,
-          url: input.link.url,
-          title: truncate(input.detail.title, MAX_TITLE_CHARS),
-          state: input.detail.state,
-          headBranch: input.detail.headBranch,
-          baseBranch: input.detail.baseBranch,
-          headSha: input.nextWatch.headSha ?? input.detail.headSha ?? null,
-          isDraft: input.detail.isDraft,
-          mergeability: input.detail.mergeability,
-          rebaseRequired: input.detail.rebaseRequired ?? false,
-          threadId: input.threadId,
-          reviewSignals: [...new Set(reviewStates)],
-          changes: input.changes.map(summarizeWatchChange),
-        },
-      });
     });
 
   const onPullRequestEnded: ProjectHubEventFeeders["Service"]["onPullRequestEnded"] = Effect.fn(
     "ProjectHubEventFeeders.onPullRequestEnded",
   )(function* (input) {
-    if (input.detail.state !== "merged" && input.detail.state !== "closed") {
-      return { enqueued: false, reason: "ignored" as const };
-    }
-    if (!(yield* isHubEnabled(input.projectId))) {
-      return { enqueued: false, reason: "not_enabled" as const };
-    }
-    const prKey = threadPullRequestKeyOf(input.link);
-    const dedupeKey = `pr:${prKey}:ended:${input.detail.state}`;
-    return yield* enqueueGuarded({
-      projectId: input.projectId,
-      kind: "pr_status_changed",
-      sourceType: "system",
-      sourceId: prKey,
-      dedupeKey,
-      priority: input.detail.state === "merged" ? 25 : 35,
-      payload: {
-        prKey,
-        number: input.link.number,
-        repository: input.link.repository,
-        url: input.link.url,
-        ...(input.detail.title === undefined
-          ? {}
-          : { title: truncate(input.detail.title, MAX_TITLE_CHARS) }),
-        state: input.detail.state,
-        baseBranch: input.detail.baseBranch,
-        mergeCommitSha: input.detail.mergeCommitSha ?? null,
-        mergedBy: input.detail.mergedBy?.login ?? null,
-        threadId: input.threadId,
-      },
-    });
+    return yield* guardFeeder(
+      "onPullRequestEnded",
+      input.projectId,
+      { enqueued: false, reason: "error" } satisfies FeedResult,
+      Effect.gen(function* () {
+        if (input.detail.state !== "merged" && input.detail.state !== "closed") {
+          return { enqueued: false, reason: "ignored" as const };
+        }
+        if (!(yield* isHubEnabled(input.projectId))) {
+          return { enqueued: false, reason: "not_enabled" as const };
+        }
+        const prKey = threadPullRequestKeyOf(input.link);
+        return yield* enqueueTrackTransition({
+          projectId: input.projectId,
+          prKey,
+          track: "ended",
+          stateSignature: input.detail.state,
+          priority: input.detail.state === "merged" ? 25 : 35,
+          payload: {
+            prKey: truncate(prKey, MAX_LABEL_CHARS),
+            number: input.link.number,
+            repository: truncate(input.link.repository, MAX_LABEL_CHARS),
+            url: sanitizeSafeUrl(input.link.url),
+            ...(input.detail.title === undefined
+              ? {}
+              : { title: truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS) }),
+            state: input.detail.state,
+            baseBranch: truncate(input.detail.baseBranch, MAX_LABEL_CHARS),
+            mergeCommitSha: input.detail.mergeCommitSha ?? null,
+            mergedBy:
+              input.detail.mergedBy?.login === undefined || input.detail.mergedBy.login === null
+                ? null
+                : truncate(input.detail.mergedBy.login, MAX_LABEL_CHARS),
+            threadId: input.threadId,
+          },
+        });
+      }),
+    );
   });
 
   const onThreadPullRequestsSynced: ProjectHubEventFeeders["Service"]["onThreadPullRequestsSynced"] =
     Effect.fn("ProjectHubEventFeeders.onThreadPullRequestsSynced")(function* (input) {
-      const visible = visibleThreadPullRequests(input.pullRequests);
-      if (visible.length === 0) return [];
-      if (!(yield* isHubEnabled(input.projectId))) {
-        return [{ enqueued: false, reason: "not_enabled" as const }];
-      }
-      const results: Array<FeedResult> = [];
-      for (const link of visible) {
-        const snapshot = link.snapshot;
-        if (snapshot === null) continue;
-        if (snapshot.state === "merged" || snapshot.state === "closed") {
-          results.push(
-            yield* onPullRequestEnded({
-              projectId: input.projectId,
-              threadId: input.threadId,
-              link,
-              detail: {
-                state: snapshot.state,
-                baseBranch: snapshot.baseBranch,
-                title: snapshot.title,
-              },
-            }),
-          );
-          continue;
-        }
-        const mergeReady = isSnapshotMergeReady(snapshot);
-        const prKey = threadPullRequestKeyOf(link);
-        if (link.watch !== undefined) {
-          // Watched PRs already emit checks/conflicts/remarks via PullRequestWatchReactor;
-          // only supplement review approval / changes-requested / merge-ready snapshot transitions.
-          if (
-            !mergeReady &&
-            snapshot.reviewDecision !== "approved" &&
-            snapshot.reviewDecision !== "changes-requested"
-          ) {
-            continue;
+      return yield* guardFeeder(
+        "onThreadPullRequestsSynced",
+        input.projectId,
+        [] as ReadonlyArray<FeedResult>,
+        Effect.gen(function* () {
+          const visible = visibleThreadPullRequests(input.pullRequests);
+          if (visible.length === 0) return [];
+          if (!(yield* isHubEnabled(input.projectId))) {
+            return [{ enqueued: false, reason: "not_enabled" as const }];
           }
-          const dedupeKey = `pr:${prKey}:review:${snapshot.reviewDecision ?? "none"}:mergeReady:${mergeReady ? "1" : "0"}`;
-          results.push(
-            yield* enqueueGuarded({
-              projectId: input.projectId,
-              kind: "pr_status_changed",
-              sourceType: "system",
-              sourceId: prKey,
-              dedupeKey,
-              priority: snapshot.reviewDecision === "changes-requested" ? 20 : 25,
-              payload: {
+          const results: Array<FeedResult> = [];
+          for (const link of visible) {
+            const snapshot = link.snapshot;
+            if (snapshot === null) continue;
+            if (snapshot.state === "merged" || snapshot.state === "closed") {
+              results.push(
+                yield* onPullRequestEnded({
+                  projectId: input.projectId,
+                  threadId: input.threadId,
+                  link,
+                  detail: {
+                    state: snapshot.state,
+                    baseBranch: snapshot.baseBranch,
+                    title: snapshot.title,
+                  },
+                }),
+              );
+              continue;
+            }
+            const prKey = threadPullRequestKeyOf(link);
+            // Track re-open so a subsequent close enqueues cleanly instead of being suppressed.
+            yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
+
+            const mergeReady = isSnapshotMergeReady(snapshot);
+            if (link.watch !== undefined) {
+              const reviewState = `${snapshot.reviewDecision ?? "none"}:mergeReady:${mergeReady ? "1" : "0"}`;
+              // Watched PRs already emit checks/conflicts/remarks via PullRequestWatchReactor;
+              // only supplement review approval / changes-requested / merge-ready snapshot transitions.
+              if (
+                !mergeReady &&
+                snapshot.reviewDecision !== "approved" &&
+                snapshot.reviewDecision !== "changes-requested"
+              ) {
+                yield* recordIntermediateTrackState(input.projectId, prKey, "review", reviewState);
+                continue;
+              }
+              results.push(
+                yield* enqueueTrackTransition({
+                  projectId: input.projectId,
+                  prKey,
+                  track: "review",
+                  stateSignature: reviewState,
+                  priority: snapshot.reviewDecision === "changes-requested" ? 20 : 25,
+                  payload: {
+                    prKey: truncate(prKey, MAX_LABEL_CHARS),
+                    number: link.number,
+                    repository: truncate(link.repository, MAX_LABEL_CHARS),
+                    url: sanitizeSafeUrl(link.url),
+                    title: truncate(scrubInlineSecrets(snapshot.title), MAX_TITLE_CHARS),
+                    state: snapshot.state,
+                    headBranch: truncate(snapshot.headBranch, MAX_LABEL_CHARS),
+                    baseBranch: truncate(snapshot.baseBranch, MAX_LABEL_CHARS),
+                    isDraft: snapshot.isDraft,
+                    reviewDecision: snapshot.reviewDecision ?? null,
+                    checksState: snapshot.checksState ?? null,
+                    mergeability: snapshot.mergeability ?? "unknown",
+                    rebaseRequired: snapshot.rebaseRequired ?? false,
+                    mergeReady,
+                    threadId: input.threadId,
+                  },
+                }),
+              );
+              continue;
+            }
+            const snapshotState = `${snapshot.reviewDecision ?? "none"}:${snapshot.checksState ?? "none"}:${snapshot.mergeability ?? "unknown"}:${snapshot.rebaseRequired ? "1" : "0"}:${snapshot.isDraft ? "1" : "0"}`;
+            const hasActionableSignal =
+              mergeReady ||
+              snapshot.reviewDecision === "approved" ||
+              snapshot.reviewDecision === "changes-requested" ||
+              snapshot.checksState === "passing" ||
+              snapshot.checksState === "failing" ||
+              snapshot.mergeability === "conflicting" ||
+              snapshot.rebaseRequired === true;
+            if (!hasActionableSignal) {
+              yield* recordIntermediateTrackState(
+                input.projectId,
                 prKey,
-                number: link.number,
-                repository: link.repository,
-                url: link.url,
-                title: truncate(snapshot.title, MAX_TITLE_CHARS),
-                state: snapshot.state,
-                headBranch: snapshot.headBranch,
-                baseBranch: snapshot.baseBranch,
-                isDraft: snapshot.isDraft,
-                reviewDecision: snapshot.reviewDecision ?? null,
-                checksState: snapshot.checksState ?? null,
-                mergeability: snapshot.mergeability ?? "unknown",
-                rebaseRequired: snapshot.rebaseRequired ?? false,
-                mergeReady,
-                threadId: input.threadId,
-              },
-            }),
-          );
-          continue;
-        }
-        const hasActionableSignal =
-          mergeReady ||
-          snapshot.reviewDecision === "approved" ||
-          snapshot.reviewDecision === "changes-requested" ||
-          snapshot.checksState === "passing" ||
-          snapshot.checksState === "failing" ||
-          snapshot.mergeability === "conflicting" ||
-          snapshot.rebaseRequired === true;
-        if (!hasActionableSignal) continue;
-        const dedupeKey = `pr:${prKey}:snapshot:${snapshot.reviewDecision ?? "none"}:${snapshot.checksState ?? "none"}:${snapshot.mergeability ?? "unknown"}:${snapshot.rebaseRequired ? "1" : "0"}:${snapshot.isDraft ? "1" : "0"}`;
-        const priority =
-          snapshot.checksState === "failing" ||
-          snapshot.reviewDecision === "changes-requested" ||
-          snapshot.mergeability === "conflicting" ||
-          snapshot.rebaseRequired === true
-            ? 20
-            : mergeReady || snapshot.reviewDecision === "approved"
-              ? 25
-              : 30;
-        results.push(
-          yield* enqueueGuarded({
-            projectId: input.projectId,
-            kind: "pr_status_changed",
-            sourceType: "system",
-            sourceId: prKey,
-            dedupeKey,
-            priority,
-            payload: {
-              prKey,
-              number: link.number,
-              repository: link.repository,
-              url: link.url,
-              title: truncate(snapshot.title, MAX_TITLE_CHARS),
-              state: snapshot.state,
-              headBranch: snapshot.headBranch,
-              baseBranch: snapshot.baseBranch,
-              isDraft: snapshot.isDraft,
-              reviewDecision: snapshot.reviewDecision ?? null,
-              checksState: snapshot.checksState ?? null,
-              mergeability: snapshot.mergeability ?? "unknown",
-              rebaseRequired: snapshot.rebaseRequired ?? false,
-              mergeReady,
-              threadId: input.threadId,
-            },
-          }),
-        );
-      }
-      return results;
+                "snapshot",
+                snapshotState,
+              );
+              continue;
+            }
+            const priority =
+              snapshot.checksState === "failing" ||
+              snapshot.reviewDecision === "changes-requested" ||
+              snapshot.mergeability === "conflicting" ||
+              snapshot.rebaseRequired === true
+                ? 20
+                : mergeReady || snapshot.reviewDecision === "approved"
+                  ? 25
+                  : 30;
+            results.push(
+              yield* enqueueTrackTransition({
+                projectId: input.projectId,
+                prKey,
+                track: "snapshot",
+                stateSignature: snapshotState,
+                priority,
+                payload: {
+                  prKey: truncate(prKey, MAX_LABEL_CHARS),
+                  number: link.number,
+                  repository: truncate(link.repository, MAX_LABEL_CHARS),
+                  url: sanitizeSafeUrl(link.url),
+                  title: truncate(scrubInlineSecrets(snapshot.title), MAX_TITLE_CHARS),
+                  state: snapshot.state,
+                  headBranch: truncate(snapshot.headBranch, MAX_LABEL_CHARS),
+                  baseBranch: truncate(snapshot.baseBranch, MAX_LABEL_CHARS),
+                  isDraft: snapshot.isDraft,
+                  reviewDecision: snapshot.reviewDecision ?? null,
+                  checksState: snapshot.checksState ?? null,
+                  mergeability: snapshot.mergeability ?? "unknown",
+                  rebaseRequired: snapshot.rebaseRequired ?? false,
+                  mergeReady,
+                  threadId: input.threadId,
+                },
+              }),
+            );
+          }
+          return results;
+        }),
+      );
     });
 
   const onWebhookDelivery: ProjectHubEventFeeders["Service"]["onWebhookDelivery"] = Effect.fn(
     "ProjectHubEventFeeders.onWebhookDelivery",
   )(function* (input) {
-    if (!(yield* isHubEnabled(input.projectId))) {
-      return { enqueued: false, reason: "not_enabled" as const };
-    }
-    const dedupeKey = deriveWebhookDedupeKey(input);
-    const safeHeaders = sanitizeWebhookHeaders(input.request.headers);
-    const safeQuery = truncate(
-      scrubInlineSecrets(redactQuery(input.request.query)),
-      MAX_QUERY_CHARS,
-    );
-    const safePath = sanitizeWebhookPath(input.request.path);
-    const { parsed, isStructured } = parseWebhookBody(input.request);
-    const eventType = deriveWebhookEventType(safeHeaders, parsed);
-    const bodySummary: Schema.Json = isStructured
-      ? sanitizeJsonValue(parsed, 0)
-      : truncate(scrubInlineSecrets(input.request.bodyText), MAX_BODY_TEXT_CHARS);
+    return yield* guardFeeder(
+      "onWebhookDelivery",
+      input.projectId,
+      { enqueued: false, reason: "error" } satisfies FeedResult,
+      Effect.gen(function* () {
+        if (!(yield* isHubEnabled(input.projectId))) {
+          return { enqueued: false, reason: "not_enabled" as const };
+        }
+        const excludedHeader = input.signatureHeaderName?.trim().toLowerCase();
+        const dedupeKey = yield* deriveWebhookDedupeKey(input, excludedHeader);
+        const safeHeaders = sanitizeWebhookHeaders(input.request.headers, excludedHeader);
+        const safePath = sanitizeWebhookPath(input.request.path);
+        const parsedBody = parseWebhookBody(input.request);
+        const eventType = deriveWebhookEventType(safeHeaders, parsedBody);
+        const bodySummary = sanitizeWebhookBodyObject(parsedBody, 0);
+        const bodyBytes = new TextEncoder().encode(input.request.bodyText).byteLength;
+        const source = input.source ?? (input.relayDeliveryId === undefined ? "direct" : "relay");
 
-    return yield* enqueueGuarded({
-      projectId: input.projectId,
-      kind: "webhook_received",
-      sourceType: "webhook",
-      sourceId: input.deliveryId,
-      dedupeKey,
-      priority: 25,
-      payload: {
-        taskId: input.taskId,
-        taskTitle: truncate(input.taskTitle, MAX_TITLE_CHARS),
-        deliveryId: input.deliveryId,
-        source: input.relayDeliveryId === undefined ? "direct" : "relay",
-        receivedAt: input.receivedAt,
-        signatureVerified: input.signatureVerified,
-        method: input.request.method,
-        path: safePath,
-        ...(safeQuery === "" ? {} : { query: safeQuery }),
-        ...(eventType === null ? {} : { eventType }),
-        headers: safeHeaders,
-        body: bodySummary,
-      },
-    });
+        return yield* enqueueGuarded({
+          projectId: input.projectId,
+          kind: "webhook_received",
+          sourceType: "webhook",
+          sourceId: input.deliveryId,
+          dedupeKey,
+          priority: 25,
+          payload: {
+            taskId: input.taskId,
+            taskTitle: truncate(scrubInlineSecrets(input.taskTitle), MAX_TITLE_CHARS),
+            deliveryId: truncate(input.deliveryId, MAX_LABEL_CHARS),
+            source,
+            receivedAt: input.receivedAt,
+            signatureVerified: input.signatureVerified,
+            method: sanitizeWebhookMethod(input.request.method),
+            path: safePath,
+            ...(eventType === null ? {} : { eventType }),
+            headers: safeHeaders,
+            bodyBytes,
+            ...(bodySummary === null ? {} : { body: bodySummary }),
+          },
+        });
+      }),
+    );
   });
 
   const onScheduledTaskCompleted: ProjectHubEventFeeders["Service"]["onScheduledTaskCompleted"] =
     Effect.fn("ProjectHubEventFeeders.onScheduledTaskCompleted")(function* (input) {
-      if (!(yield* isHubEnabled(input.projectId))) {
-        return { enqueued: false, reason: "not_enabled" as const };
-      }
-      const dedupeKey = `scheduled-task:${input.taskId}:${input.startedAt}:${input.status}`;
-      return yield* enqueueGuarded({
-        projectId: input.projectId,
-        kind: "timer_fired",
-        sourceType: "timer",
-        sourceId: input.taskId,
-        dedupeKey,
-        priority: input.status === "failed" ? 20 : 40,
-        payload: {
-          origin: "scheduled_task",
-          taskId: input.taskId,
-          taskTitle: truncate(input.taskTitle, MAX_TITLE_CHARS),
-          trigger: input.trigger,
-          startedAt: input.startedAt,
-          status: input.status,
-          threadId: input.threadId,
-          runId: input.runId ?? null,
-          error: input.error ? truncate(scrubInlineSecrets(input.error), MAX_ERROR_CHARS) : null,
-        },
-      });
+      return yield* guardFeeder(
+        "onScheduledTaskCompleted",
+        input.projectId,
+        { enqueued: false, reason: "error" } satisfies FeedResult,
+        Effect.gen(function* () {
+          if (!(yield* isHubEnabled(input.projectId))) {
+            return { enqueued: false, reason: "not_enabled" as const };
+          }
+          const dedupeKey = `scheduled-task:${input.taskId}:${input.startedAt}:${input.status}`;
+          return yield* enqueueGuarded({
+            projectId: input.projectId,
+            kind: "timer_fired",
+            sourceType: "timer",
+            sourceId: input.taskId,
+            dedupeKey,
+            priority: input.status === "failed" ? 20 : 40,
+            payload: {
+              origin: "scheduled_task",
+              taskId: input.taskId,
+              taskTitle: truncate(scrubInlineSecrets(input.taskTitle), MAX_TITLE_CHARS),
+              trigger: input.trigger,
+              startedAt: input.startedAt,
+              status: input.status,
+              threadId: input.threadId,
+              runId: input.runId ?? null,
+              error: input.error
+                ? truncate(scrubInlineSecrets(input.error), MAX_ERROR_CHARS)
+                : null,
+            },
+          });
+        }),
+      );
     });
 
   return ProjectHubEventFeeders.of({
+    isEnabledFast,
     onPullRequestWatchTransition,
     onPullRequestEnded,
     onThreadPullRequestsSynced,

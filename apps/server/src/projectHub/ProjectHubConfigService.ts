@@ -422,6 +422,7 @@ export class ProjectHubConfigService extends Context.Service<
       projectId: ProjectId,
     ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
     readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
+    readonly isEnabledSync: (projectId: ProjectId) => boolean;
     readonly listEnabledProjectIds: () => Effect.Effect<
       ReadonlyArray<ProjectId>,
       ProjectHubStorageError
@@ -514,7 +515,13 @@ const make = Effect.gen(function* () {
     "ProjectHubConfigService.isEnabled",
   )(function* (projectId) {
     const config = yield* get(projectId);
-    return config !== null && config.enabled;
+    const enabled = config !== null && config.enabled;
+    if (enabled) {
+      enabledProjectIds.add(projectId);
+    } else {
+      enabledProjectIds.delete(projectId);
+    }
+    return enabled;
   });
 
   const listEnabledProjectIds: ProjectHubConfigService["Service"]["listEnabledProjectIds"] =
@@ -528,6 +535,13 @@ const make = Effect.gen(function* () {
       );
       return rows.map((row) => row.project_id as ProjectId);
     });
+
+  const initialEnabled = yield* listEnabledProjectIds().pipe(
+    Effect.catchCause(() => Effect.succeed<ReadonlyArray<ProjectId>>([])),
+  );
+  const enabledProjectIds = new Set<ProjectId>(initialEnabled);
+  const isEnabledSync: ProjectHubConfigService["Service"]["isEnabledSync"] = (projectId) =>
+    enabledProjectIds.has(projectId);
 
   const upsertLocked = Effect.fn("ProjectHubConfigService.upsertLocked")(function* (
     input: Parameters<ProjectHubConfigService["Service"]["upsert"]>[0],
@@ -661,6 +675,11 @@ const make = Effect.gen(function* () {
         ),
       );
 
+    if (saved.enabled) {
+      enabledProjectIds.add(saved.projectId);
+    } else {
+      enabledProjectIds.delete(saved.projectId);
+    }
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
   });
@@ -944,6 +963,7 @@ const make = Effect.gen(function* () {
   return ProjectHubConfigService.of({
     get,
     isEnabled,
+    isEnabledSync,
     listEnabledProjectIds,
     upsert,
     updateExisting,

@@ -504,14 +504,34 @@ export const layer = Layer.effect(
     const projectHubFeeders = yield* Effect.serviceOption(
       ProjectHubEventFeeders.ProjectHubEventFeeders,
     );
+    const feedHubNonBlocking = (
+      projectId: ProjectId,
+      run: (
+        feeders: ProjectHubEventFeeders.ProjectHubEventFeeders["Service"],
+      ) => Effect.Effect<unknown>,
+    ) =>
+      Option.isNone(projectHubFeeders)
+        ? Effect.void
+        : Effect.sync(() => projectHubFeeders.value.isEnabledFast(projectId)).pipe(
+            Effect.flatMap((enabled) =>
+              enabled
+                ? run(projectHubFeeders.value).pipe(
+                    Effect.catchCause((cause) =>
+                      Effect.logWarning("ProjectHub event feeder failed", { projectId, cause }),
+                    ),
+                    Effect.forkIn(serviceScope),
+                    Effect.asVoid,
+                  )
+                : Effect.void,
+            ),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("ProjectHub event feeder failed", { projectId, cause }),
+            ),
+          );
     const feedHubWebhook = (input: ProjectHubEventFeeders.WebhookDeliveryFeedInput) =>
-      Option.isSome(projectHubFeeders)
-        ? projectHubFeeders.value.onWebhookDelivery(input).pipe(Effect.asVoid)
-        : Effect.void;
+      feedHubNonBlocking(input.projectId, (feeders) => feeders.onWebhookDelivery(input));
     const feedHubTaskCompleted = (input: ProjectHubEventFeeders.ScheduledTaskCompletedFeedInput) =>
-      Option.isSome(projectHubFeeders)
-        ? projectHubFeeders.value.onScheduledTaskCompleted(input).pipe(Effect.asVoid)
-        : Effect.void;
+      feedHubNonBlocking(input.projectId, (feeders) => feeders.onScheduledTaskCompleted(input));
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
     // Existing webhook tasks stay stored but report why they do not run.
     const webhookPolicyBlock =
@@ -2489,6 +2509,13 @@ export const layer = Layer.effect(
                       takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)),
                       checkCapacity,
                       (ownerId) => replaceDeliveryRequest(ownerId, request),
+                      {
+                        source: request.relayDeliveryId === undefined ? "direct" : "relay",
+                        receivedAt: iso(receivedAt),
+                        ...(request.relayDeliveryId === undefined
+                          ? {}
+                          : { relayDeliveryId: request.relayDeliveryId }),
+                      },
                     ).pipe(Effect.provideService(SqlClient.SqlClient, sql));
                     if (
                       outcome === "pending" ||
@@ -2614,11 +2641,13 @@ export const layer = Layer.effect(
             taskId: task.id,
             taskTitle: task.title,
             deliveryId,
+            source: request.relayDeliveryId === undefined ? "direct" : "relay",
             ...(request.relayDeliveryId === undefined
               ? {}
               : { relayDeliveryId: request.relayDeliveryId }),
             receivedAt: iso(receivedAt),
             signatureVerified: signature !== null,
+            ...(signature === null ? {} : { signatureHeaderName: signature.header }),
             request,
           });
           const permit = yield* webhookPermit(task.id);
@@ -2727,17 +2756,31 @@ export const layer = Layer.effect(
                 if (taskJson !== null)
                   yield* sql`UPDATE scheduled_task_webhook_pending SET task_json = ${taskJson} WHERE delivery_id = ${entry.delivery_id}`;
                 yield* sql`UPDATE scheduled_task_webhook_deliveries SET outcome = 'accepted', error = NULL, rendered_prompt = ${loggedWebhookPrompt(rendered.prompt)}, missing_fields_json = ${encodeMissingFieldsJson(rendered.missing)} WHERE delivery_id = ${entry.delivery_id}`;
+                const effectiveDeliveryId = request.deliveryId ?? entry.delivery_id;
+                const effectiveRelayDeliveryId =
+                  request.source === "direct"
+                    ? undefined
+                    : (request.relayDeliveryId ??
+                      (effectiveDeliveryId.startsWith("delivery:relay:")
+                        ? effectiveDeliveryId.slice("delivery:relay:".length)
+                        : undefined));
+                const effectiveSource =
+                  request.source ?? (effectiveRelayDeliveryId === undefined ? "direct" : "relay");
+                const effectiveReceivedAt = request.receivedAt ?? iso(yield* localNow);
+                const taskSignature =
+                  task.schedule.type === "webhook" ? task.schedule.signature : null;
                 yield* feedHubWebhook({
                   projectId: task.projectId,
                   taskId: task.id,
                   taskTitle: task.title,
-                  deliveryId: entry.delivery_id,
-                  ...(entry.delivery_id.startsWith("delivery:relay:")
-                    ? { relayDeliveryId: entry.delivery_id.slice("delivery:relay:".length) }
-                    : {}),
-                  receivedAt: iso(yield* localNow),
-                  signatureVerified:
-                    task.schedule.type === "webhook" && task.schedule.signature !== null,
+                  deliveryId: effectiveDeliveryId,
+                  source: effectiveSource,
+                  ...(effectiveRelayDeliveryId === undefined
+                    ? {}
+                    : { relayDeliveryId: effectiveRelayDeliveryId }),
+                  receivedAt: effectiveReceivedAt,
+                  signatureVerified: taskSignature !== null,
+                  ...(taskSignature === null ? {} : { signatureHeaderName: taskSignature.header }),
                   request,
                 });
                 if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;

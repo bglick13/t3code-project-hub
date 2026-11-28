@@ -38,6 +38,9 @@ const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
 const ROTATION_SWEEP_INTERVAL = Duration.minutes(5);
 const ROTATION_RETRY_BASE_MS = 1_000;
 const ROTATION_RETRY_MAX_MS = 30_000;
+const MAX_BATCH_PROMPT_CHARS = 24_000;
+const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
+const MAX_BATCH_SOURCE_ID_CHARS = 120;
 
 export interface CoordinatorDispatchPort {
   readonly wakeCoordinator: (input: {
@@ -90,22 +93,64 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
 );
 
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): string {
-  const lines = [
+  const headerLines = [
     "<project_inbox_batch>",
     `You have ${events.length} coalesced project event${events.length === 1 ? "" : "s"} to process:`,
     "",
   ];
-  for (const event of events) {
-    lines.push(
-      `- [${event.kind}] (source=${event.sourceType}${event.sourceId ? `:${event.sourceId}` : ""}, at=${event.createdAt}): ${encodeJson(event.payload)}`,
-    );
-  }
-  lines.push(
+  const footerLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
     "</project_inbox_batch>",
+  ];
+  const header = headerLines.join("\n");
+  const footer = footerLines.join("\n");
+  const omissionReserveChars = 140;
+  const maxBodyChars = Math.max(
+    0,
+    MAX_BATCH_PROMPT_CHARS - header.length - footer.length - 2 - omissionReserveChars,
   );
-  return lines.join("\n");
+
+  const eventLines: Array<string> = [];
+  let usedChars = 0;
+  let includedCount = 0;
+
+  for (const event of events) {
+    const safeSourceId =
+      event.sourceId && event.sourceId.length > MAX_BATCH_SOURCE_ID_CHARS
+        ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
+        : event.sourceId;
+    const rawPayload = encodeJson(event.payload);
+    const boundedPayload =
+      rawPayload.length <= MAX_BATCH_EVENT_PAYLOAD_CHARS
+        ? rawPayload
+        : `${rawPayload.slice(0, MAX_BATCH_EVENT_PAYLOAD_CHARS - 14)}...[truncated]`;
+    const line = `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload}`;
+    const lineCost = (eventLines.length > 0 ? 1 : 0) + line.length;
+
+    if (usedChars + lineCost <= maxBodyChars) {
+      eventLines.push(line);
+      usedChars += lineCost;
+      includedCount += 1;
+      continue;
+    }
+
+    if (eventLines.length === 0 && maxBodyChars > 20) {
+      const clipped = `${line.slice(0, maxBodyChars - 14)}...[truncated]`;
+      eventLines.push(clipped);
+      includedCount += 1;
+    }
+    break;
+  }
+
+  const omittedCount = events.length - includedCount;
+  if (omittedCount > 0) {
+    eventLines.push(
+      `- ... (${omittedCount} more lower-priority event${omittedCount === 1 ? "" : "s"} omitted to stay within batch prompt budget)`,
+    );
+  }
+
+  return `${header}\n${eventLines.join("\n")}\n${footer}`;
 }
 
 export class ProjectHubRuntime extends Context.Service<
