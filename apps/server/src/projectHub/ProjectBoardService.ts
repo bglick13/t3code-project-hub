@@ -575,24 +575,24 @@ const make = Effect.gen(function* () {
   const listPosts: ProjectBoardService["Service"]["listPosts"] = Effect.fn(
     "ProjectBoardService.listPosts",
   )(function* (projectId, options) {
-    const limit = Math.max(1, Math.min(options?.limit ?? 50, 200));
+    const limit = Math.max(1, Math.min(options?.limit ?? 50, 500));
     const rows =
       options?.taskId !== undefined
-        ? yield* db.sql<PostRow>`
+        ? (yield* db.sql<PostRow>`
             SELECT * FROM hub_posts
             WHERE project_id = ${projectId} AND task_id = ${options.taskId}
-            ORDER BY created_at ASC
+            ORDER BY created_at DESC, rowid DESC
             LIMIT ${limit}
           `.pipe(
             Effect.mapError(
               (cause) => new ProjectHubStorageError({ operation: "board.listPosts.task", cause }),
             ),
-          )
+          )).toReversed()
         : options?.channelId !== undefined
           ? yield* db.sql<PostRow>`
               SELECT * FROM hub_posts
               WHERE project_id = ${projectId} AND channel_id = ${options.channelId}
-              ORDER BY created_at DESC
+              ORDER BY created_at DESC, rowid DESC
               LIMIT ${limit}
             `.pipe(
               Effect.mapError(
@@ -603,7 +603,7 @@ const make = Effect.gen(function* () {
           : yield* db.sql<PostRow>`
               SELECT * FROM hub_posts
               WHERE project_id = ${projectId}
-              ORDER BY created_at DESC
+              ORDER BY created_at DESC, rowid DESC
               LIMIT ${limit}
             `.pipe(
               Effect.mapError(

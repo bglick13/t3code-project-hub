@@ -3,8 +3,8 @@ import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { useState } from "react";
-import { View, useWindowDimensions, type LayoutChangeEvent } from "react-native";
+import { useEffect, useRef, useState } from "react";
+import { View, useWindowDimensions, type LayoutChangeEvent, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { useWorkspaceSettledContentWidth } from "../../features/layout/workspace-content-width";
@@ -127,22 +127,87 @@ export function ProjectHubWorkspace(props: {
   const columnMetrics = useNativeColumnLayoutMetrics();
   const settledContentWidth = useWorkspaceSettledContentWidth();
 
+  const workspaceRef = useRef<ViewInstance>(null);
+  const lastMeasurementKeyRef = useRef<string | null>(null);
   const [measuredBounds, setMeasuredBounds] = useState<{
     readonly width: number;
     readonly height: number;
+    readonly offsetX: number | null;
   } | null>(null);
 
   const handleContainerLayout = (event: LayoutChangeEvent) => {
     const { width: nextWidth, height: nextHeight } = event.nativeEvent.layout;
     if (nextWidth <= 0 || nextHeight <= 0) return;
-    setMeasuredBounds((prev) =>
-      prev !== null &&
-      Math.abs(prev.width - nextWidth) < 0.5 &&
-      Math.abs(prev.height - nextHeight) < 0.5
-        ? prev
-        : { width: nextWidth, height: nextHeight },
-    );
+    const node = workspaceRef.current;
+    if (!node || typeof node.measureInWindow !== "function") {
+      setMeasuredBounds((prev) =>
+        prev !== null &&
+        Math.abs(prev.width - nextWidth) < 0.5 &&
+        Math.abs(prev.height - nextHeight) < 0.5 &&
+        prev.offsetX === null
+          ? prev
+          : { width: nextWidth, height: nextHeight, offsetX: null },
+      );
+      return;
+    }
+    node.measureInWindow((x, _y, measuredWidth, measuredHeight) => {
+      const finalWidth = measuredWidth > 0 ? measuredWidth : nextWidth;
+      const finalHeight = measuredHeight > 0 ? measuredHeight : nextHeight;
+      if (finalWidth <= 0 || finalHeight <= 0) return;
+      const nextOffsetX = Number.isFinite(x) ? Math.max(0, x) : null;
+      setMeasuredBounds((prev) =>
+        prev !== null &&
+        Math.abs(prev.width - finalWidth) < 0.5 &&
+        Math.abs(prev.height - finalHeight) < 0.5 &&
+        ((prev.offsetX === null && nextOffsetX === null) ||
+          (prev.offsetX !== null &&
+            nextOffsetX !== null &&
+            Math.abs(prev.offsetX - nextOffsetX) < 0.5))
+          ? prev
+          : { width: finalWidth, height: finalHeight, offsetX: nextOffsetX },
+      );
+    });
   };
+
+  const measurementKey = [
+    width,
+    height,
+    insets.left,
+    insets.right,
+    nativeMetrics?.width ?? "",
+    nativeMetrics?.height ?? "",
+    nativeMetrics?.safeArea.left ?? "",
+    nativeMetrics?.safeArea.right ?? "",
+    columnMetrics?.width ?? "",
+    columnMetrics?.height ?? "",
+  ].join("|");
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Re-measures the root view's window-space origin on dimension/inset changes so Duo hinge alignment stays exact.
+  useEffect(() => {
+    if (lastMeasurementKeyRef.current === measurementKey) return;
+    lastMeasurementKeyRef.current = measurementKey;
+    let cancelled = false;
+    const node = workspaceRef.current;
+    if (!node || typeof node.measureInWindow !== "function") return;
+    node.measureInWindow((x, _y, measuredWidth, measuredHeight) => {
+      if (cancelled || measuredWidth <= 0 || measuredHeight <= 0) return;
+      const nextOffsetX = Number.isFinite(x) ? Math.max(0, x) : null;
+      setMeasuredBounds((prev) =>
+        prev !== null &&
+        Math.abs(prev.width - measuredWidth) < 0.5 &&
+        Math.abs(prev.height - measuredHeight) < 0.5 &&
+        ((prev.offsetX === null && nextOffsetX === null) ||
+          (prev.offsetX !== null &&
+            nextOffsetX !== null &&
+            Math.abs(prev.offsetX - nextOffsetX) < 0.5))
+          ? prev
+          : { width: measuredWidth, height: measuredHeight, offsetX: nextOffsetX },
+      );
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [measurementKey]);
 
   const containerWidth = measuredBounds?.width ?? columnMetrics?.width ?? settledContentWidth;
   const containerHeight = measuredBounds?.height ?? columnMetrics?.height ?? null;
@@ -152,6 +217,7 @@ export function ProjectHubWorkspace(props: {
     height,
     containerWidth,
     containerHeight,
+    containerOffsetX: measuredBounds?.offsetX ?? null,
     safeAreaLeft: nativeMetrics?.safeArea.left ?? insets.left,
     safeAreaRight: nativeMetrics?.safeArea.right ?? insets.right,
     nativeMetrics,
@@ -341,7 +407,7 @@ export function ProjectHubWorkspace(props: {
   // Keep both pane host slots mounted in a single stable parent tree so fold/unfold resizes and
   // compact pane switches never unmount the embedded thread or wipe unsent Hub state.
   return (
-    <View className="flex-1 bg-screen" onLayout={handleContainerLayout}>
+    <View ref={workspaceRef} className="flex-1 bg-screen" onLayout={handleContainerLayout}>
       {!duoLayout.isSplitPane ? (
         <View className="border-b border-border-subtle bg-screen px-4 py-2">
           <SegmentedControl<ProjectHubCompactPane>

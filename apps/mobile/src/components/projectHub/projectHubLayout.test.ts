@@ -2,7 +2,6 @@ import { ThreadId } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  PROJECT_HUB_PANE_MIN_WIDTH,
   PROJECT_HUB_SPLIT_MIN_WIDTH,
   applyDeepLinkToBoardState,
   applyDeepLinkToViewState,
@@ -197,9 +196,41 @@ describe("deriveProjectHubDuoLayout", () => {
       horizontalSafeInsetRight: 0,
     });
 
-    // Container starts at x=280 (680pt wide): hinge at x=470 maps to local x=190 (< 280pt),
-    // so hinge alignment is skipped and panes split evenly without squeezing either pane.
-    const hingeTooCloseToEdge = deriveProjectHubDuoLayout({
+    // 80pt right inset with measured containerOffsetX=0: container spans window [0..880] inside a
+    // 960pt window, so the 80pt right inset is already outside the container and must NOT be
+    // double-counted; the split divider aligns pixel-accurately with the hinge at x=470..490.
+    const rightInsetHinged = deriveProjectHubDuoLayout({
+      width: 960,
+      height: 700,
+      containerWidth: 880,
+      containerHeight: 700,
+      containerOffsetX: 0,
+      safeAreaRight: 80,
+      nativeMetrics: {
+        width: 960,
+        height: 700,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "right",
+        safeArea: { top: 24, bottom: 20, left: 0, right: 80 },
+        reservedRegions: [{ kind: "division", x: 470, y: 0, width: 20, height: 700 }],
+      },
+    });
+    expect(rightInsetHinged).toMatchObject({
+      mode: "split",
+      isSplitPane: true,
+      isDuoUnfolded: true,
+      alignedToHinge: true,
+      primaryPaneWidth: 470,
+      dividerWidth: 20,
+      companionPaneWidth: 390,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    });
+
+    // Intersecting hinge leaving the left side < 280pt (container x=280..960, hinge at local x=190):
+    // must fall back to compact mode instead of splitting across the physical hinge.
+    const hingeTooCloseToLeft = deriveProjectHubDuoLayout({
       width: 960,
       height: 700,
       containerWidth: 680,
@@ -215,12 +246,43 @@ describe("deriveProjectHubDuoLayout", () => {
         reservedRegions: [{ kind: "division", x: 470, y: 0, width: 20, height: 700 }],
       },
     });
-    expect(hingeTooCloseToEdge.mode).toBe("split");
-    expect(hingeTooCloseToEdge.alignedToHinge).toBe(false);
-    expect(hingeTooCloseToEdge.primaryPaneWidth).toBeGreaterThanOrEqual(PROJECT_HUB_PANE_MIN_WIDTH);
-    expect(hingeTooCloseToEdge.companionPaneWidth).toBeGreaterThanOrEqual(
-      PROJECT_HUB_PANE_MIN_WIDTH,
-    );
+    expect(hingeTooCloseToLeft).toMatchObject({
+      mode: "compact",
+      isSplitPane: false,
+      isDuoUnfolded: false,
+      alignedToHinge: false,
+      primaryPaneWidth: null,
+      companionPaneWidth: null,
+      dividerWidth: 0,
+    });
+
+    // Intersecting hinge leaving the right side < 280pt (container x=0..680, hinge at local x=470..490,
+    // right side = 190pt): must also fall back to compact mode.
+    const hingeTooCloseToRight = deriveProjectHubDuoLayout({
+      width: 960,
+      height: 700,
+      containerWidth: 680,
+      containerHeight: 700,
+      containerOffsetX: 0,
+      nativeMetrics: {
+        width: 960,
+        height: 700,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "right",
+        safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+        reservedRegions: [{ kind: "division", x: 470, y: 0, width: 20, height: 700 }],
+      },
+    });
+    expect(hingeTooCloseToRight).toMatchObject({
+      mode: "compact",
+      isSplitPane: false,
+      isDuoUnfolded: false,
+      alignedToHinge: false,
+      primaryPaneWidth: null,
+      companionPaneWidth: null,
+      dividerWidth: 0,
+    });
   });
 });
 
@@ -303,5 +365,30 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     );
     expect(updatedView.activeTab).toBe("board");
     expect(updatedView.compactPane).toBe("hub");
+
+    // Navigating to a channelId deep link while a previous taskId filter is active clears the
+    // stale task filter so the target channel is not hidden.
+    const switchedChannel = applyDeepLinkToBoardState(updatedBoard, {
+      channelId: "chan-decisions",
+      postId: "post-201",
+    });
+    expect(switchedChannel).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      focusedTaskId: null,
+      highlightedPostId: "post-201",
+      postBody: "Draft update @coordinator",
+    });
+
+    // Navigating to a postId-only deep link while a task filter is active clears both stale
+    // task and channel filters so the target post can be resolved and highlighted.
+    const postOnlyFromTask = applyDeepLinkToBoardState(updatedBoard, {
+      postId: "post-305",
+    });
+    expect(postOnlyFromTask).toMatchObject({
+      selectedChannelId: null,
+      focusedTaskId: null,
+      highlightedPostId: "post-305",
+      postBody: "Draft update @coordinator",
+    });
   });
 });
