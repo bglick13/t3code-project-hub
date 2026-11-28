@@ -7,6 +7,7 @@ export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
 export const PERSONAL_FORK_DEFAULT_REPO = "bglick13/t3code-project-hub";
 export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
 export const OFFICIAL_T3_APPLE_TEAM_ID = "ARK85ZXQ4Z";
+export const REQUIRED_DISABLED_REMOTE = "origin";
 
 export const SENSITIVE_CHECK_ENV_VARS = [
   "T3CODE_PORT",
@@ -21,6 +22,9 @@ export const T3_CONNECT_ENV_VARS = [
   "T3CODE_RELAY_URL",
 ] as const;
 
+const GITHUB_HOSTS: ReadonlySet<string> = new Set(["github.com", "ssh.github.com"]);
+const REPO_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+
 export interface PlannedCommand {
   readonly label: string;
   readonly command: string;
@@ -31,10 +35,15 @@ export interface PlannedCommand {
 export interface RemoteSafetyInput {
   readonly upstreamRemote: string;
   readonly upstreamFetchUrl: string | undefined;
-  readonly upstreamPushUrl: string | undefined;
+  readonly upstreamPushUrls: ReadonlyArray<string>;
+  readonly upstreamExplicitPushUrls?: ReadonlyArray<string>;
+  readonly originPushUrls?: ReadonlyArray<string>;
+  readonly originExplicitPushUrls?: ReadonlyArray<string>;
   readonly forkRemote: string;
-  readonly forkPushUrl: string | undefined;
+  readonly forkPushUrls: ReadonlyArray<string>;
   readonly requireForkRemote: boolean;
+  readonly approvedForkRepo?: string;
+  readonly approvedForkPushUrls?: ReadonlyArray<string>;
 }
 
 export interface RemoteSafetyReport {
@@ -43,25 +52,110 @@ export interface RemoteSafetyReport {
   readonly warnings: ReadonlyArray<string>;
 }
 
+export interface InspectedGitRemotes {
+  readonly upstreamFetchUrl: string | undefined;
+  readonly upstreamPushUrls: ReadonlyArray<string>;
+  readonly upstreamExplicitPushUrls: ReadonlyArray<string>;
+  readonly originPushUrls: ReadonlyArray<string>;
+  readonly originExplicitPushUrls: ReadonlyArray<string>;
+  readonly forkPushUrls: ReadonlyArray<string>;
+}
+
 export interface CommandResult {
   readonly exitCode: number;
   readonly stdout: string;
   readonly stderr: string;
 }
 
-const UPSTREAM_URL_PATTERN =
-  /^(?:(?:https?|ssh|git):\/\/(?:[^/@]+@)?github\.com\/|git@github\.com:)pingdotgg\/t3code(?:\.git)?\/?$/iu;
+function parseOwnerRepoPath(rawPath: string): string | undefined {
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    decoded = rawPath;
+  }
+  const segments = decoded
+    .split("/")
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  if (segments.length !== 2) return undefined;
+  const owner = segments[0]!;
+  const repo = segments[1]!.replace(/\.git$/iu, "");
+  if (!owner || !repo) return undefined;
+  if (!REPO_SEGMENT_PATTERN.test(owner) || !REPO_SEGMENT_PATTERN.test(repo)) return undefined;
+  return `${owner}/${repo}`.toLowerCase();
+}
+
+export function parseGitHubRepoSlug(rawUrl: string): string | undefined {
+  const trimmed = rawUrl.trim();
+  if (!trimmed) return undefined;
+
+  if (trimmed.includes("://")) {
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return undefined;
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/u, "");
+    if (!GITHUB_HOSTS.has(hostname)) return undefined;
+    return parseOwnerRepoPath(parsed.pathname);
+  }
+
+  const scpMatch = /^(?:[^@/\s]+@)?([^:/\s]{2,}):(.+)$/u.exec(trimmed);
+  if (!scpMatch) return undefined;
+  const hostname = scpMatch[1]!.toLowerCase().replace(/\.$/u, "");
+  if (!GITHUB_HOSTS.has(hostname)) return undefined;
+  return parseOwnerRepoPath(scpMatch[2]!);
+}
+
+export function normalizeRepositorySlug(rawSlug: string): string | undefined {
+  const trimmed = rawSlug.trim();
+  if (!trimmed) return undefined;
+  const fromUrl = parseGitHubRepoSlug(trimmed);
+  if (fromUrl) return fromUrl;
+  if (trimmed.includes("://") || trimmed.includes(":")) return undefined;
+  return parseOwnerRepoPath(trimmed);
+}
 
 export function isUpstreamRepositoryUrl(rawUrl: string): boolean {
-  return UPSTREAM_URL_PATTERN.test(rawUrl.trim());
+  return parseGitHubRepoSlug(rawUrl) === UPSTREAM_REPO_SLUG;
 }
 
 export function isUpstreamRepositorySlug(rawSlug: string): boolean {
-  const normalized = rawSlug
-    .trim()
-    .replace(/\.git$/iu, "")
-    .toLowerCase();
-  return normalized === UPSTREAM_REPO_SLUG;
+  return normalizeRepositorySlug(rawSlug) === UPSTREAM_REPO_SLUG;
+}
+
+export function isApprovedForkUrl(
+  rawUrl: string,
+  approvedForkRepo: string = PERSONAL_FORK_DEFAULT_REPO,
+  approvedForkPushUrls?: ReadonlyArray<string>,
+): boolean {
+  const trimmed = rawUrl.trim();
+  if (!trimmed || isUpstreamRepositoryUrl(trimmed)) return false;
+  if (approvedForkPushUrls?.some((candidate) => candidate.trim() === trimmed)) {
+    return true;
+  }
+  const actualSlug = parseGitHubRepoSlug(trimmed);
+  const expectedSlug = normalizeRepositorySlug(approvedForkRepo);
+  if (!actualSlug || !expectedSlug || expectedSlug === UPSTREAM_REPO_SLUG) {
+    return false;
+  }
+  return actualSlug === expectedSlug;
+}
+
+function normalizeUrlList(urls: ReadonlyArray<string> | undefined): ReadonlyArray<string> {
+  if (!urls) return [];
+  return urls.map((url) => url.trim()).filter((url) => url.length > 0);
+}
+
+function isSingleDisabledPushUrl(urls: ReadonlyArray<string>): boolean {
+  return urls.length === 1 && urls[0] === "DISABLED";
+}
+
+function formatDisabledPushFix(remoteName: string): string {
+  const quoted = shellQuote(remoteName);
+  return `git config --unset-all ${shellQuote(`remote.${remoteName}.pushurl`)} ; git remote set-url --push ${quoted} DISABLED`;
 }
 
 export function evaluateRemoteSafety(input: RemoteSafetyInput): RemoteSafetyReport {
@@ -71,31 +165,78 @@ export function evaluateRemoteSafety(input: RemoteSafetyInput): RemoteSafetyRepo
   const upstreamRemote = input.upstreamRemote.trim();
   const forkRemote = input.forkRemote.trim();
   const upstreamFetchUrl = input.upstreamFetchUrl?.trim();
-  const upstreamPushUrl = input.upstreamPushUrl?.trim();
-  const forkPushUrl = input.forkPushUrl?.trim();
+  const approvedForkRepo = (input.approvedForkRepo ?? PERSONAL_FORK_DEFAULT_REPO).trim();
 
-  if (upstreamPushUrl !== "DISABLED") {
-    errors.push(
-      `Upstream remote "${upstreamRemote}" pushurl must be "DISABLED" (found ${upstreamPushUrl ? JSON.stringify(upstreamPushUrl) : "unset"}). Fix with: git remote set-url --push ${upstreamRemote} DISABLED`,
-    );
+  const upstreamEffective = normalizeUrlList(input.upstreamPushUrls);
+  const upstreamExplicit =
+    input.upstreamExplicitPushUrls !== undefined
+      ? normalizeUrlList(input.upstreamExplicitPushUrls)
+      : upstreamEffective;
+
+  const originEffective =
+    input.originPushUrls !== undefined
+      ? normalizeUrlList(input.originPushUrls)
+      : upstreamRemote === REQUIRED_DISABLED_REMOTE
+        ? upstreamEffective
+        : [];
+  const originExplicit =
+    input.originExplicitPushUrls !== undefined
+      ? normalizeUrlList(input.originExplicitPushUrls)
+      : upstreamRemote === REQUIRED_DISABLED_REMOTE
+        ? upstreamExplicit
+        : originEffective;
+
+  const forkPushUrls = normalizeUrlList(input.forkPushUrls);
+
+  const requireDisabled = (
+    remoteName: string,
+    effective: ReadonlyArray<string>,
+    explicit: ReadonlyArray<string>,
+  ) => {
+    if (!isSingleDisabledPushUrl(effective) || !isSingleDisabledPushUrl(explicit)) {
+      const effectiveSummary = effective.length > 0 ? JSON.stringify(effective) : "unset";
+      const explicitSummary = explicit.length > 0 ? JSON.stringify(explicit) : "unset";
+      errors.push(
+        `Remote "${remoteName}" must have exactly one explicit, effective pushurl set to "DISABLED" (effective=${effectiveSummary}, explicit=${explicitSummary}). Fix with: ${formatDisabledPushFix(remoteName)}`,
+      );
+    }
+  };
+
+  requireDisabled(REQUIRED_DISABLED_REMOTE, originEffective, originExplicit);
+  if (upstreamRemote !== REQUIRED_DISABLED_REMOTE) {
+    requireDisabled(upstreamRemote, upstreamEffective, upstreamExplicit);
   }
 
-  if (forkRemote === upstreamRemote) {
+  if (forkRemote === REQUIRED_DISABLED_REMOTE) {
+    errors.push(
+      `Fork remote "${forkRemote}" cannot be "${REQUIRED_DISABLED_REMOTE}"; "${REQUIRED_DISABLED_REMOTE}" must remain a disabled read-only upstream remote.`,
+    );
+  } else if (forkRemote === upstreamRemote) {
     errors.push(
       `Fork remote "${forkRemote}" must be distinct from upstream remote "${upstreamRemote}".`,
     );
   }
 
-  if (forkPushUrl && isUpstreamRepositoryUrl(forkPushUrl)) {
+  if (isUpstreamRepositorySlug(approvedForkRepo)) {
+    errors.push(`Approved fork repository cannot be upstream "${UPSTREAM_REPO_SLUG}".`);
+  }
+
+  if (input.requireForkRemote && forkPushUrls.length === 0) {
     errors.push(
-      `Refusing to target upstream repository ${UPSTREAM_REPO_SLUG} via remote "${forkRemote}" (${forkPushUrl}). Point "${forkRemote}" at your private fork (for example https://github.com/${PERSONAL_FORK_DEFAULT_REPO}.git).`,
+      `Fork remote "${forkRemote}" is not configured. Add it with: git remote add ${shellQuote(forkRemote)} https://github.com/${PERSONAL_FORK_DEFAULT_REPO}.git`,
     );
   }
 
-  if (input.requireForkRemote && !forkPushUrl) {
-    errors.push(
-      `Fork remote "${forkRemote}" is not configured. Add it with: git remote add ${forkRemote} https://github.com/${PERSONAL_FORK_DEFAULT_REPO}.git`,
-    );
+  for (const pushUrl of forkPushUrls) {
+    if (isUpstreamRepositoryUrl(pushUrl)) {
+      errors.push(
+        `Refusing to target upstream repository ${UPSTREAM_REPO_SLUG} via remote "${forkRemote}" (${pushUrl}). Point "${forkRemote}" at your private fork (for example https://github.com/${PERSONAL_FORK_DEFAULT_REPO}.git).`,
+      );
+    } else if (!isApprovedForkUrl(pushUrl, approvedForkRepo, input.approvedForkPushUrls)) {
+      errors.push(
+        `Refusing unapproved push destination on remote "${forkRemote}" (${pushUrl}). Every push destination must target approved fork "${approvedForkRepo}".`,
+      );
+    }
   }
 
   if (upstreamFetchUrl && !isUpstreamRepositoryUrl(upstreamFetchUrl)) {
@@ -125,8 +266,10 @@ export function buildSanitizedCheckEnv(
   return sanitized;
 }
 
-function shellQuote(arg: string): string {
-  return /^[A-Za-z0-9_./:=,@+-]+$/u.test(arg) ? arg : JSON.stringify(arg);
+export function shellQuote(arg: string): string {
+  if (arg.length === 0) return "''";
+  if (/^[A-Za-z0-9_./:=,@+-]+$/u.test(arg)) return arg;
+  return `'${arg.replace(/'/gu, "'\\''")}'`;
 }
 
 export function formatPlannedCommand(step: PlannedCommand): string {
@@ -180,23 +323,54 @@ export const runGitCapture = Effect.fn("projectHub.runGitCapture")(function* (
   });
 });
 
+function parseNonEmptyLines(result: CommandResult): ReadonlyArray<string> {
+  if (result.exitCode !== 0) return [];
+  return result.stdout
+    .split(/\r?\n/u)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+}
+
 export const inspectGitRemotes = Effect.fn("projectHub.inspectGitRemotes")(function* (
   cwd: string,
   upstreamRemote: string,
   forkRemote: string,
 ) {
-  const [upstreamFetch, upstreamPush, forkPush] = yield* Effect.all(
+  const inspectOriginSeparately = upstreamRemote !== REQUIRED_DISABLED_REMOTE;
+  const [
+    upstreamFetch,
+    upstreamPushAll,
+    upstreamExplicitPushAll,
+    forkPushAll,
+    originPushAll,
+    originExplicitPushAll,
+  ] = yield* Effect.all(
     [
       runGitCapture(cwd, ["remote", "get-url", upstreamRemote]),
-      runGitCapture(cwd, ["remote", "get-url", "--push", upstreamRemote]),
-      runGitCapture(cwd, ["remote", "get-url", "--push", forkRemote]),
+      runGitCapture(cwd, ["remote", "get-url", "--push", "--all", upstreamRemote]),
+      runGitCapture(cwd, ["config", "--get-all", `remote.${upstreamRemote}.pushurl`]),
+      runGitCapture(cwd, ["remote", "get-url", "--push", "--all", forkRemote]),
+      inspectOriginSeparately
+        ? runGitCapture(cwd, ["remote", "get-url", "--push", "--all", REQUIRED_DISABLED_REMOTE])
+        : Effect.succeed<CommandResult | undefined>(undefined),
+      inspectOriginSeparately
+        ? runGitCapture(cwd, ["config", "--get-all", `remote.${REQUIRED_DISABLED_REMOTE}.pushurl`])
+        : Effect.succeed<CommandResult | undefined>(undefined),
     ],
-    { concurrency: 3 },
+    { concurrency: 6 },
   );
+
+  const upstreamPushUrls = parseNonEmptyLines(upstreamPushAll);
+  const upstreamExplicitPushUrls = parseNonEmptyLines(upstreamExplicitPushAll);
 
   return {
     upstreamFetchUrl: upstreamFetch.exitCode === 0 ? upstreamFetch.stdout.trim() : undefined,
-    upstreamPushUrl: upstreamPush.exitCode === 0 ? upstreamPush.stdout.trim() : undefined,
-    forkPushUrl: forkPush.exitCode === 0 ? forkPush.stdout.trim() : undefined,
-  };
+    upstreamPushUrls,
+    upstreamExplicitPushUrls,
+    originPushUrls: originPushAll ? parseNonEmptyLines(originPushAll) : upstreamPushUrls,
+    originExplicitPushUrls: originExplicitPushAll
+      ? parseNonEmptyLines(originExplicitPushAll)
+      : upstreamExplicitPushUrls,
+    forkPushUrls: parseNonEmptyLines(forkPushAll),
+  } satisfies InspectedGitRemotes;
 });

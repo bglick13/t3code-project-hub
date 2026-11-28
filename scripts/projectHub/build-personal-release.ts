@@ -5,6 +5,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import { vitePlusCommand } from "../check-changed-command.ts";
@@ -15,6 +16,8 @@ import {
   formatPlannedCommand,
   inspectGitRemotes,
   isUpstreamRepositorySlug,
+  isUpstreamRepositoryUrl,
+  normalizeRepositorySlug,
   OFFICIAL_T3_APPLE_TEAM_ID,
   OFFICIAL_T3_RELAY_URL,
   PERSONAL_FORK_DEFAULT_REPO,
@@ -22,6 +25,7 @@ import {
   runCommandCapture,
   runGitCapture,
   SENSITIVE_CHECK_ENV_VARS,
+  shellQuote,
   T3_CONNECT_ENV_VARS,
   UPSTREAM_REPO_SLUG,
   type PlannedCommand,
@@ -69,6 +73,17 @@ export interface TagValidationReport {
   readonly warnings: ReadonlyArray<string>;
 }
 
+export interface BaseDirValidationReport {
+  readonly ok: boolean;
+  readonly resolvedPath: string | undefined;
+  readonly errors: ReadonlyArray<string>;
+}
+
+export interface RunBuildPersonalReleaseOverrides {
+  readonly approvedForkPushUrls?: ReadonlyArray<string>;
+  readonly homeDir?: string;
+}
+
 const VALID_TARGETS: ReadonlySet<string> = new Set<PersonalReleaseTarget>([
   "desktop-dmg",
   "devbox-server",
@@ -76,6 +91,10 @@ const VALID_TARGETS: ReadonlySet<string> = new Set<PersonalReleaseTarget>([
 ]);
 
 const VALID_ARCHES: ReadonlySet<string> = new Set<DesktopArch>(["arm64", "x64", "universal"]);
+
+const DESKTOP_UPDATER_ENV_VARS = ["T3CODE_DESKTOP_UPDATE_REPOSITORY", "GITHUB_REPOSITORY"] as const;
+
+const DEFAULT_STAGING_BASE_DIR = "/tmp/t3-hub-staging";
 
 const DEFAULT_BUILD_OPTIONS: BuildPersonalReleaseOptions = {
   target: "check",
@@ -105,13 +124,14 @@ export function formatBuildPersonalReleaseHelp(): string {
     "  --target <name>            Build target: desktop-dmg | devbox-server | check (default: check).",
     "  --tag <tag>                Personal milestone tag to validate/record (e.g. hub-v1.0.0).",
     "  --arch <arch>              macOS DMG architecture: arm64 | x64 | universal (default: arm64).",
-    "  --base-dir, --home-dir <p> Optional isolated T3CODE_HOME / --base-dir path for staging tests.",
+    "  --base-dir, --home-dir <p> Optional isolated staging --base-dir path (must not point to ~/.t3).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
     "  --dry-run                  Run preflight checks and print commands without building.",
     "  --allow-dirty              Allow running with uncommitted working-tree changes.",
     "  --allow-upstream-updater   Allow T3CODE_DESKTOP_UPDATE_REPOSITORY=pingdotgg/t3code.",
-    "  --skip-connect-env         Skip warning when .env T3 Connect identifiers are absent.",
+    "  --skip-connect-env         Suppress the missing-.env preflight warning (does not disable",
+    "                             T3 Connect at runtime if .env or T3CODE_* cloud vars exist).",
     "  -h, --help                 Show this help.",
   ].join("\n");
 }
@@ -227,16 +247,36 @@ export function resolveDesktopRustTargets(arch: DesktopArch): ReadonlyArray<stri
   return [arch === "arm64" ? "aarch64-apple-darwin" : "x86_64-apple-darwin"];
 }
 
+function hasControlChar(value: string): boolean {
+  for (let index = 0; index < value.length; index += 1) {
+    const code = value.charCodeAt(index);
+    if (code <= 0x1f || code === 0x7f) return true;
+  }
+  return false;
+}
+
+function hasInvalidGitTagSyntax(trimmed: string): boolean {
+  if (!trimmed || trimmed.startsWith("-")) return true;
+  if (trimmed.startsWith("/") || trimmed.endsWith("/") || trimmed.endsWith(".")) return true;
+  if (trimmed.includes("..") || trimmed.includes("//") || trimmed.includes("@{")) return true;
+  if (hasControlChar(trimmed) || /[ ~^:?*[\\\s]/u.test(trimmed)) return true;
+  const parts = trimmed.split("/");
+  for (const part of parts) {
+    if (!part || part.startsWith(".") || part.endsWith(".lock")) return true;
+  }
+  return false;
+}
+
 export function validatePersonalReleaseTag(tag: string | undefined): TagValidationReport {
   if (tag === undefined) {
     return { ok: true, errors: [], warnings: [] };
   }
   const trimmed = tag.trim();
-  if (!trimmed || !/^[A-Za-z0-9._-]+$/u.test(trimmed)) {
+  if (hasInvalidGitTagSyntax(trimmed) || !/^[A-Za-z0-9._/-]+$/u.test(trimmed)) {
     return {
       ok: false,
       errors: [
-        `Invalid tag "${tag}". Use ASCII letters, digits, ".", "_", or "-" (for example hub-v1.0.0).`,
+        `Invalid Git tag "${tag}". Must satisfy Git ref rules and avoid leading "-" or invalid characters (for example hub-v1.0.0).`,
       ],
       warnings: [],
     };
@@ -249,6 +289,27 @@ export function validatePersonalReleaseTag(tag: string | undefined): TagValidati
   }
   return { ok: true, errors: [], warnings };
 }
+
+export const validatePersonalReleaseTagWithGit = Effect.fn(
+  "projectHub.validatePersonalReleaseTagWithGit",
+)(function* (cwd: string, tag: string | undefined) {
+  const staticReport = validatePersonalReleaseTag(tag);
+  if (!staticReport.ok || tag === undefined) {
+    return staticReport;
+  }
+  const trimmed = tag.trim();
+  const refCheck = yield* runGitCapture(cwd, ["check-ref-format", `refs/tags/${trimmed}`]);
+  if (refCheck.exitCode !== 0) {
+    return {
+      ok: false,
+      errors: [
+        `Tag "${tag}" failed \`git check-ref-format refs/tags/${trimmed}\`: ${refCheck.stderr.trim() || "invalid Git tag ref"}`,
+      ],
+      warnings: staticReport.warnings,
+    } satisfies TagValidationReport;
+  }
+  return staticReport;
+});
 
 export function evaluateConnectEnv(
   env: Readonly<Record<string, string | undefined>>,
@@ -264,7 +325,7 @@ export function evaluateConnectEnv(
     mode = "disabled";
     if (!options.skipConnectEnv) {
       warnings.push(
-        "T3 Connect public config is absent (.env not configured). Run `cp .env.example .env` before building to enable official T3 Connect, or pass --skip-connect-env for Tailscale/direct-only builds.",
+        "T3 Connect public config is absent (.env not configured). Run `cp .env.example .env` before building to enable official T3 Connect, or pass --skip-connect-env to suppress this warning.",
       );
     }
   } else if (missingKeys.length > 0) {
@@ -293,6 +354,25 @@ export function evaluateConnectEnv(
   return { mode, presentKeys, missingKeys, errors, warnings };
 }
 
+function isUpstreamUpdaterValue(value: string): boolean {
+  return isUpstreamRepositorySlug(value) || isUpstreamRepositoryUrl(value);
+}
+
+export function resolveDesktopUpdaterUnsetEnv(
+  env: Readonly<Record<string, string | undefined>>,
+  allowUpstreamUpdater: boolean,
+): ReadonlyArray<string> | undefined {
+  if (allowUpstreamUpdater) return undefined;
+  const toUnset: Array<string> = [];
+  for (const key of DESKTOP_UPDATER_ENV_VARS) {
+    const value = env[key]?.trim();
+    if (value && isUpstreamUpdaterValue(value)) {
+      toUnset.push(key);
+    }
+  }
+  return toUnset.length > 0 ? toUnset : undefined;
+}
+
 export function evaluateDesktopUpdaterEnv(
   env: Readonly<Record<string, string | undefined>>,
   allowUpstreamUpdater: boolean,
@@ -303,10 +383,12 @@ export function evaluateDesktopUpdaterEnv(
   const errors: Array<string> = [];
   const warnings: Array<string> = [];
 
-  if (repository && isUpstreamRepositorySlug(repository) && !allowUpstreamUpdater) {
+  if (repository && isUpstreamUpdaterValue(repository) && !allowUpstreamUpdater) {
     errors.push(
       `Desktop auto-update repository resolves to upstream "${UPSTREAM_REPO_SLUG}". Unset T3CODE_DESKTOP_UPDATE_REPOSITORY/GITHUB_REPOSITORY or point T3CODE_DESKTOP_UPDATE_REPOSITORY=${PERSONAL_FORK_DEFAULT_REPO} so official Nightly releases do not overwrite your personal fork .app.`,
     );
+  } else if (repository && !normalizeRepositorySlug(repository)) {
+    errors.push(`Desktop auto-update repository "${repository}" is not a valid "owner/repo" slug.`);
   } else if (!repository) {
     warnings.push(
       "Desktop auto-update feed is unmanaged (T3CODE_DESKTOP_UPDATE_REPOSITORY unset) — recommended for local personal DMG builds so upstream releases never overwrite your app.",
@@ -323,6 +405,7 @@ export function evaluateDesktopUpdaterEnv(
 
 export function planPersonalReleaseCommands(
   options: BuildPersonalReleaseOptions,
+  env: Readonly<Record<string, string | undefined>> = {},
 ): ReadonlyArray<PlannedCommand> {
   if (options.target === "check") {
     return [
@@ -341,9 +424,7 @@ export function planPersonalReleaseCommands(
   }
 
   if (options.target === "desktop-dmg") {
-    const unsetEnv = options.allowUpstreamUpdater
-      ? undefined
-      : (["T3CODE_DESKTOP_UPDATE_REPOSITORY", "GITHUB_REPOSITORY"] as const);
+    const unsetEnv = resolveDesktopUpdaterUnsetEnv(env, options.allowUpstreamUpdater);
     if (options.arch === "arm64" || options.arch === "x64") {
       return [
         {
@@ -381,6 +462,118 @@ export function planPersonalReleaseCommands(
   ];
 }
 
+const canonicalizePathWithExistingParent = Effect.fn(
+  "projectHub.canonicalizePathWithExistingParent",
+)(function* (targetPath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  let current = path.resolve(targetPath);
+  const missingTail: Array<string> = [];
+
+  while (!(yield* fs.exists(current))) {
+    const parent = path.dirname(current);
+    if (parent === current) break;
+    missingTail.unshift(path.basename(current));
+    current = parent;
+  }
+
+  const realAncestor = (yield* fs.exists(current))
+    ? yield* fs.realPath(current).pipe(Effect.orElseSucceed(() => current))
+    : current;
+
+  return missingTail.length > 0 ? path.join(realAncestor, ...missingTail) : realAncestor;
+});
+
+function isSameOrSubpath(
+  candidate: string,
+  forbiddenRoot: string,
+  pathApi: Path.Path,
+  caseInsensitive: boolean,
+): boolean {
+  const normalizedCandidate = caseInsensitive ? candidate.toLowerCase() : candidate;
+  const normalizedRoot = caseInsensitive ? forbiddenRoot.toLowerCase() : forbiddenRoot;
+  const relative = pathApi.relative(normalizedRoot, normalizedCandidate);
+  return relative === "" || (!relative.startsWith("..") && !pathApi.isAbsolute(relative));
+}
+
+export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseDir")(function* (
+  rawBaseDir: string | undefined,
+  options?: { readonly cwd?: string; readonly homeDir?: string },
+) {
+  if (rawBaseDir === undefined) {
+    return { ok: true, resolvedPath: undefined, errors: [] } satisfies BaseDirValidationReport;
+  }
+
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const trimmed = rawBaseDir.trim();
+  if (!trimmed || hasControlChar(rawBaseDir)) {
+    return {
+      ok: false,
+      resolvedPath: undefined,
+      errors: ["Invalid --base-dir path: must be non-empty and contain no control characters."],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
+  let expanded = rawBaseDir;
+  if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+    if (!homeDir) {
+      return {
+        ok: false,
+        resolvedPath: undefined,
+        errors: ["Cannot expand ~ in --base-dir because HOME is unset."],
+      } satisfies BaseDirValidationReport;
+    }
+    expanded = expanded === "~" ? homeDir : path.join(homeDir, expanded.slice(2));
+  } else if (expanded.startsWith("~")) {
+    return {
+      ok: false,
+      resolvedPath: undefined,
+      errors: [`Unsupported tilde user syntax in --base-dir: ${shellQuote(rawBaseDir)}.`],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const cwd = options?.cwd ?? process.cwd();
+  const resolvedCandidate = path.resolve(cwd, expanded);
+  const canonicalCandidate = yield* canonicalizePathWithExistingParent(resolvedCandidate);
+
+  if (!homeDir) {
+    return {
+      ok: true,
+      resolvedPath: canonicalCandidate,
+      errors: [],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const caseInsensitive = platform === "darwin" || platform === "win32";
+  const canonicalLiveHome = yield* canonicalizePathWithExistingParent(path.join(homeDir, ".t3"));
+  const canonicalLiveUserdata = yield* canonicalizePathWithExistingParent(
+    path.join(homeDir, ".t3", "userdata"),
+  );
+  const derivedLiveUserdata = path.join(canonicalLiveHome, "userdata");
+
+  const forbiddenRoots = [canonicalLiveHome, canonicalLiveUserdata, derivedLiveUserdata];
+  for (const forbidden of forbiddenRoots) {
+    if (isSameOrSubpath(canonicalCandidate, forbidden, path, caseInsensitive)) {
+      return {
+        ok: false,
+        resolvedPath: canonicalCandidate,
+        errors: [
+          `Refusing --base-dir ${shellQuote(rawBaseDir)} (resolves to ${canonicalCandidate}): staging --base-dir must never point to live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
+        ],
+      } satisfies BaseDirValidationReport;
+    }
+  }
+
+  return {
+    ok: true,
+    resolvedPath: canonicalCandidate,
+    errors: [],
+  } satisfies BaseDirValidationReport;
+});
+
 export function formatTrademarkReminder(): string {
   return [
     "TRADEMARK.md compliance reminder:",
@@ -392,17 +585,40 @@ export function formatTrademarkReminder(): string {
 }
 
 export function formatDevboxStatePreservationGuide(baseDir?: string): string {
-  const isolatedDir = baseDir ?? "~/.t3-hub-staging";
+  const isolatedDir = baseDir ?? DEFAULT_STAGING_BASE_DIR;
+  const smokeTestCmd = formatPlannedCommand({
+    label: "Isolated staging smoke test",
+    command: "node",
+    args: ["apps/server/dist/bin.mjs", "serve", "--base-dir", isolatedDir, "--port", "3779"],
+  });
   return [
-    "Devbox state preservation & update guide (per ADR-003 / T-109):",
-    "  1. Preserve existing ~/.t3/userdata/{environment-id,statev2.sqlite,secrets} — never reset or wipe them.",
-    "  2. Project Hub stores all Hub tables in ~/.t3/userdata/project-hub.sqlite (zero edits to Migrations.ts).",
-    "  3. Existing Tailscale routes, T3 Connect cloud-relay-* secrets, and t3code-peer-link sessions survive upgrades/rollbacks with zero re-pairing.",
-    `  4. Optional isolated smoke test before switching your live Devbox service:`,
-    `     node apps/server/dist/bin.mjs serve --base-dir ${isolatedDir} --port 3779`,
-    "  5. Live Devbox restart against existing state: stop the existing t3 service cleanly (never pkill -f),",
-    "     then launch `node apps/server/dist/bin.mjs serve` against the Devbox's existing T3CODE_HOME (default ~/.t3).",
+    "Devbox state preservation & staged cutover guide (per ADR-003 / T-109):",
+    "  1. Build in a separate staging checkout/worktree (never `git checkout -B` or rebuild in-place over an active production checkout).",
+    "  2. Preserve existing <T3CODE_HOME>/userdata/{environment-id,statev2.sqlite,secrets} AND the complete <T3CODE_HOME>/userdata/project-hub/ subtree — never reset or wipe them.",
+    "  3. Project Hub stores its DB at <stateDir>/project-hub/project-hub.sqlite (default ~/.t3/userdata/project-hub/project-hub.sqlite; zero edits to Migrations.ts).",
+    "  4. Existing Tailscale routes, T3 Connect cloud-relay-* secrets, and t3code-peer-link sessions survive upgrades/rollbacks with zero re-pairing.",
+    "  5. Smoke-test the newly built artifact against a fresh isolated --base-dir (never ~/.t3 or ~/.t3/userdata):",
+    `     ${smokeTestCmd}`,
+    "  6. Live Devbox cutover: stop the existing t3 service cleanly (e.g. `systemctl --user stop t3code` or its exact PID — never `pkill -f`),",
+    "     point your service unit / launcher to the new staging checkout's `apps/server/dist/bin.mjs serve` with your existing production base dir and flags, and start it",
+    "     (production service startup intentionally opens that preserved production state directory).",
   ].join("\n");
+}
+
+export function formatMilestoneTagCommands(forkRemote: string, tag: string): ReadonlyArray<string> {
+  const trimmedTag = tag.trim();
+  return [
+    formatPlannedCommand({
+      label: "Create annotated milestone tag",
+      command: "git",
+      args: ["tag", "-a", trimmedTag, "-m", `Personal fork milestone ${trimmedTag}`],
+    }),
+    formatPlannedCommand({
+      label: "Push milestone tag to private fork",
+      command: "git",
+      args: ["push", forkRemote, `refs/tags/${trimmedTag}`],
+    }),
+  ];
 }
 
 const probeCommandExists = Effect.fn("projectHub.probeCommandExists")(function* (
@@ -471,6 +687,7 @@ const probeMacDesktopTools = Effect.fn("projectHub.probeMacDesktopTools")(functi
 export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRelease")(function* (
   options: BuildPersonalReleaseOptions,
   repoRootOverride?: string,
+  overrides?: RunBuildPersonalReleaseOverrides,
 ) {
   const path = yield* Path.Path;
   const platform = yield* HostProcess.Platform;
@@ -481,8 +698,13 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   const warnings: Array<string> = [];
 
   const statusResult = yield* runGitCapture(repoRoot, ["status", "--porcelain"]);
-  const isDirty = statusResult.exitCode === 0 && statusResult.stdout.trim().length > 0;
-  if (isDirty) {
+  const statusFailed = statusResult.exitCode !== 0;
+  const isDirty = !statusFailed && statusResult.stdout.trim().length > 0;
+  if (statusFailed) {
+    errors.push(
+      `Failed to inspect git working tree status (exit ${statusResult.exitCode}): ${statusResult.stderr.trim() || statusResult.stdout.trim() || "unknown error"}`,
+    );
+  } else if (isDirty) {
     if (options.allowDirty || options.dryRun) {
       warnings.push("Working tree has uncommitted changes.");
     } else {
@@ -490,19 +712,35 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     }
   }
 
-  const remotes = yield* inspectGitRemotes(repoRoot, options.upstreamRemote, options.forkRemote);
-  const remoteSafety = evaluateRemoteSafety({
-    upstreamRemote: options.upstreamRemote,
-    upstreamFetchUrl: remotes.upstreamFetchUrl,
-    upstreamPushUrl: remotes.upstreamPushUrl,
-    forkRemote: options.forkRemote,
-    forkPushUrl: remotes.forkPushUrl,
-    requireForkRemote: true,
+  const baseDirReport = yield* validateStagingBaseDir(options.baseDir, {
+    cwd: repoRoot,
+    ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
   });
+  errors.push(...baseDirReport.errors);
+
+  const checkRemotes = Effect.gen(function* () {
+    const remotes = yield* inspectGitRemotes(repoRoot, options.upstreamRemote, options.forkRemote);
+    return evaluateRemoteSafety({
+      upstreamRemote: options.upstreamRemote,
+      upstreamFetchUrl: remotes.upstreamFetchUrl,
+      upstreamPushUrls: remotes.upstreamPushUrls,
+      upstreamExplicitPushUrls: remotes.upstreamExplicitPushUrls,
+      originPushUrls: remotes.originPushUrls,
+      originExplicitPushUrls: remotes.originExplicitPushUrls,
+      forkRemote: options.forkRemote,
+      forkPushUrls: remotes.forkPushUrls,
+      requireForkRemote: true,
+      ...(overrides?.approvedForkPushUrls
+        ? { approvedForkPushUrls: overrides.approvedForkPushUrls }
+        : {}),
+    });
+  });
+
+  const remoteSafety = yield* checkRemotes;
   errors.push(...remoteSafety.errors);
   warnings.push(...remoteSafety.warnings);
 
-  const tagReport = validatePersonalReleaseTag(options.tag);
+  const tagReport = yield* validatePersonalReleaseTagWithGit(repoRoot, options.tag);
   errors.push(...tagReport.errors);
   warnings.push(...tagReport.warnings);
 
@@ -543,7 +781,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     }
   }
 
-  const planned = planPersonalReleaseCommands(options);
+  const planned = planPersonalReleaseCommands(options, baseEnv);
 
   yield* Console.log("build-personal-release preflight");
   yield* Console.log(`  target:        ${options.target}`);
@@ -553,7 +791,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   if (options.tag) {
     yield* Console.log(`  tag:           ${options.tag}`);
   }
-  yield* Console.log(`  working tree:  ${isDirty ? "DIRTY" : "CLEAN"}`);
+  yield* Console.log(`  working tree:  ${statusFailed ? "ERROR" : isDirty ? "DIRTY" : "CLEAN"}`);
   yield* Console.log(`  remote safety: ${remoteSafety.ok ? "PASS" : "FAIL"}`);
   yield* Console.log(`  T3 Connect:    ${connectReport.mode}`);
   yield* Console.log("");
@@ -578,10 +816,19 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
 
   if (options.target === "devbox-server" || options.target === "check") {
     yield* Console.log("");
-    yield* Console.log(formatDevboxStatePreservationGuide(options.baseDir));
+    yield* Console.log(formatDevboxStatePreservationGuide(baseDirReport.resolvedPath));
   }
 
   if (options.dryRun) {
+    if (options.tag) {
+      yield* Console.log("");
+      yield* Console.log(
+        `Milestone tag commands for approved fork remote ${shellQuote(options.forkRemote)}:`,
+      );
+      for (const cmd of formatMilestoneTagCommands(options.forkRemote, options.tag)) {
+        yield* Console.log(`  ${cmd}`);
+      }
+    }
     return true;
   }
 
@@ -606,10 +853,20 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   }
 
   if (options.tag) {
+    const postBuildSafety = yield* checkRemotes;
+    if (!postBuildSafety.ok) {
+      for (const error of postBuildSafety.errors) {
+        yield* Console.error(`ERROR: ${error}`);
+      }
+      return false;
+    }
     yield* Console.log("");
-    yield* Console.log(`Next step to record milestone tag on your private fork:`);
-    yield* Console.log(`  git tag -a ${options.tag} -m "Personal fork milestone ${options.tag}"`);
-    yield* Console.log(`  git push ${options.forkRemote} ${options.tag}`);
+    yield* Console.log(
+      `Next step to record milestone tag on approved fork remote ${shellQuote(options.forkRemote)}:`,
+    );
+    for (const cmd of formatMilestoneTagCommands(options.forkRemote, options.tag)) {
+      yield* Console.log(`  ${cmd}`);
+    }
   }
 
   return true;

@@ -1,18 +1,25 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Path from "effect/Path";
 
 import {
   evaluateConnectEnv,
   evaluateDesktopUpdaterEnv,
   formatDevboxStatePreservationGuide,
+  formatMilestoneTagCommands,
   formatTrademarkReminder,
   parseBuildPersonalReleaseArgs,
   planPersonalReleaseCommands,
   resolveDesktopRustTargets,
+  resolveDesktopUpdaterUnsetEnv,
+  runBuildPersonalRelease,
   validatePersonalReleaseTag,
+  validatePersonalReleaseTagWithGit,
+  validateStagingBaseDir,
 } from "./build-personal-release.ts";
-import { formatPlannedCommand } from "./fork-safety.ts";
+import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
 
 it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
   it.effect("parses targets, flags, and rejects invalid arguments", () =>
@@ -116,7 +123,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
   );
 
   it.effect(
-    "guards desktop auto-updater against upstream pingdotgg/t3code and validates tags",
+    "preserves validated private updater feed env while blocking upstream pingdotgg/t3code feeds",
     () =>
       Effect.sync(() => {
         const blocked = evaluateDesktopUpdaterEnv(
@@ -125,83 +132,280 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         );
         assert.equal(blocked.ok, false);
         assert.match(blocked.errors[0]!, /pingdotgg\/t3code/);
-
-        const privateFork = evaluateDesktopUpdaterEnv(
-          { T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub" },
-          false,
+        assert.deepStrictEqual(
+          resolveDesktopUpdaterUnsetEnv(
+            { T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code" },
+            false,
+          ),
+          ["T3CODE_DESKTOP_UPDATE_REPOSITORY"],
         );
+
+        const privateForkEnv = {
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+        };
+        const privateFork = evaluateDesktopUpdaterEnv(privateForkEnv, false);
         assert.equal(privateFork.ok, true);
         assert.deepStrictEqual(privateFork.errors, []);
+        assert.equal(resolveDesktopUpdaterUnsetEnv(privateForkEnv, false), undefined);
+
+        // Private update repo alongside upstream GITHUB_REPOSITORY strips only GITHUB_REPOSITORY
+        const mixedEnv = {
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+          GITHUB_REPOSITORY: "pingdotgg/t3code",
+        };
+        assert.equal(evaluateDesktopUpdaterEnv(mixedEnv, false).ok, true);
+        assert.deepStrictEqual(resolveDesktopUpdaterUnsetEnv(mixedEnv, false), [
+          "GITHUB_REPOSITORY",
+        ]);
+
+        const dmgParsed = parseBuildPersonalReleaseArgs([
+          "--target",
+          "desktop-dmg",
+          "--arch",
+          "arm64",
+        ]);
+        assert.equal(dmgParsed.kind, "options");
+        if (dmgParsed.kind === "options") {
+          // Validated private updater feed is preserved (not stripped!)
+          assert.deepStrictEqual(
+            planPersonalReleaseCommands(dmgParsed.options, privateForkEnv).map(
+              formatPlannedCommand,
+            ),
+            ["vp run dist:desktop:dmg:arm64"],
+          );
+          // Mixed env strips only upstream GITHUB_REPOSITORY while preserving private update repo
+          assert.deepStrictEqual(
+            planPersonalReleaseCommands(dmgParsed.options, mixedEnv).map(formatPlannedCommand),
+            ["env -u GITHUB_REPOSITORY vp run dist:desktop:dmg:arm64"],
+          );
+          // Unmanaged env needs no env -u stripping
+          assert.deepStrictEqual(
+            planPersonalReleaseCommands(dmgParsed.options, {}).map(formatPlannedCommand),
+            ["vp run dist:desktop:dmg:arm64"],
+          );
+        }
 
         const unmanaged = evaluateDesktopUpdaterEnv({}, false);
         assert.equal(unmanaged.ok, true);
         assert.equal(unmanaged.warnings.length, 1);
-
-        const goodTag = validatePersonalReleaseTag("hub-v1.0.0");
-        assert.equal(goodTag.ok, true);
-        assert.deepStrictEqual(goodTag.warnings, []);
-
-        const unprefixedTag = validatePersonalReleaseTag("v1.0.0");
-        assert.equal(unprefixedTag.ok, true);
-        assert.equal(unprefixedTag.warnings.length, 1);
-
-        const invalidTag = validatePersonalReleaseTag("hub v1");
-        assert.equal(invalidTag.ok, false);
       }),
   );
 
-  it.effect("plans release commands, Rust targets, and guidance accurately", () =>
-    Effect.sync(() => {
-      assert.deepStrictEqual(resolveDesktopRustTargets("arm64"), ["aarch64-apple-darwin"]);
-      assert.deepStrictEqual(resolveDesktopRustTargets("x64"), ["x86_64-apple-darwin"]);
-      assert.deepStrictEqual(resolveDesktopRustTargets("universal"), [
-        "aarch64-apple-darwin",
-        "x86_64-apple-darwin",
+  it.effect("validates Git tag ref rules statically and via git check-ref-format", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-tag-check-" });
+      yield* runGitCapture(sandbox, ["init", "-b", "main"]);
+
+      const goodTag = yield* validatePersonalReleaseTagWithGit(sandbox, "hub-v1.0.0");
+      assert.equal(goodTag.ok, true);
+      assert.deepStrictEqual(goodTag.warnings, []);
+
+      const unprefixedTag = yield* validatePersonalReleaseTagWithGit(sandbox, "v1.0.0");
+      assert.equal(unprefixedTag.ok, true);
+      assert.equal(unprefixedTag.warnings.length, 1);
+
+      for (const badTag of [
+        "hub v1",
+        "-hub-v1",
+        "hub..v1",
+        "hub-v1.lock",
+        ".hub-v1",
+        "hub-v1.",
+        "hub@{1}",
+      ]) {
+        assert.equal(validatePersonalReleaseTag(badTag).ok, false, `expected ${badTag} to fail`);
+        assert.equal(
+          (yield* validatePersonalReleaseTagWithGit(sandbox, badTag)).ok,
+          false,
+          `expected git check to reject ${badTag}`,
+        );
+      }
+
+      assert.deepStrictEqual(formatMilestoneTagCommands("fork", "hub-v1.0.0"), [
+        "git tag -a hub-v1.0.0 -m 'Personal fork milestone hub-v1.0.0'",
+        "git push fork refs/tags/hub-v1.0.0",
       ]);
-
-      const checkParsed = parseBuildPersonalReleaseArgs(["--target", "check"]);
-      assert.equal(checkParsed.kind, "options");
-      if (checkParsed.kind === "options") {
-        assert.deepStrictEqual(
-          planPersonalReleaseCommands(checkParsed.options).map(formatPlannedCommand),
-          [
-            "vp run i18n:check",
-            "env -u T3CODE_PORT -u T3CODE_DEV_AUTH_TOKEN -u VITE_DEV_SERVER_URL vp run check:changed",
-          ],
-        );
-      }
-
-      const dmgParsed = parseBuildPersonalReleaseArgs([
-        "--target",
-        "desktop-dmg",
-        "--arch",
-        "arm64",
-      ]);
-      assert.equal(dmgParsed.kind, "options");
-      if (dmgParsed.kind === "options") {
-        assert.deepStrictEqual(
-          planPersonalReleaseCommands(dmgParsed.options).map(formatPlannedCommand),
-          [
-            "env -u T3CODE_DESKTOP_UPDATE_REPOSITORY -u GITHUB_REPOSITORY vp run dist:desktop:dmg:arm64",
-          ],
-        );
-      }
-
-      const devboxParsed = parseBuildPersonalReleaseArgs(["--target", "devbox-server"]);
-      assert.equal(devboxParsed.kind, "options");
-      if (devboxParsed.kind === "options") {
-        assert.deepStrictEqual(
-          planPersonalReleaseCommands(devboxParsed.options).map(formatPlannedCommand),
-          ["vp run --filter t3 build"],
-        );
-      }
-
-      assert.match(formatTrademarkReminder(), /TRADEMARK\.md/);
-      assert.match(
-        formatDevboxStatePreservationGuide("~/.t3-staging"),
-        /--base-dir ~\/\.t3-staging/,
-      );
-      assert.match(formatDevboxStatePreservationGuide(), /project-hub\.sqlite/);
     }),
+  );
+
+  it.effect(
+    "rejects --base-dir pointing to live ~/.t3 or ~/.t3/userdata including via symlink aliases",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-basedir-guard-" });
+        const fakeHome = path.join(sandbox, "home");
+        const liveT3 = path.join(fakeHome, ".t3");
+        const liveUserdata = path.join(liveT3, "userdata");
+        yield* fs.makeDirectory(liveUserdata, { recursive: true });
+
+        const symlinkToLive = path.join(sandbox, "link-to-live-t3");
+        yield* fs.symlink(liveT3, symlinkToLive);
+        const symlinkToUserdata = path.join(sandbox, "link-to-userdata");
+        yield* fs.symlink(liveUserdata, symlinkToUserdata);
+
+        for (const forbidden of [
+          "~/.t3",
+          "~/.t3/userdata",
+          "~/.t3/userdata/nested",
+          liveT3,
+          liveUserdata,
+          symlinkToLive,
+          path.join(symlinkToLive, "future-subdir"),
+          symlinkToUserdata,
+        ]) {
+          const result = yield* validateStagingBaseDir(forbidden, {
+            cwd: sandbox,
+            homeDir: fakeHome,
+          });
+          assert.equal(result.ok, false, `expected ${forbidden} to be rejected`);
+          assert.match(result.errors[0]!, /must never point to live/);
+        }
+
+        const safeIsolated = path.join(sandbox, "isolated-staging");
+        const okResult = yield* validateStagingBaseDir(safeIsolated, {
+          cwd: sandbox,
+          homeDir: fakeHome,
+        });
+        assert.equal(okResult.ok, true);
+        assert.deepStrictEqual(okResult.errors, []);
+      }),
+  );
+
+  it.effect(
+    "plans release commands, shell-quotes staging guidance, and uses project-hub/project-hub.sqlite path",
+    () =>
+      Effect.sync(() => {
+        assert.deepStrictEqual(resolveDesktopRustTargets("arm64"), ["aarch64-apple-darwin"]);
+        assert.deepStrictEqual(resolveDesktopRustTargets("x64"), ["x86_64-apple-darwin"]);
+        assert.deepStrictEqual(resolveDesktopRustTargets("universal"), [
+          "aarch64-apple-darwin",
+          "x86_64-apple-darwin",
+        ]);
+
+        const checkParsed = parseBuildPersonalReleaseArgs(["--target", "check"]);
+        assert.equal(checkParsed.kind, "options");
+        if (checkParsed.kind === "options") {
+          assert.deepStrictEqual(
+            planPersonalReleaseCommands(checkParsed.options).map(formatPlannedCommand),
+            [
+              "vp run i18n:check",
+              "env -u T3CODE_PORT -u T3CODE_DEV_AUTH_TOKEN -u VITE_DEV_SERVER_URL vp run check:changed",
+            ],
+          );
+        }
+
+        const devboxParsed = parseBuildPersonalReleaseArgs(["--target", "devbox-server"]);
+        assert.equal(devboxParsed.kind, "options");
+        if (devboxParsed.kind === "options") {
+          assert.deepStrictEqual(
+            planPersonalReleaseCommands(devboxParsed.options).map(formatPlannedCommand),
+            ["vp run --filter t3 build"],
+          );
+        }
+
+        assert.match(formatTrademarkReminder(), /TRADEMARK\.md/);
+
+        const trickyBaseDir = "/tmp/hub staging/$(whoami);'quoted'";
+        const guide = formatDevboxStatePreservationGuide(trickyBaseDir);
+        assert.match(
+          guide,
+          /--base-dir '\/tmp\/hub staging\/\$\(whoami\);'\\''quoted'\\''' --port 3779/,
+        );
+        assert.match(guide, /project-hub\/project-hub\.sqlite/);
+        assert.match(guide, /userdata\/project-hub\//);
+        assert.match(guide, /separate staging checkout/i);
+      }),
+  );
+
+  it.effect(
+    "fails preflight loudly when git status fails or --base-dir aliases live ~/.t3/userdata",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-release-preflight-" });
+
+        // Non-git directory -> git status exits nonzero -> preflight MUST fail loudly
+        const nonGitDir = path.join(sandbox, "not-a-git-repo");
+        yield* fs.makeDirectory(nonGitDir, { recursive: true });
+        const nonGitOk = yield* runBuildPersonalRelease(
+          {
+            target: "devbox-server",
+            tag: "hub-v1.0.0",
+            arch: "arm64",
+            baseDir: undefined,
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: false,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+          },
+          nonGitDir,
+        );
+        assert.equal(nonGitOk, false);
+
+        // Valid git repo with safe remotes, but --base-dir symlinked to live ~/.t3 -> MUST fail
+        const fakeHome = path.join(sandbox, "home");
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+        const linkToLive = path.join(sandbox, "sneaky-link");
+        yield* fs.symlink(path.join(fakeHome, ".t3", "userdata"), linkToLive);
+
+        const repoDir = path.join(sandbox, "repo");
+        yield* fs.makeDirectory(repoDir, { recursive: true });
+        yield* runGitCapture(repoDir, ["init", "-b", "main"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+        ]);
+        yield* runGitCapture(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        const liveBaseDirRejected = yield* runBuildPersonalRelease(
+          {
+            target: "devbox-server",
+            tag: "hub-v1.0.0",
+            arch: "arm64",
+            baseDir: linkToLive,
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+          },
+          repoDir,
+          { homeDir: fakeHome },
+        );
+        assert.equal(liveBaseDirRejected, false);
+
+        const safeBaseDirAllowed = yield* runBuildPersonalRelease(
+          {
+            target: "devbox-server",
+            tag: "hub-v1.0.0",
+            arch: "arm64",
+            baseDir: path.join(sandbox, "safe-staging"),
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+          },
+          repoDir,
+          { homeDir: fakeHome },
+        );
+        assert.equal(safeBaseDirAllowed, true);
+      }),
   );
 });
