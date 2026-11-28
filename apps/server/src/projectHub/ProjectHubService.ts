@@ -13,6 +13,7 @@ import {
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
   type ProjectBoardClaimResult,
+  type ProjectBoardPeer,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
@@ -58,6 +59,7 @@ import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
@@ -81,11 +83,13 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
+import { listActiveProjectPeers } from "./projectHubPeers.ts";
 import {
   decodeJson,
   encodeJson,
   makeSha256Hasher,
   makeUuidGenerator,
+  nowEpochMs,
   nowIso,
 } from "./projectHubUtils.ts";
 
@@ -329,6 +333,13 @@ export class ProjectHubService extends Context.Service<
         readonly limit?: number | undefined;
       },
     ) => Effect.Effect<ReadonlyArray<ProjectBoardPost>, ProjectHubStorageError>;
+    readonly listPeers: (
+      projectId: ProjectId,
+      options?: {
+        readonly excludeThreadId?: ThreadId | null | undefined;
+        readonly limit?: number | undefined;
+      },
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardPeer>, ProjectHubStorageError>;
     readonly createTask: (input: {
       readonly projectId: ProjectId;
       readonly channelName?: string | undefined;
@@ -446,6 +457,10 @@ const make = Effect.gen(function* () {
     ProjectCircuitBreakerService.ProjectCircuitBreakerService,
   );
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
+  const threadManagementOpt = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
+  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
@@ -2031,6 +2046,29 @@ const make = Effect.gen(function* () {
     createChannel: board.createChannel,
     createPost: board.post,
     listPosts: board.listPosts,
+    listPeers: Effect.fn("ProjectHubService.listPeers")(function* (projectId, options) {
+      const [config, tasks, nowMs, localEnvironmentId] = yield* Effect.all([
+        configService.get(projectId),
+        board.listTasks(projectId),
+        nowEpochMs,
+        Option.isSome(serverEnvironmentOpt)
+          ? serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
+          : Effect.succeed(null),
+      ]);
+      if (config === null || !config.enabled) {
+        return [];
+      }
+      return yield* listActiveProjectPeers({
+        projectId,
+        config,
+        tasks,
+        nowMs,
+        threadManagement: Option.getOrNull(threadManagementOpt),
+        localEnvironmentId,
+        excludeThreadId: options?.excludeThreadId,
+        limit: options?.limit,
+      });
+    }),
     createTask: board.createTask,
     updateTask: Effect.fn("ProjectHubService.updateTask")(function* (input) {
       return yield* board.updateTask({ ...input, force: input.force ?? true });
@@ -2141,6 +2179,9 @@ export const layerDisabled = Layer.succeed(
     createChannel: disabledFail,
     createPost: disabledFail,
     listPosts: Effect.fn("ProjectHubService.disabled.listPosts")(function* () {
+      return yield* Effect.succeed([]);
+    }),
+    listPeers: Effect.fn("ProjectHubService.disabled.listPeers")(function* () {
       return yield* Effect.succeed([]);
     }),
     createTask: disabledFail,

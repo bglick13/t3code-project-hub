@@ -1,5 +1,6 @@
 import {
   type ModelSelection,
+  type ProjectBoardPeer,
   type ProjectBoardPost,
   type ProjectBoardTask,
   type ProjectId,
@@ -11,10 +12,13 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import { listActiveProjectPeers } from "./projectHubPeers.ts";
+import { nowEpochMs } from "./projectHubUtils.ts";
 
 const CONTEXT_OPEN_TAG = "<t3_project_context>\n";
 const CONTEXT_CLOSE_TAG = "\n</t3_project_context>";
@@ -26,6 +30,10 @@ const MAX_CLAIMED_TASK_DISCUSSION_CHARS = 700;
 const MAX_CLAIMED_TASK_POSTS_PER_TASK = 5;
 const MAX_CLAIMED_TASK_POST_BODY_CHARS = 180;
 const MAX_CLAIMED_TASKS_WITH_POSTS = 3;
+const MAX_SIBLING_WORKERS_CHARS = 520;
+const MAX_SIBLING_WORKERS_ROWS = 5;
+const MAX_SIBLING_LABEL_CHARS = 72;
+const MAX_SIBLING_BRANCH_CHARS = 48;
 const MAX_INSTRUCTIONS_CHARS = 1_200;
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
@@ -276,12 +284,59 @@ export class ProjectContextBuilder extends Context.Service<
   }
 >()("t3/projectHub/ProjectContextBuilder") {}
 
+const buildSiblingWorkersSection = (
+  peers: ReadonlyArray<ProjectBoardPeer>,
+  hasClaimedTask: boolean,
+  maxChars: number,
+): string => {
+  const validRows: string[] = [];
+  let skipped = 0;
+  for (const peer of peers) {
+    const safeThreadId = sanitizeExactRoutingId(peer.threadId);
+    if (safeThreadId === null) {
+      skipped += 1;
+      continue;
+    }
+    const safeEnv =
+      peer.targetEnvironmentId !== null ? sanitizeExactRoutingId(peer.targetEnvironmentId) : null;
+    const safeBranch = peer.linkedBranch
+      ? sanitizeInlineText(peer.linkedBranch, MAX_SIBLING_BRANCH_CHARS)
+      : "";
+    const metaParts: string[] = [];
+    if (safeBranch.length > 0) metaParts.push(`branch: ${safeBranch}`);
+    if (safeEnv !== null) metaParts.push(`env: ${safeEnv}`);
+    const meta = metaParts.length > 0 ? ` [${metaParts.join(", ")}]` : "";
+    if (peer.taskSeq !== null) {
+      const safeTaskTitle =
+        sanitizeInlineText(peer.taskTitle ?? peer.title, MAX_SIBLING_LABEL_CHARS) || "(untitled)";
+      validRows.push(`- #${peer.taskSeq} (\`${safeThreadId}\`): ${safeTaskTitle}${meta}`);
+    } else {
+      const safeTitle = sanitizeInlineText(peer.title, MAX_SIBLING_LABEL_CHARS) || "Worker";
+      validRows.push(`- \`${safeThreadId}\` (${peer.status}): ${safeTitle}${meta}`);
+    }
+  }
+  const shown = validRows.slice(0, MAX_SIBLING_WORKERS_ROWS);
+  const extraOmitted = validRows.length - shown.length + skipped;
+  if (shown.length > 0) {
+    const header =
+      '### Active Sibling Workers\nMessage peers directly via `project_board` (`notify_peer`, `list_peers`, or `post` with `mentions: ["task:#<seq>"]` / `["<threadId>"]`) for shared files, git/rebase heads-up, compute runs, or footguns without waking `@coordinator`:';
+    return appendCompleteRows(header, shown, maxChars, extraOmitted);
+  }
+  if (!hasClaimedTask) return "";
+  const idleGuidance =
+    "### Active Sibling Workers\nNo other active workers right now. Use `project_board` (`list_peers`, `notify_peer`, or `post` with `mentions`) to coordinate directly with sibling workers on shared files, git/rebase heads-up, compute runs, or footguns without waking `@coordinator`.";
+  return idleGuidance.length <= maxChars ? idleGuidance : "";
+};
+
 const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+  const threadManagementOpt = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
 
   const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = Effect.fn(
     "ProjectContextBuilder.buildTurnContext",
@@ -355,10 +410,22 @@ const make = Effect.gen(function* () {
     const remoteTargetedTasks = validRemoteTargetedTasks.slice(0, MAX_REMOTE_TARGETED_TASKS);
     const extraOmittedRemoteCount =
       validRemoteTargetedTasks.length - remoteTargetedTasks.length + skippedRemoteCount;
-    const hubEnvironmentId =
-      remoteTargetedTasks.length > 0 && Option.isSome(serverEnvironmentOpt)
-        ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
-        : null;
+    const hubEnvironmentId = Option.isSome(serverEnvironmentOpt)
+      ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
+      : null;
+
+    const activeSiblingPeers = isCoordinator
+      ? ([] as ReadonlyArray<ProjectBoardPeer>)
+      : yield* listActiveProjectPeers({
+          projectId,
+          config,
+          tasks,
+          nowMs: yield* nowEpochMs,
+          threadManagement: Option.getOrNull(threadManagementOpt),
+          localEnvironmentId: hubEnvironmentId,
+          excludeThreadId: threadId,
+          limit: MAX_SIBLING_WORKERS_ROWS + 4,
+        }).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardPeer>));
 
     // Render Board Summary + Hub Routing FIRST within its reserved budget so long preceding
     // header, goal, memory, or artifact sections can never push it past the 3,800-char cap.
@@ -494,6 +561,22 @@ const make = Effect.gen(function* () {
     const discussionText = buildClaimedTaskDiscussion(claimedTaskDiscussions);
     if (discussionText !== null) {
       pushPrecedingSection(`### Claimed Task Discussion\n${discussionText}`);
+    }
+
+    if (!isCoordinator) {
+      const separatorLen = precedingSections.length > 0 ? 2 : 0;
+      const siblingBudget = Math.min(
+        MAX_SIBLING_WORKERS_CHARS,
+        Math.max(0, remainingBeforeBoard - separatorLen),
+      );
+      const siblingSection = buildSiblingWorkersSection(
+        activeSiblingPeers,
+        claimedByThisThread.length > 0,
+        siblingBudget,
+      );
+      if (siblingSection.length > 0) {
+        pushPrecedingSection(siblingSection);
+      }
     }
 
     if (instructionsFile !== null && instructionsFile.content.trim().length > 0) {
