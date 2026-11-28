@@ -45,29 +45,59 @@ const isIn = <T extends string>(list: ReadonlyArray<T>, value: string): value is
 
 const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(function* (
   projectId: ProjectId | undefined,
+  mode: "read" | "write",
 ) {
   const caller = yield* readCaller();
+  // T3-Mode-Limit narrows a full-access peer link downward; block narrowed peer writes.
+  if (
+    mode === "write" &&
+    caller.scope.client?.linked === true &&
+    (caller.limits.runtimeMode !== "full-access" || caller.limits.interactionMode !== "default")
+  ) {
+    return yield* new OrchestratorMcpFailure({
+      code: "capability_denied",
+      message: `Changing this environment's Project Hub over a linked environment requires full-access/default mode, but this forwarded call is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}.`,
+    });
+  }
   const targetProjectId = yield* resolveProjectId(caller, projectId);
   const hub = yield* ProjectHubService.ProjectHubService;
   const config = yield* hub.getConfig(targetProjectId).pipe(Effect.mapError(mapDomainError));
   if (config === null || !config.enabled) {
-    return yield* invalid(`Project Hub is not enabled for project '${targetProjectId}'.`);
+    const remoteHint =
+      caller.scope.linkedEnvironments !== false && caller.scope.client?.linked !== true
+        ? " For a Project Hub on a linked environment, pass its `environmentId` and `projectId`."
+        : "";
+    return yield* invalid(
+      `Project Hub is not enabled for project '${targetProjectId}'.${remoteHint}`,
+    );
   }
   const threadId = caller.scope.thread?.threadId ?? null;
+  const linkedSender =
+    caller.scope.client?.linked === true ? caller.scope.client.senderThread : undefined;
   const isCoordinator = threadId !== null && config.coordinatorThreadId === threadId;
   const memoryActor: ProjectMemoryActorKind = isCoordinator
     ? "coordinator"
-    : threadId !== null
+    : threadId !== null || linkedSender !== undefined
       ? "worker"
       : "user";
   const boardAuthor: ProjectBoardAuthorKind = isCoordinator
     ? "coordinator"
-    : threadId !== null
+    : threadId !== null || linkedSender !== undefined
       ? "worker"
       : "user";
+  const linkedLabel =
+    linkedSender === undefined
+      ? caller.scope.client?.label
+      : linkedSender.title.trim().length > 0
+        ? caller.scope.client?.label
+          ? `${linkedSender.title} (${caller.scope.client.label})`
+          : linkedSender.title
+        : (caller.scope.client?.label ?? `Remote ${linkedSender.threadId.slice(0, 8)}`);
   const authorLabel = isCoordinator
     ? "Coordinator"
-    : caller.caller?.title || (threadId !== null ? `Thread ${threadId.slice(0, 8)}` : "Client");
+    : caller.caller?.title ||
+      linkedLabel ||
+      (threadId !== null ? `Thread ${threadId.slice(0, 8)}` : "Client");
   return {
     hub,
     projectId: targetProjectId,
@@ -87,7 +117,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     (input) => isIn(PROJECT_MEMORY_READ_ACTIONS, input.action),
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { hub, projectId } = yield* resolveCallerProject(input.projectId);
+        const { hub, projectId } = yield* resolveCallerProject(input.projectId, "read");
         if (input.action === "list") {
           return { files: yield* hub.memory.list(projectId).pipe(Effect.mapError(mapDomainError)) };
         }
@@ -117,6 +147,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
         Effect.gen(function* () {
           const { hub, projectId, threadId, memoryActor } = yield* resolveCallerProject(
             input.projectId,
+            "write",
           );
           const relPath = yield* required(input.relPath, "relPath");
           if (input.action === "append") {
@@ -176,7 +207,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     (input) => isIn(PROJECT_ARTIFACT_READ_ACTIONS, input.action),
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { hub, projectId } = yield* resolveCallerProject(input.projectId);
+        const { hub, projectId } = yield* resolveCallerProject(input.projectId, "read");
         if (input.action === "list") {
           return {
             artifacts: yield* hub.artifacts
@@ -213,7 +244,10 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     McpToolAccess.writes(
       (input) =>
         Effect.gen(function* () {
-          const { hub, projectId, threadId } = yield* resolveCallerProject(input.projectId);
+          const { hub, projectId, threadId } = yield* resolveCallerProject(
+            input.projectId,
+            "write",
+          );
           if (input.action === "pin") {
             const artifactId = yield* required(
               input.artifactId ?? input.artifactIdOrSlug,
@@ -268,7 +302,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     (input) => isIn(PROJECT_BOARD_READ_ACTIONS, input.action),
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { hub, projectId } = yield* resolveCallerProject(input.projectId);
+        const { hub, projectId } = yield* resolveCallerProject(input.projectId, "read");
         if (input.action === "channels") {
           return {
             channels: yield* hub.board
@@ -308,7 +342,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
       (input) =>
         Effect.gen(function* () {
           const { hub, projectId, threadId, boardAuthor, authorLabel, isCoordinator } =
-            yield* resolveCallerProject(input.projectId);
+            yield* resolveCallerProject(input.projectId, "write");
           if (input.action === "create_channel") {
             const name = yield* required(input.name, "name");
             return {
@@ -353,6 +387,9 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.priority === undefined ? {} : { priority: input.priority }),
                   ...(input.labels === undefined ? {} : { labels: input.labels }),
                   ...(input.dependsOn === undefined ? {} : { dependsOn: input.dependsOn }),
+                  ...(input.targetEnvironmentId === undefined
+                    ? {}
+                    : { targetEnvironmentId: input.targetEnvironmentId }),
                   createdByThreadId: threadId,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
@@ -412,6 +449,9 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.labels === undefined ? {} : { labels: input.labels }),
                   ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
                   ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
+                  ...(input.targetEnvironmentId === undefined
+                    ? {}
+                    : { targetEnvironmentId: input.targetEnvironmentId }),
                   ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
                 })
                 .pipe(Effect.mapError(mapDomainError)),
@@ -464,7 +504,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     (input) => isIn(PROJECT_HUB_READ_ACTIONS, input.action),
     McpToolAccess.reads((input) =>
       Effect.gen(function* () {
-        const { hub, projectId, config } = yield* resolveCallerProject(input.projectId);
+        const { hub, projectId, config } = yield* resolveCallerProject(input.projectId, "read");
         if (input.action === "list_timers") {
           return {
             timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
@@ -491,7 +531,10 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     McpToolAccess.writes(
       (input) =>
         Effect.gen(function* () {
-          const { hub, projectId, threadId } = yield* resolveCallerProject(input.projectId);
+          const { hub, projectId, threadId } = yield* resolveCallerProject(
+            input.projectId,
+            "write",
+          );
           if (input.action === "schedule_timer") {
             const kind = input.kind ?? "followup";
             const title = yield* required(input.title, "title");

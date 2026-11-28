@@ -2,7 +2,9 @@ import { type ModelSelection, type ProjectId, type ThreadId } from "@t3tools/con
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -79,6 +81,7 @@ const make = Effect.gen(function* () {
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
+  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
 
   const buildTurnContext: ProjectContextBuilder["Service"]["buildTurnContext"] = Effect.fn(
     "ProjectContextBuilder.buildTurnContext",
@@ -175,11 +178,41 @@ const make = Effect.gen(function* () {
       );
     }
 
+    const remoteTargetedTasks = isCoordinator
+      ? tasks
+          .filter(
+            (task) =>
+              task.targetEnvironmentId != null &&
+              (task.status === "ready" || task.status === "claimed" || task.status === "blocked"),
+          )
+          .slice(0, 6)
+      : [];
+    const hubEnvironmentId =
+      remoteTargetedTasks.length > 0 && Option.isSome(serverEnvironmentOpt)
+        ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
+        : null;
+
     sections.push(
       `### Project Board Summary\nReady: ${readyCount} | Claimed: ${claimedCount} | Blocked: ${blockedCount}${
         claimedByThisThread.length > 0
           ? `\nYour active claimed tasks:\n${claimedByThisThread
-              .map((task) => `- #${task.seq} (${task.id}): ${task.title}`)
+              .map(
+                (task) =>
+                  `- #${task.seq} (${task.id})${
+                    task.targetEnvironmentId != null ? ` [env: ${task.targetEnvironmentId}]` : ""
+                  }: ${task.title}`,
+              )
+              .join("\n")}`
+          : ""
+      }${
+        remoteTargetedTasks.length > 0
+          ? `\nRemote-targeted tasks (delegate with \`target.environmentId\`; pass Hub \`projectId: ${projectId}\`${
+              hubEnvironmentId !== null ? ` and \`environmentId: ${hubEnvironmentId}\`` : ""
+            } so workers access this Hub):\n${remoteTargetedTasks
+              .map(
+                (task) =>
+                  `- #${task.seq} (${task.id}) [${task.status} → ${task.targetEnvironmentId}]: ${task.title}`,
+              )
               .join("\n")}`
           : ""
       }`,

@@ -1,7 +1,7 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -11,6 +11,7 @@ import * as Path from "effect/Path";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
 
+import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 
@@ -173,6 +174,48 @@ it.effect(
             )
           `;
             yield* sql`
+            CREATE TABLE hub_channels (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+              name TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              created_at TEXT NOT NULL,
+              UNIQUE (project_id, name)
+            )
+          `;
+            yield* sql`
+            CREATE TABLE hub_tasks (
+              id TEXT PRIMARY KEY,
+              project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+              channel_id TEXT NOT NULL REFERENCES hub_channels(id) ON DELETE CASCADE,
+              seq INTEGER NOT NULL,
+              title TEXT NOT NULL,
+              description TEXT NOT NULL DEFAULT '',
+              status TEXT NOT NULL,
+              priority INTEGER NOT NULL DEFAULT 50,
+              labels_json TEXT NOT NULL DEFAULT '[]',
+              claimed_by_thread_id TEXT,
+              lease_token TEXT,
+              lease_expires_at TEXT,
+              result_summary TEXT,
+              result_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+              linked_pr_url TEXT,
+              linked_branch TEXT,
+              created_by_thread_id TEXT,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL,
+              completed_at TEXT,
+              UNIQUE (project_id, seq)
+            )
+          `;
+            yield* sql`
+            CREATE TABLE hub_task_deps (
+              task_id TEXT NOT NULL REFERENCES hub_tasks(id) ON DELETE CASCADE,
+              depends_on_task_id TEXT NOT NULL REFERENCES hub_tasks(id) ON DELETE CASCADE,
+              PRIMARY KEY (task_id, depends_on_task_id)
+            )
+          `;
+            yield* sql`
             INSERT INTO hub_schema_migrations (version, name, applied_at)
             VALUES (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z')
           `;
@@ -201,25 +244,41 @@ it.effect(
               '2026-01-01T00:00:00.000Z'
             )
           `;
+            yield* sql`
+            INSERT INTO hub_channels (id, project_id, name, description, created_at)
+            VALUES ('chan-v1', 'proj-v1', 'tasks', 'Tasks', '2026-01-01T00:00:00.000Z')
+          `;
+            yield* sql`
+            INSERT INTO hub_tasks (
+              id, project_id, channel_id, seq, title, description, status, priority,
+              labels_json, result_artifact_ids_json, created_at, updated_at
+            ) VALUES (
+              'task-v1', 'proj-v1', 'chan-v1', 1, 'Legacy v1 task', '', 'ready', 50,
+              '[]', '[]', '2026-01-01T00:00:00.000Z', '2026-01-01T00:00:00.000Z'
+            )
+          `;
           }),
         );
 
-        // Reopen via ProjectHubDb.layerAtDir and verify migration v2 runs and config round-trips.
-        const upgradedLayer = ProjectHubConfigService.layer.pipe(
+        // Reopen via ProjectHubDb.layerAtDir and verify migrations v2 and v6 run cleanly.
+        const upgradedLayer = ProjectBoardService.layer.pipe(
+          Layer.provideMerge(ProjectHubConfigService.layer),
           Layer.provideMerge(ProjectHubDb.layerAtDir(rootDir)),
         );
 
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
           const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const boardService = yield* ProjectBoardService.ProjectBoardService;
 
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4, 5]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4, 5, 6]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("004_OutboxAttentionEngine");
           expect(migrations[3]?.name).toBe("005_CoordinatorRotationConfig");
+          expect(migrations[4]?.name).toBe("006_BoardTaskTargetEnvironment");
 
           const columns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_projects)
@@ -233,7 +292,22 @@ it.effect(
           expect(outboxColumns.some((col) => col.name === "deliver_after")).toBe(true);
           expect(outboxColumns.some((col) => col.name === "digest_batch_id")).toBe(true);
 
+          const taskColumns = yield* db.sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_tasks)
+        `;
+          expect(taskColumns.some((col) => col.name === "target_environment_id")).toBe(true);
+
           const legacyProjectId = ProjectId.make("proj-v1");
+          const legacyTask = yield* boardService.getTask(legacyProjectId, "task-v1");
+          expect(legacyTask.targetEnvironmentId).toBeNull();
+
+          const devboxEnv = EnvironmentId.make("env-devbox");
+          const updatedLegacyTask = yield* boardService.updateTask({
+            projectId: legacyProjectId,
+            taskId: "task-v1",
+            targetEnvironmentId: devboxEnv,
+          });
+          expect(updatedLegacyTask.targetEnvironmentId).toBe(devboxEnv);
           const legacyConfig = yield* configService.get(legacyProjectId);
           expect(legacyConfig).not.toBeNull();
           expect(legacyConfig?.goal).toBe("Legacy v1 goal");
@@ -300,6 +374,177 @@ it.effect(
               model: "gpt-6.2-sol",
             },
           });
+        }).pipe(Effect.provide(upgradedLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "upgrades a v2 database to v6 idempotently even when target_environment_id already exists",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-v2-v6-upgrade-",
+        });
+        const dbPath = path.join(rootDir, "project-hub.sqlite");
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const sqlCtx = yield* Layer.build(
+              NodeSqliteClient.layer({
+                filename: dbPath,
+                readerWorker: false,
+                writerWorker: false,
+              }),
+            );
+            const sql = Context.get(sqlCtx, SqlClient.SqlClient);
+            yield* sql`
+              CREATE TABLE hub_schema_migrations (
+                version INTEGER PRIMARY KEY,
+                name TEXT NOT NULL,
+                applied_at TEXT NOT NULL
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_projects (
+                project_id TEXT PRIMARY KEY,
+                enabled INTEGER NOT NULL DEFAULT 1,
+                goal TEXT NOT NULL DEFAULT '',
+                coordinator_thread_id TEXT,
+                coordinator_model_json TEXT,
+                worker_model_preferences_json TEXT,
+                attention_policy_json TEXT NOT NULL,
+                dream_config_json TEXT NOT NULL,
+                inbox_coalesce_ms INTEGER NOT NULL DEFAULT 5000,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_outbox_messages (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                level TEXT NOT NULL,
+                title TEXT NOT NULL,
+                body TEXT NOT NULL,
+                dedupe_key TEXT,
+                source_run_id TEXT,
+                related_task_id TEXT,
+                related_artifact_id TEXT,
+                status TEXT NOT NULL,
+                created_at TEXT NOT NULL,
+                delivered_at TEXT,
+                read_at TEXT
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_channels (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                name TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                created_at TEXT NOT NULL,
+                UNIQUE (project_id, name)
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_tasks (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                channel_id TEXT NOT NULL REFERENCES hub_channels(id) ON DELETE CASCADE,
+                seq INTEGER NOT NULL,
+                title TEXT NOT NULL,
+                description TEXT NOT NULL DEFAULT '',
+                status TEXT NOT NULL,
+                priority INTEGER NOT NULL DEFAULT 50,
+                labels_json TEXT NOT NULL DEFAULT '[]',
+                claimed_by_thread_id TEXT,
+                lease_token TEXT,
+                lease_expires_at TEXT,
+                result_summary TEXT,
+                result_artifact_ids_json TEXT NOT NULL DEFAULT '[]',
+                linked_pr_url TEXT,
+                linked_branch TEXT,
+                target_environment_id TEXT,
+                created_by_thread_id TEXT,
+                created_at TEXT NOT NULL,
+                updated_at TEXT NOT NULL,
+                completed_at TEXT,
+                UNIQUE (project_id, seq)
+              )
+            `;
+            yield* sql`
+              CREATE TABLE hub_task_deps (
+                task_id TEXT NOT NULL REFERENCES hub_tasks(id) ON DELETE CASCADE,
+                depends_on_task_id TEXT NOT NULL REFERENCES hub_tasks(id) ON DELETE CASCADE,
+                PRIMARY KEY (task_id, depends_on_task_id)
+              )
+            `;
+            yield* sql`
+              INSERT INTO hub_schema_migrations (version, name, applied_at)
+              VALUES
+                (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z'),
+                (2, '002_WorkerModelPreferences', '2026-01-02T00:00:00.000Z')
+            `;
+            yield* sql`
+              INSERT INTO hub_projects (
+                project_id, enabled, goal, attention_policy_json, dream_config_json, created_at, updated_at
+              ) VALUES (
+                'proj-v2', 1, 'v2 goal',
+                '{"mode":"balanced","digestIntervalMinutes":60}',
+                '{"enabled":false,"modelSelection":null,"idleMinutes":30,"minEvents":5,"lastDreamAt":null}',
+                '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z'
+              )
+            `;
+            yield* sql`
+              INSERT INTO hub_channels (id, project_id, name, description, created_at)
+              VALUES ('chan-v2', 'proj-v2', 'tasks', 'Tasks', '2026-01-02T00:00:00.000Z')
+            `;
+            yield* sql`
+              INSERT INTO hub_tasks (
+                id, project_id, channel_id, seq, title, status, priority,
+                labels_json, result_artifact_ids_json, target_environment_id, created_at, updated_at
+              ) VALUES (
+                'task-v2', 'proj-v2', 'chan-v2', 1, 'Pre-existing column task', 'ready', 50,
+                '[]', '[]', 'env-devbox', '2026-01-02T00:00:00.000Z', '2026-01-02T00:00:00.000Z'
+              )
+            `;
+          }),
+        );
+
+        const upgradedLayer = ProjectBoardService.layer.pipe(
+          Layer.provideMerge(ProjectHubConfigService.layer),
+          Layer.provideMerge(ProjectHubDb.layerAtDir(rootDir)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+
+          const migrations = yield* db.sql<{ readonly version: number }>`
+            SELECT version FROM hub_schema_migrations ORDER BY version ASC
+          `;
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4, 5, 6]);
+
+          const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
+          expect(existing.targetEnvironmentId).toBe(EnvironmentId.make("env-devbox"));
+
+          const created = yield* board.createTask({
+            projectId: ProjectId.make("proj-v2"),
+            title: "Target remote build",
+            targetEnvironmentId: EnvironmentId.make("env-linux-box"),
+          });
+          expect(created.targetEnvironmentId).toBe(EnvironmentId.make("env-linux-box"));
+
+          const cleared = yield* board.updateTask({
+            projectId: ProjectId.make("proj-v2"),
+            taskId: created.id,
+            targetEnvironmentId: null,
+          });
+          expect(cleared.targetEnvironmentId).toBeNull();
         }).pipe(Effect.provide(upgradedLayer));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),

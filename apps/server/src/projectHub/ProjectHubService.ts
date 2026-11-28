@@ -1,5 +1,6 @@
 import {
   CommandId,
+  type EnvironmentId,
   type ModelSelection,
   type ProjectArtifactContent,
   type ProjectArtifactKind,
@@ -198,6 +199,7 @@ export class ProjectHubService extends Context.Service<
       readonly priority?: number | undefined;
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly dependsOn?: ReadonlyArray<string> | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
     readonly updateTask: (input: {
@@ -210,6 +212,7 @@ export class ProjectHubService extends Context.Service<
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
     readonly claimTask: (input: {
       readonly projectId: ProjectId;

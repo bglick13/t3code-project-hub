@@ -1,5 +1,7 @@
 import {
+  EnvironmentId,
   NonNegativeInt,
+  OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
   PositiveInt,
   ProjectArtifactContent,
@@ -53,6 +55,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
   description:
     "Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md), search (query), history (relPath), write (relPath, content, expectedRevision?, summary?, pinned?, reason?), append (relPath, text, reason?), revert (relPath, targetRevision, reason?).",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([...PROJECT_MEMORY_READ_ACTIONS, "write", "append", "revert"]),
     projectId: Schema.optional(ProjectId),
     relPath: Schema.optional(TrimmedNonEmptyString),
@@ -84,6 +87,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   description:
     "Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content, summary?, tags?, pinned?, changeNote?), pin (artifactId, pinned), archive (artifactId, archived).",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([...PROJECT_ARTIFACT_READ_ACTIONS, "publish", "pin", "archive"]),
     projectId: Schema.optional(ProjectId),
     artifactIdOrSlug: Schema.optional(TrimmedNonEmptyString),
@@ -120,6 +124,7 @@ const ProjectBoardTool = Tool.make("project_board", {
   description:
     "Project Hub coordination board (channels, posts, task DAGs, claims & leases). Actions: channels, create_channel, post, read_channel, create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       ...PROJECT_BOARD_READ_ACTIONS,
       "create_channel",
@@ -150,6 +155,7 @@ const ProjectBoardTool = Tool.make("project_board", {
     resultArtifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
     linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
     linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+    targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
     blocked: Schema.optional(Schema.Boolean),
     body: Schema.optional(TrimmedNonEmptyString),
     kind: Schema.optional(ProjectBoardPostKind),
@@ -179,6 +185,7 @@ const ProjectHubControlTool = Tool.make("project_hub", {
   description:
     "Project Hub coordinator & always-on controls. Actions: status, list_timers, list_outbox, schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?).",
   parameters: Schema.Struct({
+    environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       ...PROJECT_HUB_READ_ACTIONS,
       "schedule_timer",

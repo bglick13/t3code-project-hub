@@ -1,4 +1,5 @@
 import {
+  type EnvironmentId,
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
   type ProjectBoardClaimResult,
@@ -97,6 +98,7 @@ interface TaskRow {
   readonly result_artifact_ids_json: string;
   readonly linked_pr_url: string | null;
   readonly linked_branch: string | null;
+  readonly target_environment_id: string | null;
   readonly created_by_thread_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -143,6 +145,7 @@ const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoar
   resultArtifactIds: decodeJson<ReadonlyArray<string>>(row.result_artifact_ids_json),
   linkedPrUrl: row.linked_pr_url,
   linkedBranch: row.linked_branch,
+  targetEnvironmentId: (row.target_environment_id ?? null) as EnvironmentId | null,
   createdByThreadId: row.created_by_thread_id as ThreadId | null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -226,6 +229,7 @@ export class ProjectBoardService extends Context.Service<
       readonly priority?: number | undefined;
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly dependsOn?: ReadonlyArray<string> | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
@@ -253,6 +257,7 @@ export class ProjectBoardService extends Context.Service<
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
+      readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly leaseToken?: string | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
@@ -682,6 +687,7 @@ const make = Effect.gen(function* () {
     const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
     const labels = Array.from(new Set((input.labels ?? []).map((l) => l.trim()).filter(Boolean)));
     const description = input.description ?? "";
+    const targetEnvironmentId = input.targetEnvironmentId ?? null;
     const createdByThreadId = input.createdByThreadId ?? null;
 
     const seq = yield* db.sql
@@ -704,6 +710,7 @@ const make = Effect.gen(function* () {
               status,
               priority,
               labels_json,
+              target_environment_id,
               created_by_thread_id,
               created_at,
               updated_at
@@ -717,6 +724,7 @@ const make = Effect.gen(function* () {
               ${status},
               ${priority},
               ${encodeJson(labels)},
+              ${targetEnvironmentId},
               ${createdByThreadId},
               ${now},
               ${now}
@@ -754,6 +762,7 @@ const make = Effect.gen(function* () {
       resultArtifactIds: [],
       linkedPrUrl: null,
       linkedBranch: null,
+      targetEnvironmentId,
       createdByThreadId,
       createdAt: now,
       updatedAt: now,
@@ -818,6 +827,10 @@ const make = Effect.gen(function* () {
       input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
     const nextLinkedBranch =
       input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
+    const nextTargetEnvironmentId =
+      input.targetEnvironmentId !== undefined
+        ? input.targetEnvironmentId
+        : existing.target_environment_id;
     const clearLease = nextStatus !== "claimed";
     const currentIso = isoFromEpochMs(nowMs);
 
@@ -830,6 +843,7 @@ const make = Effect.gen(function* () {
         labels_json = ${encodeJson(nextLabels)},
         linked_pr_url = ${nextLinkedPrUrl},
         linked_branch = ${nextLinkedBranch},
+        target_environment_id = ${nextTargetEnvironmentId},
         claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
         lease_token = ${clearLease ? null : existing.lease_token},
         lease_expires_at = ${clearLease ? null : existing.lease_expires_at},

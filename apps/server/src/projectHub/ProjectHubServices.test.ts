@@ -1,6 +1,6 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ProviderInstanceId, RunId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -334,6 +334,38 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
         threadId: ThreadId.make("thread-worker-other"),
       });
       expect(workerCtx).not.toContain("### Preferred Worker Models");
+
+      // Remote-targeted Board tasks surface targetEnvironmentId in Coordinator context.
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const devboxEnv = EnvironmentId.make("env-devbox-1");
+      const remoteTask = yield* board.createTask({
+        projectId,
+        title: "Run Linux build on devbox",
+        targetEnvironmentId: devboxEnv,
+      });
+      expect(remoteTask.targetEnvironmentId).toBe(devboxEnv);
+
+      const remoteCoordinatorCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: coordinatorThreadId,
+      });
+      expect(remoteCoordinatorCtx).toContain("Remote-targeted tasks");
+      expect(remoteCoordinatorCtx).toContain(`→ ${devboxEnv}`);
+      expect(remoteCoordinatorCtx).toContain(`projectId: ${projectId}`);
+      expect(remoteCoordinatorCtx).toContain("Run Linux build on devbox");
+
+      const remoteWorkerCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: ThreadId.make("thread-worker-other"),
+      });
+      expect(remoteWorkerCtx).not.toContain("Remote-targeted tasks");
+
+      const clearedTask = yield* board.updateTask({
+        projectId,
+        taskId: remoteTask.id,
+        targetEnvironmentId: null,
+      });
+      expect(clearedTask.targetEnvironmentId).toBeNull();
 
       // A huge project goal or oversized option must never drop or truncate target JSON.
       yield* config.updateExisting({
