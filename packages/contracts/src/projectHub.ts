@@ -1,0 +1,602 @@
+import * as Schema from "effect/Schema";
+
+import {
+  IsoDateTime,
+  NonNegativeInt,
+  PositiveInt,
+  ProjectId,
+  RunId,
+  ThreadId,
+  TrimmedNonEmptyString,
+} from "./baseSchemas.ts";
+import { ModelSelection } from "./modelSelection.ts";
+
+export const ProjectHubAttentionMode = Schema.Literals(["quiet", "balanced", "active"]);
+export type ProjectHubAttentionMode = typeof ProjectHubAttentionMode.Type;
+
+export const ProjectHubAttentionPolicy = Schema.Struct({
+  mode: ProjectHubAttentionMode,
+  digestIntervalMinutes: PositiveInt,
+});
+export type ProjectHubAttentionPolicy = typeof ProjectHubAttentionPolicy.Type;
+
+export const ProjectHubDreamConfig = Schema.Struct({
+  enabled: Schema.Boolean,
+  modelSelection: Schema.NullOr(ModelSelection),
+  idleMinutes: PositiveInt,
+  minEvents: PositiveInt,
+  lastDreamAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubDreamConfig = typeof ProjectHubDreamConfig.Type;
+
+export const ProjectHubConfig = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.Boolean,
+  goal: Schema.String,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  coordinatorModelSelection: Schema.NullOr(ModelSelection),
+  attentionPolicy: ProjectHubAttentionPolicy,
+  dreamConfig: ProjectHubDreamConfig,
+  inboxCoalesceMs: NonNegativeInt,
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ProjectHubConfig = typeof ProjectHubConfig.Type;
+
+export const ProjectHubSummary = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.Boolean,
+  goal: Schema.String,
+  coordinatorThreadId: Schema.NullOr(ThreadId),
+  unreadOutboxCount: NonNegativeInt,
+  readyTaskCount: NonNegativeInt,
+  claimedTaskCount: NonNegativeInt,
+  blockedTaskCount: NonNegativeInt,
+  pendingInboxCount: NonNegativeInt,
+});
+export type ProjectHubSummary = typeof ProjectHubSummary.Type;
+
+export const ProjectMemoryActorKind = Schema.Literals([
+  "user",
+  "coordinator",
+  "worker",
+  "dream",
+  "system",
+]);
+export type ProjectMemoryActorKind = typeof ProjectMemoryActorKind.Type;
+
+export const ProjectMemoryFileMeta = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  revision: PositiveInt,
+  sha256: Schema.String,
+  byteSize: NonNegativeInt,
+  summary: Schema.String,
+  pinned: Schema.Boolean,
+  updatedByThreadId: Schema.NullOr(ThreadId),
+  updatedByActor: ProjectMemoryActorKind,
+  updatedAt: IsoDateTime,
+});
+export type ProjectMemoryFileMeta = typeof ProjectMemoryFileMeta.Type;
+
+export const ProjectMemoryFile = Schema.Struct({
+  ...ProjectMemoryFileMeta.fields,
+  content: Schema.String,
+});
+export type ProjectMemoryFile = typeof ProjectMemoryFile.Type;
+
+export const ProjectMemoryRevision = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  revision: PositiveInt,
+  content: Schema.String,
+  reason: Schema.String,
+  actorThreadId: Schema.NullOr(ThreadId),
+  actorKind: ProjectMemoryActorKind,
+  createdAt: IsoDateTime,
+});
+export type ProjectMemoryRevision = typeof ProjectMemoryRevision.Type;
+
+export const ProjectMemorySearchHit = Schema.Struct({
+  relPath: TrimmedNonEmptyString,
+  snippet: Schema.String,
+  revision: PositiveInt,
+  updatedAt: IsoDateTime,
+});
+export type ProjectMemorySearchHit = typeof ProjectMemorySearchHit.Type;
+
+export const ProjectArtifactKind = Schema.Literals([
+  "markdown",
+  "html",
+  "json",
+  "code_ref",
+  "image",
+  "file_ref",
+]);
+export type ProjectArtifactKind = typeof ProjectArtifactKind.Type;
+
+export const ProjectArtifactMeta = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: ProjectArtifactKind,
+  mimeType: TrimmedNonEmptyString,
+  summary: Schema.String,
+  tags: Schema.Array(TrimmedNonEmptyString),
+  pinned: Schema.Boolean,
+  currentVersion: PositiveInt,
+  sourceThreadId: Schema.NullOr(ThreadId),
+  sourceRunId: Schema.NullOr(RunId),
+  sourcePath: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  archivedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectArtifactMeta = typeof ProjectArtifactMeta.Type;
+
+export const ProjectArtifactVersion = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  artifactId: TrimmedNonEmptyString,
+  version: PositiveInt,
+  sha256: Schema.String,
+  byteSize: NonNegativeInt,
+  changeNote: Schema.String,
+  createdByThreadId: Schema.NullOr(ThreadId),
+  createdByRunId: Schema.NullOr(RunId),
+  createdAt: IsoDateTime,
+});
+export type ProjectArtifactVersion = typeof ProjectArtifactVersion.Type;
+
+export const ProjectArtifactContent = Schema.Struct({
+  artifact: ProjectArtifactMeta,
+  version: ProjectArtifactVersion,
+  content: Schema.String,
+});
+export type ProjectArtifactContent = typeof ProjectArtifactContent.Type;
+
+export const ProjectBoardChannel = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  name: TrimmedNonEmptyString,
+  description: Schema.String,
+  createdAt: IsoDateTime,
+});
+export type ProjectBoardChannel = typeof ProjectBoardChannel.Type;
+
+export const ProjectBoardTaskStatus = Schema.Literals([
+  "waiting",
+  "ready",
+  "claimed",
+  "blocked",
+  "completed",
+  "failed",
+  "canceled",
+]);
+export type ProjectBoardTaskStatus = typeof ProjectBoardTaskStatus.Type;
+
+export const ProjectBoardTask = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  channelId: TrimmedNonEmptyString,
+  seq: PositiveInt,
+  title: TrimmedNonEmptyString,
+  description: Schema.String,
+  status: ProjectBoardTaskStatus,
+  priority: NonNegativeInt,
+  labels: Schema.Array(TrimmedNonEmptyString),
+  dependsOn: Schema.Array(TrimmedNonEmptyString),
+  claimedByThreadId: Schema.NullOr(ThreadId),
+  leaseExpiresAt: Schema.NullOr(IsoDateTime),
+  resultSummary: Schema.NullOr(Schema.String),
+  resultArtifactIds: Schema.Array(TrimmedNonEmptyString),
+  linkedPrUrl: Schema.NullOr(Schema.String),
+  linkedBranch: Schema.NullOr(Schema.String),
+  createdByThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectBoardTask = typeof ProjectBoardTask.Type;
+
+export const ProjectBoardClaimResult = Schema.Struct({
+  task: ProjectBoardTask,
+  leaseToken: TrimmedNonEmptyString,
+  leaseExpiresAt: IsoDateTime,
+});
+export type ProjectBoardClaimResult = typeof ProjectBoardClaimResult.Type;
+
+export const ProjectBoardPostKind = Schema.Literals([
+  "note",
+  "status",
+  "decision",
+  "handoff",
+  "question",
+  "review",
+  "system_event",
+]);
+export type ProjectBoardPostKind = typeof ProjectBoardPostKind.Type;
+
+export const ProjectBoardAuthorKind = Schema.Literals(["user", "coordinator", "worker", "system"]);
+export type ProjectBoardAuthorKind = typeof ProjectBoardAuthorKind.Type;
+
+export const ProjectBoardPost = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  channelId: TrimmedNonEmptyString,
+  taskId: Schema.NullOr(TrimmedNonEmptyString),
+  authorKind: ProjectBoardAuthorKind,
+  authorThreadId: Schema.NullOr(ThreadId),
+  authorLabel: TrimmedNonEmptyString,
+  kind: ProjectBoardPostKind,
+  body: Schema.String,
+  artifactIds: Schema.Array(TrimmedNonEmptyString),
+  mentions: Schema.Array(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+});
+export type ProjectBoardPost = typeof ProjectBoardPost.Type;
+
+export const ProjectInboxEventKind = Schema.Literals([
+  "user_message",
+  "thread_completed",
+  "thread_failed",
+  "task_ready",
+  "task_completed",
+  "task_failed",
+  "task_blocked",
+  "lease_expired",
+  "board_mention",
+  "timer_fired",
+  "artifact_published",
+  "webhook_received",
+  "dream_completed",
+  "manual_wake",
+]);
+export type ProjectInboxEventKind = typeof ProjectInboxEventKind.Type;
+
+export const ProjectInboxEventSourceType = Schema.Literals([
+  "user",
+  "thread",
+  "board",
+  "timer",
+  "webhook",
+  "system",
+]);
+export type ProjectInboxEventSourceType = typeof ProjectInboxEventSourceType.Type;
+
+export const ProjectInboxEventStatus = Schema.Literals([
+  "pending",
+  "processing",
+  "completed",
+  "failed",
+  "superseded",
+]);
+export type ProjectInboxEventStatus = typeof ProjectInboxEventStatus.Type;
+
+export const ProjectInboxEvent = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  kind: ProjectInboxEventKind,
+  sourceType: ProjectInboxEventSourceType,
+  sourceId: Schema.NullOr(Schema.String),
+  dedupeKey: Schema.NullOr(Schema.String),
+  priority: NonNegativeInt,
+  payload: Schema.Json,
+  status: ProjectInboxEventStatus,
+  coalescedIntoBatchId: Schema.NullOr(Schema.String),
+  coordinatorRunId: Schema.NullOr(RunId),
+  createdAt: IsoDateTime,
+  processedAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectInboxEvent = typeof ProjectInboxEvent.Type;
+
+export const ProjectHubTimerKind = Schema.Literals(["followup", "interval", "fixed_time", "dream"]);
+export type ProjectHubTimerKind = typeof ProjectHubTimerKind.Type;
+
+export const ProjectHubTimerSchedule = Schema.Union([
+  Schema.Struct({
+    type: Schema.Literal("once"),
+    runAt: IsoDateTime,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("interval"),
+    everyMs: PositiveInt,
+  }),
+  Schema.Struct({
+    type: Schema.Literal("fixed_time"),
+    timeOfDay: TrimmedNonEmptyString,
+    weekdays: Schema.optional(Schema.Array(Schema.Int)),
+  }),
+]);
+export type ProjectHubTimerSchedule = typeof ProjectHubTimerSchedule.Type;
+
+export const ProjectHubTimer = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  kind: ProjectHubTimerKind,
+  title: TrimmedNonEmptyString,
+  promptHint: Schema.String,
+  schedule: ProjectHubTimerSchedule,
+  cancelOnEventKey: Schema.NullOr(Schema.String),
+  enabled: Schema.Boolean,
+  nextFireAt: Schema.NullOr(IsoDateTime),
+  lastFiredAt: Schema.NullOr(IsoDateTime),
+  createdByThreadId: Schema.NullOr(ThreadId),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ProjectHubTimer = typeof ProjectHubTimer.Type;
+
+export const ProjectOutboxLevel = Schema.Literals(["silent", "digest", "attention", "urgent"]);
+export type ProjectOutboxLevel = typeof ProjectOutboxLevel.Type;
+
+export const ProjectOutboxStatus = Schema.Literals([
+  "pending",
+  "delivered",
+  "read",
+  "dismissed",
+  "suppressed",
+]);
+export type ProjectOutboxStatus = typeof ProjectOutboxStatus.Type;
+
+export const ProjectOutboxMessage = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  level: ProjectOutboxLevel,
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  dedupeKey: Schema.NullOr(Schema.String),
+  sourceRunId: Schema.NullOr(RunId),
+  relatedTaskId: Schema.NullOr(Schema.String),
+  relatedArtifactId: Schema.NullOr(Schema.String),
+  status: ProjectOutboxStatus,
+  createdAt: IsoDateTime,
+  deliveredAt: Schema.NullOr(IsoDateTime),
+  readAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectOutboxMessage = typeof ProjectOutboxMessage.Type;
+
+export const ProjectHubSnapshot = Schema.Struct({
+  projectId: ProjectId,
+  config: Schema.NullOr(ProjectHubConfig),
+  channels: Schema.Array(ProjectBoardChannel),
+  tasks: Schema.Array(ProjectBoardTask),
+  recentPosts: Schema.Array(ProjectBoardPost),
+  memoryFiles: Schema.Array(ProjectMemoryFileMeta),
+  artifacts: Schema.Array(ProjectArtifactMeta),
+  timers: Schema.Array(ProjectHubTimer),
+  outbox: Schema.Array(ProjectOutboxMessage),
+  recentInbox: Schema.Array(ProjectInboxEvent),
+  revision: NonNegativeInt,
+});
+export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
+
+export const ProjectHubSubscribeInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubSubscribeInput = typeof ProjectHubSubscribeInput.Type;
+
+export const ProjectHubSummariesSubscribeInput = Schema.Struct({});
+export type ProjectHubSummariesSubscribeInput = typeof ProjectHubSummariesSubscribeInput.Type;
+
+export const ProjectHubSummariesSnapshot = Schema.Struct({
+  summaries: Schema.Array(ProjectHubSummary),
+});
+export type ProjectHubSummariesSnapshot = typeof ProjectHubSummariesSnapshot.Type;
+
+export const ProjectHubEnableInput = Schema.Struct({
+  projectId: ProjectId,
+  goal: Schema.optional(Schema.String),
+  coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  createCoordinatorThread: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
+
+export const ProjectHubUpdateConfigInput = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.optional(Schema.Boolean),
+  goal: Schema.optional(Schema.String),
+  coordinatorThreadId: Schema.optional(Schema.NullOr(ThreadId)),
+  coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  attentionPolicy: Schema.optional(ProjectHubAttentionPolicy),
+  dreamConfig: Schema.optional(ProjectHubDreamConfig),
+  inboxCoalesceMs: Schema.optional(NonNegativeInt),
+});
+export type ProjectHubUpdateConfigInput = typeof ProjectHubUpdateConfigInput.Type;
+
+export const ProjectHubWakeInput = Schema.Struct({
+  projectId: ProjectId,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubWakeInput = typeof ProjectHubWakeInput.Type;
+
+export const ProjectHubMemoryReadInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+});
+export type ProjectHubMemoryReadInput = typeof ProjectHubMemoryReadInput.Type;
+
+export const ProjectHubMemoryWriteInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  content: Schema.String,
+  summary: Schema.optional(Schema.String),
+  pinned: Schema.optional(Schema.Boolean),
+  expectedRevision: Schema.optional(PositiveInt),
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubMemoryWriteInput = typeof ProjectHubMemoryWriteInput.Type;
+
+export const ProjectHubMemoryHistoryInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubMemoryHistoryInput = typeof ProjectHubMemoryHistoryInput.Type;
+
+export const ProjectHubMemoryHistoryResult = Schema.Struct({
+  revisions: Schema.Array(ProjectMemoryRevision),
+});
+export type ProjectHubMemoryHistoryResult = typeof ProjectHubMemoryHistoryResult.Type;
+
+export const ProjectHubMemoryRevertInput = Schema.Struct({
+  projectId: ProjectId,
+  relPath: TrimmedNonEmptyString,
+  targetRevision: PositiveInt,
+  reason: Schema.optional(Schema.String),
+});
+export type ProjectHubMemoryRevertInput = typeof ProjectHubMemoryRevertInput.Type;
+
+export const ProjectHubMemorySearchInput = Schema.Struct({
+  projectId: ProjectId,
+  query: TrimmedNonEmptyString,
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubMemorySearchInput = typeof ProjectHubMemorySearchInput.Type;
+
+export const ProjectHubMemorySearchResult = Schema.Struct({
+  hits: Schema.Array(ProjectMemorySearchHit),
+});
+export type ProjectHubMemorySearchResult = typeof ProjectHubMemorySearchResult.Type;
+
+export const ProjectHubArtifactReadInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactIdOrSlug: TrimmedNonEmptyString,
+  version: Schema.optional(PositiveInt),
+});
+export type ProjectHubArtifactReadInput = typeof ProjectHubArtifactReadInput.Type;
+
+export const ProjectHubArtifactPublishInput = Schema.Struct({
+  projectId: ProjectId,
+  slug: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  kind: ProjectArtifactKind,
+  mimeType: Schema.optional(TrimmedNonEmptyString),
+  summary: Schema.optional(Schema.String),
+  tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  pinned: Schema.optional(Schema.Boolean),
+  content: Schema.String,
+  changeNote: Schema.optional(Schema.String),
+  sourcePath: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type ProjectHubArtifactPublishInput = typeof ProjectHubArtifactPublishInput.Type;
+
+export const ProjectHubArtifactPinInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  pinned: Schema.Boolean,
+});
+export type ProjectHubArtifactPinInput = typeof ProjectHubArtifactPinInput.Type;
+
+export const ProjectHubArtifactHistoryInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+});
+export type ProjectHubArtifactHistoryInput = typeof ProjectHubArtifactHistoryInput.Type;
+
+export const ProjectHubArtifactHistoryResult = Schema.Struct({
+  versions: Schema.Array(ProjectArtifactVersion),
+});
+export type ProjectHubArtifactHistoryResult = typeof ProjectHubArtifactHistoryResult.Type;
+
+export const ProjectHubBoardCreateChannelInput = Schema.Struct({
+  projectId: ProjectId,
+  name: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+});
+export type ProjectHubBoardCreateChannelInput = typeof ProjectHubBoardCreateChannelInput.Type;
+
+export const ProjectHubBoardPostInput = Schema.Struct({
+  projectId: ProjectId,
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  channelId: Schema.optional(TrimmedNonEmptyString),
+  taskId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
+  kind: Schema.optional(ProjectBoardPostKind),
+  body: TrimmedNonEmptyString,
+  artifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBoardPostInput = typeof ProjectHubBoardPostInput.Type;
+
+export const ProjectHubBoardListPostsInput = Schema.Struct({
+  projectId: ProjectId,
+  channelId: Schema.optional(TrimmedNonEmptyString),
+  taskId: Schema.optional(TrimmedNonEmptyString),
+  limit: Schema.optional(PositiveInt),
+});
+export type ProjectHubBoardListPostsInput = typeof ProjectHubBoardListPostsInput.Type;
+
+export const ProjectHubBoardListPostsResult = Schema.Struct({
+  posts: Schema.Array(ProjectBoardPost),
+});
+export type ProjectHubBoardListPostsResult = typeof ProjectHubBoardListPostsResult.Type;
+
+export const ProjectHubBoardCreateTaskInput = Schema.Struct({
+  projectId: ProjectId,
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  title: TrimmedNonEmptyString,
+  description: Schema.optional(Schema.String),
+  priority: Schema.optional(NonNegativeInt),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  dependsOn: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBoardCreateTaskInput = typeof ProjectHubBoardCreateTaskInput.Type;
+
+export const ProjectHubBoardUpdateTaskInput = Schema.Struct({
+  projectId: ProjectId,
+  taskId: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+  description: Schema.optional(Schema.String),
+  status: Schema.optional(ProjectBoardTaskStatus),
+  priority: Schema.optional(NonNegativeInt),
+  labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+  linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
+  linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type ProjectHubBoardUpdateTaskInput = typeof ProjectHubBoardUpdateTaskInput.Type;
+
+export const ProjectHubBoardTaskActionInput = Schema.Struct({
+  projectId: ProjectId,
+  taskId: TrimmedNonEmptyString,
+  resultSummary: Schema.optional(Schema.String),
+  resultArtifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubBoardTaskActionInput = typeof ProjectHubBoardTaskActionInput.Type;
+
+export const ProjectHubTimerCreateInput = Schema.Struct({
+  projectId: ProjectId,
+  kind: ProjectHubTimerKind,
+  title: TrimmedNonEmptyString,
+  promptHint: Schema.String,
+  schedule: ProjectHubTimerSchedule,
+  cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type ProjectHubTimerCreateInput = typeof ProjectHubTimerCreateInput.Type;
+
+export const ProjectHubTimerCancelInput = Schema.Struct({
+  projectId: ProjectId,
+  timerId: TrimmedNonEmptyString,
+});
+export type ProjectHubTimerCancelInput = typeof ProjectHubTimerCancelInput.Type;
+
+export const ProjectHubOutboxActionInput = Schema.Struct({
+  projectId: ProjectId,
+  messageId: TrimmedNonEmptyString,
+});
+export type ProjectHubOutboxActionInput = typeof ProjectHubOutboxActionInput.Type;
+
+export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
+  "ProjectHubRequestError",
+  {
+    code: Schema.Literals([
+      "not_found",
+      "conflict",
+      "claim_lost",
+      "invalid_request",
+      "not_enabled",
+      "internal",
+    ]),
+    message: Schema.String,
+  },
+) {}
