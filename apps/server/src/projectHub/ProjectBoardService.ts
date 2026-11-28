@@ -801,13 +801,15 @@ const make = Effect.gen(function* () {
   const updateTask: ProjectBoardService["Service"]["updateTask"] = Effect.fn(
     "ProjectBoardService.updateTask",
   )(function* (input) {
-    const nowMs = yield* nowEpochMs;
-    const currentIso = isoFromEpochMs(nowMs);
     const force = input.force === true;
 
     const outcome = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
+          // Capture the current timestamp inside the writer transaction lock so a lease that
+          // expires while queued behind another SQLite write is rejected.
+          const nowMs = yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
           const rows = yield* db.sql<TaskRow>`
             SELECT * FROM hub_tasks
             WHERE project_id = ${input.projectId} AND id = ${input.taskId}
