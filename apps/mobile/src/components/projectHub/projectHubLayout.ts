@@ -86,14 +86,7 @@ export function deriveProjectHubDuoLayout(input: {
     input.containerOffsetX !== null && input.containerOffsetX !== undefined
       ? finiteNonNegative(input.containerOffsetX)
       : null;
-  // When embedded as the secondary workspace column (narrower than the window), infer its left
-  // edge from the right-aligned detail column unless an explicit window offset was measured.
-  const effectiveOffsetX =
-    explicitOffsetX !== null
-      ? explicitOffsetX
-      : hasContainerWidth && referenceWindowWidth > effectiveWidth + 1
-        ? Math.max(0, referenceWindowWidth - effectiveWidth)
-        : 0;
+  const effectiveOffsetX = explicitOffsetX ?? 0;
 
   const rawSafeLeft = Math.max(0, input.safeAreaLeft ?? metrics?.safeArea.left ?? 0);
   const rawSafeRight = Math.max(0, input.safeAreaRight ?? metrics?.safeArea.right ?? 0);
@@ -128,22 +121,34 @@ export function deriveProjectHubDuoLayout(input: {
     };
   }
 
-  const division = metrics?.reservedRegions.find((region) => {
+  const intersectingDivision = metrics?.reservedRegions.find((region) => {
     if (region.kind !== "division" || region.height < effectiveHeight / 2) return false;
     const localX = region.x - effectiveOffsetX;
-    const leftPane = localX - safeLeft;
-    const rightPane = effectiveWidth - localX - region.width - safeRight;
-    return leftPane >= PROJECT_HUB_PANE_MIN_WIDTH && rightPane >= PROJECT_HUB_PANE_MIN_WIDTH;
+    const localRight = localX + region.width;
+    return localRight > safeLeft && localX < effectiveWidth - safeRight;
   });
 
-  if (division) {
-    const localX = division.x - effectiveOffsetX;
-    const primaryPaneWidth = Math.round(localX - safeLeft);
-    const dividerWidth = Math.max(1, Math.round(division.width));
-    const companionPaneWidth = Math.max(
-      PROJECT_HUB_PANE_MIN_WIDTH,
-      Math.round(effectiveWidth - localX - division.width - safeRight),
-    );
+  if (intersectingDivision) {
+    const localX = intersectingDivision.x - effectiveOffsetX;
+    const leftPane = localX - safeLeft;
+    const rightPane = effectiveWidth - localX - intersectingDivision.width - safeRight;
+    if (leftPane < PROJECT_HUB_PANE_MIN_WIDTH || rightPane < PROJECT_HUB_PANE_MIN_WIDTH) {
+      return {
+        mode: "compact",
+        isSplitPane: false,
+        isDuoUnfolded: false,
+        alignedToHinge: false,
+        primaryPaneWidth: null,
+        companionPaneWidth: null,
+        dividerWidth: 0,
+        horizontalSafeInsetLeft: safeLeft,
+        horizontalSafeInsetRight: safeRight,
+      };
+    }
+
+    const primaryPaneWidth = Math.round(leftPane);
+    const dividerWidth = Math.max(1, Math.round(intersectingDivision.width));
+    const companionPaneWidth = Math.max(PROJECT_HUB_PANE_MIN_WIDTH, Math.round(rightPane));
     return {
       mode: "split",
       isSplitPane: true,
@@ -226,8 +231,9 @@ export function applyDeepLinkToBoardState(
   }
   return {
     ...prev,
-    ...(channelId !== null ? { selectedChannelId: channelId } : {}),
-    ...(taskId !== null ? { focusedTaskId: taskId } : {}),
+    selectedChannelId:
+      channelId !== null ? channelId : taskId === null ? null : prev.selectedChannelId,
+    focusedTaskId: taskId,
     highlightedPostId: postId,
   };
 }

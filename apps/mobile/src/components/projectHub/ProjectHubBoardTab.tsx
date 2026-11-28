@@ -29,7 +29,11 @@ import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import type { ProjectHubBoardState } from "./projectHubLayout";
-import { resolveScopedBoardPosts } from "./projectHubRequestState";
+import {
+  PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  resolveBoardPostById,
+  resolveScopedBoardPosts,
+} from "./projectHubRequestState";
 import {
   BOARD_POST_KINDS,
   BOARD_TASK_STATUS_FILTERS,
@@ -156,7 +160,7 @@ export function ProjectHubBoardTab(props: {
             projectId,
             ...(scopedTaskId !== null ? { taskId: scopedTaskId } : {}),
             ...(scopedChannelId !== null ? { channelId: scopedChannelId } : {}),
-            limit: 100,
+            limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
           },
         },
         { reportFailure: false },
@@ -193,6 +197,77 @@ export function ProjectHubBoardTab(props: {
     scopedScopeKey,
     snapshot.revision,
     scopedFetchNonce,
+  ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolves a postId-only deep link by locating the post across project/channel history and selecting its channel.
+  useEffect(() => {
+    if (highlightedPostId === null || selectedChannelId !== null || focusedTaskId !== null) return;
+    let cancelled = false;
+
+    void (async () => {
+      const resolved = await resolveBoardPostById({
+        postId: highlightedPostId,
+        snapshotPosts: snapshot.recentPosts,
+        channelIds: snapshot.channels.map((channel) => channel.id),
+        limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
+        listPosts: async (query) => {
+          const result = await runAtomCommand(
+            registry,
+            serverEnvironment.projectHubBoardListPosts,
+            {
+              environmentId,
+              input: {
+                projectId,
+                ...(query.channelId !== undefined ? { channelId: query.channelId } : {}),
+                limit: query.limit,
+              },
+            },
+            { reportFailure: false },
+          );
+          return result._tag === "Success" ? result.value.posts : null;
+        },
+      });
+      if (cancelled || resolved.post === null) return;
+      const targetPost = resolved.post;
+      if (resolved.channelPosts !== null) {
+        setScopedState({
+          scopeKey: `channel:${targetPost.channelId}`,
+          posts: resolved.channelPosts,
+          error: null,
+          loadedRevision: snapshot.revision,
+          loadedNonce: scopedFetchNonce,
+        });
+      }
+      onBoardStateChange((prev) => {
+        if (
+          prev.highlightedPostId !== highlightedPostId ||
+          prev.selectedChannelId !== null ||
+          prev.focusedTaskId !== null
+        ) {
+          return prev;
+        }
+        return {
+          ...prev,
+          selectedChannelId: targetPost.channelId,
+        };
+      });
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    highlightedPostId,
+    selectedChannelId,
+    focusedTaskId,
+    snapshot.recentPosts,
+    snapshot.channels,
+    snapshot.revision,
+    scopedFetchNonce,
+    onBoardStateChange,
   ]);
 
   const matchingScopedState =
@@ -236,7 +311,11 @@ export function ProjectHubBoardTab(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the virtualized board list to a deep-linked post once present.
   useEffect(() => {
-    if (highlightedPostId === null || highlightedIndex < 0) return;
+    if (highlightedPostId === null) {
+      scrolledPostRef.current = null;
+      return;
+    }
+    if (highlightedIndex < 0) return;
     if (scrolledPostRef.current === highlightedPostId) return;
     scrolledPostRef.current = highlightedPostId;
     listRef.current?.scrollToIndex({

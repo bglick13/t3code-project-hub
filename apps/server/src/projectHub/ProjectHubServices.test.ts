@@ -264,6 +264,27 @@ it.effect("board service: task DAG auto-unblock, atomic claim race, lease expiry
     });
     expect(post.mentions).toContain("coordinator");
 
+    // Task-scoped listPosts returns the latest `limit` posts in chronological order so merging
+    // with snapshot.recentPosts never leaves an intermediate gap.
+    for (let index = 1; index <= 5; index += 1) {
+      yield* board.post({
+        projectId,
+        taskId: task2.id,
+        authorKind: "worker",
+        authorLabel: "Worker 3",
+        body: `Task update ${index}`,
+      });
+    }
+    const latestThreeTaskPosts = yield* board.listPosts(projectId, {
+      taskId: task2.id,
+      limit: 3,
+    });
+    expect(latestThreeTaskPosts.map((item) => item.body)).toEqual([
+      "Task update 3",
+      "Task update 4",
+      "Task update 5",
+    ]);
+
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("mem-1"))),
 );

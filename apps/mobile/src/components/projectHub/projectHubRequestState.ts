@@ -95,6 +95,8 @@ export function reduceMemorySearchClear<THit>(): MemorySearchState<THit> {
   };
 }
 
+export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
+
 /**
  * Merges live snapshot posts matching the active channel/task scope with paginated history
  * returned from `projectHub.boardListPosts`, deduplicating by id (newest first).
@@ -125,4 +127,54 @@ export function resolveScopedBoardPosts(input: {
     }
   }
   return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}
+
+/**
+ * Locates a deep-linked post by id when it is absent from `snapshot.recentPosts`.
+ * Queries project-wide history first (up to `limit`), then scans channels so an older post in a
+ * quiet channel can still be located, selected, and scrolled into view.
+ */
+export async function resolveBoardPostById(input: {
+  readonly postId: string;
+  readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
+  readonly channelIds: ReadonlyArray<string>;
+  readonly limit?: number;
+  readonly listPosts: (query: {
+    readonly channelId?: string;
+    readonly limit: number;
+  }) => Promise<ReadonlyArray<ProjectBoardPost> | null>;
+}): Promise<{
+  readonly post: ProjectBoardPost | null;
+  readonly channelPosts: ReadonlyArray<ProjectBoardPost> | null;
+}> {
+  const inSnapshot = input.snapshotPosts.find((post) => post.id === input.postId) ?? null;
+  if (inSnapshot !== null) {
+    return { post: inSnapshot, channelPosts: null };
+  }
+
+  const limit = input.limit ?? PROJECT_HUB_BOARD_HISTORY_LIMIT;
+  const projectPosts = await input.listPosts({ limit });
+  if (projectPosts !== null) {
+    const inProject = projectPosts.find((post) => post.id === input.postId) ?? null;
+    if (inProject !== null) {
+      return {
+        post: inProject,
+        channelPosts: projectPosts.filter((post) => post.channelId === inProject.channelId),
+      };
+    }
+    if (projectPosts.length < limit) {
+      return { post: null, channelPosts: null };
+    }
+  }
+
+  for (const channelId of input.channelIds) {
+    const posts = await input.listPosts({ channelId, limit });
+    if (posts === null) continue;
+    const match = posts.find((post) => post.id === input.postId) ?? null;
+    if (match !== null) {
+      return { post: match, channelPosts: posts };
+    }
+  }
+
+  return { post: null, channelPosts: null };
 }
