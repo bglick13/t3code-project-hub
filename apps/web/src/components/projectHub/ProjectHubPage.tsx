@@ -555,6 +555,7 @@ function ProjectHubSplitWorkspace({
               <ProjectHubBoardTab
                 environmentId={environmentId}
                 projectId={projectId}
+                workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
               />
             ) : activeTab === "memory" ? (

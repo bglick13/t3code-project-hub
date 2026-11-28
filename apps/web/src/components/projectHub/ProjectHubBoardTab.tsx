@@ -24,6 +24,7 @@ import { useState } from "react";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import ChatMarkdown from "../ChatMarkdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -65,13 +66,20 @@ const POST_KINDS: ReadonlyArray<{
   { value: "review", label: msg("Review", { $context: "board post kind" }) },
 ];
 
+const BOARD_MARKDOWN_BASE_CLASS =
+  "max-w-full text-xs leading-relaxed [&>:first-child]:mt-0 [&>:last-child]:mb-0 [&_p]:my-1.5 [&_ul]:my-1.5 [&_ol]:my-1.5 [&_blockquote]:my-1.5 [&_pre]:my-1.5 [&_.chat-markdown-codeblock]:my-1.5 [&_.chat-markdown-table-container]:my-1.5 [&_h1]:my-2 [&_h1]:text-sm [&_h2]:my-1.5 [&_h2]:text-xs [&_h3]:my-1.5 [&_h3]:text-xs [&_h4]:my-1.5 [&_h4]:text-xs [&_h5]:my-1.5 [&_h5]:text-xs [&_h6]:my-1.5 [&_h6]:text-xs";
+const BOARD_MARKDOWN_FOREGROUND_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-foreground`;
+const BOARD_MARKDOWN_MUTED_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-muted-foreground`;
+
 export function ProjectHubBoardTab({
   environmentId,
   projectId,
+  workspaceRoot,
   snapshot,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly workspaceRoot?: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
 }) {
   const gt = useGT();
@@ -453,7 +461,7 @@ export function ProjectHubBoardTab({
       ) : null}
 
       <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-        <div className="flex min-h-0 flex-col lg:col-span-7">
+        <div className="flex min-h-0 min-w-0 flex-col lg:col-span-7">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-4 py-2">
             {TASK_STATUS_FILTERS.map((filter) => {
               const count =
@@ -474,7 +482,7 @@ export function ProjectHubBoardTab({
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col gap-2.5 p-4">
+            <div className="flex min-w-0 flex-col gap-2.5 p-4">
               {filteredTasks.length === 0 ? (
                 <p className="py-8 text-center text-xs text-muted-foreground">
                   <T>No tasks match this filter.</T>
@@ -487,10 +495,11 @@ export function ProjectHubBoardTab({
                   return (
                     <div
                       key={task.id}
+                      data-board-task-id={task.id}
                       className={
                         isFocused
-                          ? "flex flex-col gap-2 rounded-lg border border-ring bg-card p-3.5"
-                          : "flex flex-col gap-2 rounded-lg border border-border bg-card p-3.5"
+                          ? "flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-ring bg-card p-3.5"
+                          : "flex min-w-0 flex-col gap-2 overflow-hidden rounded-lg border border-border bg-card p-3.5"
                       }
                     >
                       <div className="flex flex-wrap items-start justify-between gap-2">
@@ -524,16 +533,30 @@ export function ProjectHubBoardTab({
                       </div>
 
                       {task.description ? (
-                        <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                          {task.description}
-                        </p>
+                        <ChatMarkdown
+                          text={task.description}
+                          cwd={workspaceRoot}
+                          environmentId={environmentId}
+                          lineBreaks
+                          headingLevelOffset={3}
+                          className={BOARD_MARKDOWN_MUTED_CLASS}
+                        />
                       ) : null}
 
                       {task.resultSummary ? (
-                        <div className="rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
+                        <div className="flex min-w-0 flex-col gap-1 rounded-md bg-muted/50 px-2.5 py-1.5 text-xs text-foreground">
                           <T>
                             <span className="font-medium">Result:</span>{" "}
-                            <Var>{task.resultSummary}</Var>
+                            <Var>
+                              <ChatMarkdown
+                                text={task.resultSummary}
+                                cwd={workspaceRoot}
+                                environmentId={environmentId}
+                                lineBreaks
+                                headingLevelOffset={3}
+                                className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+                              />
+                            </Var>
                           </T>
                         </div>
                       ) : null}
@@ -635,7 +658,7 @@ export function ProjectHubBoardTab({
           </ScrollArea>
         </div>
 
-        <div className="flex min-h-0 flex-col lg:col-span-5">
+        <div className="flex min-h-0 min-w-0 flex-col lg:col-span-5">
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -661,7 +684,7 @@ export function ProjectHubBoardTab({
           </div>
 
           <ScrollArea className="min-h-0 flex-1">
-            <div className="flex flex-col gap-2.5 p-4">
+            <div className="flex min-w-0 flex-col gap-2.5 p-4">
               {filteredPosts.length === 0 ? (
                 <p className="py-8 text-center text-xs text-muted-foreground">
                   <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
@@ -673,7 +696,8 @@ export function ProjectHubBoardTab({
                   return (
                     <div
                       key={post.id}
-                      className="flex flex-col gap-1.5 rounded-md border border-border/70 bg-card p-3"
+                      data-board-post-id={post.id}
+                      className="flex min-w-0 flex-col gap-1.5 overflow-hidden rounded-md border border-border/70 bg-card p-3"
                     >
                       <div className="flex flex-wrap items-center justify-between gap-1.5">
                         <div className="flex flex-wrap items-center gap-1.5">
@@ -701,7 +725,14 @@ export function ProjectHubBoardTab({
                           {formatHubTimestamp(post.createdAt, resolveMessage)}
                         </span>
                       </div>
-                      <p className="whitespace-pre-wrap text-xs text-foreground">{post.body}</p>
+                      <ChatMarkdown
+                        text={post.body}
+                        cwd={workspaceRoot}
+                        environmentId={environmentId}
+                        lineBreaks
+                        headingLevelOffset={3}
+                        className={BOARD_MARKDOWN_FOREGROUND_CLASS}
+                      />
                       {post.mentions.length > 0 ? (
                         <div className="flex flex-wrap gap-1">
                           {post.mentions.map((mention) => (
