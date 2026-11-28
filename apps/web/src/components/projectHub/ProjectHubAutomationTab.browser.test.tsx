@@ -1,6 +1,7 @@
 import {
   EnvironmentId,
   ProjectId,
+  ProviderInstanceId,
   RunId,
   type ProjectHubSnapshot,
   type ProjectMemoryRevision,
@@ -270,7 +271,7 @@ function makeSnapshot(): ProjectHubSnapshot {
       wakesInWindow: 20,
       maxWakesPerHour: 20,
       tripped: true,
-      cooldownUntil: "2026-11-28T16:00:00.000Z",
+      cooldownUntil: "2099-01-01T00:00:00.000Z",
     },
     revision: 1,
   };
@@ -436,4 +437,156 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
   await userEvent.click(screen.getByRole("button", { name: "Details" }));
   expect(inboxSection.textContent).toContain("batch-failed9999");
   expect(inboxSection.textContent).toContain('"timeout"');
+});
+
+it("handles inherited dream model labels, expired breaker cooldowns, missing beforeRevision diffs, invalid timers, equal quiet hours, and server inboxCounts", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+
+  // Return history missing beforeRevision (r1) so Finding #4 triggers unavailable state instead of an all-green diff.
+  mockState.loadMemoryHistory.mockResolvedValue({
+    _tag: "Success",
+    value: {
+      revisions: [
+        {
+          id: "rev-after-2",
+          projectId: PROJECT_ID,
+          relPath: "MEMORY.md",
+          revision: 2,
+          content: "# Project Memory Index\n- Updated architecture notes",
+          reason: "Dream consolidation (manual)",
+          actorThreadId: null,
+          actorKind: "dream",
+          createdAt: "2026-11-28T14:00:00.000Z",
+        },
+      ] satisfies ReadonlyArray<ProjectMemoryRevision>,
+    },
+  });
+
+  const base = makeSnapshot();
+  const snapshotWithOverrides: ProjectHubSnapshot = {
+    ...base,
+    config: {
+      ...base.config!,
+      coordinatorModelSelection: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-5.4",
+      },
+      attentionPolicy: {
+        ...base.config!.attentionPolicy,
+        quietHours: {
+          enabled: true,
+          startHour: 22,
+          endHour: 22,
+        },
+      },
+    },
+    circuitBreaker: {
+      wakesInWindow: 20,
+      maxWakesPerHour: 20,
+      tripped: true,
+      // Already in the past -> UI must derive Healthy instead of getting stuck Paused.
+      cooldownUntil: "2020-01-01T00:00:00.000Z",
+    },
+    inboxCounts: {
+      pending: 3,
+      processing: 0,
+      completed: 45,
+      failed: 1,
+      superseded: 0,
+    },
+  };
+
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshotWithOverrides}
+    />,
+    { container },
+  );
+
+  // Finding #3: Expired cooldown renders Healthy instead of Tripped (Paused).
+  const breakerSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="circuit-breaker"]',
+  )!;
+  expect(breakerSection.textContent).toContain("Healthy");
+  expect(breakerSection.textContent).not.toContain("Tripped (Paused)");
+
+  // Finding #2: Inherited Coordinator model is accurately shown when dream override is unset.
+  const dreamingSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="dreaming"]',
+  )!;
+  expect(dreamingSection.textContent).toContain("Inherit Coordinator model (codex/gpt-5.4)");
+  expect(dreamingSection.textContent).not.toContain("Deterministic (no LLM)");
+
+  // Finding #6: Enabled quiet hours with startHour === endHour displays validation error and blocks save.
+  const attentionSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="attention-policy"]',
+  )!;
+  expect(attentionSection.textContent).toContain(
+    "Start and end hours must be different when quiet hours are enabled.",
+  );
+  expect(
+    (screen.getByRole("button", { name: "Save Attention Policy" }).element() as HTMLButtonElement)
+      .disabled,
+  ).toBe(true);
+
+  // Finding #4: Missing beforeRevision renders unavailable state instead of false all-green diff.
+  const dreamCard = screen.container.querySelector<HTMLElement>(
+    '[data-dream-run-id="dream-run-1"]',
+  )!;
+  await userEvent.click(screen.getByRole("button", { name: "Inspect Diff" }));
+  await vi.waitFor(() => {
+    expect(dreamCard.textContent).toContain(
+      "Diff unavailable (historical revision outside fetched window).",
+    );
+    expect(dreamCard.textContent).not.toContain("+ # Project Memory Index");
+  });
+
+  // Finding #5: Invalid timer inputs abort submission without calling createTimer.
+  await userEvent.click(screen.getByRole("button", { name: "New Timer" }));
+  await userEvent.type(screen.getByLabelText("Timer title"), "Invalid timer test");
+  const minutesInput = screen.getByLabelText("Timer minutes");
+  await userEvent.clear(minutesInput);
+  await userEvent.click(screen.getByRole("button", { name: "Schedule Timer" }));
+  expect(mockState.createTimer).not.toHaveBeenCalled();
+
+  await userEvent.type(minutesInput, "99999999999");
+  await userEvent.click(screen.getByRole("button", { name: "Schedule Timer" }));
+  expect(mockState.createTimer).not.toHaveBeenCalled();
+
+  // Finding #7: Inbox header and filter counts reflect authoritative server inboxCounts.
+  const inboxSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="inbox"]',
+  )!;
+  expect(inboxSection.textContent).toContain("All (49)");
+  expect(inboxSection.textContent).toContain("Pending (3)");
+  expect(inboxSection.textContent).toContain("Completed (45)");
+});
+
+it("displays Deterministic (no LLM) when neither dream override nor coordinator model is configured", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={makeSnapshot()}
+    />,
+    { container },
+  );
+
+  const dreamingSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="dreaming"]',
+  )!;
+  expect(dreamingSection.textContent).toContain("Deterministic (no LLM)");
+  expect(dreamingSection.textContent).not.toContain("Inherit Coordinator model");
 });

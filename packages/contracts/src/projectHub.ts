@@ -495,6 +495,23 @@ export type ProjectDreamRun = typeof ProjectDreamRun.Type;
 
 export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 20;
 
+export const ProjectInboxStatusCounts = Schema.Struct({
+  pending: NonNegativeInt,
+  processing: NonNegativeInt,
+  completed: NonNegativeInt,
+  failed: NonNegativeInt,
+  superseded: NonNegativeInt,
+});
+export type ProjectInboxStatusCounts = typeof ProjectInboxStatusCounts.Type;
+
+export const DEFAULT_PROJECT_INBOX_STATUS_COUNTS: ProjectInboxStatusCounts = {
+  pending: 0,
+  processing: 0,
+  completed: 0,
+  failed: 0,
+  superseded: 0,
+};
+
 export const ProjectHubCircuitBreakerState = Schema.Struct({
   wakesInWindow: NonNegativeInt,
   maxWakesPerHour: PositiveInt,
@@ -521,6 +538,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   timers: Schema.Array(ProjectHubTimer),
   outbox: Schema.Array(ProjectOutboxMessage),
   recentInbox: Schema.Array(ProjectInboxEvent),
+  // Servers predating T-104 R1 omit inboxCounts in snapshots; clients fall back to recentInbox counts.
+  inboxCounts: Schema.optional(ProjectInboxStatusCounts),
   // Servers predating T-101 omit recentDreamRuns in snapshots; decode with [].
   recentDreamRuns: Schema.Array(ProjectDreamRun).pipe(
     Schema.withDecodingDefault(Effect.succeed([] as const)),

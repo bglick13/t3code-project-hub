@@ -11,7 +11,6 @@ import {
   type ProjectHubDreamConfig,
   type ProjectHubSnapshot,
   type ProjectHubTimerKind,
-  type ProjectHubTimerSchedule,
   type ProjectId,
   type ProjectInboxEventStatus,
   type ProjectMemoryRevision,
@@ -33,7 +32,7 @@ import {
   ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -67,11 +66,18 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
-  computeMemoryLineDiff,
-  findRevisionContent,
+  buildValidatedTimerSchedule,
+  formatCoordinatorModelLabel,
   formatHourLabel,
   formatInboxPayloadPreview,
+  isCircuitBreakerActivelyTripped,
+  isQuietHoursRangeValid,
+  MAX_TIMER_MINUTES,
+  resolveDreamRevisionDiff,
+  resolveInboxStatusCounts,
+  totalInboxCount,
   type MemoryDiffLine,
+  type TimerScheduleValidationError,
 } from "./projectHubAutomationLogic";
 import {
   dreamRunStatusBadgeVariant,
@@ -154,7 +160,7 @@ interface DreamRevisionDiffEntry {
   readonly beforeRevision: number | null;
   readonly afterRevision: number;
   readonly lines: ReadonlyArray<MemoryDiffLine>;
-  readonly unavailable: boolean;
+  readonly unavailableReason: "missing_history" | "missing_after" | "missing_before" | null;
 }
 
 interface DreamDiffState {
@@ -270,6 +276,24 @@ export function ProjectHubAutomationTab({
       : null);
 
   const [resettingBreaker, setResettingBreaker] = useState(false);
+  const [breakerNowMs, setBreakerNowMs] = useState(() => Date.now());
+  const breakerTripped = isCircuitBreakerActivelyTripped(breaker, breakerNowMs);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout clears paused UI state when cooldownUntil elapses
+  useEffect(() => {
+    if (!breaker.tripped || breaker.cooldownUntil === null) return;
+    const cooldownMs = Date.parse(breaker.cooldownUntil);
+    if (!Number.isFinite(cooldownMs)) return;
+    const remainingMs = cooldownMs - Date.now();
+    if (remainingMs > 2_147_483_647) return;
+    const timeoutId = window.setTimeout(
+      () => {
+        setBreakerNowMs(Date.now());
+      },
+      Math.max(0, remainingMs) + 50,
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [breaker.tripped, breaker.cooldownUntil]);
 
   const serverAttention = config?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
   const serverAttentionKey = serializeAttentionPolicy(serverAttention);
@@ -356,11 +380,22 @@ export function ProjectHubAutomationTab({
   const parsedDedupeWindow = parseBoundedInt(dedupeWindowDraft, 1, MAX_ATTENTION_WINDOW_MINUTES);
   const trimmedTimezone = quietTimezoneDraft.trim();
   const timezoneValid = trimmedTimezone.length === 0 || isValidIanaTimezone(trimmedTimezone);
+  const quietHoursRangeValid = isQuietHoursRangeValid(
+    quietHoursEnabled,
+    quietStartHour,
+    quietEndHour,
+  );
   const attentionValid =
-    parsedDigestInterval !== null && parsedDedupeWindow !== null && timezoneValid;
+    parsedDigestInterval !== null &&
+    parsedDedupeWindow !== null &&
+    timezoneValid &&
+    quietHoursRangeValid;
 
   const attentionDraftPolicy: ProjectHubAttentionPolicy | null =
-    parsedDigestInterval !== null && parsedDedupeWindow !== null && timezoneValid
+    parsedDigestInterval !== null &&
+    parsedDedupeWindow !== null &&
+    timezoneValid &&
+    quietHoursRangeValid
       ? {
           mode: attentionMode,
           digestIntervalMinutes: parsedDigestInterval,
@@ -397,7 +432,12 @@ export function ProjectHubAutomationTab({
   const dreamDirty =
     dreamDraftConfig !== null ? serializeDreamConfig(dreamDraftConfig) !== serverDreamKey : true;
 
-  const dreamPickerSelection = dreamModelSelection ?? fallbackModelSelection;
+  const coordinatorModelSelection = config?.coordinatorModelSelection ?? null;
+  const inheritedCoordinatorModelLabel = coordinatorModelSelection
+    ? formatCoordinatorModelLabel(coordinatorModelSelection, providerEntries)
+    : null;
+  const dreamPickerSelection =
+    dreamModelSelection ?? coordinatorModelSelection ?? fallbackModelSelection;
   const dreamActiveProviderEntry = dreamPickerSelection
     ? (providerEntries.find((entry) => entry.instanceId === dreamPickerSelection.instanceId) ??
       null)
@@ -420,10 +460,31 @@ export function ProjectHubAutomationTab({
         ? snapshot.timers.filter((t) => t.enabled)
         : snapshot.timers.filter((t) => !t.enabled);
 
+  const inboxCounts = resolveInboxStatusCounts(snapshot);
+  const totalInboxEvents = totalInboxCount(inboxCounts);
   const visibleInboxEvents =
     inboxFilter === "all"
       ? snapshot.recentInbox
       : snapshot.recentInbox.filter((ev) => ev.status === inboxFilter);
+
+  const timerSchedulePreview = buildValidatedTimerSchedule({
+    kind: timerKind,
+    dreamScheduleKind,
+    minutesRaw: timerMinutes,
+    timeOfDayRaw: timerTimeOfDay,
+    nowMs: 0,
+  });
+
+  const formatTimerScheduleError = (error: TimerScheduleValidationError): string => {
+    switch (error) {
+      case "invalid_minutes":
+        return gt("Enter a positive whole number of minutes");
+      case "minutes_out_of_range":
+        return gt("Enter a value between 1 and {max} minutes", { max: MAX_TIMER_MINUTES });
+      case "invalid_time_of_day":
+        return gt("Enter a valid 24-hour time in HH:MM format (00:00-23:59)");
+    }
+  };
 
   const selectedAttentionModeMeta =
     ATTENTION_MODES.find((entry) => entry.value === attentionMode) ?? ATTENTION_MODES[1]!;
@@ -573,39 +634,24 @@ export function ProjectHubAutomationTab({
     }
 
     const entries: Array<DreamRevisionDiffEntry> = run.revisions.map((rev) => {
-      const history = historyByPath.get(rev.relPath);
-      if (history === undefined) {
+      const resolution = resolveDreamRevisionDiff(historyByPath.get(rev.relPath), rev);
+      if (resolution.status === "unavailable") {
         return {
           relPath: rev.relPath,
           revisionId: rev.revisionId,
           beforeRevision: rev.beforeRevision,
           afterRevision: rev.afterRevision,
           lines: [],
-          unavailable: true,
+          unavailableReason: resolution.reason,
         };
       }
-      const afterContent = findRevisionContent(history, rev.afterRevision, rev.revisionId);
-      if (afterContent === null) {
-        return {
-          relPath: rev.relPath,
-          revisionId: rev.revisionId,
-          beforeRevision: rev.beforeRevision,
-          afterRevision: rev.afterRevision,
-          lines: [],
-          unavailable: true,
-        };
-      }
-      const beforeContent =
-        rev.beforeRevision === null
-          ? null
-          : findRevisionContent(history, rev.beforeRevision, rev.beforeRevisionId);
       return {
         relPath: rev.relPath,
         revisionId: rev.revisionId,
         beforeRevision: rev.beforeRevision,
         afterRevision: rev.afterRevision,
-        lines: computeMemoryLineDiff(beforeContent, afterContent),
-        unavailable: false,
+        lines: resolution.lines,
+        unavailableReason: null,
       };
     });
 
@@ -613,7 +659,7 @@ export function ProjectHubAutomationTab({
       const next = new Map(prev);
       next.set(run.id, {
         loading: false,
-        error: entries.every((entry) => entry.unavailable) ? firstError : null,
+        error: entries.every((entry) => entry.unavailableReason !== null) ? firstError : null,
         entries,
       });
       return next;
@@ -656,25 +702,18 @@ export function ProjectHubAutomationTab({
       return;
     }
 
-    const parsedMinutes = Math.max(1, Number.parseInt(timerMinutes, 10) || 15);
-    const usesFixedTime =
-      timerKind === "fixed_time" || (timerKind === "dream" && dreamScheduleKind === "fixed_time");
-    let schedule: ProjectHubTimerSchedule;
-    if (timerKind === "followup") {
-      schedule = {
-        type: "once",
-        runAt: new Date(Date.now() + parsedMinutes * 60_000).toISOString(),
-      };
-    } else if (usesFixedTime) {
-      schedule = {
-        type: "fixed_time",
-        timeOfDay: timerTimeOfDay.trim() || "09:00",
-      };
-    } else {
-      schedule = {
-        type: "interval",
-        everyMs: parsedMinutes * 60_000,
-      };
+    const builtSchedule = buildValidatedTimerSchedule({
+      kind: timerKind,
+      dreamScheduleKind,
+      minutesRaw: timerMinutes,
+      timeOfDayRaw: timerTimeOfDay,
+    });
+    if (!builtSchedule.ok) {
+      toastManager.add({
+        type: "error",
+        title: formatTimerScheduleError(builtSchedule.error),
+      });
+      return;
     }
 
     setCreatingTimer(true);
@@ -685,7 +724,7 @@ export function ProjectHubAutomationTab({
         kind: timerKind,
         title: trimmedTitle,
         promptHint: timerPromptHint.trim(),
-        schedule,
+        schedule: builtSchedule.schedule,
         ...(timerCancelKey.trim() ? { cancelOnEventKey: timerCancelKey.trim() } : {}),
       },
     });
@@ -752,7 +791,7 @@ export function ProjectHubAutomationTab({
             <div className="flex flex-col gap-3">
               <div className="flex flex-wrap items-center justify-between gap-2">
                 <div className="flex items-center gap-2">
-                  {breaker.tripped ? (
+                  {breakerTripped ? (
                     <ShieldAlertIcon className="size-4 text-destructive-foreground" />
                   ) : (
                     <ShieldCheckIcon className="size-4 text-muted-foreground" />
@@ -761,8 +800,8 @@ export function ProjectHubAutomationTab({
                     <T>Coordinator Circuit Breaker</T>
                   </h2>
                 </div>
-                <Badge variant={breaker.tripped ? "destructive" : "success"} size="sm">
-                  {breaker.tripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
+                <Badge variant={breakerTripped ? "destructive" : "success"} size="sm">
+                  {breakerTripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
                 </Badge>
               </div>
 
@@ -791,7 +830,7 @@ export function ProjectHubAutomationTab({
                 >
                   <div
                     className={
-                      breaker.tripped
+                      breakerTripped
                         ? "h-full rounded-full bg-destructive transition-[width]"
                         : wakeRatioPercent >= 75
                           ? "h-full rounded-full bg-warning transition-[width]"
@@ -800,7 +839,7 @@ export function ProjectHubAutomationTab({
                     style={{ width: `${wakeRatioPercent}%` }}
                   />
                 </div>
-                {breaker.tripped ? (
+                {breakerTripped ? (
                   <p className="pt-1 text-xs text-destructive-foreground">
                     {breaker.cooldownUntil ? (
                       <T>
@@ -824,7 +863,7 @@ export function ProjectHubAutomationTab({
 
             <div className="flex flex-wrap items-center justify-between gap-2 border-t border-border/60 pt-3">
               <span className="text-xs text-muted-foreground">
-                {breaker.tripped ? (
+                {breakerTripped ? (
                   <T>Reset clears the window counter and drains pending inbox events.</T>
                 ) : (
                   <T>Reset clears the rolling wakeup counter immediately.</T>
@@ -832,12 +871,12 @@ export function ProjectHubAutomationTab({
               </span>
               <Button
                 size="sm"
-                variant={breaker.tripped ? "default" : "outline"}
+                variant={breakerTripped ? "default" : "outline"}
                 disabled={
                   resettingBreaker ||
                   !canResetBreaker ||
                   config === null ||
-                  (!breaker.tripped && breaker.wakesInWindow === 0)
+                  (!breakerTripped && breaker.wakesInWindow === 0)
                 }
                 onClick={() => void handleResetBreaker()}
               >
@@ -1019,6 +1058,11 @@ export function ProjectHubAutomationTab({
                     </div>
                   </div>
                 ) : null}
+                {!quietHoursRangeValid ? (
+                  <p className="text-xs text-destructive-foreground">
+                    <T>Start and end hours must be different when quiet hours are enabled.</T>
+                  </p>
+                ) : null}
                 {!timezoneValid ? (
                   <p className="text-xs text-destructive-foreground">
                     <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
@@ -1124,9 +1168,14 @@ export function ProjectHubAutomationTab({
                         triggerAriaLabel={gt("Dream consolidation model")}
                         {...(dreamModelSelection === null
                           ? {
-                              triggerLabel: gt("Deterministic (no LLM)", {
-                                $context: "dream model unset",
-                              }),
+                              triggerLabel:
+                                inheritedCoordinatorModelLabel !== null
+                                  ? gt("Inherit Coordinator model ({model})", {
+                                      model: inheritedCoordinatorModelLabel,
+                                    })
+                                  : gt("Deterministic (no LLM)", {
+                                      $context: "dream model unset",
+                                    }),
                             }
                           : {})}
                         onOpenProviderSetup={(instanceId) => {
@@ -1178,9 +1227,15 @@ export function ProjectHubAutomationTab({
                         </Button>
                       ) : null}
                     </>
+                  ) : inheritedCoordinatorModelLabel !== null ? (
+                    <span className="text-xs text-muted-foreground">
+                      <T>
+                        Inherit Coordinator model (<Var>{inheritedCoordinatorModelLabel}</Var>)
+                      </T>
+                    </span>
                   ) : (
                     <span className="text-xs text-muted-foreground">
-                      <T>Deterministic (no LLM providers available)</T>
+                      <T>Deterministic (no LLM)</T>
                     </span>
                   )}
                 </div>
@@ -1378,7 +1433,14 @@ export function ProjectHubAutomationTab({
                                       : `r${entry.afterRevision}`}
                                   </Badge>
                                 </div>
-                                {entry.unavailable ? (
+                                {entry.unavailableReason === "missing_before" ||
+                                entry.unavailableReason === "missing_after" ? (
+                                  <p className="text-xs text-muted-foreground">
+                                    <T>
+                                      Diff unavailable (historical revision outside fetched window).
+                                    </T>
+                                  </p>
+                                ) : entry.unavailableReason !== null ? (
                                   <p className="text-xs text-muted-foreground">
                                     <T>Revision snapshot unavailable for diff preview.</T>
                                   </p>
@@ -1541,6 +1603,7 @@ export function ProjectHubAutomationTab({
                     size="sm"
                     type="number"
                     min={1}
+                    max={MAX_TIMER_MINUTES}
                     value={timerMinutes}
                     onChange={(event) => setTimerMinutes(event.target.value)}
                     placeholder={
@@ -1550,6 +1613,11 @@ export function ProjectHubAutomationTab({
                   />
                 )}
               </div>
+              {!timerSchedulePreview.ok ? (
+                <p className="text-xs text-destructive-foreground">
+                  {formatTimerScheduleError(timerSchedulePreview.error)}
+                </p>
+              ) : null}
 
               <Input
                 size="sm"
@@ -1675,16 +1743,13 @@ export function ProjectHubAutomationTab({
                 <T>Event Inbox Inspector</T>
               </h2>
               <Badge variant="secondary" size="sm">
-                {snapshot.recentInbox.length}
+                {totalInboxEvents}
               </Badge>
             </div>
 
             <div className="flex flex-wrap items-center gap-1">
               {INBOX_STATUS_FILTERS.map((filter) => {
-                const count =
-                  filter.value === "all"
-                    ? snapshot.recentInbox.length
-                    : snapshot.recentInbox.filter((ev) => ev.status === filter.value).length;
+                const count = filter.value === "all" ? totalInboxEvents : inboxCounts[filter.value];
                 return (
                   <Button
                     key={filter.value}
@@ -1701,8 +1766,10 @@ export function ProjectHubAutomationTab({
 
           {visibleInboxEvents.length === 0 ? (
             <p className="py-6 text-center text-xs text-muted-foreground">
-              {snapshot.recentInbox.length === 0 ? (
+              {totalInboxEvents === 0 ? (
                 <T>No inbox events recorded yet.</T>
+              ) : inboxFilter !== "all" && inboxCounts[inboxFilter] > 0 ? (
+                <T>Events with this status are outside the recent snapshot window.</T>
               ) : (
                 <T>No inbox events match this status filter.</T>
               )}

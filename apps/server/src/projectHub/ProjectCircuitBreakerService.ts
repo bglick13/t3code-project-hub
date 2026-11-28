@@ -5,7 +5,9 @@ import {
   type ProjectId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
+import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import type * as Scope from "effect/Scope";
 
@@ -32,6 +34,7 @@ export class ProjectCircuitBreakerService extends Context.Service<
 
 const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const expiryFibers = yield* FiberMap.make<ProjectId>();
   const wakeTimestamps = new Map<ProjectId, number[]>();
   let activeResumeHandler: CircuitBreakerResumeHandler | null = null;
 
@@ -64,6 +67,26 @@ const make = Effect.gen(function* () {
     };
   };
 
+  // Publishes circuit_breaker change signals as rolling-window wake timestamps age out.
+  const scheduleExpiryWatcher = (projectId: ProjectId): Effect.Effect<void> => {
+    const watchLoop = Effect.gen(function* () {
+      while (true) {
+        const nowMs = yield* nowEpochMs;
+        const history = pruneHistory(projectId, nowMs);
+        if (history.length === 0) {
+          return;
+        }
+        const oldestTs = Math.min(...history);
+        const delayMs = Math.max(1, oldestTs + WAKE_WINDOW_MS - nowMs);
+        yield* Effect.sleep(Duration.millis(delayMs));
+        const afterMs = yield* nowEpochMs;
+        pruneHistory(projectId, afterMs);
+        yield* configService.notifyChange({ projectId, area: "circuit_breaker" });
+      }
+    }).pipe(Effect.ignoreCause);
+    return FiberMap.run(expiryFibers, projectId)(watchLoop).pipe(Effect.asVoid);
+  };
+
   const getState: ProjectCircuitBreakerService["Service"]["getState"] = Effect.fn(
     "ProjectCircuitBreakerService.getState",
   )(function* (projectId) {
@@ -88,6 +111,7 @@ const make = Effect.gen(function* () {
     const history = pruneHistory(projectId, nowMs);
     history.push(nowMs);
     wakeTimestamps.set(projectId, history);
+    yield* scheduleExpiryWatcher(projectId);
     yield* configService.notifyChange({ projectId, area: "circuit_breaker" });
   });
 
@@ -95,6 +119,7 @@ const make = Effect.gen(function* () {
     "ProjectCircuitBreakerService.reset",
   )(function* (projectId) {
     wakeTimestamps.delete(projectId);
+    yield* FiberMap.remove(expiryFibers, projectId);
     const resumedDrain =
       activeResumeHandler !== null
         ? yield* activeResumeHandler(projectId).pipe(Effect.orElseSucceed(() => false))

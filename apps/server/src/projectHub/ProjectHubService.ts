@@ -1,6 +1,7 @@
 import {
   CommandId,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   type EnvironmentId,
   type ModelSelection,
   type ProjectArtifactContent,
@@ -510,6 +511,7 @@ const make = Effect.gen(function* () {
         timers: [],
         outbox: [],
         recentInbox: [],
+        inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
         recentDreamRuns: [],
         circuitBreaker,
         revision,
@@ -525,6 +527,7 @@ const make = Effect.gen(function* () {
       timerList,
       outboxList,
       recentInbox,
+      inboxCounts,
       recentDreamRuns,
     ] = yield* Effect.all([
       board.listChannels(projectId),
@@ -534,7 +537,8 @@ const make = Effect.gen(function* () {
       artifacts.list(projectId),
       timers.list(projectId),
       outbox.listForSnapshot(projectId, 50),
-      inbox.listRecent(projectId, 40),
+      inbox.listForSnapshot(projectId, 40),
+      inbox.countByStatus(projectId),
       dreams.listRuns(projectId, 20),
     ]);
 
@@ -549,6 +553,7 @@ const make = Effect.gen(function* () {
       timers: timerList,
       outbox: outboxList,
       recentInbox,
+      inboxCounts,
       recentDreamRuns,
       circuitBreaker,
       revision,
@@ -672,6 +677,7 @@ const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => ({
   timers: [],
   outbox: [],
   recentInbox: [],
+  inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   recentDreamRuns: [],
   circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   revision: 0,

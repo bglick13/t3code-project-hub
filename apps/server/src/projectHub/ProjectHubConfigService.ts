@@ -193,6 +193,35 @@ const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
   lastDreamAt: null,
 };
 
+// Preserve the server-owned monotonic lastDreamAt watermark across concurrent config saves.
+const mergeDreamConfig = (
+  existing: ProjectHubDreamConfig | undefined,
+  incoming: ProjectHubDreamConfig | undefined,
+): ProjectHubDreamConfig => {
+  if (incoming === undefined) {
+    return existing ?? DEFAULT_DREAM_CONFIG;
+  }
+  const existingLast = normalizeIsoTimestamp(existing?.lastDreamAt ?? null);
+  const incomingLast = normalizeIsoTimestamp(incoming.lastDreamAt);
+  let lastDreamAt: string | null;
+  if (existingLast === null) {
+    lastDreamAt = incomingLast;
+  } else if (incomingLast === null) {
+    lastDreamAt = existingLast;
+  } else {
+    const existingMs = parseIsoEpochMs(existingLast);
+    const incomingMs = parseIsoEpochMs(incomingLast);
+    lastDreamAt =
+      existingMs !== null && (incomingMs === null || existingMs >= incomingMs)
+        ? existingLast
+        : incomingLast;
+  }
+  return {
+    ...incoming,
+    lastDreamAt,
+  };
+};
+
 const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
   implementation: null,
   review: null,
@@ -608,7 +637,7 @@ const make = Effect.gen(function* () {
                   existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY,
                 )
               : (existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY);
-          const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
+          const dreamConfig = mergeDreamConfig(existing?.dreamConfig, input.dreamConfig);
           const rotationConfig =
             input.rotationConfig !== undefined
               ? normalizeRotationConfig(input.rotationConfig)
