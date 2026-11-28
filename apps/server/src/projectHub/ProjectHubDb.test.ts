@@ -114,15 +114,15 @@ it.effect("initializes isolated project-hub schema and persists config + summari
 it.effect(
   "upgrades a v1 project-hub SQLite database to v2 with worker_model_preferences_json",
   () =>
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-v1-upgrade-1");
-      const dbPath = path.join(rootDir, "project-hub.sqlite");
-      yield* fs.remove(rootDir, { recursive: true, force: true });
-      yield* fs.makeDirectory(rootDir, { recursive: true });
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-v1-upgrade-",
+        });
+        const dbPath = path.join(rootDir, "project-hub.sqlite");
 
-      try {
         // Seed a legacy v1 database (without worker_model_preferences_json) and close it.
         yield* Effect.scoped(
           Effect.gen(function* () {
@@ -216,26 +216,65 @@ it.effect(
             review: null,
           });
 
-          const saved = yield* configService.updateExisting({
-            projectId: legacyProjectId,
-            workerModelPreferences: {
-              implementation: {
-                instanceId: ProviderInstanceId.make("antigravity"),
-                model: "gemini-4-neon",
-                options: [{ id: "thought_level", value: "high" }],
-              },
-              review: null,
+          // Concurrent per-role patches must both stick without clobbering each other.
+          yield* Effect.all(
+            [
+              configService.updateExisting({
+                projectId: legacyProjectId,
+                workerModelPreferences: {
+                  implementation: {
+                    instanceId: ProviderInstanceId.make("antigravity"),
+                    model: "gemini-4-neon",
+                    options: [{ id: "thought_level", value: "high" }],
+                  },
+                },
+              }),
+              configService.updateExisting({
+                projectId: legacyProjectId,
+                workerModelPreferences: {
+                  review: {
+                    instanceId: ProviderInstanceId.make("codex"),
+                    model: "gpt-6.2-sol",
+                    options: [{ id: "reasoningEffort", value: "high" }],
+                  },
+                },
+              }),
+            ],
+            { concurrency: "unbounded" },
+          );
+          const merged = yield* configService.get(legacyProjectId);
+          expect(merged?.workerModelPreferences).toEqual({
+            implementation: {
+              instanceId: ProviderInstanceId.make("antigravity"),
+              model: "gemini-4-neon",
+              options: [{ id: "thought_level", value: "high" }],
+            },
+            review: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.2-sol",
+              options: [{ id: "reasoningEffort", value: "high" }],
             },
           });
-          expect(saved.workerModelPreferences.implementation).toEqual({
-            instanceId: ProviderInstanceId.make("antigravity"),
-            model: "gemini-4-neon",
-            options: [{ id: "thought_level", value: "high" }],
+
+          // Malformed role falls back independently while legacy provider key normalizes.
+          const mixedRaw = JSON.stringify({
+            implementation: { instanceId: "antigravity", model: "gemini-4-neon", options: [null] },
+            review: { provider: "codex", model: "gpt-6.2-sol" },
           });
-          expect(saved.workerModelPreferences.review).toBeNull();
+          yield* db.sql`
+            UPDATE hub_projects
+            SET worker_model_preferences_json = ${mixedRaw}
+            WHERE project_id = ${legacyProjectId}
+          `;
+          const decoded = yield* configService.get(legacyProjectId);
+          expect(decoded?.workerModelPreferences).toEqual({
+            implementation: null,
+            review: {
+              instanceId: ProviderInstanceId.make("codex"),
+              model: "gpt-6.2-sol",
+            },
+          });
         }).pipe(Effect.provide(upgradedLayer));
-      } finally {
-        yield* fs.remove(rootDir, { recursive: true, force: true });
-      }
-    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

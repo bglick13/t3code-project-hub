@@ -18,6 +18,7 @@ import {
   type ProjectHubTimer,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
+  type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
   type ProjectInboxEvent,
   type ProjectMemoryActorKind,
@@ -60,7 +61,7 @@ export class ProjectHubService extends Context.Service<
       readonly projectId: ProjectId;
       readonly goal?: string | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
-      readonly workerModelPreferences?: ProjectHubConfig["workerModelPreferences"] | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly updateConfig: (input: {
@@ -69,7 +70,7 @@ export class ProjectHubService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
-      readonly workerModelPreferences?: ProjectHubConfig["workerModelPreferences"] | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubConfig["attentionPolicy"] | undefined;
       readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
       readonly inboxCoalesceMs?: number | undefined;

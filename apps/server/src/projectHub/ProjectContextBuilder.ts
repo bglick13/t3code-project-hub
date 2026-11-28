@@ -8,6 +8,8 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 
+const MAX_GOAL_CHARS = 400;
+const MAX_WORKER_TARGET_CHARS = 320;
 const MAX_INSTRUCTIONS_CHARS = 1_200;
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_CONTEXT_CHARS = 3_800;
@@ -19,17 +21,47 @@ const truncate = (text: string, maxChars: number): string => {
 };
 
 const formatWorkerTarget = (selection: ModelSelection): string => {
-  const options = selection.options ?? [];
+  const rawOptions = Array.isArray(selection.options) ? selection.options : [];
   const optionsRecord: Record<string, string | boolean> = {};
-  for (const option of options) {
+  for (const option of rawOptions) {
+    if (
+      option === null ||
+      option === undefined ||
+      typeof option !== "object" ||
+      typeof option.id !== "string" ||
+      option.id.length === 0 ||
+      (typeof option.value !== "string" && typeof option.value !== "boolean")
+    ) {
+      continue;
+    }
     optionsRecord[option.id] = option.value;
   }
-  const target: Record<string, unknown> = {
+
+  const baseTarget = {
     providerInstanceId: selection.instanceId,
     model: selection.model,
-    ...(options.length > 0 ? { options: optionsRecord } : {}),
   };
-  return JSON.stringify(target);
+  const optionEntries = Object.entries(optionsRecord);
+  if (optionEntries.length === 0) {
+    return JSON.stringify(baseTarget);
+  }
+
+  const fullJson = JSON.stringify({ ...baseTarget, options: optionsRecord });
+  if (fullJson.length <= MAX_WORKER_TARGET_CHARS) {
+    return fullJson;
+  }
+
+  // Fit as many valid option pairs as possible without truncating JSON mid-token.
+  const fittedOptions: Record<string, string | boolean> = {};
+  for (const [key, value] of optionEntries) {
+    const candidate = { ...fittedOptions, [key]: value };
+    if (JSON.stringify({ ...baseTarget, options: candidate }).length <= MAX_WORKER_TARGET_CHARS) {
+      fittedOptions[key] = value;
+    }
+  }
+  return Object.keys(fittedOptions).length > 0
+    ? JSON.stringify({ ...baseTarget, options: fittedOptions })
+    : JSON.stringify(baseTarget);
 };
 
 export class ProjectContextBuilder extends Context.Service<
@@ -81,7 +113,9 @@ const make = Effect.gen(function* () {
     const sections: string[] = [
       "## T3 Project Hub Context",
       roleLine,
-      ...(config.goal.trim().length > 0 ? [`Project Goal: ${config.goal.trim()}`] : []),
+      ...(config.goal.trim().length > 0
+        ? [`Project Goal: ${truncate(config.goal, MAX_GOAL_CHARS)}`]
+        : []),
     ];
 
     if (isCoordinator) {
