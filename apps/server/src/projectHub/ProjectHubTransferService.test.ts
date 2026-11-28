@@ -972,36 +972,13 @@ it.effect(
         const destV6ProjectId = ProjectId.make("proj-v6-dst");
         const destV4ProjectId = ProjectId.make("proj-v4-dst");
 
-        // Hub DB now ships v5 (rotation_config_json) and v6 (target_environment_id) natively;
-        // apply only reserved v3 schema (hub_dream_runs + memory revision summary/pinned) here.
-        const applyV3Schema = (db: ProjectHubDb.ProjectHubDb["Service"]) =>
-          Effect.gen(function* () {
-            yield* db.sql`
-              CREATE TABLE IF NOT EXISTS hub_dream_runs (
-                id TEXT PRIMARY KEY,
-                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
-                trigger TEXT NOT NULL,
-                status TEXT NOT NULL,
-                model_selection_json TEXT,
-                summary TEXT NOT NULL DEFAULT '',
-                changed_paths_json TEXT NOT NULL DEFAULT '[]',
-                revisions_json TEXT NOT NULL DEFAULT '[]',
-                error_message TEXT,
-                started_at TEXT NOT NULL,
-                completed_at TEXT,
-                reverted_at TEXT
-              )
-            `;
-            yield* db.sql`ALTER TABLE hub_memory_revisions ADD COLUMN summary TEXT`;
-            yield* db.sql`ALTER TABLE hub_memory_revisions ADD COLUMN pinned INTEGER`;
-          });
-
+        // Hub DB now ships v3 (hub_dream_runs + memory revision summary/pinned),
+        // v5 (rotation_config_json), and v6 (target_environment_id) natively.
         const exportedBundle = yield* Effect.gen(function* () {
           const seeded = yield* seedRichSourceHub(sourceProjectId);
           const db = yield* ProjectHubDb.ProjectHubDb;
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
 
-          yield* applyV3Schema(db);
           yield* db.sql`
             UPDATE hub_projects
             SET rotation_config_json = ${encodeJson({ enabled: true, maxTurnsBeforeRotate: 40, maxHoursBeforeRotate: 24, lastRotatedAt: null, rotationCount: 1 })}
@@ -1054,7 +1031,6 @@ it.effect(
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-          yield* applyV3Schema(db);
 
           const summary = yield* transfer.importProjectHubBundle(destV6ProjectId, exportedBundle);
           expect(summary.dreamRunCount).toBe(1);
@@ -1102,7 +1078,10 @@ it.effect(
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
           const db = yield* ProjectHubDb.ProjectHubDb;
 
-          // Simulate an older v4 destination DB without v5 rotation_config_json or v6 target_environment_id.
+          // Simulate an older v4 destination DB without v3, v5, or v6 schema additions.
+          yield* db.sql`DROP TABLE hub_dream_runs`;
+          yield* db.sql`ALTER TABLE hub_memory_revisions DROP COLUMN summary`;
+          yield* db.sql`ALTER TABLE hub_memory_revisions DROP COLUMN pinned`;
           yield* db.sql`ALTER TABLE hub_projects DROP COLUMN rotation_config_json`;
           yield* db.sql`ALTER TABLE hub_tasks DROP COLUMN target_environment_id`;
 

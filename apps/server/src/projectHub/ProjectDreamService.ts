@@ -9,6 +9,7 @@ import {
   type ProjectDreamTrigger,
   type ProjectId,
   type ProjectMemoryFile,
+  type ProjectMemoryFileMeta,
   type TextGenerationError,
 } from "@t3tools/contracts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
@@ -41,6 +42,7 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import {
   decodeJson,
   encodeJson,
+  makeSha256Hasher,
   makeUuidGenerator,
   nowEpochMs,
   nowIso,
@@ -607,6 +609,76 @@ const make = Effect.gen(function* () {
   const executor = yield* ProjectDreamExecutor;
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const nextUuid = yield* makeUuidGenerator;
+  const sha256Hex = yield* makeSha256Hasher;
+
+  const resolveAuthoritativeBeforeRevisionId = Effect.fn(
+    "ProjectDreamService.resolveAuthoritativeBeforeRevisionId",
+  )(function* (projectId: ProjectId, meta: ProjectMemoryFileMeta) {
+    const rows = yield* db.sql<{
+      readonly id: string;
+      readonly content: string;
+      readonly summary: string | null;
+      readonly pinned: number | null;
+      readonly actor_thread_id: string | null;
+      readonly actor_kind: string;
+      readonly created_at: string;
+    }>`
+      SELECT id, content, summary, pinned, actor_thread_id, actor_kind, created_at
+      FROM hub_memory_revisions
+      WHERE project_id = ${projectId}
+        AND rel_path = ${meta.relPath}
+        AND revision = ${meta.revision}
+      ORDER BY created_at DESC, rowid DESC
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "dream.lookupBeforeRevisionId", cause }),
+      ),
+    );
+    if (rows.length === 0) {
+      return null;
+    }
+    const shaMatches: Array<(typeof rows)[number]> = [];
+    for (const row of rows) {
+      if ((yield* sha256Hex(row.content)) === meta.sha256) {
+        shaMatches.push(row);
+      }
+    }
+    if (shaMatches.length === 0) {
+      return null;
+    }
+    if (shaMatches.length === 1) {
+      return shaMatches[0]!.id;
+    }
+
+    const pinnedInt = meta.pinned ? 1 : 0;
+    const exactMetaMatches = shaMatches.filter(
+      (row) => row.summary === meta.summary && row.pinned === pinnedInt,
+    );
+    const candidates = exactMetaMatches.length > 0 ? exactMetaMatches : shaMatches;
+    if (candidates.length === 1) {
+      return candidates[0]!.id;
+    }
+
+    const exactAuditMatches = candidates.filter(
+      (row) =>
+        row.created_at === meta.updatedAt &&
+        row.actor_kind === meta.updatedByActor &&
+        row.actor_thread_id === meta.updatedByThreadId,
+    );
+    const narrowed = exactAuditMatches.length > 0 ? exactAuditMatches : candidates;
+    if (narrowed.length === 1) {
+      return narrowed[0]!.id;
+    }
+
+    const first = narrowed[0]!;
+    const allAgree = narrowed.every(
+      (row) =>
+        row.content === first.content &&
+        row.summary === first.summary &&
+        row.pinned === first.pinned,
+    );
+    return allAgree ? first.id : null;
+  });
 
   // Single-flight per-project lock prevents overlapping dream runs or concurrent revert/dream races.
   const activeProjects = new Set<ProjectId>();
@@ -665,6 +737,10 @@ const make = Effect.gen(function* () {
                   relPath: entry.relPath,
                   targetRevision: entry.beforeRevision,
                   expectedRevision: entry.afterRevision,
+                  ...(typeof entry.beforeRevisionId === "string" &&
+                  entry.beforeRevisionId.length > 0
+                    ? { expectedTargetRevisionId: entry.beforeRevisionId }
+                    : {}),
                   ...(typeof entry.beforeSha256 === "string" && entry.beforeSha256.length > 0
                     ? { expectedTargetSha256: entry.beforeSha256 }
                     : {}),
@@ -1164,12 +1240,18 @@ const make = Effect.gen(function* () {
 
         const beforeStateByPath = new Map<
           string,
-          { readonly revision: number; readonly sha256: string }
+          {
+            readonly revision: number;
+            readonly revisionId: string | null;
+            readonly sha256: string;
+          }
         >();
         const currentMemoryFiles: ProjectMemoryFile[] = [];
         for (const meta of memoryMetas) {
+          const revisionId = yield* resolveAuthoritativeBeforeRevisionId(input.projectId, meta);
           beforeStateByPath.set(meta.relPath, {
             revision: meta.revision,
+            revisionId,
             sha256: meta.sha256,
           });
           const file = yield* memoryService
@@ -1290,6 +1372,7 @@ const make = Effect.gen(function* () {
 
           const beforeState = beforeStateByPath.get(relPath) ?? null;
           const beforeRevision = beforeState?.revision ?? null;
+          const beforeRevisionId = beforeState?.revisionId ?? null;
           const beforeSha256 = beforeState?.sha256 ?? null;
           const expectedRevision = beforeRevision ?? 0;
 
@@ -1312,6 +1395,7 @@ const make = Effect.gen(function* () {
                       relPath: written.relPath,
                       revisionId: written.revisionId,
                       beforeRevision,
+                      ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
                       ...(beforeSha256 === null ? {} : { beforeSha256 }),
                       afterRevision: written.revision,
                     };
@@ -1358,6 +1442,7 @@ const make = Effect.gen(function* () {
             relPath: written.relPath,
             revisionId: written.revisionId,
             beforeRevision,
+            ...(beforeRevisionId === null ? {} : { beforeRevisionId }),
             ...(beforeSha256 === null ? {} : { beforeSha256 }),
             afterRevision: written.revision,
           });
@@ -1605,6 +1690,10 @@ const make = Effect.gen(function* () {
                     relPath: entry.relPath,
                     targetRevision: entry.beforeRevision,
                     expectedRevision: entry.afterRevision,
+                    ...(typeof entry.beforeRevisionId === "string" &&
+                    entry.beforeRevisionId.length > 0
+                      ? { expectedTargetRevisionId: entry.beforeRevisionId }
+                      : {}),
                     ...(typeof entry.beforeSha256 === "string" && entry.beforeSha256.length > 0
                       ? { expectedTargetSha256: entry.beforeSha256 }
                       : {}),

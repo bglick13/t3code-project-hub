@@ -77,22 +77,46 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(decoded.rotationConfig).toEqual(customRotation);
   });
 
-  it("decodes both legacy ProjectDreamRunRevision entries without beforeSha256 and entries with beforeSha256", () => {
+  it("decodes legacy, v8, and v9 ProjectDreamRunRevision entries with optional beforeRevisionId and beforeSha256", () => {
     const legacy = decodeProjectDreamRunRevision({
       relPath: "decisions.md",
       revisionId: "rev-1",
       beforeRevision: 1,
       afterRevision: 2,
     });
+    expect(legacy.beforeRevisionId).toBeUndefined();
     expect(legacy.beforeSha256).toBeUndefined();
 
-    const withSha = decodeProjectDreamRunRevision({
+    const withShaOnly = decodeProjectDreamRunRevision({
       relPath: "decisions.md",
       revisionId: "rev-2",
       beforeRevision: 2,
       beforeSha256: "a".repeat(64),
       afterRevision: 3,
     });
-    expect(withSha.beforeSha256).toBe("a".repeat(64));
+    expect(withShaOnly.beforeRevisionId).toBeUndefined();
+    expect(withShaOnly.beforeSha256).toBe("a".repeat(64));
+
+    const withRevisionId = decodeProjectDreamRunRevision({
+      relPath: "decisions.md",
+      revisionId: "rev-3",
+      beforeRevision: 3,
+      beforeRevisionId: "rev-before-3",
+      beforeSha256: "b".repeat(64),
+      afterRevision: 4,
+    });
+    expect(withRevisionId.beforeRevisionId).toBe("rev-before-3");
+    expect(withRevisionId.beforeSha256).toBe("b".repeat(64));
+
+    const withNullBeforeRevisionId = decodeProjectDreamRunRevision({
+      relPath: "topics/new.md",
+      revisionId: "rev-4",
+      beforeRevision: null,
+      beforeRevisionId: null,
+      beforeSha256: null,
+      afterRevision: 1,
+    });
+    expect(withNullBeforeRevisionId.beforeRevisionId).toBeNull();
+    expect(withNullBeforeRevisionId.beforeSha256).toBeNull();
   });
 });
