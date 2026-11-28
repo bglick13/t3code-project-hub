@@ -123,6 +123,20 @@ describe("link round trips", () => {
   it("maps app scheme and hosted links to in-app paths, and nothing else", () => {
     expect(promptLinkAppPath("t3code://new?prompt=hi")).toBe("/new?prompt=hi");
     expect(promptLinkAppPath("t3code-dev://threads/env-1/thread-1")).toBe("/env-1/thread-1");
+    expect(promptLinkAppPath("t3code://project-hub/env-1/proj-1")).toBe(
+      "/project-hub/env-1/proj-1",
+    );
+    expect(promptLinkAppPath("t3code-dev://project-hub/env-1/proj-1?tab=overview")).toBe(
+      "/project-hub/env-1/proj-1?tab=overview",
+    );
+    expect(promptLinkAppPath("https://app.t3.codes/project-hub/env-1/proj-1?tab=board")).toBe(
+      "/project-hub/env-1/proj-1?tab=board",
+    );
+    expect(promptLinkDeepLink("/project-hub/env-1/proj-1?tab=overview")).toBe(
+      "t3code://project-hub/env-1/proj-1?tab=overview",
+    );
+    expect(promptLinkAppPath("t3code://project-hub/env-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/../proj-1")).toBeNull();
     expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );

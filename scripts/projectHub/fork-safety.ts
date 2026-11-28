@@ -32,6 +32,7 @@ export interface PlannedCommand {
   readonly command: string;
   readonly args: ReadonlyArray<string>;
   readonly unsetEnv?: ReadonlyArray<string>;
+  readonly setEnv?: Readonly<Record<string, string>>;
 }
 
 export interface GitUrlRewriteRule {
@@ -359,11 +360,13 @@ export function shellQuote(arg: string): string {
 }
 
 export function formatPlannedCommand(step: PlannedCommand): string {
-  const unsetPrefix =
-    step.unsetEnv && step.unsetEnv.length > 0
-      ? ["env", ...step.unsetEnv.flatMap((name) => ["-u", name])]
-      : [];
-  return [...unsetPrefix, step.command, ...step.args].map(shellQuote).join(" ");
+  const unsetArgs = step.unsetEnv ? step.unsetEnv.flatMap((name) => ["-u", name]) : [];
+  const setArgs = step.setEnv
+    ? Object.entries(step.setEnv).map(([key, value]) => `${key}=${value}`)
+    : [];
+  const envPrefix =
+    unsetArgs.length > 0 || setArgs.length > 0 ? ["env", ...unsetArgs, ...setArgs] : [];
+  return [...envPrefix, step.command, ...step.args].map(shellQuote).join(" ");
 }
 
 export const resolveRepoRoot = Effect.fn("projectHub.resolveRepoRoot")(function* () {

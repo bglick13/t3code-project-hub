@@ -11,6 +11,13 @@ import * as Path from "effect/Path";
 import { vitePlusCommand } from "../check-changed-command.ts";
 import { loadRepoEnv } from "../lib/public-config.ts";
 import {
+  evaluatePersonalDesktopOverlay,
+  PERSONAL_COEXIST_APP_ID,
+  PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+  PERSONAL_COEXIST_PRODUCT_NAME,
+  PERSONAL_COEXIST_USER_DATA_DIR,
+} from "./desktop-packaging-overlay.ts";
+import {
   buildSanitizedCheckEnv,
   evaluateRemoteSafety,
   formatPlannedCommand,
@@ -34,6 +41,7 @@ import {
 
 export type PersonalReleaseTarget = "desktop-dmg" | "devbox-server" | "check";
 export type DesktopArch = "arm64" | "x64" | "universal";
+export type DesktopSigningMode = "ad-hoc" | "developer-id";
 
 export interface BuildPersonalReleaseOptions {
   readonly target: PersonalReleaseTarget;
@@ -46,6 +54,15 @@ export interface BuildPersonalReleaseOptions {
   readonly allowDirty: boolean;
   readonly allowUpstreamUpdater: boolean;
   readonly skipConnectEnv: boolean;
+  readonly coexist?: boolean;
+  readonly appId?: string | undefined;
+  readonly productName?: string | undefined;
+  readonly userDataDir?: string | undefined;
+  readonly appBaseDir?: string | undefined;
+  readonly disableAutoUpdate?: boolean;
+  readonly signing?: DesktopSigningMode;
+  readonly buildVersion?: string | undefined;
+  readonly outputDir?: string | undefined;
 }
 
 export type ParseBuildArgsResult =
@@ -93,6 +110,10 @@ const VALID_TARGETS: ReadonlySet<string> = new Set<PersonalReleaseTarget>([
 ]);
 
 const VALID_ARCHES: ReadonlySet<string> = new Set<DesktopArch>(["arm64", "x64", "universal"]);
+const VALID_SIGNING_MODES: ReadonlySet<string> = new Set<DesktopSigningMode>([
+  "ad-hoc",
+  "developer-id",
+]);
 
 const DESKTOP_UPDATER_ENV_VARS = ["T3CODE_DESKTOP_UPDATE_REPOSITORY", "GITHUB_REPOSITORY"] as const;
 
@@ -109,6 +130,15 @@ const DEFAULT_BUILD_OPTIONS: BuildPersonalReleaseOptions = {
   allowDirty: false,
   allowUpstreamUpdater: false,
   skipConnectEnv: false,
+  coexist: false,
+  appId: undefined,
+  productName: undefined,
+  userDataDir: undefined,
+  appBaseDir: undefined,
+  disableAutoUpdate: false,
+  signing: "ad-hoc",
+  buildVersion: undefined,
+  outputDir: undefined,
 };
 
 export function formatBuildPersonalReleaseHelp(): string {
@@ -126,6 +156,17 @@ export function formatBuildPersonalReleaseHelp(): string {
     "  --target <name>            Build target: desktop-dmg | devbox-server | check (default: check).",
     "  --tag <tag>                Personal milestone tag to validate/record (e.g. hub-v1.0.0).",
     "  --arch <arch>              macOS DMG architecture: arm64 | x64 | universal (default: arm64).",
+    "  --coexist                  Desktop coexistence preset: isolates appId, productName, Electron userData,",
+    "                             default state dir (~/.t3-project-hub), and disables auto-update so the app",
+    "                             runs cleanly alongside official T3 Code Nightly without touching ~/.t3/userdata.",
+    "  --app-id <id>              Custom macOS bundle ID overlay (e.g. com.bglick13.t3code.projecthub).",
+    "  --product-name <name>      Custom macOS .app display name overlay (e.g. 'T3 Project Hub').",
+    "  --user-data-dir <dir>      Custom Electron userData dir name or absolute path (e.g. t3code-project-hub).",
+    "  --app-base-dir <path>      Optional baked default base dir for Finder launches (e.g. ~/.t3-project-hub).",
+    "  --disable-auto-update      Bake disableAutoUpdate=true and omit app-update.yml from the .app bundle.",
+    "  --signing <mode>           macOS signing mode: ad-hoc | developer-id (default: ad-hoc).",
+    "  --build-version <ver>      Optional semver build version passed to build-desktop-artifact.",
+    "  --output-dir <path>        Optional output directory for built macOS DMG/ZIP artifacts.",
     "  --base-dir, --home-dir <p> Optional isolated staging --base-dir path (must not point to ~/.t3).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
@@ -163,6 +204,15 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
   let allowDirty = DEFAULT_BUILD_OPTIONS.allowDirty;
   let allowUpstreamUpdater = DEFAULT_BUILD_OPTIONS.allowUpstreamUpdater;
   let skipConnectEnv = DEFAULT_BUILD_OPTIONS.skipConnectEnv;
+  let coexist = false;
+  let appId: string | undefined;
+  let productName: string | undefined;
+  let userDataDir: string | undefined;
+  let appBaseDir: string | undefined;
+  let disableAutoUpdate = false;
+  let signing: DesktopSigningMode = "ad-hoc";
+  let buildVersion: string | undefined;
+  let outputDir: string | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
@@ -185,6 +235,14 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       skipConnectEnv = true;
       continue;
     }
+    if (arg === "--coexist") {
+      coexist = true;
+      continue;
+    }
+    if (arg === "--disable-auto-update" || arg === "--no-auto-update") {
+      disableAutoUpdate = true;
+      continue;
+    }
     if (
       arg === "--target" ||
       arg === "--tag" ||
@@ -192,7 +250,14 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       arg === "--base-dir" ||
       arg === "--home-dir" ||
       arg === "--fork-remote" ||
-      arg === "--upstream-remote"
+      arg === "--upstream-remote" ||
+      arg === "--app-id" ||
+      arg === "--product-name" ||
+      arg === "--user-data-dir" ||
+      arg === "--app-base-dir" ||
+      arg === "--signing" ||
+      arg === "--build-version" ||
+      arg === "--output-dir"
     ) {
       const next = readFlagValue(argv, index, arg);
       if (!next.ok) return { kind: "error", message: next.message };
@@ -213,14 +278,34 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
           };
         }
         arch = next.value as DesktopArch;
+      } else if (arg === "--signing") {
+        if (!VALID_SIGNING_MODES.has(next.value)) {
+          return {
+            kind: "error",
+            message: `Invalid --signing "${next.value}". Expected one of: ad-hoc, developer-id.`,
+          };
+        }
+        signing = next.value as DesktopSigningMode;
       } else if (arg === "--tag") {
         tag = next.value;
       } else if (arg === "--base-dir" || arg === "--home-dir") {
         baseDir = next.value;
       } else if (arg === "--fork-remote") {
         forkRemote = next.value;
-      } else {
+      } else if (arg === "--upstream-remote") {
         upstreamRemote = next.value;
+      } else if (arg === "--app-id") {
+        appId = next.value;
+      } else if (arg === "--product-name") {
+        productName = next.value;
+      } else if (arg === "--user-data-dir") {
+        userDataDir = next.value;
+      } else if (arg === "--app-base-dir") {
+        appBaseDir = next.value;
+      } else if (arg === "--build-version") {
+        buildVersion = next.value;
+      } else {
+        outputDir = next.value;
       }
       continue;
     }
@@ -240,6 +325,15 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       allowDirty,
       allowUpstreamUpdater,
       skipConnectEnv,
+      coexist,
+      appId,
+      productName,
+      userDataDir,
+      appBaseDir,
+      disableAutoUpdate,
+      signing,
+      buildVersion,
+      outputDir,
     },
   };
 }
@@ -409,6 +503,29 @@ export function evaluateDesktopUpdaterEnv(
   };
 }
 
+export function resolveDesktopOverlaySetEnv(
+  options: BuildPersonalReleaseOptions,
+): Readonly<Record<string, string>> | undefined {
+  const coexist = options.coexist === true;
+  const appId = options.appId?.trim() || (coexist ? PERSONAL_COEXIST_APP_ID : undefined);
+  const productName =
+    options.productName?.trim() || (coexist ? PERSONAL_COEXIST_PRODUCT_NAME : undefined);
+  const userDataDir =
+    options.userDataDir?.trim() || (coexist ? PERSONAL_COEXIST_USER_DATA_DIR : undefined);
+  const defaultBaseDir =
+    options.appBaseDir?.trim() || (coexist ? PERSONAL_COEXIST_DEFAULT_BASE_DIR : undefined);
+  const disableAutoUpdate = options.disableAutoUpdate === true || coexist;
+
+  const setEnv: Record<string, string> = {};
+  if (appId) setEnv.T3CODE_DESKTOP_APP_ID = appId;
+  if (productName) setEnv.T3CODE_DESKTOP_PRODUCT_NAME = productName;
+  if (userDataDir) setEnv.T3CODE_DESKTOP_USER_DATA_DIR = userDataDir;
+  if (defaultBaseDir) setEnv.T3CODE_DESKTOP_DEFAULT_BASE_DIR = defaultBaseDir;
+  if (disableAutoUpdate) setEnv.T3CODE_DESKTOP_DISABLE_AUTO_UPDATE = "1";
+
+  return Object.keys(setEnv).length > 0 ? setEnv : undefined;
+}
+
 export function planPersonalReleaseCommands(
   options: BuildPersonalReleaseOptions,
   env: Readonly<Record<string, string | undefined>> = {},
@@ -430,31 +547,62 @@ export function planPersonalReleaseCommands(
   }
 
   if (options.target === "desktop-dmg") {
-    const unsetEnv = resolveDesktopUpdaterUnsetEnv(env, options.allowUpstreamUpdater);
-    if (options.arch === "arm64" || options.arch === "x64") {
+    const setEnv = resolveDesktopOverlaySetEnv(options);
+    const disableAutoUpdate = setEnv?.T3CODE_DESKTOP_DISABLE_AUTO_UPDATE === "1";
+    const unsetSet = new Set<string>(
+      resolveDesktopUpdaterUnsetEnv(env, options.allowUpstreamUpdater) ?? [],
+    );
+    if (disableAutoUpdate) {
+      for (const key of DESKTOP_UPDATER_ENV_VARS) {
+        if (env[key]?.trim()) {
+          unsetSet.add(key);
+        }
+      }
+    }
+    const unsetEnv = unsetSet.size > 0 ? [...unsetSet] : undefined;
+    const useDirectArtifactCli =
+      options.arch === "universal" ||
+      options.signing === "developer-id" ||
+      Boolean(options.buildVersion?.trim()) ||
+      Boolean(options.outputDir?.trim());
+
+    if (!useDirectArtifactCli && (options.arch === "arm64" || options.arch === "x64")) {
       return [
         {
           label: `Build macOS ${options.arch} DMG`,
           command: "vp",
           args: ["run", `dist:desktop:dmg:${options.arch}`],
           ...(unsetEnv ? { unsetEnv } : {}),
+          ...(setEnv ? { setEnv } : {}),
         },
       ];
     }
+
+    const args = [
+      "scripts/build-desktop-artifact.ts",
+      "--platform",
+      "mac",
+      "--target",
+      "dmg",
+      "--arch",
+      options.arch,
+    ];
+    if (options.signing === "developer-id") {
+      args.push("--signed");
+    }
+    if (options.buildVersion?.trim()) {
+      args.push("--build-version", options.buildVersion.trim());
+    }
+    if (options.outputDir?.trim()) {
+      args.push("--output-dir", options.outputDir.trim());
+    }
     return [
       {
-        label: "Build macOS universal DMG",
+        label: `Build macOS ${options.arch} DMG`,
         command: "node",
-        args: [
-          "scripts/build-desktop-artifact.ts",
-          "--platform",
-          "mac",
-          "--target",
-          "dmg",
-          "--arch",
-          "universal",
-        ],
+        args,
         ...(unsetEnv ? { unsetEnv } : {}),
+        ...(setEnv ? { setEnv } : {}),
       },
     ];
   }
@@ -800,6 +948,34 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   }
 
   if (options.target === "desktop-dmg") {
+    const resolvedOverlayEnv = resolveDesktopOverlaySetEnv(options);
+    const overlayReport = evaluatePersonalDesktopOverlay({
+      appId: resolvedOverlayEnv?.T3CODE_DESKTOP_APP_ID,
+      productName: resolvedOverlayEnv?.T3CODE_DESKTOP_PRODUCT_NAME,
+      userDataDir: resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR,
+      defaultBaseDir: resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR,
+      coexist: options.coexist === true,
+    });
+    errors.push(...overlayReport.errors);
+    warnings.push(...overlayReport.warnings);
+
+    if (options.coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR) {
+      const appBaseDirReport = yield* validateStagingBaseDir(
+        resolvedOverlayEnv.T3CODE_DESKTOP_DEFAULT_BASE_DIR,
+        {
+          cwd: repoRoot,
+          ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+        },
+      );
+      errors.push(...appBaseDirReport.errors);
+    }
+
+    if (options.signing === "developer-id" && !baseEnv.CSC_LINK?.trim()) {
+      warnings.push(
+        "Developer ID signing requested without CSC_LINK: electron-builder will auto-discover a Developer ID Application certificate from your macOS login keychain.",
+      );
+    }
+
     if (platform !== "darwin") {
       errors.push(`Target "desktop-dmg" requires macOS (current host: ${platform}).`);
     } else {
@@ -873,7 +1049,13 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     yield* Console.log(`\n> ${formatPlannedCommand(step)}`);
     const [command, commandArgs] =
       step.command === "vp" ? vitePlusCommand(step.args, platform) : [step.command, [...step.args]];
-    const env = step.unsetEnv ? buildSanitizedCheckEnv(baseEnv, step.unsetEnv) : undefined;
+    const env =
+      step.unsetEnv || step.setEnv
+        ? {
+            ...buildSanitizedCheckEnv(baseEnv, step.unsetEnv ?? []),
+            ...step.setEnv,
+          }
+        : undefined;
     const result = yield* runCommandCapture({
       command,
       args: commandArgs,

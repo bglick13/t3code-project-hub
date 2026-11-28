@@ -14,6 +14,11 @@ import * as Path from "effect/Path";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopConfig from "./DesktopConfig.ts";
 import { resolveLinuxDesktopEntryName } from "./DesktopEarlyElectronStartup.ts";
+import {
+  normalizeDesktopPersonalOverlay,
+  resolvePersonalBaseDir,
+  type DesktopPersonalOverlay,
+} from "./DesktopPersonalOverlay.ts";
 import { resolveDesktopBaseDir, resolveDesktopStateDir } from "./DesktopStatePaths.ts";
 import { isNightlyDesktopVersion } from "../updates/updateChannels.ts";
 import type { OtlpProtocol } from "@t3tools/shared/observability";
@@ -28,6 +33,7 @@ export interface MakeDesktopEnvironmentInput {
   readonly isPackaged: boolean;
   readonly resourcesPath: string;
   readonly runningUnderArm64Translation: boolean;
+  readonly personalOverlay?: DesktopPersonalOverlay | undefined;
 }
 
 export class DesktopEnvironment extends Context.Service<
@@ -44,6 +50,8 @@ export class DesktopEnvironment extends Context.Service<
     readonly resourcesPath: string;
     readonly homeDirectory: string;
     readonly appDataDirectory: string;
+    readonly userDataDirOverride: Option.Option<string>;
+    readonly disableAutoUpdateByBuild: boolean;
     readonly baseDir: string;
     readonly stateDir: string;
     readonly desktopSettingsPath: string;
@@ -157,10 +165,22 @@ const make = Effect.fn("desktop.environment.make")(function* (
       : input.platform === "darwin"
         ? path.join(homeDirectory, "Library", "Application Support")
         : Option.getOrElse(config.xdgConfigHome, () => path.join(homeDirectory, ".config"));
+  const personalOverlay = normalizeDesktopPersonalOverlay(input.personalOverlay);
+  const effectiveT3Home = Option.orElse(config.t3Home, () =>
+    personalOverlay?.defaultBaseDir
+      ? Option.fromUndefinedOr(
+          resolvePersonalBaseDir({
+            homeDirectory,
+            joinPath: path.join,
+            defaultBaseDir: personalOverlay.defaultBaseDir,
+          }),
+        )
+      : Option.none(),
+  );
   const baseDir = resolveDesktopBaseDir({
     homeDirectory,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home: effectiveT3Home,
   });
   const rootDir = path.resolve(input.dirname, "../../..");
   const appRoot = input.isPackaged ? input.appPath : rootDir;
@@ -168,17 +188,28 @@ const make = Effect.fn("desktop.environment.make")(function* (
     input.isPackaged && input.platform === "win32"
       ? path.join(input.resourcesPath, "server.asar")
       : appRoot;
-  const branding = resolveDesktopAppBranding({
+  const baseBranding = resolveDesktopAppBranding({
     isDevelopment,
     appVersion: input.appVersion,
   });
+  const branding: DesktopAppBranding = personalOverlay?.productName
+    ? {
+        ...baseBranding,
+        baseName: personalOverlay.productName,
+        displayName: personalOverlay.productName,
+      }
+    : baseBranding;
   const displayName = branding.displayName;
   const stateDir = resolveDesktopStateDir({
     baseDir,
     isDevelopment,
     joinPath: path.join,
-    t3Home: config.t3Home,
+    t3Home: effectiveT3Home,
   });
+  const userDataDirOverride = Option.orElse(config.userDataDirOverride, () =>
+    Option.fromUndefinedOr(personalOverlay?.userDataDir),
+  );
+  const disableAutoUpdateByBuild = personalOverlay?.disableAutoUpdate === true;
   const linuxApplicationsDir = path.join(
     Option.getOrElse(config.xdgDataHome, () => path.join(homeDirectory, ".local", "share")),
     "applications",
@@ -197,6 +228,8 @@ const make = Effect.fn("desktop.environment.make")(function* (
     resourcesPath,
     homeDirectory,
     appDataDirectory,
+    userDataDirOverride,
+    disableAutoUpdateByBuild,
     baseDir,
     stateDir,
     desktopSettingsPath: path.join(stateDir, "desktop-settings.json"),

@@ -499,4 +499,114 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         assert.equal(poisonedDefaultRejected, false);
       }),
   );
+
+  it.effect(
+    "plans macOS coexistence overlay, signing flags, and rejects unsafe coexistence paths",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-macos-coexist-" });
+        const fakeHome = path.join(sandbox, "home");
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+
+        const parsed = parseBuildPersonalReleaseArgs([
+          "--target",
+          "desktop-dmg",
+          "--arch",
+          "arm64",
+          "--coexist",
+          "--signing",
+          "developer-id",
+          "--build-version",
+          "0.1.13-hub.1",
+          "--output-dir",
+          "/tmp/hub-release",
+          "--dry-run",
+        ]);
+        assert.equal(parsed.kind, "options");
+        if (parsed.kind === "options") {
+          assert.equal(parsed.options.coexist, true);
+          assert.equal(parsed.options.signing, "developer-id");
+          assert.equal(parsed.options.buildVersion, "0.1.13-hub.1");
+          assert.equal(parsed.options.outputDir, "/tmp/hub-release");
+
+          const planned = planPersonalReleaseCommands(parsed.options, {
+            T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+          });
+          assert.equal(planned.length, 1);
+          const cmd = formatPlannedCommand(planned[0]!);
+          assert.match(cmd, /-u T3CODE_DESKTOP_UPDATE_REPOSITORY/);
+          assert.match(cmd, /T3CODE_DESKTOP_APP_ID=com\.bglick13\.t3code\.projecthub/);
+          assert.match(cmd, /'T3CODE_DESKTOP_PRODUCT_NAME=T3 Project Hub'/);
+          assert.match(cmd, /T3CODE_DESKTOP_USER_DATA_DIR=t3code-project-hub/);
+          assert.match(cmd, /'T3CODE_DESKTOP_DEFAULT_BASE_DIR=~\/\.t3-project-hub'/);
+          assert.match(cmd, /T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=1/);
+          assert.match(cmd, /--signed/);
+          assert.match(cmd, /--build-version 0\.1\.13-hub\.1/);
+          assert.match(cmd, /--output-dir \/tmp\/hub-release/);
+        }
+
+        assert.equal(parseBuildPersonalReleaseArgs(["--signing", "bogus"]).kind, "error");
+
+        const repoDir = path.join(sandbox, "repo");
+        yield* fs.makeDirectory(repoDir, { recursive: true });
+        yield* runGitCapture(repoDir, ["init", "-b", "main"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+        ]);
+        yield* runGitCapture(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        // Coexistence build pointing --app-base-dir at live ~/.t3 MUST fail preflight
+        const liveAppBaseRejected = yield* runBuildPersonalRelease(
+          {
+            target: "desktop-dmg",
+            tag: "hub-v1.0.0",
+            arch: "arm64",
+            baseDir: path.join(sandbox, "staging"),
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+            coexist: true,
+            appBaseDir: "~/.t3",
+          },
+          repoDir,
+          { homeDir: fakeHome },
+        );
+        assert.equal(liveAppBaseRejected, false);
+
+        // Coexistence build reusing upstream userData dir "t3code-v2" MUST fail preflight
+        const collidingUserDataRejected = yield* runBuildPersonalRelease(
+          {
+            target: "desktop-dmg",
+            tag: "hub-v1.0.0",
+            arch: "arm64",
+            baseDir: path.join(sandbox, "staging"),
+            forkRemote: "fork",
+            upstreamRemote: "origin",
+            dryRun: true,
+            allowDirty: true,
+            allowUpstreamUpdater: false,
+            skipConnectEnv: true,
+            coexist: true,
+            userDataDir: "t3code-v2",
+          },
+          repoDir,
+          { homeDir: fakeHome },
+        );
+        assert.equal(collidingUserDataRejected, false);
+      }),
+  );
 });

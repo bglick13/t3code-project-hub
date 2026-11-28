@@ -5,7 +5,7 @@ import {
   type ProjectHubSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useParams } from "@tanstack/react-router";
+import { Link, useParams, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -262,12 +262,14 @@ function ProjectHubSplitWorkspace({
   projectName,
   workspaceRoot,
   snapshot,
+  requestedTab,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectName: string;
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
+  readonly requestedTab?: ProjectHubTab | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -279,9 +281,22 @@ function ProjectHubSplitWorkspace({
     reportFailure: false,
   });
 
-  const [activeTab, setActiveTab] = useState<ProjectHubTab>("threads");
-  const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">("coordinator");
+  const [syncedRequestedTab, setSyncedRequestedTab] = useState<ProjectHubTab | undefined>(
+    requestedTab,
+  );
+  const [activeTab, setActiveTab] = useState<ProjectHubTab>(requestedTab ?? "threads");
+  const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
+    requestedTab ? "workspace" : "coordinator",
+  );
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
+  if (syncedRequestedTab !== requestedTab) {
+    setSyncedRequestedTab(requestedTab);
+    if (requestedTab !== undefined) {
+      setActiveTab(requestedTab);
+      setInspectedThreadId(null);
+      setMobilePane("workspace");
+    }
+  }
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
   const [waking, setWaking] = useState(false);
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
@@ -593,6 +608,7 @@ function ProjectHubSplitWorkspace({
 export function ProjectHubPage() {
   const gt = useGT();
   const params = useParams({ from: "/_chat/project-hub/$environmentId/$projectId" });
+  const search = useSearch({ from: "/_chat/project-hub/$environmentId/$projectId" });
   const environmentId = EnvironmentId.make(params.environmentId);
   const projectId = ProjectId.make(params.projectId);
   const project = useProject({ environmentId, projectId });
@@ -624,6 +640,7 @@ export function ProjectHubPage() {
           projectName={projectName}
           workspaceRoot={project?.workspaceRoot}
           snapshot={snapshot}
+          requestedTab={search.tab}
         />
       </SidebarInset>
     );
