@@ -1,4 +1,6 @@
 import {
+  MAX_ATTENTION_WINDOW_MINUTES,
+  type ProjectHubQuietHours,
   type ProjectId,
   type ProjectOutboxLevel,
   type ProjectOutboxMessage,
@@ -6,13 +8,35 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
+import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubNotFoundError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
-import { makeUuidGenerator, nowIso } from "./projectHubUtils.ts";
+import {
+  isoFromEpochMs,
+  makeUuidGenerator,
+  nowEpochMs,
+  nowIso,
+  parseIsoEpochMs,
+} from "./projectHubUtils.ts";
+
+const QUIET_HOURS_STEP_MS = 15 * 60_000;
+// 50 hours covers extreme DST spring-forward schedules (e.g., 03->02 skips an entire 02:xx day, spanning 46 hours).
+const QUIET_HOURS_MAX_STEPS = 50 * 4;
+const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+
+const clampAttentionMinutes = (value: number | undefined, fallback: number): number => {
+  if (value === undefined || !Number.isFinite(value)) return fallback;
+  const truncated = Math.trunc(value);
+  if (truncated < 1) return fallback;
+  return Math.min(truncated, MAX_ATTENTION_WINDOW_MINUTES);
+};
 
 interface OutboxRow {
   readonly id: string;
@@ -25,6 +49,8 @@ interface OutboxRow {
   readonly related_task_id: string | null;
   readonly related_artifact_id: string | null;
   readonly status: ProjectOutboxStatus;
+  readonly deliver_after: string | null;
+  readonly digest_batch_id: string | null;
   readonly created_at: string;
   readonly delivered_at: string | null;
   readonly read_at: string | null;
@@ -41,10 +67,75 @@ const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   relatedTaskId: row.related_task_id,
   relatedArtifactId: row.related_artifact_id,
   status: row.status,
+  deliverAfter: row.deliver_after ?? null,
+  digestBatchId: row.digest_batch_id ?? null,
   createdAt: row.created_at,
   deliveredAt: row.delivered_at,
   readAt: row.read_at,
 });
+
+function resolveHourInTimezone(epochMs: number, timezone?: string): number {
+  const instant = DateTime.makeUnsafe(epochMs);
+  if (timezone !== undefined && timezone.trim().length > 0) {
+    const zone = DateTime.zoneFromString(timezone.trim());
+    if (Option.isSome(zone)) {
+      return DateTime.getPart(DateTime.setZone(instant, zone.value), "hour");
+    }
+  }
+  return DateTime.getPart(DateTime.setZone(instant, DateTime.zoneMakeLocal()), "hour");
+}
+
+export function isWithinQuietHours(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+): boolean {
+  if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
+    return false;
+  }
+  const { startHour, endHour, timezone } = quietHours;
+  if (startHour === endHour) {
+    return false;
+  }
+  const hour = resolveHourInTimezone(epochMs, timezone);
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
+
+export function computeQuietHoursEndIso(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+): string | null {
+  if (!isWithinQuietHours(epochMs, quietHours)) {
+    return null;
+  }
+  // Stepping by 15 minutes covers half/quarter-hour UTC offsets and DST transitions without calendar drift.
+  const firstStep =
+    Math.floor(epochMs / QUIET_HOURS_STEP_MS) * QUIET_HOURS_STEP_MS + QUIET_HOURS_STEP_MS;
+  for (let step = 0; step < QUIET_HOURS_MAX_STEPS; step += 1) {
+    const candidateMs = firstStep + step * QUIET_HOURS_STEP_MS;
+    if (!isWithinQuietHours(candidateMs, quietHours)) {
+      return isoFromEpochMs(candidateMs);
+    }
+  }
+  return null;
+}
+
+const formatDigestSummaryBody = (items: ReadonlyArray<OutboxRow>): string =>
+  items
+    .map((item) => {
+      const trimmedBody = item.body.trim();
+      return trimmedBody.length > 0 ? `- ${item.title}: ${trimmedBody}` : `- ${item.title}`;
+    })
+    .join("\n");
+
+export interface OutboxFlushResult {
+  readonly deliveredMessages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly deliveredAttentionCount: number;
+  readonly deliveredDigestBatches: number;
+  readonly rolledUpDigestItems: number;
+}
 
 export class ProjectOutboxService extends Context.Service<
   ProjectOutboxService,
@@ -58,20 +149,32 @@ export class ProjectOutboxService extends Context.Service<
       readonly sourceRunId?: RunId | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
+      readonly nowIso?: string | undefined;
     }) => Effect.Effect<ProjectOutboxMessage, ProjectHubStorageError>;
+    readonly flushPendingDigests: (
+      nowIso?: string | undefined,
+    ) => Effect.Effect<OutboxFlushResult, ProjectHubStorageError>;
     readonly list: (
+      projectId: ProjectId,
+      limit?: number | undefined,
+    ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
+    readonly listForSnapshot: (
       projectId: ProjectId,
       limit?: number | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
     readonly markRead: (
       projectId: ProjectId,
       messageId: string,
+      nowIso?: string | undefined,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly dismiss: (
       projectId: ProjectId,
       messageId: string,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly unreadCount: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
+    readonly urgentUnreadCount: (
+      projectId: ProjectId,
+    ) => Effect.Effect<number, ProjectHubStorageError>;
   }
 >()("t3/projectHub/ProjectOutboxService") {}
 
@@ -79,93 +182,382 @@ const make = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const nextUuid = yield* makeUuidGenerator;
+  const writeMutex = Semaphore.makeUnsafe(1);
 
   const publish: ProjectOutboxService["Service"]["publish"] = Effect.fn(
     "ProjectOutboxService.publish",
   )(function* (input) {
-    const config = yield* configService.get(input.projectId);
-    const attentionMode = config?.attentionPolicy.mode ?? "balanced";
-    const dedupeKey = input.dedupeKey ?? null;
+    const published = yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const config = yield* configService.get(input.projectId);
+        const policy = config?.attentionPolicy ?? ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
+        const attentionMode = policy.mode;
+        const dedupeWindowMinutes = clampAttentionMinutes(
+          policy.dedupeWindowMinutes,
+          ProjectHubConfigService.DEFAULT_DEDUPE_WINDOW_MINUTES,
+        );
+        const dedupeKey = input.dedupeKey ?? null;
 
-    let suppressed =
-      input.level === "silent" || (attentionMode === "quiet" && input.level === "digest");
+        const now = input.nowIso ?? (yield* nowIso);
+        const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
+        const inQuietHours = isWithinQuietHours(nowMs, policy.quietHours);
+        const id = yield* nextUuid();
+        const sourceRunId = input.sourceRunId ?? null;
+        const relatedTaskId = input.relatedTaskId ?? null;
+        const relatedArtifactId = input.relatedArtifactId ?? null;
 
-    if (!suppressed && dedupeKey !== null) {
-      const existing = yield* db.sql<{ readonly id: string }>`
-        SELECT id FROM hub_outbox_messages
-        WHERE project_id = ${input.projectId}
-          AND dedupe_key = ${dedupeKey}
-          AND status IN ('pending', 'delivered')
-        LIMIT 1
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "outbox.dedupeCheck", cause }),
-        ),
-      );
-      if (existing.length > 0) suppressed = true;
-    }
+        return yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              let suppressed =
+                input.level === "silent" || (attentionMode === "quiet" && input.level === "digest");
 
-    const now = yield* nowIso;
-    const id = yield* nextUuid();
-    const status: ProjectOutboxStatus = suppressed ? "suppressed" : "delivered";
-    const deliveredAt = suppressed ? null : now;
-    const sourceRunId = input.sourceRunId ?? null;
-    const relatedTaskId = input.relatedTaskId ?? null;
-    const relatedArtifactId = input.relatedArtifactId ?? null;
+              if (!suppressed && dedupeKey !== null) {
+                const windowStartIso = isoFromEpochMs(nowMs - dedupeWindowMinutes * 60_000);
+                const existing = yield* db.sql<{ readonly id: string }>`
+                  SELECT id FROM hub_outbox_messages
+                  WHERE project_id = ${input.projectId}
+                    AND dedupe_key = ${dedupeKey}
+                    AND (
+                      status IN ('pending', 'delivered')
+                      OR (
+                        (status IN ('read', 'dismissed') OR digest_batch_id IS NOT NULL)
+                        AND COALESCE(read_at, delivered_at, created_at) >= ${windowStartIso}
+                      )
+                    )
+                  LIMIT 1
+                `;
+                if (existing.length > 0) suppressed = true;
+              }
 
-    yield* db.sql`
-      INSERT INTO hub_outbox_messages (
-        id,
-        project_id,
-        level,
-        title,
-        body,
-        dedupe_key,
-        source_run_id,
-        related_task_id,
-        related_artifact_id,
-        status,
-        created_at,
-        delivered_at,
-        read_at
-      ) VALUES (
-        ${id},
-        ${input.projectId},
-        ${input.level},
-        ${input.title},
-        ${input.body},
-        ${dedupeKey},
-        ${sourceRunId},
-        ${relatedTaskId},
-        ${relatedArtifactId},
-        ${status},
-        ${now},
-        ${deliveredAt},
-        NULL
-      )
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "outbox.publish", cause }),
-      ),
+              let status: ProjectOutboxStatus;
+              let deliveredAt: string | null = null;
+              let deliverAfter: string | null = null;
+
+              if (suppressed) {
+                status = "suppressed";
+              } else if (input.level === "urgent") {
+                status = "delivered";
+                deliveredAt = now;
+              } else if (input.level === "digest") {
+                status = "pending";
+                deliverAfter = inQuietHours
+                  ? computeQuietHoursEndIso(nowMs, policy.quietHours)
+                  : null;
+              } else if (inQuietHours) {
+                status = "pending";
+                deliverAfter = computeQuietHoursEndIso(nowMs, policy.quietHours);
+              } else {
+                status = "delivered";
+                deliveredAt = now;
+              }
+
+              yield* db.sql`
+                INSERT INTO hub_outbox_messages (
+                  id,
+                  project_id,
+                  level,
+                  title,
+                  body,
+                  dedupe_key,
+                  source_run_id,
+                  related_task_id,
+                  related_artifact_id,
+                  status,
+                  deliver_after,
+                  digest_batch_id,
+                  created_at,
+                  delivered_at,
+                  read_at
+                ) VALUES (
+                  ${id},
+                  ${input.projectId},
+                  ${input.level},
+                  ${input.title},
+                  ${input.body},
+                  ${dedupeKey},
+                  ${sourceRunId},
+                  ${relatedTaskId},
+                  ${relatedArtifactId},
+                  ${status},
+                  ${deliverAfter},
+                  NULL,
+                  ${now},
+                  ${deliveredAt},
+                  NULL
+                )
+              `;
+
+              return {
+                id,
+                projectId: input.projectId,
+                level: input.level,
+                title: input.title,
+                body: input.body,
+                dedupeKey,
+                sourceRunId,
+                relatedTaskId,
+                relatedArtifactId,
+                status,
+                deliverAfter,
+                digestBatchId: null,
+                createdAt: now,
+                deliveredAt,
+                readAt: null,
+              } satisfies ProjectOutboxMessage;
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({ operation: "outbox.publish", cause }),
+            ),
+          );
+      }),
     );
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
+    return published;
+  });
 
-    return {
-      id,
-      projectId: input.projectId,
-      level: input.level,
-      title: input.title,
-      body: input.body,
-      dedupeKey,
-      sourceRunId,
-      relatedTaskId,
-      relatedArtifactId,
-      status,
-      createdAt: now,
-      deliveredAt,
-      readAt: null,
-    };
+  const flushPendingDigests: ProjectOutboxService["Service"]["flushPendingDigests"] = Effect.fn(
+    "ProjectOutboxService.flushPendingDigests",
+  )(function* (overrideNowIso) {
+    const { result, changedProjectIds } = yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const currentIso = overrideNowIso ?? (yield* nowIso);
+        const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
+
+        const projectRows = yield* db.sql<{ readonly project_id: string }>`
+          SELECT DISTINCT project_id FROM hub_outbox_messages
+          WHERE status = 'pending'
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "outbox.flush.projects", cause }),
+          ),
+        );
+
+        const deliveredMessages: Array<ProjectOutboxMessage> = [];
+        const changedProjects: Array<ProjectId> = [];
+        let deliveredAttentionCount = 0;
+        let deliveredDigestBatches = 0;
+        let rolledUpDigestItems = 0;
+
+        for (const projectRow of projectRows) {
+          const projectId = projectRow.project_id as ProjectId;
+          const config = yield* configService.get(projectId);
+          if (config !== null && !config.enabled) continue;
+          const policy =
+            config?.attentionPolicy ?? ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
+          if (isWithinQuietHours(nowMs, policy.quietHours)) continue;
+
+          const intervalMs =
+            clampAttentionMinutes(
+              policy.digestIntervalMinutes,
+              ProjectHubConfigService.DEFAULT_ATTENTION_POLICY.digestIntervalMinutes,
+            ) * 60_000;
+
+          const projectOutcome = yield* db.sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const projectDelivered: Array<ProjectOutboxMessage> = [];
+                let projectAttentionCount = 0;
+                let projectDigestBatches = 0;
+                let projectRolledUpItems = 0;
+                let changed = false;
+
+                // 1. Deliver quiet-hours-deferred attention (and any pending urgent) items.
+                const promotedAttention = yield* db.sql<OutboxRow>`
+                  UPDATE hub_outbox_messages
+                  SET status = 'delivered', delivered_at = ${currentIso}, deliver_after = NULL
+                  WHERE project_id = ${projectId}
+                    AND status = 'pending'
+                    AND level IN ('attention', 'urgent')
+                  RETURNING *
+                `;
+
+                if (promotedAttention.length > 0) {
+                  changed = true;
+                  projectAttentionCount += promotedAttention.length;
+                  for (const row of promotedAttention) {
+                    projectDelivered.push(decodeRow(row));
+                  }
+                }
+
+                // 2. Roll up pending digest items once digestIntervalMinutes has elapsed.
+                const pendingDigests = yield* db.sql<OutboxRow>`
+                  SELECT * FROM hub_outbox_messages
+                  WHERE project_id = ${projectId}
+                    AND status = 'pending'
+                    AND level = 'digest'
+                  ORDER BY created_at ASC
+                `;
+
+                if (pendingDigests.length > 0) {
+                  if (policy.mode === "quiet") {
+                    const suppressedRows = yield* db.sql<{ readonly id: string }>`
+                      UPDATE hub_outbox_messages
+                      SET status = 'suppressed', deliver_after = NULL
+                      WHERE project_id = ${projectId}
+                        AND status = 'pending'
+                        AND level = 'digest'
+                      RETURNING id
+                    `;
+                    if (suppressedRows.length > 0) {
+                      changed = true;
+                    }
+                  } else {
+                    const oldestPending = pendingDigests[0]!;
+                    const oldestPendingMs = parseIsoEpochMs(oldestPending.created_at) ?? nowMs;
+                    const lastDeliveredRows = yield* db.sql<{
+                      readonly delivered_at: string | null;
+                    }>`
+                      SELECT delivered_at FROM hub_outbox_messages
+                      WHERE project_id = ${projectId}
+                        AND level = 'digest'
+                        AND status IN ('delivered', 'read', 'dismissed')
+                        AND delivered_at IS NOT NULL
+                      ORDER BY delivered_at DESC
+                      LIMIT 1
+                    `;
+                    const lastDeliveredAt = lastDeliveredRows[0]?.delivered_at ?? null;
+                    const lastDeliveredMs =
+                      lastDeliveredAt === null ? null : parseIsoEpochMs(lastDeliveredAt);
+                    const waitedSinceOldest = nowMs - oldestPendingMs >= intervalMs;
+                    const waitedSinceLast =
+                      lastDeliveredMs === null || nowMs - lastDeliveredMs >= intervalMs;
+
+                    if (waitedSinceOldest && waitedSinceLast) {
+                      if (pendingDigests.length === 1) {
+                        const promotedSingle = yield* db.sql<OutboxRow>`
+                          UPDATE hub_outbox_messages
+                          SET status = 'delivered', delivered_at = ${currentIso}, deliver_after = NULL
+                          WHERE id = ${oldestPending.id} AND status = 'pending'
+                          RETURNING *
+                        `;
+                        const singleRow = promotedSingle[0];
+                        if (singleRow !== undefined) {
+                          changed = true;
+                          projectDigestBatches += 1;
+                          projectRolledUpItems += 1;
+                          projectDelivered.push(decodeRow(singleRow));
+                        }
+                      } else {
+                        const summaryId = yield* nextUuid();
+                        const updatedChildren: Array<OutboxRow> = [];
+                        for (const child of pendingDigests) {
+                          const updated = yield* db.sql<OutboxRow>`
+                            UPDATE hub_outbox_messages
+                            SET status = 'suppressed',
+                                digest_batch_id = ${summaryId},
+                                deliver_after = NULL,
+                                delivered_at = ${currentIso}
+                            WHERE id = ${child.id} AND status = 'pending'
+                            RETURNING *
+                          `;
+                          if (updated[0] !== undefined) {
+                            updatedChildren.push(updated[0]);
+                          }
+                        }
+
+                        if (updatedChildren.length > 0) {
+                          const summaryTitle = `Project digest (${updatedChildren.length} updates)`;
+                          const summaryBody = formatDigestSummaryBody(updatedChildren);
+                          const inserted = yield* db.sql<OutboxRow>`
+                            INSERT INTO hub_outbox_messages (
+                              id,
+                              project_id,
+                              level,
+                              title,
+                              body,
+                              dedupe_key,
+                              source_run_id,
+                              related_task_id,
+                              related_artifact_id,
+                              status,
+                              deliver_after,
+                              digest_batch_id,
+                              created_at,
+                              delivered_at,
+                              read_at
+                            ) VALUES (
+                              ${summaryId},
+                              ${projectId},
+                              'digest',
+                              ${summaryTitle},
+                              ${summaryBody},
+                              NULL,
+                              NULL,
+                              NULL,
+                              NULL,
+                              'delivered',
+                              NULL,
+                              NULL,
+                              ${currentIso},
+                              ${currentIso},
+                              NULL
+                            )
+                            RETURNING *
+                          `;
+                          const summaryRow = inserted[0];
+                          if (summaryRow !== undefined) {
+                            changed = true;
+                            projectDigestBatches += 1;
+                            projectRolledUpItems += updatedChildren.length;
+                            projectDelivered.push(decodeRow(summaryRow));
+                          }
+                        }
+                      }
+                    }
+                  }
+                }
+
+                return {
+                  changed,
+                  projectDelivered,
+                  projectAttentionCount,
+                  projectDigestBatches,
+                  projectRolledUpItems,
+                };
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                isProjectHubStorageError(cause)
+                  ? cause
+                  : new ProjectHubStorageError({ operation: "outbox.flush.project", cause }),
+              ),
+            );
+
+          if (projectOutcome.changed) {
+            changedProjects.push(projectId);
+          }
+          deliveredAttentionCount += projectOutcome.projectAttentionCount;
+          deliveredDigestBatches += projectOutcome.projectDigestBatches;
+          rolledUpDigestItems += projectOutcome.projectRolledUpItems;
+          for (const msg of projectOutcome.projectDelivered) {
+            deliveredMessages.push(msg);
+          }
+        }
+
+        return {
+          result: {
+            deliveredMessages,
+            deliveredAttentionCount,
+            deliveredDigestBatches,
+            rolledUpDigestItems,
+          } satisfies OutboxFlushResult,
+          changedProjectIds: changedProjects,
+        };
+      }),
+    );
+
+    for (const projectId of changedProjectIds) {
+      yield* configService.notifyChange({ projectId, area: "outbox" });
+    }
+
+    return result;
   });
 
   const list: ProjectOutboxService["Service"]["list"] = Effect.fn("ProjectOutboxService.list")(
@@ -183,24 +575,69 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const markRead: ProjectOutboxService["Service"]["markRead"] = Effect.fn(
-    "ProjectOutboxService.markRead",
-  )(function* (projectId, messageId) {
-    const now = yield* nowIso;
+  const listForSnapshot: ProjectOutboxService["Service"]["listForSnapshot"] = Effect.fn(
+    "ProjectOutboxService.listForSnapshot",
+  )(function* (projectId, limit = 50) {
+    const safeLimit = Math.max(1, Math.min(limit, 200));
     const rows = yield* db.sql<OutboxRow>`
-      UPDATE hub_outbox_messages
-      SET status = 'read', read_at = ${now}
-      WHERE project_id = ${projectId} AND id = ${messageId}
-      RETURNING *
+      SELECT * FROM (
+        SELECT * FROM (
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND status = 'delivered'
+            AND level = 'urgent'
+          ORDER BY COALESCE(delivered_at, created_at) DESC
+          LIMIT 200
+        )
+        UNION
+        SELECT * FROM (
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND status = 'delivered'
+            AND level IN ('attention', 'digest')
+          ORDER BY COALESCE(delivered_at, created_at) DESC
+          LIMIT 100
+        )
+        UNION
+        SELECT * FROM (
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+          ORDER BY created_at DESC
+          LIMIT ${safeLimit}
+        )
+      )
+      ORDER BY created_at DESC
     `.pipe(
       Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "outbox.markRead", cause }),
+        (cause) => new ProjectHubStorageError({ operation: "outbox.listForSnapshot", cause }),
       ),
     );
-    const row = rows[0];
-    if (row === undefined) {
-      return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: messageId });
-    }
+    return rows.map(decodeRow);
+  });
+
+  const markRead: ProjectOutboxService["Service"]["markRead"] = Effect.fn(
+    "ProjectOutboxService.markRead",
+  )(function* (projectId, messageId, overrideNowIso) {
+    const row = yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const now = overrideNowIso ?? (yield* nowIso);
+        const rows = yield* db.sql<OutboxRow>`
+          UPDATE hub_outbox_messages
+          SET status = 'read', read_at = ${now}
+          WHERE project_id = ${projectId} AND id = ${messageId}
+          RETURNING *
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "outbox.markRead", cause }),
+          ),
+        );
+        const updated = rows[0];
+        if (updated === undefined) {
+          return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: messageId });
+        }
+        return updated;
+      }),
+    );
     yield* configService.notifyChange({ projectId, area: "outbox" });
     return decodeRow(row);
   });
@@ -208,20 +645,25 @@ const make = Effect.gen(function* () {
   const dismiss: ProjectOutboxService["Service"]["dismiss"] = Effect.fn(
     "ProjectOutboxService.dismiss",
   )(function* (projectId, messageId) {
-    const rows = yield* db.sql<OutboxRow>`
-      UPDATE hub_outbox_messages
-      SET status = 'dismissed'
-      WHERE project_id = ${projectId} AND id = ${messageId}
-      RETURNING *
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "outbox.dismiss", cause }),
-      ),
+    const row = yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const rows = yield* db.sql<OutboxRow>`
+          UPDATE hub_outbox_messages
+          SET status = 'dismissed'
+          WHERE project_id = ${projectId} AND id = ${messageId}
+          RETURNING *
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "outbox.dismiss", cause }),
+          ),
+        );
+        const updated = rows[0];
+        if (updated === undefined) {
+          return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: messageId });
+        }
+        return updated;
+      }),
     );
-    const row = rows[0];
-    if (row === undefined) {
-      return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: messageId });
-    }
     yield* configService.notifyChange({ projectId, area: "outbox" });
     return decodeRow(row);
   });
@@ -232,8 +674,8 @@ const make = Effect.gen(function* () {
     const rows = yield* db.sql<{ readonly count: number }>`
       SELECT COUNT(*) AS count FROM hub_outbox_messages
       WHERE project_id = ${projectId}
-        AND status IN ('pending', 'delivered')
-        AND level IN ('attention', 'urgent')
+        AND status = 'delivered'
+        AND level IN ('digest', 'attention', 'urgent')
     `.pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "outbox.unreadCount", cause }),
@@ -242,12 +684,31 @@ const make = Effect.gen(function* () {
     return Number(rows[0]?.count ?? 0);
   });
 
+  const urgentUnreadCount: ProjectOutboxService["Service"]["urgentUnreadCount"] = Effect.fn(
+    "ProjectOutboxService.urgentUnreadCount",
+  )(function* (projectId) {
+    const rows = yield* db.sql<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM hub_outbox_messages
+      WHERE project_id = ${projectId}
+        AND status = 'delivered'
+        AND level = 'urgent'
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "outbox.urgentUnreadCount", cause }),
+      ),
+    );
+    return Number(rows[0]?.count ?? 0);
+  });
+
   return ProjectOutboxService.of({
     publish,
+    flushPendingDigests,
     list,
+    listForSnapshot,
     markRead,
     dismiss,
     unreadCount,
+    urgentUnreadCount,
   });
 });
 

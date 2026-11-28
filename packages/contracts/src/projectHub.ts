@@ -11,12 +11,53 @@ import {
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
 
+export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
+
 export const ProjectHubAttentionMode = Schema.Literals(["quiet", "balanced", "active"]);
 export type ProjectHubAttentionMode = typeof ProjectHubAttentionMode.Type;
 
+export const ProjectHubAttentionMinutes = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: MAX_ATTENTION_WINDOW_MINUTES }),
+);
+export type ProjectHubAttentionMinutes = typeof ProjectHubAttentionMinutes.Type;
+
+export const ProjectHubQuietHoursHour = Schema.Int.check(
+  Schema.isBetween({ minimum: 0, maximum: 23 }),
+);
+export type ProjectHubQuietHoursHour = typeof ProjectHubQuietHoursHour.Type;
+
+export function isValidIanaTimezone(value: string): boolean {
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return false;
+  try {
+    return (
+      Intl.DateTimeFormat(undefined, { timeZone: trimmed }).resolvedOptions().timeZone.length > 0
+    );
+  } catch {
+    return false;
+  }
+}
+
+const isIanaTimezone = Schema.makeFilter(isValidIanaTimezone, {
+  expected: "a valid IANA timezone identifier",
+});
+
+export const ProjectHubIanaTimezone = TrimmedNonEmptyString.check(isIanaTimezone);
+export type ProjectHubIanaTimezone = typeof ProjectHubIanaTimezone.Type;
+
+export const ProjectHubQuietHours = Schema.Struct({
+  enabled: Schema.Boolean,
+  startHour: ProjectHubQuietHoursHour,
+  endHour: ProjectHubQuietHoursHour,
+  timezone: Schema.optional(ProjectHubIanaTimezone),
+});
+export type ProjectHubQuietHours = typeof ProjectHubQuietHours.Type;
+
 export const ProjectHubAttentionPolicy = Schema.Struct({
   mode: ProjectHubAttentionMode,
-  digestIntervalMinutes: PositiveInt,
+  digestIntervalMinutes: ProjectHubAttentionMinutes,
+  quietHours: Schema.optional(Schema.NullOr(ProjectHubQuietHours)),
+  dedupeWindowMinutes: Schema.optional(ProjectHubAttentionMinutes),
 });
 export type ProjectHubAttentionPolicy = typeof ProjectHubAttentionPolicy.Type;
 
@@ -57,12 +98,23 @@ export const ProjectHubConfig = Schema.Struct({
 });
 export type ProjectHubConfig = typeof ProjectHubConfig.Type;
 
+export const ProjectOutboxUrgentAlert = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  createdAt: IsoDateTime,
+  deliveredAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectOutboxUrgentAlert = typeof ProjectOutboxUrgentAlert.Type;
+
 export const ProjectHubSummary = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
   goal: Schema.String,
   coordinatorThreadId: Schema.NullOr(ThreadId),
   unreadOutboxCount: NonNegativeInt,
+  urgentUnreadCount: NonNegativeInt,
+  unreadUrgentOutbox: Schema.Array(ProjectOutboxUrgentAlert),
   readyTaskCount: NonNegativeInt,
   claimedTaskCount: NonNegativeInt,
   blockedTaskCount: NonNegativeInt,
@@ -365,6 +417,8 @@ export const ProjectOutboxMessage = Schema.Struct({
   relatedTaskId: Schema.NullOr(Schema.String),
   relatedArtifactId: Schema.NullOr(Schema.String),
   status: ProjectOutboxStatus,
+  deliverAfter: Schema.optional(Schema.NullOr(IsoDateTime)),
+  digestBatchId: Schema.optional(Schema.NullOr(Schema.String)),
   createdAt: IsoDateTime,
   deliveredAt: Schema.NullOr(IsoDateTime),
   readAt: Schema.NullOr(IsoDateTime),

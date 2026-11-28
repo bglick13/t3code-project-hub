@@ -45,6 +45,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
   collapsed: boolean;
   hiddenThreads: readonly EnvironmentThreadShell[];
   hubUnreadCount?: number;
+  hubUrgentCount?: number;
   onToggle: (group: SidebarProjectSnapshot) => void;
   onNewThread: (group: SidebarProjectSnapshot) => void;
   onOpenProjectHub?: (group: SidebarProjectSnapshot) => void;
@@ -56,7 +57,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
 }) {
   const gt = useGT();
   const m = useMessages();
-  const { group, collapsed, hiddenThreads, hubUnreadCount = 0 } = props;
+  const { group, collapsed, hiddenThreads, hubUnreadCount = 0, hubUrgentCount = 0 } = props;
   const rowId = sidebarFolderRowId(group.projectKey);
   const localLastVisitedAtById = useUiStateStore((state) => state.threadLastVisitedAtById);
   const hasHiddenThreads = hiddenThreads.length > 0;
@@ -109,7 +110,7 @@ export const SidebarProjectFolderHeader = memo(function SidebarProjectFolderHead
         ) : null}
         {hubUnreadCount > 0 ? (
           <span className="shrink-0 group-hover/project-folder:hidden group-has-[[data-sidebar-action-for]:focus]/project-folder:hidden pointer-coarse:hidden">
-            <Badge variant="warning" size="sm">
+            <Badge variant={hubUrgentCount > 0 ? "destructive" : "warning"} size="sm">
               {hubUnreadCount}
             </Badge>
           </span>

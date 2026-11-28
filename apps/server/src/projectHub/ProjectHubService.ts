@@ -422,7 +422,7 @@ const make = Effect.gen(function* () {
       memory.list(projectId),
       artifacts.list(projectId),
       timers.list(projectId),
-      outbox.list(projectId, 50),
+      outbox.listForSnapshot(projectId, 50),
       inbox.listRecent(projectId, 40),
     ]);
 

@@ -296,8 +296,9 @@ function ProjectHubSplitWorkspace({
     return true;
   }).length;
 
-  const unreadOutboxCount = snapshot.outbox.filter(
-    (item) => item.status === "pending" || item.status === "delivered",
+  const unreadOutboxCount = snapshot.outbox.filter((item) => item.status === "delivered").length;
+  const urgentUnreadCount = snapshot.outbox.filter(
+    (item) => item.status === "delivered" && item.level === "urgent",
   ).length;
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
 
@@ -524,7 +525,7 @@ function ProjectHubSplitWorkspace({
                       </Badge>
                     ) : null}
                     {tab.value === "overview" && unreadOutboxCount > 0 ? (
-                      <Badge variant="warning" size="sm">
+                      <Badge variant={urgentUnreadCount > 0 ? "destructive" : "warning"} size="sm">
                         {unreadOutboxCount}
                       </Badge>
                     ) : null}

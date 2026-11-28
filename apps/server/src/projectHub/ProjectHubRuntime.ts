@@ -33,6 +33,7 @@ const MAX_WAKES_PER_HOUR = 20;
 const WAKE_WINDOW_MS = 60 * 60_000;
 const TIMER_POLL_INTERVAL = Duration.seconds(15);
 const LEASE_SWEEP_INTERVAL = Duration.seconds(30);
+const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
 
 export interface CoordinatorDispatchPort {
   readonly wakeCoordinator: (input: {
@@ -111,6 +112,7 @@ export class ProjectHubRuntime extends Context.Service<
     readonly sweepOnce: (nowIso?: string) => Effect.Effect<{
       readonly firedTimers: number;
       readonly expiredLeases: number;
+      readonly flushedOutboxMessages: number;
     }>;
   }
 >()("t3/projectHub/ProjectHubRuntime") {}
@@ -227,9 +229,18 @@ const make = Effect.gen(function* () {
     const expired = yield* boardService
       .sweepExpiredLeases(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
+    const flushed = yield* outboxService.flushPendingDigests(currentIso).pipe(
+      Effect.orElseSucceed(() => ({
+        deliveredMessages: [],
+        deliveredAttentionCount: 0,
+        deliveredDigestBatches: 0,
+        rolledUpDigestItems: 0,
+      })),
+    );
     return {
       firedTimers: fired.length,
       expiredLeases: expired.length,
+      flushedOutboxMessages: flushed.deliveredMessages.length,
     };
   });
 
@@ -414,7 +425,7 @@ const make = Effect.gen(function* () {
         );
       }
 
-      // 4. Periodic Timer ticker & Lease expiry sweeper.
+      // 4. Periodic Timer ticker, Lease expiry sweeper & Outbox digest/quiet-hours flusher.
       yield* forkParked(
         timerService
           .fireDueTimers()
@@ -424,6 +435,15 @@ const make = Effect.gen(function* () {
         boardService
           .sweepExpiredLeases()
           .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(LEASE_SWEEP_INTERVAL)), Effect.asVoid),
+      );
+      yield* forkParked(
+        outboxService
+          .flushPendingDigests()
+          .pipe(
+            Effect.ignore,
+            Effect.repeat(Schedule.spaced(OUTBOX_FLUSH_INTERVAL)),
+            Effect.asVoid,
+          ),
       );
     },
   );

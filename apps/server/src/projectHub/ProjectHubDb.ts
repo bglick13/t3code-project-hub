@@ -313,6 +313,37 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  // Migration v3 is reserved for T-101.
+  if (!appliedVersions.has(4)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const outboxColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_outbox_messages)
+        `;
+        if (!outboxColumns.some((column) => column.name === "deliver_after")) {
+          yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN deliver_after TEXT`;
+        }
+        if (!outboxColumns.some((column) => column.name === "digest_batch_id")) {
+          yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN digest_batch_id TEXT`;
+        }
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_outbox_pending
+            ON hub_outbox_messages(status, level, deliver_after, created_at)
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_outbox_dedupe_window
+            ON hub_outbox_messages(project_id, dedupe_key, created_at DESC)
+        `;
+
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (4, '004_OutboxAttentionEngine', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 const sanitizeProjectDirName = (projectId: string): string =>
