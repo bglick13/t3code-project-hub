@@ -16,6 +16,9 @@ import {
   resolveBoardPostById,
   resolveScopedBoardPosts,
   retainScopedBoardHistoryOnScopeChange,
+  seedScopedBoardHistoryPosts,
+  settleScopedBoardHistoryError,
+  settleScopedBoardHistorySuccess,
   shouldReloadArtifactVersion,
 } from "./projectHubRequestState";
 import { boardPostKindLabel } from "./projectHubUtils";
@@ -920,21 +923,332 @@ describe("Board highlight scroll readiness", () => {
       }),
     ).toBe(false);
 
-    // Seeded postId channelPosts for the newly selected channel are retained when scope matches.
+    // Seeded postId channelPosts for the newly selected channel are retained for display when
+    // scope matches, while keeping `requestKey: null` so only the scoped RPC settles history.
     const decisionsScopeKey = buildScopedBoardHistoryScopeKey({
       environmentId: "env-1",
       projectId: "project-1",
       channelId: "chan-decisions",
       taskId: null,
     });
-    const seededState = { scopeKey: decisionsScopeKey!, requestKey: baseKey! };
-    expect(retainScopedBoardHistoryOnScopeChange(seededState, decisionsScopeKey)).toBe(seededState);
-    // An outdated seeded response from an older snapshot revision still cannot settle a newer key.
+    const seededDisplayState = seedScopedBoardHistoryPosts(null, {
+      scopeKey: decisionsScopeKey!,
+      activeHistoryRequestKey: null,
+      posts: [makePost({ id: "post-seeded-1", channelId: "chan-decisions" })],
+    });
+    expect(seededDisplayState.requestKey).toBeNull();
+    expect(retainScopedBoardHistoryOnScopeChange(seededDisplayState, decisionsScopeKey)).toBe(
+      seededDisplayState,
+    );
     expect(
       isScopedBoardHistorySettled({
-        activeHistoryRequestKey: newerRevisionKey,
+        activeHistoryRequestKey: baseKey,
+        settledHistoryRequestKey: seededDisplayState.requestKey,
+      }),
+    ).toBe(false);
+
+    // Even if a non-null requestKey were ever present across a scope transition,
+    // retainScopedBoardHistoryOnScopeChange clears settlement while preserving display rows.
+    const staleSettledSameScope = {
+      ...seededDisplayState,
+      requestKey: baseKey!,
+    };
+    expect(retainScopedBoardHistoryOnScopeChange(staleSettledSameScope, decisionsScopeKey)).toEqual(
+      {
+        ...seededDisplayState,
+        requestKey: null,
+      },
+    );
+  });
+
+  it("keeps same-revision legacy resolveBoardPostById seed unsettled until the scoped channel RPC succeeds and scrolls once to the final index", () => {
+    const targetPost = makePost({
+      id: "post-legacy-142",
+      channelId: "chan-decisions",
+      createdAt: "2026-10-01T00:00:00.000Z",
+    });
+    const siblingSeededPost = makePost({
+      id: "post-seeded-sibling",
+      channelId: "chan-decisions",
+      createdAt: "2026-11-15T00:00:00.000Z",
+    });
+    const snapshotPost = makePost({
+      id: "post-snapshot-latest",
+      channelId: "chan-decisions",
+      createdAt: "2026-11-27T12:00:00.000Z",
+    });
+    const leadingFeedRows = 3;
+
+    const decisionsScopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const activeHistoryRequestKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    expect(decisionsScopeKey).not.toBeNull();
+    expect(activeHistoryRequestKey).not.toBeNull();
+
+    // 1. Legacy resolveBoardPostById seeds channelPosts on the same snapshot revision before the
+    // channel transitions from "All" -> #decisions and its scoped history RPC starts.
+    let scopedState = seedScopedBoardHistoryPosts(null, {
+      scopeKey: decisionsScopeKey!,
+      activeHistoryRequestKey: null,
+      posts: [siblingSeededPost, targetPost],
+    });
+    expect(scopedState).toEqual({
+      requestKey: null,
+      scopeKey: decisionsScopeKey,
+      posts: [siblingSeededPost, targetPost],
+      error: null,
+    });
+
+    // Transitioning into #decisions preserves the seeded display rows while keeping requestKey null.
+    const retainedOnEnter = retainScopedBoardHistoryOnScopeChange(scopedState, decisionsScopeKey);
+    expect(retainedOnEnter).toBe(scopedState);
+    expect(retainedOnEnter?.requestKey).toBeNull();
+    expect(retainedOnEnter?.posts?.map((post) => post.id)).toEqual([
+      "post-seeded-sibling",
+      "post-legacy-142",
+    ]);
+
+    const interimPosts = resolveScopedBoardPosts({
+      snapshotPosts: [snapshotPost],
+      scopedPosts: retainedOnEnter?.posts ?? null,
+      pinnedPost: targetPost,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const interimIndex =
+      leadingFeedRows + interimPosts.findIndex((post) => post.id === targetPost.id);
+    expect(interimPosts.map((post) => post.id)).toEqual([
+      "post-snapshot-latest",
+      "post-seeded-sibling",
+      "post-legacy-142",
+    ]);
+    expect(interimIndex).toBe(5);
+
+    // While the scoped channel RPC is still in flight, history is NOT settled -> no early scroll lock.
+    let lastScrolledPostId: string | null = null;
+    const settledWhileSeededOnly = isScopedBoardHistorySettled({
+      activeHistoryRequestKey,
+      settledHistoryRequestKey: retainedOnEnter?.requestKey ?? null,
+    });
+    expect(settledWhileSeededOnly).toBe(false);
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: targetPost.id,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: settledWhileSeededOnly,
+        highlightedIndex: interimIndex,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "wait" });
+    expect(lastScrolledPostId).toBeNull();
+
+    // 2. The delayed scoped channel RPC settles with 10 newer channel rows, shifting targetPost
+    // from interim index 5 to final index 13.
+    const fullChannelHistory = Array.from({ length: 10 }, (_, index) =>
+      makePost({
+        id: index === 0 ? snapshotPost.id : `post-channel-newer-${index}`,
+        channelId: "chan-decisions",
+        createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, 0) - index * 60_000).toISOString(),
+      }),
+    );
+    scopedState = settleScopedBoardHistorySuccess({
+      requestKey: activeHistoryRequestKey!,
+      scopeKey: decisionsScopeKey!,
+      posts: fullChannelHistory,
+    });
+    expect(scopedState.requestKey).toBe(activeHistoryRequestKey);
+
+    const settledPosts = resolveScopedBoardPosts({
+      snapshotPosts: [snapshotPost],
+      scopedPosts: scopedState.posts,
+      pinnedPost: targetPost,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const finalIndex =
+      leadingFeedRows + settledPosts.findIndex((post) => post.id === targetPost.id);
+    expect(finalIndex).toBe(13);
+
+    const settledAfterRpc = isScopedBoardHistorySettled({
+      activeHistoryRequestKey,
+      settledHistoryRequestKey: scopedState.requestKey,
+    });
+    expect(settledAfterRpc).toBe(true);
+
+    const scrollDecision = resolveBoardHighlightScrollAction({
+      highlightedPostId: targetPost.id,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: settledAfterRpc,
+      highlightedIndex: finalIndex,
+      lastScrolledPostId,
+    });
+    expect(scrollDecision).toEqual({
+      action: "scroll",
+      postId: targetPost.id,
+      index: 13,
+    });
+
+    // Lock prevents re-scrolling, and a slower legacy seed cannot overwrite an already-settled RPC.
+    lastScrolledPostId = scrollDecision.action === "scroll" ? scrollDecision.postId : null;
+    const afterLateSeed = seedScopedBoardHistoryPosts(scopedState, {
+      scopeKey: decisionsScopeKey!,
+      activeHistoryRequestKey,
+      posts: [siblingSeededPost, targetPost],
+    });
+    expect(afterLateSeed).toBe(scopedState);
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: targetPost.id,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: finalIndex,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "wait" });
+  });
+
+  it("clears same-revision legacy seeded rows on scoped RPC failure and releases the scroll once to the fallback snapshot + pinned post index", () => {
+    const targetPost = makePost({
+      id: "post-legacy-fallback",
+      channelId: "chan-decisions",
+      createdAt: "2026-10-01T00:00:00.000Z",
+    });
+    const seededOnlySibling = makePost({
+      id: "post-seeded-only",
+      channelId: "chan-decisions",
+      createdAt: "2026-11-15T00:00:00.000Z",
+    });
+    const snapshotPost = makePost({
+      id: "post-snapshot-1",
+      channelId: "chan-decisions",
+      createdAt: "2026-11-27T12:00:00.000Z",
+    });
+    const leadingFeedRows = 3;
+
+    const decisionsScopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const activeHistoryRequestKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+
+    // 1. Legacy seed is shown while the scoped RPC is in flight (requestKey: null -> wait).
+    const seededState = seedScopedBoardHistoryPosts(null, {
+      scopeKey: decisionsScopeKey!,
+      activeHistoryRequestKey,
+      posts: [seededOnlySibling, targetPost],
+    });
+    expect(seededState.requestKey).toBeNull();
+    expect(
+      isScopedBoardHistorySettled({
+        activeHistoryRequestKey,
         settledHistoryRequestKey: seededState.requestKey,
       }),
     ).toBe(false);
+
+    const interimPosts = resolveScopedBoardPosts({
+      snapshotPosts: [snapshotPost],
+      scopedPosts: seededState.posts,
+      pinnedPost: targetPost,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    expect(interimPosts.map((post) => post.id)).toEqual([
+      "post-snapshot-1",
+      "post-seeded-only",
+      "post-legacy-fallback",
+    ]);
+    const interimIndex =
+      leadingFeedRows + interimPosts.findIndex((post) => post.id === targetPost.id);
+    expect(interimIndex).toBe(5);
+
+    let lastScrolledPostId: string | null = null;
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: targetPost.id,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: false,
+        highlightedIndex: interimIndex,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "wait" });
+
+    // 2. Scoped RPC fails -> clears seeded rows to null, sets requestKey = activeHistoryRequestKey,
+    // and releases the scroll once to the fallback snapshot + pinned post index (4).
+    const failedState = settleScopedBoardHistoryError({
+      requestKey: activeHistoryRequestKey!,
+      scopeKey: decisionsScopeKey!,
+      error: "Scoped history RPC failed",
+    });
+    expect(failedState).toEqual({
+      requestKey: activeHistoryRequestKey,
+      scopeKey: decisionsScopeKey,
+      posts: null,
+      error: "Scoped history RPC failed",
+    });
+
+    const fallbackPosts = resolveScopedBoardPosts({
+      snapshotPosts: [snapshotPost],
+      scopedPosts: failedState.posts,
+      pinnedPost: targetPost,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    expect(fallbackPosts.map((post) => post.id)).toEqual([
+      "post-snapshot-1",
+      "post-legacy-fallback",
+    ]);
+    const fallbackIndex =
+      leadingFeedRows + fallbackPosts.findIndex((post) => post.id === targetPost.id);
+    expect(fallbackIndex).toBe(4);
+
+    const settledAfterFailure = isScopedBoardHistorySettled({
+      activeHistoryRequestKey,
+      settledHistoryRequestKey: failedState.requestKey,
+    });
+    expect(settledAfterFailure).toBe(true);
+
+    const fallbackDecision = resolveBoardHighlightScrollAction({
+      highlightedPostId: targetPost.id,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: settledAfterFailure,
+      highlightedIndex: fallbackIndex,
+      lastScrolledPostId,
+    });
+    expect(fallbackDecision).toEqual({
+      action: "scroll",
+      postId: targetPost.id,
+      index: 4,
+    });
+
+    lastScrolledPostId = fallbackDecision.action === "scroll" ? fallbackDecision.postId : null;
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: targetPost.id,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: fallbackIndex,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "wait" });
   });
 });

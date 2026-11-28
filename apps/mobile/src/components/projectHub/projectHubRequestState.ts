@@ -114,6 +114,13 @@ export interface ScopedBoardHistoryRequestKeyInput extends ScopedBoardHistorySco
   readonly fetchNonce: number;
 }
 
+export interface ScopedBoardHistoryState {
+  readonly requestKey: string | null;
+  readonly scopeKey: string;
+  readonly posts: ReadonlyArray<ProjectBoardPost> | null;
+  readonly error: string | null;
+}
+
 /**
  * Builds the canonical scope key for channel/task-scoped board history, or `null` for
  * unscoped ("All") views.
@@ -145,15 +152,69 @@ export function buildScopedBoardHistoryRequestKey(
 
 /**
  * Clears cached/settled scoped history whenever the active board scope switches to `"All"`
- * or a different channel/task so re-entering a previously visited channel never reuses an
- * earlier visit's settled key while a fresh fetch is in flight.
+ * or a different channel/task. When entering a scope pre-seeded for display, preserves its
+ * seeded `posts` while keeping `requestKey: null` until that scope's RPC settles.
  */
-export function retainScopedBoardHistoryOnScopeChange<TState extends { readonly scopeKey: string }>(
-  state: TState | null,
-  nextScopeKey: string | null,
-): TState | null {
+export function retainScopedBoardHistoryOnScopeChange<
+  TState extends { readonly scopeKey: string; readonly requestKey: string | null },
+>(state: TState | null, nextScopeKey: string | null): TState | null {
   if (state === null || nextScopeKey === null) return null;
-  return state.scopeKey === nextScopeKey ? state : null;
+  if (state.scopeKey !== nextScopeKey) return null;
+  return state.requestKey === null ? state : { ...state, requestKey: null };
+}
+
+/**
+ * Seeds display rows from a legacy `resolveBoardPostById` fallback without claiming RPC
+ * settlement (`requestKey: null`). Preserves an already-settled state for the active request.
+ */
+export function seedScopedBoardHistoryPosts(
+  prev: ScopedBoardHistoryState | null,
+  input: {
+    readonly scopeKey: string;
+    readonly activeHistoryRequestKey: string | null;
+    readonly posts: ReadonlyArray<ProjectBoardPost>;
+  },
+): ScopedBoardHistoryState {
+  if (
+    prev !== null &&
+    prev.scopeKey === input.scopeKey &&
+    input.activeHistoryRequestKey !== null &&
+    prev.requestKey === input.activeHistoryRequestKey
+  ) {
+    return prev;
+  }
+  return {
+    requestKey: null,
+    scopeKey: input.scopeKey,
+    posts: input.posts,
+    error: null,
+  };
+}
+
+export function settleScopedBoardHistorySuccess(input: {
+  readonly requestKey: string;
+  readonly scopeKey: string;
+  readonly posts: ReadonlyArray<ProjectBoardPost>;
+}): ScopedBoardHistoryState {
+  return {
+    requestKey: input.requestKey,
+    scopeKey: input.scopeKey,
+    posts: input.posts,
+    error: null,
+  };
+}
+
+export function settleScopedBoardHistoryError(input: {
+  readonly requestKey: string;
+  readonly scopeKey: string;
+  readonly error: string;
+}): ScopedBoardHistoryState {
+  return {
+    requestKey: input.requestKey,
+    scopeKey: input.scopeKey,
+    posts: null,
+    error: input.error,
+  };
 }
 
 /**
