@@ -236,6 +236,9 @@ export class ProjectBoardService extends Context.Service<
       readonly dependsOn?: ReadonlyArray<string> | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
+      readonly onInTransaction?: (
+        task: ProjectBoardTask,
+      ) => Effect.Effect<void, ProjectHubStorageError>;
     }) => Effect.Effect<
       ProjectBoardTask,
       ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
@@ -737,7 +740,7 @@ const make = Effect.gen(function* () {
     const targetEnvironmentId = input.targetEnvironmentId ?? null;
     const createdByThreadId = input.createdByThreadId ?? null;
 
-    const seq = yield* db.sql
+    const task = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
           const seqRows = yield* db.sql<{ readonly next_seq: number }>`
@@ -783,38 +786,41 @@ const make = Effect.gen(function* () {
               VALUES (${id}, ${depId})
             `;
           }
-          return nextSeq;
+          const createdTask: ProjectBoardTask = {
+            id,
+            projectId: input.projectId,
+            channelId: channel.id,
+            seq: nextSeq,
+            title: input.title,
+            description,
+            status,
+            priority,
+            labels,
+            dependsOn,
+            claimedByThreadId: null,
+            leaseExpiresAt: null,
+            resultSummary: null,
+            resultArtifactIds: [],
+            linkedPrUrl: null,
+            linkedBranch: null,
+            targetEnvironmentId,
+            createdByThreadId,
+            createdAt: now,
+            updatedAt: now,
+            completedAt: null,
+          };
+          if (input.onInTransaction !== undefined) {
+            yield* input.onInTransaction(createdTask);
+          }
+          return createdTask;
         }),
       )
       .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "board.createTaskTx", cause }),
-        ),
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new ProjectHubStorageError({ operation: "board.createTaskTx", cause })),
+        }),
       );
-
-    const task: ProjectBoardTask = {
-      id,
-      projectId: input.projectId,
-      channelId: channel.id,
-      seq,
-      title: input.title,
-      description,
-      status,
-      priority,
-      labels,
-      dependsOn,
-      claimedByThreadId: null,
-      leaseExpiresAt: null,
-      resultSummary: null,
-      resultArtifactIds: [],
-      linkedPrUrl: null,
-      linkedBranch: null,
-      targetEnvironmentId,
-      createdByThreadId,
-      createdAt: now,
-      updatedAt: now,
-      completedAt: null,
-    };
 
     if (status === "ready") {
       yield* emitEvent({ type: "task_ready", projectId: input.projectId, task });

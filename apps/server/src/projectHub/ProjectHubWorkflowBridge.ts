@@ -41,7 +41,6 @@ import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import { decodeJson, encodeJson, makeSha256Hasher, nowIso } from "./projectHubUtils.ts";
 
-const WORKFLOW_TASK_KEY_LABEL_PREFIX = "workflow-key=";
 const BOARD_TASK_DEFERRED_PREFIX = "project-hub/board-task/";
 const EPISODIC_DIR_PREFIX = "episodic/";
 
@@ -397,6 +396,45 @@ const make = Effect.gen(function* () {
     return rows[0] ?? null;
   });
 
+  const insertIdempotencyInTx = Effect.fn("ProjectHubWorkflowBridge.insertIdempotencyInTx")(
+    function* (
+      projectId: ProjectId,
+      operation: string,
+      idempotencyKey: string,
+      entityId: string,
+      metadata: Record<string, unknown>,
+    ) {
+      const createdAt = yield* nowIso;
+      yield* withHubSql(
+        db.sql`
+          INSERT INTO project_hub_workflow_idempotency (
+            project_id,
+            operation,
+            idempotency_key,
+            entity_id,
+            metadata_json,
+            created_at
+          ) VALUES (
+            ${projectId},
+            ${operation},
+            ${idempotencyKey},
+            ${entityId},
+            ${encodeJson(metadata)},
+            ${createdAt}
+          )
+        `,
+      ).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: `workflowBridge.idempotency.record.${operation}`,
+              cause,
+            }),
+        ),
+      );
+    },
+  );
+
   const recordIdempotency = Effect.fn("ProjectHubWorkflowBridge.recordIdempotency")(function* (
     projectId: ProjectId,
     operation: string,
@@ -454,40 +492,24 @@ const make = Effect.gen(function* () {
             return { task, created: false };
           }
 
-          const keyHash = (yield* sha256Hex(idempotencyKey)).slice(0, 32);
-          const idempotencyLabel = `${WORKFLOW_TASK_KEY_LABEL_PREFIX}${keyHash}`;
-
-          // Crash recovery: if a prior run committed the Board task before recording the idempotency row, reuse it.
-          const matchingTasks = yield* board.listTasks(input.projectId, {
-            label: idempotencyLabel,
-          });
-          const recovered = matchingTasks[0];
-          if (recovered !== undefined) {
-            yield* recordIdempotency(
-              input.projectId,
-              "create_board_task",
-              idempotencyKey,
-              recovered.id,
-              {
-                taskId: recovered.id,
-              },
-            );
-            return { task: recovered, created: false };
-          }
-
           const task = yield* board.createTask({
             projectId: input.projectId,
             channelName: input.channelName,
             title,
             description: input.description,
             priority: input.priority,
-            labels: [...(input.labels ?? []), idempotencyLabel],
+            labels: input.labels,
             dependsOn: input.dependsOn,
             targetEnvironmentId: input.targetEnvironmentId,
             createdByThreadId: input.createdByThreadId,
-          });
-          yield* recordIdempotency(input.projectId, "create_board_task", idempotencyKey, task.id, {
-            taskId: task.id,
+            onInTransaction: (createdTask) =>
+              insertIdempotencyInTx(
+                input.projectId,
+                "create_board_task",
+                idempotencyKey,
+                createdTask.id,
+                { taskId: createdTask.id },
+              ),
           });
           return { task, created: true };
         }),
@@ -544,18 +566,19 @@ const make = Effect.gen(function* () {
             sourceThreadId: input.sourceThreadId,
             sourceRunId: input.sourceRunId,
             sourcePath: input.sourcePath,
+            onInTransaction: (committed) =>
+              insertIdempotencyInTx(
+                input.projectId,
+                "publish_artifact",
+                idempotencyKey,
+                committed.artifact.id,
+                {
+                  artifactId: committed.artifact.id,
+                  version: committed.version.version,
+                  sha256: committed.version.sha256,
+                },
+              ),
           });
-          yield* recordIdempotency(
-            input.projectId,
-            "publish_artifact",
-            idempotencyKey,
-            published.artifact.id,
-            {
-              artifactId: published.artifact.id,
-              version: published.version.version,
-              sha256: published.version.sha256,
-            },
-          );
           return { content: published, created: true };
         }),
       ),
@@ -581,69 +604,70 @@ const make = Effect.gen(function* () {
 
       return yield* mutationMutex.withPermits(1)(
         withHubSql(
-          Effect.gen(function* () {
-            const existingRecord = yield* lookupIdempotency(
-              input.projectId,
-              "append_episodic_memory",
-              idempotencyKey,
-            );
-            if (existingRecord !== null) {
-              const meta = decodeJson<{ readonly relPath?: string }>(existingRecord.metadata_json);
-              const recordedPath = meta.relPath ?? existingRecord.entity_id;
-              const existingFile = yield* memory.read(input.projectId, recordedPath).pipe(
+          memory.withWriteLock((locked) =>
+            Effect.gen(function* () {
+              const existingRecord = yield* lookupIdempotency(
+                input.projectId,
+                "append_episodic_memory",
+                idempotencyKey,
+              );
+              if (existingRecord !== null) {
+                const meta = decodeJson<{
+                  readonly relPath?: string;
+                  readonly revision?: number;
+                }>(existingRecord.metadata_json);
+                const recordedPath = meta.relPath ?? existingRecord.entity_id;
+                const existingFile = yield* locked.read(input.projectId, recordedPath);
+                return { file: existingFile, appended: false };
+              }
+
+              const dateStamp = (yield* nowIso).slice(0, 10);
+              const targetRelPath = requestedRelPath ?? `${EPISODIC_DIR_PREFIX}${dateStamp}.md`;
+              const marker = episodicMemoryMarker((yield* sha256Hex(idempotencyKey)).slice(0, 32));
+
+              const existing = yield* locked.read(input.projectId, targetRelPath).pipe(
                 Effect.catchTags({
                   ProjectHubNotFoundError: () => Effect.succeed(null),
                 }),
               );
-              if (existingFile !== null) {
-                return { file: existingFile, appended: false };
-              }
-            }
-
-            const dateStamp = (yield* nowIso).slice(0, 10);
-            const targetRelPath = requestedRelPath ?? `${EPISODIC_DIR_PREFIX}${dateStamp}.md`;
-            const marker = episodicMemoryMarker((yield* sha256Hex(idempotencyKey)).slice(0, 32));
-
-            const outcome = yield* memory.withWriteLock((locked) =>
-              Effect.gen(function* () {
-                const existing = yield* locked.read(input.projectId, targetRelPath).pipe(
-                  Effect.catchTags({
-                    ProjectHubNotFoundError: () => Effect.succeed(null),
-                  }),
+              if (existing !== null && existing.content.includes(marker)) {
+                yield* recordIdempotency(
+                  input.projectId,
+                  "append_episodic_memory",
+                  idempotencyKey,
+                  targetRelPath,
+                  { relPath: targetRelPath, revision: existing.revision },
                 );
-                if (existing !== null && existing.content.includes(marker)) {
-                  return { file: existing, appended: false };
-                }
+                return { file: existing, appended: false };
+              }
 
-                const separator =
-                  existing === null || existing.content.length === 0
-                    ? ""
-                    : existing.content.endsWith("\n")
-                      ? "\n"
-                      : "\n\n";
-                const nextContent = `${existing?.content ?? ""}${separator}${text}\n${marker}\n`;
-                const { revisionId: _revisionId, ...file } = yield* locked.write({
-                  projectId: input.projectId,
-                  relPath: targetRelPath,
-                  content: nextContent,
-                  ...(existing === null ? {} : { expectedRevision: existing.revision }),
-                  reason: input.reason ?? "Workflow episodic memory entry",
-                  actorThreadId: input.actorThreadId,
-                  actorKind: input.actorKind ?? "system",
-                });
-                return { file, appended: true };
-              }),
-            );
-
-            yield* recordIdempotency(
-              input.projectId,
-              "append_episodic_memory",
-              idempotencyKey,
-              targetRelPath,
-              { relPath: targetRelPath, revision: outcome.file.revision },
-            );
-            return outcome;
-          }),
+              const separator =
+                existing === null || existing.content.length === 0
+                  ? ""
+                  : existing.content.endsWith("\n")
+                    ? "\n"
+                    : "\n\n";
+              const nextContent = `${existing?.content ?? ""}${separator}${text}\n${marker}\n`;
+              const { revisionId: _revisionId, ...file } = yield* locked.write({
+                projectId: input.projectId,
+                relPath: targetRelPath,
+                content: nextContent,
+                ...(existing === null ? {} : { expectedRevision: existing.revision }),
+                reason: input.reason ?? "Workflow episodic memory entry",
+                actorThreadId: input.actorThreadId,
+                actorKind: input.actorKind ?? "system",
+                onInTransaction: (written) =>
+                  insertIdempotencyInTx(
+                    input.projectId,
+                    "append_episodic_memory",
+                    idempotencyKey,
+                    written.relPath,
+                    { relPath: written.relPath, revision: written.revision },
+                  ),
+              });
+              return { file, appended: true };
+            }),
+          ),
         ),
       );
     });
@@ -657,6 +681,36 @@ const make = Effect.gen(function* () {
     return yield* mutationMutex.withPermits(1)(
       withHubSql(
         Effect.gen(function* () {
+          const existingRecord = yield* lookupIdempotency(
+            input.projectId,
+            "enqueue_inbox_event",
+            dedupeKey,
+          );
+          if (existingRecord !== null) {
+            const rows = yield* db.sql<InboxEventRow>`
+              SELECT * FROM hub_inbox_events
+              WHERE project_id = ${input.projectId}
+                AND id = ${existingRecord.entity_id}
+              LIMIT 1
+            `.pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({
+                    operation: "workflowBridge.inbox.lookupById",
+                    cause,
+                  }),
+              ),
+            );
+            const existingRow = rows[0];
+            if (existingRow === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectInboxEvent",
+                id: existingRecord.entity_id,
+              });
+            }
+            return { event: decodeInboxEventRow(existingRow), enqueued: false };
+          }
+
           const inserted = yield* inbox.enqueueIfUnseen({
             projectId: input.projectId,
             kind: input.kind,
@@ -665,6 +719,11 @@ const make = Effect.gen(function* () {
             dedupeKey,
             ...(input.priority === undefined ? {} : { priority: input.priority }),
             payload: input.payload,
+            includeAllStatuses: true,
+            onInTransaction: (event) =>
+              insertIdempotencyInTx(input.projectId, "enqueue_inbox_event", dedupeKey, event.id, {
+                eventId: event.id,
+              }),
           });
           if (inserted !== null) {
             return { event: inserted, enqueued: true };
@@ -674,8 +733,13 @@ const make = Effect.gen(function* () {
             SELECT * FROM hub_inbox_events
             WHERE project_id = ${input.projectId}
               AND dedupe_key = ${dedupeKey}
-              AND status IN ('pending', 'processing', 'completed')
-            ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END, created_at DESC
+            ORDER BY CASE status
+              WHEN 'pending' THEN 0
+              WHEN 'processing' THEN 1
+              WHEN 'completed' THEN 2
+              WHEN 'failed' THEN 3
+              ELSE 4
+            END, created_at DESC
             LIMIT 1
           `.pipe(
             Effect.mapError(
@@ -693,6 +757,13 @@ const make = Effect.gen(function* () {
               id: dedupeKey,
             });
           }
+          yield* recordIdempotency(
+            input.projectId,
+            "enqueue_inbox_event",
+            dedupeKey,
+            existingRow.id,
+            { eventId: existingRow.id },
+          );
           return { event: decodeInboxEventRow(existingRow), enqueued: false };
         }),
       ),

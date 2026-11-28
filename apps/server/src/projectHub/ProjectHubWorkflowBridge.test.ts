@@ -27,6 +27,16 @@ import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubWorkflowBridge from "./ProjectHubWorkflowBridge.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import WorkflowsMigration from "../persistence/Migrations/110_Workflows.ts";
+import WorkflowSkippedRunsMigration from "../persistence/Migrations/113_WorkflowSkippedRuns.ts";
+import WorkflowRunTagsMigration from "../persistence/Migrations/115_WorkflowRunTags.ts";
+import WorkflowMailSenderMigration from "../persistence/Migrations/117_WorkflowMailSender.ts";
+import WorkflowPoolsMigration from "../persistence/Migrations/118_WorkflowPools.ts";
+import WorkflowRunSubjectMigration from "../persistence/Migrations/119_WorkflowRunSubject.ts";
+import { WorkflowAgents } from "../workflows/WorkflowAgents.ts";
+import * as WorkflowEngineModule from "../workflows/WorkflowEngine.ts";
+import * as WorkflowRuntime from "../workflows/WorkflowRuntime.ts";
+import * as Workflows from "../workflows/Workflows.ts";
 
 const makePersistentProjectHubLayer = (hubDir: string) => {
   const dbLayer = ProjectHubDb.layerAtDir(hubDir);
@@ -260,15 +270,21 @@ it.effect("service helpers enforce idempotency, crash recovery, and domain valid
       assert.isFalse(task1Replay.created);
       assert.equal(task1Replay.task.id, task1.task.id);
 
-      // Simulate crash between board.createTask and idempotency row persistence
-      yield* db.sql`DELETE FROM project_hub_workflow_idempotency WHERE operation = 'create_board_task'`;
-      const task1Recovered = yield* bridge.createBoardTask({
+      // Replacing task labels must never break workflow idempotency
+      yield* board.updateTask({
+        projectId,
+        taskId: task1.task.id,
+        labels: ["area=edited"],
+        force: true,
+      });
+      const task1AfterLabelEdit = yield* bridge.createBoardTask({
         projectId,
         idempotencyKey: "wf:run-1:task",
         title: "Build release bundle",
       });
-      assert.isFalse(task1Recovered.created);
-      assert.equal(task1Recovered.task.id, task1.task.id);
+      assert.isFalse(task1AfterLabelEdit.created);
+      assert.equal(task1AfterLabelEdit.task.id, task1.task.id);
+      assert.deepStrictEqual(task1AfterLabelEdit.task.labels, ["area=edited"]);
       assert.equal((yield* board.listTasks(projectId)).length, 1);
 
       const art1 = yield* bridge.publishArtifact({
@@ -824,5 +840,438 @@ it.effect(
         assert.equal(wakes.length, 1);
         yield* Fiber.interrupt(wakeFiber);
       }).pipe(Effect.provide(testLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "live WorkflowRuntime loads a T3.projectHub workflow definition and recovers offline task completion across restart without manual layerWatcher",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-wf-live-runtime-" });
+      const hubDir = path.join(tmpDir, "hub");
+      const workflowsDir = path.join(tmpDir, "workflows");
+      const stateDbPath = path.join(tmpDir, "state.sqlite");
+      const projectId = ProjectId.make("proj-live-runtime");
+
+      yield* fs.makeDirectory(workflowsDir, { recursive: true });
+      yield* fs.writeFileString(
+        path.join(workflowsDir, "hub-live.ts"),
+        `T3.workflow(
+  "hub-live-pipeline",
+  {
+    version: 1,
+    payload: Schema.Struct({
+      projectId: Schema.String,
+      releaseId: Schema.String,
+    }),
+    returns: Schema.Struct({
+      taskId: Schema.String,
+      taskStatus: Schema.String,
+      specContent: Schema.String,
+      artifactVersion: Schema.Number,
+      episodicRelPath: Schema.String,
+      inboxEventId: Schema.String,
+    }),
+  },
+  (payload) =>
+    Effect.gen(function* () {
+      const created = yield* T3.projectHub.createBoardTask({
+        name: "spawn-live-task",
+        projectId: payload.projectId,
+        title: \`Live release \${payload.releaseId}\`,
+      });
+      const outcome = yield* T3.projectHub.awaitBoardTask({
+        name: "await-live-task",
+        projectId: payload.projectId,
+        taskId: created.task.id,
+      });
+      const spec = yield* T3.projectHub.readArtifact({
+        name: "read-live-spec",
+        projectId: payload.projectId,
+        artifactIdOrSlug: "live-spec",
+      });
+      const published = yield* T3.projectHub.publishArtifact({
+        name: "publish-live-summary",
+        projectId: payload.projectId,
+        slug: \`live-\${payload.releaseId}\`,
+        title: \`Live \${payload.releaseId}\`,
+        kind: "markdown",
+        content: \`\${spec.content}\\nOutcome: \${outcome.task.resultSummary ?? outcome.status}\`,
+      });
+      const episode = yield* T3.projectHub.appendEpisodicMemory({
+        name: "append-live-episode",
+        projectId: payload.projectId,
+        relPath: "episodic/live-releases.md",
+        text: \`Completed live release \${payload.releaseId}\`,
+      });
+      const inbox = yield* T3.projectHub.enqueueInboxEvent({
+        name: "notify-live-coordinator",
+        projectId: payload.projectId,
+        kind: "artifact_published",
+        sourceId: published.content.artifact.id,
+        payload: { releaseId: payload.releaseId, taskId: outcome.task.id },
+      });
+      return {
+        taskId: outcome.task.id,
+        taskStatus: outcome.status,
+        specContent: spec.content,
+        artifactVersion: published.content.version.version,
+        episodicRelPath: episode.file.relPath,
+        inboxEventId: inbox.event.id,
+      };
+    }),
+);
+`,
+      );
+
+      // Initialize the workflows SQLite schema once before booting WorkflowRuntime.
+      yield* Effect.provide(
+        Effect.andThen(WorkflowsMigration, WorkflowSkippedRunsMigration).pipe(
+          Effect.andThen(WorkflowRunTagsMigration),
+          Effect.andThen(WorkflowMailSenderMigration),
+          Effect.andThen(WorkflowPoolsMigration),
+          Effect.andThen(WorkflowRunSubjectMigration),
+        ),
+        NodeSqliteClient.layer({ filename: stateDbPath }),
+      );
+
+      const bootLiveLayer = () => {
+        const hubLayer = makePersistentProjectHubLayer(hubDir);
+        const stateDbLayer = NodeSqliteClient.layer({ filename: stateDbPath });
+        const runtimeLayer = Layer.effectContext(
+          WorkflowRuntime.make(
+            Effect.succeed((definitions) =>
+              WorkflowEngineModule.layer(definitions).pipe(
+                Layer.provide(Layer.mock(WorkflowAgents)({})),
+                Layer.provide(stateDbLayer),
+                Layer.provide(NodeCrypto.layer),
+              ),
+            ),
+            workflowsDir,
+            Effect.succeed(true),
+          ),
+        ).pipe(Layer.provide(hubLayer));
+        return Layer.mergeAll(hubLayer, runtimeLayer);
+      };
+
+      // Boot 1: start workflow loaded from disk through T3.projectHub and wait until it suspends on the Board task.
+      const { runId, taskId } = yield* runWithClock(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+            const workflows = yield* Workflows.Workflows;
+
+            yield* config.upsert({ projectId, enabled: true, goal: "Live runtime integration" });
+            yield* artifacts.publish({
+              projectId,
+              slug: "live-spec",
+              title: "Live Spec",
+              kind: "markdown",
+              content: "Ship v3.0.0 via live WorkflowRuntime",
+            });
+
+            const waiterQueue =
+              yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
+            const waiterFiber = yield* bridge.waiterRegistered.pipe(
+              Stream.runForEach((signal) => Queue.offer(waiterQueue, signal)),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+
+            const started = yield* workflows.start(
+              "hub-live-pipeline",
+              { projectId, releaseId: "v3.0.0" },
+              { idempotencyKey: "live-v3.0.0" },
+            );
+            const registered = yield* Queue.take(waiterQueue);
+            yield* Fiber.interrupt(waiterFiber);
+            return { runId: started.runId, taskId: registered.taskId };
+          }).pipe(Effect.provide(bootLiveLayer())),
+        ),
+      );
+
+      // Offline window: complete the Board task while NO workflow engine is running.
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          yield* board.completeTask({
+            projectId,
+            taskId,
+            force: true,
+            resultSummary: "Completed offline before WorkflowRuntime restart",
+          });
+        }).pipe(Effect.provide(makePersistentProjectHubLayer(hubDir))),
+      );
+
+      // Boot 2: fresh WorkflowRuntime starts without manual layerWatcher and reconciles the offline completion automatically.
+      yield* runWithClock(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const workflows = yield* Workflows.Workflows;
+            const board = yield* ProjectBoardService.ProjectBoardService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const memory = yield* ProjectMemoryService.ProjectMemoryService;
+            const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+            const completed = yield* workflows.waitFor(runId, (run) => run.status === "completed");
+            assert.deepStrictEqual(completed.result, {
+              taskId,
+              taskStatus: "completed",
+              specContent: "Ship v3.0.0 via live WorkflowRuntime",
+              artifactVersion: 1,
+              episodicRelPath: "episodic/live-releases.md",
+              inboxEventId: (completed.result as { readonly inboxEventId: string }).inboxEventId,
+            });
+            assert.equal((yield* board.listTasks(projectId)).length, 1);
+            assert.equal((yield* artifacts.history(projectId, "live-v3.0.0")).length, 1);
+            const episode = yield* memory.read(projectId, "episodic/live-releases.md");
+            assert.include(episode.content, "Completed live release v3.0.0");
+            const recentInbox = yield* inbox.listRecent(projectId, 10);
+            assert.equal(recentInbox.filter((e) => e.kind === "artifact_published").length, 1);
+          }).pipe(Effect.provide(bootLiveLayer())),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "atomic idempotency prevents duplicate artifact versions, board tasks after label edits, midnight episodic double-appends, and re-enqueued failed inbox events",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-wf-atomic-r1-" });
+      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+
+        const projectId = ProjectId.make("proj-atomic-r1");
+        yield* config.upsert({ projectId, enabled: true, goal: "Atomic idempotency regressions" });
+
+        // Regression #2: artifact idempotency insert failure rolls back v1 so retry never creates v2.
+        yield* db.sql`
+          CREATE TRIGGER fail_artifact_idempotency
+          BEFORE INSERT ON project_hub_workflow_idempotency
+          WHEN NEW.operation = 'publish_artifact'
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated artifact idempotency crash');
+          END
+        `;
+        const artCrash = yield* bridge
+          .publishArtifact({
+            projectId,
+            idempotencyKey: "r1:artifact:v1",
+            slug: "atomic-report",
+            title: "Atomic Report",
+            kind: "markdown",
+            content: "# Atomic v1",
+          })
+          .pipe(Effect.flip);
+        assert.equal(artCrash._tag, "ProjectHubStorageError");
+        assert.equal((yield* artifacts.list(projectId)).length, 0);
+
+        yield* db.sql`DROP TRIGGER fail_artifact_idempotency`;
+        const artRetry = yield* bridge.publishArtifact({
+          projectId,
+          idempotencyKey: "r1:artifact:v1",
+          slug: "atomic-report",
+          title: "Atomic Report",
+          kind: "markdown",
+          content: "# Atomic v1",
+        });
+        assert.isTrue(artRetry.created);
+        assert.equal(artRetry.content.version.version, 1);
+
+        const artReplay = yield* bridge.publishArtifact({
+          projectId,
+          idempotencyKey: "r1:artifact:v1",
+          slug: "atomic-report",
+          title: "Atomic Report",
+          kind: "markdown",
+          content: "# Atomic v1",
+        });
+        assert.isFalse(artReplay.created);
+        assert.equal(artReplay.content.version.version, 1);
+        assert.deepStrictEqual(
+          (yield* artifacts.history(projectId, "atomic-report")).map((v) => v.version),
+          [1],
+        );
+
+        // Regression #3: board idempotency commits atomically and survives full label replacement.
+        yield* db.sql`
+          CREATE TRIGGER fail_board_idempotency
+          BEFORE INSERT ON project_hub_workflow_idempotency
+          WHEN NEW.operation = 'create_board_task'
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated board idempotency crash');
+          END
+        `;
+        const boardCrash = yield* bridge
+          .createBoardTask({
+            projectId,
+            idempotencyKey: "r1:board:task1",
+            title: "Atomic board task",
+            labels: ["initial-label"],
+          })
+          .pipe(Effect.flip);
+        assert.equal(boardCrash._tag, "ProjectHubStorageError");
+        assert.equal((yield* board.listTasks(projectId)).length, 0);
+
+        yield* db.sql`DROP TRIGGER fail_board_idempotency`;
+        const createdTask = yield* bridge.createBoardTask({
+          projectId,
+          idempotencyKey: "r1:board:task1",
+          title: "Atomic board task",
+          labels: ["initial-label"],
+        });
+        assert.isTrue(createdTask.created);
+        assert.deepStrictEqual(createdTask.task.labels, ["initial-label"]);
+
+        yield* board.updateTask({
+          projectId,
+          taskId: createdTask.task.id,
+          labels: ["edited-by-human"],
+          force: true,
+        });
+        const retriedTask = yield* bridge.createBoardTask({
+          projectId,
+          idempotencyKey: "r1:board:task1",
+          title: "Atomic board task",
+          labels: ["initial-label"],
+        });
+        assert.isFalse(retriedTask.created);
+        assert.equal(retriedTask.task.id, createdTask.task.id);
+        assert.deepStrictEqual(retriedTask.task.labels, ["edited-by-human"]);
+        assert.equal((yield* board.listTasks(projectId)).length, 1);
+
+        // Regression #4: memory write + idempotency commit atomically and never double-append across UTC midnight.
+        yield* TestClock.setTime(Date.parse("2026-11-28T23:59:59.000Z"));
+        yield* db.sql`
+          CREATE TRIGGER fail_memory_idempotency
+          BEFORE INSERT ON project_hub_workflow_idempotency
+          WHEN NEW.operation = 'append_episodic_memory'
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated memory idempotency crash');
+          END
+        `;
+        const memCrash = yield* bridge
+          .appendEpisodicMemory({
+            projectId,
+            idempotencyKey: "r1:mem:midnight-crash",
+            text: "Crash before midnight",
+          })
+          .pipe(Effect.flip);
+        assert.equal(memCrash._tag, "ProjectHubStorageError");
+        assert.equal((yield* memory.list(projectId)).length, 0);
+
+        yield* db.sql`DROP TRIGGER fail_memory_idempotency`;
+        yield* TestClock.adjust("2 seconds");
+        const memRecovered = yield* bridge.appendEpisodicMemory({
+          projectId,
+          idempotencyKey: "r1:mem:midnight-crash",
+          text: "Crash before midnight",
+        });
+        assert.isTrue(memRecovered.appended);
+        assert.equal(memRecovered.file.relPath, "episodic/2026-11-29.md");
+        assert.deepStrictEqual(
+          (yield* memory.list(projectId)).map((f) => f.relPath),
+          ["episodic/2026-11-29.md"],
+        );
+
+        // Commit at 23:59:59 UTC, then replay at 00:00:01 UTC next day without explicit relPath.
+        yield* TestClock.setTime(Date.parse("2026-12-01T23:59:59.000Z"));
+        const memBeforeMidnight = yield* bridge.appendEpisodicMemory({
+          projectId,
+          idempotencyKey: "r1:mem:midnight-replay",
+          text: "Written just before UTC midnight",
+        });
+        assert.isTrue(memBeforeMidnight.appended);
+        assert.equal(memBeforeMidnight.file.relPath, "episodic/2026-12-01.md");
+        assert.equal(memBeforeMidnight.file.revision, 1);
+
+        yield* TestClock.adjust("2 seconds");
+        const memAfterMidnight = yield* bridge.appendEpisodicMemory({
+          projectId,
+          idempotencyKey: "r1:mem:midnight-replay",
+          text: "Written just before UTC midnight",
+        });
+        assert.isFalse(memAfterMidnight.appended);
+        assert.equal(memAfterMidnight.file.relPath, "episodic/2026-12-01.md");
+        assert.equal(memAfterMidnight.file.revision, 1);
+
+        const allMemoryPaths = (yield* memory.list(projectId)).map((f) => f.relPath);
+        assert.isTrue(allMemoryPaths.includes("episodic/2026-12-01.md"));
+        assert.isFalse(allMemoryPaths.includes("episodic/2026-12-02.md"));
+        const dec1File = yield* memory.read(projectId, "episodic/2026-12-01.md");
+        assert.equal(dec1File.content.split("Written just before UTC midnight").length - 1, 1);
+
+        // Regression #5: inbox idempotency commits atomically and replay after status='failed' does not re-enqueue or emit a wake.
+        const wakeQueue = yield* Queue.unbounded<ProjectInboxService.InboxEnqueuedSignal>();
+        const wakeFiber = yield* inbox.enqueued.pipe(
+          Stream.runForEach((signal) => Queue.offer(wakeQueue, signal)),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        yield* db.sql`
+          CREATE TRIGGER fail_inbox_idempotency
+          BEFORE INSERT ON project_hub_workflow_idempotency
+          WHEN NEW.operation = 'enqueue_inbox_event'
+          BEGIN
+            SELECT RAISE(ABORT, 'simulated inbox idempotency crash');
+          END
+        `;
+        const inboxCrash = yield* bridge
+          .enqueueInboxEvent({
+            projectId,
+            kind: "artifact_published",
+            dedupeKey: "r1:inbox:failed-replay",
+            payload: { step: "notify" },
+          })
+          .pipe(Effect.flip);
+        assert.equal(inboxCrash._tag, "ProjectHubStorageError");
+        assert.equal((yield* inbox.listRecent(projectId, 20)).length, 0);
+        yield* Effect.yieldNow;
+        assert.equal(yield* Queue.size(wakeQueue), 0);
+
+        yield* db.sql`DROP TRIGGER fail_inbox_idempotency`;
+        const firstInbox = yield* bridge.enqueueInboxEvent({
+          projectId,
+          kind: "artifact_published",
+          dedupeKey: "r1:inbox:failed-replay",
+          payload: { step: "notify" },
+        });
+        assert.isTrue(firstInbox.enqueued);
+
+        const claimed = yield* inbox.claimPendingBatch(projectId);
+        assert.isNotNull(claimed);
+        yield* inbox.failBatch(projectId, claimed.batchId, false);
+
+        const replayedAfterFailure = yield* bridge.enqueueInboxEvent({
+          projectId,
+          kind: "artifact_published",
+          dedupeKey: "r1:inbox:failed-replay",
+          payload: { step: "notify" },
+        });
+        assert.isFalse(replayedAfterFailure.enqueued);
+        assert.equal(replayedAfterFailure.event.id, firstInbox.event.id);
+        assert.equal(replayedAfterFailure.event.status, "failed");
+
+        const recentInbox = yield* inbox.listRecent(projectId, 20);
+        assert.equal(recentInbox.filter((e) => e.dedupeKey === "r1:inbox:failed-replay").length, 1);
+        yield* Effect.yieldNow;
+        assert.equal(yield* Queue.size(wakeQueue), 1);
+        yield* Fiber.interrupt(wakeFiber);
+      }).pipe(Effect.provide(hubLayer));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
