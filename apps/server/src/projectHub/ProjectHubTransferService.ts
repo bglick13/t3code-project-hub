@@ -786,6 +786,7 @@ const assertSafeHubStorageChildren = Effect.fnUntraced(function* (
   hubRootDir: string,
   field: string,
   projectId?: string,
+  checkAllProjectEntries = false,
 ) {
   const resolvedHub = path.resolve(hubRootDir);
   const hubExists = yield* fs
@@ -875,10 +876,61 @@ const assertSafeHubStorageChildren = Effect.fnUntraced(function* (
       });
     }
   }
+
+  if (checkAllProjectEntries) {
+    const projectsInfo = yield* fs.stat(projectsDir).pipe(Effect.option);
+    if (Option.isSome(projectsInfo) && projectsInfo.value.type === "Directory") {
+      const entries = yield* fs.readDirectory(projectsDir).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "transfer.hubStorage.listProjects",
+              cause,
+            }),
+        ),
+      );
+      for (const entry of [...entries].sort()) {
+        const entryPath = path.join(projectsDir, entry);
+        if (yield* isSymlink(fs, entryPath)) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason: `symlinked project directory '${entry}' violates project hub storage containment`,
+          });
+        }
+        const entryExists = yield* fs.exists(entryPath).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "transfer.hubStorage.entryExists",
+                cause,
+              }),
+          ),
+        );
+        if (!entryExists) {
+          continue;
+        }
+        const realEntry = yield* fs.realPath(entryPath).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "transfer.hubStorage.realEntry",
+                cause,
+              }),
+          ),
+        );
+        if (!isWithinDir(path, realHub, realEntry, false)) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason: `resolved project directory '${entry}' escapes the project hub storage root`,
+          });
+        }
+      }
+    }
+  }
 });
 
 // Resolve trusted baseDir via realPath once (allowing macOS /var -> /private/var above baseDir),
-// then reject any symlink at stateDir, project-hub root, SQLite files, projects/, or target project dir.
+// then reject any symlink at stateDir, project-hub root, SQLite files, projects/, or project dir(s).
 const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
   fs: FileSystem.FileSystem,
   path: Path.Path,
@@ -887,6 +939,7 @@ const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
   hubRootDir: string,
   field: string,
   projectId?: string,
+  checkAllProjectEntries = false,
 ) {
   const resolvedBase = path.resolve(baseDir);
   const resolvedState = path.resolve(stateDir);
@@ -960,7 +1013,14 @@ const assertSafeHubRootHierarchyImpl = Effect.fnUntraced(function* (
     }
   }
 
-  yield* assertSafeHubStorageChildren(fs, path, resolvedHub, field, projectId);
+  yield* assertSafeHubStorageChildren(
+    fs,
+    path,
+    resolvedHub,
+    field,
+    projectId,
+    checkAllProjectEntries,
+  );
 });
 
 export const assertSafeHubRootHierarchy = Effect.fn(
@@ -969,10 +1029,15 @@ export const assertSafeHubRootHierarchy = Effect.fn(
   baseDir: string,
   stateDir: string,
   hubRootDir: string,
-  options?: { readonly projectId?: string | undefined },
+  options?: {
+    readonly projectId?: string | undefined;
+    readonly checkAllProjectEntries?: boolean | undefined;
+  },
 ) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const checkAllProjectEntries =
+    options?.checkAllProjectEntries ?? options?.projectId === undefined;
   yield* assertSafeHubRootHierarchyImpl(
     fs,
     path,
@@ -981,6 +1046,7 @@ export const assertSafeHubRootHierarchy = Effect.fn(
     hubRootDir,
     "hubRoot",
     options?.projectId,
+    checkAllProjectEntries,
   );
 });
 
