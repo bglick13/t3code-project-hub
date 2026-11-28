@@ -173,6 +173,10 @@ export class ProjectInboxService extends Context.Service<
         readonly omittedEventIds?: ReadonlyArray<string>;
       },
     ) => Effect.Effect<void, ProjectHubStorageError>;
+    readonly requeuePreservedBatch: (
+      projectId: ProjectId,
+      batchId: string,
+    ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly failBatch: (
       projectId: ProjectId,
       batchId: string,
@@ -747,6 +751,23 @@ const make = Effect.gen(function* () {
     yield* configService.notifyChange({ projectId, area: "inbox" });
   });
 
+  const requeuePreservedBatch: ProjectInboxService["Service"]["requeuePreservedBatch"] = Effect.fn(
+    "ProjectInboxService.requeuePreservedBatch",
+  )(function* (projectId, batchId) {
+    yield* db.sql`
+      UPDATE hub_inbox_events
+      SET status = 'pending'
+      WHERE project_id = ${projectId}
+        AND coalesced_into_batch_id = ${batchId}
+        AND status = 'processing'
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.requeuePreservedBatch", cause }),
+      ),
+    );
+    yield* configService.notifyChange({ projectId, area: "inbox" });
+  });
+
   const failBatch: ProjectInboxService["Service"]["failBatch"] = Effect.fn(
     "ProjectInboxService.failBatch",
   )(function* (projectId, batchId, requeue = false, options) {
@@ -1098,6 +1119,7 @@ const make = Effect.gen(function* () {
     listProjectsWithPending,
     claimPendingBatch,
     completeBatch,
+    requeuePreservedBatch,
     failBatch,
     recoverStuckProcessing,
     listInterruptedWorkerDeliveries,

@@ -46,6 +46,7 @@ import {
   type TurnItemId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
+import * as KeyedLock from "@t3tools/shared/KeyedLock";
 import { derivePendingBackgroundWork } from "@t3tools/shared/orchestrationV2PendingBackgroundWork";
 import { threadTranscriptHeader } from "@t3tools/shared/threadTranscript";
 import { AgentScope } from "@t3tools/shared/AgentScope";
@@ -666,6 +667,9 @@ const make = Effect.gen(function* () {
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const receipts = yield* CommandReceiptStore.CommandReceiptStoreV2;
   const worktreeRestore = yield* ThreadWorktreeRestore;
+  // Serializes abortIfSettled checks + dispatch against ThreadManagementService's own settle/archive/delete dispatches
+  // without holding ThreadCommandExecutor (which orchestrator.dispatch acquires internally).
+  const settledSendLock = yield* KeyedLock.make<ThreadId>();
 
   const assertProviderInstanceEnabled: ThreadManagementServiceShape["assertProviderInstanceEnabled"] =
     (input) =>
@@ -864,7 +868,13 @@ const make = Effect.gen(function* () {
   const dispatch: ThreadManagementServiceShape["dispatch"] = (command) =>
     ensureCommandTranscripts(command).pipe(
       Effect.andThen(assertDispatchTargetEnabled(command)),
-      Effect.andThen(orchestrator.dispatch(command)),
+      Effect.andThen(
+        command.type === "thread.settle" ||
+          command.type === "thread.archive" ||
+          command.type === "thread.delete"
+          ? settledSendLock.withLock(command.threadId, orchestrator.dispatch(command))
+          : orchestrator.dispatch(command),
+      ),
     );
 
   const getProjectThreadRecords: ThreadManagementServiceShape["getProjectThreadRecords"] = (
@@ -1019,29 +1029,34 @@ const make = Effect.gen(function* () {
       ? Effect.gen(function* () {
           yield* ensureCommandTranscripts(messageCommand);
           yield* assertDispatchTargetEnabled(messageCommand);
-          // Re-check right before orchestrator.dispatch so settlement during worktree restore never reopens the thread.
-          const latestShell = yield* orchestrator.getThreadShell(input.threadId);
-          if (
-            latestShell === null ||
-            latestShell.projectId !== input.projectId ||
-            latestShell.deletedAt !== null
-          ) {
-            return yield* new ThreadManagementThreadNotFoundError({
-              projectId: input.projectId,
-              threadId: input.threadId,
-            });
-          }
-          if (latestShell.archivedAt !== null) {
-            return yield* new ThreadManagementThreadArchivedError({
-              threadId: input.threadId,
-            });
-          }
-          if (isThreadSettled(latestShell)) {
-            return yield* new ThreadManagementThreadSettledError({
-              threadId: input.threadId,
-            });
-          }
-          return yield* orchestrator.dispatch(messageCommand);
+          // Re-check and dispatch under the per-thread lock so concurrent settle/archive/delete cannot interleave.
+          return yield* settledSendLock.withLock(
+            input.threadId,
+            Effect.gen(function* () {
+              const latestShell = yield* orchestrator.getThreadShell(input.threadId);
+              if (
+                latestShell === null ||
+                latestShell.projectId !== input.projectId ||
+                latestShell.deletedAt !== null
+              ) {
+                return yield* new ThreadManagementThreadNotFoundError({
+                  projectId: input.projectId,
+                  threadId: input.threadId,
+                });
+              }
+              if (latestShell.archivedAt !== null) {
+                return yield* new ThreadManagementThreadArchivedError({
+                  threadId: input.threadId,
+                });
+              }
+              if (isThreadSettled(latestShell)) {
+                return yield* new ThreadManagementThreadSettledError({
+                  threadId: input.threadId,
+                });
+              }
+              return yield* orchestrator.dispatch(messageCommand);
+            }),
+          );
         })
       : dispatch(messageCommand);
     const projection = yield* getProjectThreadRecords(input, ["runs", "messages", "turnItems"], {
