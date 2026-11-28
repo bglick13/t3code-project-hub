@@ -35,6 +35,7 @@ import {
 } from "../../../peer/PeerLinks.testkit.ts";
 import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as ProjectHubDb from "../../../projectHub/ProjectHubDb.ts";
+import { ProjectHubStorageError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubLayer from "../../../projectHub/ProjectHubLayer.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
@@ -1536,4 +1537,251 @@ it.effect(
         }).pipe(Effect.provide(localLayer));
       }),
     ).pipe(Effect.provide(NodeHttpServer.layerTest)),
+);
+
+it.effect(
+  "MCP project_board get_task and claim_task return recent task posts chronologically and post honors explicit channelName",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-posts");
+      const threadId = ThreadId.make("thread-mcp-posts");
+      const env = makeTestLayer(projectId, threadId, "posts-1");
+
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-1"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "test",
+        projectHubEnabled: true,
+        thread: {
+          threadId,
+          providerSessionId: "sess-posts",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Verify task discussion posts",
+          createCoordinatorThread: false,
+        });
+
+        const task = yield* hub.board.createTask({
+          projectId,
+          title: "Task with user comments",
+          labels: ["comments"],
+        });
+
+        // Pre-claim user posts on the task.
+        yield* hub.board.post({
+          projectId,
+          taskId: task.id,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "question",
+          body: "First pre-claim user question",
+        });
+        yield* hub.board.post({
+          projectId,
+          taskId: task.id,
+          authorKind: "user",
+          authorLabel: "You",
+          kind: "note",
+          body: "Second pre-claim user note",
+        });
+
+        // Explicit channelName with taskId over MCP lands in #reviews.
+        const [reviewPostRes] = yield* toolkit
+          .handle("project_board", {
+            action: "post",
+            channelName: "reviews",
+            taskId: task.id,
+            kind: "review",
+            body: "Review note targeting #reviews",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(reviewPostRes?.isFailure).toBe(false);
+        const channels = yield* hub.board.listChannels(projectId);
+        const reviewsChannel = channels.find((c) => c.name === "reviews");
+        if (reviewPostRes && !reviewPostRes.isFailure) {
+          const posted = reviewPostRes.result as {
+            readonly post?: { readonly channelId: string; readonly taskId: string | null };
+          };
+          expect(posted.post?.channelId).toBe(reviewsChannel?.id);
+          expect(posted.post?.taskId).toBe(task.id);
+        }
+
+        // get_task returns task + chronological discussion posts.
+        const [getRes] = yield* toolkit
+          .handle("project_board", {
+            action: "get_task",
+            taskId: task.id,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(getRes?.isFailure).toBe(false);
+        if (getRes && !getRes.isFailure) {
+          const res = getRes.result as {
+            readonly task?: { readonly id: string };
+            readonly posts?: ReadonlyArray<{ readonly body: string }>;
+          };
+          expect(res.task?.id).toBe(task.id);
+          expect(res.posts?.map((p) => p.body)).toEqual([
+            "First pre-claim user question",
+            "Second pre-claim user note",
+            "Review note targeting #reviews",
+          ]);
+        }
+
+        // claim_task returns claim + chronological discussion posts.
+        const [claimRes] = yield* toolkit
+          .handle("project_board", {
+            action: "claim_task",
+            taskId: task.id,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(claimRes?.isFailure).toBe(false);
+        if (claimRes && !claimRes.isFailure) {
+          const res = claimRes.result as {
+            readonly claim?: {
+              readonly task: { readonly id: string };
+              readonly leaseToken: string;
+            } | null;
+            readonly posts?: ReadonlyArray<{ readonly body: string }>;
+          };
+          expect(res.claim?.task.id).toBe(task.id);
+          expect(res.posts?.map((p) => p.body)).toEqual([
+            "First pre-claim user question",
+            "Second pre-claim user note",
+            "Review note targeting #reviews",
+          ]);
+        }
+
+        // claim_task when no ready task matches returns claim: null cleanly.
+        const [emptyClaim] = yield* toolkit
+          .handle("project_board", {
+            action: "claim_task",
+            labels: ["nonexistent-label"],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(emptyClaim?.isFailure).toBe(false);
+        if (emptyClaim && !emptyClaim.isFailure) {
+          const res = emptyClaim.result as { readonly claim?: unknown };
+          expect(res.claim).toBeNull();
+        }
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(env),
+      );
+    }),
+);
+
+it.effect(
+  "MCP project_board claim_task returns committed claim with empty posts when discussion read fails",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("proj-mcp-claim-read-failure");
+      const threadId = ThreadId.make("thread-mcp-claim-read-failure");
+      const baseEnv = makeTestLayer(projectId, threadId, "claim-read-failure");
+
+      const failingPostsHubLayer = Layer.effect(
+        ProjectHubService.ProjectHubService,
+        Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          return ProjectHubService.ProjectHubService.of({
+            ...hub,
+            board: {
+              ...hub.board,
+              listPosts: () =>
+                Effect.fail(
+                  new ProjectHubStorageError({
+                    operation: "board.listPosts",
+                    cause: new Error("simulated post read failure"),
+                  }),
+                ),
+            },
+          });
+        }),
+      );
+
+      const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        Layer.provideMerge(failingPostsHubLayer),
+        Layer.provideMerge(baseEnv),
+      );
+
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-1"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "test",
+        projectHubEnabled: true,
+        thread: {
+          threadId,
+          providerSessionId: "sess-claim-read-failure",
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+        },
+        client: undefined,
+      };
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const toolkit = yield* ProjectHubToolkit;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Ensure discussion read failure never strands a claim",
+          createCoordinatorThread: false,
+        });
+
+        const task = yield* hub.board.createTask({
+          projectId,
+          title: "Claim survives listPosts failure",
+        });
+
+        const [claimRes] = yield* toolkit
+          .handle("project_board", {
+            action: "claim_task",
+            taskId: task.id,
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(claimRes?.isFailure, JSON.stringify(claimRes)).toBe(false);
+        if (claimRes && !claimRes.isFailure) {
+          const res = claimRes.result as {
+            readonly claim?: {
+              readonly task: { readonly id: string };
+              readonly leaseToken: string;
+            } | null;
+            readonly posts?: ReadonlyArray<unknown>;
+          };
+          expect(res.claim?.task.id).toBe(task.id);
+          expect(res.claim?.leaseToken).toBeTruthy();
+          expect(res.posts).toEqual([]);
+
+          const [completeRes] = yield* toolkit
+            .handle("project_board", {
+              action: "complete_task",
+              taskId: task.id,
+              leaseToken: res.claim!.leaseToken,
+              resultSummary: "Completed with non-stranded leaseToken",
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          expect(completeRes?.isFailure, JSON.stringify(completeRes)).toBe(false);
+        }
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(env),
+      );
+    }),
 );

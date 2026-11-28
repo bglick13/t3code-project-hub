@@ -21,6 +21,8 @@ import {
 const invalid = (message: string) =>
   new OrchestratorMcpFailure({ code: "invalid_request", message });
 
+const TASK_DISCUSSION_POST_LIMIT = 20;
+
 const required = <A>(value: A | undefined, name: string) =>
   value === undefined
     ? Effect.fail(invalid(`This action needs \`${name}\`.`))
@@ -354,9 +356,13 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
         }
         if (input.action === "get_task") {
           const taskId = yield* required(input.taskId, "taskId");
-          return {
-            task: yield* hub.board.getTask(projectId, taskId).pipe(Effect.mapError(mapDomainError)),
-          };
+          const task = yield* hub.board
+            .getTask(projectId, taskId)
+            .pipe(Effect.mapError(mapDomainError));
+          const posts = yield* hub.board
+            .listPosts(projectId, { taskId: task.id, limit: TASK_DISCUSSION_POST_LIMIT })
+            .pipe(Effect.mapError(mapDomainError));
+          return { task, posts };
         }
         return {
           tasks: yield* hub.board
@@ -427,17 +433,30 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             };
           }
           if (input.action === "claim_task") {
-            return {
-              claim: yield* hub.board
-                .claimTask({
-                  projectId,
-                  ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-                  ...(input.labels === undefined ? {} : { labels: input.labels }),
-                  claimedByThreadId: threadId,
-                  ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
-                })
-                .pipe(Effect.mapError(mapDomainError)),
-            };
+            const claim = yield* hub.board
+              .claimTask({
+                projectId,
+                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+                ...(input.labels === undefined ? {} : { labels: input.labels }),
+                claimedByThreadId: threadId,
+                ...(input.leaseMs === undefined ? {} : { leaseMs: input.leaseMs }),
+              })
+              .pipe(Effect.mapError(mapDomainError));
+            if (claim === null) {
+              return { claim: null };
+            }
+            const posts = yield* hub.board
+              .listPosts(projectId, { taskId: claim.task.id, limit: TASK_DISCUSSION_POST_LIMIT })
+              .pipe(
+                Effect.catch((error) =>
+                  Effect.logWarning("ProjectHub claim_task discussion read failed", {
+                    projectId,
+                    taskId: claim.task.id,
+                    error: String(error),
+                  }).pipe(Effect.as([])),
+                ),
+              );
+            return { claim, posts };
           }
           if (input.action === "renew_lease") {
             const taskId = yield* required(input.taskId, "taskId");

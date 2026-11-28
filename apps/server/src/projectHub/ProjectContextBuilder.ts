@@ -1,4 +1,10 @@
-import { type ModelSelection, type ProjectId, type ThreadId } from "@t3tools/contracts";
+import {
+  type ModelSelection,
+  type ProjectBoardPost,
+  type ProjectBoardTask,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,6 +22,10 @@ const TRUNCATION_SUFFIX = "\n...[truncated]";
 
 const MAX_GOAL_CHARS = 400;
 const MAX_WORKER_TARGET_CHARS = 320;
+const MAX_CLAIMED_TASK_DISCUSSION_CHARS = 700;
+const MAX_CLAIMED_TASK_POSTS_PER_TASK = 5;
+const MAX_CLAIMED_TASK_POST_BODY_CHARS = 180;
+const MAX_CLAIMED_TASKS_WITH_POSTS = 3;
 const MAX_INSTRUCTIONS_CHARS = 1_200;
 const MAX_MEMORY_INDEX_CHARS = 1_200;
 const MAX_BOARD_SECTION_CHARS = 1_100;
@@ -113,7 +123,101 @@ const appendCompleteRows = (
   return out;
 };
 
-const formatWorkerTarget = (selection: ModelSelection): string => {
+const compactInline = (text: string, maxChars: number): string => {
+  const normalized = text.replace(/\s+/g, " ").trim();
+  if (normalized.length <= maxChars) return normalized;
+  return `${normalized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
+};
+
+const sanitizeBoardInline = (text: string, maxChars: number): string => {
+  const neutralized = neutralizeContextTags(text)
+    .replace(/(^|\r?\n)(?:[ \t]*#+[ \t]*)+/g, "$1")
+    .replace(/\s+/g, " ")
+    .replace(/^#+\s*/, "")
+    .trim();
+  if (neutralized.length <= maxChars) return neutralized;
+  return `${neutralized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
+};
+
+const buildClaimedTaskDiscussion = (
+  claimedTaskDiscussions: ReadonlyArray<{
+    readonly task: ProjectBoardTask;
+    readonly posts: ReadonlyArray<ProjectBoardPost>;
+  }>,
+): string | null => {
+  const headersByTask = new Map<string, string>();
+  const entries: Array<{
+    readonly taskId: string;
+    readonly postOrder: number;
+    readonly createdAt: string;
+    readonly line: string;
+  }> = [];
+
+  let globalOrder = 0;
+  for (const { task, posts } of claimedTaskDiscussions) {
+    if (posts.length === 0) continue;
+    headersByTask.set(task.id, `Task #${task.seq} (${sanitizeBoardInline(task.title, 120)}):`);
+    for (const post of posts) {
+      const authorLabel = sanitizeBoardInline(post.authorLabel, 40) || post.authorKind;
+      const body = sanitizeBoardInline(post.body, MAX_CLAIMED_TASK_POST_BODY_CHARS);
+      entries.push({
+        taskId: task.id,
+        postOrder: globalOrder++,
+        createdAt: post.createdAt,
+        line: `- [${post.authorKind}/${post.kind}] ${authorLabel}: ${body}`,
+      });
+    }
+  }
+  if (entries.length === 0) return null;
+
+  // Select complete entries newest-first so budget trimming never drops the newest comment.
+  const newestFirst = entries.toSorted((a, b) => {
+    if (a.createdAt !== b.createdAt) {
+      return a.createdAt < b.createdAt ? 1 : -1;
+    }
+    return b.postOrder - a.postOrder;
+  });
+
+  const selectedByTask = new Map<
+    string,
+    Array<{ readonly postOrder: number; readonly line: string }>
+  >();
+  let usedChars = 0;
+  for (const entry of newestFirst) {
+    const existing = selectedByTask.get(entry.taskId);
+    const header = headersByTask.get(entry.taskId)!;
+    const addedChars =
+      existing !== undefined
+        ? 1 + entry.line.length
+        : (selectedByTask.size > 0 ? 1 : 0) + header.length + 1 + entry.line.length;
+    if (usedChars + addedChars > MAX_CLAIMED_TASK_DISCUSSION_CHARS) {
+      if (selectedByTask.size === 0) {
+        const maxLineChars = Math.max(24, MAX_CLAIMED_TASK_DISCUSSION_CHARS - header.length - 1);
+        selectedByTask.set(entry.taskId, [
+          { postOrder: entry.postOrder, line: compactInline(entry.line, maxLineChars) },
+        ]);
+      }
+      break;
+    }
+    if (existing !== undefined) {
+      existing.push({ postOrder: entry.postOrder, line: entry.line });
+    } else {
+      selectedByTask.set(entry.taskId, [{ postOrder: entry.postOrder, line: entry.line }]);
+    }
+    usedChars += addedChars;
+  }
+
+  const blocks: string[] = [];
+  for (const { task } of claimedTaskDiscussions) {
+    const selected = selectedByTask.get(task.id);
+    if (selected === undefined || selected.length === 0) continue;
+    selected.sort((a, b) => a.postOrder - b.postOrder);
+    blocks.push(`${headersByTask.get(task.id)!}\n${selected.map((item) => item.line).join("\n")}`);
+  }
+  return blocks.length > 0 ? blocks.join("\n") : null;
+};
+
+const formatWorkerTarget = (selection: ModelSelection): string | null => {
   const rawOptions = Array.isArray(selection.options) ? selection.options : [];
   const optionsRecord: Record<string, string | boolean> = {};
   for (const option of rawOptions) {
@@ -134,9 +238,14 @@ const formatWorkerTarget = (selection: ModelSelection): string => {
     providerInstanceId: selection.instanceId,
     model: selection.model,
   };
+  const baseJson = JSON.stringify(baseTarget);
+  if (baseJson.length > MAX_WORKER_TARGET_CHARS) {
+    return null;
+  }
+
   const optionEntries = Object.entries(optionsRecord);
   if (optionEntries.length === 0) {
-    return JSON.stringify(baseTarget);
+    return baseJson;
   }
 
   const fullJson = JSON.stringify({ ...baseTarget, options: optionsRecord });
@@ -154,7 +263,7 @@ const formatWorkerTarget = (selection: ModelSelection): string => {
   }
   return Object.keys(fittedOptions).length > 0
     ? JSON.stringify({ ...baseTarget, options: fittedOptions })
-    : JSON.stringify(baseTarget);
+    : baseJson;
 };
 
 export class ProjectContextBuilder extends Context.Service<
@@ -194,6 +303,22 @@ const make = Effect.gen(function* () {
     const claimedByThisThread = tasks.filter(
       (task) => task.status === "claimed" && task.claimedByThreadId === threadId,
     );
+    const claimedTaskDiscussions =
+      claimedByThisThread.length === 0
+        ? []
+        : yield* Effect.forEach(
+            claimedByThisThread.slice(0, MAX_CLAIMED_TASKS_WITH_POSTS),
+            (task) =>
+              boardService
+                .listPosts(projectId, {
+                  taskId: task.id,
+                  limit: MAX_CLAIMED_TASK_POSTS_PER_TASK,
+                })
+                .pipe(
+                  Effect.orElseSucceed(() => []),
+                  Effect.map((posts) => ({ task, posts })),
+                ),
+          );
     const readyCount = tasks.filter((t) => t.status === "ready").length;
     const claimedCount = tasks.filter((t) => t.status === "claimed").length;
     const blockedCount = tasks.filter((t) => t.status === "blocked").length;
@@ -325,14 +450,20 @@ const make = Effect.gen(function* () {
     if (isCoordinator) {
       const workerLines: string[] = [];
       if (config.workerModelPreferences.implementation !== null) {
-        workerLines.push(
-          `- Implementation (\`role: "implementation"\`): \`${neutralizeContextTags(formatWorkerTarget(config.workerModelPreferences.implementation))}\``,
-        );
+        const target = formatWorkerTarget(config.workerModelPreferences.implementation);
+        if (target !== null) {
+          workerLines.push(
+            `- Implementation (\`role: "implementation"\`): \`${neutralizeContextTags(target)}\``,
+          );
+        }
       }
       if (config.workerModelPreferences.review !== null) {
-        workerLines.push(
-          `- Code Review (\`role: "review"\`): \`${neutralizeContextTags(formatWorkerTarget(config.workerModelPreferences.review))}\``,
-        );
+        const target = formatWorkerTarget(config.workerModelPreferences.review);
+        if (target !== null) {
+          workerLines.push(
+            `- Code Review (\`role: "review"\`): \`${neutralizeContextTags(target)}\``,
+          );
+        }
       }
       if (workerLines.length > 0) {
         pushPrecedingSection(
@@ -359,6 +490,11 @@ const make = Effect.gen(function* () {
       if (rendered.length <= heading.length) return;
       pushPrecedingSection(rendered);
     };
+
+    const discussionText = buildClaimedTaskDiscussion(claimedTaskDiscussions);
+    if (discussionText !== null) {
+      pushPrecedingSection(`### Claimed Task Discussion\n${discussionText}`);
+    }
 
     if (instructionsFile !== null && instructionsFile.content.trim().length > 0) {
       pushTruncatedSection(
