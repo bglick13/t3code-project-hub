@@ -334,6 +334,22 @@ export const ProjectBoardPost = Schema.Struct({
 });
 export type ProjectBoardPost = typeof ProjectBoardPost.Type;
 
+export const ProjectBoardPeerStatus = Schema.Literals(["active", "idle", "remote"]);
+export type ProjectBoardPeerStatus = typeof ProjectBoardPeerStatus.Type;
+
+export const ProjectBoardPeer = Schema.Struct({
+  threadId: ThreadId,
+  title: Schema.String,
+  taskId: Schema.NullOr(TrimmedNonEmptyString),
+  taskSeq: Schema.NullOr(PositiveInt),
+  taskTitle: Schema.NullOr(Schema.String),
+  linkedBranch: Schema.NullOr(Schema.String),
+  targetEnvironmentId: Schema.NullOr(EnvironmentId),
+  status: ProjectBoardPeerStatus,
+  leaseExpiresAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectBoardPeer = typeof ProjectBoardPeer.Type;
+
 export const ProjectInboxEventKind = Schema.Literals([
   "user_message",
   "thread_completed",

@@ -178,9 +178,9 @@ export const extractBoardMentions = (
   const found = new Set<string>(
     (explicit ?? []).map((m) => m.trim().replace(/^@/, "")).filter(Boolean),
   );
-  const pattern = /(?:^|[\s(])@([a-zA-Z0-9._:-]+)/g;
+  const pattern = /(?:^|[\s(])@([a-zA-Z0-9._:#%-]+)/g;
   for (const match of body.matchAll(pattern)) {
-    const token = match[1];
+    const token = match[1]?.replace(/[.:]+$/, "");
     if (token !== undefined && token.length > 0) found.add(token);
   }
   return Array.from(found);
@@ -286,6 +286,7 @@ export class ProjectBoardService extends Context.Service<
       readonly taskId?: string | undefined;
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly claimedByThreadId?: ThreadId | null | undefined;
+      readonly claimedByEnvironmentId?: EnvironmentId | null | undefined;
       readonly leaseMs?: number | undefined;
     }) => Effect.Effect<
       ProjectBoardClaimResult | null,
@@ -1046,6 +1047,7 @@ const make = Effect.gen(function* () {
     const leaseExpiresAt = isoFromEpochMs(nowMs + leaseMs);
     const leaseToken = yield* nextUuid();
     const claimedByThreadId = input.claimedByThreadId ?? null;
+    const claimedByEnvironmentId = input.claimedByEnvironmentId ?? null;
 
     const claimed = yield* db.sql
       .withTransaction(
@@ -1085,6 +1087,7 @@ const make = Effect.gen(function* () {
             UPDATE hub_tasks SET
               status = 'claimed',
               claimed_by_thread_id = ${claimedByThreadId},
+              target_environment_id = COALESCE(target_environment_id, ${claimedByEnvironmentId}),
               lease_token = ${leaseToken},
               lease_expires_at = ${leaseExpiresAt},
               updated_at = ${currentIso}

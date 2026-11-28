@@ -4,6 +4,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
   EnvironmentId,
+  GitRefName,
   OrchestratorMcpFailure,
   ProjectId,
   ProviderInstanceId,
@@ -13,6 +14,8 @@ import {
   type OrchestrationV2ThreadShell,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -41,6 +44,7 @@ import * as PeerLinks from "../../../peer/PeerLinks.ts";
 import * as ProjectHubDb from "../../../projectHub/ProjectHubDb.ts";
 import { ProjectHubStorageError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubLayer from "../../../projectHub/ProjectHubLayer.ts";
+import * as ProjectHubRuntime from "../../../projectHub/ProjectHubRuntime.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
 import * as ServerSettings from "../../../serverSettings.ts";
 import * as McpHttpServer from "../../McpHttpServer.ts";
@@ -2797,4 +2801,344 @@ it.effect(
         });
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeHttpServer.layerTest, NodeServices.layer))),
+);
+
+it.effect(
+  "MCP project_board list_peers and notify_peer enable direct worker-to-worker delivery without waking Coordinator while blocking self, cross-project, settled, and ping-pong loops",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-mcp-peers-" });
+        const projectA = ProjectId.make("proj-mcp-peers-a");
+        const projectB = ProjectId.make("proj-mcp-peers-b");
+        const coordId = ThreadId.make("thread:mcp-peer-coord");
+        const workerA = ThreadId.make("thread:mcp-peer-worker-a");
+        const workerB = ThreadId.make("thread:mcp-peer-worker-b");
+        const workerSettled = ThreadId.make("thread:mcp-peer-settled");
+        const workerProjB = ThreadId.make("thread:mcp-peer-proj-b");
+
+        const sentCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly text: string;
+        }> = [];
+        const workerBNotified = yield* Deferred.make<string>();
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordId),
+              projectId: projectA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Coordinator",
+            },
+          ],
+          [
+            workerA,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerA),
+              projectId: projectA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Worker A",
+              branch: GitRefName.make("feat/worker-a"),
+            },
+          ],
+          [
+            workerB,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerB),
+              projectId: projectA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Worker B",
+              branch: GitRefName.make("feat/worker-b"),
+            },
+          ],
+          [
+            workerSettled,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerSettled),
+              projectId: projectA,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Settled Worker",
+              settledAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+            },
+          ],
+          [
+            workerProjB,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerProjB),
+              projectId: projectB,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Project B Worker",
+            },
+          ],
+        ]);
+
+        const mockThreads = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+          sendToThread: (input) =>
+            Effect.gen(function* () {
+              sentCalls.push({ threadId: input.threadId, text: input.text });
+              if (input.threadId === workerB && input.text.includes("Rebase heads-up")) {
+                yield* Deferred.succeed(workerBNotified, input.text).pipe(Effect.ignore);
+              }
+              return {
+                run: { id: RunId.make(`run-mcp-peer-${sentCalls.length}`) },
+              } as unknown as ThreadManagementService.ThreadManagementSendResult;
+            }),
+        });
+
+        const hubLayer = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockThreads),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(Layer.mergeAll(hubLayer, mockThreads, NodeCrypto.layer)),
+        );
+
+        const scopeFor = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: EnvironmentId.make("env-mcp-peers"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `mcp-peers:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+          const toolkit = yield* ProjectHubToolkit;
+
+          yield* hub.enable({ projectId: projectA, createCoordinatorThread: false });
+          yield* hub.enable({ projectId: projectB, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId: projectA,
+            coordinatorThreadId: coordId,
+            inboxCoalesceMs: 0,
+          });
+
+          const taskA = yield* hub.board.createTask({ projectId: projectA, title: "Task A" });
+          const taskB = yield* hub.board.createTask({ projectId: projectA, title: "Task B" });
+          const taskSettled = yield* hub.board.createTask({
+            projectId: projectA,
+            title: "Task Settled",
+          });
+          const taskProjB = yield* hub.board.createTask({
+            projectId: projectB,
+            title: "Task Project B",
+          });
+
+          yield* hub.board.claimTask({
+            projectId: projectA,
+            taskId: taskA.id,
+            claimedByThreadId: workerA,
+            leaseMs: 60_000,
+          });
+          const claimB = yield* hub.board.claimTask({
+            projectId: projectA,
+            taskId: taskB.id,
+            claimedByThreadId: workerB,
+            leaseMs: 60_000,
+          });
+          yield* hub.board.updateTask({
+            projectId: projectA,
+            taskId: taskB.id,
+            linkedBranch: "feat/worker-b",
+            leaseToken: claimB!.leaseToken,
+          });
+          yield* hub.board.claimTask({
+            projectId: projectA,
+            taskId: taskSettled.id,
+            claimedByThreadId: workerSettled,
+            leaseMs: 60_000,
+          });
+          yield* hub.board.claimTask({
+            projectId: projectB,
+            taskId: taskProjB.id,
+            claimedByThreadId: workerProjB,
+            leaseMs: 60_000,
+          });
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          const callAs = (threadId: ThreadId, args: Record<string, unknown>) =>
+            toolkit.handle("project_board", args as never).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((chunk) => chunk[0]),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(threadId)),
+            );
+
+          // 1. Worker A discovers Worker B via list_peers (strictly project-scoped, excludes self/settled/Coordinator/Project B).
+          const listed = yield* callAs(workerA, { action: "list_peers" });
+          expect(listed?.isFailure, JSON.stringify(listed)).toBe(false);
+          if (listed && !listed.isFailure) {
+            const peers = (
+              listed.result as {
+                readonly peers?: ReadonlyArray<{
+                  readonly threadId: ThreadId;
+                  readonly taskSeq: number | null;
+                  readonly linkedBranch: string | null;
+                }>;
+              }
+            ).peers;
+            expect(peers?.map((p) => p.threadId)).toEqual([workerB]);
+            expect(peers?.[0]?.taskSeq).toBe(taskB.seq);
+            expect(peers?.[0]?.linkedBranch).toBe("feat/worker-b");
+          }
+
+          // Cross-project list_peers is denied.
+          const crossProjList = yield* callAs(workerA, {
+            action: "list_peers",
+            projectId: projectB,
+          });
+          expect(crossProjList?.isFailure).toBe(true);
+          if (crossProjList?.isFailure && isOrchestratorMcpFailure(crossProjList.result)) {
+            expect(crossProjList.result.code).toBe("capability_denied");
+          }
+
+          // 2. Worker A sends a direct Board-backed peer alert via notify_peer -> notifies Worker B without waking Coordinator.
+          const notified = yield* callAs(workerA, {
+            action: "notify_peer",
+            targetTaskSeq: taskB.seq,
+            body: "Rebase heads-up: shared contracts file updated.",
+          });
+          expect(notified?.isFailure, JSON.stringify(notified)).toBe(false);
+          const deliveredPrompt = yield* Deferred.await(workerBNotified);
+          expect(deliveredPrompt).toContain("<project_peer_notice>");
+          expect(deliveredPrompt).toContain("Rebase heads-up: shared contracts file updated.");
+          expect(sentCalls.filter((c) => c.threadId === coordId)).toHaveLength(0);
+          expect(yield* hub.inbox.countPending(projectA)).toBe(0);
+
+          // 3. Self-targeting, Coordinator targeting, settled, non-existent, and cross-project targets are refused cleanly.
+          for (const badArgs of [
+            { action: "notify_peer", targetThreadId: workerA, body: "self echo" },
+            { action: "notify_peer", targetThreadId: coordId, body: "wrong action for coord" },
+            { action: "notify_peer", targetThreadId: workerSettled, body: "settled target" },
+            { action: "notify_peer", targetThreadId: workerProjB, body: "cross-project leak" },
+            {
+              action: "notify_peer",
+              targetThreadId: ThreadId.make("thread:ghost"),
+              body: "non-existent target",
+            },
+          ]) {
+            const res = yield* callAs(workerA, badArgs);
+            expect(res?.isFailure, JSON.stringify(badArgs)).toBe(true);
+            if (res?.isFailure && isOrchestratorMcpFailure(res.result)) {
+              expect(res.result.code).toBe("invalid_request");
+            }
+          }
+
+          // 4. Anti-loop guard via MCP notify_peer: hops 2, 3, 4 succeed, hop 5 is blocked cleanly.
+          const h2 = yield* callAs(workerB, {
+            action: "notify_peer",
+            targetThreadId: workerA,
+            body: "Hop 2 reply",
+          });
+          expect(h2?.isFailure, JSON.stringify(h2)).toBe(false);
+          yield* Effect.yieldNow;
+          const h3 = yield* callAs(workerA, {
+            action: "notify_peer",
+            targetThreadId: workerB,
+            body: "Hop 3 reply",
+          });
+          expect(h3?.isFailure, JSON.stringify(h3)).toBe(false);
+          yield* Effect.yieldNow;
+          const h4 = yield* callAs(workerB, {
+            action: "notify_peer",
+            targetThreadId: workerA,
+            body: "Hop 4 reply",
+          });
+          expect(h4?.isFailure, JSON.stringify(h4)).toBe(false);
+          yield* Effect.yieldNow;
+
+          const h5 = yield* callAs(workerA, {
+            action: "notify_peer",
+            targetThreadId: workerB,
+            body: "Hop 5 should be blocked",
+          });
+          expect(h5?.isFailure).toBe(true);
+          if (h5?.isFailure && isOrchestratorMcpFailure(h5.result)) {
+            expect(h5.result.code).toBe("invalid_request");
+            expect(h5.result.message).toContain("limit reached");
+          }
+          expect(sentCalls.filter((c) => c.threadId === coordId)).toHaveLength(0);
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "peer-linked workers respect fencing on list_peers vs notify_peer and record remote worker identity on claim_task",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fx = yield* makeCrossEnvFixture("peer-comms-fencing");
+        yield* linkTo(fx.devboxLinks, fx.macPeer, "auto");
+
+        // Auto-fenced peer link: list_peers (read) succeeds, notify_peer (write) is denied.
+        const autoPeers = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "list_peers",
+        });
+        expect(autoPeers.isError, JSON.stringify(autoPeers.content)).toBe(false);
+
+        const autoNotify = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "notify_peer",
+          targetThreadId: ThreadId.make("thread:any-peer"),
+          body: "Should be blocked on fenced link",
+        });
+        expect(toolFailureOf(autoNotify)).toMatchObject({ code: "capability_denied" });
+
+        // Upgrade to full-access link: remote worker claims a task and becomes discoverable in list_peers.
+        yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
+        const task = yield* fx.macHub.board.createTask({
+          projectId: fx.macProjectId,
+          title: "Remote devbox task",
+        });
+        const claimed = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "claim_task",
+          taskId: task.id,
+          leaseMs: 60_000,
+        });
+        expect(claimed.isError, JSON.stringify(claimed.content)).toBe(false);
+
+        const storedTask = yield* fx.macHub.board.getTask(fx.macProjectId, task.id);
+        expect(storedTask.claimedByThreadId).toBe(fx.workerFullId);
+        expect(storedTask.targetEnvironmentId).toBe(fx.devboxDesc.environmentId);
+
+        // From Mac Hub's perspective, the remote worker appears in listPeers with status "remote".
+        const macPeers = yield* fx.macHub.listPeers(fx.macProjectId);
+        expect(macPeers).toHaveLength(1);
+        expect(macPeers[0]).toMatchObject({
+          threadId: fx.workerFullId,
+          taskId: task.id,
+          targetEnvironmentId: fx.devboxDesc.environmentId,
+          status: "remote",
+        });
+
+        // T3-Mode-Limit narrowed caller (auto/default or full-access/plan) cannot call notify_peer.
+        const narrowedNotify = yield* fx.callFromDevbox(fx.workerAutoId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "notify_peer",
+          targetThreadId: fx.workerFullId,
+          body: "Blocked by T3-Mode-Limit",
+        });
+        expect(toolFailureOf(narrowedNotify)).toMatchObject({ code: "capability_denied" });
+      }),
+    ).pipe(Effect.provide(NodeHttpServer.layerTest)),
 );

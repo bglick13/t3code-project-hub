@@ -10,6 +10,7 @@ import {
   ProjectArtifactVersion,
   ProjectBoardChannel,
   ProjectBoardClaimResult,
+  ProjectBoardPeer,
   ProjectBoardPost,
   ProjectBoardPostKind,
   ProjectBoardTask,
@@ -32,6 +33,7 @@ import {
   ProjectMemorySearchHit,
   ProjectOutboxLevel,
   ProjectOutboxMessage,
+  ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Schema from "effect/Schema";
@@ -48,6 +50,7 @@ export const PROJECT_BOARD_READ_ACTIONS = [
   "read_channel",
   "list_tasks",
   "get_task",
+  "list_peers",
 ] as const;
 export const PROJECT_HUB_READ_ACTIONS = [
   "status",
@@ -134,13 +137,14 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
 
 const ProjectBoardTool = Tool.make("project_board", {
   description:
-    "Project Hub coordination board (channels, posts, task DAGs, claims & leases). Actions: channels, create_channel, post, read_channel, create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.",
+    'Project Hub coordination board (channels, posts, task DAGs, claims, leases & direct peer worker messaging). Actions: channels, create_channel, post (supports peer mentions like ["task:#12", "<workerThreadId>"]), read_channel, list_peers, notify_peer (direct Board-backed peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       ...PROJECT_BOARD_READ_ACTIONS,
       "create_channel",
       "post",
+      "notify_peer",
       "create_task",
       "claim_task",
       "renew_lease",
@@ -155,6 +159,9 @@ const ProjectBoardTool = Tool.make("project_board", {
     name: Schema.optional(TrimmedNonEmptyString),
     description: Schema.optional(Schema.String),
     taskId: Schema.optional(TrimmedNonEmptyString),
+    targetThreadId: Schema.optional(ThreadId),
+    targetTaskId: Schema.optional(TrimmedNonEmptyString),
+    targetTaskSeq: Schema.optional(PositiveInt),
     title: Schema.optional(TrimmedNonEmptyString),
     status: Schema.optional(ProjectBoardTaskStatus),
     priority: Schema.optional(NonNegativeInt),
@@ -180,6 +187,7 @@ const ProjectBoardTool = Tool.make("project_board", {
     channel: Schema.optional(ProjectBoardChannel),
     posts: Schema.optional(Schema.Array(ProjectBoardPost)),
     post: Schema.optional(ProjectBoardPost),
+    peers: Schema.optional(Schema.Array(ProjectBoardPeer)),
     tasks: Schema.optional(Schema.Array(ProjectBoardTask)),
     task: Schema.optional(ProjectBoardTask),
     unblockedTasks: Schema.optional(Schema.Array(ProjectBoardTask)),

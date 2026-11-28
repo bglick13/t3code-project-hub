@@ -1,13 +1,16 @@
 import {
   CommandId,
+  type EnvironmentId,
   isOrchestrationV2WorkActive,
   isRuntimeModeAbove,
+  linkOriginIsFenced,
   MAX_CROSS_PROJECT_HOP_COUNT,
   MessageId,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
   type OrchestrationV2ThreadShell,
+  OrchestratorMcpThreadSendResult,
   type ProjectBoardPost,
   type ProjectBoardTask,
   type ProjectId,
@@ -20,6 +23,7 @@ import {
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
@@ -33,6 +37,8 @@ import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import { runtimeModeRank } from "../mcp/delegatedTaskModes.ts";
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
 import {
   DispatchModeLimit as OrchestrationDispatchModeLimit,
@@ -41,6 +47,8 @@ import {
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as PeerLinks from "../peer/PeerLinks.ts";
+import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
@@ -53,6 +61,11 @@ import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
+import {
+  hasPotentialPeerMentions,
+  MAX_PEER_HOP_DEPTH,
+  resolvePeerMentionTargets,
+} from "./projectHubPeers.ts";
 import {
   encodeJson,
   makeUuidGenerator,
@@ -81,6 +94,8 @@ const COORDINATOR_BATCH_COMMAND_PREFIX = "command:project-hub:inbox:";
 const COORDINATOR_BATCH_MESSAGE_PREFIX = "message:project-hub:inbox:";
 const WORKER_DELIVERY_COMMAND_PREFIX = "project-hub:worker-comment:";
 const WORKER_DELIVERY_MESSAGE_PREFIX = "project-hub:worker-comment-msg:";
+const PEER_DELIVERY_COMMAND_PREFIX = "project-hub:peer-mention:";
+const PEER_DELIVERY_MESSAGE_PREFIX = "project-hub:peer-mention-msg:";
 
 const coordinatorBatchCommandId = (batchId: string): CommandId =>
   CommandId.make(`${COORDINATOR_BATCH_COMMAND_PREFIX}${batchId}`);
@@ -95,6 +110,11 @@ const messageIdFromDispatchCommandId = (commandId: CommandId): MessageId | null 
   if (commandId.startsWith(WORKER_DELIVERY_COMMAND_PREFIX)) {
     return MessageId.make(
       `${WORKER_DELIVERY_MESSAGE_PREFIX}${commandId.slice(WORKER_DELIVERY_COMMAND_PREFIX.length)}`,
+    );
+  }
+  if (commandId.startsWith(PEER_DELIVERY_COMMAND_PREFIX)) {
+    return MessageId.make(
+      `${PEER_DELIVERY_MESSAGE_PREFIX}${commandId.slice(PEER_DELIVERY_COMMAND_PREFIX.length)}`,
     );
   }
   return null;
@@ -126,6 +146,36 @@ const workerDeliveryCommandId = (workerThreadId: ThreadId, postId: string): Comm
 
 const workerDeliveryMessageId = (workerThreadId: ThreadId, postId: string): MessageId =>
   MessageId.make(`${WORKER_DELIVERY_MESSAGE_PREFIX}${workerThreadId}:${postId}`);
+
+const peerDeliveryCommandId = (workerThreadId: ThreadId, postId: string): CommandId =>
+  CommandId.make(`${PEER_DELIVERY_COMMAND_PREFIX}${workerThreadId}:${postId}`);
+
+const peerDeliveryMessageId = (workerThreadId: ThreadId, postId: string): MessageId =>
+  MessageId.make(`${PEER_DELIVERY_MESSAGE_PREFIX}${workerThreadId}:${postId}`);
+
+const isPermanentPeerSendFailure = (code: string): boolean =>
+  code === "capability_denied" ||
+  code === "thread_not_found" ||
+  code === "invalid_request" ||
+  code === "runtime_mode_escalation_denied" ||
+  code === "interaction_mode_escalation_denied";
+
+const narrowPeerLimits = (
+  linkAccess: RuntimeMode,
+  sender: {
+    readonly runtimeMode?: RuntimeMode | undefined;
+    readonly interactionMode?: ProviderInteractionMode | undefined;
+  } | null,
+): { readonly runtimeMode: RuntimeMode; readonly interactionMode: ProviderInteractionMode } => {
+  const runtimeMode =
+    sender?.runtimeMode !== undefined &&
+    runtimeModeRank(sender.runtimeMode) < runtimeModeRank(linkAccess)
+      ? sender.runtimeMode
+      : linkAccess;
+  const interactionMode: ProviderInteractionMode =
+    sender?.interactionMode === "plan" ? "plan" : "default";
+  return { runtimeMode, interactionMode };
+};
 
 export type CommittedThreadDispatchLookup =
   | {
@@ -226,9 +276,12 @@ export interface CoordinatorDispatchPort {
   readonly notifyWorker?: (input: {
     readonly projectId: ProjectId;
     readonly workerThreadId: ThreadId;
+    readonly targetEnvironmentId?: EnvironmentId | null;
     readonly prompt: string;
     readonly commandId?: CommandId;
     readonly messageId?: MessageId;
+    readonly senderThreadId?: ThreadId | null;
+    readonly senderLabel?: string;
   }) => Effect.Effect<
     { readonly delivered: boolean; readonly runId: RunId | null },
     ProjectHubStorageError
@@ -257,6 +310,9 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
     );
     const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
     const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+    const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
+    const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
+    const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
     const nextUuid = yield* makeUuidGenerator;
 
     const findCommittedReceipt = (
@@ -437,6 +493,82 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
         },
       ),
       notifyWorker: Effect.fn("ProjectHubCoordinatorDispatcher.notifyWorker")(function* (input) {
+        const localEnvironmentId = Option.isSome(serverEnvironmentOpt)
+          ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(
+              Effect.orElseSucceed(() => null),
+            )
+          : null;
+        const isRemoteTarget =
+          input.targetEnvironmentId != null &&
+          (localEnvironmentId === null || input.targetEnvironmentId !== localEnvironmentId);
+
+        const senderShell =
+          input.senderThreadId != null && Option.isSome(threadManagementOpt)
+            ? yield* threadManagementOpt.value
+                .getThreadShell(input.senderThreadId)
+                .pipe(Effect.catchCause(() => Effect.succeed(null)))
+            : null;
+
+        if (isRemoteTarget) {
+          if (Option.isNone(peerLinksOpt) || Option.isNone(peerMcpClientOpt)) {
+            return { delivered: false, runId: null };
+          }
+          if (!(yield* peerLinksOpt.value.enabled)) {
+            return { delivered: false, runId: null };
+          }
+          if (senderShell?.linkOrigin !== undefined && linkOriginIsFenced(senderShell.linkOrigin)) {
+            return { delivered: false, runId: null };
+          }
+          const linkOpt = yield* peerLinksOpt.value
+            .get(input.targetEnvironmentId!)
+            .pipe(Effect.orElseSucceed(() => Option.none()));
+          if (Option.isNone(linkOpt)) {
+            return { delivered: false, runId: null };
+          }
+          if (DateTime.isLessThanOrEqualTo(linkOpt.value.expiresAt, yield* DateTime.now)) {
+            return { delivered: false, runId: null };
+          }
+          if (linkOpt.value.access === "read-only") {
+            return { delivered: false, runId: null };
+          }
+          const limits = narrowPeerLimits(linkOpt.value.access, senderShell);
+          return yield* peerMcpClientOpt.value
+            .call({
+              environmentId: input.targetEnvironmentId!,
+              tool: "t3_thread_send",
+              arguments: {
+                threadId: input.workerThreadId,
+                message: input.prompt,
+                mode: "queue",
+                ...(input.commandId === undefined ? {} : { clientRequestId: input.commandId }),
+              },
+              limits,
+              ...(input.senderThreadId != null && localEnvironmentId !== null
+                ? {
+                    sender: {
+                      environmentId: localEnvironmentId,
+                      threadId: input.senderThreadId,
+                      title:
+                        senderShell?.title ||
+                        input.senderLabel ||
+                        `Thread ${input.senderThreadId.slice(0, 8)}`,
+                    },
+                  }
+                : {}),
+              success: OrchestratorMcpThreadSendResult,
+            })
+            .pipe(
+              Effect.map((sent) => ({ delivered: true as const, runId: sent.runId })),
+              Effect.catchIf(
+                (failure) => isPermanentPeerSendFailure(failure.code),
+                () => Effect.succeed({ delivered: false as const, runId: null }),
+              ),
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "worker.notifyRemote", cause }),
+              ),
+            );
+        }
+
         if (Option.isNone(threadManagementOpt)) {
           return { delivered: false, runId: null };
         }
@@ -453,12 +585,32 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
         ) {
           return { delivered: false, runId: null };
         }
+        if (senderShell !== null) {
+          if (
+            senderShell.linkOrigin !== undefined &&
+            linkOriginIsFenced(senderShell.linkOrigin) &&
+            shell.linkOrigin?.sessionId !== senderShell.linkOrigin.sessionId
+          ) {
+            return { delivered: false, runId: null };
+          }
+          if (
+            senderShell.runtimeMode !== undefined &&
+            shell.runtimeMode !== undefined &&
+            runtimeModeRank(senderShell.runtimeMode) < runtimeModeRank(shell.runtimeMode)
+          ) {
+            return { delivered: false, runId: null };
+          }
+          if (senderShell.interactionMode === "plan" && shell.interactionMode === "default") {
+            return { delivered: false, runId: null };
+          }
+        }
         return yield* threadManagementOpt.value
           .sendToThread({
             projectId: input.projectId,
             commandId: input.commandId ?? CommandId.make(yield* nextUuid()),
             threadId: input.workerThreadId,
             messageId: input.messageId ?? MessageId.make(yield* nextUuid()),
+            ...(input.senderThreadId == null ? {} : { senderThreadId: input.senderThreadId }),
             text: input.prompt,
             attachments: [],
             mode: "queue",
@@ -562,6 +714,36 @@ function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: num
       ? rawBody
       : `${rawBody.slice(0, Math.max(0, bodyBudget - 14))}...[truncated]`;
   return `${prefix}${subjectPrefix}${boundedBody}`;
+}
+
+function formatWorkerPeerNotice(input: {
+  readonly post: ProjectBoardPost;
+  readonly channelName?: string | null;
+  readonly task?: ProjectBoardTask | null;
+  readonly hopDepth?: number | null;
+}): string {
+  const body = input.post.body.trim().slice(0, 1_200);
+  const locationParts: string[] = [];
+  if (input.channelName) locationParts.push(`#${input.channelName}`);
+  if (input.task != null) {
+    locationParts.push(`task #${input.task.seq} (${input.task.title}, taskId=${input.task.id})`);
+  }
+  const location = locationParts.length > 0 ? ` in ${locationParts.join(" / ")}` : "";
+  const senderRef =
+    input.post.authorThreadId !== null
+      ? `${input.post.authorLabel} (threadId=${input.post.authorThreadId})`
+      : input.post.authorLabel;
+  const hopNote =
+    input.hopDepth != null ? ` [peer hop ${input.hopDepth}/${MAX_PEER_HOP_DEPTH}]` : "";
+  return [
+    "<project_peer_notice>",
+    `Direct peer ${input.post.kind} from ${senderRef}${location} (postId=${input.post.id})${hopNote}:`,
+    "",
+    body,
+    "",
+    "Coordinate directly via `project_board` (`notify_peer` or `post` with `mentions`) only if a reply or action is genuinely needed; avoid unnecessary back-and-forth chatter and only mention `@coordinator` if escalation is required.",
+    "</project_peer_notice>",
+  ].join("\n");
 }
 
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
@@ -693,15 +875,29 @@ const make = Effect.gen(function* () {
   const circuitBreakerOpt = yield* Effect.serviceOption(
     ProjectCircuitBreakerService.ProjectCircuitBreakerService,
   );
+  const threadManagementOpt = yield* Effect.serviceOption(
+    ThreadManagementService.ThreadManagementService,
+  );
+  const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
 
   const wakeTimestamps = new Map<ProjectId, number[]>();
   const rotationRetryAttempts = new Map<ProjectId, number>();
   const reconcileRetryAttempts = new Map<ProjectId, number>();
   const stuckBatchIds = new Map<ProjectId, Set<string>>();
   const inFlightTaskComments = new Set<string>();
+  const inFlightPeerPosts = new Set<string>();
   const pendingLiveTaskCommentRetries = new Map<
     string,
     { readonly projectId: ProjectId; readonly post: ProjectBoardPost }
+  >();
+  const pendingLivePeerMentionRetries = new Map<
+    string,
+    {
+      readonly projectId: ProjectId;
+      readonly post: ProjectBoardPost;
+      readonly skipCoordinatorMention?: boolean;
+      readonly excludeTaskOwnerFromPeerMentions?: boolean;
+    }
   >();
   let activeScheduleDrain:
     | ((
@@ -1962,6 +2158,510 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const enqueueCoordinatorMentionIfNeeded = Effect.fn(
+    "ProjectHubRuntime.enqueueCoordinatorMentionIfNeeded",
+  )(function* (projectId: ProjectId, post: ProjectBoardPost) {
+    const priority = post.authorKind === "user" ? 10 : 35;
+    const enqueued = yield* inboxService
+      .enqueueIfUnseen({
+        projectId,
+        kind: "board_mention",
+        sourceType: "board",
+        sourceId: post.id,
+        dedupeKey: `mention:${post.id}`,
+        priority,
+        payload: {
+          postId: post.id,
+          channelId: post.channelId,
+          taskId: post.taskId,
+          authorLabel: post.authorLabel,
+          body: post.body.slice(0, 800),
+        },
+      })
+      .pipe(
+        Effect.map((event) => ({ ok: true as const, priority: event === null ? null : priority })),
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectHub board_mention enqueue failed", {
+            projectId,
+            postId: post.id,
+            error: String(error),
+          }).pipe(Effect.as({ ok: false as const, priority: null as number | null })),
+        ),
+      );
+    return enqueued;
+  });
+
+  const dispatchSinglePeerNotice = Effect.fn("ProjectHubRuntime.dispatchSinglePeerNotice")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly post: ProjectBoardPost;
+      readonly workerThreadId: ThreadId;
+      readonly targetEnvironmentId: EnvironmentId | null;
+      readonly channelName: string | null;
+      readonly task: ProjectBoardTask | null;
+      readonly hopDepth: number | null;
+      readonly alreadyClaimed: boolean;
+    }): Effect.fn.Return<{ readonly needsRetry: boolean }> {
+      if (dispatcher.notifyWorker === undefined) {
+        if (input.alreadyClaimed) {
+          yield* inboxService
+            .releaseWorkerDelivery({
+              projectId: input.projectId,
+              workerThreadId: input.workerThreadId,
+              postId: input.post.id,
+              deliveryKind: "peer_mention",
+            })
+            .pipe(Effect.ignore);
+        }
+        return { needsRetry: false };
+      }
+
+      const cmdId = peerDeliveryCommandId(input.workerThreadId, input.post.id);
+      const msgId = peerDeliveryMessageId(input.workerThreadId, input.post.id);
+      const prompt = formatWorkerPeerNotice({
+        post: input.post,
+        channelName: input.channelName,
+        task: input.task,
+        hopDepth: input.hopDepth,
+      });
+
+      const result = yield* dispatcher
+        .notifyWorker({
+          projectId: input.projectId,
+          workerThreadId: input.workerThreadId,
+          targetEnvironmentId: input.targetEnvironmentId,
+          prompt,
+          commandId: cmdId,
+          messageId: msgId,
+          senderThreadId: input.post.authorThreadId,
+          senderLabel: input.post.authorLabel,
+        })
+        .pipe(
+          Effect.map((res) => ({ ok: res.delivered, error: null as unknown })),
+          Effect.catch((error) => Effect.succeed({ ok: false, error })),
+        );
+
+      let delivered = result.ok;
+      if (!delivered && result.error !== null) {
+        const committedAfterError = yield* lookupCommittedDispatch(cmdId, {
+          projectId: input.projectId,
+          workerThreadId: input.workerThreadId,
+          postId: input.post.id,
+          phase: "peer_notify_error",
+        });
+        if (committedAfterError.status === "committed") {
+          delivered = true;
+        } else {
+          if (committedAfterError.status === "not_found") {
+            yield* Effect.logWarning("ProjectHub peer worker delivery failed", {
+              projectId: input.projectId,
+              workerThreadId: input.workerThreadId,
+              postId: input.post.id,
+              error: String(result.error),
+            });
+          }
+          return { needsRetry: true };
+        }
+      }
+
+      if (delivered) {
+        const completed = yield* inboxService
+          .completeWorkerDelivery({
+            projectId: input.projectId,
+            workerThreadId: input.workerThreadId,
+            postId: input.post.id,
+            deliveryKind: "peer_mention",
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              Effect.logWarning("ProjectHub peer delivery marker completion failed", {
+                projectId: input.projectId,
+                workerThreadId: input.workerThreadId,
+                postId: input.post.id,
+                error: String(error),
+              }).pipe(Effect.as(false)),
+            ),
+          );
+        return { needsRetry: !completed };
+      }
+
+      const released = yield* inboxService
+        .releaseWorkerDelivery({
+          projectId: input.projectId,
+          workerThreadId: input.workerThreadId,
+          postId: input.post.id,
+          deliveryKind: "peer_mention",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      return { needsRetry: !released };
+    },
+  );
+
+  const routePeerMentionPost = Effect.fn("ProjectHubRuntime.routePeerMentionPost")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly post: ProjectBoardPost;
+      readonly skipCoordinatorMention?: boolean;
+      readonly excludeTaskOwnerFromPeerMentions?: boolean;
+    }): Effect.fn.Return<{
+      readonly enqueuedPriority: number | null;
+      readonly needsRetry: boolean;
+    }> {
+      const key = taskCommentKey(input.projectId, input.post.id);
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          inFlightPeerPosts.add(key);
+        }),
+        () =>
+          Effect.gen(function* () {
+            const configResult = yield* configService.get(input.projectId).pipe(
+              Effect.map((config) => ({ ok: true as const, config })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (!configResult.ok) {
+              return { enqueuedPriority: null as number | null, needsRetry: true };
+            }
+            const config = configResult.config;
+            if (config === null || !config.enabled) {
+              return { enqueuedPriority: null as number | null, needsRetry: false };
+            }
+
+            let needsRetry = false;
+            let enqueuedPriority: number | null = null;
+
+            if (
+              hasPotentialPeerMentions(input.post.mentions) &&
+              dispatcher.notifyWorker !== undefined
+            ) {
+              const tasksResult = yield* boardService.listTasks(input.projectId).pipe(
+                Effect.map((tasks) => ({ ok: true as const, tasks })),
+                Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+              );
+              if (!tasksResult.ok) {
+                needsRetry = true;
+              } else {
+                const nowMs = yield* nowEpochMs;
+                const localEnvironmentId = Option.isSome(serverEnvironmentOpt)
+                  ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(
+                      Effect.orElseSucceed(() => null),
+                    )
+                  : null;
+                const excludeThreadIds = new Set<ThreadId>();
+                if (input.excludeTaskOwnerFromPeerMentions && input.post.taskId !== null) {
+                  const postTask = tasksResult.tasks.find((t) => t.id === input.post.taskId);
+                  if (postTask?.claimedByThreadId != null) {
+                    excludeThreadIds.add(postTask.claimedByThreadId);
+                  }
+                }
+
+                const targets = yield* resolvePeerMentionTargets({
+                  projectId: input.projectId,
+                  config,
+                  mentions: input.post.mentions,
+                  tasks: tasksResult.tasks,
+                  nowMs,
+                  threadManagement: Option.getOrNull(threadManagementOpt),
+                  localEnvironmentId,
+                  authorThreadId: input.post.authorThreadId,
+                  ...(excludeThreadIds.size > 0 ? { excludeThreadIds } : {}),
+                });
+
+                if (targets.length > 0) {
+                  const channels = yield* boardService
+                    .listChannels(input.projectId)
+                    .pipe(Effect.orElseSucceed(() => []));
+                  const channelName =
+                    channels.find((channel) => channel.id === input.post.channelId)?.name ?? null;
+                  const postTask =
+                    input.post.taskId !== null
+                      ? (tasksResult.tasks.find((task) => task.id === input.post.taskId) ?? null)
+                      : null;
+
+                  // Claim all eligible peer markers first so a crash mid-fanout still recovers remaining targets.
+                  const claimedTargets: Array<{
+                    readonly workerThreadId: ThreadId;
+                    readonly targetEnvironmentId: EnvironmentId | null;
+                    readonly task: ProjectBoardTask | null;
+                    readonly hopDepth: number | null;
+                  }> = [];
+
+                  for (const target of targets) {
+                    let hopDepth: number | null = null;
+                    if (input.post.authorKind === "worker" && input.post.authorThreadId !== null) {
+                      const guardResult = yield* inboxService
+                        .checkPeerDeliveryGuard({
+                          projectId: input.projectId,
+                          authorThreadId: input.post.authorThreadId,
+                          workerThreadId: target.peer.threadId,
+                          excludePostId: input.post.id,
+                          nowMs,
+                        })
+                        .pipe(
+                          Effect.map((guard) => ({ ok: true as const, guard })),
+                          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                        );
+                      if (!guardResult.ok) {
+                        needsRetry = true;
+                        continue;
+                      }
+                      if (!guardResult.guard.allowed) {
+                        yield* Effect.logWarning(
+                          "ProjectHub peer delivery blocked by anti-loop guard",
+                          {
+                            projectId: input.projectId,
+                            postId: input.post.id,
+                            authorThreadId: input.post.authorThreadId,
+                            workerThreadId: target.peer.threadId,
+                            reason: guardResult.guard.reason,
+                          },
+                        );
+                        continue;
+                      }
+                      hopDepth = guardResult.guard.hopDepth;
+                    }
+
+                    const claimResult = yield* inboxService
+                      .tryClaimWorkerDelivery({
+                        projectId: input.projectId,
+                        workerThreadId: target.peer.threadId,
+                        postId: input.post.id,
+                        deliveryKind: "peer_mention",
+                        authorThreadId: input.post.authorThreadId,
+                        targetEnvironmentId: target.peer.targetEnvironmentId,
+                        ...(hopDepth === null ? {} : { hopDepth }),
+                      })
+                      .pipe(
+                        Effect.map((claimed) => ({ ok: true as const, claimed })),
+                        Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                      );
+                    if (!claimResult.ok) {
+                      needsRetry = true;
+                      continue;
+                    }
+                    if (!claimResult.claimed) {
+                      continue;
+                    }
+                    claimedTargets.push({
+                      workerThreadId: target.peer.threadId,
+                      targetEnvironmentId: target.peer.targetEnvironmentId,
+                      task: postTask ?? target.task,
+                      hopDepth,
+                    });
+                  }
+
+                  for (const claimed of claimedTargets) {
+                    const dispatched = yield* dispatchSinglePeerNotice({
+                      projectId: input.projectId,
+                      post: input.post,
+                      workerThreadId: claimed.workerThreadId,
+                      targetEnvironmentId: claimed.targetEnvironmentId,
+                      channelName,
+                      task: claimed.task,
+                      hopDepth: claimed.hopDepth,
+                      alreadyClaimed: true,
+                    });
+                    if (dispatched.needsRetry) {
+                      needsRetry = true;
+                    }
+                  }
+                }
+              }
+            }
+
+            const mentionsCoordinator =
+              !input.skipCoordinatorMention &&
+              input.post.authorKind !== "coordinator" &&
+              input.post.mentions.some((m) => m.toLowerCase() === "coordinator");
+            if (mentionsCoordinator) {
+              const coordResult = yield* enqueueCoordinatorMentionIfNeeded(
+                input.projectId,
+                input.post,
+              );
+              if (!coordResult.ok) {
+                needsRetry = true;
+              } else if (coordResult.priority !== null) {
+                enqueuedPriority = coordResult.priority;
+              }
+            }
+
+            return { enqueuedPriority, needsRetry };
+          }),
+        () =>
+          Effect.sync(() => {
+            inFlightPeerPosts.delete(key);
+          }),
+      );
+    },
+  );
+
+  const recoverInterruptedPeerDelivery = Effect.fn(
+    "ProjectHubRuntime.recoverInterruptedPeerDelivery",
+  )(function* (marker: ProjectInboxService.InterruptedWorkerDelivery): Effect.fn.Return<{
+    readonly enqueuedPriority: number | null;
+    readonly needsRetry: boolean;
+  }> {
+    const postResult = yield* boardService.getPost(marker.projectId, marker.postId).pipe(
+      Effect.map((post) => ({ ok: true as const, post: post as ProjectBoardPost | null })),
+      Effect.catchTags({
+        ProjectHubNotFoundError: () =>
+          Effect.succeed({ ok: true as const, post: null as ProjectBoardPost | null }),
+      }),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+    );
+    if (!postResult.ok) {
+      return { enqueuedPriority: null, needsRetry: true };
+    }
+    if (postResult.post === null) {
+      const released = yield* inboxService
+        .releaseWorkerDelivery({
+          projectId: marker.projectId,
+          workerThreadId: marker.workerThreadId,
+          postId: marker.postId,
+          deliveryKind: "peer_mention",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      return { enqueuedPriority: null, needsRetry: !released };
+    }
+    const post = postResult.post;
+
+    const cmdId = peerDeliveryCommandId(marker.workerThreadId, marker.postId);
+    const receipt = yield* lookupCommittedDispatch(cmdId, {
+      projectId: marker.projectId,
+      workerThreadId: marker.workerThreadId,
+      postId: marker.postId,
+      phase: "peer_delivery_recovery",
+    });
+
+    if (receipt.status === "unknown") {
+      return { enqueuedPriority: null, needsRetry: true };
+    }
+
+    let enqueuedPriority: number | null = null;
+    const ensureCoordinatorMention = Effect.fn(
+      "ProjectHubRuntime.recoverInterruptedPeerDelivery.ensureCoordinatorMention",
+    )(function* () {
+      if (
+        post.authorKind === "coordinator" ||
+        !post.mentions.some((m) => m.toLowerCase() === "coordinator")
+      ) {
+        return true;
+      }
+      const res = yield* enqueueCoordinatorMentionIfNeeded(marker.projectId, post);
+      if (res.priority !== null) {
+        enqueuedPriority = res.priority;
+      }
+      return res.ok;
+    });
+
+    if (receipt.status === "committed") {
+      const completed = yield* inboxService
+        .completeWorkerDelivery({
+          projectId: marker.projectId,
+          workerThreadId: marker.workerThreadId,
+          postId: marker.postId,
+          deliveryKind: "peer_mention",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      const coordOk = yield* ensureCoordinatorMention();
+      return { enqueuedPriority, needsRetry: !completed || !coordOk };
+    }
+
+    const configResult = yield* configService.get(marker.projectId).pipe(
+      Effect.map((config) => ({ ok: true as const, config })),
+      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+    );
+    if (!configResult.ok) {
+      return { enqueuedPriority: null, needsRetry: true };
+    }
+    const config = configResult.config;
+    if (
+      config === null ||
+      !config.enabled ||
+      marker.workerThreadId === post.authorThreadId ||
+      marker.workerThreadId === config.coordinatorThreadId
+    ) {
+      const released = yield* inboxService
+        .releaseWorkerDelivery({
+          projectId: marker.projectId,
+          workerThreadId: marker.workerThreadId,
+          postId: marker.postId,
+          deliveryKind: "peer_mention",
+        })
+        .pipe(
+          Effect.as(true),
+          Effect.orElseSucceed(() => false),
+        );
+      return { enqueuedPriority: null, needsRetry: !released };
+    }
+
+    let hopDepth: number | null = marker.hopDepth ?? null;
+    if (post.authorKind === "worker" && post.authorThreadId !== null) {
+      const guardResult = yield* inboxService
+        .checkPeerDeliveryGuard({
+          projectId: marker.projectId,
+          authorThreadId: post.authorThreadId,
+          workerThreadId: marker.workerThreadId,
+          excludePostId: post.id,
+        })
+        .pipe(
+          Effect.map((guard) => ({ ok: true as const, guard })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
+      if (!guardResult.ok) {
+        return { enqueuedPriority: null, needsRetry: true };
+      }
+      if (!guardResult.guard.allowed) {
+        const released = yield* inboxService
+          .releaseWorkerDelivery({
+            projectId: marker.projectId,
+            workerThreadId: marker.workerThreadId,
+            postId: marker.postId,
+            deliveryKind: "peer_mention",
+          })
+          .pipe(
+            Effect.as(true),
+            Effect.orElseSucceed(() => false),
+          );
+        return { enqueuedPriority: null, needsRetry: !released };
+      }
+      hopDepth = guardResult.guard.hopDepth;
+    }
+
+    const [channels, tasks] = yield* Effect.all([
+      boardService.listChannels(marker.projectId).pipe(Effect.orElseSucceed(() => [])),
+      boardService.listTasks(marker.projectId).pipe(Effect.orElseSucceed(() => [])),
+    ]);
+    const channelName = channels.find((c) => c.id === post.channelId)?.name ?? null;
+    const task =
+      post.taskId !== null
+        ? (tasks.find((t) => t.id === post.taskId) ?? null)
+        : (tasks.find(
+            (t) => t.status === "claimed" && t.claimedByThreadId === marker.workerThreadId,
+          ) ?? null);
+    const dispatched = yield* dispatchSinglePeerNotice({
+      projectId: marker.projectId,
+      post,
+      workerThreadId: marker.workerThreadId,
+      targetEnvironmentId: marker.targetEnvironmentId ?? task?.targetEnvironmentId ?? null,
+      channelName,
+      task,
+      hopDepth,
+      alreadyClaimed: true,
+    });
+    const coordOk = yield* ensureCoordinatorMention();
+    return { enqueuedPriority, needsRetry: dispatched.needsRetry || !coordOk };
+  });
+
   const handleBoardEvent = Effect.fn("ProjectHubRuntime.handleBoardEvent")(function* (
     event: ProjectBoardService.ProjectBoardDomainEvent,
   ) {
@@ -2029,11 +2729,11 @@ const make = Effect.gen(function* () {
         break;
       }
       case "post_created": {
-        if (event.post.authorKind === "coordinator" || event.post.authorKind === "system") {
+        if (event.post.authorKind === "system") {
           break;
         }
+        const commentKey = taskCommentKey(event.projectId, event.post.id);
         if (event.post.authorKind === "user" && event.post.taskId !== null) {
-          const commentKey = taskCommentKey(event.projectId, event.post.id);
           const routed = yield* routeUserTaskComment({
             projectId: event.projectId,
             post: event.post,
@@ -2050,36 +2750,62 @@ const make = Effect.gen(function* () {
           } else {
             pendingLiveTaskCommentRetries.delete(commentKey);
           }
-          break;
-        }
-        const config = yield* configService
-          .get(event.projectId)
-          .pipe(Effect.orElseSucceed(() => null));
-        if (config === null || !config.enabled) {
-          break;
-        }
-        const mentionsCoordinator = event.post.mentions.some(
-          (m) => m.toLowerCase() === "coordinator",
-        );
-
-        if (mentionsCoordinator) {
-          yield* inboxService
-            .enqueue({
+          if (hasPotentialPeerMentions(event.post.mentions)) {
+            const peerRouted = yield* routePeerMentionPost({
               projectId: event.projectId,
-              kind: "board_mention",
-              sourceType: "board",
-              sourceId: event.post.id,
-              dedupeKey: `mention:${event.post.id}`,
-              priority: event.post.authorKind === "user" ? 10 : 35,
-              payload: {
-                postId: event.post.id,
-                channelId: event.post.channelId,
-                taskId: event.post.taskId,
-                authorLabel: event.post.authorLabel,
-                body: event.post.body.slice(0, 800),
-              },
-            })
-            .pipe(Effect.ignore);
+              post: event.post,
+              skipCoordinatorMention: true,
+              excludeTaskOwnerFromPeerMentions: true,
+            });
+            if (peerRouted.needsRetry) {
+              pendingLivePeerMentionRetries.set(commentKey, {
+                projectId: event.projectId,
+                post: event.post,
+                skipCoordinatorMention: true,
+                excludeTaskOwnerFromPeerMentions: true,
+              });
+              yield* scheduleWorkerDeliveryRecovery();
+            } else {
+              pendingLivePeerMentionRetries.delete(commentKey);
+            }
+          }
+          break;
+        }
+        if (event.post.authorKind === "coordinator") {
+          if (hasPotentialPeerMentions(event.post.mentions)) {
+            const peerRouted = yield* routePeerMentionPost({
+              projectId: event.projectId,
+              post: event.post,
+              skipCoordinatorMention: true,
+            });
+            if (peerRouted.needsRetry) {
+              pendingLivePeerMentionRetries.set(commentKey, {
+                projectId: event.projectId,
+                post: event.post,
+                skipCoordinatorMention: true,
+              });
+              yield* scheduleWorkerDeliveryRecovery();
+            } else {
+              pendingLivePeerMentionRetries.delete(commentKey);
+            }
+          }
+          break;
+        }
+        const peerRouted = yield* routePeerMentionPost({
+          projectId: event.projectId,
+          post: event.post,
+        });
+        if (peerRouted.enqueuedPriority !== null) {
+          yield* scheduleProjectDrain(event.projectId, peerRouted.enqueuedPriority);
+        }
+        if (peerRouted.needsRetry) {
+          pendingLivePeerMentionRetries.set(commentKey, {
+            projectId: event.projectId,
+            post: event.post,
+          });
+          yield* scheduleWorkerDeliveryRecovery();
+        } else {
+          pendingLivePeerMentionRetries.delete(commentKey);
         }
         break;
       }
@@ -2648,6 +3374,7 @@ const make = Effect.gen(function* () {
         // Snapshot live retries before reading durable markers so retries added afterward are
         // deferred to the next pass where their durable markers are visible for reconciliation.
         const liveRetriesSnapshot = Array.from(pendingLiveTaskCommentRetries.entries());
+        const livePeerRetriesSnapshot = Array.from(pendingLivePeerMentionRetries.entries());
         const interruptedResult = yield* inboxService.listInterruptedWorkerDeliveries().pipe(
           Effect.map((markers) => ({ ok: true as const, markers })),
           Effect.catch((error) =>
@@ -2658,6 +3385,7 @@ const make = Effect.gen(function* () {
         );
         let needsRetry = !interruptedResult.ok;
         const handledKeys = new Set<string>();
+        const handledPeerKeys = new Set<string>();
         if (interruptedResult.ok) {
           const groups = new Map<
             string,
@@ -2667,7 +3395,12 @@ const make = Effect.gen(function* () {
               readonly workerThreadIds: Array<ThreadId>;
             }
           >();
+          const peerMarkers: Array<ProjectInboxService.InterruptedWorkerDelivery> = [];
           for (const marker of interruptedResult.markers) {
+            if (marker.deliveryKind === "peer_mention") {
+              peerMarkers.push(marker);
+              continue;
+            }
             const key = taskCommentKey(marker.projectId, marker.postId);
             let group = groups.get(key);
             if (group === undefined) {
@@ -2707,6 +3440,31 @@ const make = Effect.gen(function* () {
             }
           }
 
+          for (const marker of peerMarkers) {
+            const key = taskCommentKey(marker.projectId, marker.postId);
+            if (inFlightPeerPosts.has(key)) {
+              handledPeerKeys.add(key);
+              continue;
+            }
+            handledPeerKeys.add(key);
+            const recovered = yield* recoverInterruptedPeerDelivery(marker).pipe(
+              Effect.catchCause(() =>
+                Effect.succeed({
+                  enqueuedPriority: null as number | null,
+                  needsRetry: true,
+                }),
+              ),
+            );
+            if (recovered.enqueuedPriority !== null) {
+              yield* scheduleDrain(marker.projectId, recovered.enqueuedPriority);
+            }
+            if (recovered.needsRetry) {
+              needsRetry = true;
+            } else {
+              pendingLivePeerMentionRetries.delete(key);
+            }
+          }
+
           for (const [key, entry] of liveRetriesSnapshot) {
             if (
               handledKeys.has(key) ||
@@ -2733,6 +3491,32 @@ const make = Effect.gen(function* () {
               needsRetry = true;
             } else {
               pendingLiveTaskCommentRetries.delete(key);
+            }
+          }
+
+          for (const [key, entry] of livePeerRetriesSnapshot) {
+            if (
+              handledPeerKeys.has(key) ||
+              inFlightPeerPosts.has(key) ||
+              !pendingLivePeerMentionRetries.has(key)
+            ) {
+              continue;
+            }
+            const routed = yield* routePeerMentionPost(entry).pipe(
+              Effect.catchCause(() =>
+                Effect.succeed({
+                  enqueuedPriority: null as number | null,
+                  needsRetry: true,
+                }),
+              ),
+            );
+            if (routed.enqueuedPriority !== null) {
+              yield* scheduleDrain(entry.projectId, routed.enqueuedPriority);
+            }
+            if (routed.needsRetry) {
+              needsRetry = true;
+            } else {
+              pendingLivePeerMentionRetries.delete(key);
             }
           }
         }

@@ -792,6 +792,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
     }),
   ).pipe(
     Layer.provideMerge(ProjectHubLayer.layer),
+    Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
     Layer.provide(Layer.merge(ProjectionStoreV2.layer, layerTextGeneration)),
   ),
   ProviderUsageLimitsIngestion.layer,
