@@ -40,6 +40,7 @@ import {
   ProviderDriverKind,
   type ScheduledTaskListResult,
   WorkflowRequestError,
+  ProjectHubRequestError,
   AuthSessionId,
   ClientConnectionMethod,
   ClientDeviceType,
@@ -137,6 +138,8 @@ import * as DocumentText from "./provider/DocumentText.ts";
 import * as ScheduledTasks from "./scheduledTasks/ScheduledTaskService.ts";
 import * as Workflows from "./workflows/Workflows.ts";
 import * as WorkflowRuntime from "./workflows/WorkflowRuntime.ts";
+import * as ProjectHubService from "./projectHub/ProjectHubService.ts";
+import { type ProjectHubDomainError } from "./projectHub/ProjectHubErrors.ts";
 import * as SecretRequests from "./secrets/SecretRequests.ts";
 import * as FeedbackStore from "./feedback/FeedbackStore.ts";
 import * as GuestShareService from "./guest/GuestShareService.ts";
@@ -1512,6 +1515,22 @@ export const layerWsRpc = (
       const scheduledTasks = yield* ScheduledTasks.ScheduledTaskService;
       const workflows = yield* Workflows.Workflows;
       const workflowDefinitions = yield* WorkflowRuntime.WorkflowDefinitions;
+      const projectHub = yield* ProjectHubService.ProjectHubService;
+      const toProjectHubRequestError = (error: ProjectHubDomainError) => {
+        const code =
+          error._tag === "ProjectHubNotFoundError"
+            ? ("not_found" as const)
+            : error._tag === "ProjectHubConflictError"
+              ? ("conflict" as const)
+              : error._tag === "ProjectHubClaimLostError"
+                ? ("claim_lost" as const)
+                : error._tag === "ProjectHubValidationError"
+                  ? ("invalid_request" as const)
+                  : error._tag === "ProjectHubNotEnabledError"
+                    ? ("not_enabled" as const)
+                    : ("internal" as const);
+        return new ProjectHubRequestError({ code, message: error.message });
+      };
       // The service's messages are built from its own attributes, so they are safe to send.
       const toWorkflowRequestError = (error: Workflows.WorkflowError) =>
         new WorkflowRequestError({ message: error.message });
@@ -2444,6 +2463,100 @@ export const layerWsRpc = (
         [WS_METHODS.workflowsSaveDefinition]: (input) =>
           workflowDefinitions.save(input.name, input.source),
         [WS_METHODS.workflowsDeleteDefinition]: (input) => workflowDefinitions.remove(input.name),
+        [WS_METHODS.projectHubSubscribe]: (input) =>
+          projectHub.watchSnapshot(input.projectId).pipe(Stream.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubSummariesSubscribe]: (_input) =>
+          projectHub.watchSummaries.pipe(Stream.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubEnable]: (input) =>
+          projectHub.enable(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubUpdateConfig]: (input) =>
+          projectHub.updateConfig(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubWake]: (input) =>
+          projectHub.wake(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemoryRead]: (input) =>
+          projectHub
+            .readMemory(input.projectId, input.relPath)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemoryWrite]: (input) =>
+          projectHub.writeMemoryAsUser(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemoryHistory]: (input) =>
+          projectHub.memoryHistory(input.projectId, input.relPath, input.limit).pipe(
+            Effect.map((revisions) => ({ revisions })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubMemoryRevert]: (input) =>
+          projectHub.revertMemoryAsUser(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubMemorySearch]: (input) =>
+          projectHub.memorySearch(input.projectId, input.query, input.limit).pipe(
+            Effect.map((hits) => ({ hits })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubArtifactRead]: (input) =>
+          projectHub
+            .readArtifact(input.projectId, input.artifactIdOrSlug, input.version)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactPublish]: (input) =>
+          projectHub.publishArtifact(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactPin]: (input) =>
+          projectHub
+            .pinArtifact(input.projectId, input.artifactId, input.pinned)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactHistory]: (input) =>
+          projectHub.artifactHistory(input.projectId, input.artifactId).pipe(
+            Effect.map((versions) => ({ versions })),
+            Effect.mapError(toProjectHubRequestError),
+          ),
+        [WS_METHODS.projectHubBoardCreateChannel]: (input) =>
+          projectHub.createChannel(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardPost]: (input) =>
+          projectHub
+            .createPost({
+              ...input,
+              authorKind: "user",
+              authorLabel: "You",
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardListPosts]: (input) =>
+          projectHub
+            .listPosts(input.projectId, {
+              ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+              ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            })
+            .pipe(
+              Effect.map((posts) => ({ posts })),
+              Effect.mapError(toProjectHubRequestError),
+            ),
+        [WS_METHODS.projectHubBoardCreateTask]: (input) =>
+          projectHub.createTask(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardUpdateTask]: (input) =>
+          projectHub.updateTask(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardCompleteTask]: (input) =>
+          projectHub
+            .completeTask({ ...input, force: true })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardFailTask]: (input) =>
+          projectHub
+            .failTask({ ...input, force: true })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubBoardReleaseLease]: (input) =>
+          projectHub
+            .releaseLease({ ...input, force: true })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerCreate]: (input) =>
+          projectHub.createTimer(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerCancel]: (input) =>
+          projectHub
+            .cancelTimer(input.projectId, input.timerId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxMarkRead]: (input) =>
+          projectHub
+            .markOutboxRead(input.projectId, input.messageId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxDismiss]: (input) =>
+          projectHub
+            .dismissOutbox(input.projectId, input.messageId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

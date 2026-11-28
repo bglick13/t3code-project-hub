@@ -105,6 +105,24 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.peerLinksPairLink]: AuthAccessWriteScope,
   // Send stores and sends a report from a thread's turn: the bar of running that thread.
   [WS_METHODS.agentFeedbackAnswerRequest]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubEnable]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubUpdateConfig]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubWake]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubMemoryWrite]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubMemoryRevert]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactPublish]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubArtifactPin]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardCreateChannel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardPost]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardCreateTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardUpdateTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardCompleteTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardFailTask]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubBoardReleaseLease]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerCreate]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubOutboxMarkRead]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubOutboxDismiss]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

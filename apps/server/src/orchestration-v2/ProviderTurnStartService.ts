@@ -45,6 +45,7 @@ import {
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
 import * as GitWorkflowService from "../git/GitWorkflowService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectContextBuilder from "../projectHub/ProjectContextBuilder.ts";
 import * as ProjectSetupScriptRunner from "../project/ProjectSetupScriptRunner.ts";
 import * as ProviderAuthService from "../provider/ProviderAuthService.ts";
 import * as ServerSettings from "../serverSettings.ts";
@@ -2490,7 +2491,19 @@ export const layer: Layer.Layer<
             ),
             ...(sideChatContext === "" || sideChatHandoff === undefined ? [] : [sideChatHandoff]),
           ];
-          const context = [delivery.context, sideChatContext, restartNote]
+          const projectContextBuilderOpt = yield* Effect.serviceOption(
+            ProjectContextBuilder.ProjectContextBuilder,
+          );
+          const projectHubContext =
+            compact || slashCommand || Option.isNone(projectContextBuilderOpt)
+              ? ""
+              : yield* projectContextBuilderOpt.value
+                  .buildTurnContext({
+                    projectId: projection.thread.projectId,
+                    threadId: projection.thread.id,
+                  })
+                  .pipe(Effect.orElseSucceed(() => ""));
+          const context = [delivery.context, sideChatContext, restartNote, projectHubContext]
             .filter((part) => part !== "")
             .join("\n\n");
           const { restartContinuationOfRunId: _resumedRunId, ...promptedInput } = turnInput;

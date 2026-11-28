@@ -1,0 +1,223 @@
+import {
+  NonNegativeInt,
+  OrchestratorMcpFailure,
+  PositiveInt,
+  ProjectArtifactContent,
+  ProjectArtifactKind,
+  ProjectArtifactMeta,
+  ProjectArtifactVersion,
+  ProjectBoardChannel,
+  ProjectBoardClaimResult,
+  ProjectBoardPost,
+  ProjectBoardPostKind,
+  ProjectBoardTask,
+  ProjectBoardTaskStatus,
+  ProjectHubConfig,
+  ProjectHubTimer,
+  ProjectHubTimerKind,
+  ProjectHubTimerSchedule,
+  ProjectId,
+  ProjectInboxEvent,
+  ProjectMemoryFile,
+  ProjectMemoryFileMeta,
+  ProjectMemoryRevision,
+  ProjectMemorySearchHit,
+  ProjectOutboxLevel,
+  ProjectOutboxMessage,
+  TrimmedNonEmptyString,
+} from "@t3tools/contracts";
+import * as Schema from "effect/Schema";
+import { McpSchema, Tool, Toolkit } from "effect/ai";
+
+import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
+import * as McpInvocationContext from "../../McpInvocationContext.ts";
+
+export const PROJECT_MEMORY_READ_ACTIONS = ["list", "read", "search", "history"] as const;
+export const PROJECT_ARTIFACT_READ_ACTIONS = ["list", "read", "history"] as const;
+export const PROJECT_BOARD_READ_ACTIONS = [
+  "channels",
+  "read_channel",
+  "list_tasks",
+  "get_task",
+] as const;
+export const PROJECT_HUB_READ_ACTIONS = ["status", "list_timers", "list_outbox"] as const;
+
+const sharedDeps = [
+  McpInvocationContext.McpInvocationContext,
+  ThreadManagementService.ThreadManagementService,
+  ProjectHubService.ProjectHubService,
+] as const;
+
+const ProjectMemoryTool = Tool.make("project_memory", {
+  description:
+    "Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md), search (query), history (relPath), write (relPath, content, expectedRevision?, summary?, pinned?, reason?), append (relPath, text, reason?), revert (relPath, targetRevision, reason?).",
+  parameters: Schema.Struct({
+    action: Schema.Literals([...PROJECT_MEMORY_READ_ACTIONS, "write", "append", "revert"]),
+    projectId: Schema.optional(ProjectId),
+    relPath: Schema.optional(TrimmedNonEmptyString),
+    content: Schema.optional(Schema.String),
+    text: Schema.optional(Schema.String),
+    query: Schema.optional(TrimmedNonEmptyString),
+    summary: Schema.optional(Schema.String),
+    pinned: Schema.optional(Schema.Boolean),
+    expectedRevision: Schema.optional(PositiveInt),
+    targetRevision: Schema.optional(PositiveInt),
+    reason: Schema.optional(Schema.String),
+    limit: Schema.optional(PositiveInt),
+  }),
+  success: Schema.Struct({
+    files: Schema.optional(Schema.Array(ProjectMemoryFileMeta)),
+    file: Schema.optional(ProjectMemoryFile),
+    hits: Schema.optional(Schema.Array(ProjectMemorySearchHit)),
+    revisions: Schema.optional(Schema.Array(ProjectMemoryRevision)),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [...sharedDeps],
+})
+  .annotate(Tool.Title, "Project memory")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
+
+const ProjectArtifactTool = Tool.make("project_artifact", {
+  description:
+    "Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content, summary?, tags?, pinned?, changeNote?), pin (artifactId, pinned), archive (artifactId, archived).",
+  parameters: Schema.Struct({
+    action: Schema.Literals([...PROJECT_ARTIFACT_READ_ACTIONS, "publish", "pin", "archive"]),
+    projectId: Schema.optional(ProjectId),
+    artifactIdOrSlug: Schema.optional(TrimmedNonEmptyString),
+    artifactId: Schema.optional(TrimmedNonEmptyString),
+    slug: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(TrimmedNonEmptyString),
+    kind: Schema.optional(ProjectArtifactKind),
+    mimeType: Schema.optional(TrimmedNonEmptyString),
+    summary: Schema.optional(Schema.String),
+    tags: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    tag: Schema.optional(TrimmedNonEmptyString),
+    pinned: Schema.optional(Schema.Boolean),
+    pinnedOnly: Schema.optional(Schema.Boolean),
+    archived: Schema.optional(Schema.Boolean),
+    content: Schema.optional(Schema.String),
+    changeNote: Schema.optional(Schema.String),
+    version: Schema.optional(PositiveInt),
+  }),
+  success: Schema.Struct({
+    artifacts: Schema.optional(Schema.Array(ProjectArtifactMeta)),
+    artifact: Schema.optional(ProjectArtifactMeta),
+    content: Schema.optional(ProjectArtifactContent),
+    versions: Schema.optional(Schema.Array(ProjectArtifactVersion)),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [...sharedDeps],
+})
+  .annotate(Tool.Title, "Project artifacts")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
+
+const ProjectBoardTool = Tool.make("project_board", {
+  description:
+    "Project Hub coordination board (channels, posts, task DAGs, claims & leases). Actions: channels, create_channel, post, read_channel, create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.",
+  parameters: Schema.Struct({
+    action: Schema.Literals([
+      ...PROJECT_BOARD_READ_ACTIONS,
+      "create_channel",
+      "post",
+      "create_task",
+      "claim_task",
+      "renew_lease",
+      "release_lease",
+      "update_task",
+      "complete_task",
+      "fail_task",
+    ]),
+    projectId: Schema.optional(ProjectId),
+    channelId: Schema.optional(TrimmedNonEmptyString),
+    channelName: Schema.optional(TrimmedNonEmptyString),
+    name: Schema.optional(TrimmedNonEmptyString),
+    description: Schema.optional(Schema.String),
+    taskId: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(TrimmedNonEmptyString),
+    status: Schema.optional(ProjectBoardTaskStatus),
+    priority: Schema.optional(NonNegativeInt),
+    labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    label: Schema.optional(TrimmedNonEmptyString),
+    dependsOn: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    leaseToken: Schema.optional(TrimmedNonEmptyString),
+    leaseMs: Schema.optional(PositiveInt),
+    resultSummary: Schema.optional(Schema.String),
+    resultArtifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
+    linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
+    blocked: Schema.optional(Schema.Boolean),
+    body: Schema.optional(TrimmedNonEmptyString),
+    kind: Schema.optional(ProjectBoardPostKind),
+    artifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+    limit: Schema.optional(PositiveInt),
+  }),
+  success: Schema.Struct({
+    channels: Schema.optional(Schema.Array(ProjectBoardChannel)),
+    channel: Schema.optional(ProjectBoardChannel),
+    posts: Schema.optional(Schema.Array(ProjectBoardPost)),
+    post: Schema.optional(ProjectBoardPost),
+    tasks: Schema.optional(Schema.Array(ProjectBoardTask)),
+    task: Schema.optional(ProjectBoardTask),
+    unblockedTasks: Schema.optional(Schema.Array(ProjectBoardTask)),
+    claim: Schema.optional(Schema.NullOr(ProjectBoardClaimResult)),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [...sharedDeps],
+})
+  .annotate(Tool.Title, "Project board")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
+
+const ProjectHubControlTool = Tool.make("project_hub", {
+  description:
+    "Project Hub coordinator & always-on controls. Actions: status, list_timers, list_outbox, schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?).",
+  parameters: Schema.Struct({
+    action: Schema.Literals([
+      ...PROJECT_HUB_READ_ACTIONS,
+      "schedule_timer",
+      "cancel_timer",
+      "notify_user",
+    ]),
+    projectId: Schema.optional(ProjectId),
+    timerId: Schema.optional(TrimmedNonEmptyString),
+    kind: Schema.optional(ProjectHubTimerKind),
+    title: Schema.optional(TrimmedNonEmptyString),
+    promptHint: Schema.optional(Schema.String),
+    schedule: Schema.optional(ProjectHubTimerSchedule),
+    cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
+    level: Schema.optional(ProjectOutboxLevel),
+    body: Schema.optional(Schema.String),
+    dedupeKey: Schema.optional(Schema.NullOr(Schema.String)),
+    relatedTaskId: Schema.optional(Schema.NullOr(Schema.String)),
+    relatedArtifactId: Schema.optional(Schema.NullOr(Schema.String)),
+  }),
+  success: Schema.Struct({
+    config: Schema.optional(Schema.NullOr(ProjectHubConfig)),
+    pendingInboxCount: Schema.optional(NonNegativeInt),
+    recentInbox: Schema.optional(Schema.Array(ProjectInboxEvent)),
+    timers: Schema.optional(Schema.Array(ProjectHubTimer)),
+    timer: Schema.optional(ProjectHubTimer),
+    outbox: Schema.optional(Schema.Array(ProjectOutboxMessage)),
+    outboxMessage: Schema.optional(ProjectOutboxMessage),
+  }),
+  failure: OrchestratorMcpFailure,
+  failureMode: "return" as const,
+  dependencies: [...sharedDeps],
+})
+  .annotate(Tool.Title, "Project hub controls")
+  .annotate(Tool.Destructive, true)
+  .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
+
+export const ProjectHubToolkit = Toolkit.make(
+  ProjectMemoryTool,
+  ProjectArtifactTool,
+  ProjectBoardTool,
+  ProjectHubControlTool,
+);

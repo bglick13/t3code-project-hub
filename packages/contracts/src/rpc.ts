@@ -5,6 +5,48 @@ import {
   OrchestrationV2SearchThreadsInput,
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
+import {
+  ProjectArtifactContent,
+  ProjectArtifactMeta,
+  ProjectBoardChannel,
+  ProjectBoardPost,
+  ProjectBoardTask,
+  ProjectHubArtifactHistoryInput,
+  ProjectHubArtifactHistoryResult,
+  ProjectHubArtifactPinInput,
+  ProjectHubArtifactPublishInput,
+  ProjectHubArtifactReadInput,
+  ProjectHubBoardCreateChannelInput,
+  ProjectHubBoardCreateTaskInput,
+  ProjectHubBoardListPostsInput,
+  ProjectHubBoardListPostsResult,
+  ProjectHubBoardPostInput,
+  ProjectHubBoardTaskActionInput,
+  ProjectHubBoardUpdateTaskInput,
+  ProjectHubConfig,
+  ProjectHubEnableInput,
+  ProjectHubMemoryHistoryInput,
+  ProjectHubMemoryHistoryResult,
+  ProjectHubMemoryReadInput,
+  ProjectHubMemoryRevertInput,
+  ProjectHubMemorySearchInput,
+  ProjectHubMemorySearchResult,
+  ProjectHubMemoryWriteInput,
+  ProjectHubOutboxActionInput,
+  ProjectHubRequestError,
+  ProjectHubSnapshot,
+  ProjectHubSubscribeInput,
+  ProjectHubSummariesSnapshot,
+  ProjectHubSummariesSubscribeInput,
+  ProjectHubTimer,
+  ProjectHubTimerCancelInput,
+  ProjectHubTimerCreateInput,
+  ProjectHubUpdateConfigInput,
+  ProjectHubWakeInput,
+  ProjectInboxEvent,
+  ProjectMemoryFile,
+  ProjectOutboxMessage,
+} from "./projectHub.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import {
   McpAppCallToolInput,
@@ -654,6 +696,33 @@ export const WS_METHODS = {
   workflowsGetDefinition: "workflows.getDefinition",
   workflowsSaveDefinition: "workflows.saveDefinition",
   workflowsDeleteDefinition: "workflows.deleteDefinition",
+
+  projectHubSubscribe: "projectHub.subscribe",
+  projectHubSummariesSubscribe: "projectHub.summariesSubscribe",
+  projectHubEnable: "projectHub.enable",
+  projectHubUpdateConfig: "projectHub.updateConfig",
+  projectHubWake: "projectHub.wake",
+  projectHubMemoryRead: "projectHub.memoryRead",
+  projectHubMemoryWrite: "projectHub.memoryWrite",
+  projectHubMemoryHistory: "projectHub.memoryHistory",
+  projectHubMemoryRevert: "projectHub.memoryRevert",
+  projectHubMemorySearch: "projectHub.memorySearch",
+  projectHubArtifactRead: "projectHub.artifactRead",
+  projectHubArtifactPublish: "projectHub.artifactPublish",
+  projectHubArtifactPin: "projectHub.artifactPin",
+  projectHubArtifactHistory: "projectHub.artifactHistory",
+  projectHubBoardCreateChannel: "projectHub.boardCreateChannel",
+  projectHubBoardPost: "projectHub.boardPost",
+  projectHubBoardListPosts: "projectHub.boardListPosts",
+  projectHubBoardCreateTask: "projectHub.boardCreateTask",
+  projectHubBoardUpdateTask: "projectHub.boardUpdateTask",
+  projectHubBoardCompleteTask: "projectHub.boardCompleteTask",
+  projectHubBoardFailTask: "projectHub.boardFailTask",
+  projectHubBoardReleaseLease: "projectHub.boardReleaseLease",
+  projectHubTimerCreate: "projectHub.timerCreate",
+  projectHubTimerCancel: "projectHub.timerCancel",
+  projectHubOutboxMarkRead: "projectHub.outboxMarkRead",
+  projectHubOutboxDismiss: "projectHub.outboxDismiss",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2404,6 +2473,163 @@ const WsWorkflowsDeleteDefinitionRpc = Rpc.make(WS_METHODS.workflowsDeleteDefini
   error: EnvironmentAuthorizationError,
 });
 
+const WsProjectHubSubscribeRpc = Rpc.make(WS_METHODS.projectHubSubscribe, {
+  payload: ProjectHubSubscribeInput,
+  success: ProjectHubSnapshot,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsProjectHubSummariesSubscribeRpc = Rpc.make(WS_METHODS.projectHubSummariesSubscribe, {
+  payload: ProjectHubSummariesSubscribeInput,
+  success: ProjectHubSummariesSnapshot,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+  stream: true,
+});
+
+const WsProjectHubEnableRpc = Rpc.make(WS_METHODS.projectHubEnable, {
+  payload: ProjectHubEnableInput,
+  success: ProjectHubConfig,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubUpdateConfigRpc = Rpc.make(WS_METHODS.projectHubUpdateConfig, {
+  payload: ProjectHubUpdateConfigInput,
+  success: ProjectHubConfig,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubWakeRpc = Rpc.make(WS_METHODS.projectHubWake, {
+  payload: ProjectHubWakeInput,
+  success: ProjectInboxEvent,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubMemoryReadRpc = Rpc.make(WS_METHODS.projectHubMemoryRead, {
+  payload: ProjectHubMemoryReadInput,
+  success: ProjectMemoryFile,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubMemoryWriteRpc = Rpc.make(WS_METHODS.projectHubMemoryWrite, {
+  payload: ProjectHubMemoryWriteInput,
+  success: ProjectMemoryFile,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubMemoryHistoryRpc = Rpc.make(WS_METHODS.projectHubMemoryHistory, {
+  payload: ProjectHubMemoryHistoryInput,
+  success: ProjectHubMemoryHistoryResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubMemoryRevertRpc = Rpc.make(WS_METHODS.projectHubMemoryRevert, {
+  payload: ProjectHubMemoryRevertInput,
+  success: ProjectMemoryFile,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubMemorySearchRpc = Rpc.make(WS_METHODS.projectHubMemorySearch, {
+  payload: ProjectHubMemorySearchInput,
+  success: ProjectHubMemorySearchResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactReadRpc = Rpc.make(WS_METHODS.projectHubArtifactRead, {
+  payload: ProjectHubArtifactReadInput,
+  success: ProjectArtifactContent,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactPublishRpc = Rpc.make(WS_METHODS.projectHubArtifactPublish, {
+  payload: ProjectHubArtifactPublishInput,
+  success: ProjectArtifactContent,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactPinRpc = Rpc.make(WS_METHODS.projectHubArtifactPin, {
+  payload: ProjectHubArtifactPinInput,
+  success: ProjectArtifactMeta,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactHistoryRpc = Rpc.make(WS_METHODS.projectHubArtifactHistory, {
+  payload: ProjectHubArtifactHistoryInput,
+  success: ProjectHubArtifactHistoryResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardCreateChannelRpc = Rpc.make(WS_METHODS.projectHubBoardCreateChannel, {
+  payload: ProjectHubBoardCreateChannelInput,
+  success: ProjectBoardChannel,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardPostRpc = Rpc.make(WS_METHODS.projectHubBoardPost, {
+  payload: ProjectHubBoardPostInput,
+  success: ProjectBoardPost,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardListPostsRpc = Rpc.make(WS_METHODS.projectHubBoardListPosts, {
+  payload: ProjectHubBoardListPostsInput,
+  success: ProjectHubBoardListPostsResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardCreateTaskRpc = Rpc.make(WS_METHODS.projectHubBoardCreateTask, {
+  payload: ProjectHubBoardCreateTaskInput,
+  success: ProjectBoardTask,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardUpdateTaskRpc = Rpc.make(WS_METHODS.projectHubBoardUpdateTask, {
+  payload: ProjectHubBoardUpdateTaskInput,
+  success: ProjectBoardTask,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardCompleteTaskRpc = Rpc.make(WS_METHODS.projectHubBoardCompleteTask, {
+  payload: ProjectHubBoardTaskActionInput,
+  success: ProjectBoardTask,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardFailTaskRpc = Rpc.make(WS_METHODS.projectHubBoardFailTask, {
+  payload: ProjectHubBoardTaskActionInput,
+  success: ProjectBoardTask,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubBoardReleaseLeaseRpc = Rpc.make(WS_METHODS.projectHubBoardReleaseLease, {
+  payload: ProjectHubBoardTaskActionInput,
+  success: ProjectBoardTask,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubTimerCreateRpc = Rpc.make(WS_METHODS.projectHubTimerCreate, {
+  payload: ProjectHubTimerCreateInput,
+  success: ProjectHubTimer,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubTimerCancelRpc = Rpc.make(WS_METHODS.projectHubTimerCancel, {
+  payload: ProjectHubTimerCancelInput,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubOutboxMarkReadRpc = Rpc.make(WS_METHODS.projectHubOutboxMarkRead, {
+  payload: ProjectHubOutboxActionInput,
+  success: ProjectOutboxMessage,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubOutboxDismissRpc = Rpc.make(WS_METHODS.projectHubOutboxDismiss, {
+  payload: ProjectHubOutboxActionInput,
+  success: ProjectOutboxMessage,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -2759,4 +2985,30 @@ export const WsRpcGroup = RpcGroup.make(
   WsOrchestrationV2SubscribeThreadRpc,
   WsOrchestrationV2SubscribeCommandOutputRpc,
   WsOrchestrationV2SubscribePromptSuggestionRpc,
+  WsProjectHubSubscribeRpc,
+  WsProjectHubSummariesSubscribeRpc,
+  WsProjectHubEnableRpc,
+  WsProjectHubUpdateConfigRpc,
+  WsProjectHubWakeRpc,
+  WsProjectHubMemoryReadRpc,
+  WsProjectHubMemoryWriteRpc,
+  WsProjectHubMemoryHistoryRpc,
+  WsProjectHubMemoryRevertRpc,
+  WsProjectHubMemorySearchRpc,
+  WsProjectHubArtifactReadRpc,
+  WsProjectHubArtifactPublishRpc,
+  WsProjectHubArtifactPinRpc,
+  WsProjectHubArtifactHistoryRpc,
+  WsProjectHubBoardCreateChannelRpc,
+  WsProjectHubBoardPostRpc,
+  WsProjectHubBoardListPostsRpc,
+  WsProjectHubBoardCreateTaskRpc,
+  WsProjectHubBoardUpdateTaskRpc,
+  WsProjectHubBoardCompleteTaskRpc,
+  WsProjectHubBoardFailTaskRpc,
+  WsProjectHubBoardReleaseLeaseRpc,
+  WsProjectHubTimerCreateRpc,
+  WsProjectHubTimerCancelRpc,
+  WsProjectHubOutboxMarkReadRpc,
+  WsProjectHubOutboxDismissRpc,
 ).middleware(RpcScopeAuthorization);
