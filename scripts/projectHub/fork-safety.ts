@@ -186,8 +186,7 @@ export function parseGitUrlRewriteRules(stdout: string): ReadonlyArray<GitUrlRew
     if (newlineIndex === -1) continue;
     const key = record.slice(0, newlineIndex);
     const prefix = record.slice(newlineIndex + 1);
-    if (prefix.length === 0) continue;
-    const match = /^url\.([\s\S]+)\.(push)?insteadof$/iu.exec(key);
+    const match = /^url\.([\s\S]*)\.(push)?insteadof$/iu.exec(key);
     if (!match) continue;
     rules.push({
       kind: match[2] ? "pushInsteadOf" : "insteadOf",
@@ -202,7 +201,7 @@ export function findMatchingUrlRewriteRules(
   rawUrl: string,
   rules: ReadonlyArray<GitUrlRewriteRule>,
 ): ReadonlyArray<GitUrlRewriteRule> {
-  return rules.filter((rule) => rule.prefix.length > 0 && rawUrl.startsWith(rule.prefix));
+  return rules.filter((rule) => rawUrl.startsWith(rule.prefix));
 }
 
 function normalizeUrlList(urls: ReadonlyArray<string> | undefined): ReadonlyArray<string> {

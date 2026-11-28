@@ -544,11 +544,37 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
           );
           continue;
         }
-        const wtGitDirResult = yield* runGitCapture(worktree.path, ["rev-parse", "--git-dir"]).pipe(
-          Effect.catch((cause) =>
-            Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
-          ),
+        const [wtTopLevelResult, wtGitDirResult] = yield* Effect.all(
+          [
+            runGitCapture(worktree.path, ["rev-parse", "--show-toplevel"]).pipe(
+              Effect.catch((cause) =>
+                Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
+              ),
+            ),
+            runGitCapture(worktree.path, ["rev-parse", "--git-dir"]).pipe(
+              Effect.catch((cause) =>
+                Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
+              ),
+            ),
+          ],
+          { concurrency: 2 },
         );
+        const rawWtTopLevel = stripTrailingNewline(wtTopLevelResult.stdout);
+        if (wtTopLevelResult.exitCode !== 0 || rawWtTopLevel.length === 0) {
+          errors.push(
+            `Failed to inspect git metadata for linked worktree (${worktree.path}): ${wtTopLevelResult.stderr.trim() || `git rev-parse --show-toplevel exited ${wtTopLevelResult.exitCode}`}. Resolve or prune the worktree before running sync-upstream.`,
+          );
+          continue;
+        }
+        const wtResolvedTop = yield* fs
+          .realPath(rawWtTopLevel)
+          .pipe(Effect.orElseSucceed(() => path.resolve(rawWtTopLevel)));
+        if (wtResolvedTop !== worktreeRealPath) {
+          errors.push(
+            `Linked worktree (${worktree.path}) resolved to a different git worktree root (${rawWtTopLevel}); its .git metadata may be missing or damaged. Resolve or prune the worktree before running sync-upstream.`,
+          );
+          continue;
+        }
         const rawWtGitDir = stripTrailingNewline(wtGitDirResult.stdout);
         if (wtGitDirResult.exitCode !== 0 || rawWtGitDir.length === 0) {
           errors.push(
