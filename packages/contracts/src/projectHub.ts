@@ -1,3 +1,4 @@
+import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 
 import {
@@ -92,6 +93,14 @@ export const ProjectHubRotationConfig = Schema.Struct({
 });
 export type ProjectHubRotationConfig = typeof ProjectHubRotationConfig.Type;
 
+export const DEFAULT_PROJECT_HUB_ROTATION_CONFIG: ProjectHubRotationConfig = {
+  enabled: true,
+  maxTurnsBeforeRotate: 40,
+  maxHoursBeforeRotate: 24,
+  lastRotatedAt: null,
+  rotationCount: 0,
+};
+
 export const ProjectHubConfig = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
@@ -101,7 +110,10 @@ export const ProjectHubConfig = Schema.Struct({
   workerModelPreferences: ProjectHubWorkerModelPreferences,
   attentionPolicy: ProjectHubAttentionPolicy,
   dreamConfig: ProjectHubDreamConfig,
-  rotationConfig: ProjectHubRotationConfig,
+  // Servers predating T-102 omit rotationConfig in snapshots; decode with defaults.
+  rotationConfig: ProjectHubRotationConfig.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_ROTATION_CONFIG)),
+  ),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,

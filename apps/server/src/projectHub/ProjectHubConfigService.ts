@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
   ModelSelection,
@@ -182,13 +183,7 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
   review: null,
 };
 
-const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig = {
-  enabled: true,
-  maxTurnsBeforeRotate: 40,
-  maxHoursBeforeRotate: 24,
-  lastRotatedAt: null,
-  rotationCount: 0,
-};
+const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig = DEFAULT_PROJECT_HUB_ROTATION_CONFIG;
 
 const DEFAULT_INBOX_COALESCE_MS = 5_000;
 
@@ -470,7 +465,7 @@ export class ProjectHubConfigService extends Context.Service<
     readonly clearPendingRotationAttempt: (input: {
       readonly projectId: ProjectId;
       readonly attemptId: string;
-      readonly expectedCoordinatorThreadId?: ThreadId | null | undefined;
+      readonly expectedCoordinatorThreadId: ThreadId | null;
     }) => Effect.Effect<boolean, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly completeRotationAttempt: (input: {
       readonly projectId: ProjectId;
@@ -758,10 +753,7 @@ const make = Effect.gen(function* () {
                   id: input.projectId,
                 });
               }
-              if (
-                input.expectedCoordinatorThreadId !== undefined &&
-                existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId
-              ) {
+              if (existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId) {
                 return false;
               }
               const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
@@ -774,31 +766,23 @@ const make = Effect.gen(function* () {
                 pendingAttempt: null,
               });
               const updatedRows =
-                input.expectedCoordinatorThreadId === undefined
+                input.expectedCoordinatorThreadId === null
                   ? yield* sql<{ readonly project_id: string }>`
                       UPDATE hub_projects
                       SET rotation_config_json = ${encoded},
                           updated_at = ${now}
                       WHERE project_id = ${input.projectId}
+                        AND coordinator_thread_id IS NULL
                       RETURNING project_id
                     `
-                  : input.expectedCoordinatorThreadId === null
-                    ? yield* sql<{ readonly project_id: string }>`
-                        UPDATE hub_projects
-                        SET rotation_config_json = ${encoded},
-                            updated_at = ${now}
-                        WHERE project_id = ${input.projectId}
-                          AND coordinator_thread_id IS NULL
-                        RETURNING project_id
-                      `
-                    : yield* sql<{ readonly project_id: string }>`
-                        UPDATE hub_projects
-                        SET rotation_config_json = ${encoded},
-                            updated_at = ${now}
-                        WHERE project_id = ${input.projectId}
-                          AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
-                        RETURNING project_id
-                      `;
+                  : yield* sql<{ readonly project_id: string }>`
+                      UPDATE hub_projects
+                      SET rotation_config_json = ${encoded},
+                          updated_at = ${now}
+                      WHERE project_id = ${input.projectId}
+                        AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+                      RETURNING project_id
+                    `;
               return updatedRows.length > 0;
             }),
           )
