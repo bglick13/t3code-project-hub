@@ -670,7 +670,14 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.as(true),
-                  Effect.orElseSucceed(() => false),
+                  Effect.catch((error) =>
+                    Effect.logWarning("ProjectDreamService failed to revert partial dream write", {
+                      projectId,
+                      dreamRunId,
+                      relPath: entry.relPath,
+                      error: error.message,
+                    }).pipe(Effect.as(false)),
+                  ),
                 )
             : yield* memoryService
                 .remove({
@@ -680,7 +687,14 @@ const make = Effect.gen(function* () {
                 })
                 .pipe(
                   Effect.as(true),
-                  Effect.orElseSucceed(() => false),
+                  Effect.catch((error) =>
+                    Effect.logWarning("ProjectDreamService failed to remove partial dream file", {
+                      projectId,
+                      dreamRunId,
+                      relPath: entry.relPath,
+                      error: error.message,
+                    }).pipe(Effect.as(false)),
+                  ),
                 );
         if (!rolledBack) {
           unreverted.push(entry);
@@ -720,7 +734,15 @@ const make = Effect.gen(function* () {
         run.revisions.length > 0
           ? yield* rollbackPartialDreamWrites(run.projectId, run.id, run.revisions)
           : [];
-      yield* memoryService.reconcileProjectDisk(run.projectId).pipe(Effect.ignore);
+      yield* memoryService.reconcileProjectDisk(run.projectId).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectDreamService failed to reconcile disk during recovery", {
+            projectId: run.projectId,
+            dreamRunId: run.id,
+            error: error.message,
+          }),
+        ),
+      );
       const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
       const updated = yield* db.sql<{ readonly id: string }>`
         UPDATE hub_dream_runs
@@ -750,8 +772,22 @@ const make = Effect.gen(function* () {
     return recoveredCount;
   });
 
-  // Recover any stale running rows left behind by a previous process crash on layer startup.
-  yield* recoverStuckRunning().pipe(Effect.ignore);
+  // Recover any stale running rows left behind by a previous process crash, then reconcile disk
+  // state across all projects against committed SQLite state (healing post-commit disk errors).
+  yield* recoverStuckRunning().pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("ProjectDreamService startup recovery failed", {
+        error: error.message,
+      }),
+    ),
+  );
+  yield* memoryService.reconcileAllProjectsDisk().pipe(
+    Effect.catch((error) =>
+      Effect.logWarning("ProjectDreamService startup disk reconciliation failed", {
+        error: error.message,
+      }),
+    ),
+  );
 
   const hasActiveProjectRuns = (projectId: ProjectId): Effect.Effect<boolean> => {
     if (Option.isNone(projectionStoreOpt)) {
@@ -1066,7 +1102,18 @@ const make = Effect.gen(function* () {
               dreamRunId,
               persistedRevisions,
             );
-            yield* memoryService.reconcileProjectDisk(input.projectId).pipe(Effect.ignore);
+            yield* memoryService.reconcileProjectDisk(input.projectId).pipe(
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  "ProjectDreamService failed to reconcile disk after dream rollback",
+                  {
+                    projectId: input.projectId,
+                    dreamRunId,
+                    error: error.message,
+                  },
+                ),
+              ),
+            );
             const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
             const failedAt = input.nowIso ?? (yield* nowIso);
             yield* db.sql`
@@ -1555,8 +1602,8 @@ const make = Effect.gen(function* () {
                   },
             );
 
-          // Pre-flight validate, stage temp files, swap disk with backup restoration, and commit
-          // ALL memory updates + hub_dream_runs status transition in ONE atomic SQLite transaction.
+          // Pre-flight validate, stage temp files, commit ALL memory updates + hub_dream_runs
+          // status transition in ONE atomic SQLite transaction FIRST, then apply live disk swaps.
           const revertedAt = yield* lockedMemory.applyRevertBatch({
             projectId: input.projectId,
             operations: batchOps,
