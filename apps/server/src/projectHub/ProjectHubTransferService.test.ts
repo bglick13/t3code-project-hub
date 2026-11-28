@@ -1,7 +1,13 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectHubSnapshot,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+} from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
 import * as Cause from "effect/Cause";
 import { Command } from "effect/cli";
@@ -13,6 +19,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 
 import { cli } from "../binCli.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -29,6 +36,8 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import { encodeJson } from "./projectHubUtils.ts";
+
+const encodeProjectHubSnapshot = Schema.encodeSync(ProjectHubSnapshot);
 
 const expectFailureError = <A, E>(exit: Exit.Exit<A, E>): unknown => {
   expect(Exit.isFailure(exit)).toBe(true);
@@ -974,10 +983,19 @@ it.effect(
 
         // Hub DB now ships v3 (hub_dream_runs + memory revision summary/pinned),
         // v5 (rotation_config_json), and v6 (target_environment_id) natively.
-        const exportedBundle = yield* Effect.gen(function* () {
+        const { exportedBundle, memoryRev2Id } = yield* Effect.gen(function* () {
           const seeded = yield* seedRichSourceHub(sourceProjectId);
           const db = yield* ProjectHubDb.ProjectHubDb;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+
+          const memoryRev2 = yield* memory.append({
+            projectId: sourceProjectId,
+            relPath: "MEMORY.md",
+            text: "- Consolidated devbox migration notes.",
+            reason: "Dream consolidation",
+            actorKind: "dream",
+          });
 
           yield* db.sql`
             UPDATE hub_projects
@@ -1012,7 +1030,10 @@ it.effect(
             )
           `;
 
-          return yield* transfer.exportProjectHubBundle(sourceProjectId);
+          return {
+            exportedBundle: yield* transfer.exportProjectHubBundle(sourceProjectId),
+            memoryRev2Id: memoryRev2.revisionId,
+          };
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
         expect(exportedBundle.payload.config.rotationConfig).toEqual({
@@ -1027,9 +1048,11 @@ it.effect(
           exportedBundle.payload.tasks.some((t) => t.targetEnvironmentId === "env-devbox-linux-1"),
         ).toBe(true);
 
-        // 1. Import into a v3+v4+v5+v6 destination -> all optional fields & dream_runs preserved.
+        // 1. Import into a v3+v4+v5+v6 destination -> all optional fields & dream_runs preserved
+        //    and legacy dream revisions normalized to canonical ProjectHubSnapshot-encodable shape.
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
 
           const summary = yield* transfer.importProjectHubBundle(destV6ProjectId, exportedBundle);
@@ -1069,6 +1092,20 @@ it.effect(
             SELECT id, summary FROM hub_dream_runs WHERE project_id = ${destV6ProjectId}
           `;
           expect(dreamRows).toEqual([{ id: "dream-run-1", summary: "Consolidated memory notes" }]);
+
+          const snapshot = yield* hub.getSnapshot(destV6ProjectId);
+          const encoded = encodeProjectHubSnapshot(snapshot);
+          const encodedRuns = encoded.recentDreamRuns ?? [];
+          expect(encodedRuns).toHaveLength(1);
+          expect(encodedRuns[0]?.revisionIds).toEqual([memoryRev2Id]);
+          expect(encodedRuns[0]?.revisions).toEqual([
+            expect.objectContaining({
+              relPath: "MEMORY.md",
+              revisionId: memoryRev2Id,
+              beforeRevision: 1,
+              afterRevision: 2,
+            }),
+          ]);
         }).pipe(Effect.provide(makeIsolatedEnv(destV6Root)));
 
         // 2a. Default import of a bundle containing v3/v5/v6 data into an older v4 destination
@@ -2551,6 +2588,193 @@ it.effect(
             [mentionEvent.id, fallbackCommentEvent.id, processingCommentEvent.id].sort(),
           );
         }).pipe(Effect.provide(makeIsolatedEnv(destLegacyRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Round-11 Finding #1: normalizes legacy dreamRuns revisions on import for ProjectHubSnapshot encoding and rejects malformed or unresolvable dreamRuns at ingestion",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-r11-dream-src-" });
+        const destOkRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-r11-dream-ok-" });
+        const destBadRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-r11-dream-bad-" });
+        const sourceProjectId = ProjectId.make("proj-r11-src");
+        const destProjectId = ProjectId.make("proj-r11-dst");
+
+        const { legacyBundle, rev1Id, rev2Id } = yield* Effect.gen(function* () {
+          yield* seedRichSourceHub(sourceProjectId);
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+
+          const historyBefore = yield* memory.history(sourceProjectId, "MEMORY.md");
+          const rev1 = historyBefore.find((entry) => entry.revision === 1)!;
+          const rev2 = yield* memory.append({
+            projectId: sourceProjectId,
+            relPath: "MEMORY.md",
+            text: "- Dream distilled key pointer.",
+            reason: "Dream consolidation",
+            actorKind: "dream",
+          });
+
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-legacy-1', ${sourceProjectId}, 'idle', 'completed',
+              ${encodeJson({ instanceId: "codex", model: "gpt-6.2-sol" })},
+              'Legacy fixture dream run',
+              ${encodeJson(["MEMORY.md"])},
+              ${encodeJson([{ relPath: "MEMORY.md", fromRevision: 1, toRevision: 2 }])},
+              NULL,
+              '2026-11-27T01:00:00.000Z',
+              '2026-11-27T01:02:00.000Z',
+              NULL
+            )
+          `;
+
+          return {
+            legacyBundle: yield* transfer.exportProjectHubBundle(sourceProjectId),
+            rev1Id: rev1.id,
+            rev2Id: rev2.revisionId,
+          };
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        // 1. Transfer-to-snapshot regression: legacy { relPath, fromRevision, toRevision }
+        //    normalizes at ingestion and encodes cleanly via Schema.encodeSync(ProjectHubSnapshot).
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+
+          const summary = yield* hub.importBundle(destProjectId, legacyBundle);
+          expect(summary.dreamRunCount).toBe(1);
+
+          const persistedRows = yield* db.sql<{ readonly revisions_json: string }>`
+            SELECT revisions_json FROM hub_dream_runs
+            WHERE project_id = ${destProjectId} AND id = 'dream-legacy-1'
+          `;
+          expect(persistedRows).toHaveLength(1);
+          const persistedRevs = JSON.parse(persistedRows[0]!.revisions_json) as Array<
+            Record<string, unknown>
+          >;
+          expect(persistedRevs).toEqual([
+            expect.objectContaining({
+              relPath: "MEMORY.md",
+              revisionId: rev2Id,
+              beforeRevision: 1,
+              beforeRevisionId: rev1Id,
+              afterRevision: 2,
+            }),
+          ]);
+
+          const snapshot = yield* hub.getSnapshot(destProjectId);
+          const encoded = encodeProjectHubSnapshot(snapshot);
+          const encodedRuns = encoded.recentDreamRuns ?? [];
+          expect(encodedRuns).toHaveLength(1);
+          expect(encodedRuns[0]).toEqual(
+            expect.objectContaining({
+              id: "dream-legacy-1",
+              revisionIds: [rev2Id],
+              revisions: [
+                expect.objectContaining({
+                  relPath: "MEMORY.md",
+                  revisionId: rev2Id,
+                  beforeRevision: 1,
+                  beforeRevisionId: rev1Id,
+                  afterRevision: 2,
+                }),
+              ],
+            }),
+          );
+        }).pipe(Effect.provide(makeIsolatedEnv(destOkRoot)));
+
+        // 2. Ingestion rejection cases: malformed, non-array, missing revisionId, or unresolvable
+        //    legacy dream revisions MUST fail cleanly at importBundle with ProjectHubValidationError.
+        const resignWithDreamRuns = (
+          dreamRuns: NonNullable<typeof legacyBundle.payload.dreamRuns>,
+        ) =>
+          Effect.gen(function* () {
+            const payload = { ...legacyBundle.payload, dreamRuns };
+            return {
+              ...legacyBundle,
+              bundleSha256: yield* computeCanonicalEnvelopeSha256({
+                formatVersion: legacyBundle.formatVersion,
+                exportedAt: legacyBundle.exportedAt,
+                sourceProjectId: legacyBundle.sourceProjectId,
+                payload,
+              }),
+              payload,
+            };
+          });
+
+        const baseDreamRun = legacyBundle.payload.dreamRuns![0]!;
+        const invalidCases: ReadonlyArray<{
+          readonly label: string;
+          readonly run: typeof baseDreamRun;
+          readonly expectedFieldSubstring: string;
+        }> = [
+          {
+            label: "unresolvable legacy revision",
+            run: {
+              ...baseDreamRun,
+              revisions: [{ relPath: "MEMORY.md", fromRevision: 1, toRevision: 99 }],
+            },
+            expectedFieldSubstring: "dreamRuns[dream-legacy-1].revisions[0]",
+          },
+          {
+            label: "canonical-shaped entry missing revisionId",
+            run: {
+              ...baseDreamRun,
+              revisions: [{ relPath: "MEMORY.md", beforeRevision: 1, afterRevision: 2 }],
+            },
+            expectedFieldSubstring: "dreamRuns[dream-legacy-1].revisions[0]",
+          },
+          {
+            label: "garbage revision object",
+            run: {
+              ...baseDreamRun,
+              revisions: [{ nonsense: true }],
+            },
+            expectedFieldSubstring: "dreamRuns[dream-legacy-1].revisions[0]",
+          },
+          {
+            label: "non-array revisions",
+            run: {
+              ...baseDreamRun,
+              revisions: { relPath: "MEMORY.md", fromRevision: 1, toRevision: 2 },
+            },
+            expectedFieldSubstring: "dreamRuns[dream-legacy-1].revisions",
+          },
+          {
+            label: "invalid dream trigger",
+            run: {
+              ...baseDreamRun,
+              trigger: "bogus_trigger",
+            },
+            expectedFieldSubstring: "dreamRuns[dream-legacy-1].trigger",
+          },
+        ];
+
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          for (const testCase of invalidCases) {
+            const badBundle = yield* resignWithDreamRuns([testCase.run]);
+            const exit = yield* Effect.exit(
+              transfer.importProjectHubBundle(destProjectId, badBundle),
+            );
+            const err = expectFailureError(exit) as { _tag?: string; field?: string };
+            expect(err._tag, testCase.label).toBe("ProjectHubValidationError");
+            expect(err.field, testCase.label).toContain(testCase.expectedFieldSubstring);
+            expect(yield* fs.exists(db.projectDir(destProjectId))).toBe(false);
+          }
+        }).pipe(Effect.provide(makeIsolatedEnv(destBadRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

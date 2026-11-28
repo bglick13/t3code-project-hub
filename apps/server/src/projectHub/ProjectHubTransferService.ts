@@ -11,6 +11,9 @@ import {
   ProjectBoardAuthorKind,
   ProjectBoardPostKind,
   ProjectBoardTaskStatus,
+  ProjectDreamRunRevision,
+  ProjectDreamRunStatus,
+  ProjectDreamTrigger,
   ProjectHubAttentionPolicy,
   ProjectHubDreamConfig,
   ProjectHubTimerKind,
@@ -527,6 +530,26 @@ interface HubSchemaCapabilities {
   readonly hasDreamRunsTable: boolean;
 }
 
+const LegacyDreamRunRevisionSchema = Schema.Struct({
+  relPath: TrimmedNonEmptyString,
+  fromRevision: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  toRevision: PositiveInt,
+});
+
+interface PreparedDreamRun {
+  readonly id: string;
+  readonly trigger: ProjectDreamTrigger;
+  readonly status: ProjectDreamRunStatus;
+  readonly modelSelection: ModelSelection | null;
+  readonly summary: string;
+  readonly changedPaths: ReadonlyArray<string>;
+  readonly revisions: ReadonlyArray<ProjectDreamRunRevision>;
+  readonly errorMessage: string | null;
+  readonly startedAt: string;
+  readonly completedAt: string | null;
+  readonly revertedAt: string | null;
+}
+
 interface PreparedTransferBundle {
   readonly bundle: ProjectHubTransferBundle;
   readonly preparedMemoryFiles: ReadonlyArray<{
@@ -545,7 +568,7 @@ interface PreparedTransferBundle {
   }>;
   readonly outboxMessages: ReadonlyArray<ProjectHubBundleOutboxMessage>;
   readonly inboxEvents: ReadonlyArray<ProjectHubBundleInboxEvent>;
-  readonly dreamRuns: ReadonlyArray<ProjectHubBundleDreamRun>;
+  readonly dreamRuns: ReadonlyArray<PreparedDreamRun>;
 }
 
 const decodeBundleUnknown = Schema.decodeUnknownEffect(ProjectHubTransferBundleSchema);
@@ -555,6 +578,10 @@ const encodeBundlePrettyJson = Schema.encodeEffect(
 const decodeUnknownJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 const decodeAttentionPolicyOption = Schema.decodeUnknownOption(ProjectHubAttentionPolicy);
+const decodeDreamTriggerOption = Schema.decodeUnknownOption(ProjectDreamTrigger);
+const decodeDreamRunStatusOption = Schema.decodeUnknownOption(ProjectDreamRunStatus);
+const decodeDreamRunRevisionOption = Schema.decodeUnknownOption(ProjectDreamRunRevision);
+const decodeLegacyDreamRunRevisionOption = Schema.decodeUnknownOption(LegacyDreamRunRevisionSchema);
 const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
 const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
 const isProjectHubValidationError = Schema.is(ProjectHubValidationError);
@@ -1772,9 +1799,21 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       inboxEvents.push(event);
     }
 
-    const dreamRuns = payload.dreamRuns ?? [];
+    const rawDreamRuns = payload.dreamRuns ?? [];
+    const memoryRevisionsByPathAndRev = new Map<string, Array<ProjectHubBundleMemoryRevision>>();
+    for (const item of preparedMemoryRevisions) {
+      const key = `${item.normalizedRelPath}\0${item.revision.revision}`;
+      const existing = memoryRevisionsByPathAndRev.get(key);
+      if (existing === undefined) {
+        memoryRevisionsByPathAndRev.set(key, [item.revision]);
+      } else {
+        existing.push(item.revision);
+      }
+    }
+
+    const dreamRuns: Array<PreparedDreamRun> = [];
     const seenDreamRunIds = new Set<string>();
-    for (const run of dreamRuns) {
+    for (const run of rawDreamRuns) {
       if (seenDreamRunIds.has(run.id)) {
         return yield* new ProjectHubValidationError({
           field: "dreamRuns.id",
@@ -1782,6 +1821,166 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
         });
       }
       seenDreamRunIds.add(run.id);
+
+      const triggerOpt = decodeDreamTriggerOption(run.trigger);
+      if (Option.isNone(triggerOpt)) {
+        return yield* new ProjectHubValidationError({
+          field: `dreamRuns[${run.id}].trigger`,
+          reason: `unsupported dream trigger '${run.trigger}'`,
+        });
+      }
+      const statusOpt = decodeDreamRunStatusOption(run.status);
+      if (Option.isNone(statusOpt)) {
+        return yield* new ProjectHubValidationError({
+          field: `dreamRuns[${run.id}].status`,
+          reason: `unsupported dream status '${run.status}'`,
+        });
+      }
+
+      let modelSelection: ModelSelection | null = null;
+      if (run.modelSelection !== null) {
+        const decodedModelSelection = decodeModelSelectionOption(run.modelSelection);
+        if (Option.isNone(decodedModelSelection)) {
+          return yield* new ProjectHubValidationError({
+            field: `dreamRuns[${run.id}].modelSelection`,
+            reason: "must match ModelSelection schema or be null",
+          });
+        }
+        modelSelection = decodedModelSelection.value;
+      }
+
+      const normalizedChangedPaths: Array<string> = [];
+      for (const rawPath of run.changedPaths) {
+        const normalizedPath = yield* validateSafeRelPath(
+          rawPath,
+          `dreamRuns[${run.id}].changedPaths`,
+          ALLOWED_MEMORY_EXTENSIONS,
+        );
+        normalizedChangedPaths.push(normalizedPath);
+      }
+
+      if (!Array.isArray(run.revisions)) {
+        return yield* new ProjectHubValidationError({
+          field: `dreamRuns[${run.id}].revisions`,
+          reason: "must be an array of dream run revision entries",
+        });
+      }
+
+      const normalizedRevisions: Array<ProjectDreamRunRevision> = [];
+      for (let idx = 0; idx < run.revisions.length; idx += 1) {
+        const rawEntry: unknown = run.revisions[idx];
+        const field = `dreamRuns[${run.id}].revisions[${idx}]`;
+        const canonicalOpt = decodeDreamRunRevisionOption(rawEntry);
+        if (Option.isSome(canonicalOpt)) {
+          const entry = canonicalOpt.value;
+          const normalizedRelPath = yield* validateSafeRelPath(
+            entry.relPath,
+            `${field}.relPath`,
+            ALLOWED_MEMORY_EXTENSIONS,
+          );
+          normalizedRevisions.push({
+            ...entry,
+            relPath: normalizedRelPath,
+          });
+          continue;
+        }
+
+        const hasCanonicalKeys =
+          typeof rawEntry === "object" &&
+          rawEntry !== null &&
+          ("revisionId" in rawEntry || "beforeRevision" in rawEntry || "afterRevision" in rawEntry);
+        if (hasCanonicalKeys) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason:
+              "does not match ProjectDreamRunRevision schema (requires relPath, non-empty revisionId, beforeRevision, and afterRevision)",
+          });
+        }
+
+        const legacyOpt = decodeLegacyDreamRunRevisionOption(rawEntry);
+        if (Option.isNone(legacyOpt)) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason:
+              "must match ProjectDreamRunRevision or legacy { relPath, fromRevision, toRevision } schema",
+          });
+        }
+
+        const legacy = legacyOpt.value;
+        const normalizedRelPath = yield* validateSafeRelPath(
+          legacy.relPath,
+          `${field}.relPath`,
+          ALLOWED_MEMORY_EXTENSIONS,
+        );
+        const afterMatches =
+          memoryRevisionsByPathAndRev.get(`${normalizedRelPath}\0${legacy.toRevision}`) ?? [];
+        if (afterMatches.length === 0) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason: `legacy dream revision for '${normalizedRelPath}' at revision ${legacy.toRevision} cannot resolve revisionId from bundle memoryRevisions`,
+          });
+        }
+        if (afterMatches.length > 1) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason: `legacy dream revision for '${normalizedRelPath}' at revision ${legacy.toRevision} matches ${afterMatches.length} memoryRevisions rows; cannot resolve revisionId unambiguously`,
+          });
+        }
+
+        const afterRow = afterMatches[0]!;
+        const beforeRevision =
+          legacy.fromRevision !== undefined &&
+          legacy.fromRevision !== null &&
+          legacy.fromRevision > 0
+            ? legacy.fromRevision
+            : null;
+        const beforeMatches =
+          beforeRevision === null
+            ? []
+            : (memoryRevisionsByPathAndRev.get(`${normalizedRelPath}\0${beforeRevision}`) ?? []);
+        const beforeRow = beforeMatches.length === 1 ? beforeMatches[0] : undefined;
+        const beforeSha256 =
+          beforeRow === undefined
+            ? undefined
+            : yield* sha256Bytes(new Uint8Array(Buffer.from(beforeRow.content, "utf8")));
+
+        const normalizedEntry: ProjectDreamRunRevision = {
+          relPath: normalizedRelPath,
+          revisionId: afterRow.id,
+          beforeRevision,
+          ...(beforeRow !== undefined ? { beforeRevisionId: beforeRow.id } : {}),
+          ...(beforeSha256 !== undefined ? { beforeSha256 } : {}),
+          ...(beforeRow?.summary !== undefined && beforeRow.summary !== null
+            ? { beforeSummary: beforeRow.summary }
+            : {}),
+          ...(beforeRow?.pinned !== undefined && beforeRow.pinned !== null
+            ? { beforePinned: beforeRow.pinned }
+            : {}),
+          afterRevision: legacy.toRevision,
+        };
+        const verifiedEntry = decodeDreamRunRevisionOption(normalizedEntry);
+        if (Option.isNone(verifiedEntry)) {
+          return yield* new ProjectHubValidationError({
+            field,
+            reason: "normalized legacy dream revision failed ProjectDreamRunRevision validation",
+          });
+        }
+        normalizedRevisions.push(verifiedEntry.value);
+      }
+
+      dreamRuns.push({
+        id: run.id,
+        trigger: triggerOpt.value,
+        status: statusOpt.value,
+        modelSelection,
+        summary: run.summary,
+        changedPaths: normalizedChangedPaths,
+        revisions: normalizedRevisions,
+        errorMessage: run.errorMessage,
+        startedAt: run.startedAt,
+        completedAt: run.completedAt,
+        revertedAt: run.revertedAt,
+      });
     }
 
     return {

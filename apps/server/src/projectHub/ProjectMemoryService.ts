@@ -463,13 +463,15 @@ const make = Effect.gen(function* () {
       if (!options.createIfMissing) {
         return null;
       }
-      yield* fs
-        .makeDirectory(memoryRoot, { recursive: true })
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+      yield* Effect.uninterruptible(
+        fs
+          .makeDirectory(memoryRoot, { recursive: true })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+            ),
           ),
-        );
+      );
       rootInfo = yield* lstatOptional(memoryRoot, options.operation);
     }
     if (rootInfo === null || rootInfo.type !== "Directory") {
@@ -562,13 +564,15 @@ const make = Effect.gen(function* () {
               targetExists: false,
             };
           }
-          yield* fs.makeDirectory(currentDir, { recursive: false }).pipe(
-            Effect.catchIf(
-              (cause) => cause.reason._tag === "AlreadyExists",
-              () => Effect.void,
-            ),
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+          yield* Effect.uninterruptible(
+            fs.makeDirectory(currentDir, { recursive: false }).pipe(
+              Effect.catchIf(
+                (cause) => cause.reason._tag === "AlreadyExists",
+                () => Effect.void,
+              ),
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+              ),
             ),
           );
           info = yield* lstatOptional(currentDir, options.operation);
@@ -1095,26 +1099,28 @@ const make = Effect.gen(function* () {
           ),
       );
 
-      yield* Effect.tryPromise({
-        try: async () => {
-          if (input.bytes.byteLength > 0) {
-            let offset = 0;
-            while (offset < input.bytes.byteLength) {
-              const { bytesWritten } = await staged.handle.write(
-                input.bytes,
-                offset,
-                input.bytes.byteLength - offset,
-              );
-              if (bytesWritten <= 0) {
-                throw new Error(`Short write while staging temp file '${input.tempPath}'`);
+      yield* Effect.uninterruptible(
+        Effect.tryPromise({
+          try: async () => {
+            if (input.bytes.byteLength > 0) {
+              let offset = 0;
+              while (offset < input.bytes.byteLength) {
+                const { bytesWritten } = await staged.handle.write(
+                  input.bytes,
+                  offset,
+                  input.bytes.byteLength - offset,
+                );
+                if (bytesWritten <= 0) {
+                  throw new Error(`Short write while staging temp file '${input.tempPath}'`);
+                }
+                offset += bytesWritten;
               }
-              offset += bytesWritten;
             }
-          }
-          await staged.handle.sync();
-        },
-        catch: (cause) => new ProjectHubStorageError({ operation: input.operation, cause }),
-      });
+            await staged.handle.sync();
+          },
+          catch: (cause) => new ProjectHubStorageError({ operation: input.operation, cause }),
+        }),
+      );
 
       return staged;
     },
@@ -1244,31 +1250,33 @@ const make = Effect.gen(function* () {
                   ),
                 );
                 if (realDirPath.startsWith(realRootPrefix)) {
-                  const removed = yield* Effect.tryPromise({
-                    try: async () => {
-                      try {
-                        await NodeFSP.rmdir(fullPath);
-                        return true;
-                      } catch (cause) {
-                        const code =
-                          typeof cause === "object" && cause !== null && "code" in cause
-                            ? (cause as { readonly code?: unknown }).code
-                            : undefined;
-                        if (code === "ENOENT") {
+                  const removed = yield* Effect.uninterruptible(
+                    Effect.tryPromise({
+                      try: async () => {
+                        try {
+                          await NodeFSP.rmdir(fullPath);
                           return true;
+                        } catch (cause) {
+                          const code =
+                            typeof cause === "object" && cause !== null && "code" in cause
+                              ? (cause as { readonly code?: unknown }).code
+                              : undefined;
+                          if (code === "ENOENT") {
+                            return true;
+                          }
+                          if (code === "ENOTEMPTY" || code === "EEXIST") {
+                            return false;
+                          }
+                          throw cause;
                         }
-                        if (code === "ENOTEMPTY" || code === "EEXIST") {
-                          return false;
-                        }
-                        throw cause;
-                      }
-                    },
-                    catch: (cause) =>
-                      new ProjectHubStorageError({
-                        operation: "memory.reconcile.removeEmptyDir",
-                        cause,
-                      }),
-                  });
+                      },
+                      catch: (cause) =>
+                        new ProjectHubStorageError({
+                          operation: "memory.reconcile.removeEmptyDir",
+                          cause,
+                        }),
+                    }),
+                  );
                   if (!removed) {
                     hasProtectedEntry = true;
                   }
@@ -1287,13 +1295,15 @@ const make = Effect.gen(function* () {
           if (info.type === "File") {
             const entryRelPath = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
             if (!authoritativeCanonicalPaths.has(entryRelPath.normalize("NFC"))) {
-              yield* fs.remove(fullPath, { force: true }).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProjectHubStorageError({
-                      operation: "memory.reconcile.removeOrphan",
-                      cause,
-                    }),
+              yield* Effect.uninterruptible(
+                fs.remove(fullPath, { force: true }).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "memory.reconcile.removeOrphan",
+                        cause,
+                      }),
+                  ),
                 ),
               );
             } else {
