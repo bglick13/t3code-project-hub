@@ -216,6 +216,7 @@ export class ProjectBoardService extends Context.Service<
     readonly listPosts: (
       projectId: ProjectId,
       options?: {
+        readonly postId?: string | undefined;
         readonly channelId?: string | undefined;
         readonly taskId?: string | undefined;
         readonly limit?: number | undefined;
@@ -575,6 +576,25 @@ const make = Effect.gen(function* () {
   const listPosts: ProjectBoardService["Service"]["listPosts"] = Effect.fn(
     "ProjectBoardService.listPosts",
   )(function* (projectId, options) {
+    if (options?.postId !== undefined) {
+      const rows = yield* db.sql<PostRow>`
+        SELECT * FROM hub_posts
+        WHERE project_id = ${projectId} AND id = ${options.postId}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.listPosts.post", cause }),
+        ),
+      );
+      return rows
+        .map(decodePost)
+        .filter(
+          (post) =>
+            (options.channelId === undefined || post.channelId === options.channelId) &&
+            (options.taskId === undefined || post.taskId === options.taskId),
+        );
+    }
+
     const limit = Math.max(1, Math.min(options?.limit ?? 50, 500));
     const rows =
       options?.taskId !== undefined

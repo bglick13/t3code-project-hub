@@ -196,6 +196,7 @@ export class ProjectHubService extends Context.Service<
     readonly listPosts: (
       projectId: ProjectId,
       options?: {
+        readonly postId?: string | undefined;
         readonly channelId?: string | undefined;
         readonly taskId?: string | undefined;
         readonly limit?: number | undefined;

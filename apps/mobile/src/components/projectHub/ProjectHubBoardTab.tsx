@@ -28,7 +28,15 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
-import type { ProjectHubBoardState } from "./projectHubLayout";
+import {
+  clearBoardHighlight,
+  clearBoardTaskFocus,
+  completeBoardPostResolution,
+  retryBoardPostResolution,
+  selectBoardChannel,
+  toggleBoardTaskFocus,
+  type ProjectHubBoardState,
+} from "./projectHubLayout";
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
   resolveBoardPostById,
@@ -65,8 +73,15 @@ export function ProjectHubBoardTab(props: {
   const registry = useContext(RegistryContext);
   const insets = useSafeAreaInsets();
   const { environmentId, projectId, snapshot, boardState, onBoardStateChange } = props;
-  const { selectedChannelId, statusFilter, focusedTaskId, highlightedPostId, postKind, postBody } =
-    boardState;
+  const {
+    selectedChannelId,
+    statusFilter,
+    focusedTaskId,
+    highlightedPostId,
+    pendingPostResolutionId,
+    postKind,
+    postBody,
+  } = boardState;
 
   const [busyTaskId, setBusyTaskId] = useState<string | null>(null);
   const [posting, setPosting] = useState(false);
@@ -78,6 +93,11 @@ export function ProjectHubBoardTab(props: {
     readonly error: string | null;
     readonly loadedRevision: number;
     readonly loadedNonce: number;
+  } | null>(null);
+  const [resolvedPostState, setResolvedPostState] = useState<{
+    readonly postId: string;
+    readonly status: "found" | "not_found" | "error";
+    readonly post: ProjectBoardPost | null;
   } | null>(null);
 
   const listRef = useRef<LegendListRef>(null);
@@ -199,14 +219,15 @@ export function ProjectHubBoardTab(props: {
     scopedFetchNonce,
   ]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolves a postId-only deep link by locating the post across project/channel history and selecting its channel.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolves an actively pending deep-linked postId across project/channel history, selecting its channel when unscoped.
   useEffect(() => {
-    if (highlightedPostId === null || selectedChannelId !== null || focusedTaskId !== null) return;
+    if (pendingPostResolutionId === null) return;
+    const targetPostId = pendingPostResolutionId;
     let cancelled = false;
 
     void (async () => {
       const resolved = await resolveBoardPostById({
-        postId: highlightedPostId,
+        postId: targetPostId,
         snapshotPosts: snapshot.recentPosts,
         channelIds: snapshot.channels.map((channel) => channel.id),
         limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
@@ -218,6 +239,7 @@ export function ProjectHubBoardTab(props: {
               environmentId,
               input: {
                 projectId,
+                ...(query.postId !== undefined ? { postId: query.postId } : {}),
                 ...(query.channelId !== undefined ? { channelId: query.channelId } : {}),
                 limit: query.limit,
               },
@@ -227,30 +249,36 @@ export function ProjectHubBoardTab(props: {
           return result._tag === "Success" ? result.value.posts : null;
         },
       });
-      if (cancelled || resolved.post === null) return;
-      const targetPost = resolved.post;
-      if (resolved.channelPosts !== null) {
-        setScopedState({
-          scopeKey: `channel:${targetPost.channelId}`,
-          posts: resolved.channelPosts,
-          error: null,
-          loadedRevision: snapshot.revision,
-          loadedNonce: scopedFetchNonce,
+      if (cancelled) return;
+
+      if (resolved.status === "found") {
+        const targetPost = resolved.post;
+        setResolvedPostState({
+          postId: targetPostId,
+          status: "found",
+          post: targetPost,
         });
-      }
-      onBoardStateChange((prev) => {
-        if (
-          prev.highlightedPostId !== highlightedPostId ||
-          prev.selectedChannelId !== null ||
-          prev.focusedTaskId !== null
-        ) {
-          return prev;
+        if (resolved.channelPosts !== null) {
+          setScopedState({
+            scopeKey: `channel:${targetPost.channelId}`,
+            posts: resolved.channelPosts,
+            error: null,
+            loadedRevision: snapshot.revision,
+            loadedNonce: scopedFetchNonce,
+          });
         }
-        return {
-          ...prev,
-          selectedChannelId: targetPost.channelId,
-        };
+        onBoardStateChange((prev) =>
+          completeBoardPostResolution(prev, targetPostId, targetPost.channelId),
+        );
+        return;
+      }
+
+      setResolvedPostState({
+        postId: targetPostId,
+        status: resolved.status,
+        post: null,
       });
+      onBoardStateChange((prev) => completeBoardPostResolution(prev, targetPostId, null));
     })();
 
     return () => {
@@ -260,9 +288,7 @@ export function ProjectHubBoardTab(props: {
     registry,
     environmentId,
     projectId,
-    highlightedPostId,
-    selectedChannelId,
-    focusedTaskId,
+    pendingPostResolutionId,
     snapshot.recentPosts,
     snapshot.channels,
     snapshot.revision,
@@ -277,10 +303,24 @@ export function ProjectHubBoardTab(props: {
   const loadingScopedPosts =
     scopedScopeKey !== null &&
     (matchingScopedState === null || matchingScopedState.loadedNonce !== scopedFetchNonce);
+  const pinnedResolvedPost =
+    highlightedPostId !== null &&
+    resolvedPostState?.postId === highlightedPostId &&
+    resolvedPostState.status === "found"
+      ? resolvedPostState.post
+      : null;
+  const missingPostNotice =
+    highlightedPostId !== null &&
+    pendingPostResolutionId === null &&
+    resolvedPostState?.postId === highlightedPostId &&
+    (resolvedPostState.status === "not_found" || resolvedPostState.status === "error")
+      ? resolvedPostState.status
+      : null;
 
   const filteredPosts = resolveScopedBoardPosts({
     snapshotPosts: snapshot.recentPosts,
     scopedPosts,
+    pinnedPost: pinnedResolvedPost,
     channelId: activeChannel?.id ?? null,
     taskId: focusedTask?.id ?? null,
   });
@@ -426,7 +466,7 @@ export function ProjectHubBoardTab(props: {
                   label={gt("Clear #{seq} filter", { seq: focusedTask.seq })}
                   icon="xmark"
                   size="small"
-                  onPress={() => onBoardStateChange((prev) => ({ ...prev, focusedTaskId: null }))}
+                  onPress={() => onBoardStateChange(clearBoardTaskFocus)}
                 />
               ) : null}
             </View>
@@ -467,12 +507,7 @@ export function ProjectHubBoardTab(props: {
                 seq: task.seq,
                 title: task.title,
               })}
-              onPress={() =>
-                onBoardStateChange((prev) => ({
-                  ...prev,
-                  focusedTaskId: isFocused ? null : task.id,
-                }))
-              }
+              onPress={() => onBoardStateChange((prev) => toggleBoardTaskFocus(prev, task.id))}
               className="gap-1.5"
             >
               <View className="flex-row flex-wrap items-center gap-1.5">
@@ -629,21 +664,47 @@ export function ProjectHubBoardTab(props: {
                 )}
               </Text>
               <View className="flex-row items-center gap-1.5">
-                {loadingScopedPosts ? (
+                {loadingScopedPosts || pendingPostResolutionId !== null ? (
                   <AppActivityIndicator size="small" colorClassName="accent-icon-muted" />
                 ) : null}
-                {highlightedPostId !== null ? (
+                {highlightedPostId !== null && missingPostNotice === null ? (
                   <Chip
                     label={gt("Clear highlight")}
                     icon="xmark"
                     size="small"
-                    onPress={() =>
-                      onBoardStateChange((prev) => ({ ...prev, highlightedPostId: null }))
-                    }
+                    onPress={() => onBoardStateChange(clearBoardHighlight)}
                   />
                 ) : null}
               </View>
             </View>
+            {missingPostNotice !== null ? (
+              <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
+                <Text textRole="caption" className="min-w-0 flex-1 text-foreground-muted">
+                  {missingPostNotice === "not_found"
+                    ? gt("Linked post could not be found.")
+                    : gt("Could not load linked post.")}
+                </Text>
+                <View className="flex-row items-center gap-1.5">
+                  {missingPostNotice === "error" ? (
+                    <Chip
+                      label={gt("Retry")}
+                      icon="arrow.clockwise"
+                      size="small"
+                      onPress={() => {
+                        setResolvedPostState(null);
+                        onBoardStateChange(retryBoardPostResolution);
+                      }}
+                    />
+                  ) : null}
+                  <Chip
+                    label={gt("Dismiss")}
+                    icon="xmark"
+                    size="small"
+                    onPress={() => onBoardStateChange(clearBoardHighlight)}
+                  />
+                </View>
+              </View>
+            ) : null}
             {scopedPostsError ? (
               <View className="flex-row items-center justify-between gap-2 rounded-2xl border border-border-subtle bg-card p-3">
                 <Text textRole="caption" className="min-w-0 flex-1 text-danger-foreground">
@@ -748,13 +809,7 @@ export function ProjectHubBoardTab(props: {
             label={gt("All", { $context: "board channel filter" })}
             size="small"
             selected={selectedChannelId === null}
-            onPress={() =>
-              onBoardStateChange((prev) => ({
-                ...prev,
-                selectedChannelId: null,
-                focusedTaskId: null,
-              }))
-            }
+            onPress={() => onBoardStateChange((prev) => selectBoardChannel(prev, null))}
           />
           {snapshot.channels.map((channel) => (
             <Chip
@@ -762,13 +817,7 @@ export function ProjectHubBoardTab(props: {
               label={`#${channel.name}`}
               size="small"
               selected={selectedChannelId === channel.id}
-              onPress={() =>
-                onBoardStateChange((prev) => ({
-                  ...prev,
-                  selectedChannelId: channel.id,
-                  focusedTaskId: null,
-                }))
-              }
+              onPress={() => onBoardStateChange((prev) => selectBoardChannel(prev, channel.id))}
             />
           ))}
         </ScrollView>
@@ -778,7 +827,7 @@ export function ProjectHubBoardTab(props: {
         ref={listRef}
         className="flex-1"
         data={feedItems}
-        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${pendingPostResolutionId ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
         renderScrollComponent={NativeScrollView}

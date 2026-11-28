@@ -19,6 +19,7 @@ export interface ProjectHubBoardState {
   readonly statusFilter: ProjectHubBoardStatusFilter;
   readonly focusedTaskId: string | null;
   readonly highlightedPostId: string | null;
+  readonly pendingPostResolutionId: string | null;
   readonly postKind: ProjectBoardPostKind;
   readonly postBody: string;
 }
@@ -129,10 +130,17 @@ export function deriveProjectHubDuoLayout(input: {
   });
 
   if (intersectingDivision) {
-    const localX = intersectingDivision.x - effectiveOffsetX;
-    const leftPane = localX - safeLeft;
-    const rightPane = effectiveWidth - localX - intersectingDivision.width - safeRight;
-    if (leftPane < PROJECT_HUB_PANE_MIN_WIDTH || rightPane < PROJECT_HUB_PANE_MIN_WIDTH) {
+    const localHingeLeft = intersectingDivision.x - effectiveOffsetX;
+    const localHingeRight = localHingeLeft + intersectingDivision.width;
+    const hingeStart = Math.max(0, Math.floor(localHingeLeft - safeLeft));
+    const hingeEnd = Math.min(usableWidth, Math.ceil(localHingeRight - safeLeft));
+    const primaryPaneWidth = hingeStart;
+    const dividerWidth = Math.max(1, hingeEnd - hingeStart);
+    const companionPaneWidth = usableWidth - hingeStart - dividerWidth;
+    if (
+      primaryPaneWidth < PROJECT_HUB_PANE_MIN_WIDTH ||
+      companionPaneWidth < PROJECT_HUB_PANE_MIN_WIDTH
+    ) {
       return {
         mode: "compact",
         isSplitPane: false,
@@ -146,9 +154,6 @@ export function deriveProjectHubDuoLayout(input: {
       };
     }
 
-    const primaryPaneWidth = Math.round(leftPane);
-    const dividerWidth = Math.max(1, Math.round(intersectingDivision.width));
-    const companionPaneWidth = Math.max(PROJECT_HUB_PANE_MIN_WIDTH, Math.round(rightPane));
     return {
       mode: "split",
       isSplitPane: true,
@@ -209,11 +214,13 @@ function nonEmptyParam(value: string | undefined): string | null {
 export function createInitialProjectHubBoardState(
   deepLink?: ProjectHubDeepLinkParams | null,
 ): ProjectHubBoardState {
+  const postId = nonEmptyParam(deepLink?.postId);
   return {
     selectedChannelId: nonEmptyParam(deepLink?.channelId),
     statusFilter: "all",
     focusedTaskId: nonEmptyParam(deepLink?.taskId),
-    highlightedPostId: nonEmptyParam(deepLink?.postId),
+    highlightedPostId: postId,
+    pendingPostResolutionId: postId,
     postKind: "note",
     postBody: "",
   };
@@ -235,6 +242,77 @@ export function applyDeepLinkToBoardState(
       channelId !== null ? channelId : taskId === null ? null : prev.selectedChannelId,
     focusedTaskId: taskId,
     highlightedPostId: postId,
+    pendingPostResolutionId: postId,
+  };
+}
+
+export function selectBoardChannel(
+  prev: ProjectHubBoardState,
+  channelId: string | null,
+): ProjectHubBoardState {
+  return {
+    ...prev,
+    selectedChannelId: channelId,
+    focusedTaskId: null,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+  };
+}
+
+export function toggleBoardTaskFocus(
+  prev: ProjectHubBoardState,
+  taskId: string,
+): ProjectHubBoardState {
+  return {
+    ...prev,
+    focusedTaskId: prev.focusedTaskId === taskId ? null : taskId,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+  };
+}
+
+export function clearBoardTaskFocus(prev: ProjectHubBoardState): ProjectHubBoardState {
+  return {
+    ...prev,
+    focusedTaskId: null,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+  };
+}
+
+export function clearBoardHighlight(prev: ProjectHubBoardState): ProjectHubBoardState {
+  return {
+    ...prev,
+    highlightedPostId: null,
+    pendingPostResolutionId: null,
+  };
+}
+
+export function retryBoardPostResolution(prev: ProjectHubBoardState): ProjectHubBoardState {
+  if (prev.highlightedPostId === null) {
+    return prev;
+  }
+  return {
+    ...prev,
+    pendingPostResolutionId: prev.highlightedPostId,
+  };
+}
+
+export function completeBoardPostResolution(
+  prev: ProjectHubBoardState,
+  postId: string,
+  resolvedChannelId: string | null,
+): ProjectHubBoardState {
+  if (prev.pendingPostResolutionId !== postId) {
+    return prev;
+  }
+  return {
+    ...prev,
+    selectedChannelId:
+      resolvedChannelId !== null && prev.selectedChannelId === null && prev.focusedTaskId === null
+        ? resolvedChannelId
+        : prev.selectedChannelId,
+    pendingPostResolutionId: null,
   };
 }
 

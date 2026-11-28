@@ -2521,6 +2521,7 @@ export const layerWsRpc = (
         [WS_METHODS.projectHubBoardListPosts]: (input) =>
           projectHub
             .listPosts(input.projectId, {
+              ...(input.postId === undefined ? {} : { postId: input.postId }),
               ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
               ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
               ...(input.limit === undefined ? {} : { limit: input.limit }),

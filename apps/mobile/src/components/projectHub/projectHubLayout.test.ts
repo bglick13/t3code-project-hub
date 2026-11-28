@@ -5,15 +5,21 @@ import {
   PROJECT_HUB_SPLIT_MIN_WIDTH,
   applyDeepLinkToBoardState,
   applyDeepLinkToViewState,
+  clearBoardHighlight,
+  clearBoardTaskFocus,
+  completeBoardPostResolution,
   createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   deriveProjectHubDuoLayout,
   openArtifactInHub,
   resolveActiveProjectHubThreadId,
+  retryBoardPostResolution,
   returnToCoordinatorThread,
+  selectBoardChannel,
   selectCompactPane,
   selectHubTab,
   selectHubThread,
+  toggleBoardTaskFocus,
 } from "./projectHubLayout";
 
 describe("deriveProjectHubDuoLayout", () => {
@@ -284,6 +290,68 @@ describe("deriveProjectHubDuoLayout", () => {
       dividerWidth: 0,
     });
   });
+
+  it("snaps fractional Duo hinge bounds outward so the divider fully covers the physical hinge without drifting", () => {
+    // Physical hinge spans [470.6, 490.2] (width 19.6pt) inside a 960pt container.
+    // Snapping left with floor (470) and right with ceil (491) gives primary=470, divider=21,
+    // companion=469 (sum=960) and divider [470..491] completely covers [470.6..490.2].
+    const fractionalHinged = deriveProjectHubDuoLayout({
+      width: 960,
+      height: 700,
+      containerWidth: 960,
+      containerHeight: 700,
+      containerOffsetX: 0,
+      nativeMetrics: {
+        width: 960,
+        height: 700,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "none",
+        safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+        reservedRegions: [{ kind: "division", x: 470.6, y: 0, width: 19.6, height: 700 }],
+      },
+    });
+    expect(fractionalHinged).toMatchObject({
+      mode: "split",
+      isSplitPane: true,
+      isDuoUnfolded: true,
+      alignedToHinge: true,
+      primaryPaneWidth: 470,
+      dividerWidth: 21,
+      companionPaneWidth: 469,
+      horizontalSafeInsetLeft: 0,
+      horizontalSafeInsetRight: 0,
+    });
+    const dividerStart = fractionalHinged.primaryPaneWidth!;
+    const dividerEnd = dividerStart + fractionalHinged.dividerWidth;
+    expect(dividerStart).toBeLessThanOrEqual(470.6);
+    expect(dividerEnd).toBeGreaterThanOrEqual(490.2);
+    expect(
+      fractionalHinged.primaryPaneWidth! +
+        fractionalHinged.dividerWidth +
+        fractionalHinged.companionPaneWidth!,
+    ).toBe(960);
+
+    // Fractional hinge whose outward-snapped edge leaves right pane < 280pt falls back to compact.
+    const fractionalTooNarrow = deriveProjectHubDuoLayout({
+      width: 960,
+      height: 700,
+      containerWidth: 960,
+      containerHeight: 700,
+      containerOffsetX: 0,
+      nativeMetrics: {
+        width: 960,
+        height: 700,
+        hasHinge: true,
+        horizontalSizeClass: "regular",
+        verticalBarEdge: "none",
+        safeArea: { top: 24, bottom: 20, left: 0, right: 0 },
+        reservedRegions: [{ kind: "division", x: 660.4, y: 0, width: 19.8, height: 700 }],
+      },
+    });
+    expect(fractionalTooNarrow.mode).toBe("compact");
+    expect(fractionalTooNarrow.isSplitPane).toBe(false);
+  });
 });
 
 describe("ProjectHubViewState and deep-link transitions", () => {
@@ -388,7 +456,87 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       selectedChannelId: null,
       focusedTaskId: null,
       highlightedPostId: "post-305",
+      pendingPostResolutionId: "post-305",
       postBody: "Draft update @coordinator",
+    });
+  });
+
+  it("clears highlight and pending deep-link resolution when switching to All, another channel, or task filters", () => {
+    // 1. postId-only deep link arms pendingPostResolutionId and auto-selects the resolved channel once.
+    let boardState = createInitialProjectHubBoardState({ postId: "post-99" });
+    expect(boardState).toMatchObject({
+      selectedChannelId: null,
+      focusedTaskId: null,
+      highlightedPostId: "post-99",
+      pendingPostResolutionId: "post-99",
+    });
+
+    boardState = completeBoardPostResolution(boardState, "post-99", "chan-decisions");
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      highlightedPostId: "post-99",
+      pendingPostResolutionId: null,
+    });
+
+    // 2. Tapping "All" clears highlightedPostId and pendingPostResolutionId so the linked channel
+    // is never re-opened.
+    const allChannelState = selectBoardChannel(boardState, null);
+    expect(allChannelState).toMatchObject({
+      selectedChannelId: null,
+      focusedTaskId: null,
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+    });
+    expect(completeBoardPostResolution(allChannelState, "post-99", "chan-decisions")).toEqual(
+      allChannelState,
+    );
+
+    // 3. Switching to another channel or toggling/clearing a task filter also clears highlight & pending target.
+    const switchedChannelState = selectBoardChannel(boardState, "chan-reviews");
+    expect(switchedChannelState).toMatchObject({
+      selectedChannelId: "chan-reviews",
+      focusedTaskId: null,
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+    });
+
+    const focusedTaskState = toggleBoardTaskFocus(boardState, "task-7");
+    expect(focusedTaskState).toMatchObject({
+      focusedTaskId: "task-7",
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+    });
+
+    const clearedTaskState = clearBoardTaskFocus({
+      ...focusedTaskState,
+      highlightedPostId: "post-104",
+      pendingPostResolutionId: "post-104",
+    });
+    expect(clearedTaskState).toMatchObject({
+      focusedTaskId: null,
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+    });
+
+    // 4. Tapping "All" while resolution is still in flight cancels it so a late completion is ignored.
+    const pendingState = createInitialProjectHubBoardState({ postId: "post-inflight" });
+    const navigatedAway = selectBoardChannel(pendingState, null);
+    expect(navigatedAway.pendingPostResolutionId).toBeNull();
+    expect(completeBoardPostResolution(navigatedAway, "post-inflight", "chan-decisions")).toEqual(
+      navigatedAway,
+    );
+
+    // 5. Retry re-arms pending resolution for an error notice; clearBoardHighlight dismisses it.
+    const erroredState = completeBoardPostResolution(pendingState, "post-inflight", null);
+    expect(erroredState).toMatchObject({
+      highlightedPostId: "post-inflight",
+      pendingPostResolutionId: null,
+    });
+    const retriedState = retryBoardPostResolution(erroredState);
+    expect(retriedState.pendingPostResolutionId).toBe("post-inflight");
+    expect(clearBoardHighlight(retriedState)).toMatchObject({
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
     });
   });
 });
