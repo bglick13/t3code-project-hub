@@ -247,10 +247,10 @@ export type CommittedThreadDispatchLookup =
   | { readonly status: "not_found" }
   | { readonly status: "unknown"; readonly cause: unknown };
 
-export interface DispatchModeLimit {
+export type DispatchModeLimit = {
   readonly maxRuntimeMode: RuntimeMode;
   readonly maxInteractionMode: ProviderInteractionMode;
-}
+};
 
 export interface CoordinatorModeSnapshot {
   readonly runtimeMode: RuntimeMode;
@@ -600,7 +600,12 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
           }
           const linkOpt = yield* peerLinksOpt.value
             .get(input.targetEnvironmentId!)
-            .pipe(Effect.orElseSucceed(() => Option.none()));
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({ operation: "worker.notifyRemote.getLink", cause }),
+              ),
+            );
           if (Option.isNone(linkOpt)) {
             return { delivered: false, runId: null };
           }
@@ -1461,7 +1466,7 @@ const make = Effect.gen(function* () {
               }
               if (deniedEventIds.length > 0) {
                 yield* Effect.logWarning(
-                  "ProjectHub cross-project event denied by sender mode ceiling at dispatch time",
+                  "ProjectHub inbox event denied by sender mode ceiling at dispatch time",
                   {
                     projectId,
                     batchId: batch.batchId,
@@ -1705,8 +1710,18 @@ const make = Effect.gen(function* () {
       readonly workerThreadId: ThreadId;
       readonly leaseExpired?: boolean;
     };
+    readonly peerDeliveryContext?: ProjectBoardService.ProjectBoardPostPeerDeliveryContext;
   }) => {
     const priority = input.mentionsCoordinator ? 10 : 15;
+    const dispatchModeLimit: DispatchModeLimit | undefined =
+      input.peerDeliveryContext?.callerLimits != null
+        ? {
+            maxRuntimeMode: input.peerDeliveryContext.callerLimits.runtimeMode,
+            maxInteractionMode: input.peerDeliveryContext.callerLimits.interactionMode,
+          }
+        : input.peerDeliveryContext?.enforceCallerLimits === true
+          ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
+          : undefined;
     return {
       kind: (input.mentionsCoordinator ? "board_mention" : "board_comment") as
         | "board_mention"
@@ -1725,6 +1740,7 @@ const make = Effect.gen(function* () {
         authorLabel: input.post.authorLabel,
         kind: input.post.kind,
         body: input.post.body.slice(0, 800),
+        ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
         ...(input.workerDeliveryFallback !== undefined
           ? {
               workerDeliveryFallback: true,
@@ -1859,6 +1875,9 @@ const make = Effect.gen(function* () {
                 post: input.post,
                 task,
                 mentionsCoordinator,
+                ...(input.peerDeliveryContext !== undefined
+                  ? { peerDeliveryContext: input.peerDeliveryContext }
+                  : {}),
                 ...(options?.workerDeliveryFallback !== undefined
                   ? { workerDeliveryFallback: options.workerDeliveryFallback }
                   : {}),
@@ -2253,6 +2272,16 @@ const make = Effect.gen(function* () {
             post,
             task: taskResult.task,
             mentionsCoordinator: true,
+            ...(group.callerLimits !== undefined || group.enforceCallerLimits === true
+              ? {
+                  peerDeliveryContext: {
+                    ...(group.callerLimits !== undefined
+                      ? { callerLimits: group.callerLimits }
+                      : {}),
+                    ...(group.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
+                  },
+                }
+              : {}),
           });
         }
       }
@@ -2622,15 +2651,27 @@ const make = Effect.gen(function* () {
                   // outbound caps count sibling recipients of the same post and crashes recover cleanly.
                   const enforceGuard =
                     input.post.authorKind === "worker" && input.post.authorThreadId !== null;
+                  const normalizedAuthorEnvId = isRemoteEnvironment(
+                    input.authorEnvironmentId,
+                    localEnvironmentId,
+                  )
+                    ? input.authorEnvironmentId
+                    : null;
                   for (const target of targets) {
+                    const normalizedTargetEnvId = isRemoteEnvironment(
+                      target.peer.targetEnvironmentId,
+                      localEnvironmentId,
+                    )
+                      ? target.peer.targetEnvironmentId
+                      : null;
                     const reserveResult = yield* inboxService
                       .reservePeerDelivery({
                         projectId: input.projectId,
                         workerThreadId: target.peer.threadId,
                         postId: input.post.id,
                         authorThreadId: input.post.authorThreadId,
-                        authorEnvironmentId: input.authorEnvironmentId ?? null,
-                        targetEnvironmentId: target.peer.targetEnvironmentId,
+                        authorEnvironmentId: normalizedAuthorEnvId,
+                        targetEnvironmentId: normalizedTargetEnvId,
                         enforceGuard,
                         ...(input.callerLimits !== undefined
                           ? { callerLimits: input.callerLimits }
@@ -2673,7 +2714,7 @@ const make = Effect.gen(function* () {
                     if (reserved.status === "claimed") {
                       claimedTargets.push({
                         workerThreadId: target.peer.threadId,
-                        targetEnvironmentId: target.peer.targetEnvironmentId,
+                        targetEnvironmentId: normalizedTargetEnvId,
                         task: postTask ?? target.task,
                         hopDepth: reserved.hopDepth,
                       });
@@ -2867,12 +2908,20 @@ const make = Effect.gen(function* () {
 
     let hopDepth: number | null = marker.hopDepth ?? null;
     if (post.authorKind === "worker" && post.authorThreadId !== null) {
+      const normalizedAuthorEnvId = isRemoteEnvironment(
+        marker.authorEnvironmentId,
+        localEnvironmentId,
+      )
+        ? marker.authorEnvironmentId
+        : null;
+      const normalizedTargetEnvId = markerIsRemote ? targetEnvironmentId : null;
       const guardResult = yield* inboxService
         .checkPeerDeliveryGuard({
           projectId: marker.projectId,
           authorThreadId: post.authorThreadId,
+          authorEnvironmentId: normalizedAuthorEnvId,
           workerThreadId: marker.workerThreadId,
-          targetEnvironmentId,
+          targetEnvironmentId: normalizedTargetEnvId,
           excludePostId: post.id,
         })
         .pipe(

@@ -15,6 +15,7 @@ import {
   type OrchestratorMcpThreadReadResult,
   OrchestratorMcpFailure,
   type PeerLink,
+  PeerLinkError,
   PositiveInt,
   ProjectId,
   ProviderInstanceId,
@@ -41,7 +42,12 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
-import { remotePeerDeliveryMessageId, verifyRemotePeerThread } from "./projectHubPeers.ts";
+import {
+  MAX_PEER_HOP_DEPTH,
+  MAX_PEER_PAIR_EXCHANGES,
+  remotePeerDeliveryMessageId,
+  verifyRemotePeerThread,
+} from "./projectHubPeers.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
@@ -2093,7 +2099,7 @@ it.effect(
 );
 
 it.effect(
-  "interrupted user-task-comment recovery enforces persisted callerLimits and refuses to wake an above-ceiling task assignee",
+  "task-comment fallback carries caller ceiling through Coordinator drain for both interrupted recovery and live routing",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -2102,7 +2108,14 @@ it.effect(
         const projectId = ProjectId.make("proj-r2-task-comment-cap");
         const coordId = ThreadId.make("thread:coord-tc-cap");
         const workerFull = ThreadId.make("thread:worker-full-tc-cap");
-        const sentTo: Array<ThreadId> = [];
+        const sentCalls: Array<{
+          readonly threadId: ThreadId;
+          readonly text: string;
+          readonly limit: {
+            readonly runtimeMode: string;
+            readonly interactionMode: string;
+          } | null;
+        }> = [];
 
         const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
           [
@@ -2123,23 +2136,39 @@ it.effect(
         const makeSupportLayer = () =>
           Layer.mock(ThreadManagementService.ThreadManagementService)({
             getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
-            sendToThread: (input) => {
-              sentTo.push(input.threadId);
-              return Effect.succeed({
-                run: { id: RunId.make(`run-${sentTo.length}`) },
-              } as never);
-            },
+            sendToThread: (input) =>
+              Effect.gen(function* () {
+                const limitOpt = yield* Effect.serviceOption(DispatchModeLimit);
+                sentCalls.push({
+                  threadId: input.threadId,
+                  text: input.text,
+                  limit:
+                    Option.isSome(limitOpt) && limitOpt.value !== undefined
+                      ? {
+                          runtimeMode: limitOpt.value.runtimeMode,
+                          interactionMode: limitOpt.value.interactionMode,
+                        }
+                      : null,
+                });
+                return {
+                  run: { id: RunId.make(`run-${sentCalls.length}`) },
+                } as never;
+              }),
           });
 
         // Phase 1: Task claimed by full-access worker; narrowed auto caller claims task_comment marker then crashes before dispatch.
-        const postId = yield* Effect.gen(function* () {
+        const { taskId, postId } = yield* Effect.gen(function* () {
           const hub = yield* ProjectHubService.ProjectHubService;
           const config = yield* ProjectHubConfigService.ProjectHubConfigService;
           const board = yield* ProjectBoardService.ProjectBoardService;
           const inbox = yield* ProjectInboxService.ProjectInboxService;
 
           yield* hub.enable({ projectId, createCoordinatorThread: false });
-          yield* config.updateExisting({ projectId, coordinatorThreadId: coordId });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId: coordId,
+            inboxCoalesceMs: 60_000,
+          });
           const task = yield* board.createTask({ projectId, title: "Privileged worker task" });
           yield* board.claimTask({
             projectId,
@@ -2176,32 +2205,143 @@ it.effect(
             callerLimits: { runtimeMode: "auto", interactionMode: "default" },
             enforceCallerLimits: true,
           });
-          return post.id;
+          return { taskId: task.id, postId: post.id };
         }).pipe(Effect.provide(makeDiskHubStack(rootDir, makeSupportLayer())));
 
-        // Phase 2: Fresh runtime boots and recovers the interrupted task_comment marker.
+        // Phase 2: Fresh runtime boots, recovers the interrupted task_comment marker, and drains against a full-access Coordinator.
         yield* Effect.scoped(
           Effect.gen(function* () {
             const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+            const board = yield* ProjectBoardService.ProjectBoardService;
             const inbox = yield* ProjectInboxService.ProjectInboxService;
-            const fallbackEnqueued = yield* Deferred.make<void>();
+            let nextFallbackEnqueued = yield* Deferred.make<void>();
             yield* Stream.runForEach(inbox.enqueued, (signal) =>
               signal.projectId === projectId
-                ? Deferred.succeed(fallbackEnqueued, undefined).pipe(Effect.asVoid)
+                ? Deferred.succeed(nextFallbackEnqueued, undefined).pipe(Effect.asVoid)
                 : Effect.void,
             ).pipe(Effect.forkScoped);
             yield* runtime.start();
-            yield* Deferred.await(fallbackEnqueued);
+            yield* Deferred.await(nextFallbackEnqueued);
             yield* Effect.yieldNow;
 
-            // Above-ceiling full-access assignee MUST NOT be woken!
-            expect(sentTo.filter((id) => id === workerFull)).toHaveLength(0);
+            // Above-ceiling full-access assignee MUST NOT be woken.
+            expect(sentCalls.filter((c) => c.threadId === workerFull)).toHaveLength(0);
             expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
-            // Falls back cleanly to Coordinator inbox event.
-            const recent = yield* inbox.listRecent(projectId, 10);
-            expect(recent.some((e) => e.sourceId === postId && e.kind === "board_comment")).toBe(
-              true,
+            const recoveredEvents = yield* inbox.listRecent(projectId, 10);
+            const recoveredFallback = recoveredEvents.find(
+              (e) => e.sourceId === postId && e.kind === "board_comment",
             );
+            expect(recoveredFallback).toBeDefined();
+            expect(recoveredFallback?.payload).toMatchObject({
+              dispatchModeLimit: {
+                maxRuntimeMode: "auto",
+                maxInteractionMode: "default",
+              },
+            });
+
+            // Draining against a full-access Coordinator MUST fail cleanly without waking it.
+            const blockedRecoveredDrain = yield* runtime.drainProjectNow(projectId);
+            expect(blockedRecoveredDrain).toBe(false);
+            expect(sentCalls).toHaveLength(0);
+            expect((yield* inbox.getEventById(projectId, recoveredFallback!.id))?.status).toBe(
+              "failed",
+            );
+
+            // Live routing: auto-capped comment against full-access worker falls back with dispatchModeLimit
+            // and MUST NOT wake the full-access Coordinator.
+            nextFallbackEnqueued = yield* Deferred.make<void>();
+            const livePostBlocked = yield* board.post({
+              projectId,
+              taskId,
+              authorKind: "user",
+              authorLabel: "Narrowed Live OAuth Client",
+              body: "Live auto-capped comment",
+              peerDeliveryContext: {
+                callerLimits: { runtimeMode: "auto", interactionMode: "default" },
+                enforceCallerLimits: true,
+              },
+            });
+            yield* Deferred.await(nextFallbackEnqueued);
+            yield* Effect.yieldNow;
+
+            const liveBlockedEvent = (yield* inbox.listRecent(projectId, 10)).find(
+              (e) => e.sourceId === livePostBlocked.id && e.kind === "board_comment",
+            );
+            expect(liveBlockedEvent?.payload).toMatchObject({
+              dispatchModeLimit: {
+                maxRuntimeMode: "auto",
+                maxInteractionMode: "default",
+              },
+            });
+            const blockedLiveDrain = yield* runtime.drainProjectNow(projectId);
+            expect(blockedLiveDrain).toBe(false);
+            expect(sentCalls).toHaveLength(0);
+
+            // Switch Coordinator to auto/default.
+            shells.set(coordId, {
+              ...McpToolAccessTestkit.liveThreadShell(coordId, { runtimeMode: "auto" }),
+              projectId,
+            });
+
+            // Fail-closed: enforceCallerLimits=true with missing callerLimits attaches FAIL_CLOSED limit
+            // and MUST NOT wake even an auto/default Coordinator.
+            nextFallbackEnqueued = yield* Deferred.make<void>();
+            const failClosedPost = yield* board.post({
+              projectId,
+              taskId,
+              authorKind: "user",
+              authorLabel: "Missing Limits Client",
+              body: "Fail-closed comment without callerLimits",
+              peerDeliveryContext: {
+                enforceCallerLimits: true,
+              },
+            });
+            yield* Deferred.await(nextFallbackEnqueued);
+            yield* Effect.yieldNow;
+
+            const failClosedEvent = (yield* inbox.listRecent(projectId, 10)).find(
+              (e) => e.sourceId === failClosedPost.id && e.kind === "board_comment",
+            );
+            expect(failClosedEvent?.payload).toMatchObject({
+              dispatchModeLimit: {
+                maxRuntimeMode: "approval-required",
+                maxInteractionMode: "plan",
+              },
+            });
+            const failClosedDrain = yield* runtime.drainProjectNow(projectId);
+            expect(failClosedDrain).toBe(false);
+            expect(sentCalls).toHaveLength(0);
+
+            // Within ceiling: auto-capped live fallback DOES wake the auto/default Coordinator
+            // WITH OrchestrationDispatchModeLimit enforced on sendToThread.
+            nextFallbackEnqueued = yield* Deferred.make<void>();
+            const allowedPost = yield* board.post({
+              projectId,
+              taskId,
+              authorKind: "user",
+              authorLabel: "Narrowed Live OAuth Client",
+              body: "Allowed for auto Coordinator",
+              peerDeliveryContext: {
+                callerLimits: { runtimeMode: "auto", interactionMode: "default" },
+                enforceCallerLimits: true,
+              },
+            });
+            yield* Deferred.await(nextFallbackEnqueued);
+            yield* Effect.yieldNow;
+
+            const allowedDrain = yield* runtime.drainProjectNow(projectId);
+            expect(allowedDrain).toBe(true);
+            expect(sentCalls).toHaveLength(1);
+            expect(sentCalls[0]?.threadId).toBe(coordId);
+            expect(sentCalls[0]?.text).toContain("Allowed for auto Coordinator");
+            expect(sentCalls[0]?.limit).toEqual({
+              runtimeMode: "auto",
+              interactionMode: "default",
+            });
+            expect(
+              (yield* inbox.listRecent(projectId, 10)).find((e) => e.sourceId === allowedPost.id)
+                ?.status,
+            ).toBe("completed");
           }).pipe(Effect.provide(makeDiskHubStack(rootDir, makeSupportLayer()))),
         );
       }),
@@ -2876,6 +3016,417 @@ it.effect(
           const events = yield* inbox.listRecent(receiverProjectId, 10);
           expect(events.map((e) => e.kind)).toEqual(["thread_completed"]);
         }).pipe(Effect.provide(makeDiskHubStack(rootDir, extraLayer)));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "anti-loop peer delivery guard scopes pair, outbound, and inbound-hop budgets by (environmentId, threadId) tuples",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-env-tuple-guard-" });
+        const projectId = ProjectId.make("proj-r3-tuple-guard");
+        const senderLocal = ThreadId.make("thread:sender-local");
+        const sharedThreadId = ThreadId.make("thread:shared-id");
+        const envA = EnvironmentId.make("env-peer-a");
+        const envB = EnvironmentId.make("env-peer-b");
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          // Exhaust the pair budget between local sender and (envA, sharedThreadId).
+          for (let i = 1; i <= MAX_PEER_PAIR_EXCHANGES; i += 1) {
+            const res = yield* inbox.reservePeerDelivery({
+              projectId,
+              workerThreadId: sharedThreadId,
+              postId: `post-envA-${i}`,
+              authorThreadId: senderLocal,
+              authorEnvironmentId: null,
+              targetEnvironmentId: envA,
+              enforceGuard: true,
+            });
+            expect(res.status).toBe("claimed");
+          }
+
+          // Next message to (envA, sharedThreadId) MUST be blocked by the pair cap.
+          const blockedEnvA = yield* inbox.reservePeerDelivery({
+            projectId,
+            workerThreadId: sharedThreadId,
+            postId: "post-envA-over-cap",
+            authorThreadId: senderLocal,
+            authorEnvironmentId: null,
+            targetEnvironmentId: envA,
+            enforceGuard: true,
+          });
+          expect(blockedEnvA.status).toBe("blocked");
+
+          // Same threadId on a DIFFERENT environment (envB, sharedThreadId) MUST NOT be blocked.
+          const guardEnvB = yield* inbox.checkPeerDeliveryGuard({
+            projectId,
+            authorThreadId: senderLocal,
+            authorEnvironmentId: null,
+            workerThreadId: sharedThreadId,
+            targetEnvironmentId: envB,
+          });
+          expect(guardEnvB).toEqual({ allowed: true, hopDepth: 1 });
+
+          const reservedEnvB = yield* inbox.reservePeerDelivery({
+            projectId,
+            workerThreadId: sharedThreadId,
+            postId: "post-envB-1",
+            authorThreadId: senderLocal,
+            authorEnvironmentId: null,
+            targetEnvironmentId: envB,
+            enforceGuard: true,
+          });
+          expect(reservedEnvB).toEqual({ status: "claimed", hopDepth: 1 });
+
+          // Sender-side tuple isolation: an inbound max-hop delivery to (envA, sharedThreadId)
+          // blocks (envA, sharedThreadId) from replying, but MUST NOT block (envB, sharedThreadId).
+          expect(
+            yield* inbox.tryClaimWorkerDelivery({
+              projectId,
+              workerThreadId: sharedThreadId,
+              postId: "post-max-hop-envA",
+              deliveryKind: "peer_mention",
+              authorThreadId: ThreadId.make("thread:other-local"),
+              authorEnvironmentId: null,
+              targetEnvironmentId: envA,
+              hopDepth: MAX_PEER_HOP_DEPTH,
+            }),
+          ).toBe(true);
+
+          const envAReplyGuard = yield* inbox.checkPeerDeliveryGuard({
+            projectId,
+            authorThreadId: sharedThreadId,
+            authorEnvironmentId: envA,
+            workerThreadId: ThreadId.make("thread:other-local"),
+            targetEnvironmentId: null,
+          });
+          expect(envAReplyGuard.allowed).toBe(false);
+
+          const envBReplyGuard = yield* inbox.checkPeerDeliveryGuard({
+            projectId,
+            authorThreadId: sharedThreadId,
+            authorEnvironmentId: envB,
+            workerThreadId: ThreadId.make("thread:other-local"),
+            targetEnvironmentId: null,
+          });
+          expect(envBReplyGuard).toEqual({ allowed: true, hopDepth: 2 });
+        }).pipe(Effect.provide(ProjectHubLayer.layerTest(rootDir)));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "transient peerLinks.get storage failure keeps reserved remote peer marker pending for retry while confirmed Option.none permanently refuses",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-peerlink-retry-" });
+        const projectId = ProjectId.make("proj-r3-peerlink-retry");
+        const localEnvId = EnvironmentId.make("env-hub-local-r3");
+        const remoteEnvId = EnvironmentId.make("env-remote-retry-r3");
+        const unlinkedEnvId = EnvironmentId.make("env-unlinked-r3");
+        const senderId = ThreadId.make("thread:sender-r3");
+        const remoteWorkerId = ThreadId.make("thread:remote-worker-r3");
+        const unlinkedWorkerId = ThreadId.make("thread:unlinked-worker-r3");
+
+        let failLinkLookup = true;
+        let trackRecoverySignals = false;
+        const transientLookupAttempted = yield* Deferred.make<void>();
+        const remoteDelivered = yield* Deferred.make<void>();
+        const remoteSends: Array<{ readonly envId: EnvironmentId; readonly threadId: ThreadId }> =
+          [];
+
+        const remoteLink: PeerLink = {
+          environmentId: remoteEnvId,
+          label: "Remote Box",
+          urls: ["http://127.0.0.1:41999"],
+          access: "full-access",
+          linkedAt: DateTime.makeUnsafe("2026-11-28T00:00:00.000Z"),
+          expiresAt: DateTime.makeUnsafe("2027-11-28T00:00:00.000Z"),
+          lastReachedAt: null,
+          lastError: null,
+        };
+
+        const supportLayer = Layer.mergeAll(
+          Layer.mock(ServerEnvironment.ServerEnvironment)({
+            getEnvironmentId: Effect.succeed(localEnvId),
+          }),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            getThreadShell: (id) =>
+              Effect.succeed(
+                id === senderId
+                  ? {
+                      ...McpToolAccessTestkit.liveThreadShell(senderId, {
+                        runtimeMode: "full-access",
+                      }),
+                      projectId,
+                    }
+                  : null,
+              ),
+          }),
+          Layer.mock(PeerLinks.PeerLinks)({
+            enabled: Effect.succeed(true),
+            get: (envId) =>
+              Effect.gen(function* () {
+                if (envId === remoteEnvId) {
+                  if (failLinkLookup) {
+                    if (trackRecoverySignals) {
+                      yield* Deferred.succeed(transientLookupAttempted, undefined).pipe(
+                        Effect.ignore,
+                      );
+                    }
+                    return yield* new PeerLinkError({
+                      reason: "storage",
+                      message: "transient peer links database busy",
+                    });
+                  }
+                  return Option.some(remoteLink);
+                }
+                return Option.none();
+              }),
+          }),
+          Layer.mock(PeerMcpClient.PeerMcpClient)({
+            call: (input) => {
+              if (input.tool === "t3_thread_read") {
+                return Effect.succeed(
+                  makeRemoteReadResult({
+                    threadId: input.arguments.threadId as ThreadId,
+                    projectId,
+                  }) as never,
+                );
+              }
+              if (input.tool === "t3_thread_send") {
+                remoteSends.push({
+                  envId: input.environmentId,
+                  threadId: input.arguments.threadId as ThreadId,
+                });
+                return Deferred.succeed(remoteDelivered, undefined).pipe(
+                  Effect.ignore,
+                  Effect.as({
+                    threadId: input.arguments.threadId,
+                    runId: RunId.make(`run-remote-${remoteSends.length}`),
+                    messageId: MessageId.make(`msg-remote-${remoteSends.length}`),
+                    delivery: "queued",
+                  } as never),
+                );
+              }
+              return Effect.fail(
+                new OrchestratorMcpFailure({ code: "invalid_request", message: "unexpected tool" }),
+              );
+            },
+          }),
+        );
+
+        const dispatcherLayer = ProjectHubRuntime.layerDefaultCoordinatorDispatcher.pipe(
+          Layer.provide(supportLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        // 1. Direct dispatcher check: transient peerLinks.get failure propagates ProjectHubStorageError (retryable),
+        //    while confirmed Option.none returns permanent refusal { delivered: false, runId: null }.
+        yield* Effect.gen(function* () {
+          const dispatcher = yield* ProjectHubRuntime.ProjectHubCoordinatorDispatcher;
+          const transientErr = yield* dispatcher.notifyWorker!({
+            projectId,
+            workerThreadId: remoteWorkerId,
+            targetEnvironmentId: remoteEnvId,
+            postId: "direct-transient-post",
+            senderThreadId: senderId,
+            prompt: "Transient lookup check",
+            callerLimits: { runtimeMode: "full-access", interactionMode: "default" },
+            enforceCallerLimits: true,
+          }).pipe(Effect.flip);
+          expect(transientErr._tag).toBe("ProjectHubStorageError");
+
+          const permanentRefusal = yield* dispatcher.notifyWorker!({
+            projectId,
+            workerThreadId: unlinkedWorkerId,
+            targetEnvironmentId: unlinkedEnvId,
+            postId: "direct-unlinked-post",
+            senderThreadId: senderId,
+            prompt: "Unlinked env check",
+            callerLimits: { runtimeMode: "full-access", interactionMode: "default" },
+            enforceCallerLimits: true,
+          });
+          expect(permanentRefusal).toEqual({ delivered: false, runId: null });
+        }).pipe(Effect.provide(dispatcherLayer));
+
+        // 2. Reserve unlinked marker FIRST and retryable marker SECOND so FIFO recovery processes unlinked before remoteEnvId.
+        const { postRetryableId } = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          const postUnlinked = yield* board.post({
+            projectId,
+            authorKind: "worker",
+            authorThreadId: senderId,
+            authorLabel: "Sender",
+            body: "Ping unlinked worker",
+          });
+          expect(
+            yield* inbox.reservePeerDelivery({
+              projectId,
+              workerThreadId: unlinkedWorkerId,
+              postId: postUnlinked.id,
+              authorThreadId: senderId,
+              authorEnvironmentId: null,
+              targetEnvironmentId: unlinkedEnvId,
+              enforceGuard: true,
+              callerLimits: { runtimeMode: "full-access", interactionMode: "default" },
+              enforceCallerLimits: true,
+            }),
+          ).toMatchObject({ status: "claimed" });
+
+          const postRetryable = yield* board.post({
+            projectId,
+            authorKind: "worker",
+            authorThreadId: senderId,
+            authorLabel: "Sender",
+            body: "Ping remote worker",
+          });
+          expect(
+            yield* inbox.reservePeerDelivery({
+              projectId,
+              workerThreadId: remoteWorkerId,
+              postId: postRetryable.id,
+              authorThreadId: senderId,
+              authorEnvironmentId: null,
+              targetEnvironmentId: remoteEnvId,
+              enforceGuard: true,
+              callerLimits: { runtimeMode: "full-access", interactionMode: "default" },
+              enforceCallerLimits: true,
+            }),
+          ).toMatchObject({ status: "claimed" });
+
+          return { postRetryableId: postRetryable.id };
+        }).pipe(Effect.provide(makeDiskHubStack(rootDir, supportLayer)));
+
+        // 3. First recovery pass while peerLinks.get fails transiently for remoteEnvId and returns Option.none for unlinkedEnvId.
+        trackRecoverySignals = true;
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+            const inbox = yield* ProjectInboxService.ProjectInboxService;
+            yield* runtime.start();
+            yield* Deferred.await(transientLookupAttempted);
+            yield* Effect.yieldNow;
+            expect(remoteSends).toHaveLength(0);
+
+            // Unlinked marker MUST be permanently failed (no longer pending), while transient marker stays pending!
+            const remainingAfterFirstPass = yield* inbox.listInterruptedWorkerDeliveries();
+            expect(remainingAfterFirstPass).toHaveLength(1);
+            expect(remainingAfterFirstPass[0]).toMatchObject({
+              postId: postRetryableId,
+              workerThreadId: remoteWorkerId,
+              targetEnvironmentId: remoteEnvId,
+            });
+          }).pipe(Effect.provide(makeDiskHubStack(rootDir, supportLayer))),
+        );
+
+        // 4. Recover peerLinks.get and boot fresh runtime recovery: remote delivery now succeeds and completes the marker!
+        failLinkLookup = false;
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+            const inbox = yield* ProjectInboxService.ProjectInboxService;
+            yield* runtime.start();
+            yield* Deferred.await(remoteDelivered);
+            yield* Effect.yieldNow;
+            expect(remoteSends).toEqual([{ envId: remoteEnvId, threadId: remoteWorkerId }]);
+            expect(yield* inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+          }).pipe(Effect.provide(makeDiskHubStack(rootDir, supportLayer))),
+        );
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "recordInboundRemotePeerDelivery propagates config storage errors while returning false for absent or disabled hubs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-inbound-prov-" });
+        const projectId = ProjectId.make("proj-r3-inbound-prov");
+        const workerId = ThreadId.make("thread:worker-inbound-prov");
+        const msgId = remotePeerDeliveryMessageId("peer-session", workerId, "post-prov-1");
+
+        let configMode: "fail" | "absent" | "disabled" = "fail";
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir).pipe(Layer.provide(NodeServices.layer));
+        const mockConfig = Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
+          get: () => {
+            if (configMode === "fail") {
+              return Effect.fail(
+                new ProjectHubStorageError({
+                  operation: "config.get",
+                  cause: new Error("sqlite busy"),
+                }),
+              );
+            }
+            if (configMode === "absent") {
+              return Effect.succeed(null);
+            }
+            return Effect.succeed({
+              projectId,
+              enabled: false,
+            } as never);
+          },
+          isEnabledSync: () => false,
+          notifyChange: () => Effect.void,
+        });
+        const inboxLayer = ProjectInboxService.layer.pipe(
+          Layer.provide(Layer.mergeAll(dbLayer, mockConfig, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+          // Storage failure reading config MUST propagate (NOT silently return false).
+          const err = yield* inbox
+            .recordInboundRemotePeerDelivery({
+              projectId,
+              workerThreadId: workerId,
+              messageId: msgId,
+              postId: "post-prov-1",
+              authorEnvironmentId: EnvironmentId.make("env-remote"),
+              authorThreadId: ThreadId.make("thread:remote-sender"),
+            })
+            .pipe(Effect.flip);
+          expect(err._tag).toBe("ProjectHubStorageError");
+
+          // Confirmed absent hub returns false cleanly.
+          configMode = "absent";
+          expect(
+            yield* inbox.recordInboundRemotePeerDelivery({
+              projectId,
+              workerThreadId: workerId,
+              messageId: msgId,
+              postId: "post-prov-1",
+            }),
+          ).toBe(false);
+
+          // Confirmed disabled hub returns false cleanly.
+          configMode = "disabled";
+          expect(
+            yield* inbox.recordInboundRemotePeerDelivery({
+              projectId,
+              workerThreadId: workerId,
+              messageId: msgId,
+              postId: "post-prov-1",
+            }),
+          ).toBe(false);
+        }).pipe(Effect.provide(inboxLayer));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );

@@ -883,7 +883,10 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
                   ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
                   peerDeliveryContext: {
-                    authorEnvironmentId,
+                    authorEnvironmentId:
+                      authorEnvironmentId === caller.scope.environmentId
+                        ? null
+                        : authorEnvironmentId,
                     callerLimits: effectiveLimits,
                     enforceCallerLimits: true,
                   },
@@ -1016,7 +1019,8 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 ...(input.artifactIds === undefined ? {} : { artifactIds: input.artifactIds }),
                 mentions: postMentions,
                 peerDeliveryContext: {
-                  authorEnvironmentId,
+                  authorEnvironmentId:
+                    authorEnvironmentId === caller.scope.environmentId ? null : authorEnvironmentId,
                   callerLimits: effectiveLimits,
                   enforceCallerLimits: true,
                   explicitTargets,
