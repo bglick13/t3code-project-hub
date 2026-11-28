@@ -13,6 +13,7 @@ import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 
 import { type PullRequestWatchChange } from "../orchestration-v2/pullRequestWatch.ts";
 import { type WebhookRequest } from "../scheduledTasks/webhookTemplate.ts";
@@ -75,6 +76,7 @@ export interface WebhookDeliveryFeedInput {
   readonly receivedAt: string;
   readonly signatureVerified: boolean;
   readonly signatureHeaderName?: string;
+  readonly excludedHeaderNames?: ReadonlyArray<string>;
   readonly request: Pick<WebhookRequest, "method" | "path" | "query" | "headers" | "bodyText">;
 }
 
@@ -106,7 +108,6 @@ const MAX_JSON_DEPTH = 2;
 const MAX_JSON_KEYS = 12;
 const MAX_JSON_KEY_CHARS = 48;
 const MAX_JSON_STRING_CHARS = 120;
-const MAX_TRACKED_PR_STATES = 2_000;
 const REDACTED = "[redacted]";
 
 const ALLOWED_WEBHOOK_HEADERS = new Set<string>([
@@ -270,9 +271,9 @@ const CORE_BOUNDED_PAYLOAD_KEYS = [
 
 type PullRequestTrack = "watch" | "ended" | "review" | "snapshot";
 
-interface TrackState {
-  readonly gen: number;
-  readonly state: string;
+interface KeyedMutexEntry {
+  readonly semaphore: Semaphore.Semaphore;
+  waiters: number;
 }
 
 function truncate(value: string, maxChars: number): string {
@@ -312,14 +313,30 @@ function sanitizeSafeUrl(raw: string | null | undefined): string | null {
   }
 }
 
+function buildExcludedHeaderSet(
+  signatureHeaderName: string | undefined,
+  excludedHeaderNames: ReadonlyArray<string> | undefined,
+): ReadonlySet<string> {
+  const excluded = new Set<string>();
+  const primary = signatureHeaderName?.trim().toLowerCase();
+  if (primary) excluded.add(primary);
+  if (excludedHeaderNames !== undefined) {
+    for (const raw of excludedHeaderNames) {
+      const normalized = raw.trim().toLowerCase();
+      if (normalized) excluded.add(normalized);
+    }
+  }
+  return excluded;
+}
+
 function sanitizeWebhookHeaders(
   headers: Readonly<Record<string, string>>,
-  excludedHeader: string | undefined,
+  excludedHeaders: ReadonlySet<string>,
 ): Record<string, string> {
   const safe: Record<string, string> = {};
   for (const [rawName, value] of Object.entries(headers)) {
     const name = rawName.trim().toLowerCase();
-    if (excludedHeader !== undefined && name === excludedHeader) continue;
+    if (excludedHeaders.has(name)) continue;
     if (!ALLOWED_WEBHOOK_HEADERS.has(name)) continue;
     const cap = name === "user-agent" ? MAX_USER_AGENT_CHARS : MAX_HEADER_VALUE_CHARS;
     safe[name] = truncate(scrubInlineSecrets(value.trim()), cap);
@@ -657,16 +674,6 @@ function isSnapshotMergeReady(snapshot: ThreadPullRequestSnapshot): boolean {
   );
 }
 
-function parseTrackDedupeKey(dedupeKey: string, prefix: string): TrackState | null {
-  if (!dedupeKey.startsWith(prefix)) return null;
-  const rest = dedupeKey.slice(prefix.length);
-  const match = /^g(\d+):(.*)$/.exec(rest);
-  if (match !== null) {
-    return { gen: Number(match[1]), state: match[2]! };
-  }
-  return { gen: 1, state: rest };
-}
-
 export class ProjectHubEventFeeders extends Context.Service<
   ProjectHubEventFeeders,
   {
@@ -690,50 +697,35 @@ const make = Effect.gen(function* () {
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const sha256 = yield* makeSha256Hasher;
 
-  const prTrackStates = new Map<string, TrackState>();
+  const prLocks = new Map<string, KeyedMutexEntry>();
 
-  const trackMapKey = (projectId: ProjectId, prKey: string, track: PullRequestTrack): string =>
-    `${projectId}\u0000${prKey}\u0000${track}`;
+  const withPrLock = <A>(
+    projectId: ProjectId,
+    prKey: string,
+    effect: Effect.Effect<A>,
+  ): Effect.Effect<A> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const key = `${projectId}\u0000${prKey}`;
+        let entry = prLocks.get(key);
+        if (entry === undefined) {
+          entry = { semaphore: Semaphore.makeUnsafe(1), waiters: 0 };
+          prLocks.set(key, entry);
+        }
+        entry.waiters += 1;
+        return { key, entry };
+      }),
+      ({ entry }) => entry.semaphore.withPermits(1)(effect),
+      ({ key, entry }) =>
+        Effect.sync(() => {
+          entry.waiters -= 1;
+          if (entry.waiters <= 0 && prLocks.get(key) === entry) {
+            prLocks.delete(key);
+          }
+        }),
+    );
 
   const trackPrefix = (prKey: string, track: PullRequestTrack): string => `pr:${prKey}:${track}:`;
-
-  const setTrackedState = (
-    projectId: ProjectId,
-    prKey: string,
-    track: PullRequestTrack,
-    state: TrackState,
-  ): void => {
-    const key = trackMapKey(projectId, prKey, track);
-    prTrackStates.delete(key);
-    prTrackStates.set(key, state);
-    if (prTrackStates.size > MAX_TRACKED_PR_STATES) {
-      const oldest = prTrackStates.keys().next().value;
-      if (oldest !== undefined) prTrackStates.delete(oldest);
-    }
-  };
-
-  // Internal helper covered by the enclosing feeder operation's span.
-  const loadTrackState = Effect.fnUntraced(function* (
-    projectId: ProjectId,
-    prKey: string,
-    track: PullRequestTrack,
-  ): Effect.fn.Return<TrackState | null> {
-    const key = trackMapKey(projectId, prKey, track);
-    const cached = prTrackStates.get(key);
-    if (cached !== undefined) return cached;
-    const prefix = trackPrefix(prKey, track);
-    const latestKey = yield* inboxService
-      .getLatestDedupeKeyByPrefix(projectId, prKey, prefix)
-      .pipe(
-        Effect.catchCause((cause) =>
-          Cause.hasInterruptsOnly(cause) ? Effect.interrupt : Effect.succeed<string | null>(null),
-        ),
-      );
-    if (latestKey === null) return null;
-    const parsed = parseTrackDedupeKey(latestKey, prefix);
-    if (parsed !== null) setTrackedState(projectId, prKey, track, parsed);
-    return parsed;
-  });
 
   // Internal helper covered by the enclosing feeder operation's span.
   const recordIntermediateTrackState = Effect.fnUntraced(function* (
@@ -742,10 +734,27 @@ const make = Effect.gen(function* () {
     track: PullRequestTrack,
     state: string,
   ): Effect.fn.Return<void> {
-    const prev = yield* loadTrackState(projectId, prKey, track);
-    if (prev !== null && prev.state !== state) {
-      setTrackedState(projectId, prKey, track, { gen: prev.gen, state });
-    }
+    yield* inboxService
+      .recordTrackState({
+        projectId,
+        kind: "pr_status_changed",
+        sourceType: "system",
+        sourceId: prKey,
+        trackPrefix: trackPrefix(prKey, track),
+        stateSignature: state,
+      })
+      .pipe(
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("ProjectHub event feeder failed to persist PR state cursor", {
+                projectId,
+                prKey,
+                track,
+                cause: Cause.pretty(cause),
+              }),
+        ),
+      );
   });
 
   const isEnabledFast: ProjectHubEventFeeders["Service"]["isEnabledFast"] = (projectId) => {
@@ -810,44 +819,48 @@ const make = Effect.gen(function* () {
     readonly priority: number;
     readonly payload: Schema.Json;
   }): Effect.fn.Return<FeedResult> {
-    const prefix = trackPrefix(input.prKey, input.track);
-    const prev = yield* loadTrackState(input.projectId, input.prKey, input.track);
-    if (prev !== null && prev.state === input.stateSignature) {
-      return {
-        enqueued: false,
-        reason: "deduplicated",
-        dedupeKey: `${prefix}g${prev.gen}:${prev.state}`,
-      };
+    const boundedPayload = boundEventPayload(input.payload, MAX_EVENT_PAYLOAD_CHARS);
+    const outcome = yield* inboxService
+      .enqueueTrackTransitionIfChanged({
+        projectId: input.projectId,
+        kind: "pr_status_changed",
+        sourceType: "system",
+        sourceId: input.prKey,
+        trackPrefix: trackPrefix(input.prKey, input.track),
+        stateSignature: input.stateSignature,
+        priority: input.priority,
+        payload: boundedPayload,
+      })
+      .pipe(
+        Effect.map((result) => ({ ok: true as const, ...result })),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("ProjectHub event feeder failed to enqueue PR transition", {
+                projectId: input.projectId,
+                prKey: input.prKey,
+                track: input.track,
+                cause: Cause.pretty(cause),
+              }).pipe(Effect.as({ ok: false as const })),
+        ),
+      );
+    if (!outcome.ok) {
+      return { enqueued: false, reason: "error" };
     }
-    const nextGen = (prev?.gen ?? 0) + 1;
-    const dedupeKey = `${prefix}g${nextGen}:${input.stateSignature}`;
-    const result = yield* enqueueGuarded({
-      projectId: input.projectId,
-      kind: "pr_status_changed",
-      sourceType: "system",
-      sourceId: input.prKey,
-      dedupeKey,
-      priority: input.priority,
-      payload: input.payload,
-    });
-    if (result.reason !== "error") {
-      setTrackedState(input.projectId, input.prKey, input.track, {
-        gen: nextGen,
-        state: input.stateSignature,
-      });
-    }
-    return result;
+    return outcome.event === null
+      ? { enqueued: false, reason: "deduplicated", dedupeKey: outcome.dedupeKey }
+      : { enqueued: true, reason: "enqueued", dedupeKey: outcome.dedupeKey };
   });
 
   // Internal helper covered by the enclosing feeder operation's span.
   const deriveWebhookDedupeKey = Effect.fnUntraced(function* (
     input: WebhookDeliveryFeedInput,
-    excludedHeader: string | undefined,
+    excludedHeaders: ReadonlySet<string>,
   ): Effect.fn.Return<string> {
     const lowered = new Map<string, string>();
     for (const [name, value] of Object.entries(input.request.headers)) {
       const normalized = name.trim().toLowerCase();
-      if (excludedHeader !== undefined && normalized === excludedHeader) continue;
+      if (excludedHeaders.has(normalized)) continue;
       lowered.set(normalized, value);
     }
     for (const headerName of DELIVERY_ID_HEADERS) {
@@ -861,7 +874,8 @@ const make = Effect.gen(function* () {
       const digest = (yield* sha256(input.relayDeliveryId.trim())).slice(0, 24);
       return `webhook:${input.taskId}:relay:${digest}`;
     }
-    return `webhook:${input.taskId}:delivery:${input.deliveryId}`;
+    const digest = (yield* sha256(input.deliveryId.trim())).slice(0, 24);
+    return `webhook:${input.taskId}:delivery:${digest}`;
   });
 
   const guardFeeder = <A>(
@@ -896,9 +910,6 @@ const make = Effect.gen(function* () {
             return { enqueued: false, reason: "not_enabled" as const };
           }
           const prKey = threadPullRequestKeyOf(input.link);
-          if (input.detail.state === "open") {
-            yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
-          }
           const headSha = input.nextWatch.headSha ?? input.detail.headSha ?? "unknown";
           const fingerprintSource = input.changes.map(changeFingerprintPart).toSorted().join("|");
           const fingerprintHash = (yield* sha256(fingerprintSource)).slice(0, 16);
@@ -912,30 +923,39 @@ const make = Effect.gen(function* () {
               : [],
           );
 
-          return yield* enqueueTrackTransition({
-            projectId: input.projectId,
+          return yield* withPrLock(
+            input.projectId,
             prKey,
-            track: "watch",
-            stateSignature,
-            priority: watchChangesPriority(input.changes),
-            payload: {
-              prKey: truncate(prKey, MAX_LABEL_CHARS),
-              number: input.link.number,
-              repository: truncate(input.link.repository, MAX_LABEL_CHARS),
-              url: sanitizeSafeUrl(input.link.url),
-              title: truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS),
-              state: input.detail.state,
-              headBranch: truncate(input.detail.headBranch, MAX_LABEL_CHARS),
-              baseBranch: truncate(input.detail.baseBranch, MAX_LABEL_CHARS),
-              headSha: input.nextWatch.headSha ?? input.detail.headSha ?? null,
-              isDraft: input.detail.isDraft,
-              mergeability: input.detail.mergeability,
-              rebaseRequired: input.detail.rebaseRequired ?? false,
-              threadId: input.threadId,
-              reviewSignals: [...new Set(reviewStates)],
-              changes: input.changes.map(summarizeWatchChange),
-            },
-          });
+            Effect.gen(function* () {
+              if (input.detail.state === "open") {
+                yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
+              }
+              return yield* enqueueTrackTransition({
+                projectId: input.projectId,
+                prKey,
+                track: "watch",
+                stateSignature,
+                priority: watchChangesPriority(input.changes),
+                payload: {
+                  prKey: truncate(prKey, MAX_LABEL_CHARS),
+                  number: input.link.number,
+                  repository: truncate(input.link.repository, MAX_LABEL_CHARS),
+                  url: sanitizeSafeUrl(input.link.url),
+                  title: truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS),
+                  state: input.detail.state,
+                  headBranch: truncate(input.detail.headBranch, MAX_LABEL_CHARS),
+                  baseBranch: truncate(input.detail.baseBranch, MAX_LABEL_CHARS),
+                  headSha: input.nextWatch.headSha ?? input.detail.headSha ?? null,
+                  isDraft: input.detail.isDraft,
+                  mergeability: input.detail.mergeability,
+                  rebaseRequired: input.detail.rebaseRequired ?? false,
+                  threadId: input.threadId,
+                  reviewSignals: [...new Set(reviewStates)],
+                  changes: input.changes.map(summarizeWatchChange),
+                },
+              });
+            }),
+          );
         }),
       );
     });
@@ -955,30 +975,34 @@ const make = Effect.gen(function* () {
           return { enqueued: false, reason: "not_enabled" as const };
         }
         const prKey = threadPullRequestKeyOf(input.link);
-        return yield* enqueueTrackTransition({
-          projectId: input.projectId,
+        return yield* withPrLock(
+          input.projectId,
           prKey,
-          track: "ended",
-          stateSignature: input.detail.state,
-          priority: input.detail.state === "merged" ? 25 : 35,
-          payload: {
-            prKey: truncate(prKey, MAX_LABEL_CHARS),
-            number: input.link.number,
-            repository: truncate(input.link.repository, MAX_LABEL_CHARS),
-            url: sanitizeSafeUrl(input.link.url),
-            ...(input.detail.title === undefined
-              ? {}
-              : { title: truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS) }),
-            state: input.detail.state,
-            baseBranch: truncate(input.detail.baseBranch, MAX_LABEL_CHARS),
-            mergeCommitSha: input.detail.mergeCommitSha ?? null,
-            mergedBy:
-              input.detail.mergedBy?.login === undefined || input.detail.mergedBy.login === null
-                ? null
-                : truncate(input.detail.mergedBy.login, MAX_LABEL_CHARS),
-            threadId: input.threadId,
-          },
-        });
+          enqueueTrackTransition({
+            projectId: input.projectId,
+            prKey,
+            track: "ended",
+            stateSignature: input.detail.state,
+            priority: input.detail.state === "merged" ? 25 : 35,
+            payload: {
+              prKey: truncate(prKey, MAX_LABEL_CHARS),
+              number: input.link.number,
+              repository: truncate(input.link.repository, MAX_LABEL_CHARS),
+              url: sanitizeSafeUrl(input.link.url),
+              ...(input.detail.title === undefined
+                ? {}
+                : { title: truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS) }),
+              state: input.detail.state,
+              baseBranch: truncate(input.detail.baseBranch, MAX_LABEL_CHARS),
+              mergeCommitSha: input.detail.mergeCommitSha ?? null,
+              mergedBy:
+                input.detail.mergedBy?.login === undefined || input.detail.mergedBy.login === null
+                  ? null
+                  : truncate(input.detail.mergedBy.login, MAX_LABEL_CHARS),
+              threadId: input.threadId,
+            },
+          }),
+        );
       }),
     );
   });
@@ -1015,29 +1039,89 @@ const make = Effect.gen(function* () {
               continue;
             }
             const prKey = threadPullRequestKeyOf(link);
-            // Track re-open so a subsequent close enqueues cleanly instead of being suppressed.
-            yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
+            const openResult = yield* withPrLock(
+              input.projectId,
+              prKey,
+              Effect.gen(function* () {
+                // Persist re-open so a subsequent close enqueues even after restart/cache eviction.
+                yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
 
-            const mergeReady = isSnapshotMergeReady(snapshot);
-            if (link.watch !== undefined) {
-              const reviewState = `${snapshot.reviewDecision ?? "none"}:mergeReady:${mergeReady ? "1" : "0"}`;
-              // Watched PRs already emit checks/conflicts/remarks via PullRequestWatchReactor;
-              // only supplement review approval / changes-requested / merge-ready snapshot transitions.
-              if (
-                !mergeReady &&
-                snapshot.reviewDecision !== "approved" &&
-                snapshot.reviewDecision !== "changes-requested"
-              ) {
-                yield* recordIntermediateTrackState(input.projectId, prKey, "review", reviewState);
-                continue;
-              }
-              results.push(
-                yield* enqueueTrackTransition({
+                const mergeReady = isSnapshotMergeReady(snapshot);
+                if (link.watch !== undefined) {
+                  const reviewState = `${snapshot.reviewDecision ?? "none"}:mergeReady:${mergeReady ? "1" : "0"}`;
+                  // Watched PRs already emit checks/conflicts/remarks via PullRequestWatchReactor;
+                  // only supplement review approval / changes-requested / merge-ready snapshot transitions.
+                  if (
+                    !mergeReady &&
+                    snapshot.reviewDecision !== "approved" &&
+                    snapshot.reviewDecision !== "changes-requested"
+                  ) {
+                    yield* recordIntermediateTrackState(
+                      input.projectId,
+                      prKey,
+                      "review",
+                      reviewState,
+                    );
+                    return null;
+                  }
+                  return yield* enqueueTrackTransition({
+                    projectId: input.projectId,
+                    prKey,
+                    track: "review",
+                    stateSignature: reviewState,
+                    priority: snapshot.reviewDecision === "changes-requested" ? 20 : 25,
+                    payload: {
+                      prKey: truncate(prKey, MAX_LABEL_CHARS),
+                      number: link.number,
+                      repository: truncate(link.repository, MAX_LABEL_CHARS),
+                      url: sanitizeSafeUrl(link.url),
+                      title: truncate(scrubInlineSecrets(snapshot.title), MAX_TITLE_CHARS),
+                      state: snapshot.state,
+                      headBranch: truncate(snapshot.headBranch, MAX_LABEL_CHARS),
+                      baseBranch: truncate(snapshot.baseBranch, MAX_LABEL_CHARS),
+                      isDraft: snapshot.isDraft,
+                      reviewDecision: snapshot.reviewDecision ?? null,
+                      checksState: snapshot.checksState ?? null,
+                      mergeability: snapshot.mergeability ?? "unknown",
+                      rebaseRequired: snapshot.rebaseRequired ?? false,
+                      mergeReady,
+                      threadId: input.threadId,
+                    },
+                  });
+                }
+                const snapshotState = `${snapshot.reviewDecision ?? "none"}:${snapshot.checksState ?? "none"}:${snapshot.mergeability ?? "unknown"}:${snapshot.rebaseRequired ? "1" : "0"}:${snapshot.isDraft ? "1" : "0"}`;
+                const hasActionableSignal =
+                  mergeReady ||
+                  snapshot.reviewDecision === "approved" ||
+                  snapshot.reviewDecision === "changes-requested" ||
+                  snapshot.checksState === "passing" ||
+                  snapshot.checksState === "failing" ||
+                  snapshot.mergeability === "conflicting" ||
+                  snapshot.rebaseRequired === true;
+                if (!hasActionableSignal) {
+                  yield* recordIntermediateTrackState(
+                    input.projectId,
+                    prKey,
+                    "snapshot",
+                    snapshotState,
+                  );
+                  return null;
+                }
+                const priority =
+                  snapshot.checksState === "failing" ||
+                  snapshot.reviewDecision === "changes-requested" ||
+                  snapshot.mergeability === "conflicting" ||
+                  snapshot.rebaseRequired === true
+                    ? 20
+                    : mergeReady || snapshot.reviewDecision === "approved"
+                      ? 25
+                      : 30;
+                return yield* enqueueTrackTransition({
                   projectId: input.projectId,
                   prKey,
-                  track: "review",
-                  stateSignature: reviewState,
-                  priority: snapshot.reviewDecision === "changes-requested" ? 20 : 25,
+                  track: "snapshot",
+                  stateSignature: snapshotState,
+                  priority,
                   payload: {
                     prKey: truncate(prKey, MAX_LABEL_CHARS),
                     number: link.number,
@@ -1055,63 +1139,10 @@ const make = Effect.gen(function* () {
                     mergeReady,
                     threadId: input.threadId,
                   },
-                }),
-              );
-              continue;
-            }
-            const snapshotState = `${snapshot.reviewDecision ?? "none"}:${snapshot.checksState ?? "none"}:${snapshot.mergeability ?? "unknown"}:${snapshot.rebaseRequired ? "1" : "0"}:${snapshot.isDraft ? "1" : "0"}`;
-            const hasActionableSignal =
-              mergeReady ||
-              snapshot.reviewDecision === "approved" ||
-              snapshot.reviewDecision === "changes-requested" ||
-              snapshot.checksState === "passing" ||
-              snapshot.checksState === "failing" ||
-              snapshot.mergeability === "conflicting" ||
-              snapshot.rebaseRequired === true;
-            if (!hasActionableSignal) {
-              yield* recordIntermediateTrackState(
-                input.projectId,
-                prKey,
-                "snapshot",
-                snapshotState,
-              );
-              continue;
-            }
-            const priority =
-              snapshot.checksState === "failing" ||
-              snapshot.reviewDecision === "changes-requested" ||
-              snapshot.mergeability === "conflicting" ||
-              snapshot.rebaseRequired === true
-                ? 20
-                : mergeReady || snapshot.reviewDecision === "approved"
-                  ? 25
-                  : 30;
-            results.push(
-              yield* enqueueTrackTransition({
-                projectId: input.projectId,
-                prKey,
-                track: "snapshot",
-                stateSignature: snapshotState,
-                priority,
-                payload: {
-                  prKey: truncate(prKey, MAX_LABEL_CHARS),
-                  number: link.number,
-                  repository: truncate(link.repository, MAX_LABEL_CHARS),
-                  url: sanitizeSafeUrl(link.url),
-                  title: truncate(scrubInlineSecrets(snapshot.title), MAX_TITLE_CHARS),
-                  state: snapshot.state,
-                  headBranch: truncate(snapshot.headBranch, MAX_LABEL_CHARS),
-                  baseBranch: truncate(snapshot.baseBranch, MAX_LABEL_CHARS),
-                  isDraft: snapshot.isDraft,
-                  reviewDecision: snapshot.reviewDecision ?? null,
-                  checksState: snapshot.checksState ?? null,
-                  mergeability: snapshot.mergeability ?? "unknown",
-                  rebaseRequired: snapshot.rebaseRequired ?? false,
-                  mergeReady,
-                  threadId: input.threadId,
-                },
+                });
               }),
             );
+            if (openResult !== null) results.push(openResult);
           }
           return results;
         }),
@@ -1129,9 +1160,12 @@ const make = Effect.gen(function* () {
         if (!(yield* isHubEnabled(input.projectId))) {
           return { enqueued: false, reason: "not_enabled" as const };
         }
-        const excludedHeader = input.signatureHeaderName?.trim().toLowerCase();
-        const dedupeKey = yield* deriveWebhookDedupeKey(input, excludedHeader);
-        const safeHeaders = sanitizeWebhookHeaders(input.request.headers, excludedHeader);
+        const excludedHeaders = buildExcludedHeaderSet(
+          input.signatureHeaderName,
+          input.excludedHeaderNames,
+        );
+        const dedupeKey = yield* deriveWebhookDedupeKey(input, excludedHeaders);
+        const safeHeaders = sanitizeWebhookHeaders(input.request.headers, excludedHeaders);
         const safePath = sanitizeWebhookPath(input.request.path);
         const parsedBody = parseWebhookBody(input.request);
         const eventType = deriveWebhookEventType(safeHeaders, parsedBody);

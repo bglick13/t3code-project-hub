@@ -46,6 +46,8 @@ export interface PendingWebhookDeliveryMetadata {
   readonly source: "direct" | "relay";
   readonly receivedAt: string;
   readonly relayDeliveryId?: string;
+  readonly signatureVerified?: boolean;
+  readonly signatureHeaderName?: string;
 }
 
 export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhookDedupe")(function* (
@@ -92,6 +94,12 @@ export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhook
           ...(metadata.relayDeliveryId === undefined
             ? {}
             : { relayDeliveryId: metadata.relayDeliveryId }),
+          ...(metadata.signatureVerified === undefined
+            ? {}
+            : { signatureVerified: metadata.signatureVerified }),
+          ...(metadata.signatureHeaderName === undefined
+            ? {}
+            : { signatureHeaderName: metadata.signatureHeaderName }),
         }),
   });
   if (pending.length > 0) {
@@ -141,6 +149,8 @@ const PendingRequestJson = Schema.fromJsonString(
     relayDeliveryId: Schema.optional(Schema.String),
     source: Schema.optional(Schema.Literals(["direct", "relay"])),
     receivedAt: Schema.optional(Schema.String),
+    signatureVerified: Schema.optional(Schema.Boolean),
+    signatureHeaderName: Schema.optional(Schema.String),
   }),
 );
 const encodePendingRequest = Schema.encodeEffect(PendingRequestJson);
