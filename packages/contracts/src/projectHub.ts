@@ -636,6 +636,7 @@ export type ProjectHubBoardPostInput = typeof ProjectHubBoardPostInput.Type;
 
 export const ProjectHubBoardListPostsInput = Schema.Struct({
   projectId: ProjectId,
+  postId: Schema.optional(TrimmedNonEmptyString),
   channelId: Schema.optional(TrimmedNonEmptyString),
   taskId: Schema.optional(TrimmedNonEmptyString),
   limit: Schema.optional(PositiveInt),

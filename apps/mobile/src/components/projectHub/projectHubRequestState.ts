@@ -97,13 +97,32 @@ export function reduceMemorySearchClear<THit>(): MemorySearchState<THit> {
 
 export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
 
+export type ResolveBoardPostResult =
+  | {
+      readonly status: "found";
+      readonly post: ProjectBoardPost;
+      readonly channelPosts: ReadonlyArray<ProjectBoardPost> | null;
+    }
+  | {
+      readonly status: "not_found";
+      readonly post: null;
+      readonly channelPosts: null;
+    }
+  | {
+      readonly status: "error";
+      readonly post: null;
+      readonly channelPosts: null;
+    };
+
 /**
  * Merges live snapshot posts matching the active channel/task scope with paginated history
- * returned from `projectHub.boardListPosts`, deduplicating by id (newest first).
+ * returned from `projectHub.boardListPosts` and an optional deep-linked pinned post,
+ * deduplicating by id (newest first).
  */
 export function resolveScopedBoardPosts(input: {
   readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
   readonly scopedPosts: ReadonlyArray<ProjectBoardPost> | null;
+  readonly pinnedPost?: ProjectBoardPost | null;
   readonly channelId: string | null;
   readonly taskId: string | null;
 }): ReadonlyArray<ProjectBoardPost> {
@@ -113,26 +132,37 @@ export function resolveScopedBoardPosts(input: {
     return true;
   };
 
-  if (input.scopedPosts === null) {
+  const pinned =
+    input.pinnedPost !== undefined && input.pinnedPost !== null && matchesScope(input.pinnedPost)
+      ? input.pinnedPost
+      : null;
+
+  if (input.scopedPosts === null && pinned === null) {
     return input.snapshotPosts.filter(matchesScope);
   }
 
   const byId = new Map<string, ProjectBoardPost>();
-  for (const post of input.scopedPosts) {
-    if (matchesScope(post)) byId.set(post.id, post);
+  if (input.scopedPosts !== null) {
+    for (const post of input.scopedPosts) {
+      if (matchesScope(post)) byId.set(post.id, post);
+    }
   }
   for (const post of input.snapshotPosts) {
     if (matchesScope(post) && !byId.has(post.id)) {
       byId.set(post.id, post);
     }
   }
+  if (pinned !== null && !byId.has(pinned.id)) {
+    byId.set(pinned.id, pinned);
+  }
   return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
 }
 
 /**
  * Locates a deep-linked post by id when it is absent from `snapshot.recentPosts`.
- * Queries project-wide history first (up to `limit`), then scans channels so an older post in a
- * quiet channel can still be located, selected, and scrolled into view.
+ * Tries a direct `postId` lookup first (O(1) on upgraded servers even with >500 newer posts in
+ * the same channel), then falls back to project-wide and per-channel scans for older servers that
+ * ignore or reject `postId` or enforce smaller row caps (e.g. 200).
  */
 export async function resolveBoardPostById(input: {
   readonly postId: string;
@@ -140,41 +170,57 @@ export async function resolveBoardPostById(input: {
   readonly channelIds: ReadonlyArray<string>;
   readonly limit?: number;
   readonly listPosts: (query: {
+    readonly postId?: string;
     readonly channelId?: string;
     readonly limit: number;
   }) => Promise<ReadonlyArray<ProjectBoardPost> | null>;
-}): Promise<{
-  readonly post: ProjectBoardPost | null;
-  readonly channelPosts: ReadonlyArray<ProjectBoardPost> | null;
-}> {
+}): Promise<ResolveBoardPostResult> {
   const inSnapshot = input.snapshotPosts.find((post) => post.id === input.postId) ?? null;
   if (inSnapshot !== null) {
-    return { post: inSnapshot, channelPosts: null };
+    return { status: "found", post: inSnapshot, channelPosts: null };
+  }
+
+  const directPosts = await input.listPosts({ postId: input.postId, limit: 1 });
+  if (directPosts !== null) {
+    const directMatch = directPosts.find((post) => post.id === input.postId) ?? null;
+    if (directMatch !== null) {
+      return { status: "found", post: directMatch, channelPosts: null };
+    }
+    if (directPosts.length === 0) {
+      return { status: "not_found", post: null, channelPosts: null };
+    }
+    // Non-empty result without `input.postId` indicates an older server stripped `postId` and
+    // returned the latest project post instead; fall through to bounded history scans.
   }
 
   const limit = input.limit ?? PROJECT_HUB_BOARD_HISTORY_LIMIT;
+  let anyFallbackSucceeded = false;
+
   const projectPosts = await input.listPosts({ limit });
   if (projectPosts !== null) {
+    anyFallbackSucceeded = true;
     const inProject = projectPosts.find((post) => post.id === input.postId) ?? null;
     if (inProject !== null) {
       return {
+        status: "found",
         post: inProject,
         channelPosts: projectPosts.filter((post) => post.channelId === inProject.channelId),
       };
-    }
-    if (projectPosts.length < limit) {
-      return { post: null, channelPosts: null };
     }
   }
 
   for (const channelId of input.channelIds) {
     const posts = await input.listPosts({ channelId, limit });
     if (posts === null) continue;
+    anyFallbackSucceeded = true;
     const match = posts.find((post) => post.id === input.postId) ?? null;
     if (match !== null) {
-      return { post: match, channelPosts: posts };
+      return { status: "found", post: match, channelPosts: posts };
     }
   }
 
-  return { post: null, channelPosts: null };
+  if (anyFallbackSucceeded) {
+    return { status: "not_found", post: null, channelPosts: null };
+  }
+  return { status: "error", post: null, channelPosts: null };
 }

@@ -6035,5 +6035,7 @@
   "322171b44b30fa04": "Reabrir",
   "dc29cbab270995dc": "Quitar resaltado",
   "7a5d825198a62c86": "Error al buscar en la memoria",
-  "6ed844d6d3a64969": "Evento del sistema"
+  "6ed844d6d3a64969": "Evento del sistema",
+  "2b8668ff126b62e7": "No se pudo encontrar la publicación vinculada.",
+  "2bbc81148f82e4d5": "No se pudo cargar la publicación vinculada."
 }

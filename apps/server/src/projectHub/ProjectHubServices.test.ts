@@ -285,6 +285,36 @@ it.effect("board service: task DAG auto-unblock, atomic claim race, lease expiry
       "Task update 5",
     ]);
 
+    // Direct postId lookup resolves historical posts even when >500 newer posts exist in the same channel.
+    yield* db.sql.withTransaction(
+      Effect.gen(function* () {
+        for (let index = 1; index <= 505; index += 1) {
+          yield* db.sql`
+            INSERT INTO hub_posts (
+              id, project_id, channel_id, task_id, author_kind, author_thread_id,
+              author_label, kind, body, artifact_ids_json, mentions_json, created_at
+            ) VALUES (
+              ${`bulk-post-${index}`}, ${projectId}, ${post.channelId}, ${null}, ${"worker"}, ${null},
+              ${"Worker 3"}, ${"note"}, ${`Bulk update ${index}`}, ${"[]"}, ${"[]"},
+              ${`2026-11-28T00:${String(Math.floor(index / 60)).padStart(2, "0")}:${String(index % 60).padStart(2, "0")}.000Z`}
+            )
+          `;
+        }
+      }),
+    );
+
+    const boundedChannelPosts = yield* board.listPosts(projectId, {
+      channelId: post.channelId,
+      limit: 500,
+    });
+    expect(boundedChannelPosts).toHaveLength(500);
+    expect(boundedChannelPosts.some((item) => item.id === post.id)).toBe(false);
+
+    const directHit = yield* board.listPosts(projectId, { postId: post.id });
+    expect(directHit.map((item) => item.id)).toEqual([post.id]);
+    expect(yield* board.listPosts(projectId, { postId: "non-existent-post" })).toEqual([]);
+    expect(yield* board.listPosts(ProjectId.make("proj-other"), { postId: post.id })).toEqual([]);
+
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("mem-1"))),
 );

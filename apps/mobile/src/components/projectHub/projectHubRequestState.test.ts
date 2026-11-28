@@ -168,6 +168,31 @@ describe("resolveScopedBoardPosts", () => {
 
     expect(resolved.map((post) => post.id)).toEqual(["post-task-1-live", "post-task-1-hist"]);
   });
+
+  it("keeps a pinned deep-linked post visible even when scoped history contains only newer posts", () => {
+    const olderPinned = makePost({
+      id: "post-ancient-1",
+      channelId: "chan-general",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const newerScoped = [
+      makePost({
+        id: "post-new-500",
+        channelId: "chan-general",
+        createdAt: "2026-11-27T16:00:00.000Z",
+      }),
+    ];
+
+    const resolved = resolveScopedBoardPosts({
+      snapshotPosts: [],
+      scopedPosts: newerScoped,
+      pinnedPost: olderPinned,
+      channelId: "chan-general",
+      taskId: null,
+    });
+
+    expect(resolved.map((post) => post.id)).toEqual(["post-new-500", "post-ancient-1"]);
+  });
 });
 
 describe("resolveBoardPostById", () => {
@@ -183,12 +208,47 @@ describe("resolveBoardPostById", () => {
         return [];
       },
     });
+    expect(result.status).toBe("found");
     expect(result.post?.id).toBe("post-live");
     expect(result.post?.channelId).toBe("chan-reviews");
     expect(calls).toBe(0);
   });
 
-  it("queries project-wide history when a postId is absent from the latest 100 snapshot posts", async () => {
+  it("resolves a historical post with >500 newer posts in the same channel via direct postId lookup", async () => {
+    const ancientPost = makePost({
+      id: "post-ancient-550",
+      channelId: "chan-general",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const queries: Array<{
+      readonly postId?: string;
+      readonly channelId?: string;
+      readonly limit: number;
+    }> = [];
+
+    const result = await resolveBoardPostById({
+      postId: "post-ancient-550",
+      snapshotPosts: [makePost({ id: "post-latest", channelId: "chan-general" })],
+      channelIds: ["chan-general", "chan-decisions"],
+      listPosts: async (query) => {
+        queries.push(query);
+        if (query.postId === "post-ancient-550") {
+          return [ancientPost];
+        }
+        // Bounded channel/project queries would only see the newest 500 posts.
+        return [makePost({ id: "post-latest", channelId: "chan-general" })];
+      },
+    });
+
+    expect(queries).toEqual([{ postId: "post-ancient-550", limit: 1 }]);
+    expect(result).toEqual({
+      status: "found",
+      post: ancientPost,
+      channelPosts: null,
+    });
+  });
+
+  it("queries project-wide history when an older server ignores postId and post is outside latest 100 snapshot posts", async () => {
     const olderPost = makePost({
       id: "post-older-142",
       channelId: "chan-decisions",
@@ -199,19 +259,30 @@ describe("resolveBoardPostById", () => {
       channelId: "chan-decisions",
       createdAt: "2026-11-12T08:00:00.000Z",
     });
-    const queries: Array<{ readonly channelId?: string; readonly limit: number }> = [];
+    const latestGeneral = makePost({ id: "post-latest", channelId: "chan-general" });
+    const queries: Array<{
+      readonly postId?: string;
+      readonly channelId?: string;
+      readonly limit: number;
+    }> = [];
 
     const result = await resolveBoardPostById({
       postId: "post-older-142",
-      snapshotPosts: [makePost({ id: "post-latest", channelId: "chan-general" })],
+      snapshotPosts: [latestGeneral],
       channelIds: ["chan-general", "chan-decisions"],
       listPosts: async (query) => {
         queries.push(query);
-        return [makePost({ id: "post-latest", channelId: "chan-general" }), siblingPost, olderPost];
+        // Simulate an older server that strips unknown `postId` and returns newest `limit` rows.
+        const all = [latestGeneral, siblingPost, olderPost];
+        return all.slice(0, query.limit);
       },
     });
 
-    expect(queries).toEqual([{ limit: PROJECT_HUB_BOARD_HISTORY_LIMIT }]);
+    expect(queries).toEqual([
+      { postId: "post-older-142", limit: 1 },
+      { limit: PROJECT_HUB_BOARD_HISTORY_LIMIT },
+    ]);
+    expect(result.status).toBe("found");
     expect(result.post?.id).toBe("post-older-142");
     expect(result.post?.channelId).toBe("chan-decisions");
     expect(result.channelPosts?.map((post) => post.id)).toEqual([
@@ -220,29 +291,38 @@ describe("resolveBoardPostById", () => {
     ]);
   });
 
-  it("falls back to scanning channels when project-wide history is saturated", async () => {
+  it("executes per-channel fallback on a legacy 200-row-cap remote server instead of skipping when posts.length < 500", async () => {
     const quietPost = makePost({
       id: "post-quiet-archive",
       channelId: "chan-decisions",
       createdAt: "2026-10-01T00:00:00.000Z",
     });
-    const queries: Array<{ readonly channelId?: string; readonly limit: number }> = [];
+    const legacyProjectPosts = Array.from({ length: 200 }, (_, index) =>
+      makePost({
+        id: `post-general-${index + 1}`,
+        channelId: "chan-general",
+      }),
+    );
+    const queries: Array<{
+      readonly postId?: string;
+      readonly channelId?: string;
+      readonly limit: number;
+    }> = [];
 
     const result = await resolveBoardPostById({
       postId: "post-quiet-archive",
-      snapshotPosts: [makePost({ id: "post-latest", channelId: "chan-general" })],
+      snapshotPosts: [legacyProjectPosts[0]!],
       channelIds: ["chan-general", "chan-decisions", "chan-reviews"],
-      limit: 2,
+      limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
       listPosts: async (query) => {
         queries.push(query);
+        // Legacy server ignores `postId` and caps all queries at 200 rows.
+        const cap = Math.min(query.limit, 200);
         if (query.channelId === undefined) {
-          return [
-            makePost({ id: "post-general-2", channelId: "chan-general" }),
-            makePost({ id: "post-general-1", channelId: "chan-general" }),
-          ];
+          return legacyProjectPosts.slice(0, cap);
         }
         if (query.channelId === "chan-general") {
-          return [makePost({ id: "post-general-2", channelId: "chan-general" })];
+          return legacyProjectPosts.slice(0, cap);
         }
         if (query.channelId === "chan-decisions") {
           return [quietPost];
@@ -252,12 +332,88 @@ describe("resolveBoardPostById", () => {
     });
 
     expect(queries).toEqual([
-      { limit: 2 },
-      { channelId: "chan-general", limit: 2 },
-      { channelId: "chan-decisions", limit: 2 },
+      { postId: "post-quiet-archive", limit: 1 },
+      { limit: PROJECT_HUB_BOARD_HISTORY_LIMIT },
+      { channelId: "chan-general", limit: PROJECT_HUB_BOARD_HISTORY_LIMIT },
+      { channelId: "chan-decisions", limit: PROJECT_HUB_BOARD_HISTORY_LIMIT },
     ]);
+    expect(result.status).toBe("found");
     expect(result.post?.id).toBe("post-quiet-archive");
     expect(result.channelPosts?.map((post) => post.id)).toEqual(["post-quiet-archive"]);
+  });
+
+  it("falls back cleanly when a strict older server rejects postId with null", async () => {
+    const quietPost = makePost({
+      id: "post-strict-legacy",
+      channelId: "chan-decisions",
+    });
+    const queries: Array<{
+      readonly postId?: string;
+      readonly channelId?: string;
+      readonly limit: number;
+    }> = [];
+
+    const result = await resolveBoardPostById({
+      postId: "post-strict-legacy",
+      snapshotPosts: [],
+      channelIds: ["chan-decisions"],
+      limit: 500,
+      listPosts: async (query) => {
+        queries.push(query);
+        if (query.postId !== undefined) return null;
+        if (query.channelId === "chan-decisions") return [quietPost];
+        return [];
+      },
+    });
+
+    expect(queries).toEqual([
+      { postId: "post-strict-legacy", limit: 1 },
+      { limit: 500 },
+      { channelId: "chan-decisions", limit: 500 },
+    ]);
+    expect(result.status).toBe("found");
+    expect(result.post?.id).toBe("post-strict-legacy");
+  });
+
+  it("returns structured not_found status when a post does not exist on upgraded or legacy servers, and error when all RPCs fail", async () => {
+    const upgradedNotFound = await resolveBoardPostById({
+      postId: "post-deleted",
+      snapshotPosts: [makePost({ id: "post-live" })],
+      channelIds: ["chan-general", "chan-decisions"],
+      listPosts: async (query) => {
+        if (query.postId !== undefined) return [];
+        return [makePost({ id: "post-live" })];
+      },
+    });
+    expect(upgradedNotFound).toEqual({
+      status: "not_found",
+      post: null,
+      channelPosts: null,
+    });
+
+    const legacyNotFound = await resolveBoardPostById({
+      postId: "post-deleted",
+      snapshotPosts: [makePost({ id: "post-live" })],
+      channelIds: ["chan-general", "chan-decisions"],
+      listPosts: async () => [makePost({ id: "post-live" })],
+    });
+    expect(legacyNotFound).toEqual({
+      status: "not_found",
+      post: null,
+      channelPosts: null,
+    });
+
+    const transportError = await resolveBoardPostById({
+      postId: "post-unreachable",
+      snapshotPosts: [],
+      channelIds: ["chan-general"],
+      listPosts: async () => null,
+    });
+    expect(transportError).toEqual({
+      status: "error",
+      post: null,
+      channelPosts: null,
+    });
   });
 });
 
