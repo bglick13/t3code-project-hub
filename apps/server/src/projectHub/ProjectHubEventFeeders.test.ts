@@ -25,6 +25,7 @@ import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
+import type * as SqlError from "effect/sql/SqlError";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
@@ -2361,6 +2362,275 @@ it.effect(
         expect(stableInboxEvents[0]!.dedupeKey).toBe(persistedHubDedupeKey);
         expect(JSON.stringify(stableInboxEvents[0]!.payload)).not.toContain(
           "orig-gh-delivery-id-777",
+        );
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(baseLayer));
+    }),
+);
+
+it.effect(
+  "webhook crash recovery persists hubEventDedupeKey even when Hub transitions disabled -> enabled mid-dispatch",
+  () =>
+    Effect.gen(function* () {
+      const hubLayer = makeTestEnv("webhook-disabled-to-enabled-race");
+      const baseLayer = Layer.mergeAll(SqlitePersistence.layerMemory, hubLayer);
+
+      yield* Effect.gen(function* () {
+        const sql = yield* SqlClient.SqlClient;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const realFeeders = yield* ProjectHubEventFeeders.ProjectHubEventFeeders;
+
+        const projectId = ProjectId.make("proj-webhook-race-enable");
+        yield* hub.enable({
+          projectId,
+          goal: "Keep dedupe identity stable across Hub enable race",
+          createCoordinatorThread: false,
+        });
+        yield* config.updateExisting({ projectId, enabled: false });
+        expect(realFeeders.isEnabledFast(projectId)).toBe(false);
+
+        const observedWebhookFeeds: Array<{
+          readonly input: ProjectHubEventFeeders.WebhookDeliveryFeedInput;
+          readonly result: ProjectHubEventFeeders.FeedResult;
+        }> = [];
+        const feedObserved = yield* Queue.unbounded<ProjectHubEventFeeders.FeedResult>();
+        const spyingFeeders: ProjectHubEventFeeders.ProjectHubEventFeeders["Service"] = {
+          ...realFeeders,
+          onWebhookDelivery: (input) =>
+            realFeeders.onWebhookDelivery(input).pipe(
+              Effect.tap((result) =>
+                Effect.sync(() => {
+                  observedWebhookFeeds.push({ input, result });
+                }).pipe(Effect.andThen(Queue.offer(feedObserved, result))),
+              ),
+            ),
+        };
+
+        let enableHubAfterRequestJsonUpdate = false;
+        const racingSql = new Proxy(sql, {
+          apply(target, thisArg, argArray: [TemplateStringsArray, ...Array<unknown>]) {
+            const statement: unknown = Reflect.apply(target, thisArg, argArray);
+            const queryText = Array.isArray(argArray[0]) ? argArray[0].join("?") : "";
+            if (
+              enableHubAfterRequestJsonUpdate &&
+              queryText.includes("UPDATE scheduled_task_webhook_pending SET request_json =")
+            ) {
+              enableHubAfterRequestJsonUpdate = false;
+              return (statement as Effect.Effect<unknown, SqlError.SqlError>).pipe(
+                Effect.tap(() =>
+                  config.updateExisting({ projectId, enabled: true }).pipe(Effect.orDie),
+                ),
+              );
+            }
+            return statement;
+          },
+        });
+
+        const makeScheduledTaskInstance = (
+          launch: (
+            input: ThreadLaunchService.ThreadLaunchInput,
+          ) => Effect.Effect<{ readonly threadId: ThreadId; readonly resumed: boolean }>,
+          sqlClient: SqlClient.SqlClient = sql,
+        ) =>
+          Layer.fresh(
+            ScheduledTaskService.layer.pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(SqlClient.SqlClient, sqlClient),
+                  NodePlatformCrypto.layer,
+                  NodePlatformCrypto.layerDigest,
+                  NodePlatformCrypto.layerMac,
+                  Layer.fresh(Scheduler.layer),
+                  Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+                    launch: (input) => launch(input) as never,
+                  }),
+                  Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+                    namedProjectsRoot: "/projects",
+                    isScratchProject: () => Effect.succeed(false),
+                  }),
+                  Layer.mock(ThreadManagementService.ThreadManagementService)({
+                    getThreadShell: () => Effect.succeed(null),
+                  }),
+                  Layer.mock(SecretRequests.SecretRequests)({
+                    consume: () =>
+                      Effect.fail(new SecretRequestError({ reason: "ref_unavailable" })),
+                  }),
+                  Layer.succeed(
+                    ScheduledTaskService.ScheduledTaskWebhookOrigin,
+                    Effect.succeed({ relayHookBaseUrl: null }),
+                  ),
+                  ManagedPolicy.layerTest(),
+                  Layer.succeed(ProjectHubEventFeeders.ProjectHubEventFeeders, spyingFeeders),
+                ),
+              ),
+            ),
+          );
+
+        const taskId = ScheduledTaskId.make("scheduled-task:hub-race-enable");
+        const sigSecret = "race-enable-hmac-secret-999";
+        const bodyText = JSON.stringify({ group: "race-1", action: "published" });
+        const bodyBytes = new TextEncoder().encode(bodyText);
+        const crashEntered = yield* Deferred.make<void>();
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+            const { task } = yield* scheduledTasks.upsert(
+              yield* decodeUpsertInput({
+                id: taskId,
+                title: "Hub Enable Race Hook",
+                prompt: "Race prompt {{body.action}}",
+                enabled: true,
+                schedule: {
+                  type: "webhook",
+                  dedupe: {
+                    coalesceKey: "{{body.group}}",
+                    coalesceWindowSeconds: 10,
+                  },
+                },
+                projectId,
+                workspaceStrategy: { type: "root" },
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            );
+            const token = task.webhook!.path.split("/").at(-1)!;
+            const accepted = yield* scheduledTasks.triggerWebhook({
+              hookId: task.id,
+              token,
+              method: "POST",
+              path: `/api/hooks/${task.id}`,
+              query: "",
+              headers: {
+                "content-type": "application/json",
+                "x-github-delivery": "race-gh-delivery-id-888",
+                "x-event-type": "release",
+              },
+              body: bodyBytes,
+              bodyText,
+            });
+            expect(accepted._tag === "accepted" && accepted.outcome).toBe("accepted");
+
+            yield* scheduledTasks.upsert(
+              yield* decodeUpsertInput({
+                id: taskId,
+                title: "Hub Enable Race Hook",
+                prompt: "Race prompt {{body.action}}",
+                enabled: true,
+                schedule: {
+                  type: "webhook",
+                  signature: {
+                    header: "x-other-sig",
+                    encoding: "hex",
+                    prefix: "sha256=",
+                    secret: sigSecret,
+                  },
+                  dedupe: {
+                    coalesceKey: "{{body.group}}",
+                    coalesceWindowSeconds: 10,
+                  },
+                },
+                projectId,
+                workspaceStrategy: { type: "root" },
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            );
+
+            enableHubAfterRequestJsonUpdate = true;
+            yield* TestClock.adjust("15 seconds");
+            yield* Deferred.await(crashEntered);
+            const firstFeed = yield* Queue.take(feedObserved);
+            expect(firstFeed.enqueued).toBe(true);
+            expect(firstFeed.dedupeKey).toMatch(
+              new RegExp(`^webhook:${taskId}:event:[0-9a-f]{24}$`),
+            );
+            expect(enableHubAfterRequestJsonUpdate).toBe(false);
+          }).pipe(
+            Effect.provide(
+              makeScheduledTaskInstance(
+                () => Deferred.succeed(crashEntered, undefined).pipe(Effect.andThen(Effect.never)),
+                racingSql,
+              ),
+            ),
+          ),
+        );
+
+        const runningRows = yield* sql<{ state: string; request_json: string }>`
+          SELECT state, request_json FROM scheduled_task_webhook_pending WHERE task_id = ${taskId}
+        `;
+        expect(runningRows).toHaveLength(1);
+        expect(runningRows[0]?.state).toBe("running");
+        const persistedHubDedupeKey = JSON.parse(runningRows[0]!.request_json).hubEventDedupeKey;
+        expect(persistedHubDedupeKey).toBe(observedWebhookFeeds[0]!.result.dedupeKey);
+        expect(observedWebhookFeeds[0]!.input.dedupeKeyOverride).toBe(persistedHubDedupeKey);
+
+        const recoveredLaunches = yield* Queue.unbounded<ThreadLaunchService.ThreadLaunchInput>();
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+            yield* scheduledTasks.upsert(
+              yield* decodeUpsertInput({
+                id: taskId,
+                title: "Hub Enable Race Hook",
+                prompt: "Race prompt {{body.action}}",
+                enabled: true,
+                schedule: {
+                  type: "webhook",
+                  signature: {
+                    header: "x-github-delivery",
+                    encoding: "hex",
+                    prefix: "sha256=",
+                    secret: sigSecret,
+                  },
+                  dedupe: {
+                    coalesceKey: "{{body.group}}",
+                    coalesceWindowSeconds: 10,
+                  },
+                },
+                projectId,
+                workspaceStrategy: { type: "root" },
+                modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+                runtimeMode: "full-access",
+                interactionMode: "default",
+              }),
+            );
+
+            yield* TestClock.adjust("5 seconds");
+            yield* Queue.take(recoveredLaunches);
+            const recoveredFeed = yield* Queue.take(feedObserved);
+            expect(recoveredFeed).toMatchObject({
+              enqueued: false,
+              reason: "deduplicated",
+              dedupeKey: persistedHubDedupeKey,
+            });
+            expect(observedWebhookFeeds[1]!.input.excludedHeaderNames).toContain(
+              "x-github-delivery",
+            );
+            expect(observedWebhookFeeds[1]!.input.dedupeKeyOverride).toBe(persistedHubDedupeKey);
+          }).pipe(
+            Effect.provide(
+              makeScheduledTaskInstance((input) =>
+                Queue.offer(recoveredLaunches, input).pipe(
+                  Effect.as({ threadId: ThreadId.make("thread-race-recovered-1"), resumed: false }),
+                ),
+              ),
+            ),
+          ),
+        );
+
+        const raceInboxEvents = yield* inbox.listRecent(projectId, 10);
+        expect(raceInboxEvents).toHaveLength(1);
+        expect(raceInboxEvents[0]!.dedupeKey).toBe(persistedHubDedupeKey);
+        expect(JSON.stringify(raceInboxEvents[0]!.payload)).not.toContain(
+          "race-gh-delivery-id-888",
         );
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
