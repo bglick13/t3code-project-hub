@@ -47,6 +47,7 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import { type ProjectHubDomainError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
@@ -107,6 +108,15 @@ export class ProjectHubService extends Context.Service<
     readonly inbox: ProjectInboxService.ProjectInboxService["Service"];
     readonly timers: ProjectTimerService.ProjectTimerService["Service"];
     readonly outbox: ProjectOutboxService.ProjectOutboxService["Service"];
+    readonly transfer: ProjectHubTransferService.ProjectHubTransferService["Service"];
+    readonly exportBundle: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectHubTransferService.ProjectHubTransferBundle, ProjectHubDomainError>;
+    readonly importBundle: (
+      targetProjectId: ProjectId,
+      bundle: unknown,
+      options?: ProjectHubTransferService.ProjectHubImportOptions,
+    ) => Effect.Effect<ProjectHubTransferService.ProjectHubImportSummary, ProjectHubDomainError>;
     readonly writeMemoryAsUser: (input: {
       readonly projectId: ProjectId;
       readonly relPath: string;
@@ -284,6 +294,7 @@ const make = Effect.gen(function* () {
   const timers = yield* ProjectTimerService.ProjectTimerService;
   const outbox = yield* ProjectOutboxService.ProjectOutboxService;
   const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+  const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
 
   // Optional so isolated ProjectHub unit tests run without full Orchestrator V2 layers.
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
@@ -520,6 +531,9 @@ const make = Effect.gen(function* () {
     inbox,
     timers,
     outbox,
+    transfer,
+    exportBundle: transfer.exportProjectHubBundle,
+    importBundle: transfer.importProjectHubBundle,
     writeMemoryAsUser: Effect.fn("ProjectHubService.writeMemoryAsUser")(function* (input) {
       return yield* memory.write({
         ...input,
@@ -612,6 +626,9 @@ export const layerDisabled = Layer.succeed(
     inbox: {} as ProjectInboxService.ProjectInboxService["Service"],
     timers: {} as ProjectTimerService.ProjectTimerService["Service"],
     outbox: {} as ProjectOutboxService.ProjectOutboxService["Service"],
+    transfer: {} as ProjectHubTransferService.ProjectHubTransferService["Service"],
+    exportBundle: disabledFail,
+    importBundle: disabledFail,
     writeMemoryAsUser: disabledFail,
     revertMemoryAsUser: disabledFail,
     readMemory: disabledFail,
