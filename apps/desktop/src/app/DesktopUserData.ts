@@ -40,6 +40,7 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
     readonly isDevelopment: boolean;
     readonly platform: NodeJS.Platform;
     readonly userDataDirOverride?: Option.Option<string> | undefined;
+    readonly personalOverlayUserDataDir?: Option.Option<string> | undefined;
   }) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -54,6 +55,27 @@ export const resolveUserDataPath = Effect.fn("desktop.userData.resolveUserDataPa
       if (resolvedOverride !== undefined) {
         return resolvedOverride;
       }
+    }
+    if (input.personalOverlayUserDataDir && Option.isSome(input.personalOverlayUserDataDir)) {
+      const resolvedBaked = resolvePersonalUserDataDir({
+        appDataDirectory: input.appDataDirectory,
+        override: input.personalOverlayUserDataDir.value,
+        isAbsolute: path.isAbsolute,
+        joinPath: path.join,
+        resolvePath: path.resolve,
+      });
+      if (resolvedBaked !== undefined) {
+        return resolvedBaked;
+      }
+      // Fail closed rather than colliding with Nightly's t3code-v2 profile when a baked personal overlay is invalid.
+      return yield* new DesktopUserDataInitializationError({
+        operation: "inspect",
+        resourcePath: input.personalOverlayUserDataDir.value,
+        category: "InvalidPersonalUserDataDir",
+        cause: new Error(
+          `Invalid baked personal overlay userDataDir "${input.personalOverlayUserDataDir.value}".`,
+        ),
+      });
     }
     const names = input.isDevelopment
       ? { current: "t3code-dev", legacy: "T3 Code (Dev)" }

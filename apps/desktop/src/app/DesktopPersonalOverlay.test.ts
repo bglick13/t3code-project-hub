@@ -2,6 +2,7 @@ import * as NodePath from "@effect/platform-node/NodePath";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, describe, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
@@ -60,6 +61,7 @@ describe("DesktopPersonalOverlay", () => {
               productName: "T3 Project Hub",
               userDataDir: "t3code-project-hub",
               defaultBaseDir: "~/.t3-project-hub",
+              urlScheme: "t3code-hub",
               disableAutoUpdate: true,
             },
           }),
@@ -68,6 +70,7 @@ describe("DesktopPersonalOverlay", () => {
         productName: "T3 Project Hub",
         userDataDir: "t3code-project-hub",
         defaultBaseDir: "~/.t3-project-hub",
+        urlScheme: "t3code-hub",
         disableAutoUpdate: true,
       });
 
@@ -148,6 +151,45 @@ describe("DesktopPersonalOverlay", () => {
         userDataDirOverride: Option.some("../escaped"),
       });
       assert.equal(fallback, path.join(appDataDirectory, "t3code-v2"));
+
+      // When a baked personal overlay profile exists, an invalid runtime env override MUST fall
+      // back to the baked personal overlay profile (never Nightly's t3code-v2).
+      const overlay: DesktopPersonalOverlay = {
+        productName: "T3 Project Hub",
+        userDataDir: "t3code-project-hub",
+        defaultBaseDir: "~/.t3-project-hub",
+        urlScheme: "t3code-hub",
+        disableAutoUpdate: true,
+      };
+      for (const invalidRuntimeOverride of ["../escaped", ".", "./"]) {
+        const envWithBadOverride = yield* makeEnvironment(overlay, {
+          T3CODE_DESKTOP_USER_DATA_DIR: invalidRuntimeOverride,
+        });
+        assert.equal(
+          Option.getOrUndefined(envWithBadOverride.personalOverlayUrlScheme),
+          "t3code-hub",
+        );
+        const resolved = yield* resolveUserDataPath(envWithBadOverride).pipe(
+          Effect.provide(Layer.mergeAll(NodeServices.layer, NodePath.layerPosix)),
+        );
+        assert.equal(
+          resolved,
+          "/Users/alice/Library/Application Support/t3code-project-hub",
+          `expected invalid runtime override "${invalidRuntimeOverride}" to preserve baked profile`,
+        );
+      }
+
+      // If the baked personal overlay userDataDir itself is invalid, fail closed instead of touching t3code-v2.
+      const corruptedBakedExit = yield* Effect.exit(
+        resolveUserDataPath({
+          appDataDirectory,
+          isDevelopment: false,
+          platform: "darwin",
+          userDataDirOverride: Option.some("../escaped"),
+          personalOverlayUserDataDir: Option.some("../corrupted-baked"),
+        }),
+      );
+      assert.equal(Exit.isFailure(corruptedBakedExit), true);
     }).pipe(Effect.scoped, Effect.provide(NodeServices.layer)),
   );
 

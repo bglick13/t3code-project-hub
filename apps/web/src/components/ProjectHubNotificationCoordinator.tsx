@@ -21,6 +21,7 @@ import {
   projectHubOutboxNotificationTag,
   type ProjectHubUrgentDelivery,
 } from "./ProjectHubNotificationCoordinator.logic";
+import { requestProjectHubTabFocus } from "./projectHub/projectHubUtils";
 import { toastManager } from "./ui/toast";
 
 /**
@@ -133,6 +134,11 @@ export function startProjectHubNotifications(
     const projectTitle = resolveProjectTitle(environmentId, projectId);
     const headline = `${projectTitle}: ${alert.title}`;
     const openHubOutbox = () => {
+      requestProjectHubTabFocus(registry, {
+        environmentId,
+        projectId,
+        tab: "overview",
+      });
       void router.navigate({
         to: "/project-hub/$environmentId/$projectId",
         params: { environmentId, projectId },
@@ -233,8 +239,10 @@ export function startProjectHubNotifications(
     const enabled = notificationMode !== "off" || inAppNotificationsEnabled;
     if (!inAppNotificationsEnabled) closeToasts(() => true);
     if (!hasDesktopNotifications(notificationMode)) closeOpenNotifications();
-    const environmentIds = enabled ? registry.get(environmentSummaries.environmentIdsAtom) : [];
-    const activeIds = new Set(environmentIds);
+    const connectedIds = enabled
+      ? registry.get(environmentSummaries.connectedEnvironmentIdsAtom)
+      : [];
+    const activeIds = new Set(connectedIds);
 
     closeToasts((entry) => !activeIds.has(entry.environmentId));
     closeOpenNotifications((entry) => !activeIds.has(entry.environmentId));
@@ -244,7 +252,7 @@ export function startProjectHubNotifications(
       unsubscribe();
       watched.delete(environmentId);
     }
-    for (const environmentId of environmentIds) {
+    for (const environmentId of connectedIds) {
       if (!watched.has(environmentId)) {
         watched.set(environmentId, watchEnvironment(environmentId));
       }
@@ -256,8 +264,8 @@ export function startProjectHubNotifications(
   window.addEventListener("focus", clearOnWindowFocus);
   const unsubscribeRoute = router.subscribe("onResolved", closeActiveHubAlerts);
   const unsubscribeSettings = subscribeClientSettings(syncEnvironments);
-  const unsubscribeEnvironmentIds = registry.subscribe(
-    environmentSummaries.environmentIdsAtom,
+  const unsubscribeConnectedEnvironmentIds = registry.subscribe(
+    environmentSummaries.connectedEnvironmentIdsAtom,
     syncEnvironments,
   );
   syncEnvironments();
@@ -267,7 +275,7 @@ export function startProjectHubNotifications(
     window.removeEventListener("focus", clearOnWindowFocus);
     unsubscribeRoute();
     unsubscribeSettings();
-    unsubscribeEnvironmentIds();
+    unsubscribeConnectedEnvironmentIds();
     for (const unsubscribe of watched.values()) unsubscribe();
     watched.clear();
     closeOpenNotifications();

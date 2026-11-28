@@ -1,3 +1,4 @@
+import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
   EnvironmentId,
@@ -5,7 +6,7 @@ import {
   type ProjectHubSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
-import { Link, useParams, useSearch } from "@tanstack/react-router";
+import { Link, useLocation, useNavigate, useParams, useSearch } from "@tanstack/react-router";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   ArrowLeftIcon,
@@ -55,7 +56,12 @@ import { ProjectHubEmbeddedThread } from "./ProjectHubEmbeddedThread";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
 import { ProjectHubThreadsTab } from "./ProjectHubThreadsTab";
-import { PROJECT_HUB_TABS, type ProjectHubTab } from "./projectHubUtils";
+import {
+  PROJECT_HUB_TABS,
+  projectHubTabFocusRequestAtom,
+  type ProjectHubTab,
+  type ProjectHubTabFocusRequest,
+} from "./projectHubUtils";
 
 function ProjectHubOnboarding({
   environmentId,
@@ -256,13 +262,15 @@ function InspectedWorkerHeader({
   );
 }
 
-function ProjectHubSplitWorkspace({
+export function ProjectHubSplitWorkspace({
   environmentId,
   projectId,
   projectName,
   workspaceRoot,
   snapshot,
   requestedTab,
+  navigationKey,
+  focusRequest,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -270,9 +278,12 @@ function ProjectHubSplitWorkspace({
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedTab?: ProjectHubTab | undefined;
+  readonly navigationKey: string;
+  readonly focusRequest: ProjectHubTabFocusRequest | null;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const navigate = useNavigate({ from: "/project-hub/$environmentId/$projectId" });
   const handleNewThread = useNewThreadHandler();
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake, {
     reportFailure: false,
@@ -281,18 +292,30 @@ function ProjectHubSplitWorkspace({
     reportFailure: false,
   });
 
-  const [syncedRequestedTab, setSyncedRequestedTab] = useState<ProjectHubTab | undefined>(
-    requestedTab,
+  const tabNavigationKey =
+    requestedTab !== undefined ? `${requestedTab}:${navigationKey}` : undefined;
+  const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string | undefined>(
+    tabNavigationKey,
   );
+  const nextFocusSeq = focusRequest?.seq ?? 0;
+  const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
   const [activeTab, setActiveTab] = useState<ProjectHubTab>(requestedTab ?? "threads");
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
     requestedTab ? "workspace" : "coordinator",
   );
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
-  if (syncedRequestedTab !== requestedTab) {
-    setSyncedRequestedTab(requestedTab);
+  if (syncedTabNavigationKey !== tabNavigationKey) {
+    setSyncedTabNavigationKey(tabNavigationKey);
     if (requestedTab !== undefined) {
       setActiveTab(requestedTab);
+      setInspectedThreadId(null);
+      setMobilePane("workspace");
+    }
+  }
+  if (syncedFocusSeq !== nextFocusSeq) {
+    setSyncedFocusSeq(nextFocusSeq);
+    if (focusRequest !== null) {
+      setActiveTab(focusRequest.tab);
       setInspectedThreadId(null);
       setMobilePane("workspace");
     }
@@ -360,10 +383,18 @@ function ProjectHubSplitWorkspace({
     }
   };
 
+  const selectTab = (nextTab: ProjectHubTab) => {
+    setActiveTab(nextTab);
+    void navigate({
+      search: (previous) => ({ ...previous, tab: nextTab }),
+      replace: true,
+    });
+  };
+
   const handleOpenArtifact = (artifactId: string) => {
     setInspectedThreadId(null);
     setRequestedArtifactId(artifactId);
-    setActiveTab("artifacts");
+    selectTab("artifacts");
     setMobilePane("workspace");
   };
 
@@ -522,7 +553,7 @@ function ProjectHubSplitWorkspace({
                 value={[activeTab]}
                 onValueChange={(next) => {
                   const picked = next[0];
-                  if (picked !== undefined) setActiveTab(picked as ProjectHubTab);
+                  if (picked !== undefined) selectTab(picked as ProjectHubTab);
                 }}
                 aria-label={gt("Project Hub sections")}
               >
@@ -566,7 +597,7 @@ function ProjectHubSplitWorkspace({
                 snapshot={snapshot}
                 onSelectThread={handleSelectThread}
                 onOpenArtifact={handleOpenArtifact}
-                onSwitchToOverview={() => setActiveTab("overview")}
+                onSwitchToOverview={() => selectTab("overview")}
               />
             ) : activeTab === "board" ? (
               <ProjectHubBoardTab
@@ -609,8 +640,18 @@ export function ProjectHubPage() {
   const gt = useGT();
   const params = useParams({ from: "/_chat/project-hub/$environmentId/$projectId" });
   const search = useSearch({ from: "/_chat/project-hub/$environmentId/$projectId" });
+  const navigationKey = useLocation({
+    select: (location) => location.state.__TSR_key ?? location.state.key ?? "",
+  });
+  const focusRequest = useAtomValue(projectHubTabFocusRequestAtom);
   const environmentId = EnvironmentId.make(params.environmentId);
   const projectId = ProjectId.make(params.projectId);
+  const matchingFocusRequest =
+    focusRequest !== null &&
+    focusRequest.environmentId === environmentId &&
+    focusRequest.projectId === projectId
+      ? focusRequest
+      : null;
   const project = useProject({ environmentId, projectId });
   const projectName = project?.title ?? projectId;
   const serverConfig = useServerConfigs().get(environmentId);
@@ -641,6 +682,8 @@ export function ProjectHubPage() {
           workspaceRoot={project?.workspaceRoot}
           snapshot={snapshot}
           requestedTab={search.tab}
+          navigationKey={navigationKey}
+          focusRequest={matchingFocusRequest}
         />
       </SidebarInset>
     );

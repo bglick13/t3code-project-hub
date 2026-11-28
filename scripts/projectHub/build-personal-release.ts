@@ -15,6 +15,7 @@ import {
   PERSONAL_COEXIST_APP_ID,
   PERSONAL_COEXIST_DEFAULT_BASE_DIR,
   PERSONAL_COEXIST_PRODUCT_NAME,
+  PERSONAL_COEXIST_URL_SCHEME,
   PERSONAL_COEXIST_USER_DATA_DIR,
 } from "./desktop-packaging-overlay.ts";
 import {
@@ -59,6 +60,7 @@ export interface BuildPersonalReleaseOptions {
   readonly productName?: string | undefined;
   readonly userDataDir?: string | undefined;
   readonly appBaseDir?: string | undefined;
+  readonly urlScheme?: string | undefined;
   readonly disableAutoUpdate?: boolean;
   readonly signing?: DesktopSigningMode;
   readonly buildVersion?: string | undefined;
@@ -117,6 +119,33 @@ const VALID_SIGNING_MODES: ReadonlySet<string> = new Set<DesktopSigningMode>([
 
 const DESKTOP_UPDATER_ENV_VARS = ["T3CODE_DESKTOP_UPDATE_REPOSITORY", "GITHUB_REPOSITORY"] as const;
 
+export const AD_HOC_SCRUBBED_SIGNING_ENV_VARS = [
+  "T3CODE_DESKTOP_SIGNED",
+  "T3CODE_SIGNED_BUILD",
+  "CSC_LINK",
+  "CSC_KEY_PASSWORD",
+  "CSC_NAME",
+  "APPLE_API_KEY",
+  "APPLE_API_KEY_ID",
+  "APPLE_API_ISSUER",
+  "APPLE_ID",
+  "APPLE_APP_SPECIFIC_PASSWORD",
+  "APPLE_TEAM_ID",
+  "T3CODE_APPLE_TEAM_ID",
+  "T3CODE_MACOS_PROVISIONING_PROFILE",
+  "T3CODE_MACOS_PASSKEY_RP_DOMAINS",
+] as const;
+
+const OFFICIAL_ELECTRON_PROFILE_DIRS = [
+  "t3code-v2",
+  "t3code-dev",
+  "t3code",
+  "T3 Code (Alpha)",
+  "T3 Code (Dev)",
+] as const;
+
+const TAG_SEMVER_PATTERN = /^hub-v(\d+\.\d+\.\d+(?:-[0-9A-Za-z-]+(?:\.[0-9A-Za-z-]+)*)?)$/u;
+
 export const DEFAULT_STAGING_BASE_DIR = "/tmp/t3-hub-staging";
 
 const DEFAULT_BUILD_OPTIONS: BuildPersonalReleaseOptions = {
@@ -135,6 +164,7 @@ const DEFAULT_BUILD_OPTIONS: BuildPersonalReleaseOptions = {
   productName: undefined,
   userDataDir: undefined,
   appBaseDir: undefined,
+  urlScheme: undefined,
   disableAutoUpdate: false,
   signing: "ad-hoc",
   buildVersion: undefined,
@@ -163,6 +193,7 @@ export function formatBuildPersonalReleaseHelp(): string {
     "  --product-name <name>      Custom macOS .app display name overlay (e.g. 'T3 Project Hub').",
     "  --user-data-dir <dir>      Custom Electron userData dir name or absolute path (e.g. t3code-project-hub).",
     "  --app-base-dir <path>      Optional baked default base dir for Finder launches (e.g. ~/.t3-project-hub).",
+    "  --url-scheme <scheme>      Custom macOS URL scheme overlay (e.g. t3code-hub; defaulted in --coexist mode).",
     "  --disable-auto-update      Bake disableAutoUpdate=true and omit app-update.yml from the .app bundle.",
     "  --signing <mode>           macOS signing mode: ad-hoc | developer-id (default: ad-hoc).",
     "  --build-version <ver>      Optional semver build version passed to build-desktop-artifact.",
@@ -209,6 +240,7 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
   let productName: string | undefined;
   let userDataDir: string | undefined;
   let appBaseDir: string | undefined;
+  let urlScheme: string | undefined;
   let disableAutoUpdate = false;
   let signing: DesktopSigningMode = "ad-hoc";
   let buildVersion: string | undefined;
@@ -255,6 +287,7 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       arg === "--product-name" ||
       arg === "--user-data-dir" ||
       arg === "--app-base-dir" ||
+      arg === "--url-scheme" ||
       arg === "--signing" ||
       arg === "--build-version" ||
       arg === "--output-dir"
@@ -302,6 +335,8 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
         userDataDir = next.value;
       } else if (arg === "--app-base-dir") {
         appBaseDir = next.value;
+      } else if (arg === "--url-scheme") {
+        urlScheme = next.value;
       } else if (arg === "--build-version") {
         buildVersion = next.value;
       } else {
@@ -330,6 +365,7 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       productName,
       userDataDir,
       appBaseDir,
+      urlScheme,
       disableAutoUpdate,
       signing,
       buildVersion,
@@ -503,6 +539,12 @@ export function evaluateDesktopUpdaterEnv(
   };
 }
 
+export function deriveBuildVersionFromTag(tag: string | undefined): string | undefined {
+  if (!tag) return undefined;
+  const match = TAG_SEMVER_PATTERN.exec(tag.trim());
+  return match?.[1];
+}
+
 export function resolveDesktopOverlaySetEnv(
   options: BuildPersonalReleaseOptions,
 ): Readonly<Record<string, string>> | undefined {
@@ -514,6 +556,8 @@ export function resolveDesktopOverlaySetEnv(
     options.userDataDir?.trim() || (coexist ? PERSONAL_COEXIST_USER_DATA_DIR : undefined);
   const defaultBaseDir =
     options.appBaseDir?.trim() || (coexist ? PERSONAL_COEXIST_DEFAULT_BASE_DIR : undefined);
+  const urlScheme =
+    options.urlScheme?.trim() || (coexist ? PERSONAL_COEXIST_URL_SCHEME : undefined);
   const disableAutoUpdate = options.disableAutoUpdate === true || coexist;
 
   const setEnv: Record<string, string> = {};
@@ -521,6 +565,7 @@ export function resolveDesktopOverlaySetEnv(
   if (productName) setEnv.T3CODE_DESKTOP_PRODUCT_NAME = productName;
   if (userDataDir) setEnv.T3CODE_DESKTOP_USER_DATA_DIR = userDataDir;
   if (defaultBaseDir) setEnv.T3CODE_DESKTOP_DEFAULT_BASE_DIR = defaultBaseDir;
+  if (urlScheme) setEnv.T3CODE_DESKTOP_URL_SCHEME = urlScheme;
   if (disableAutoUpdate) setEnv.T3CODE_DESKTOP_DISABLE_AUTO_UPDATE = "1";
 
   return Object.keys(setEnv).length > 0 ? setEnv : undefined;
@@ -559,11 +604,21 @@ export function planPersonalReleaseCommands(
         }
       }
     }
+    const signing = options.signing ?? "ad-hoc";
+    if (signing === "ad-hoc") {
+      for (const key of AD_HOC_SCRUBBED_SIGNING_ENV_VARS) {
+        if (key in env && env[key] !== undefined) {
+          unsetSet.add(key);
+        }
+      }
+    }
     const unsetEnv = unsetSet.size > 0 ? [...unsetSet] : undefined;
+    const effectiveBuildVersion =
+      options.buildVersion?.trim() || deriveBuildVersionFromTag(options.tag);
     const useDirectArtifactCli =
       options.arch === "universal" ||
-      options.signing === "developer-id" ||
-      Boolean(options.buildVersion?.trim()) ||
+      signing === "developer-id" ||
+      Boolean(effectiveBuildVersion) ||
       Boolean(options.outputDir?.trim());
 
     if (!useDirectArtifactCli && (options.arch === "arm64" || options.arch === "x64")) {
@@ -587,11 +642,11 @@ export function planPersonalReleaseCommands(
       "--arch",
       options.arch,
     ];
-    if (options.signing === "developer-id") {
+    if (signing === "developer-id") {
       args.push("--signed");
     }
-    if (options.buildVersion?.trim()) {
-      args.push("--build-version", options.buildVersion.trim());
+    if (effectiveBuildVersion) {
+      args.push("--build-version", effectiveBuildVersion);
     }
     if (options.outputDir?.trim()) {
       args.push("--output-dir", options.outputDir.trim());
@@ -752,6 +807,129 @@ export const validateStagingBaseDir = Effect.fn("projectHub.validateStagingBaseD
     resolvedPath: canonicalCandidate,
     errors: [],
   } satisfies BaseDirValidationReport;
+});
+
+export const validateReleaseOutputDir = Effect.fn("projectHub.validateReleaseOutputDir")(function* (
+  rawOutputDir: string | undefined,
+  options?: { readonly cwd?: string; readonly homeDir?: string },
+) {
+  if (rawOutputDir === undefined) {
+    return {
+      ok: true,
+      resolvedPath: undefined,
+      errors: [],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const trimmed = rawOutputDir.trim();
+  if (!trimmed || hasControlChar(rawOutputDir)) {
+    return {
+      ok: false,
+      resolvedPath: undefined,
+      errors: ["Invalid --output-dir path: must be non-empty and contain no control characters."],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
+  let expanded = rawOutputDir;
+  if (expanded === "~" || expanded.startsWith("~/") || expanded.startsWith("~\\")) {
+    if (!homeDir) {
+      return {
+        ok: false,
+        resolvedPath: undefined,
+        errors: ["Cannot expand ~ in --output-dir because HOME is unset."],
+      } satisfies BaseDirValidationReport;
+    }
+    expanded = expanded === "~" ? homeDir : path.join(homeDir, expanded.slice(2));
+  } else if (expanded.startsWith("~")) {
+    return {
+      ok: false,
+      resolvedPath: undefined,
+      errors: [`Unsupported tilde user syntax in --output-dir: ${shellQuote(rawOutputDir)}.`],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const cwd = options?.cwd ?? process.cwd();
+  const resolvedCandidate = path.resolve(cwd, expanded);
+  const canonicalCandidate = yield* canonicalizePathWithExistingParent(resolvedCandidate);
+
+  if (!homeDir) {
+    return {
+      ok: true,
+      resolvedPath: canonicalCandidate,
+      errors: [],
+    } satisfies BaseDirValidationReport;
+  }
+
+  const caseInsensitive = platform === "darwin" || platform === "win32";
+  const canonicalLiveHome = yield* canonicalizePathWithExistingParent(path.join(homeDir, ".t3"));
+  const canonicalLiveUserdata = yield* canonicalizePathWithExistingParent(
+    path.join(homeDir, ".t3", "userdata"),
+  );
+  const derivedLiveUserdata = path.join(canonicalLiveHome, "userdata");
+
+  for (const forbidden of [canonicalLiveHome, canonicalLiveUserdata, derivedLiveUserdata]) {
+    if (isSameOrSubpath(canonicalCandidate, forbidden, path, caseInsensitive)) {
+      return {
+        ok: false,
+        resolvedPath: canonicalCandidate,
+        errors: [
+          `Refusing --output-dir ${shellQuote(rawOutputDir)} (resolves to ${canonicalCandidate}): build artifact output directory must never target live ~/.t3, ~/.t3/userdata, or any directory inside them.`,
+        ],
+      } satisfies BaseDirValidationReport;
+    }
+  }
+
+  return {
+    ok: true,
+    resolvedPath: canonicalCandidate,
+    errors: [],
+  } satisfies BaseDirValidationReport;
+});
+
+const validateCoexistUserDataCanonicalPath = Effect.fn(
+  "projectHub.validateCoexistUserDataCanonicalPath",
+)(function* (rawUserDataDir: string, options?: { readonly homeDir?: string }) {
+  const path = yield* Path.Path;
+  const platform = yield* HostProcess.Platform;
+  const env = yield* HostProcess.Environment;
+  const homeDir = options?.homeDir ?? env.HOME ?? env.USERPROFILE;
+  if (!homeDir) return [] as ReadonlyArray<string>;
+
+  const appDataDirectory =
+    platform === "win32"
+      ? (env.APPDATA ?? path.join(homeDir, "AppData", "Roaming"))
+      : platform === "darwin"
+        ? path.join(homeDir, "Library", "Application Support")
+        : (env.XDG_CONFIG_HOME ?? path.join(homeDir, ".config"));
+
+  const trimmed = rawUserDataDir.trim();
+  const expanded =
+    trimmed === "~"
+      ? homeDir
+      : trimmed.startsWith("~/") || trimmed.startsWith("~\\")
+        ? path.join(homeDir, trimmed.slice(2))
+        : trimmed;
+  const candidateResolved = path.isAbsolute(expanded)
+    ? path.resolve(expanded)
+    : path.resolve(appDataDirectory, expanded);
+  const canonicalCandidate = yield* canonicalizePathWithExistingParent(candidateResolved);
+  const caseInsensitive = platform === "darwin" || platform === "win32";
+
+  for (const profileName of OFFICIAL_ELECTRON_PROFILE_DIRS) {
+    const canonicalOfficial = yield* canonicalizePathWithExistingParent(
+      path.join(appDataDirectory, profileName),
+    );
+    if (isSameOrSubpath(canonicalCandidate, canonicalOfficial, path, caseInsensitive)) {
+      return [
+        `Refusing coexistence --user-data-dir ${shellQuote(rawUserDataDir)} (resolves to ${canonicalCandidate}): must not collide with official Electron profile "${profileName}".`,
+      ];
+    }
+  }
+  return [];
 });
 
 export function formatTrademarkReminder(): string {
@@ -947,17 +1125,36 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     warnings.push(...updaterReport.warnings);
   }
 
+  if (options.outputDir !== undefined) {
+    const outputDirReport = yield* validateReleaseOutputDir(options.outputDir, {
+      cwd: repoRoot,
+      ...(overrides?.homeDir ? { homeDir: overrides.homeDir } : {}),
+    });
+    errors.push(...outputDirReport.errors);
+  }
+
   if (options.target === "desktop-dmg") {
     const resolvedOverlayEnv = resolveDesktopOverlaySetEnv(options);
+    const effectiveHomeDir = overrides?.homeDir ?? baseEnv.HOME ?? baseEnv.USERPROFILE;
     const overlayReport = evaluatePersonalDesktopOverlay({
       appId: resolvedOverlayEnv?.T3CODE_DESKTOP_APP_ID,
       productName: resolvedOverlayEnv?.T3CODE_DESKTOP_PRODUCT_NAME,
       userDataDir: resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR,
       defaultBaseDir: resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR,
+      urlScheme: resolvedOverlayEnv?.T3CODE_DESKTOP_URL_SCHEME,
       coexist: options.coexist === true,
+      homeDir: effectiveHomeDir,
     });
     errors.push(...overlayReport.errors);
     warnings.push(...overlayReport.warnings);
+
+    if (options.coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR && overlayReport.ok) {
+      const canonicalUserDataErrors = yield* validateCoexistUserDataCanonicalPath(
+        resolvedOverlayEnv.T3CODE_DESKTOP_USER_DATA_DIR,
+        overrides?.homeDir ? { homeDir: overrides.homeDir } : undefined,
+      );
+      errors.push(...canonicalUserDataErrors);
+    }
 
     if (options.coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR) {
       const appBaseDirReport = yield* validateStagingBaseDir(
@@ -1049,10 +1246,16 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     yield* Console.log(`\n> ${formatPlannedCommand(step)}`);
     const [command, commandArgs] =
       step.command === "vp" ? vitePlusCommand(step.args, platform) : [step.command, [...step.args]];
+    const extraUnset = [
+      ...(step.unsetEnv ?? []),
+      ...(options.target === "desktop-dmg" && (options.signing ?? "ad-hoc") === "ad-hoc"
+        ? AD_HOC_SCRUBBED_SIGNING_ENV_VARS
+        : []),
+    ];
     const env =
-      step.unsetEnv || step.setEnv
+      extraUnset.length > 0 || step.setEnv
         ? {
-            ...buildSanitizedCheckEnv(baseEnv, step.unsetEnv ?? []),
+            ...buildSanitizedCheckEnv(baseEnv, extraUnset),
             ...step.setEnv,
           }
         : undefined;

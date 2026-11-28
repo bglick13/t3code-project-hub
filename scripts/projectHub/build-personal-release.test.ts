@@ -5,6 +5,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 
 import {
+  deriveBuildVersionFromTag,
   evaluateConnectEnv,
   evaluateDesktopUpdaterEnv,
   formatDevboxStatePreservationGuide,
@@ -17,6 +18,7 @@ import {
   runBuildPersonalRelease,
   validatePersonalReleaseTag,
   validatePersonalReleaseTagWithGit,
+  validateReleaseOutputDir,
   validateStagingBaseDir,
 } from "./build-personal-release.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
@@ -541,11 +543,74 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
           assert.match(cmd, /'T3CODE_DESKTOP_PRODUCT_NAME=T3 Project Hub'/);
           assert.match(cmd, /T3CODE_DESKTOP_USER_DATA_DIR=t3code-project-hub/);
           assert.match(cmd, /'T3CODE_DESKTOP_DEFAULT_BASE_DIR=~\/\.t3-project-hub'/);
+          assert.match(cmd, /T3CODE_DESKTOP_URL_SCHEME=t3code-hub/);
           assert.match(cmd, /T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=1/);
           assert.match(cmd, /--signed/);
           assert.match(cmd, /--build-version 0\.1\.13-hub\.1/);
           assert.match(cmd, /--output-dir \/tmp\/hub-release/);
         }
+
+        // Ad-hoc mode scrubs inherited signing env vars and derives --build-version from hub-v* tags.
+        assert.equal(deriveBuildVersionFromTag("hub-v2.0.0"), "2.0.0");
+        assert.equal(deriveBuildVersionFromTag("hub-v2.0.0-rc.1"), "2.0.0-rc.1");
+        assert.equal(deriveBuildVersionFromTag("hub-snapshot"), undefined);
+        const adHocTagParsed = parseBuildPersonalReleaseArgs([
+          "--target",
+          "desktop-dmg",
+          "--arch",
+          "arm64",
+          "--coexist",
+          "--signing",
+          "ad-hoc",
+          "--tag",
+          "hub-v2.0.0",
+        ]);
+        assert.equal(adHocTagParsed.kind, "options");
+        if (adHocTagParsed.kind === "options") {
+          const plannedAdHoc = planPersonalReleaseCommands(adHocTagParsed.options, {
+            T3CODE_DESKTOP_SIGNED: "true",
+            T3CODE_SIGNED_BUILD: "1",
+            CSC_LINK: "file:///cert.p12",
+            CSC_KEY_PASSWORD: "secret",
+            APPLE_API_KEY: "key",
+          });
+          assert.equal(plannedAdHoc.length, 1);
+          const step = plannedAdHoc[0]!;
+          assert.ok(step.unsetEnv?.includes("T3CODE_DESKTOP_SIGNED"));
+          assert.ok(step.unsetEnv?.includes("T3CODE_SIGNED_BUILD"));
+          assert.ok(step.unsetEnv?.includes("CSC_LINK"));
+          assert.ok(step.unsetEnv?.includes("CSC_KEY_PASSWORD"));
+          assert.ok(step.unsetEnv?.includes("APPLE_API_KEY"));
+          assert.ok(!step.args.includes("--signed"));
+          const versionIdx = step.args.indexOf("--build-version");
+          assert.notEqual(versionIdx, -1);
+          assert.equal(step.args[versionIdx + 1], "2.0.0");
+        }
+
+        // --output-dir rejects live ~/.t3, ~/.t3/userdata, and symlinks pointing into live state.
+        const outputSymlinkToLive = path.join(sandbox, "output-link-to-live");
+        yield* fs.symlink(path.join(fakeHome, ".t3"), outputSymlinkToLive);
+        for (const forbiddenOut of [
+          "~/.t3",
+          "~/.t3/userdata",
+          "~/.t3/release",
+          path.join(fakeHome, ".t3"),
+          path.join(fakeHome, ".t3", "userdata"),
+          outputSymlinkToLive,
+          path.join(outputSymlinkToLive, "nested"),
+        ]) {
+          const report = yield* validateReleaseOutputDir(forbiddenOut, {
+            cwd: sandbox,
+            homeDir: fakeHome,
+          });
+          assert.equal(report.ok, false, `expected --output-dir ${forbiddenOut} to be rejected`);
+          assert.match(report.errors[0]!, /must never target live/);
+        }
+        const safeOut = yield* validateReleaseOutputDir(path.join(sandbox, "release-out"), {
+          cwd: sandbox,
+          homeDir: fakeHome,
+        });
+        assert.equal(safeOut.ok, true);
 
         assert.equal(parseBuildPersonalReleaseArgs(["--signing", "bogus"]).kind, "error");
 
@@ -587,26 +652,39 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         );
         assert.equal(liveAppBaseRejected, false);
 
-        // Coexistence build reusing upstream userData dir "t3code-v2" MUST fail preflight
-        const collidingUserDataRejected = yield* runBuildPersonalRelease(
-          {
-            target: "desktop-dmg",
-            tag: "hub-v1.0.0",
-            arch: "arm64",
-            baseDir: path.join(sandbox, "staging"),
-            forkRemote: "fork",
-            upstreamRemote: "origin",
-            dryRun: true,
-            allowDirty: true,
-            allowUpstreamUpdater: false,
-            skipConnectEnv: true,
-            coexist: true,
-            userDataDir: "t3code-v2",
-          },
-          repoDir,
-          { homeDir: fakeHome },
-        );
-        assert.equal(collidingUserDataRejected, false);
+        // Coexistence build reusing upstream userData dir aliases or official appId/urlScheme MUST fail preflight
+        for (const badOverride of [
+          { userDataDir: "t3code-v2" },
+          { userDataDir: "./t3code-v2" },
+          { userDataDir: path.join(fakeHome, "Library", "Application Support", "t3code-v2") },
+          { appId: "com.t3tools.t3code.nightly" },
+          { urlScheme: "t3code" },
+          { outputDir: "~/.t3/userdata" },
+        ]) {
+          const rejected = yield* runBuildPersonalRelease(
+            {
+              target: "desktop-dmg",
+              tag: "hub-v1.0.0",
+              arch: "arm64",
+              baseDir: path.join(sandbox, "staging"),
+              forkRemote: "fork",
+              upstreamRemote: "origin",
+              dryRun: true,
+              allowDirty: true,
+              allowUpstreamUpdater: false,
+              skipConnectEnv: true,
+              coexist: true,
+              ...badOverride,
+            },
+            repoDir,
+            { homeDir: fakeHome },
+          );
+          assert.equal(
+            rejected,
+            false,
+            `expected ${JSON.stringify(badOverride)} to fail preflight`,
+          );
+        }
       }),
   );
 });

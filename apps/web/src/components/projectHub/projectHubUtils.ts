@@ -4,10 +4,11 @@ import type {
   ProjectBoardTaskStatus,
   ProjectHubSummary,
   ProjectHubTimerSchedule,
+  ProjectId,
   ProjectInboxEventStatus,
   ProjectOutboxLevel,
 } from "@t3tools/contracts";
-import { AsyncResult, Atom } from "effect/reactivity";
+import { AsyncResult, Atom, type AtomRegistry } from "effect/reactivity";
 import { msg } from "gt-react";
 
 import { m, type MessageResolver } from "../../i18n/messages";
@@ -27,6 +28,36 @@ export function parseProjectHubTab(raw: unknown): ProjectHubTab | undefined {
   return typeof raw === "string" && PROJECT_HUB_TAB_SET.has(raw)
     ? (raw as ProjectHubTab)
     : undefined;
+}
+
+export interface ProjectHubTabFocusRequest {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly tab: ProjectHubTab;
+  readonly seq: number;
+}
+
+export const projectHubTabFocusRequestAtom = Atom.make<ProjectHubTabFocusRequest | null>(null).pipe(
+  Atom.withLabel("web-project-hub:tab-focus-request"),
+);
+
+export function requestProjectHubTabFocus(
+  registry: AtomRegistry.AtomRegistry,
+  target: {
+    readonly environmentId: EnvironmentId;
+    readonly projectId: ProjectId;
+    readonly tab: ProjectHubTab;
+  },
+): ProjectHubTabFocusRequest {
+  const previous = registry.get(projectHubTabFocusRequestAtom);
+  const next: ProjectHubTabFocusRequest = {
+    environmentId: target.environmentId,
+    projectId: target.projectId,
+    tab: target.tab,
+    seq: (previous?.seq ?? 0) + 1,
+  };
+  registry.set(projectHubTabFocusRequestAtom, next);
+  return next;
 }
 
 export const PROJECT_HUB_TABS: ReadonlyArray<{
