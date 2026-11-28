@@ -57,6 +57,16 @@ export interface InterruptedWorkerDelivery {
   readonly postId: string;
 }
 
+export interface EnqueueInboxEventInput {
+  readonly projectId: ProjectId;
+  readonly kind: ProjectInboxEventKind;
+  readonly sourceType: ProjectInboxEventSourceType;
+  readonly sourceId?: string | null;
+  readonly dedupeKey?: string | null;
+  readonly priority?: number;
+  readonly payload: Schema.Json;
+}
+
 interface InboxRow {
   readonly id: string;
   readonly project_id: string;
@@ -105,15 +115,9 @@ export class ProjectInboxService extends Context.Service<
   ProjectInboxService,
   {
     readonly enqueued: Stream.Stream<InboxEnqueuedSignal>;
-    readonly enqueue: (input: {
-      readonly projectId: ProjectId;
-      readonly kind: ProjectInboxEventKind;
-      readonly sourceType: ProjectInboxEventSourceType;
-      readonly sourceId?: string | null;
-      readonly dedupeKey?: string | null;
-      readonly priority?: number;
-      readonly payload: Schema.Json;
-    }) => Effect.Effect<ProjectInboxEvent, ProjectHubStorageError>;
+    readonly enqueue: (
+      input: EnqueueInboxEventInput,
+    ) => Effect.Effect<ProjectInboxEvent, ProjectHubStorageError>;
     readonly enqueueIfUnseen: (input: {
       readonly projectId: ProjectId;
       readonly kind: ProjectInboxEventKind;
@@ -192,7 +196,27 @@ export class ProjectInboxService extends Context.Service<
       readonly projectId: ProjectId;
       readonly workerThreadId: ThreadId;
       readonly postId: string;
-    }) => Effect.Effect<void, ProjectHubStorageError>;
+      readonly staleWorkerThreadIds?: ReadonlyArray<ThreadId>;
+      readonly coordinatorEvent?: Omit<EnqueueInboxEventInput, "projectId">;
+    }) => Effect.Effect<
+      {
+        readonly coordinatorEvent: ProjectInboxEvent | null;
+        readonly enqueuedCoordinatorEvent: boolean;
+      },
+      ProjectHubStorageError
+    >;
+    readonly transitionWorkerDeliveryToCoordinatorFallback: (input: {
+      readonly projectId: ProjectId;
+      readonly postId: string;
+      readonly workerThreadIds: ReadonlyArray<ThreadId>;
+      readonly fallbackEvent: Omit<EnqueueInboxEventInput, "projectId">;
+    }) => Effect.Effect<
+      {
+        readonly event: ProjectInboxEvent;
+        readonly enqueued: boolean;
+      },
+      ProjectHubStorageError
+    >;
     readonly releaseWorkerDelivery: (input: {
       readonly projectId: ProjectId;
       readonly workerThreadId: ThreadId;
@@ -207,67 +231,86 @@ const make = Effect.gen(function* () {
   const enqueuedPubSub = yield* PubSub.unbounded<InboxEnqueuedSignal>();
   const nextUuid = yield* makeUuidGenerator;
 
-  const enqueue: ProjectInboxService["Service"]["enqueue"] = Effect.fn(
-    "ProjectInboxService.enqueue",
-  )(function* (input) {
+  const enqueueWithinTx = Effect.fn("ProjectInboxService.enqueueWithinTx")(function* (
+    input: EnqueueInboxEventInput & { readonly dedupeAcrossAllStatuses?: boolean },
+    now: string,
+    newId: string,
+  ) {
     const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));
     const dedupeKey = input.dedupeKey ?? null;
     const sourceId = input.sourceId ?? null;
     const payloadJson = encodeJson(input.payload);
+
+    if (dedupeKey !== null) {
+      const existing = input.dedupeAcrossAllStatuses
+        ? yield* db.sql<InboxRow>`
+            SELECT * FROM hub_inbox_events
+            WHERE project_id = ${input.projectId}
+              AND dedupe_key = ${dedupeKey}
+              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+              AND status IN ('pending', 'processing', 'completed')
+            ORDER BY CASE status WHEN 'pending' THEN 0 WHEN 'processing' THEN 1 ELSE 2 END, created_at DESC
+            LIMIT 1
+          `
+        : yield* db.sql<InboxRow>`
+            SELECT * FROM hub_inbox_events
+            WHERE project_id = ${input.projectId}
+              AND dedupe_key = ${dedupeKey}
+              AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != ${WORKER_DELIVERY_MARKER_BATCH_ID})
+              AND status = 'pending'
+            LIMIT 1
+          `;
+      if (existing[0] !== undefined) {
+        if (existing[0].status !== "pending") {
+          return { row: existing[0], shouldNotify: false };
+        }
+        const nextPriority = Math.min(Number(existing[0].priority), priority);
+        const updated = yield* db.sql<InboxRow>`
+          UPDATE hub_inbox_events
+          SET payload_json = ${payloadJson}, priority = ${nextPriority}
+          WHERE id = ${existing[0].id}
+          RETURNING *
+        `;
+        return { row: updated[0]!, shouldNotify: true };
+      }
+    }
+    const inserted = yield* db.sql<InboxRow>`
+      INSERT INTO hub_inbox_events (
+        id,
+        project_id,
+        kind,
+        source_type,
+        source_id,
+        dedupe_key,
+        priority,
+        payload_json,
+        status,
+        created_at
+      ) VALUES (
+        ${newId},
+        ${input.projectId},
+        ${input.kind},
+        ${input.sourceType},
+        ${sourceId},
+        ${dedupeKey},
+        ${priority},
+        ${payloadJson},
+        'pending',
+        ${now}
+      )
+      RETURNING *
+    `;
+    return { row: inserted[0]!, shouldNotify: true };
+  });
+
+  const enqueue: ProjectInboxService["Service"]["enqueue"] = Effect.fn(
+    "ProjectInboxService.enqueue",
+  )(function* (input) {
     const now = yield* nowIso;
     const newId = yield* nextUuid();
 
-    const row = yield* db.sql
-      .withTransaction(
-        Effect.gen(function* () {
-          if (dedupeKey !== null) {
-            const existing = yield* db.sql<InboxRow>`
-              SELECT * FROM hub_inbox_events
-              WHERE project_id = ${input.projectId}
-                AND dedupe_key = ${dedupeKey}
-                AND status = 'pending'
-              LIMIT 1
-            `;
-            if (existing[0] !== undefined) {
-              const nextPriority = Math.min(Number(existing[0].priority), priority);
-              const updated = yield* db.sql<InboxRow>`
-                UPDATE hub_inbox_events
-                SET payload_json = ${payloadJson}, priority = ${nextPriority}
-                WHERE id = ${existing[0].id}
-                RETURNING *
-              `;
-              return updated[0]!;
-            }
-          }
-          const inserted = yield* db.sql<InboxRow>`
-            INSERT INTO hub_inbox_events (
-              id,
-              project_id,
-              kind,
-              source_type,
-              source_id,
-              dedupe_key,
-              priority,
-              payload_json,
-              status,
-              created_at
-            ) VALUES (
-              ${newId},
-              ${input.projectId},
-              ${input.kind},
-              ${input.sourceType},
-              ${sourceId},
-              ${dedupeKey},
-              ${priority},
-              ${payloadJson},
-              'pending',
-              ${now}
-            )
-            RETURNING *
-          `;
-          return inserted[0]!;
-        }),
-      )
+    const { row } = yield* db.sql
+      .withTransaction(enqueueWithinTx(input, now, newId))
       .pipe(
         Effect.mapError(
           (cause) => new ProjectHubStorageError({ operation: "inbox.enqueue", cause }),
@@ -861,19 +904,130 @@ const make = Effect.gen(function* () {
     Effect.fn("ProjectInboxService.completeWorkerDelivery")(function* (input) {
       const markerId = workerDeliveryMarkerId(input.projectId, input.workerThreadId, input.postId);
       const now = yield* nowIso;
-      yield* db.sql`
-        UPDATE hub_inbox_events
-        SET status = 'completed', processed_at = ${now}
-        WHERE id = ${markerId}
-          AND project_id = ${input.projectId}
-          AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
-      `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "inbox.completeWorkerDelivery", cause }),
-        ),
+      const newEventId = input.coordinatorEvent !== undefined ? yield* nextUuid() : null;
+      const staleWorkerThreadIds = Array.from(
+        new Set((input.staleWorkerThreadIds ?? []).filter((id) => id !== input.workerThreadId)),
       );
+
+      const outcome = yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET status = 'completed', processed_at = ${now}
+              WHERE id = ${markerId}
+                AND project_id = ${input.projectId}
+                AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+            `;
+            for (const staleWorkerThreadId of staleWorkerThreadIds) {
+              const staleMarkerId = workerDeliveryMarkerId(
+                input.projectId,
+                staleWorkerThreadId,
+                input.postId,
+              );
+              yield* db.sql`
+                DELETE FROM hub_inbox_events
+                WHERE id = ${staleMarkerId}
+                  AND project_id = ${input.projectId}
+                  AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+                  AND status = 'processing'
+              `;
+            }
+            if (input.coordinatorEvent === undefined) {
+              return { row: null as InboxRow | null, shouldNotify: false };
+            }
+            return yield* enqueueWithinTx(
+              {
+                ...input.coordinatorEvent,
+                projectId: input.projectId,
+                dedupeAcrossAllStatuses: true,
+              },
+              now,
+              newEventId!,
+            );
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "inbox.completeWorkerDelivery", cause }),
+          ),
+        );
+
+      const decoded = outcome.row === null ? null : decodeRow(outcome.row);
+      if (decoded !== null && outcome.shouldNotify) {
+        yield* PubSub.publish(enqueuedPubSub, {
+          projectId: input.projectId,
+          priority: decoded.priority,
+        });
+        yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
+      }
+      return {
+        coordinatorEvent: decoded,
+        enqueuedCoordinatorEvent: outcome.shouldNotify,
+      };
     });
+
+  const transitionWorkerDeliveryToCoordinatorFallback: ProjectInboxService["Service"]["transitionWorkerDeliveryToCoordinatorFallback"] =
+    Effect.fn("ProjectInboxService.transitionWorkerDeliveryToCoordinatorFallback")(
+      function* (input) {
+        const now = yield* nowIso;
+        const newEventId = yield* nextUuid();
+        const workerThreadIds = Array.from(new Set(input.workerThreadIds));
+
+        const outcome = yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const enqueued = yield* enqueueWithinTx(
+                {
+                  ...input.fallbackEvent,
+                  projectId: input.projectId,
+                  dedupeAcrossAllStatuses: true,
+                },
+                now,
+                newEventId,
+              );
+              for (const workerThreadId of workerThreadIds) {
+                const markerId = workerDeliveryMarkerId(
+                  input.projectId,
+                  workerThreadId,
+                  input.postId,
+                );
+                yield* db.sql`
+                  DELETE FROM hub_inbox_events
+                  WHERE id = ${markerId}
+                    AND project_id = ${input.projectId}
+                    AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+                    AND status = 'processing'
+                `;
+              }
+              return enqueued;
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({
+                  operation: "inbox.transitionWorkerDeliveryToCoordinatorFallback",
+                  cause,
+                }),
+            ),
+          );
+
+        const decoded = decodeRow(outcome.row);
+        if (outcome.shouldNotify) {
+          yield* PubSub.publish(enqueuedPubSub, {
+            projectId: input.projectId,
+            priority: decoded.priority,
+          });
+          yield* configService.notifyChange({ projectId: input.projectId, area: "inbox" });
+        }
+        return {
+          event: decoded,
+          enqueued: outcome.shouldNotify,
+        };
+      },
+    );
 
   const releaseWorkerDelivery: ProjectInboxService["Service"]["releaseWorkerDelivery"] = Effect.fn(
     "ProjectInboxService.releaseWorkerDelivery",
@@ -908,6 +1062,7 @@ const make = Effect.gen(function* () {
     listInterruptedWorkerDeliveries,
     tryClaimWorkerDelivery,
     completeWorkerDelivery,
+    transitionWorkerDeliveryToCoordinatorFallback,
     releaseWorkerDelivery,
   });
 });
