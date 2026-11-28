@@ -3,6 +3,7 @@ import {
   isOrchestrationV2WorkActive,
   MessageId,
   type OrchestrationV2Notification,
+  type ProjectId,
   type PullRequestActivity,
   type PullRequestComment,
   type PullRequestDetail,
@@ -251,6 +252,28 @@ export const make = Effect.gen(function* () {
   const projectHubFeeders = yield* Effect.serviceOption(
     ProjectHubEventFeeders.ProjectHubEventFeeders,
   );
+  const feedProjectHub = (
+    projectId: ProjectId,
+    run: (
+      feeders: ProjectHubEventFeeders.ProjectHubEventFeeders["Service"],
+    ) => Effect.Effect<unknown>,
+  ) => {
+    if (Option.isNone(projectHubFeeders)) return Effect.void;
+    return Effect.sync(() => projectHubFeeders.value.isEnabledFast(projectId)).pipe(
+      Effect.flatMap((enabled) =>
+        enabled
+          ? run(projectHubFeeders.value).pipe(
+              Effect.catchCause(
+                logFailure("project hub pull request feeder failed", { projectId }),
+              ),
+              Effect.forkDetach,
+              Effect.asVoid,
+            )
+          : Effect.void,
+      ),
+      Effect.catchCause(logFailure("project hub pull request feeder failed", { projectId })),
+    );
+  };
   const random = yield* SecureRandom.SecureRandom;
   const bootedAt = yield* Clock.currentTimeMillis;
   const lives = new Map<string, WatchLife>();
@@ -580,14 +603,18 @@ export const make = Effect.gen(function* () {
           reason,
         });
     if (Option.isNone(projectHubFeeders)) return effect;
-    return projectHubFeeders.value
-      .onPullRequestEnded({
-        projectId: target.thread.projectId,
-        threadId: target.thread.id,
-        link: target.link,
-        detail,
-      })
-      .pipe(Effect.andThen(effect));
+    return effect.pipe(
+      Effect.tap(() =>
+        feedProjectHub(target.thread.projectId, (feeders) =>
+          feeders.onPullRequestEnded({
+            projectId: target.thread.projectId,
+            threadId: target.thread.id,
+            link: target.link,
+            detail,
+          }),
+        ),
+      ),
+    );
   };
 
   // A merged snapshot still gets one read, so the wake can name the merge commit.
@@ -786,16 +813,20 @@ export const make = Effect.gen(function* () {
             : { groupKey: group.key, target, next: report.next, wake },
         );
         if (Option.isNone(projectHubFeeders)) return heldWake;
-        return projectHubFeeders.value
-          .onPullRequestWatchTransition({
-            projectId: target.thread.projectId,
-            threadId: target.thread.id,
-            link: target.link,
-            detail,
-            changes: report.changes,
-            nextWatch: report.next,
-          })
-          .pipe(Effect.andThen(heldWake));
+        return heldWake.pipe(
+          Effect.tap(() =>
+            feedProjectHub(target.thread.projectId, (feeders) =>
+              feeders.onPullRequestWatchTransition({
+                projectId: target.thread.projectId,
+                threadId: target.thread.id,
+                link: target.link,
+                detail,
+                changes: report.changes,
+                nextWatch: report.next,
+              }),
+            ),
+          ),
+        );
       }
       return watchesEqual(report.next, target.watch) ? Effect.void : record(target, report.next);
     });

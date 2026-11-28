@@ -42,6 +42,12 @@ const claimReplayKey = Effect.fn(function* (
     VALUES (${taskId}, ${replayKey}, ${deliveryId}, ${now + 7 * 24 * 60 * 60 * 1000})`;
 });
 
+export interface PendingWebhookDeliveryMetadata {
+  readonly source: "direct" | "relay";
+  readonly receivedAt: string;
+  readonly relayDeliveryId?: string;
+}
+
 export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhookDedupe")(function* (
   task: ScheduledTask,
   request: WebhookRequest,
@@ -51,6 +57,7 @@ export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhook
   reserveCoalescedLog: Effect.Effect<boolean>,
   checkCapacity: Effect.Effect<void, "queue_full" | ScheduledTaskError>,
   replaceDeliveryRequest: (ownerId: string) => Effect.Effect<void, ScheduledTaskError>,
+  metadata?: PendingWebhookDeliveryMetadata,
 ) {
   const sql = yield* SqlClient.SqlClient;
   const dedupe = task.schedule.type === "webhook" ? task.schedule.dedupe : undefined;
@@ -76,6 +83,16 @@ export const acceptWebhookDedupe = Effect.fn("ScheduledTaskService.acceptWebhook
     query: request.query,
     headers: request.headers,
     bodyText: request.bodyText,
+    deliveryId,
+    ...(metadata === undefined
+      ? {}
+      : {
+          source: metadata.source,
+          receivedAt: metadata.receivedAt,
+          ...(metadata.relayDeliveryId === undefined
+            ? {}
+            : { relayDeliveryId: metadata.relayDeliveryId }),
+        }),
   });
   if (pending.length > 0) {
     yield* sql`UPDATE scheduled_task_webhook_pending SET request_json = ${requestJson},
@@ -120,6 +137,10 @@ const PendingRequestJson = Schema.fromJsonString(
     query: Schema.String,
     headers: Schema.Record(Schema.String, Schema.String),
     bodyText: Schema.String,
+    deliveryId: Schema.optional(Schema.String),
+    relayDeliveryId: Schema.optional(Schema.String),
+    source: Schema.optional(Schema.Literals(["direct", "relay"])),
+    receivedAt: Schema.optional(Schema.String),
   }),
 );
 const encodePendingRequest = Schema.encodeEffect(PendingRequestJson);

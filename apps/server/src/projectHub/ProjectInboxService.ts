@@ -77,6 +77,11 @@ export class ProjectInboxService extends Context.Service<
       readonly priority?: number;
       readonly payload: Schema.Json;
     }) => Effect.Effect<ProjectInboxEvent | null, ProjectHubStorageError>;
+    readonly getLatestDedupeKeyByPrefix: (
+      projectId: ProjectId,
+      sourceId: string,
+      prefix: string,
+    ) => Effect.Effect<string | null, ProjectHubStorageError>;
     readonly listRecent: (
       projectId: ProjectId,
       limit?: number,
@@ -256,6 +261,31 @@ const make = Effect.gen(function* () {
     return decoded;
   });
 
+  const getLatestDedupeKeyByPrefix: ProjectInboxService["Service"]["getLatestDedupeKeyByPrefix"] =
+    Effect.fn("ProjectInboxService.getLatestDedupeKeyByPrefix")(
+      function* (projectId, sourceId, prefix) {
+        if (prefix.length === 0) return null;
+        const prefixEnd =
+          prefix.slice(0, -1) + String.fromCharCode(prefix.charCodeAt(prefix.length - 1) + 1);
+        const rows = yield* db.sql<{ readonly dedupe_key: string }>`
+        SELECT dedupe_key FROM hub_inbox_events
+        WHERE project_id = ${projectId}
+          AND source_id = ${sourceId}
+          AND dedupe_key >= ${prefix}
+          AND dedupe_key < ${prefixEnd}
+          AND status IN ('pending', 'processing', 'completed')
+        ORDER BY rowid DESC
+        LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "inbox.getLatestDedupeKeyByPrefix", cause }),
+          ),
+        );
+        return rows[0]?.dedupe_key ?? null;
+      },
+    );
+
   const listRecent: ProjectInboxService["Service"]["listRecent"] = Effect.fn(
     "ProjectInboxService.listRecent",
   )(function* (projectId, limit = 50) {
@@ -403,6 +433,7 @@ const make = Effect.gen(function* () {
     enqueued: Stream.fromPubSub(enqueuedPubSub),
     enqueue,
     enqueueIfUnseen,
+    getLatestDedupeKeyByPrefix,
     listRecent,
     countPending,
     listProjectsWithPending,
