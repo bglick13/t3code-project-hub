@@ -4,6 +4,7 @@ import {
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubSummary,
+  type ProjectHubWorkerModelPreferences,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -35,6 +36,11 @@ const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
   lastDreamAt: null,
 };
 
+const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
+  implementation: null,
+  review: null,
+};
+
 const DEFAULT_INBOX_COALESCE_MS = 5_000;
 
 interface HubProjectRow {
@@ -43,6 +49,7 @@ interface HubProjectRow {
   readonly goal: string;
   readonly coordinator_thread_id: string | null;
   readonly coordinator_model_json: string | null;
+  readonly worker_model_preferences_json: string | null;
   readonly attention_policy_json: string;
   readonly dream_config_json: string;
   readonly inbox_coalesce_ms: number;
@@ -62,6 +69,26 @@ interface HubSummaryRow {
   readonly pending_inbox_count: number;
 }
 
+const decodeWorkerModelPreferences = (
+  raw: string | null | undefined,
+): ProjectHubWorkerModelPreferences => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) {
+    return DEFAULT_WORKER_MODEL_PREFERENCES;
+  }
+  try {
+    const parsed = decodeJson<Partial<ProjectHubWorkerModelPreferences> | null>(raw);
+    if (parsed === null || typeof parsed !== "object") {
+      return DEFAULT_WORKER_MODEL_PREFERENCES;
+    }
+    return {
+      implementation: parsed.implementation ?? null,
+      review: parsed.review ?? null,
+    };
+  } catch {
+    return DEFAULT_WORKER_MODEL_PREFERENCES;
+  }
+};
+
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   projectId: row.project_id as ProjectId,
   enabled: row.enabled === 1,
@@ -71,6 +98,7 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
     row.coordinator_model_json === null
       ? null
       : decodeJson<ModelSelection>(row.coordinator_model_json),
+  workerModelPreferences: decodeWorkerModelPreferences(row.worker_model_preferences_json),
   attentionPolicy: decodeJson<ProjectHubAttentionPolicy>(row.attention_policy_json),
   dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
   inboxCoalesceMs: Number(row.inbox_coalesce_ms),
@@ -95,6 +123,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferences | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -105,6 +134,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferences | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -171,6 +201,14 @@ const make = Effect.gen(function* () {
       input.coordinatorModelSelection !== undefined
         ? input.coordinatorModelSelection
         : (existing?.coordinatorModelSelection ?? null);
+    const workerModelPreferences: ProjectHubWorkerModelPreferences =
+      input.workerModelPreferences ??
+      existing?.workerModelPreferences ??
+      DEFAULT_WORKER_MODEL_PREFERENCES;
+    const workerModelPreferencesJson =
+      workerModelPreferences.implementation === null && workerModelPreferences.review === null
+        ? null
+        : encodeJson(workerModelPreferences);
     const attentionPolicy =
       input.attentionPolicy ?? existing?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
     const dreamConfig = input.dreamConfig ?? existing?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
@@ -185,6 +223,7 @@ const make = Effect.gen(function* () {
         goal,
         coordinator_thread_id,
         coordinator_model_json,
+        worker_model_preferences_json,
         attention_policy_json,
         dream_config_json,
         inbox_coalesce_ms,
@@ -196,6 +235,7 @@ const make = Effect.gen(function* () {
         ${goal},
         ${coordinatorThreadId},
         ${coordinatorModelSelection === null ? null : encodeJson(coordinatorModelSelection)},
+        ${workerModelPreferencesJson},
         ${encodeJson(attentionPolicy)},
         ${encodeJson(dreamConfig)},
         ${inboxCoalesceMs},
@@ -207,6 +247,7 @@ const make = Effect.gen(function* () {
         goal = excluded.goal,
         coordinator_thread_id = excluded.coordinator_thread_id,
         coordinator_model_json = excluded.coordinator_model_json,
+        worker_model_preferences_json = excluded.worker_model_preferences_json,
         attention_policy_json = excluded.attention_policy_json,
         dream_config_json = excluded.dream_config_json,
         inbox_coalesce_ms = excluded.inbox_coalesce_ms,
@@ -221,6 +262,7 @@ const make = Effect.gen(function* () {
       goal,
       coordinatorThreadId,
       coordinatorModelSelection,
+      workerModelPreferences,
       attentionPolicy,
       dreamConfig,
       inboxCoalesceMs,

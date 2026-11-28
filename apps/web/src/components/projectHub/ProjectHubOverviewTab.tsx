@@ -1,29 +1,44 @@
 import type {
   EnvironmentId,
+  ModelSelection,
   ProjectHubAttentionMode,
   ProjectHubSnapshot,
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
+  ProjectHubWorkerModelPreferences,
   ProjectId,
 } from "@t3tools/contracts";
-import { Link } from "@tanstack/react-router";
+import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   BellIcon,
   CheckIcon,
   ClockIcon,
+  CpuIcon,
   ExternalLinkIcon,
   InboxIcon,
   PlusIcon,
+  RotateCcwIcon,
   Trash2Icon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
 import { useState } from "react";
 
+import { useEnvironmentSettings } from "../../hooks/useSettings";
+import { getCustomModelOptionsByInstance } from "../../modelSelection";
+import {
+  providerInstanceEntriesFor,
+  resolveProjectDefaultProviderModelSelection,
+} from "../../providerInstances";
+import { useEnvironmentProviders } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
-import { serverEnvironment } from "../../state/server";
+import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProviderModelPicker } from "../chat/ProviderModelPicker";
+import { TraitsPicker } from "../chat/TraitsPicker";
+import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -47,6 +62,36 @@ const ATTENTION_MODES: ReadonlyArray<{
   { value: "active", label: msg("Active", { $context: "Project Hub attention mode" }) },
 ];
 
+type WorkerModelRole = keyof ProjectHubWorkerModelPreferences;
+
+const WORKER_MODEL_ROLES: ReadonlyArray<{
+  readonly role: WorkerModelRole;
+  readonly title: string;
+  readonly description: string;
+  readonly pickerAriaLabel: string;
+  readonly resetAriaLabel: string;
+}> = [
+  {
+    role: "implementation",
+    title: msg("Engineering / Implementation"),
+    description: msg("Preferred model and reasoning level for delegated implementation workers."),
+    pickerAriaLabel: msg("Implementation worker model"),
+    resetAriaLabel: msg("Reset implementation worker model to default"),
+  },
+  {
+    role: "review",
+    title: msg("Code Review"),
+    description: msg("Preferred model and reasoning level for delegated code review workers."),
+    pickerAriaLabel: msg("Code review worker model"),
+    resetAriaLabel: msg("Reset code review worker model to default"),
+  },
+];
+
+const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
+  implementation: null,
+  review: null,
+};
+
 type TimerFormMode = "followup" | "interval" | "fixed_time";
 
 export function ProjectHubOverviewTab({
@@ -60,9 +105,25 @@ export function ProjectHubOverviewTab({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const navigate = useNavigate();
   const config = snapshot.config;
   const serverGoal = config?.goal ?? "";
   const serverAttentionMode: ProjectHubAttentionMode = config?.attentionPolicy.mode ?? "balanced";
+  const workerModelPreferences: ProjectHubWorkerModelPreferences =
+    config?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES;
+
+  const providersByEnvironment = useEnvironmentProviders();
+  const providers = providersByEnvironment.get(environmentId) ?? EMPTY_SERVER_PROVIDERS;
+  const environmentSettings = useEnvironmentSettings(environmentId);
+  const providerEntries = providerInstanceEntriesFor(providers, environmentSettings, projectId);
+  const fallbackWorkerSelection =
+    resolveProjectDefaultProviderModelSelection(providers, environmentSettings, projectId) ??
+    (providerEntries[0]
+      ? {
+          instanceId: providerEntries[0].instanceId,
+          model: providerEntries[0].models[0]?.slug ?? "",
+        }
+      : null);
 
   const [syncedGoal, setSyncedGoal] = useState(serverGoal);
   const [goalDraft, setGoalDraft] = useState(serverGoal);
@@ -72,6 +133,7 @@ export function ProjectHubOverviewTab({
   }
 
   const [savingGoal, setSavingGoal] = useState(false);
+  const [busyWorkerRole, setBusyWorkerRole] = useState<WorkerModelRole | null>(null);
   const [waking, setWaking] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
@@ -147,6 +209,44 @@ export function ProjectHubOverviewTab({
       toastManager.add({
         type: "success",
         title: gt("Attention policy set to {mode}", { mode }),
+      });
+    }
+  };
+
+  const handleWorkerModelChange = async (
+    role: WorkerModelRole,
+    nextSelection: ModelSelection | null,
+  ) => {
+    if (!config) return;
+    setBusyWorkerRole(role);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        workerModelPreferences: {
+          ...workerModelPreferences,
+          [role]: nextSelection,
+        },
+      },
+    });
+    setBusyWorkerRole(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title:
+          nextSelection === null
+            ? role === "implementation"
+              ? gt("Implementation worker model reset to default")
+              : gt("Code review worker model reset to default")
+            : role === "implementation"
+              ? gt("Implementation worker model updated")
+              : gt("Code review worker model updated"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to update worker model preferences"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
   };
@@ -375,6 +475,134 @@ export function ProjectHubOverviewTab({
             >
               {savingGoal ? <T>Saving...</T> : <T>Save Goal</T>}
             </Button>
+          </div>
+        </section>
+
+        <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">
+          <div className="flex flex-col gap-1">
+            <div className="flex items-center gap-2">
+              <CpuIcon className="size-4 text-muted-foreground" />
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Worker Model Preferences</T>
+              </h2>
+            </div>
+            <p className="text-xs text-muted-foreground">
+              <T>
+                Choose preferred models and reasoning levels for delegated implementation and code
+                review workers. Leave unset to inherit the default model.
+              </T>
+            </p>
+          </div>
+
+          <div className="flex flex-col gap-2">
+            {WORKER_MODEL_ROLES.map((roleItem) => {
+              const selection = workerModelPreferences[roleItem.role];
+              const pickerSelection = selection ?? fallbackWorkerSelection;
+              const activeEntry = pickerSelection
+                ? (providerEntries.find(
+                    (entry) => entry.instanceId === pickerSelection.instanceId,
+                  ) ?? null)
+                : null;
+              const modelOptionsByInstance = pickerSelection
+                ? getCustomModelOptionsByInstance(
+                    environmentSettings,
+                    providers,
+                    pickerSelection.instanceId,
+                    pickerSelection.model,
+                  )
+                : null;
+              const isBusy = busyWorkerRole === roleItem.role;
+
+              return (
+                <div
+                  key={roleItem.role}
+                  className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3 sm:flex-row sm:items-center sm:justify-between"
+                >
+                  <div className="flex min-w-0 flex-1 flex-col gap-0.5">
+                    <span className="text-sm font-medium text-foreground">
+                      {resolveMessage(roleItem.title)}
+                    </span>
+                    <span className="text-xs text-muted-foreground">
+                      {resolveMessage(roleItem.description)}
+                    </span>
+                  </div>
+                  <div className="flex flex-wrap items-center gap-1.5 sm:justify-end">
+                    {pickerSelection && modelOptionsByInstance ? (
+                      <>
+                        <ProviderModelPicker
+                          environmentId={environmentId}
+                          activeInstanceId={pickerSelection.instanceId}
+                          model={pickerSelection.model}
+                          lockedProvider={null}
+                          instanceEntries={providerEntries}
+                          modelOptionsByInstance={modelOptionsByInstance}
+                          isComposerOwned={false}
+                          disabled={isBusy || config === null}
+                          triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                          triggerAriaLabel={resolveMessage(roleItem.pickerAriaLabel)}
+                          {...(selection === null
+                            ? {
+                                triggerLabel: gt("Inherit default", {
+                                  $context: "worker model preference unset",
+                                }),
+                              }
+                            : {})}
+                          onOpenProviderSetup={(instanceId) => {
+                            void navigate({
+                              to: "/settings/providers",
+                              search: { environmentId, instanceId },
+                            });
+                          }}
+                          onInstanceModelChange={(instanceId, model) => {
+                            const nextSelection = pickModelSelection(selection, instanceId, model);
+                            if (selection !== null && nextSelection === selection) return;
+                            void handleWorkerModelChange(roleItem.role, nextSelection);
+                          }}
+                        />
+                        {selection !== null && activeEntry !== null ? (
+                          <TraitsPicker
+                            provider={activeEntry.driverKind}
+                            instanceId={selection.instanceId}
+                            models={activeEntry.models}
+                            model={selection.model}
+                            modelOptions={selection.options ?? []}
+                            allowPromptInjectedEffort={false}
+                            disabled={isBusy || config === null}
+                            triggerClassName={SETTINGS_PICKER_TRIGGER_CLASSNAME}
+                            onModelOptionsChange={(options) =>
+                              void handleWorkerModelChange(
+                                roleItem.role,
+                                createModelSelection(
+                                  selection.instanceId,
+                                  selection.model,
+                                  options,
+                                ),
+                              )
+                            }
+                          />
+                        ) : null}
+                        {selection !== null ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={isBusy || config === null}
+                            aria-label={resolveMessage(roleItem.resetAriaLabel)}
+                            onClick={() => void handleWorkerModelChange(roleItem.role, null)}
+                          >
+                            <RotateCcwIcon />
+                            <T context="clear model override">Clear</T>
+                          </Button>
+                        ) : null}
+                      </>
+                    ) : (
+                      <span className="text-xs text-muted-foreground">
+                        <T>No providers available</T>
+                      </span>
+                    )}
+                  </div>
+                </div>
+              );
+            })}
           </div>
         </section>
 

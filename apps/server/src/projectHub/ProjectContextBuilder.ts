@@ -1,4 +1,4 @@
-import { type ProjectId, type ThreadId } from "@t3tools/contracts";
+import { type ModelSelection, type ProjectId, type ThreadId } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
@@ -16,6 +16,20 @@ const truncate = (text: string, maxChars: number): string => {
   const trimmed = text.trim();
   if (trimmed.length <= maxChars) return trimmed;
   return `${trimmed.slice(0, maxChars - 16).trimEnd()}\n...[truncated]`;
+};
+
+const formatWorkerTarget = (selection: ModelSelection): string => {
+  const options = selection.options ?? [];
+  const optionsRecord: Record<string, string | boolean> = {};
+  for (const option of options) {
+    optionsRecord[option.id] = option.value;
+  }
+  const target: Record<string, unknown> = {
+    providerInstanceId: selection.instanceId,
+    model: selection.model,
+    ...(options.length > 0 ? { options: optionsRecord } : {}),
+  };
+  return JSON.stringify(target);
 };
 
 export class ProjectContextBuilder extends Context.Service<
@@ -69,6 +83,25 @@ const make = Effect.gen(function* () {
       roleLine,
       ...(config.goal.trim().length > 0 ? [`Project Goal: ${config.goal.trim()}`] : []),
     ];
+
+    if (isCoordinator) {
+      const workerLines: string[] = [];
+      if (config.workerModelPreferences.implementation !== null) {
+        workerLines.push(
+          `- Implementation (\`role: "implementation"\`): \`${formatWorkerTarget(config.workerModelPreferences.implementation)}\``,
+        );
+      }
+      if (config.workerModelPreferences.review !== null) {
+        workerLines.push(
+          `- Code Review (\`role: "review"\`): \`${formatWorkerTarget(config.workerModelPreferences.review)}\``,
+        );
+      }
+      if (workerLines.length > 0) {
+        sections.push(
+          `### Preferred Worker Models\nUse these \`delegate_task\` \`target\` settings when dispatching workers:\n${workerLines.join("\n")}`,
+        );
+      }
+    }
 
     if (instructionsFile !== null && instructionsFile.content.trim().length > 0) {
       sections.push(

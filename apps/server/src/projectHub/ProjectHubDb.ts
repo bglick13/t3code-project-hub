@@ -293,6 +293,26 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(2)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_projects)
+        `;
+        if (!columns.some((column) => column.name === "worker_model_preferences_json")) {
+          yield* sql`
+            ALTER TABLE hub_projects ADD COLUMN worker_model_preferences_json TEXT
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (2, '002_WorkerModelPreferences', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 const sanitizeProjectDirName = (projectId: string): string =>
@@ -369,3 +389,6 @@ export const layer = Layer.effect(
 
 export const layerMemory = (rootDir: string) =>
   Layer.effect(ProjectHubDb, makeProjectHubDb({ rootDir, inMemory: true }));
+
+export const layerAtDir = (rootDir: string) =>
+  Layer.effect(ProjectHubDb, makeProjectHubDb({ rootDir, inMemory: false }));

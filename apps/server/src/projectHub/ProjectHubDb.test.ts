@@ -1,11 +1,14 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId, ThreadId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
+import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as NodeOS from "node:os";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -39,7 +42,49 @@ it.effect("initializes isolated project-hub schema and persists config + summari
     expect(created.enabled).toBe(true);
     expect(created.goal).toBe("Build T3 Project Hub");
     expect(created.coordinatorThreadId).toBe("thread-coord-1");
+    expect(created.workerModelPreferences).toEqual({ implementation: null, review: null });
     expect(yield* configService.isEnabled(projectId)).toBe(true);
+
+    const updated = yield* configService.updateExisting({
+      projectId,
+      workerModelPreferences: {
+        implementation: {
+          instanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-neon",
+          options: [{ id: "thought_level", value: "high" }],
+        },
+        review: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "medium" }],
+        },
+      },
+    });
+    expect(updated.workerModelPreferences).toEqual({
+      implementation: {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+        options: [{ id: "thought_level", value: "high" }],
+      },
+      review: {
+        instanceId: ProviderInstanceId.make("codex"),
+        model: "gpt-6.2-sol",
+        options: [{ id: "reasoningEffort", value: "medium" }],
+      },
+    });
+
+    const reloaded = yield* configService.get(projectId);
+    expect(reloaded?.workerModelPreferences).toEqual(updated.workerModelPreferences);
+
+    const cleared = yield* configService.updateExisting({
+      projectId,
+      workerModelPreferences: { implementation: null, review: null },
+    });
+    expect(cleared.workerModelPreferences).toEqual({ implementation: null, review: null });
+    expect((yield* configService.get(projectId))?.workerModelPreferences).toEqual({
+      implementation: null,
+      review: null,
+    });
 
     const summaries = yield* configService.listSummaries();
     expect(summaries).toHaveLength(1);
@@ -64,4 +109,133 @@ it.effect("initializes isolated project-hub schema and persists config + summari
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestLayer("init-1"))),
+);
+
+it.effect(
+  "upgrades a v1 project-hub SQLite database to v2 with worker_model_preferences_json",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-v1-upgrade-1");
+      const dbPath = path.join(rootDir, "project-hub.sqlite");
+      yield* fs.remove(rootDir, { recursive: true, force: true });
+      yield* fs.makeDirectory(rootDir, { recursive: true });
+
+      try {
+        // Seed a legacy v1 database (without worker_model_preferences_json) and close it.
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const sqlCtx = yield* Layer.build(
+              NodeSqliteClient.layer({
+                filename: dbPath,
+                readerWorker: false,
+                writerWorker: false,
+              }),
+            );
+            const sql = Context.get(sqlCtx, SqlClient.SqlClient);
+            yield* sql`
+            CREATE TABLE hub_schema_migrations (
+              version INTEGER PRIMARY KEY,
+              name TEXT NOT NULL,
+              applied_at TEXT NOT NULL
+            )
+          `;
+            yield* sql`
+            CREATE TABLE hub_projects (
+              project_id TEXT PRIMARY KEY,
+              enabled INTEGER NOT NULL DEFAULT 1,
+              goal TEXT NOT NULL DEFAULT '',
+              coordinator_thread_id TEXT,
+              coordinator_model_json TEXT,
+              attention_policy_json TEXT NOT NULL,
+              dream_config_json TEXT NOT NULL,
+              inbox_coalesce_ms INTEGER NOT NULL DEFAULT 5000,
+              created_at TEXT NOT NULL,
+              updated_at TEXT NOT NULL
+            )
+          `;
+            yield* sql`
+            INSERT INTO hub_schema_migrations (version, name, applied_at)
+            VALUES (1, '001_InitialProjectHub', '2026-01-01T00:00:00.000Z')
+          `;
+            yield* sql`
+            INSERT INTO hub_projects (
+              project_id,
+              enabled,
+              goal,
+              coordinator_thread_id,
+              coordinator_model_json,
+              attention_policy_json,
+              dream_config_json,
+              inbox_coalesce_ms,
+              created_at,
+              updated_at
+            ) VALUES (
+              'proj-v1',
+              1,
+              'Legacy v1 goal',
+              NULL,
+              NULL,
+              '{"mode":"balanced","digestIntervalMinutes":60}',
+              '{"enabled":false,"modelSelection":null,"idleMinutes":30,"minEvents":5,"lastDreamAt":null}',
+              5000,
+              '2026-01-01T00:00:00.000Z',
+              '2026-01-01T00:00:00.000Z'
+            )
+          `;
+          }),
+        );
+
+        // Reopen via ProjectHubDb.layerAtDir and verify migration v2 runs and config round-trips.
+        const upgradedLayer = ProjectHubConfigService.layer.pipe(
+          Layer.provideMerge(ProjectHubDb.layerAtDir(rootDir)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
+          SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
+        `;
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2]);
+          expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
+
+          const columns = yield* db.sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_projects)
+        `;
+          expect(columns.some((col) => col.name === "worker_model_preferences_json")).toBe(true);
+
+          const legacyProjectId = ProjectId.make("proj-v1");
+          const legacyConfig = yield* configService.get(legacyProjectId);
+          expect(legacyConfig).not.toBeNull();
+          expect(legacyConfig?.goal).toBe("Legacy v1 goal");
+          expect(legacyConfig?.workerModelPreferences).toEqual({
+            implementation: null,
+            review: null,
+          });
+
+          const saved = yield* configService.updateExisting({
+            projectId: legacyProjectId,
+            workerModelPreferences: {
+              implementation: {
+                instanceId: ProviderInstanceId.make("antigravity"),
+                model: "gemini-4-neon",
+                options: [{ id: "thought_level", value: "high" }],
+              },
+              review: null,
+            },
+          });
+          expect(saved.workerModelPreferences.implementation).toEqual({
+            instanceId: ProviderInstanceId.make("antigravity"),
+            model: "gemini-4-neon",
+            options: [{ id: "thought_level", value: "high" }],
+          });
+          expect(saved.workerModelPreferences.review).toBeNull();
+        }).pipe(Effect.provide(upgradedLayer));
+      } finally {
+        yield* fs.remove(rootDir, { recursive: true, force: true });
+      }
+    }).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
