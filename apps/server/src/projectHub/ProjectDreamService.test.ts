@@ -25,6 +25,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -82,6 +83,7 @@ it.effect(
         [2, "002_WorkerModelPreferences"],
         [3, "003_ProjectDreamRuns"],
         [4, "004_OutboxAttentionEngine"],
+        [5, "005_CoordinatorRotationConfig"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`
@@ -1594,7 +1596,13 @@ it.effect(
             Layer.provide(execLayer),
             Layer.provideMerge(core),
           );
-          const hubLayer = ProjectHubService.layer.pipe(Layer.provideMerge(dreamLayer));
+          const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+            Layer.provideMerge(dreamLayer),
+          );
+          const hubLayer = ProjectHubService.layer.pipe(Layer.provideMerge(rotationLayer));
           return hubLayer.pipe(Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)));
         };
 
@@ -1929,8 +1937,14 @@ it.effect(
             Layer.provide(execLayer),
             Layer.provideMerge(core),
           );
-          return ProjectHubService.layer.pipe(
+          const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
             Layer.provideMerge(dreamLayer),
+          );
+          return ProjectHubService.layer.pipe(
+            Layer.provideMerge(rotationLayer),
             Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
           );
         };
@@ -2233,8 +2247,14 @@ it.effect(
             Layer.provide(execLayer),
             Layer.provideMerge(core),
           );
-          return ProjectHubService.layer.pipe(
+          const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
             Layer.provideMerge(dreamLayer),
+          );
+          return ProjectHubService.layer.pipe(
+            Layer.provideMerge(rotationLayer),
             Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
           );
         };
@@ -2466,8 +2486,14 @@ it.effect(
             }),
           ).pipe(Layer.provide(realDreamLayer));
 
+          const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+            Layer.provideMerge(baseCore),
+          );
           const stack = Layer.mergeAll(
-            baseCore,
+            rotationLayer,
             instrumentedDreamLayer,
             ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
           );
@@ -2529,4 +2555,271 @@ it.effect(
         }),
       ).pipe(Effect.provide(env));
     }),
+);
+
+it.effect(
+  "Round-5 Finding #1: startup repair refuses to write outside memory/ when a tracked file's parent dir or leaf is replaced with an external symlink",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r5-symlink-",
+        });
+        const externalDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r5-external-",
+        });
+        const projectId = ProjectId.make("proj-tracked-symlink-escape");
+
+        const externalTrackedFile = path.join(externalDir, "tracked-escape.md");
+        const externalLeafFile = path.join(externalDir, "outside-leaf.md");
+        yield* nodeFs.writeFileString(externalTrackedFile, "# Outside tracked sentinel\n");
+        yield* nodeFs.writeFileString(externalLeafFile, "# Outside leaf sentinel\n");
+
+        const buildStack = () => {
+          const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+          const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+          const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+          const core = Layer.mergeAll(
+            ProjectMemoryService.layer,
+            ProjectArtifactService.layer,
+            ProjectBoardService.layer,
+            ProjectTimerService.layer,
+            ProjectOutboxService.layer,
+          ).pipe(Layer.provideMerge(inboxLayer));
+          const dreamLayer = ProjectDreamService.layer.pipe(
+            Layer.provide(ProjectDreamService.layerDefaultDreamExecutor),
+            Layer.provideMerge(core),
+          );
+          const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+            Layer.provide(
+              ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+            ),
+            Layer.provideMerge(dreamLayer),
+          );
+          return ProjectHubService.layer.pipe(
+            Layer.provideMerge(rotationLayer),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          );
+        };
+
+        let decisionsCommitted!: string;
+
+        // Phase A: Track topics/tracked-escape.md in SQLite, then replace topics/ with a symlink
+        // pointing to externalDir and replace INSTRUCTIONS.md with a symlink to externalLeafFile.
+        // Also corrupt decisions.md on disk to verify healthy tracked files still get repaired.
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "topics/tracked-escape.md",
+            content: "# Tracked memory content that must NEVER be written outside memory/\n",
+            actorKind: "user",
+          });
+          decisionsCommitted = (yield* memory.read(projectId, "decisions.md")).content;
+
+          const memoryDir = db.memoryDir(projectId);
+          yield* fs.remove(path.join(memoryDir, "topics"), { recursive: true, force: true });
+          yield* fs.symlink(externalDir, path.join(memoryDir, "topics"));
+
+          yield* fs.remove(path.join(memoryDir, "INSTRUCTIONS.md"), { force: true });
+          yield* fs.symlink(externalLeafFile, path.join(memoryDir, "INSTRUCTIONS.md"));
+
+          yield* fs.writeFileString(
+            path.join(memoryDir, "decisions.md"),
+            "# Stale corrupted decisions on disk\n",
+          );
+        }).pipe(Effect.provide(buildStack()));
+
+        // Phase B: Boot a fresh ProjectDreamService layer so startup reconcileAllProjectsDisk() runs.
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          // External target directory & files MUST remain completely untouched (zero writes, zero temps).
+          expect(yield* fs.readFileString(externalTrackedFile)).toBe(
+            "# Outside tracked sentinel\n",
+          );
+          expect(yield* fs.readFileString(externalLeafFile)).toBe("# Outside leaf sentinel\n");
+          expect((yield* fs.readDirectory(externalDir)).toSorted()).toEqual([
+            "outside-leaf.md",
+            "tracked-escape.md",
+          ]);
+
+          // Healthy tracked file decisions.md MUST still be repaired cleanly on disk.
+          expect(yield* fs.readFileString(path.join(db.memoryDir(projectId), "decisions.md"))).toBe(
+            decisionsCommitted,
+          );
+
+          // Direct reconcileProjectDisk and write MUST also refuse to traverse the symlink.
+          const reconcileExit = yield* Effect.exit(memory.reconcileProjectDisk(projectId));
+          expect(Exit.isFailure(reconcileExit)).toBe(true);
+
+          const writeExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/tracked-escape.md",
+              content: "# Should never reach externalDir\n",
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(writeExit)).toBe(true);
+
+          expect(yield* fs.readFileString(externalTrackedFile)).toBe(
+            "# Outside tracked sentinel\n",
+          );
+          expect(yield* fs.readFileString(externalLeafFile)).toBe("# Outside leaf sentinel\n");
+          expect((yield* fs.readDirectory(externalDir)).toSorted()).toEqual([
+            "outside-leaf.md",
+            "tracked-escape.md",
+          ]);
+        }).pipe(Effect.provide(buildStack()));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-5 Finding #2: read and append immediately after a post-commit revert rename failure use committed SQLite content and never resurrect reverted Dream bytes",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r5-append-",
+        });
+        const projectId = ProjectId.make("proj-post-commit-read-append");
+
+        let failRenameSuffix: string | null = null;
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              rename: (oldPath: string, newPath: string) => {
+                if (failRenameSuffix !== null && newPath.endsWith(failRenameSuffix)) {
+                  return Effect.fail(
+                    PlatformError.systemError({
+                      _tag: "Unknown",
+                      module: "FileSystem",
+                      method: "rename",
+                      pathOrDescriptor: newPath,
+                      description: `simulated post-commit rename failure for ${failRenameSuffix}`,
+                    }),
+                  );
+                }
+                return realFs.rename(oldPath, newPath);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update decisions during dream",
+              updates: [
+                {
+                  relPath: "decisions.md",
+                  content: "# Dream Decisions Content (MUST NOT RESURRECT)\n",
+                  summary: "Dream decisions summary",
+                  pinned: true,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const before = yield* memory.read(projectId, "decisions.md");
+
+          const dreamRun = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(dreamRun.status).toBe("completed");
+          const afterDream = yield* memory.read(projectId, "decisions.md");
+          expect(afterDream.content).toBe("# Dream Decisions Content (MUST NOT RESURRECT)\n");
+
+          // Inject a post-commit rename failure on decisions.md during revertDreamRun.
+          failRenameSuffix = "decisions.md";
+          const revertExit = yield* Effect.exit(
+            dreams.revertDreamRun({ projectId, dreamRunId: dreamRun.id }),
+          );
+          failRenameSuffix = null;
+
+          // Disk error propagates, SQLite committed the revert, and raw disk still has stale Dream bytes!
+          expect(Exit.isFailure(revertExit)).toBe(true);
+          const decisionsPath = path.join(db.memoryDir(projectId), "decisions.md");
+          expect(yield* fs.readFileString(decisionsPath)).toBe(
+            "# Dream Decisions Content (MUST NOT RESURRECT)\n",
+          );
+
+          // BEFORE any restart/recovery: memory.read MUST return the committed reverted content!
+          const readAfterRevert = yield* memory.read(projectId, "decisions.md");
+          expect(readAfterRevert.content).toBe(before.content);
+          expect(readAfterRevert.summary).toBe(before.summary);
+          expect(readAfterRevert.pinned).toBe(before.pinned);
+          expect(readAfterRevert.revision).toBe(afterDream.revision + 1);
+
+          // BEFORE any restart/recovery: memory.append MUST build on the committed reverted content
+          // and update disk cleanly once the transient rename error has cleared!
+          const appended = yield* memory.append({
+            projectId,
+            relPath: "decisions.md",
+            text: "Post-revert follow-up note.",
+            reason: "Append after transient disk error",
+            actorKind: "user",
+          });
+          const expectedAppended = `${before.content}\nPost-revert follow-up note.`;
+          expect(appended.revision).toBe(readAfterRevert.revision + 1);
+          expect(appended.content).toBe(expectedAppended);
+          expect(appended.content).not.toContain("MUST NOT RESURRECT");
+
+          // Both memory.read and raw disk now match the appended post-revert content!
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(expectedAppended);
+          expect(yield* fs.readFileString(decisionsPath)).toBe(expectedAppended);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );

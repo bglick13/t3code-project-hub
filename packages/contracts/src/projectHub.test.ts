@@ -57,6 +57,7 @@ describe("ProjectHubConfig wire compatibility", () => {
       revision: 1,
     });
     expect(decoded.config?.rotationConfig).toEqual(DEFAULT_PROJECT_HUB_ROTATION_CONFIG);
+    expect(decoded.recentDreamRuns).toEqual([]);
   });
 
   it("preserves explicit rotationConfig values when present", () => {

@@ -371,12 +371,214 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const lstatOptional = (targetPath: string, operation: string) =>
+    fs.lstat(targetPath).pipe(
+      Effect.catchIf(
+        (cause) => cause.reason._tag === "NotFound",
+        () => Effect.succeed(null),
+      ),
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })),
+    );
+
+  const isWithinRoot = (candidateRealPath: string, rootRealPath: string): boolean => {
+    const prefix = rootRealPath.endsWith(path.sep) ? rootRealPath : `${rootRealPath}${path.sep}`;
+    return candidateRealPath.startsWith(prefix);
+  };
+
+  const resolveSafeMemoryRoot = Effect.fn("ProjectMemoryService.resolveSafeMemoryRoot")(function* (
+    memoryRoot: string,
+    options: { readonly createIfMissing: boolean; readonly operation: string },
+  ) {
+    let rootInfo = yield* lstatOptional(memoryRoot, options.operation);
+    if (rootInfo === null) {
+      if (!options.createIfMissing) {
+        return null;
+      }
+      yield* fs
+        .makeDirectory(memoryRoot, { recursive: true })
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+          ),
+        );
+      rootInfo = yield* lstatOptional(memoryRoot, options.operation);
+    }
+    if (rootInfo === null || rootInfo.type !== "Directory") {
+      return yield* new ProjectHubStorageError({
+        operation: options.operation,
+        cause: new Error(
+          `Refusing memory filesystem operation: root '${memoryRoot}' is ${rootInfo?.type ?? "missing"} instead of a real directory`,
+        ),
+      });
+    }
+    const memoryRootReal = yield* fs
+      .realPath(memoryRoot)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+        ),
+      );
+    return { memoryRootReal };
+  });
+
+  // Validates every ancestor segment and leaf target from memoryRoot downward via lstat + realPath
+  // containment so symlinks can never redirect directory creation, temp staging, rename, or unlink
+  // outside the project's memory/ directory.
+  const ensureSafeMemoryTargetPath = Effect.fn("ProjectMemoryService.ensureSafeMemoryTargetPath")(
+    function* (
+      memoryRoot: string,
+      rawRelPath: string,
+      options: { readonly createDirs: boolean; readonly operation: string },
+    ) {
+      const relPath = yield* normalizeMemoryRelPath(rawRelPath).pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+        ),
+      );
+      const safeRoot = yield* resolveSafeMemoryRoot(memoryRoot, {
+        createIfMissing: options.createDirs,
+        operation: options.operation,
+      });
+      if (safeRoot === null) {
+        const absPath = path.join(memoryRoot, relPath);
+        return {
+          relPath,
+          absPath,
+          dirPath: path.dirname(absPath),
+          memoryRootReal: null as string | null,
+          targetExists: false,
+        };
+      }
+
+      const { memoryRootReal } = safeRoot;
+      const segments = relPath.split("/");
+      const parentSegments = segments.slice(0, -1);
+      const fileName = segments[segments.length - 1]!;
+      let currentDir = memoryRoot;
+
+      for (const segment of parentSegments) {
+        currentDir = path.join(currentDir, segment);
+        let info = yield* lstatOptional(currentDir, options.operation);
+        if (info === null) {
+          if (!options.createDirs) {
+            const absPath = path.join(memoryRoot, ...segments);
+            return {
+              relPath,
+              absPath,
+              dirPath: path.dirname(absPath),
+              memoryRootReal,
+              targetExists: false,
+            };
+          }
+          yield* fs.makeDirectory(currentDir, { recursive: false }).pipe(
+            Effect.catchIf(
+              (cause) => cause.reason._tag === "AlreadyExists",
+              () => Effect.void,
+            ),
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+            ),
+          );
+          info = yield* lstatOptional(currentDir, options.operation);
+        }
+        if (info === null || info.type !== "Directory") {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory filesystem operation: ancestor '${currentDir}' is ${info?.type ?? "missing"} instead of a real directory`,
+            ),
+          });
+        }
+        const realDir = yield* fs
+          .realPath(currentDir)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+            ),
+          );
+        if (!isWithinRoot(realDir, memoryRootReal)) {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory filesystem operation: ancestor '${currentDir}' resolves outside memory root`,
+            ),
+          });
+        }
+      }
+
+      const absPath = path.join(currentDir, fileName);
+      const targetInfo = yield* lstatOptional(absPath, options.operation);
+      if (targetInfo !== null) {
+        if (targetInfo.type !== "File") {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory filesystem operation: target '${absPath}' is ${targetInfo.type} instead of a regular file`,
+            ),
+          });
+        }
+        const realTarget = yield* fs
+          .realPath(absPath)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+            ),
+          );
+        if (!isWithinRoot(realTarget, memoryRootReal)) {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory filesystem operation: target '${absPath}' resolves outside memory root`,
+            ),
+          });
+        }
+      } else if (parentSegments.length > 0) {
+        const realParent = yield* fs
+          .realPath(currentDir)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+            ),
+          );
+        if (!isWithinRoot(realParent, memoryRootReal)) {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory filesystem operation: parent '${currentDir}' resolves outside memory root`,
+            ),
+          });
+        }
+      }
+
+      return {
+        relPath,
+        absPath,
+        dirPath: currentDir,
+        memoryRootReal,
+        targetExists: targetInfo !== null,
+      };
+    },
+  );
+
+  // Committed SQLite (hub_memory_files + hub_memory_revisions) is authoritative so post-commit
+  // disk failures can never expose stale bytes or let append resurrect reverted content.
   const read: ProjectMemoryService["Service"]["read"] = Effect.fn("ProjectMemoryService.read")(
     function* (projectId, rawRelPath) {
       const relPath = yield* normalizeMemoryRelPath(rawRelPath);
-      const rows = yield* db.sql<MemoryFileRow>`
-        SELECT * FROM hub_memory_files
-        WHERE project_id = ${projectId} AND rel_path = ${relPath}
+      const rows = yield* db.sql<MemoryFileRow & { readonly rev_content: string | null }>`
+        SELECT
+          f.*,
+          (
+            SELECT r.content
+            FROM hub_memory_revisions r
+            WHERE r.project_id = f.project_id
+              AND r.rel_path = f.rel_path
+              AND r.revision = f.revision
+            ORDER BY r.created_at DESC
+            LIMIT 1
+          ) AS rev_content
+        FROM hub_memory_files f
+        WHERE f.project_id = ${projectId} AND f.rel_path = ${relPath}
       `.pipe(
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "memory.read", cause })),
       );
@@ -384,14 +586,33 @@ const make = Effect.gen(function* () {
       if (row === undefined) {
         return yield* new ProjectHubNotFoundError({ entity: "MemoryFile", id: relPath });
       }
-      const absPath = path.join(db.memoryDir(projectId), relPath);
+      if (row.rev_content !== null) {
+        return {
+          ...decodeMeta(row),
+          content: row.rev_content,
+        };
+      }
+
+      const safeTarget = yield* ensureSafeMemoryTargetPath(db.memoryDir(projectId), relPath, {
+        createDirs: false,
+        operation: "memory.readFile",
+      });
       const content = yield* fs
-        .readFileString(absPath)
+        .readFileString(safeTarget.absPath)
         .pipe(
           Effect.mapError(
             (cause) => new ProjectHubStorageError({ operation: "memory.readFile", cause }),
           ),
         );
+      const diskHash = yield* sha256Hex(content);
+      if (diskHash !== row.sha256) {
+        return yield* new ProjectHubStorageError({
+          operation: "memory.readFile",
+          cause: new Error(
+            `Disk content SHA-256 mismatch for '${relPath}' at revision ${row.revision}`,
+          ),
+        });
+      }
       return {
         ...decodeMeta(row),
         content,
@@ -402,7 +623,7 @@ const make = Effect.gen(function* () {
   const writeAndSyncTempFile = (tempPath: string, bytes: Uint8Array, operation: string) =>
     Effect.scoped(
       Effect.gen(function* () {
-        const file = yield* fs.open(tempPath, { flag: "w" });
+        const file = yield* fs.open(tempPath, { flag: "wx" });
         if (bytes.byteLength > 0) {
           yield* file.writeAll(bytes);
         }
@@ -434,176 +655,211 @@ const make = Effect.gen(function* () {
 
     const authoritativeCanonicalPaths = new Set(rows.map((row) => row.rel_path.normalize("NFC")));
     const memoryRoot = db.memoryDir(projectId);
-    const memoryRootExists = yield* fs
-      .exists(memoryRoot)
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "memory.reconcile.exists", cause }),
-        ),
-      );
+    const rootInfo = yield* lstatOptional(memoryRoot, "memory.reconcile.stat");
 
-    if (memoryRootExists) {
-      const rootInfo = yield* fs
-        .lstat(memoryRoot)
+    if (rootInfo !== null) {
+      if (rootInfo.type !== "Directory") {
+        const error = new ProjectHubStorageError({
+          operation: "memory.reconcile.stat",
+          cause: new Error(
+            `Refusing memory reconciliation: root '${memoryRoot}' is ${rootInfo.type} instead of a real directory`,
+          ),
+        });
+        yield* Effect.logWarning(
+          "ProjectMemoryService refusing to reconcile non-directory memory root",
+          {
+            projectId,
+            memoryRoot,
+            rootType: rootInfo.type,
+          },
+        );
+        return yield* error;
+      }
+
+      const realMemoryRoot = yield* fs
+        .realPath(memoryRoot)
         .pipe(
           Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "memory.reconcile.stat", cause }),
+            (cause) =>
+              new ProjectHubStorageError({ operation: "memory.reconcile.realPath", cause }),
           ),
         );
-      if (rootInfo.type === "Directory") {
-        const realMemoryRoot = yield* fs
-          .realPath(memoryRoot)
+      const realRootPrefix = realMemoryRoot.endsWith(path.sep)
+        ? realMemoryRoot
+        : `${realMemoryRoot}${path.sep}`;
+
+      const walkMemoryDir: (
+        dirPath: string,
+        relPrefix: string,
+      ) => Effect.Effect<void, ProjectHubStorageError> = Effect.fn(
+        "ProjectMemoryService.walkMemoryDir",
+      )(function* (dirPath: string, relPrefix: string) {
+        const entries = yield* fs
+          .readDirectory(dirPath)
           .pipe(
             Effect.mapError(
               (cause) =>
-                new ProjectHubStorageError({ operation: "memory.reconcile.realPath", cause }),
+                new ProjectHubStorageError({ operation: "memory.reconcile.readDir", cause }),
             ),
           );
-        const realRootPrefix = realMemoryRoot.endsWith(path.sep)
-          ? realMemoryRoot
-          : `${realMemoryRoot}${path.sep}`;
-
-        const walkMemoryDir: (
-          dirPath: string,
-          relPrefix: string,
-        ) => Effect.Effect<void, ProjectHubStorageError> = Effect.fn(
-          "ProjectMemoryService.walkMemoryDir",
-        )(function* (dirPath: string, relPrefix: string) {
-          const entries = yield* fs
-            .readDirectory(dirPath)
+        for (const entry of entries) {
+          const fullPath = path.join(dirPath, entry);
+          const info = yield* fs
+            .lstat(fullPath)
             .pipe(
               Effect.mapError(
                 (cause) =>
-                  new ProjectHubStorageError({ operation: "memory.reconcile.readDir", cause }),
+                  new ProjectHubStorageError({ operation: "memory.reconcile.stat", cause }),
               ),
             );
-          for (const entry of entries) {
-            const fullPath = path.join(dirPath, entry);
-            const info = yield* fs
-              .lstat(fullPath)
+          // Skip symlinks and any path resolving outside the project's memory directory.
+          if (info.type === "SymbolicLink") {
+            continue;
+          }
+          const realEntryPath = yield* fs
+            .realPath(fullPath)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({ operation: "memory.reconcile.realPath", cause }),
+              ),
+            );
+          if (!realEntryPath.startsWith(realRootPrefix)) {
+            continue;
+          }
+
+          if (info.type === "Directory") {
+            const childRel = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
+            yield* walkMemoryDir(fullPath, childRel);
+            const remaining = yield* fs
+              .readDirectory(fullPath)
               .pipe(
                 Effect.mapError(
                   (cause) =>
-                    new ProjectHubStorageError({ operation: "memory.reconcile.stat", cause }),
+                    new ProjectHubStorageError({ operation: "memory.reconcile.readDir", cause }),
                 ),
               );
-            // Skip symlinks and any path resolving outside the project's memory directory.
-            if (info.type === "SymbolicLink") {
-              continue;
-            }
-            const realEntryPath = yield* fs
-              .realPath(fullPath)
-              .pipe(
+            if (remaining.length === 0) {
+              yield* fs.remove(fullPath, { recursive: true, force: true }).pipe(
                 Effect.mapError(
                   (cause) =>
-                    new ProjectHubStorageError({ operation: "memory.reconcile.realPath", cause }),
+                    new ProjectHubStorageError({
+                      operation: "memory.reconcile.removeEmptyDir",
+                      cause,
+                    }),
                 ),
               );
-            if (!realEntryPath.startsWith(realRootPrefix)) {
-              continue;
             }
+            continue;
+          }
 
-            if (info.type === "Directory") {
-              const childRel = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
-              yield* walkMemoryDir(fullPath, childRel);
-              const remaining = yield* fs
-                .readDirectory(fullPath)
-                .pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProjectHubStorageError({ operation: "memory.reconcile.readDir", cause }),
-                  ),
-                );
-              if (remaining.length === 0) {
-                yield* fs.remove(fullPath, { recursive: true, force: true }).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProjectHubStorageError({
-                        operation: "memory.reconcile.removeEmptyDir",
-                        cause,
-                      }),
-                  ),
-                );
-              }
-              continue;
-            }
-
-            if (info.type === "File") {
-              const isTempFile =
-                entry.startsWith(".") && (entry.includes(".tmp-") || entry.includes(".restore-"));
-              const entryRelPath = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
-              if (isTempFile || !authoritativeCanonicalPaths.has(entryRelPath.normalize("NFC"))) {
-                yield* fs.remove(fullPath, { force: true }).pipe(
-                  Effect.mapError(
-                    (cause) =>
-                      new ProjectHubStorageError({
-                        operation: "memory.reconcile.removeOrphan",
-                        cause,
-                      }),
-                  ),
-                );
-              }
+          if (info.type === "File") {
+            const isTempFile =
+              entry.startsWith(".") && (entry.includes(".tmp-") || entry.includes(".restore-"));
+            const entryRelPath = relPrefix.length === 0 ? entry : `${relPrefix}/${entry}`;
+            if (isTempFile || !authoritativeCanonicalPaths.has(entryRelPath.normalize("NFC"))) {
+              yield* fs.remove(fullPath, { force: true }).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({
+                      operation: "memory.reconcile.removeOrphan",
+                      cause,
+                    }),
+                ),
+              );
             }
           }
+        }
+      });
+
+      yield* walkMemoryDir(memoryRoot, "");
+    }
+
+    let firstRepairError: ProjectHubStorageError | null = null;
+    for (const row of rows) {
+      const repairError = yield* Effect.gen(function* () {
+        const checked = yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
+          createDirs: false,
+          operation: "memory.reconcile.validate",
         });
 
-        yield* walkMemoryDir(memoryRoot, "");
+        const revRows = yield* db.sql<{ readonly content: string }>`
+          SELECT content FROM hub_memory_revisions
+          WHERE project_id = ${projectId}
+            AND rel_path = ${row.rel_path}
+            AND revision = ${row.revision}
+          ORDER BY created_at DESC
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "memory.reconcile.revision", cause }),
+          ),
+        );
+        const rev = revRows[0];
+        if (rev === undefined) {
+          return;
+        }
+
+        const expectedBytes = Buffer.from(rev.content, "utf8");
+        const diskBytes = checked.targetExists
+          ? yield* fs.readFile(checked.absPath).pipe(Effect.orElseSucceed(() => null))
+          : null;
+        if (diskBytes !== null && Buffer.compare(diskBytes, expectedBytes) === 0) {
+          return;
+        }
+
+        const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
+          createDirs: true,
+          operation: "memory.reconcile.mkdir",
+        });
+        const tempPath = path.join(
+          prepared.dirPath,
+          `.${path.basename(prepared.absPath)}.tmp-${yield* nextUuid()}`,
+        );
+        let tempCreated = false;
+        let renamed = false;
+        yield* Effect.gen(function* () {
+          tempCreated = true;
+          yield* writeAndSyncTempFile(tempPath, expectedBytes, "memory.reconcile.stage");
+          yield* ensureSafeMemoryTargetPath(memoryRoot, row.rel_path, {
+            createDirs: false,
+            operation: "memory.reconcile.commit",
+          });
+          yield* fs
+            .rename(tempPath, prepared.absPath)
+            .pipe(
+              Effect.mapError(
+                (cause) =>
+                  new ProjectHubStorageError({ operation: "memory.reconcile.commit", cause }),
+              ),
+            );
+          renamed = true;
+        }).pipe(
+          Effect.onExit(() =>
+            tempCreated && !renamed ? removeTempFileBestEffort(tempPath) : Effect.void,
+          ),
+        );
+      }).pipe(
+        Effect.as(null),
+        Effect.catch((error) =>
+          Effect.logWarning(
+            "ProjectMemoryService refusing or failed to repair tracked memory file",
+            {
+              projectId,
+              relPath: row.rel_path,
+              error: error.message,
+            },
+          ).pipe(Effect.as(error)),
+        ),
+      );
+      if (repairError !== null && firstRepairError === null) {
+        firstRepairError = repairError;
       }
     }
 
-    for (const row of rows) {
-      const absPath = path.join(memoryRoot, row.rel_path);
-      const revRows = yield* db.sql<{ readonly content: string }>`
-        SELECT content FROM hub_memory_revisions
-        WHERE project_id = ${projectId}
-          AND rel_path = ${row.rel_path}
-          AND revision = ${row.revision}
-        ORDER BY created_at DESC
-        LIMIT 1
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "memory.reconcile.revision", cause }),
-        ),
-      );
-      const rev = revRows[0];
-      if (rev === undefined) {
-        continue;
-      }
-
-      const expectedBytes = Buffer.from(rev.content, "utf8");
-      const diskBytes = yield* fs.readFile(absPath).pipe(Effect.orElseSucceed(() => null));
-      if (diskBytes !== null && Buffer.compare(diskBytes, expectedBytes) === 0) {
-        continue;
-      }
-
-      const dirPath = path.dirname(absPath);
-      const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${yield* nextUuid()}`);
-      let tempCreated = false;
-      let renamed = false;
-      yield* Effect.gen(function* () {
-        yield* fs
-          .makeDirectory(dirPath, { recursive: true })
-          .pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "memory.reconcile.mkdir", cause }),
-            ),
-          );
-        tempCreated = true;
-        yield* writeAndSyncTempFile(tempPath, expectedBytes, "memory.reconcile.stage");
-        yield* fs
-          .rename(tempPath, absPath)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectHubStorageError({ operation: "memory.reconcile.commit", cause }),
-            ),
-          );
-        renamed = true;
-      }).pipe(
-        Effect.onExit(() =>
-          tempCreated && !renamed ? removeTempFileBestEffort(tempPath) : Effect.void,
-        ),
-      );
+    if (firstRepairError !== null) {
+      return yield* firstRepairError;
     }
   });
 
@@ -692,20 +948,18 @@ const make = Effect.gen(function* () {
       content: input.content,
     };
 
-    const absPath = path.join(db.memoryDir(input.projectId), relPath);
+    const memoryRoot = db.memoryDir(input.projectId);
+    const absPath = path.join(memoryRoot, relPath);
     const dirPath = path.dirname(absPath);
     const tempPath = path.join(dirPath, `.${path.basename(absPath)}.tmp-${revisionId}`);
     let tempCreated = false;
     let renamed = false;
 
     yield* Effect.gen(function* () {
-      yield* fs
-        .makeDirectory(dirPath, { recursive: true })
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "memory.mkdir", cause }),
-          ),
-        );
+      yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+        createDirs: true,
+        operation: "memory.mkdir",
+      });
       tempCreated = true;
       yield* writeAndSyncTempFile(tempPath, Buffer.from(input.content, "utf8"), "memory.stageFile");
 
@@ -816,6 +1070,10 @@ const make = Effect.gen(function* () {
               }),
             );
 
+          yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+            createDirs: false,
+            operation: "memory.commitFile",
+          });
           yield* fs
             .rename(tempPath, absPath)
             .pipe(
@@ -1009,7 +1267,11 @@ const make = Effect.gen(function* () {
       } satisfies ProjectMemoryRemoveResult;
     }
 
-    const absPath = path.join(db.memoryDir(input.projectId), relPath);
+    const memoryRoot = db.memoryDir(input.projectId);
+    yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+      createDirs: false,
+      operation: "memory.removeFile",
+    });
     yield* Effect.uninterruptible(
       Effect.gen(function* () {
         yield* db.sql
@@ -1030,13 +1292,19 @@ const make = Effect.gen(function* () {
               (cause) => new ProjectHubStorageError({ operation: "memory.removeTx", cause }),
             ),
           );
-        yield* fs
-          .remove(absPath, { force: true })
-          .pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "memory.removeFile", cause }),
-            ),
-          );
+        const safeTarget = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+          createDirs: false,
+          operation: "memory.removeFile",
+        });
+        if (safeTarget.targetExists) {
+          yield* fs
+            .remove(safeTarget.absPath, { force: true })
+            .pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "memory.removeFile", cause }),
+              ),
+            );
+        }
       }),
     );
     yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
@@ -1224,19 +1492,24 @@ const make = Effect.gen(function* () {
       });
     }
 
+    const memoryRoot = db.memoryDir(input.projectId);
     const stagedTempPaths = new Set<string>();
 
     const txResult = yield* Effect.gen(function* () {
-      // Stage and fsync all reverted files without touching any live file or SQLite row.
+      // Stage and fsync all reverted files (and validate all remove targets) without touching any
+      // live file or SQLite row.
       for (const item of plan) {
-        if (item.kind !== "revert") continue;
-        yield* fs
-          .makeDirectory(item.dirPath, { recursive: true })
-          .pipe(
-            Effect.mapError(
-              (cause) => new ProjectHubStorageError({ operation: "memory.batch.mkdir", cause }),
-            ),
-          );
+        if (item.kind === "remove") {
+          yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+            createDirs: false,
+            operation: "memory.batch.validateRemove",
+          });
+          continue;
+        }
+        yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+          createDirs: true,
+          operation: "memory.batch.mkdir",
+        });
         stagedTempPaths.add(item.tempPath);
         yield* writeAndSyncTempFile(
           item.tempPath,
@@ -1380,48 +1653,64 @@ const make = Effect.gen(function* () {
           let firstDiskError: ProjectHubStorageError | null = null;
           for (const item of plan) {
             if (item.kind === "revert") {
-              const renameErr = yield* fs.rename(item.tempPath, item.absPath).pipe(
+              const renameErr = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+                createDirs: false,
+                operation: "memory.batch.commitFile",
+              }).pipe(
+                Effect.flatMap(() =>
+                  fs.rename(item.tempPath, item.absPath).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectHubStorageError({
+                          operation: "memory.batch.commitFile",
+                          cause,
+                        }),
+                    ),
+                  ),
+                ),
                 Effect.tap(() =>
                   Effect.sync(() => {
                     stagedTempPaths.delete(item.tempPath);
                   }),
                 ),
                 Effect.as(null),
-                Effect.catch((cause) => {
-                  const error = new ProjectHubStorageError({
-                    operation: "memory.batch.commitFile",
-                    cause,
-                  });
-                  return Effect.logWarning(
-                    "ProjectMemoryService post-commit revert rename failed",
-                    {
-                      projectId: input.projectId,
-                      relPath: item.relPath,
-                      error: error.message,
-                    },
-                  ).pipe(Effect.as(error));
-                }),
+                Effect.catch((error) =>
+                  Effect.logWarning("ProjectMemoryService post-commit revert rename failed", {
+                    projectId: input.projectId,
+                    relPath: item.relPath,
+                    error: error.message,
+                  }).pipe(Effect.as(error)),
+                ),
               );
               if (renameErr !== null && firstDiskError === null) {
                 firstDiskError = renameErr;
               }
             } else {
-              const removeErr = yield* fs.remove(item.absPath, { force: true }).pipe(
+              const removeErr = yield* ensureSafeMemoryTargetPath(memoryRoot, item.relPath, {
+                createDirs: false,
+                operation: "memory.batch.removeFile",
+              }).pipe(
+                Effect.flatMap((safeTarget) =>
+                  safeTarget.targetExists
+                    ? fs.remove(safeTarget.absPath, { force: true }).pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({
+                              operation: "memory.batch.removeFile",
+                              cause,
+                            }),
+                        ),
+                      )
+                    : Effect.void,
+                ),
                 Effect.as(null),
-                Effect.catch((cause) => {
-                  const error = new ProjectHubStorageError({
-                    operation: "memory.batch.removeFile",
-                    cause,
-                  });
-                  return Effect.logWarning(
-                    "ProjectMemoryService post-commit revert unlink failed",
-                    {
-                      projectId: input.projectId,
-                      relPath: item.relPath,
-                      error: error.message,
-                    },
-                  ).pipe(Effect.as(error));
-                }),
+                Effect.catch((error) =>
+                  Effect.logWarning("ProjectMemoryService post-commit revert unlink failed", {
+                    projectId: input.projectId,
+                    relPath: item.relPath,
+                    error: error.message,
+                  }).pipe(Effect.as(error)),
+                ),
               );
               if (removeErr !== null && firstDiskError === null) {
                 firstDiskError = removeErr;
