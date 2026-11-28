@@ -5,10 +5,12 @@ import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
   createInitialMemorySearchState,
   createLatestRequestTracker,
+  isScopedBoardHistorySettled,
   reduceMemorySearchClear,
   reduceMemorySearchError,
   reduceMemorySearchStart,
   reduceMemorySearchSuccess,
+  resolveBoardHighlightScrollAction,
   resolveBoardPostById,
   resolveScopedBoardPosts,
   shouldReloadArtifactVersion,
@@ -515,5 +517,188 @@ describe("boardPostKindLabel", () => {
       "Review",
       "System event",
     ]);
+  });
+});
+
+describe("Board highlight scroll readiness", () => {
+  it("waits on Board remount while delayed channel history shifts a pinned post from index 4 to index 503", () => {
+    const ancientPinned = makePost({
+      id: "post-ancient-550",
+      channelId: "chan-decisions",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const recentSnapshotPost = makePost({
+      id: "post-recent-1",
+      channelId: "chan-decisions",
+      createdAt: "2026-11-27T12:00:00.000Z",
+    });
+    // Simulate 3 leading feed rows (tasks-header, tasks-empty, posts-header) before the post rows.
+    const leadingFeedRows = 3;
+
+    // 1. Immediately after Board -> Overview -> Board remount, scoped channel history is still
+    // in flight (`loadedScopeKey: null`), so `pinnedPost` sits at interim feed index 4.
+    const interimPosts = resolveScopedBoardPosts({
+      snapshotPosts: [recentSnapshotPost],
+      scopedPosts: null,
+      pinnedPost: ancientPinned,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const interimIndex =
+      leadingFeedRows + interimPosts.findIndex((post) => post.id === ancientPinned.id);
+    expect(interimIndex).toBe(4);
+
+    let lastScrolledPostId: string | null = null;
+    const settledBeforeHistory = isScopedBoardHistorySettled({
+      activeScopeKey: "channel:chan-decisions",
+      loadedScopeKey: null,
+      activeFetchNonce: 0,
+      loadedFetchNonce: null,
+    });
+    expect(settledBeforeHistory).toBe(false);
+
+    const interimDecision = resolveBoardHighlightScrollAction({
+      highlightedPostId: ancientPinned.id,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: settledBeforeHistory,
+      highlightedIndex: interimIndex,
+      lastScrolledPostId,
+    });
+    expect(interimDecision).toEqual({ action: "wait" });
+    expect(lastScrolledPostId).toBeNull();
+
+    // 2. Delayed channel history resolves with 500 newer posts, shifting the pinned post to 503.
+    const channelHistoryPosts = Array.from({ length: 500 }, (_, index) =>
+      makePost({
+        id: index === 0 ? recentSnapshotPost.id : `post-history-${index + 1}`,
+        channelId: "chan-decisions",
+        createdAt: new Date(Date.UTC(2026, 10, 27, 12, 0, 0) - index * 60_000).toISOString(),
+      }),
+    );
+    const settledPosts = resolveScopedBoardPosts({
+      snapshotPosts: [recentSnapshotPost],
+      scopedPosts: channelHistoryPosts,
+      pinnedPost: ancientPinned,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const finalIndex =
+      leadingFeedRows + settledPosts.findIndex((post) => post.id === ancientPinned.id);
+    expect(finalIndex).toBe(503);
+
+    const settledAfterHistory = isScopedBoardHistorySettled({
+      activeScopeKey: "channel:chan-decisions",
+      loadedScopeKey: "channel:chan-decisions",
+      activeFetchNonce: 0,
+      loadedFetchNonce: 0,
+    });
+    expect(settledAfterHistory).toBe(true);
+
+    const finalDecision = resolveBoardHighlightScrollAction({
+      highlightedPostId: ancientPinned.id,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: settledAfterHistory,
+      highlightedIndex: finalIndex,
+      lastScrolledPostId,
+    });
+    expect(finalDecision).toEqual({
+      action: "scroll",
+      postId: ancientPinned.id,
+      index: 503,
+    });
+
+    // 3. Once locked, subsequent renders do not re-scroll; clearing the highlight resets the lock.
+    lastScrolledPostId = finalDecision.action === "scroll" ? finalDecision.postId : null;
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: ancientPinned.id,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: 503,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "wait" });
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: null,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: -1,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "reset" });
+  });
+
+  it("handles unscoped All views, pending postId resolution, stale scope keys, and scoped fetch errors cleanly", () => {
+    // Unscoped ("All") requires no scoped fetch and is immediately settled.
+    expect(
+      isScopedBoardHistorySettled({
+        activeScopeKey: null,
+        loadedScopeKey: null,
+        activeFetchNonce: 0,
+        loadedFetchNonce: null,
+      }),
+    ).toBe(true);
+
+    // Even when unscoped history is settled, do not scroll while postId resolution is still pending.
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: "post-42",
+        pendingPostResolutionId: "post-42",
+        scopedHistorySettled: true,
+        highlightedIndex: 4,
+        lastScrolledPostId: null,
+      }),
+    ).toEqual({ action: "wait" });
+
+    // Once pendingPostResolutionId clears in an unscoped view, scroll immediately.
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: "post-42",
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: 4,
+        lastScrolledPostId: null,
+      }),
+    ).toEqual({ action: "scroll", postId: "post-42", index: 4 });
+
+    // Stale loaded scope from another channel is not settled for the active scope.
+    expect(
+      isScopedBoardHistorySettled({
+        activeScopeKey: "channel:chan-decisions",
+        loadedScopeKey: "channel:chan-general",
+        activeFetchNonce: 0,
+        loadedFetchNonce: 0,
+      }),
+    ).toBe(false);
+
+    // If a scoped fetch errors, scopedState still records the active scopeKey and nonce so
+    // history is settled and the user still scrolls to the visible pinned post.
+    const settledAfterError = isScopedBoardHistorySettled({
+      activeScopeKey: "channel:chan-decisions",
+      loadedScopeKey: "channel:chan-decisions",
+      activeFetchNonce: 0,
+      loadedFetchNonce: 0,
+    });
+    expect(settledAfterError).toBe(true);
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: "post-ancient-550",
+        pendingPostResolutionId: null,
+        scopedHistorySettled: settledAfterError,
+        highlightedIndex: 4,
+        lastScrolledPostId: null,
+      }),
+    ).toEqual({ action: "scroll", postId: "post-ancient-550", index: 4 });
+
+    // Retrying scoped fetch bumps activeFetchNonce so it waits until the retry settles.
+    expect(
+      isScopedBoardHistorySettled({
+        activeScopeKey: "channel:chan-decisions",
+        loadedScopeKey: "channel:chan-decisions",
+        activeFetchNonce: 1,
+        loadedFetchNonce: 0,
+      }),
+    ).toBe(false);
   });
 });
