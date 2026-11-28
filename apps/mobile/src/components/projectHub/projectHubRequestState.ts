@@ -102,22 +102,71 @@ export type BoardHighlightScrollAction =
   | { readonly action: "wait" }
   | { readonly action: "scroll"; readonly postId: string; readonly index: number };
 
+export interface ScopedBoardHistoryScopeInput {
+  readonly environmentId: string;
+  readonly projectId: string;
+  readonly channelId: string | null;
+  readonly taskId: string | null;
+}
+
+export interface ScopedBoardHistoryRequestKeyInput extends ScopedBoardHistoryScopeInput {
+  readonly snapshotRevision: number;
+  readonly fetchNonce: number;
+}
+
 /**
- * Reports whether scoped board history for the active channel/task filter has settled
- * (either succeeded or errored). Unscoped ("All") views require no scoped fetch and are
+ * Builds the canonical scope key for channel/task-scoped board history, or `null` for
+ * unscoped ("All") views.
+ */
+export function buildScopedBoardHistoryScopeKey(
+  input: ScopedBoardHistoryScopeInput,
+): string | null {
+  if (input.taskId !== null) {
+    return JSON.stringify([input.environmentId, input.projectId, "task", input.taskId]);
+  }
+  if (input.channelId !== null) {
+    return JSON.stringify([input.environmentId, input.projectId, "channel", input.channelId]);
+  }
+  return null;
+}
+
+/**
+ * Builds the canonical request key for a scoped board history fetch from every input that
+ * causes `ProjectHubBoardTab`'s scoped history effect to run a fresh fetch. Returns `null`
+ * for unscoped ("All") views that do not fetch scoped history.
+ */
+export function buildScopedBoardHistoryRequestKey(
+  input: ScopedBoardHistoryRequestKeyInput,
+): string | null {
+  const scopeKey = buildScopedBoardHistoryScopeKey(input);
+  if (scopeKey === null) return null;
+  return JSON.stringify([scopeKey, input.snapshotRevision, input.fetchNonce]);
+}
+
+/**
+ * Clears cached/settled scoped history whenever the active board scope switches to `"All"`
+ * or a different channel/task so re-entering a previously visited channel never reuses an
+ * earlier visit's settled key while a fresh fetch is in flight.
+ */
+export function retainScopedBoardHistoryOnScopeChange<TState extends { readonly scopeKey: string }>(
+  state: TState | null,
+  nextScopeKey: string | null,
+): TState | null {
+  if (state === null || nextScopeKey === null) return null;
+  return state.scopeKey === nextScopeKey ? state : null;
+}
+
+/**
+ * Reports whether the exact active scoped board history request has settled (either succeeded
+ * or errored). Unscoped ("All") views have `activeHistoryRequestKey === null` and are
  * immediately settled.
  */
 export function isScopedBoardHistorySettled(input: {
-  readonly activeScopeKey: string | null;
-  readonly loadedScopeKey: string | null;
-  readonly activeFetchNonce: number;
-  readonly loadedFetchNonce: number | null;
+  readonly activeHistoryRequestKey: string | null;
+  readonly settledHistoryRequestKey: string | null;
 }): boolean {
-  if (input.activeScopeKey === null) return true;
-  return (
-    input.loadedScopeKey === input.activeScopeKey &&
-    input.loadedFetchNonce === input.activeFetchNonce
-  );
+  if (input.activeHistoryRequestKey === null) return true;
+  return input.settledHistoryRequestKey === input.activeHistoryRequestKey;
 }
 
 /**
