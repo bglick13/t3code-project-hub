@@ -3,6 +3,8 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  buildScopedBoardHistoryRequestKey,
+  buildScopedBoardHistoryScopeKey,
   createInitialMemorySearchState,
   createLatestRequestTracker,
   isScopedBoardHistorySettled,
@@ -13,6 +15,7 @@ import {
   resolveBoardHighlightScrollAction,
   resolveBoardPostById,
   resolveScopedBoardPosts,
+  retainScopedBoardHistoryOnScopeChange,
   shouldReloadArtifactVersion,
 } from "./projectHubRequestState";
 import { boardPostKindLabel } from "./projectHubUtils";
@@ -534,9 +537,18 @@ describe("Board highlight scroll readiness", () => {
     });
     // Simulate 3 leading feed rows (tasks-header, tasks-empty, posts-header) before the post rows.
     const leadingFeedRows = 3;
+    const activeHistoryRequestKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    expect(activeHistoryRequestKey).not.toBeNull();
 
     // 1. Immediately after Board -> Overview -> Board remount, scoped channel history is still
-    // in flight (`loadedScopeKey: null`), so `pinnedPost` sits at interim feed index 4.
+    // in flight (`settledHistoryRequestKey: null`), so `pinnedPost` sits at interim feed index 4.
     const interimPosts = resolveScopedBoardPosts({
       snapshotPosts: [recentSnapshotPost],
       scopedPosts: null,
@@ -550,10 +562,8 @@ describe("Board highlight scroll readiness", () => {
 
     let lastScrolledPostId: string | null = null;
     const settledBeforeHistory = isScopedBoardHistorySettled({
-      activeScopeKey: "channel:chan-decisions",
-      loadedScopeKey: null,
-      activeFetchNonce: 0,
-      loadedFetchNonce: null,
+      activeHistoryRequestKey,
+      settledHistoryRequestKey: null,
     });
     expect(settledBeforeHistory).toBe(false);
 
@@ -587,10 +597,8 @@ describe("Board highlight scroll readiness", () => {
     expect(finalIndex).toBe(503);
 
     const settledAfterHistory = isScopedBoardHistorySettled({
-      activeScopeKey: "channel:chan-decisions",
-      loadedScopeKey: "channel:chan-decisions",
-      activeFetchNonce: 0,
-      loadedFetchNonce: 0,
+      activeHistoryRequestKey,
+      settledHistoryRequestKey: activeHistoryRequestKey,
     });
     expect(settledAfterHistory).toBe(true);
 
@@ -629,14 +637,165 @@ describe("Board highlight scroll readiness", () => {
     ).toEqual({ action: "reset" });
   });
 
-  it("handles unscoped All views, pending postId resolution, stale scope keys, and scoped fetch errors cleanly", () => {
+  it("waits when reopening a previously settled channel after snapshot advances until fresh history moves highlighted post from index 3 to 502", () => {
+    const highlightedPost = makePost({
+      id: "post-reentry-target",
+      channelId: "chan-decisions",
+      createdAt: "2026-01-01T00:00:00.000Z",
+    });
+    const leadingFeedRows = 3;
+
+    // 1. Earlier visit to #decisions settled on older snapshot revision 10.
+    const earlierScopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const earlierRequestKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    expect(earlierScopeKey).not.toBeNull();
+    expect(earlierRequestKey).not.toBeNull();
+    expect(
+      isScopedBoardHistorySettled({
+        activeHistoryRequestKey: earlierRequestKey,
+        settledHistoryRequestKey: earlierRequestKey,
+      }),
+    ).toBe(true);
+
+    // 2. Snapshot advances to revision 11 and #decisions reopens with a fresh history fetch in
+    // flight. Even if the earlier visit's settled key were still retained, it MUST NOT satisfy
+    // the revision-11 request key, so highlightedPost at interim index 3 waits without locking.
+    const freshRequestKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 11,
+      fetchNonce: 0,
+    });
+    expect(freshRequestKey).not.toBe(earlierRequestKey);
+
+    const interimPosts = resolveScopedBoardPosts({
+      snapshotPosts: [],
+      scopedPosts: null,
+      pinnedPost: highlightedPost,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const interimIndex =
+      leadingFeedRows + interimPosts.findIndex((post) => post.id === highlightedPost.id);
+    expect(interimIndex).toBe(3);
+
+    let lastScrolledPostId: string | null = null;
+    const settledWithStaleRevisionKey = isScopedBoardHistorySettled({
+      activeHistoryRequestKey: freshRequestKey,
+      settledHistoryRequestKey: earlierRequestKey,
+    });
+    expect(settledWithStaleRevisionKey).toBe(false);
+
+    const interimDecision = resolveBoardHighlightScrollAction({
+      highlightedPostId: highlightedPost.id,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: settledWithStaleRevisionKey,
+      highlightedIndex: interimIndex,
+      lastScrolledPostId,
+    });
+    expect(interimDecision).toEqual({ action: "wait" });
+    expect(lastScrolledPostId).toBeNull();
+
+    // Switching away to "All" or another channel also clears settled history so re-entering the
+    // same channel at the same snapshot revision waits until its fresh fetch resolves.
+    const settledState = { scopeKey: earlierScopeKey!, requestKey: earlierRequestKey! };
+    const afterSwitchingToAll = retainScopedBoardHistoryOnScopeChange(settledState, null);
+    expect(afterSwitchingToAll).toBeNull();
+    const otherChannelScopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-general",
+      taskId: null,
+    });
+    expect(retainScopedBoardHistoryOnScopeChange(settledState, otherChannelScopeKey)).toBeNull();
+    expect(
+      isScopedBoardHistorySettled({
+        activeHistoryRequestKey: earlierRequestKey,
+        settledHistoryRequestKey: afterSwitchingToAll?.requestKey ?? null,
+      }),
+    ).toBe(false);
+
+    // 3. Fresh revision-11 history settles with 499 newer posts, moving highlightedPost to 502.
+    const freshChannelHistory = Array.from({ length: 499 }, (_, index) =>
+      makePost({
+        id: `post-fresh-${index + 1}`,
+        channelId: "chan-decisions",
+        createdAt: new Date(Date.UTC(2026, 10, 28, 12, 0, 0) - index * 60_000).toISOString(),
+      }),
+    );
+    const settledPosts = resolveScopedBoardPosts({
+      snapshotPosts: [],
+      scopedPosts: freshChannelHistory,
+      pinnedPost: highlightedPost,
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const finalIndex =
+      leadingFeedRows + settledPosts.findIndex((post) => post.id === highlightedPost.id);
+    expect(finalIndex).toBe(502);
+
+    const settledAfterFreshFetch = isScopedBoardHistorySettled({
+      activeHistoryRequestKey: freshRequestKey,
+      settledHistoryRequestKey: freshRequestKey,
+    });
+    expect(settledAfterFreshFetch).toBe(true);
+
+    const finalDecision = resolveBoardHighlightScrollAction({
+      highlightedPostId: highlightedPost.id,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: settledAfterFreshFetch,
+      highlightedIndex: finalIndex,
+      lastScrolledPostId,
+    });
+    expect(finalDecision).toEqual({
+      action: "scroll",
+      postId: highlightedPost.id,
+      index: 502,
+    });
+
+    // Lock prevents duplicate scrolling on subsequent renders.
+    lastScrolledPostId = finalDecision.action === "scroll" ? finalDecision.postId : null;
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: highlightedPost.id,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: finalIndex,
+        lastScrolledPostId,
+      }),
+    ).toEqual({ action: "wait" });
+  });
+
+  it("handles unscoped All views, pending postId resolution, all request-key inputs, and scoped fetch errors cleanly", () => {
+    const unscopedKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: null,
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    expect(unscopedKey).toBeNull();
+
     // Unscoped ("All") requires no scoped fetch and is immediately settled.
     expect(
       isScopedBoardHistorySettled({
-        activeScopeKey: null,
-        loadedScopeKey: null,
-        activeFetchNonce: 0,
-        loadedFetchNonce: null,
+        activeHistoryRequestKey: unscopedKey,
+        settledHistoryRequestKey: null,
       }),
     ).toBe(true);
 
@@ -662,23 +821,85 @@ describe("Board highlight scroll readiness", () => {
       }),
     ).toEqual({ action: "scroll", postId: "post-42", index: 4 });
 
-    // Stale loaded scope from another channel is not settled for the active scope.
-    expect(
-      isScopedBoardHistorySettled({
-        activeScopeKey: "channel:chan-decisions",
-        loadedScopeKey: "channel:chan-general",
-        activeFetchNonce: 0,
-        loadedFetchNonce: 0,
-      }),
-    ).toBe(false);
+    // Every input that triggers a scoped history fetch produces a distinct request key.
+    const baseKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    const differentEnvKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-2",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    const differentProjectKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-2",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    const differentChannelKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-general",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    const taskKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: null,
+      taskId: "task-1",
+      snapshotRevision: 10,
+      fetchNonce: 0,
+    });
+    const newerRevisionKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 11,
+      fetchNonce: 0,
+    });
+    const retriedKey = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+      snapshotRevision: 10,
+      fetchNonce: 1,
+    });
 
-    // If a scoped fetch errors, scopedState still records the active scopeKey and nonce so
-    // history is settled and the user still scrolls to the visible pinned post.
+    for (const staleKey of [
+      differentEnvKey,
+      differentProjectKey,
+      differentChannelKey,
+      taskKey,
+      newerRevisionKey,
+      retriedKey,
+    ]) {
+      expect(
+        isScopedBoardHistorySettled({
+          activeHistoryRequestKey: baseKey,
+          settledHistoryRequestKey: staleKey,
+        }),
+      ).toBe(false);
+    }
+
+    // If a scoped fetch errors, scopedState still records the active requestKey so history is
+    // settled and the user still scrolls to the visible pinned post.
     const settledAfterError = isScopedBoardHistorySettled({
-      activeScopeKey: "channel:chan-decisions",
-      loadedScopeKey: "channel:chan-decisions",
-      activeFetchNonce: 0,
-      loadedFetchNonce: 0,
+      activeHistoryRequestKey: baseKey,
+      settledHistoryRequestKey: baseKey,
     });
     expect(settledAfterError).toBe(true);
     expect(
@@ -691,13 +912,28 @@ describe("Board highlight scroll readiness", () => {
       }),
     ).toEqual({ action: "scroll", postId: "post-ancient-550", index: 4 });
 
-    // Retrying scoped fetch bumps activeFetchNonce so it waits until the retry settles.
+    // Retrying scoped fetch bumps fetchNonce so it waits until the retry settles.
     expect(
       isScopedBoardHistorySettled({
-        activeScopeKey: "channel:chan-decisions",
-        loadedScopeKey: "channel:chan-decisions",
-        activeFetchNonce: 1,
-        loadedFetchNonce: 0,
+        activeHistoryRequestKey: retriedKey,
+        settledHistoryRequestKey: baseKey,
+      }),
+    ).toBe(false);
+
+    // Seeded postId channelPosts for the newly selected channel are retained when scope matches.
+    const decisionsScopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-decisions",
+      taskId: null,
+    });
+    const seededState = { scopeKey: decisionsScopeKey!, requestKey: baseKey! };
+    expect(retainScopedBoardHistoryOnScopeChange(seededState, decisionsScopeKey)).toBe(seededState);
+    // An outdated seeded response from an older snapshot revision still cannot settle a newer key.
+    expect(
+      isScopedBoardHistorySettled({
+        activeHistoryRequestKey: newerRevisionKey,
+        settledHistoryRequestKey: seededState.requestKey,
       }),
     ).toBe(false);
   });

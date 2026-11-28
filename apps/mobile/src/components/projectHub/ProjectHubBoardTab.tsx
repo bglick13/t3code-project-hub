@@ -40,10 +40,13 @@ import {
 } from "./projectHubLayout";
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  buildScopedBoardHistoryRequestKey,
+  buildScopedBoardHistoryScopeKey,
   isScopedBoardHistorySettled,
   resolveBoardHighlightScrollAction,
   resolveBoardPostById,
   resolveScopedBoardPosts,
+  retainScopedBoardHistoryOnScopeChange,
 } from "./projectHubRequestState";
 import {
   BOARD_POST_KINDS,
@@ -93,11 +96,10 @@ export function ProjectHubBoardTab(props: {
 
   const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
   const [scopedState, setScopedState] = useState<{
+    readonly requestKey: string;
     readonly scopeKey: string;
     readonly posts: ReadonlyArray<ProjectBoardPost> | null;
     readonly error: string | null;
-    readonly loadedRevision: number;
-    readonly loadedNonce: number;
   } | null>(null);
 
   const listRef = useRef<LegendListRef>(null);
@@ -156,19 +158,36 @@ export function ProjectHubBoardTab(props: {
   const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
   const scopedChannelId = focusedTask ? null : (activeChannel?.id ?? null);
   const scopedTaskId = focusedTask?.id ?? null;
-  const scopedScopeKey =
-    scopedTaskId !== null
-      ? `task:${scopedTaskId}`
-      : scopedChannelId !== null
-        ? `channel:${scopedChannelId}`
-        : null;
+  const scopedScopeKey = buildScopedBoardHistoryScopeKey({
+    environmentId,
+    projectId,
+    channelId: scopedChannelId,
+    taskId: scopedTaskId,
+  });
+  const activeHistoryRequestKey = buildScopedBoardHistoryRequestKey({
+    environmentId,
+    projectId,
+    channelId: scopedChannelId,
+    taskId: scopedTaskId,
+    snapshotRevision: snapshot.revision,
+    fetchNonce: scopedFetchNonce,
+  });
+
+  const [trackedScopeKey, setTrackedScopeKey] = useState<string | null>(scopedScopeKey);
+  if (trackedScopeKey !== scopedScopeKey) {
+    setTrackedScopeKey(scopedScopeKey);
+    const retainedScopedState = retainScopedBoardHistoryOnScopeChange(scopedState, scopedScopeKey);
+    if (retainedScopedState !== scopedState) {
+      setScopedState(retainedScopedState);
+    }
+  }
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history beyond the snapshot's latest 100 posts.
   useEffect(() => {
-    if (scopedScopeKey === null) return;
+    if (activeHistoryRequestKey === null || scopedScopeKey === null) return;
     let cancelled = false;
-    const expectedRevision = snapshot.revision;
-    const expectedNonce = scopedFetchNonce;
+    const requestKey = activeHistoryRequestKey;
+    const scopeKey = scopedScopeKey;
 
     void (async () => {
       const result = await runAtomCommand(
@@ -188,19 +207,17 @@ export function ProjectHubBoardTab(props: {
       if (cancelled) return;
       if (result._tag === "Success") {
         setScopedState({
-          scopeKey: scopedScopeKey,
+          requestKey,
+          scopeKey,
           posts: result.value.posts,
           error: null,
-          loadedRevision: expectedRevision,
-          loadedNonce: expectedNonce,
         });
       } else {
         setScopedState({
-          scopeKey: scopedScopeKey,
+          requestKey,
+          scopeKey,
           posts: null,
           error: formatEnvironmentQueryError(result.cause),
-          loadedRevision: expectedRevision,
-          loadedNonce: expectedNonce,
         });
       }
     })();
@@ -215,14 +232,15 @@ export function ProjectHubBoardTab(props: {
     scopedChannelId,
     scopedTaskId,
     scopedScopeKey,
-    snapshot.revision,
-    scopedFetchNonce,
+    activeHistoryRequestKey,
   ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Resolves an actively pending deep-linked postId across project/channel history, selecting its channel when unscoped.
   useEffect(() => {
     if (pendingPostResolutionId === null) return;
     const targetPostId = pendingPostResolutionId;
+    const expectedRevision = snapshot.revision;
+    const expectedNonce = scopedFetchNonce;
     let cancelled = false;
 
     void (async () => {
@@ -253,13 +271,32 @@ export function ProjectHubBoardTab(props: {
 
       if (resolved.status === "found") {
         const targetPost = resolved.post;
-        if (resolved.channelPosts !== null) {
+        const targetScopeKey = buildScopedBoardHistoryScopeKey({
+          environmentId,
+          projectId,
+          channelId: targetPost.channelId,
+          taskId: null,
+        });
+        const seededRequestKey = buildScopedBoardHistoryRequestKey({
+          environmentId,
+          projectId,
+          channelId: targetPost.channelId,
+          taskId: null,
+          snapshotRevision: expectedRevision,
+          fetchNonce: expectedNonce,
+        });
+        if (
+          resolved.channelPosts !== null &&
+          targetScopeKey !== null &&
+          seededRequestKey !== null &&
+          scopedTaskId === null &&
+          (selectedChannelId === null || selectedChannelId === targetPost.channelId)
+        ) {
           setScopedState({
-            scopeKey: `channel:${targetPost.channelId}`,
+            requestKey: seededRequestKey,
+            scopeKey: targetScopeKey,
             posts: resolved.channelPosts,
             error: null,
-            loadedRevision: snapshot.revision,
-            loadedNonce: scopedFetchNonce,
           });
         }
         onBoardStateChange((prev) =>
@@ -281,6 +318,8 @@ export function ProjectHubBoardTab(props: {
     environmentId,
     projectId,
     pendingPostResolutionId,
+    selectedChannelId,
+    scopedTaskId,
     snapshot.recentPosts,
     snapshot.channels,
     snapshot.revision,
@@ -290,14 +329,13 @@ export function ProjectHubBoardTab(props: {
 
   const matchingScopedState =
     scopedScopeKey !== null && scopedState?.scopeKey === scopedScopeKey ? scopedState : null;
-  const scopedPosts = matchingScopedState?.posts ?? null;
-  const scopedPostsError = matchingScopedState?.error ?? null;
   const scopedHistorySettled = isScopedBoardHistorySettled({
-    activeScopeKey: scopedScopeKey,
-    loadedScopeKey: scopedState?.scopeKey ?? null,
-    activeFetchNonce: scopedFetchNonce,
-    loadedFetchNonce: scopedState?.loadedNonce ?? null,
+    activeHistoryRequestKey,
+    settledHistoryRequestKey: scopedState?.requestKey ?? null,
   });
+  const scopedPosts = matchingScopedState?.posts ?? null;
+  const scopedPostsError =
+    scopedHistorySettled && matchingScopedState !== null ? matchingScopedState.error : null;
   const loadingScopedPosts = !scopedHistorySettled;
   const pinnedResolvedPost =
     highlightedPostId !== null && pinnedPost?.id === highlightedPostId ? pinnedPost : null;
