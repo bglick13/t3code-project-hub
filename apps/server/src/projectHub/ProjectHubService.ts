@@ -1,5 +1,6 @@
 import {
   CommandId,
+  DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   type EnvironmentId,
   type ModelSelection,
   type ProjectArtifactContent,
@@ -15,6 +16,7 @@ import {
   type ProjectBoardTaskStatus,
   type ProjectDreamRun,
   type ProjectHubConfig,
+  type ProjectHubResetCircuitBreakerResult,
   type ProjectHubRotateCoordinatorResult,
   type ProjectHubSnapshot,
   type ProjectHubSummary,
@@ -45,10 +47,16 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
-import { type ProjectHubDomainError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import {
+  type ProjectHubDomainError,
+  ProjectHubNotEnabledError,
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+} from "./ProjectHubErrors.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
@@ -86,6 +94,9 @@ export class ProjectHubService extends Context.Service<
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
     }) => Effect.Effect<ProjectInboxEvent, ProjectHubDomainError>;
+    readonly resetCircuitBreaker: (input: {
+      readonly projectId: ProjectId;
+    }) => Effect.Effect<ProjectHubResetCircuitBreakerResult, ProjectHubDomainError>;
     readonly rotateCoordinator: (input: {
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
@@ -315,6 +326,9 @@ const make = Effect.gen(function* () {
   const dreams = yield* ProjectDreamService.ProjectDreamService;
 
   // Optional so isolated ProjectHub unit tests run without full Orchestrator V2 layers.
+  const circuitBreakerOpt = yield* Effect.serviceOption(
+    ProjectCircuitBreakerService.ProjectCircuitBreakerService,
+  );
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
@@ -448,6 +462,28 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const resetCircuitBreaker: ProjectHubService["Service"]["resetCircuitBreaker"] = Effect.fn(
+    "ProjectHubService.resetCircuitBreaker",
+  )(function* (input) {
+    const config = yield* configService.get(input.projectId);
+    if (config === null) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectHubConfig",
+        id: input.projectId,
+      });
+    }
+    if (!config.enabled) {
+      return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+    }
+    if (Option.isNone(circuitBreakerOpt)) {
+      return {
+        circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+        resumedDrain: false,
+      };
+    }
+    return yield* circuitBreakerOpt.value.reset(input.projectId);
+  });
+
   const rotateCoordinator: ProjectHubService["Service"]["rotateCoordinator"] = Effect.fn(
     "ProjectHubService.rotateCoordinator",
   )(function* (input) {
@@ -459,6 +495,9 @@ const make = Effect.gen(function* () {
   )(function* (projectId) {
     const config = yield* configService.get(projectId);
     const revision = yield* Ref.updateAndGet(snapshotRevisionRef, (n) => n + 1);
+    const circuitBreaker = Option.isSome(circuitBreakerOpt)
+      ? yield* circuitBreakerOpt.value.getState(projectId)
+      : DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE;
     if (config === null) {
       return {
         projectId,
@@ -472,6 +511,7 @@ const make = Effect.gen(function* () {
         outbox: [],
         recentInbox: [],
         recentDreamRuns: [],
+        circuitBreaker,
         revision,
       };
     }
@@ -510,6 +550,7 @@ const make = Effect.gen(function* () {
       outbox: outboxList,
       recentInbox,
       recentDreamRuns,
+      circuitBreaker,
       revision,
     };
   });
@@ -542,6 +583,7 @@ const make = Effect.gen(function* () {
     enable,
     updateConfig,
     wake,
+    resetCircuitBreaker,
     rotateCoordinator,
     getSnapshot,
     watchSnapshot,
@@ -631,6 +673,7 @@ const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => ({
   outbox: [],
   recentInbox: [],
   recentDreamRuns: [],
+  circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   revision: 0,
 });
 
@@ -646,6 +689,7 @@ export const layerDisabled = Layer.succeed(
     enable: disabledFail,
     updateConfig: disabledFail,
     wake: disabledFail,
+    resetCircuitBreaker: disabledFail,
     rotateCoordinator: disabledFail,
     getSnapshot: Effect.fn("ProjectHubService.disabled.getSnapshot")(function* (projectId) {
       return yield* Effect.succeed(emptySnapshot(projectId));

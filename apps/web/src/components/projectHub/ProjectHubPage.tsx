@@ -51,6 +51,7 @@ import {
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
+import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubEmbeddedThread } from "./ProjectHubEmbeddedThread";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
@@ -337,6 +338,8 @@ function ProjectHubSplitWorkspace({
     (item) => item.status === "delivered" && item.level === "urgent",
   ).length;
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
+  const pendingInboxCount = snapshot.recentInbox.filter((ev) => ev.status === "pending").length;
+  const circuitBreakerTripped = snapshot.circuitBreaker.tripped;
 
   const handleWake = async () => {
     setWaking(true);
@@ -547,35 +550,49 @@ function ProjectHubSplitWorkspace({
         ) : (
           <>
             <div className="flex h-(--workspace-topbar-height) shrink-0 items-center justify-between gap-2 border-b px-3">
-              <ToggleGroup
-                value={[activeTab]}
-                onValueChange={(next) => {
-                  const picked = next[0];
-                  if (picked !== undefined) selectTab(picked as ProjectHubTab);
-                }}
-                aria-label={gt("Project Hub sections")}
-              >
-                {PROJECT_HUB_TABS.map((tab) => (
-                  <Toggle key={tab.value} value={tab.value}>
-                    {resolveMessage(tab.label)}
-                    {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
-                      <Badge variant="info" size="sm">
-                        {activeWorkerThreadCount}
-                      </Badge>
-                    ) : null}
-                    {tab.value === "board" && readyTaskCount > 0 ? (
-                      <Badge variant="info" size="sm">
-                        {readyTaskCount}
-                      </Badge>
-                    ) : null}
-                    {tab.value === "overview" && unreadOutboxCount > 0 ? (
-                      <Badge variant={urgentUnreadCount > 0 ? "destructive" : "warning"} size="sm">
-                        {unreadOutboxCount}
-                      </Badge>
-                    ) : null}
-                  </Toggle>
-                ))}
-              </ToggleGroup>
+              <div className="min-w-0 flex-1 overflow-x-auto">
+                <ToggleGroup
+                  value={[activeTab]}
+                  onValueChange={(next) => {
+                    const picked = next[0];
+                    if (picked !== undefined) selectTab(picked as ProjectHubTab);
+                  }}
+                  aria-label={gt("Project Hub sections")}
+                >
+                  {PROJECT_HUB_TABS.map((tab) => (
+                    <Toggle key={tab.value} value={tab.value}>
+                      {resolveMessage(tab.label)}
+                      {tab.value === "threads" && activeWorkerThreadCount > 0 ? (
+                        <Badge variant="info" size="sm">
+                          {activeWorkerThreadCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "board" && readyTaskCount > 0 ? (
+                        <Badge variant="info" size="sm">
+                          {readyTaskCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "automation" && circuitBreakerTripped ? (
+                        <Badge variant="destructive" size="sm">
+                          !
+                        </Badge>
+                      ) : tab.value === "automation" && pendingInboxCount > 0 ? (
+                        <Badge variant="warning" size="sm">
+                          {pendingInboxCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "overview" && unreadOutboxCount > 0 ? (
+                        <Badge
+                          variant={urgentUnreadCount > 0 ? "destructive" : "warning"}
+                          size="sm"
+                        >
+                          {unreadOutboxCount}
+                        </Badge>
+                      ) : null}
+                    </Toggle>
+                  ))}
+                </ToggleGroup>
+              </div>
 
               <Button
                 size="icon-xs"
@@ -618,6 +635,13 @@ function ProjectHubSplitWorkspace({
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
                 requestedArtifactId={requestedArtifactId}
+              />
+            ) : activeTab === "automation" ? (
+              <ProjectHubAutomationTab
+                environmentId={environmentId}
+                projectId={projectId}
+                workspaceRoot={workspaceRoot}
+                snapshot={snapshot}
               />
             ) : (
               <ProjectHubOverviewTab

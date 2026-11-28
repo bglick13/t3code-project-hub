@@ -2,6 +2,7 @@ import type {
   EnvironmentId,
   ProjectArtifactKind,
   ProjectBoardTaskStatus,
+  ProjectDreamRunStatus,
   ProjectHubSummary,
   ProjectHubTimerSchedule,
   ProjectId,
@@ -14,13 +15,20 @@ import { msg } from "gt-react";
 import { m, type MessageResolver } from "../../i18n/messages";
 import { serverEnvironment } from "../../state/server";
 
-export type ProjectHubTab = "threads" | "board" | "memory" | "artifacts" | "overview";
+export type ProjectHubTab =
+  | "threads"
+  | "board"
+  | "memory"
+  | "artifacts"
+  | "automation"
+  | "overview";
 
 const PROJECT_HUB_TAB_SET: ReadonlySet<string> = new Set<ProjectHubTab>([
   "threads",
   "board",
   "memory",
   "artifacts",
+  "automation",
   "overview",
 ]);
 
@@ -68,6 +76,7 @@ export const PROJECT_HUB_TABS: ReadonlyArray<{
   { value: "board", label: msg("Board", { $context: "Project Hub tab" }) },
   { value: "memory", label: msg("Memory", { $context: "Project Hub tab" }) },
   { value: "artifacts", label: msg("Artifacts", { $context: "Project Hub tab" }) },
+  { value: "automation", label: msg("Automation", { $context: "Project Hub tab" }) },
   { value: "overview", label: msg("Overview", { $context: "Project Hub tab" }) },
 ];
 
@@ -225,6 +234,23 @@ export function inboxStatusBadgeVariant(
       return "error";
     case "superseded":
       return "secondary";
+  }
+}
+
+export function dreamRunStatusBadgeVariant(
+  status: ProjectDreamRunStatus,
+): "secondary" | "info" | "success" | "destructive" | "warning" {
+  switch (status) {
+    case "queued":
+      return "secondary";
+    case "running":
+      return "info";
+    case "completed":
+      return "success";
+    case "failed":
+      return "destructive";
+    case "reverted":
+      return "warning";
   }
 }
 

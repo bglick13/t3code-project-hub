@@ -2,6 +2,7 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   ProjectDreamRunRevision,
   ProjectHubConfig,
@@ -60,6 +61,7 @@ describe("ProjectHubConfig wire compatibility", () => {
     });
     expect(decoded.config?.rotationConfig).toEqual(DEFAULT_PROJECT_HUB_ROTATION_CONFIG);
     expect(decoded.recentDreamRuns).toEqual([]);
+    expect(decoded.circuitBreaker).toEqual(DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE);
   });
 
   it("preserves explicit rotationConfig values when present", () => {

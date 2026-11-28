@@ -493,6 +493,23 @@ export const ProjectDreamRun = Schema.Struct({
 });
 export type ProjectDreamRun = typeof ProjectDreamRun.Type;
 
+export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 20;
+
+export const ProjectHubCircuitBreakerState = Schema.Struct({
+  wakesInWindow: NonNegativeInt,
+  maxWakesPerHour: PositiveInt,
+  tripped: Schema.Boolean,
+  cooldownUntil: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubCircuitBreakerState = typeof ProjectHubCircuitBreakerState.Type;
+
+export const DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE: ProjectHubCircuitBreakerState = {
+  wakesInWindow: 0,
+  maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  tripped: false,
+  cooldownUntil: null,
+};
+
 export const ProjectHubSnapshot = Schema.Struct({
   projectId: ProjectId,
   config: Schema.NullOr(ProjectHubConfig),
@@ -507,6 +524,10 @@ export const ProjectHubSnapshot = Schema.Struct({
   // Servers predating T-101 omit recentDreamRuns in snapshots; decode with [].
   recentDreamRuns: Schema.Array(ProjectDreamRun).pipe(
     Schema.withDecodingDefault(Effect.succeed([] as const)),
+  ),
+  // Servers predating T-104 omit circuitBreaker in snapshots; decode with defaults.
+  circuitBreaker: ProjectHubCircuitBreakerState.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE)),
   ),
   revision: NonNegativeInt,
 });
@@ -553,6 +574,17 @@ export const ProjectHubWakeInput = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 export type ProjectHubWakeInput = typeof ProjectHubWakeInput.Type;
+
+export const ProjectHubResetCircuitBreakerInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubResetCircuitBreakerInput = typeof ProjectHubResetCircuitBreakerInput.Type;
+
+export const ProjectHubResetCircuitBreakerResult = Schema.Struct({
+  circuitBreaker: ProjectHubCircuitBreakerState,
+  resumedDrain: Schema.Boolean,
+});
+export type ProjectHubResetCircuitBreakerResult = typeof ProjectHubResetCircuitBreakerResult.Type;
 
 export const ProjectHubRotateCoordinatorInput = Schema.Struct({
   projectId: ProjectId,
