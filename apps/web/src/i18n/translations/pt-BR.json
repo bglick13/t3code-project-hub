@@ -13459,5 +13459,7 @@
   "e4f57f2f5ac9cb7c": "Herdar padrão",
   "41916f1fcc9dcf7d": "Preferências de modelo dos workers",
   "1158c438d5a8dad6": "Escolha os modelos e níveis de raciocínio preferidos para workers delegados de implementação e revisão de código. Deixe em branco para herdar o modelo padrão.",
-  "d647f7590225354a": "Limpar"
+  "d647f7590225354a": "Limpar",
+  "a37e8767f3b979f2": "O Project Hub não está disponível neste ambiente",
+  "e124c8e20c3bf05e": "Este servidor não anuncia suporte ao Project Hub. Atualize-o para uma compilação com o Project Hub ativado para usar este espaço de trabalho."
 }

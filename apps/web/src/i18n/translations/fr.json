@@ -13459,5 +13459,7 @@
   "e4f57f2f5ac9cb7c": "Hériter par défaut",
   "41916f1fcc9dcf7d": "Préférences de modèles des workers",
   "1158c438d5a8dad6": "Choisissez les modèles et niveaux de raisonnement préférés pour les workers délégués d'implémentation et de revue de code. Laissez vide pour hériter du modèle par défaut.",
-  "d647f7590225354a": "Effacer"
+  "d647f7590225354a": "Effacer",
+  "a37e8767f3b979f2": "Project Hub n’est pas disponible dans cet environnement",
+  "e124c8e20c3bf05e": "Ce serveur n’annonce pas la prise en charge de Project Hub. Mettez-le à jour vers une version incluant Project Hub pour utiliser cet espace de travail."
 }

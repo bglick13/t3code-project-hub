@@ -1066,8 +1066,12 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const [threadSearchQuery, setThreadSearchQuery] = useState("");
   const [searchHighlightKey, setSearchHighlightKey] = useState<string | null>(null);
   const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const projectHubEnvironmentIds = connectedEnvironmentIds.filter(
+    (environmentId) =>
+      serverConfigs.get(environmentId)?.environment?.capabilities?.projectHub === true,
+  );
   const projectHubSummaries = useAtomValue(
-    projectHubSummariesAcrossAtom(JSON.stringify(connectedEnvironmentIds)),
+    projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
   );
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
@@ -1299,8 +1303,11 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       openProjectSettings(projectGroup);
     },
   );
-  const openProjectHub = useStableCallback((group: SidebarProjectSnapshot) => {
-    if (isMobile) setOpenMobile(false);
+  const resolveProjectHubTarget = (group: SidebarProjectSnapshot) => {
+    const hubRefs = group.memberProjectRefs.filter(
+      (ref) => serverConfigs.get(ref.environmentId)?.environment?.capabilities?.projectHub === true,
+    );
+    if (hubRefs.length === 0) return null;
     const [entry] = buildSidebarProjectPickerEntries({
       groups: [group],
       preferredProjectRef: resolveThreadActionProjectRef({
@@ -1308,12 +1315,23 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         activeThread: newThreadContext.activeThread ?? undefined,
       }),
     });
-    const target = entry?.targetProject ?? group;
+    const candidate = entry?.targetProject ?? group;
+    if (
+      serverConfigs.get(candidate.environmentId)?.environment?.capabilities?.projectHub === true
+    ) {
+      return { environmentId: candidate.environmentId, projectId: candidate.id };
+    }
+    return hubRefs[0]!;
+  };
+  const openProjectHub = useStableCallback((group: SidebarProjectSnapshot) => {
+    const target = resolveProjectHubTarget(group);
+    if (target === null) return;
+    if (isMobile) setOpenMobile(false);
     void router.navigate({
       to: "/project-hub/$environmentId/$projectId",
       params: {
         environmentId: target.environmentId,
-        projectId: target.id,
+        projectId: target.projectId,
       },
     });
   });
@@ -1342,7 +1360,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           api.contextMenu.show(
             [
               { id: "new-thread", label: gt("New thread") },
-              { id: "project-hub", label: gt("Project Hub") },
+              ...(resolveProjectHubTarget(group) !== null
+                ? [{ id: "project-hub", label: gt("Project Hub") }]
+                : []),
               { id: "copy-path", label: gt("Copy path") },
               ...(canPinProject(group)
                 ? [
@@ -3152,10 +3172,15 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
     ...newThreadContext,
     activeThread: newThreadContext.activeThread ?? undefined,
   });
+  const hubCapableProjectGroups = projectGroups.filter(
+    (group) => resolveProjectHubTarget(group) !== null,
+  );
   const activeProjectHubGroup =
-    (scopedProjectGroups.length === 1 ? scopedProjectGroups[0] : undefined) ??
+    (scopedProjectGroups.length === 1 && resolveProjectHubTarget(scopedProjectGroups[0]!) !== null
+      ? scopedProjectGroups[0]
+      : undefined) ??
     (preferredHubProjectRef
-      ? projectGroups.find(
+      ? hubCapableProjectGroups.find(
           (group) =>
             (group.environmentId === preferredHubProjectRef.environmentId &&
               group.id === preferredHubProjectRef.projectId) ||
@@ -3166,7 +3191,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
             ),
         )
       : undefined) ??
-    projectGroups[0] ??
+    hubCapableProjectGroups[0] ??
     null;
   let activeProjectHubUnreadCount = 0;
   if (activeProjectHubGroup) {
@@ -3403,27 +3428,29 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                                 }
                                 settings={
                                   <>
-                                    <Button
-                                      size="icon-xs"
-                                      variant="ghost-muted"
-                                      tabIndex={-1}
-                                      aria-hidden="true"
-                                      title={gt("Open Project Hub for {project}", {
-                                        project: project.displayName,
-                                      })}
-                                      onPointerDown={(event) => event.stopPropagation()}
-                                      onClick={(event) => {
-                                        event.preventDefault();
-                                        event.stopPropagation();
-                                        dispatchProjectScopeMenu({
-                                          type: "open-changed",
-                                          open: false,
-                                        });
-                                        openProjectHub(project);
-                                      }}
-                                    >
-                                      <OrbitIcon className="size-3.5" />
-                                    </Button>
+                                    {resolveProjectHubTarget(project) !== null ? (
+                                      <Button
+                                        size="icon-xs"
+                                        variant="ghost-muted"
+                                        tabIndex={-1}
+                                        aria-hidden="true"
+                                        title={gt("Open Project Hub for {project}", {
+                                          project: project.displayName,
+                                        })}
+                                        onPointerDown={(event) => event.stopPropagation()}
+                                        onClick={(event) => {
+                                          event.preventDefault();
+                                          event.stopPropagation();
+                                          dispatchProjectScopeMenu({
+                                            type: "open-changed",
+                                            open: false,
+                                          });
+                                          openProjectHub(project);
+                                        }}
+                                      >
+                                        <OrbitIcon className="size-3.5" />
+                                      </Button>
+                                    ) : null}
                                     <Button
                                       size="icon-xs"
                                       variant="ghost-muted"
@@ -3788,7 +3815,9 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
                               hubUnreadCount={hubUnreadCount}
                               onToggle={toggleProjectFolder}
                               onNewThread={startThreadInProjectFolder}
-                              onOpenProjectHub={openProjectHub}
+                              {...(resolveProjectHubTarget(folder.group) !== null
+                                ? { onOpenProjectHub: openProjectHub }
+                                : {})}
                               onContextMenu={handleProjectFolderContextMenu}
                             />,
                           );

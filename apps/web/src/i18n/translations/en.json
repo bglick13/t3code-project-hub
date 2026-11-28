@@ -13467,5 +13467,7 @@
   "e4f57f2f5ac9cb7c": "Inherit default",
   "41916f1fcc9dcf7d": "Worker Model Preferences",
   "1158c438d5a8dad6": "Choose preferred models and reasoning levels for delegated implementation and code review workers. Leave unset to inherit the default model.",
-  "d647f7590225354a": "Clear"
+  "d647f7590225354a": "Clear",
+  "a37e8767f3b979f2": "Project Hub is not available on this environment",
+  "e124c8e20c3bf05e": "This server does not advertise Project Hub support. Upgrade it to a build with Project Hub enabled to use this workspace."
 }

@@ -13466,5 +13466,7 @@
   "e4f57f2f5ac9cb7c": "Ärv standard",
   "41916f1fcc9dcf7d": "Modellinställningar för workers",
   "1158c438d5a8dad6": "Välj föredragna modeller och resonemangsnivåer för delegerade implementations- och kodgransknings-workers. Lämna oangivet för att ärva standardmodellen.",
-  "d647f7590225354a": "Rensa"
+  "d647f7590225354a": "Rensa",
+  "a37e8767f3b979f2": "Project Hub är inte tillgängligt i den här miljön",
+  "e124c8e20c3bf05e": "Den här servern annonserar inte stöd för Project Hub. Uppgradera den till en version med Project Hub aktiverat för att använda den här arbetsytan."
 }

@@ -66,6 +66,8 @@ import {
   runStreamInSession,
   subscribe,
   subscribeDynamicWithSession,
+  subscribeProjectHub,
+  subscribeProjectHubSummaries,
   type EnvironmentRpcInput,
 } from "../rpc/client.ts";
 import type { RpcSession } from "../rpc/session.ts";
@@ -1487,12 +1489,12 @@ export function createServerEnvironmentAtoms<R, E>(
   const projectHubLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:project-hub:live",
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>) =>
-      subscribe(WS_METHODS.projectHubSubscribe, input),
+      subscribeProjectHub(input),
   });
   const projectHubSummariesLive = createEnvironmentSubscriptionAtomFamily(runtime, {
     label: "environment-data:server:project-hub:summaries",
     subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>) =>
-      subscribe(WS_METHODS.projectHubSummariesSubscribe, input),
+      subscribeProjectHubSummaries(input),
   });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });

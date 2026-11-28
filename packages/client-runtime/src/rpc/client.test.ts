@@ -1,5 +1,9 @@
 import {
   EnvironmentId,
+  ProjectId,
+  ProjectHubRequestError,
+  type ProjectHubSnapshot,
+  type ProjectHubSummariesSnapshot,
   type RelayClientInstallProgressEvent,
   type ServerConfig,
   type ServerLifecycleStreamEvent,
@@ -29,7 +33,14 @@ import {
 import * as EnvironmentSupervisor from "../connection/supervisor.ts";
 import * as RpcSession from "../rpc/session.ts";
 import type { WsRpcProtocolClient } from "../rpc/protocol.ts";
-import { runStream, subscribe, subscribeDynamicWithSession, refreshVcsBranch } from "./client.ts";
+import {
+  runStream,
+  subscribe,
+  subscribeDynamicWithSession,
+  subscribeProjectHub,
+  subscribeProjectHubSummaries,
+  refreshVcsBranch,
+} from "./client.ts";
 
 const TARGET = new PrimaryConnectionTarget({
   environmentId: EnvironmentId.make("environment-1"),
@@ -619,3 +630,134 @@ it.effect("binds branch capability selection and execution to one session", () =
     yield* Deferred.await(executed);
   }),
 );
+
+describe("Project Hub capability-gated subscriptions", () => {
+  it.effect(
+    "does not subscribe to summaries on servers without capabilities.projectHub and upgrades on reconnect",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        let unsupportedCalls = 0;
+        let supportedCalls = 0;
+        const summaryEvents = yield* Queue.unbounded<ProjectHubSummariesSnapshot>();
+
+        const unsupportedClient = {
+          [WS_METHODS.projectHubSummariesSubscribe]: () => {
+            unsupportedCalls += 1;
+            return Stream.die(
+              "unsupported server should never receive projectHub.summariesSubscribe",
+            );
+          },
+        } as unknown as WsRpcProtocolClient;
+
+        const supportedClient = {
+          [WS_METHODS.projectHubSummariesSubscribe]: () => {
+            supportedCalls += 1;
+            return Stream.fromQueue(summaryEvents);
+          },
+        } as unknown as WsRpcProtocolClient;
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(unsupportedClient),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: {} },
+            } as ServerConfig),
+          }),
+        );
+
+        const collected: ProjectHubSummariesSnapshot[] = [];
+        const firstReceived = yield* Deferred.make<void>();
+        const upgradedReceived = yield* Deferred.make<void>();
+        const fiber = yield* subscribeProjectHubSummaries({}).pipe(
+          Stream.runForEach((snapshot) =>
+            Effect.gen(function* () {
+              collected.push(snapshot);
+              if (collected.length === 1) {
+                yield* Deferred.succeed(firstReceived, undefined);
+              } else if (collected.length === 2) {
+                yield* Deferred.succeed(upgradedReceived, undefined);
+              }
+            }),
+          ),
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+          Effect.forkChild,
+        );
+
+        yield* Deferred.await(firstReceived);
+        expect(unsupportedCalls).toBe(0);
+        expect(collected).toEqual([{ summaries: [] }]);
+
+        // Reconnecting to an upgraded fork server automatically starts live summaries.
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(supportedClient),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { projectHub: true } },
+            } as ServerConfig),
+          }),
+        );
+        yield* Queue.offer(summaryEvents, {
+          summaries: [
+            {
+              projectId: ProjectId.make("proj-1"),
+              enabled: true,
+              goal: "Ship Project Hub",
+              coordinatorThreadId: null,
+              unreadOutboxCount: 2,
+              readyTaskCount: 1,
+              claimedTaskCount: 0,
+              blockedTaskCount: 0,
+              pendingInboxCount: 0,
+            },
+          ],
+        });
+
+        yield* Deferred.await(upgradedReceived);
+        yield* Fiber.interrupt(fiber);
+        expect(unsupportedCalls).toBe(0);
+        expect(supportedCalls).toBe(1);
+        expect(collected[1]?.summaries).toHaveLength(1);
+        expect(collected[1]?.summaries[0]?.unreadOutboxCount).toBe(2);
+      }),
+  );
+
+  it.effect(
+    "fails projectHub.subscribe cleanly without calling RPC when capabilities.projectHub is absent",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        let rpcCalls = 0;
+        const client = {
+          [WS_METHODS.projectHubSubscribe]: () => {
+            rpcCalls += 1;
+            return Stream.empty as Stream.Stream<ProjectHubSnapshot>;
+          },
+        } as unknown as WsRpcProtocolClient;
+
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session(client),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: {} },
+            } as ServerConfig),
+          }),
+        );
+
+        const error = yield* subscribeProjectHub({ projectId: ProjectId.make("proj-1") }).pipe(
+          Stream.runDrain,
+          Effect.flip,
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        expect(rpcCalls).toBe(0);
+        expect(error).toBeInstanceOf(ProjectHubRequestError);
+        expect(error._tag).toBe("ProjectHubRequestError");
+        if (error._tag === "ProjectHubRequestError") {
+          expect(error.code).toBe("not_enabled");
+        }
+      }),
+  );
+});

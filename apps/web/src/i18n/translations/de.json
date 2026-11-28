@@ -13459,5 +13459,7 @@
   "e4f57f2f5ac9cb7c": "Standard übernehmen",
   "41916f1fcc9dcf7d": "Worker-Modellpräferenzen",
   "1158c438d5a8dad6": "Wählen Sie bevorzugte Modelle und Reasoning-Levels für delegierte Implementierungs- und Code-Review-Worker. Leer lassen, um das Standardmodell zu übernehmen.",
-  "d647f7590225354a": "Zurücksetzen"
+  "d647f7590225354a": "Zurücksetzen",
+  "a37e8767f3b979f2": "Project Hub ist in dieser Umgebung nicht verfügbar",
+  "e124c8e20c3bf05e": "Dieser Server meldet keine Unterstützung für Project Hub. Aktualisiere ihn auf einen Build mit aktiviertem Project Hub, um diesen Arbeitsbereich zu verwenden."
 }
