@@ -6043,5 +6043,9 @@
   "7a5d825198a62c86": "Minnessökning misslyckades",
   "6ed844d6d3a64969": "Systemhändelse",
   "2b8668ff126b62e7": "Det länkade inlägget kunde inte hittas.",
-  "2bbc81148f82e4d5": "Kunde inte läsa in det länkade inlägget."
+  "2bbc81148f82e4d5": "Kunde inte läsa in det länkade inlägget.",
+  "4666a1d537bd35c6": "Brådskande projektvarning",
+  "70dee5a35e97391e": "Lokala aviseringar",
+  "707b26a0f0788a08": "Brådskande aviseringar från Project Hub",
+  "bc23d103291f5a74": "Visa lokala aviseringar för brådskande utkorgsvarningar från Project Hub när du är ansluten."
 }

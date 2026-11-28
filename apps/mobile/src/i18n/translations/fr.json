@@ -6037,5 +6037,9 @@
   "7a5d825198a62c86": "Échec de la recherche en mémoire",
   "6ed844d6d3a64969": "Événement système",
   "2b8668ff126b62e7": "La publication liée est introuvable.",
-  "2bbc81148f82e4d5": "Impossible de charger la publication liée."
+  "2bbc81148f82e4d5": "Impossible de charger la publication liée.",
+  "4666a1d537bd35c6": "Alerte urgente du projet",
+  "70dee5a35e97391e": "Alertes locales",
+  "707b26a0f0788a08": "Alertes urgentes de Project Hub",
+  "bc23d103291f5a74": "Afficher des notifications locales pour les alertes urgentes de la boîte d'envoi de Project Hub lorsque vous êtes connecté."
 }

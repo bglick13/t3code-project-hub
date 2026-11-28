@@ -1,0 +1,311 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  type ProjectHubSummary,
+  type ServerConfig,
+} from "@t3tools/contracts";
+import { describe, expect, it, vi } from "vite-plus/test";
+
+import {
+  buildProjectHubUrgentNotificationContent,
+  createMobileProjectHubNotificationGate,
+  projectHubNotificationIdentifier,
+  resolveSupportedConnectedProjectHubEnvironments,
+  startProjectHubNotificationCoordinator,
+  type MobileProjectHubOutboxAlert,
+} from "./projectHubNotifications.logic";
+
+const ENV_A = EnvironmentId.make("env-devbox");
+const ENV_B = EnvironmentId.make("env-nightly");
+const PROJ_1 = ProjectId.make("proj-1");
+const PROJ_2 = ProjectId.make("proj-2");
+
+function makeAlert(
+  id: string,
+  overrides: Partial<MobileProjectHubOutboxAlert> = {},
+): MobileProjectHubOutboxAlert {
+  return {
+    id,
+    seq: 1,
+    title: `Alert ${id}`,
+    body: `Details for ${id}`,
+    createdAt: "2026-11-28T10:00:00.000Z",
+    deliveredAt: "2026-11-28T10:00:01.000Z",
+    ...overrides,
+  };
+}
+
+function makeSummary(
+  projectId: ProjectId,
+  alerts: ReadonlyArray<MobileProjectHubOutboxAlert>,
+  enabled = true,
+): ProjectHubSummary {
+  return {
+    projectId,
+    enabled,
+    goal: "Ship Project Hub",
+    coordinatorThreadId: null,
+    unreadOutboxCount: alerts.length,
+    urgentUnreadCount: alerts.length,
+    unreadUrgentOutbox: [...alerts],
+    readyTaskCount: 0,
+    claimedTaskCount: 0,
+    blockedTaskCount: 0,
+    pendingInboxCount: 0,
+  };
+}
+
+function makeServerConfig(projectHub: boolean): ServerConfig {
+  return {
+    environment: {
+      capabilities: {
+        projectHub,
+      },
+    },
+  } as unknown as ServerConfig;
+}
+
+describe("createMobileProjectHubNotificationGate", () => {
+  it("seeds the initial snapshot without spamming historic alerts, then notifies only newly arrived alerts", () => {
+    const gate = createMobileProjectHubNotificationGate();
+
+    const initial = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [makeAlert("a1", { seq: 1, deliveredAt: "2026-11-28T10:00:01.000Z" })]),
+    ]);
+    expect(initial.toNotify).toEqual([]);
+    expect(initial.toDismissIdentifiers).toEqual([]);
+
+    const second = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [
+        makeAlert("a1", { seq: 1, deliveredAt: "2026-11-28T10:00:01.000Z" }),
+        makeAlert("a2", { seq: 2, deliveredAt: "2026-11-28T10:01:00.000Z" }),
+      ]),
+    ]);
+    expect(second.toNotify.map((entry) => entry.alert.id)).toEqual(["a2"]);
+    expect(second.toDismissIdentifiers).toEqual([]);
+
+    const repeat = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [
+        makeAlert("a1", { seq: 1, deliveredAt: "2026-11-28T10:00:01.000Z" }),
+        makeAlert("a2", { seq: 2, deliveredAt: "2026-11-28T10:01:00.000Z" }),
+      ]),
+    ]);
+    expect(repeat.toNotify).toEqual([]);
+    expect(repeat.toDismissIdentifiers).toEqual([]);
+  });
+
+  it("triggers on urgent and attention levels while skipping digest and silent levels", () => {
+    const gate = createMobileProjectHubNotificationGate();
+    gate.observe(ENV_A, [makeSummary(PROJ_1, [])]);
+
+    const next = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [
+        makeAlert("u1", { seq: 1, level: "urgent", deliveredAt: "2026-11-28T10:01:00.000Z" }),
+        makeAlert("att1", { seq: 2, level: "attention", deliveredAt: "2026-11-28T10:02:00.000Z" }),
+        makeAlert("dig1", { seq: 3, level: "digest", deliveredAt: "2026-11-28T10:03:00.000Z" }),
+        makeAlert("sil1", { seq: 4, level: "silent", deliveredAt: "2026-11-28T10:04:00.000Z" }),
+      ]),
+    ]);
+
+    expect(next.toNotify.map((entry) => entry.alert.id)).toEqual(["u1", "att1"]);
+  });
+
+  it("emits dismiss identifiers when alerts are acknowledged, disabled, or the environment disconnects", () => {
+    const gate = createMobileProjectHubNotificationGate();
+    gate.observe(ENV_A, [makeSummary(PROJ_1, [])]);
+
+    const arrived = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [
+        makeAlert("a1", { seq: 1, deliveredAt: "2026-11-28T10:01:00.000Z" }),
+        makeAlert("a2", { seq: 2, deliveredAt: "2026-11-28T10:02:00.000Z" }),
+      ]),
+      makeSummary(PROJ_2, [makeAlert("b1", { seq: 3, deliveredAt: "2026-11-28T10:03:00.000Z" })]),
+    ]);
+    expect(arrived.toNotify).toHaveLength(3);
+
+    const acked = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [makeAlert("a2", { seq: 2, deliveredAt: "2026-11-28T10:02:00.000Z" })]),
+      makeSummary(
+        PROJ_2,
+        [makeAlert("b1", { seq: 3, deliveredAt: "2026-11-28T10:03:00.000Z" })],
+        false,
+      ),
+    ]);
+    expect(acked.toDismissIdentifiers).toEqual([
+      projectHubNotificationIdentifier(ENV_A, PROJ_1, "a1"),
+      projectHubNotificationIdentifier(ENV_A, PROJ_2, "b1"),
+    ]);
+
+    const disconnected = gate.disconnectEnvironment(ENV_A);
+    expect(disconnected).toEqual([projectHubNotificationIdentifier(ENV_A, PROJ_1, "a2")]);
+
+    const afterReconnect = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [
+        makeAlert("a2", { seq: 2, deliveredAt: "2026-11-28T10:02:00.000Z" }),
+        makeAlert("a3", { seq: 3, deliveredAt: "2026-11-28T10:04:00.000Z" }),
+      ]),
+    ]);
+    expect(afterReconnect.toNotify).toEqual([]);
+  });
+
+  it("formats local notification payloads pointing to Project Hub Overview tab", () => {
+    const payload = buildProjectHubUrgentNotificationContent({
+      environmentId: ENV_A,
+      projectId: PROJ_1,
+      projectTitle: "Devbox Hub",
+      alert: makeAlert("a9", { title: "Build blocked", body: "   " }),
+    });
+
+    expect(payload.identifier).toBe(projectHubNotificationIdentifier(ENV_A, PROJ_1, "a9"));
+    expect(payload.title).toBe("Devbox Hub: Build blocked");
+    expect(payload.body).toBe("Urgent project alert");
+    expect(payload.data).toEqual({
+      kind: "project-hub-outbox",
+      environmentId: "env-devbox",
+      projectId: "proj-1",
+      alertId: "a9",
+      tab: "overview",
+      deepLink: "/project-hub/env-devbox/proj-1/overview",
+    });
+  });
+});
+
+describe("startProjectHubNotificationCoordinator", () => {
+  it("only subscribes to connected environments with capabilities.projectHub, schedules permitted alerts, and dismisses on acknowledge/disconnect", async () => {
+    let connectedIds: ReadonlyArray<EnvironmentId> = [ENV_A, ENV_B];
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [ENV_A, makeServerConfig(true)],
+      [ENV_B, makeServerConfig(false)],
+    ]);
+    const topologyListeners = new Set<() => void>();
+    const summaryListeners = new Map<
+      EnvironmentId,
+      (summaries: ReadonlyArray<ProjectHubSummary>) => void
+    >();
+    const subscribedEnvs: Array<EnvironmentId> = [];
+    const schedule = vi.fn(() => Promise.resolve());
+    const dismiss = vi.fn(() => Promise.resolve());
+
+    const dispose = startProjectHubNotificationCoordinator({
+      getConnectedEnvironmentIds: () => connectedIds,
+      getServerConfigs: () => configs,
+      subscribeTopology: (onChange) => {
+        topologyListeners.add(onChange);
+        return () => {
+          topologyListeners.delete(onChange);
+        };
+      },
+      subscribeSummaries: (environmentId, onSummaries) => {
+        subscribedEnvs.push(environmentId);
+        summaryListeners.set(environmentId, onSummaries);
+        return () => {
+          summaryListeners.delete(environmentId);
+        };
+      },
+      resolveProjectTitle: () => "T3 Code",
+      adapter: {
+        isSupportedPlatform: () => true,
+        hasPermission: () => Promise.resolve(true),
+        schedule,
+        dismiss,
+      },
+    });
+
+    // Never subscribes to unsupported Nightly environment ENV_B.
+    expect(subscribedEnvs).toEqual([ENV_A]);
+
+    const emitA = summaryListeners.get(ENV_A)!;
+    emitA([makeSummary(PROJ_1, [])]);
+    emitA([
+      makeSummary(PROJ_1, [
+        makeAlert("u1", { seq: 1, title: "Review needed", body: "PR ready for approval" }),
+      ]),
+    ]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(schedule).toHaveBeenCalledTimes(1);
+    expect(schedule).toHaveBeenCalledWith({
+      identifier: projectHubNotificationIdentifier(ENV_A, PROJ_1, "u1"),
+      title: "T3 Code: Review needed",
+      body: "PR ready for approval",
+      data: {
+        kind: "project-hub-outbox",
+        environmentId: "env-devbox",
+        projectId: "proj-1",
+        alertId: "u1",
+        tab: "overview",
+        deepLink: "/project-hub/env-devbox/proj-1/overview",
+      },
+    });
+
+    // Disconnecting ENV_A unsubscribes and dismisses the delivered alert.
+    connectedIds = [ENV_B];
+    for (const listener of topologyListeners) {
+      listener();
+    }
+    expect(summaryListeners.has(ENV_A)).toBe(false);
+    expect(dismiss).toHaveBeenCalledWith(projectHubNotificationIdentifier(ENV_A, PROJ_1, "u1"));
+
+    dispose();
+  });
+
+  it("gracefully no-ops when notification permission is denied or native module is unavailable", async () => {
+    const schedule = vi.fn(() => Promise.resolve());
+    const dismiss = vi.fn(() => Promise.resolve());
+    const configs = new Map<EnvironmentId, ServerConfig>([[ENV_A, makeServerConfig(true)]]);
+
+    const unsupportedDispose = startProjectHubNotificationCoordinator({
+      getConnectedEnvironmentIds: () => [ENV_A],
+      getServerConfigs: () => configs,
+      subscribeTopology: () => () => {},
+      subscribeSummaries: () => () => {},
+      resolveProjectTitle: () => "T3 Code",
+      adapter: {
+        isSupportedPlatform: () => false,
+        hasPermission: () => Promise.resolve(true),
+        schedule,
+        dismiss,
+      },
+    });
+    unsupportedDispose();
+    expect(schedule).not.toHaveBeenCalled();
+
+    let emitA: ((summaries: ReadonlyArray<ProjectHubSummary>) => void) | undefined;
+    const deniedDispose = startProjectHubNotificationCoordinator({
+      getConnectedEnvironmentIds: () => [ENV_A],
+      getServerConfigs: () => configs,
+      subscribeTopology: () => () => {},
+      subscribeSummaries: (_envId, onSummaries) => {
+        emitA = onSummaries;
+        return () => {};
+      },
+      resolveProjectTitle: () => "T3 Code",
+      adapter: {
+        isSupportedPlatform: () => true,
+        hasPermission: () => Promise.resolve(false),
+        schedule,
+        dismiss,
+      },
+    });
+
+    emitA?.([makeSummary(PROJ_1, [])]);
+    emitA?.([makeSummary(PROJ_1, [makeAlert("u2", { seq: 2 })])]);
+    await Promise.resolve();
+    await Promise.resolve();
+
+    expect(schedule).not.toHaveBeenCalled();
+    deniedDispose();
+  });
+
+  it("filters supported connected environments cleanly", () => {
+    const configs = new Map<EnvironmentId, ServerConfig>([
+      [ENV_A, makeServerConfig(true)],
+      [ENV_B, makeServerConfig(false)],
+    ]);
+    expect(resolveSupportedConnectedProjectHubEnvironments([ENV_A, ENV_B], configs)).toEqual([
+      ENV_A,
+    ]);
+    expect(resolveSupportedConnectedProjectHubEnvironments([ENV_B], configs)).toEqual([]);
+  });
+});

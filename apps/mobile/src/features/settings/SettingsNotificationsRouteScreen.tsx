@@ -188,23 +188,103 @@ function useNotificationsReady(): boolean {
 }
 
 export function SettingsNotificationsRouteScreen() {
-  const gt = useGT();
   if (!hasCloudPublicConfig()) {
-    return (
-      <SettingsScreen title={gt("Notifications")}>
-        <ScrollView
-          contentInsetAdjustmentBehavior="automatic"
-          contentContainerClassName="px-5 pt-4"
-        >
-          <Text className="text-base text-foreground-muted">
-            {gt("Notifications require {product} in this app build.", { product: "T3 Connect" })}
-          </Text>
-        </ScrollView>
-      </SettingsScreen>
-    );
+    return <LocalNotificationsOnlyRouteScreen />;
   }
 
   return <ConfiguredSettingsNotificationsRouteScreen />;
+}
+
+function LocalNotificationsOnlyRouteScreen() {
+  const gt = useGT();
+  const insets = useSafeAreaInsets();
+  const notificationStatus = useAtomValue(notificationStatusAtom);
+  const setNotificationStatus = useAtomSet(notificationStatusAtom);
+
+  const handleLocalAlertsChange = async (enabled: boolean) => {
+    if (!enabled) {
+      Dialog.alert(
+        gt("Disable notifications"),
+        gt("Open system Settings to disable notifications for {product}.", { product: "T3 Code" }),
+        [
+          { text: gt("Cancel"), style: "cancel" },
+          { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+        ],
+      );
+      return;
+    }
+
+    const result = await settleAsyncResult(() =>
+      runtime.runPromiseExit(requestAgentNotificationPermission),
+    );
+    if (result._tag === "Failure") {
+      if (!isAtomCommandInterrupted(result)) {
+        const error = squashAtomCommandFailure(result);
+        Dialog.alert(
+          gt("Notifications unavailable"),
+          error instanceof Error
+            ? (errorDisplayMessage(error, resolveMessage) ?? error.message)
+            : gt("Could not request notification permission."),
+        );
+      }
+      return;
+    }
+    if (result.value.type === "granted") {
+      setNotificationStatus("enabled");
+      return;
+    }
+    if (result.value.type === "unsupported") {
+      setNotificationStatus("unsupported");
+      Dialog.alert(
+        gt("Notifications unavailable"),
+        gt("Agent notifications are unavailable on this platform."),
+      );
+      return;
+    }
+    setNotificationStatus("disabled");
+    if (result.value.canAskAgain) {
+      Dialog.alert(gt("Notifications disabled"), gt("Notifications were not enabled."));
+      return;
+    }
+    Dialog.alert(
+      gt("Notifications disabled"),
+      gt("Notifications were denied for this app. Open Settings to enable them."),
+      [
+        { text: gt("Cancel"), style: "cancel" },
+        { text: gt("Open Settings"), onPress: () => void Linking.openSettings() },
+      ],
+    );
+  };
+
+  return (
+    <SettingsScreen title={gt("Notifications")}>
+      <ScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        showsVerticalScrollIndicator={false}
+        className="flex-1"
+        contentContainerClassName="gap-6 px-5 pt-4"
+        contentContainerStyle={{
+          paddingBottom: Math.max(insets.bottom, 18) + 18,
+        }}
+      >
+        <SettingsSection title={gt("Local alerts")}>
+          <SettingsSwitchRow
+            icon="bell.badge"
+            label={gt("Project Hub Urgent Alerts")}
+            disabled={notificationStatus === "checking" || notificationStatus === "unsupported"}
+            subtitle={gt(
+              "Show local notifications for urgent Project Hub outbox alerts while connected.",
+            )}
+            value={notificationStatus === "enabled"}
+            onValueChange={(enabled) => void handleLocalAlertsChange(enabled)}
+          />
+        </SettingsSection>
+        <Text className="px-1 text-sm text-foreground-muted">
+          {gt("Notifications require {product} in this app build.", { product: "T3 Connect" })}
+        </Text>
+      </ScrollView>
+    </SettingsScreen>
+  );
 }
 
 function ConfiguredSettingsNotificationsRouteScreen() {

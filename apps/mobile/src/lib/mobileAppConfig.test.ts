@@ -4,6 +4,14 @@ import {
   DEFAULT_APPLE_TEAM_ID,
   DEFAULT_EAS_PROJECT_ID,
   DEFAULT_EXPO_OWNER,
+  DEFAULT_MOBILE_VERSION,
+  DEFAULT_PERSONAL_HUB_APP_NAME,
+  DEFAULT_PERSONAL_HUB_ICON_PATH,
+  DEFAULT_PERSONAL_HUB_URL_SCHEME,
+  isOfficialT3AssetPath,
+  isOfficialT3BrandName,
+  isOfficialT3BundleId,
+  isOfficialT3UrlScheme,
   resolveMobileAppIdentity,
 } from "./mobileAppConfig";
 
@@ -16,6 +24,7 @@ const PROD_VARIANT = {
   assets: {
     appIcon: "../../assets/prod/app.png",
     iosIcon: "../../assets/prod/ios.icon",
+    splashIcon: "../../assets/prod/app.png",
     androidAdaptiveForeground: "./assets/android-icon-foreground.png",
   },
 } as const;
@@ -29,6 +38,7 @@ const DEV_VARIANT = {
   assets: {
     appIcon: "../../assets/dev/app.png",
     iosIcon: "../../assets/dev/ios.icon",
+    splashIcon: "../../assets/dev/app.png",
     androidAdaptiveForeground: "./assets/android-icon-foreground.png",
   },
 } as const;
@@ -39,11 +49,14 @@ describe("resolveMobileAppIdentity", () => {
     expect(resolved).toEqual({
       appName: "T3 Code",
       scheme: "t3code",
+      version: DEFAULT_MOBILE_VERSION,
+      iosBuildNumber: undefined,
       iosBundleIdentifier: "com.t3tools.t3code",
       appleTeamId: DEFAULT_APPLE_TEAM_ID,
       expoOwner: DEFAULT_EXPO_OWNER,
       easProjectId: DEFAULT_EAS_PROJECT_ID,
       isIosPersonalTeamBuild: false,
+      isPersonalOverlay: false,
       isCustomIdentity: false,
       updatesEnabled: true,
       updatesUrl: `https://u.expo.dev/${DEFAULT_EAS_PROJECT_ID}`,
@@ -54,6 +67,7 @@ describe("resolveMobileAppIdentity", () => {
       ],
       appIcon: "../../assets/prod/app.png",
       iosIcon: "../../assets/prod/ios.icon",
+      splashIcon: "../../assets/prod/app.png",
       androidAdaptiveForeground: "./assets/android-icon-foreground.png",
       keychainAccessGroups: ["$(AppIdentifierPrefix)com.t3tools.t3code"],
       widgetsBundleIdentifier: "com.t3tools.t3code.widgets",
@@ -81,23 +95,66 @@ describe("resolveMobileAppIdentity", () => {
     expect(resolved).toEqual({
       appName: "Personal Hub",
       scheme: "t3hub",
+      version: DEFAULT_MOBILE_VERSION,
+      iosBuildNumber: undefined,
       iosBundleIdentifier: "com.example.t3hub",
       appleTeamId: "AB12CD34EF",
       expoOwner: "personal-owner",
       easProjectId: "11111111-2222-3333-4444-555555555555",
       isIosPersonalTeamBuild: false,
+      isPersonalOverlay: false,
       isCustomIdentity: true,
       updatesEnabled: true,
       updatesUrl: "https://u.expo.dev/11111111-2222-3333-4444-555555555555",
       associatedDomains: undefined,
       appIcon: "./assets/personal-hub-icon.png",
       iosIcon: "./assets/personal-hub-icon.png",
+      splashIcon: "./assets/personal-hub-icon.png",
       androidAdaptiveForeground: "./assets/personal-hub-adaptive.png",
       keychainAccessGroups: ["$(AppIdentifierPrefix)com.example.t3hub"],
       widgetsBundleIdentifier: "com.example.t3hub.widgets",
       widgetsGroupIdentifier: "group.com.example.t3hub",
       sharingExtensionBundleIdentifier: "com.example.t3hub.sharing",
       sharingAppGroupId: "group.com.example.t3hub",
+    });
+  });
+
+  it("applies safe non-T3 personal overlay defaults, disables upstream OTA, and validates version/buildNumber", () => {
+    const resolved = resolveMobileAppIdentity({
+      variant: PROD_VARIANT,
+      env: {
+        T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+        T3CODE_MOBILE_IOS_BUNDLE_ID: "com.personal.projecthub",
+        T3CODE_MOBILE_APPLE_TEAM_ID: "ZX98CV76BN",
+        T3CODE_MOBILE_VERSION: "2.5.1",
+        T3CODE_MOBILE_BUILD_NUMBER: "2026112801",
+      },
+    });
+
+    expect(resolved).toEqual({
+      appName: DEFAULT_PERSONAL_HUB_APP_NAME,
+      scheme: DEFAULT_PERSONAL_HUB_URL_SCHEME,
+      version: "2.5.1",
+      iosBuildNumber: "2026112801",
+      iosBundleIdentifier: "com.personal.projecthub",
+      appleTeamId: "ZX98CV76BN",
+      expoOwner: DEFAULT_EXPO_OWNER,
+      easProjectId: DEFAULT_EAS_PROJECT_ID,
+      isIosPersonalTeamBuild: false,
+      isPersonalOverlay: true,
+      isCustomIdentity: true,
+      updatesEnabled: false,
+      updatesUrl: undefined,
+      associatedDomains: undefined,
+      appIcon: DEFAULT_PERSONAL_HUB_ICON_PATH,
+      iosIcon: DEFAULT_PERSONAL_HUB_ICON_PATH,
+      splashIcon: DEFAULT_PERSONAL_HUB_ICON_PATH,
+      androidAdaptiveForeground: DEFAULT_PERSONAL_HUB_ICON_PATH,
+      keychainAccessGroups: ["$(AppIdentifierPrefix)com.personal.projecthub"],
+      widgetsBundleIdentifier: "com.personal.projecthub.widgets",
+      widgetsGroupIdentifier: "group.com.personal.projecthub",
+      sharingExtensionBundleIdentifier: "com.personal.projecthub.sharing",
+      sharingAppGroupId: "group.com.personal.projecthub",
     });
   });
 
@@ -114,6 +171,7 @@ describe("resolveMobileAppIdentity", () => {
 
     expect(resolved.updatesEnabled).toBe(false);
     expect(resolved.updatesUrl).toBeUndefined();
+    expect(resolved.scheme).toBe(DEFAULT_PERSONAL_HUB_URL_SCHEME);
     expect(resolved.associatedDomains).toEqual([
       "applinks:hub.example.com",
       "webcredentials:hub.example.com",
@@ -141,12 +199,127 @@ describe("resolveMobileAppIdentity", () => {
     expect(resolved.isIosPersonalTeamBuild).toBe(true);
     expect(resolved.isCustomIdentity).toBe(true);
     expect(resolved.iosBundleIdentifier).toBe("com.ben.personal.t3");
+    expect(resolved.scheme).toBe("t3code-dev");
     expect(resolved.associatedDomains).toBeUndefined();
     expect(resolved.keychainAccessGroups).toEqual(["$(AppIdentifierPrefix)com.ben.personal.t3"]);
     expect(resolved.widgetsGroupIdentifier).toBe("group.com.ben.personal.t3");
   });
 
-  it("rejects malformed bundle ids, URL schemes, and Apple Team IDs", () => {
+  it("rejects official T3 bundle IDs, URL schemes, brand names, team IDs, domains, and icons in personal overlay mode", () => {
+    expect(isOfficialT3BundleId("com.t3tools.t3code")).toBe(true);
+    expect(isOfficialT3BundleId("codes.t3.hub")).toBe(true);
+    expect(isOfficialT3BundleId("com.example.projecthub")).toBe(false);
+    expect(isOfficialT3UrlScheme("t3code")).toBe(true);
+    expect(isOfficialT3UrlScheme("T3CODE-DEV")).toBe(true);
+    expect(isOfficialT3UrlScheme("project-hub")).toBe(false);
+    expect(isOfficialT3BrandName("T3 Code Personal")).toBe(true);
+    expect(isOfficialT3BrandName("Project Hub")).toBe(false);
+    expect(isOfficialT3AssetPath("../../assets/prod/black-ios-1024.png")).toBe(true);
+    expect(isOfficialT3AssetPath("../../assets/personal-hub/hub-ios-1024.png")).toBe(false);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+        },
+      }),
+    ).toThrow(/T3CODE_MOBILE_IOS_BUNDLE_ID/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.t3tools.personal",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+        },
+      }),
+    ).toThrow(/official T3 bundle identifier/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "codes.t3.mobile",
+        },
+      }),
+    ).toThrow(/official T3 bundle identifier/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_URL_SCHEME: "t3code",
+        },
+      }),
+    ).toThrow(/official URL scheme/);
+
+    const replacement = resolveMobileAppIdentity({
+      variant: PROD_VARIANT,
+      env: {
+        T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+        T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+        T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+        T3CODE_MOBILE_URL_SCHEME: "t3code",
+        T3CODE_MOBILE_ALLOW_OFFICIAL_SCHEME: "1",
+      },
+    });
+    expect(replacement.scheme).toBe("t3code");
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: DEFAULT_APPLE_TEAM_ID,
+        },
+      }),
+    ).toThrow(/personal 10-character Apple Developer Team ID/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_APP_NAME: "T3 Code Hub",
+        },
+      }),
+    ).toThrow(/protected T3 brand name/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_ICON_PATH: "../../assets/prod/black-ios-1024.png",
+        },
+      }),
+    ).toThrow(/official T3 brand assets/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_PERSONAL_OVERLAY: "1",
+          T3CODE_MOBILE_IOS_BUNDLE_ID: "com.example.projecthub",
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3CODE_MOBILE_ASSOCIATED_DOMAINS: "applinks:app.t3.codes",
+        },
+      }),
+    ).toThrow(/official T3 domain/);
+  });
+
+  it("rejects malformed bundle ids, URL schemes, Apple Team IDs, versions, build numbers, and conflicting aliases", () => {
     expect(() =>
       resolveMobileAppIdentity({
         variant: PROD_VARIANT,
@@ -167,5 +340,43 @@ describe("resolveMobileAppIdentity", () => {
         env: { T3_MOBILE_APPLE_TEAM_ID: "short" },
       }),
     ).toThrow(/T3_MOBILE_APPLE_TEAM_ID/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: { T3CODE_MOBILE_VERSION: "2.4" },
+      }),
+    ).toThrow(/T3CODE_MOBILE_VERSION/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: { T3CODE_MOBILE_VERSION: " 2.4.0 " },
+      }),
+    ).toThrow(/T3CODE_MOBILE_VERSION/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: { T3CODE_MOBILE_BUILD_NUMBER: "0" },
+      }),
+    ).toThrow(/T3CODE_MOBILE_BUILD_NUMBER/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: { T3CODE_MOBILE_BUILD_NUMBER: "1.2" },
+      }),
+    ).toThrow(/T3CODE_MOBILE_BUILD_NUMBER/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
+          T3_MOBILE_APPLE_TEAM_ID: "ZX98CV76BN",
+        },
+      }),
+    ).toThrow(/Conflicting values/);
   });
 });

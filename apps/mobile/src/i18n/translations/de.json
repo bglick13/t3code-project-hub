@@ -6045,5 +6045,9 @@
   "7a5d825198a62c86": "Speichersuche fehlgeschlagen",
   "6ed844d6d3a64969": "Systemereignis",
   "2b8668ff126b62e7": "Der verlinkte Beitrag konnte nicht gefunden werden.",
-  "2bbc81148f82e4d5": "Der verlinkte Beitrag konnte nicht geladen werden."
+  "2bbc81148f82e4d5": "Der verlinkte Beitrag konnte nicht geladen werden.",
+  "4666a1d537bd35c6": "Dringende Projektbenachrichtigung",
+  "70dee5a35e97391e": "Lokale Hinweise",
+  "707b26a0f0788a08": "Dringende Project-Hub-Benachrichtigungen",
+  "bc23d103291f5a74": "Lokale Benachrichtigungen für dringende Project-Hub-Postausgangsmeldungen anzeigen, solange eine Verbindung besteht."
 }

@@ -6037,5 +6037,9 @@
   "7a5d825198a62c86": "Falha na pesquisa de memória",
   "6ed844d6d3a64969": "Evento do sistema",
   "2b8668ff126b62e7": "Não foi possível encontrar a publicação vinculada.",
-  "2bbc81148f82e4d5": "Não foi possível carregar a publicação vinculada."
+  "2bbc81148f82e4d5": "Não foi possível carregar a publicação vinculada.",
+  "4666a1d537bd35c6": "Alerta urgente do projeto",
+  "70dee5a35e97391e": "Alertas locais",
+  "707b26a0f0788a08": "Alertas urgentes do Project Hub",
+  "bc23d103291f5a74": "Mostrar notificações locais para alertas urgentes da caixa de saída do Project Hub enquanto estiver conectado."
 }
