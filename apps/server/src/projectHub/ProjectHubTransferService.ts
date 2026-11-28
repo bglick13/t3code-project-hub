@@ -14,20 +14,29 @@ import {
   ProjectHubTimerSchedule,
   ProjectHubWorkerModelPreferences,
   ProjectId,
+  ProjectInboxEventKind,
+  ProjectInboxEventSourceType,
+  ProjectInboxEventStatus,
+  ProjectOutboxLevel,
+  ProjectOutboxStatus,
   RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
+import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { fromJsonStringPretty } from "@t3tools/shared/schemaJson";
+import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
-import * as Hex from "effect/encoding/Hex";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import type * as SqlClient from "effect/sql/SqlClient";
 
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -70,6 +79,7 @@ const ProjectHubBundleConfig = Schema.Struct({
   workerModelPreferences: ProjectHubWorkerModelPreferences,
   attentionPolicy: ProjectHubAttentionPolicy,
   dreamConfig: ProjectHubDreamConfig,
+  rotationConfig: Schema.optional(Schema.NullOr(Schema.Json)),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -95,6 +105,8 @@ const ProjectHubBundleMemoryRevision = Schema.Struct({
   revision: PositiveInt,
   content: Schema.String,
   reason: Schema.String,
+  summary: Schema.optional(Schema.NullOr(Schema.String)),
+  pinned: Schema.optional(Schema.NullOr(Schema.Boolean)),
   actorThreadId: Schema.NullOr(ThreadId),
   actorKind: Schema.Literals(["user", "coordinator", "worker", "dream", "system"]),
   createdAt: IsoDateTime,
@@ -158,6 +170,7 @@ const ProjectHubBundleTask = Schema.Struct({
   resultArtifactIds: Schema.Array(TrimmedNonEmptyString),
   linkedPrUrl: Schema.NullOr(Schema.String),
   linkedBranch: Schema.NullOr(Schema.String),
+  targetEnvironmentId: Schema.optional(Schema.NullOr(Schema.String)),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -201,6 +214,55 @@ const ProjectHubBundleTimer = Schema.Struct({
 });
 type ProjectHubBundleTimer = typeof ProjectHubBundleTimer.Type;
 
+const ProjectHubBundleOutboxMessage = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  level: ProjectOutboxLevel,
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  dedupeKey: Schema.NullOr(Schema.String),
+  sourceRunId: Schema.NullOr(RunId),
+  relatedTaskId: Schema.NullOr(Schema.String),
+  relatedArtifactId: Schema.NullOr(Schema.String),
+  status: ProjectOutboxStatus,
+  deliverAfter: Schema.optional(Schema.NullOr(IsoDateTime)),
+  digestBatchId: Schema.optional(Schema.NullOr(Schema.String)),
+  createdAt: IsoDateTime,
+  deliveredAt: Schema.NullOr(IsoDateTime),
+  readAt: Schema.NullOr(IsoDateTime),
+});
+type ProjectHubBundleOutboxMessage = typeof ProjectHubBundleOutboxMessage.Type;
+
+const ProjectHubBundleInboxEvent = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: ProjectInboxEventKind,
+  sourceType: ProjectInboxEventSourceType,
+  sourceId: Schema.NullOr(Schema.String),
+  dedupeKey: Schema.NullOr(Schema.String),
+  priority: NonNegativeInt,
+  payload: Schema.Json,
+  status: ProjectInboxEventStatus,
+  coalescedIntoBatchId: Schema.NullOr(Schema.String),
+  coordinatorRunId: Schema.NullOr(RunId),
+  createdAt: IsoDateTime,
+  processedAt: Schema.NullOr(IsoDateTime),
+});
+type ProjectHubBundleInboxEvent = typeof ProjectHubBundleInboxEvent.Type;
+
+const ProjectHubBundleDreamRun = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  trigger: TrimmedNonEmptyString,
+  status: TrimmedNonEmptyString,
+  modelSelection: Schema.NullOr(Schema.Json),
+  summary: Schema.String,
+  changedPaths: Schema.Array(Schema.String),
+  revisions: Schema.Json,
+  errorMessage: Schema.NullOr(Schema.String),
+  startedAt: IsoDateTime,
+  completedAt: Schema.NullOr(IsoDateTime),
+  revertedAt: Schema.NullOr(IsoDateTime),
+});
+type ProjectHubBundleDreamRun = typeof ProjectHubBundleDreamRun.Type;
+
 const ProjectHubBundlePayload = Schema.Struct({
   config: ProjectHubBundleConfig,
   memoryFiles: Schema.Array(ProjectHubBundleMemoryFile),
@@ -212,6 +274,9 @@ const ProjectHubBundlePayload = Schema.Struct({
   taskDeps: Schema.Array(ProjectHubBundleTaskDep),
   posts: Schema.Array(ProjectHubBundlePost),
   timers: Schema.Array(ProjectHubBundleTimer),
+  outboxMessages: Schema.optional(Schema.Array(ProjectHubBundleOutboxMessage)),
+  inboxEvents: Schema.optional(Schema.Array(ProjectHubBundleInboxEvent)),
+  dreamRuns: Schema.optional(Schema.Array(ProjectHubBundleDreamRun)),
 });
 type ProjectHubBundlePayload = typeof ProjectHubBundlePayload.Type;
 
@@ -219,6 +284,7 @@ const ProjectHubTransferBundleSchema = Schema.Struct({
   formatVersion: Schema.Literal(PROJECT_HUB_BUNDLE_FORMAT_VERSION),
   exportedAt: IsoDateTime,
   sourceProjectId: ProjectId,
+  /** Integrity digest over `{ formatVersion, exportedAt, sourceProjectId, payload }` (not cryptographic authentication). */
   bundleSha256: Schema.String,
   payload: ProjectHubBundlePayload,
 });
@@ -231,11 +297,21 @@ export interface ProjectHubImportOptions {
   readonly createCoordinatorThread?: boolean | undefined;
 }
 
+export type ProjectHubCoordinatorLaunchStatus =
+  | "skipped"
+  | "created"
+  | "unavailable"
+  | "launch_failed"
+  | "persist_failed";
+
 export interface ProjectHubImportSummary {
   readonly sourceProjectId: ProjectId;
   readonly targetProjectId: ProjectId;
   readonly bundleSha256: string;
   readonly coordinatorThreadId: ThreadId | null;
+  readonly createdCoordinatorThreadId: ThreadId | null;
+  readonly coordinatorLaunchStatus: ProjectHubCoordinatorLaunchStatus;
+  readonly coordinatorLaunchError: string | null;
   readonly memoryFileCount: number;
   readonly memoryRevisionCount: number;
   readonly artifactCount: number;
@@ -245,7 +321,26 @@ export interface ProjectHubImportSummary {
   readonly taskDepCount: number;
   readonly postCount: number;
   readonly timerCount: number;
+  readonly outboxMessageCount: number;
+  readonly inboxEventCount: number;
+  readonly resetProcessingInboxEvents: number;
+  readonly dreamRunCount: number;
   readonly resetClaimedTasks: number;
+}
+
+interface HubProjectRow {
+  readonly project_id: string;
+  readonly enabled: number;
+  readonly goal: string;
+  readonly coordinator_thread_id: string | null;
+  readonly coordinator_model_json: string | null;
+  readonly worker_model_preferences_json?: string | null;
+  readonly attention_policy_json: string;
+  readonly dream_config_json: string;
+  readonly rotation_config_json?: string | null;
+  readonly inbox_coalesce_ms: number;
+  readonly created_at: string;
+  readonly updated_at: string;
 }
 
 interface MemoryFileRow {
@@ -266,6 +361,8 @@ interface MemoryRevisionRow {
   readonly revision: number;
   readonly content: string;
   readonly reason: string;
+  readonly summary?: string | null;
+  readonly pinned?: number | null;
   readonly actor_thread_id: string | null;
   readonly actor_kind: ProjectHubBundleMemoryRevision["actorKind"];
   readonly created_at: string;
@@ -324,6 +421,7 @@ interface TaskRow {
   readonly result_artifact_ids_json: string;
   readonly linked_pr_url: string | null;
   readonly linked_branch: string | null;
+  readonly target_environment_id?: string | null;
   readonly created_by_thread_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -364,11 +462,92 @@ interface TimerRow {
   readonly updated_at: string;
 }
 
+interface OutboxRow {
+  readonly id: string;
+  readonly level: ProjectHubBundleOutboxMessage["level"];
+  readonly title: string;
+  readonly body: string;
+  readonly dedupe_key: string | null;
+  readonly source_run_id: string | null;
+  readonly related_task_id: string | null;
+  readonly related_artifact_id: string | null;
+  readonly status: ProjectHubBundleOutboxMessage["status"];
+  readonly deliver_after?: string | null;
+  readonly digest_batch_id?: string | null;
+  readonly created_at: string;
+  readonly delivered_at: string | null;
+  readonly read_at: string | null;
+}
+
+interface InboxRow {
+  readonly id: string;
+  readonly kind: ProjectHubBundleInboxEvent["kind"];
+  readonly source_type: ProjectHubBundleInboxEvent["sourceType"];
+  readonly source_id: string | null;
+  readonly dedupe_key: string | null;
+  readonly priority: number;
+  readonly payload_json: string;
+  readonly status: ProjectHubBundleInboxEvent["status"];
+  readonly coalesced_into_batch_id: string | null;
+  readonly coordinator_run_id: string | null;
+  readonly created_at: string;
+  readonly processed_at: string | null;
+}
+
+interface DreamRunRow {
+  readonly id: string;
+  readonly trigger: string;
+  readonly status: string;
+  readonly model_selection_json: string | null;
+  readonly summary: string;
+  readonly changed_paths_json: string;
+  readonly revisions_json: string;
+  readonly error_message: string | null;
+  readonly started_at: string;
+  readonly completed_at: string | null;
+  readonly reverted_at: string | null;
+}
+
+interface HubSchemaCapabilities {
+  readonly projectHasWorkerPrefs: boolean;
+  readonly projectHasRotationConfig: boolean;
+  readonly memoryRevisionHasSummary: boolean;
+  readonly memoryRevisionHasPinned: boolean;
+  readonly taskHasTargetEnvironmentId: boolean;
+  readonly outboxHasDeliverAfter: boolean;
+  readonly outboxHasDigestBatchId: boolean;
+  readonly hasDreamRunsTable: boolean;
+}
+
+interface PreparedTransferBundle {
+  readonly bundle: ProjectHubTransferBundle;
+  readonly preparedMemoryFiles: ReadonlyArray<{
+    readonly file: ProjectHubBundleMemoryFile;
+    readonly normalizedRelPath: string;
+    readonly bytes: Uint8Array;
+  }>;
+  readonly preparedMemoryRevisions: ReadonlyArray<{
+    readonly revision: ProjectHubBundleMemoryRevision;
+    readonly normalizedRelPath: string;
+  }>;
+  readonly preparedArtifactVersions: ReadonlyArray<{
+    readonly version: ProjectHubBundleArtifactVersion;
+    readonly normalizedStorageRelPath: string;
+    readonly bytes: Uint8Array;
+  }>;
+  readonly outboxMessages: ReadonlyArray<ProjectHubBundleOutboxMessage>;
+  readonly inboxEvents: ReadonlyArray<ProjectHubBundleInboxEvent>;
+  readonly dreamRuns: ReadonlyArray<ProjectHubBundleDreamRun>;
+}
+
 const decodeBundleUnknown = Schema.decodeUnknownEffect(ProjectHubTransferBundleSchema);
 const encodeBundlePrettyJson = Schema.encodeEffect(
   fromJsonStringPretty(ProjectHubTransferBundleSchema),
 );
 const decodeUnknownJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
+const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
+const decodeAttentionPolicyOption = Schema.decodeUnknownOption(ProjectHubAttentionPolicy);
+const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
 const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
 const isProjectHubValidationError = Schema.is(ProjectHubValidationError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
@@ -392,6 +571,19 @@ const canonicalizeValue = (value: unknown): unknown => {
 };
 
 const canonicalJsonStringify = (value: unknown): string => encodeJson(canonicalizeValue(value));
+
+const computeBundleEnvelopeDigest = (
+  digester: Digest.Digest["Service"],
+  envelope: {
+    readonly formatVersion: typeof PROJECT_HUB_BUNDLE_FORMAT_VERSION;
+    readonly exportedAt: string;
+    readonly sourceProjectId: ProjectId;
+    readonly payload: ProjectHubBundlePayload;
+  },
+) =>
+  digester
+    .digest(Digest.sha256, new TextEncoder().encode(canonicalJsonStringify(envelope)))
+    .pipe(Effect.map(Hex.encode));
 
 const isUniqueConstraintError = (cause: unknown): boolean => {
   const visited = new Set<unknown>();
@@ -420,6 +612,8 @@ const isUniqueConstraintError = (cause: unknown): boolean => {
   }
   return false;
 };
+
+const normalizeAliasKey = (relPath: string): string => relPath.normalize("NFC").toLowerCase();
 
 const validateSafeRelPath = (
   raw: string,
@@ -475,6 +669,17 @@ const validateSafeRelPath = (
   return Effect.succeed(normalized);
 };
 
+const isWithinDir = (
+  path: Path.Path,
+  rootDir: string,
+  targetPath: string,
+  allowEqual = false,
+): boolean => {
+  const relative = path.relative(rootDir, targetPath);
+  if (relative.length === 0) return allowEqual;
+  return relative !== ".." && !relative.startsWith(`..${path.sep}`) && !path.isAbsolute(relative);
+};
+
 const resolveJailedPath = (
   path: Path.Path,
   rootDir: string,
@@ -483,13 +688,7 @@ const resolveJailedPath = (
 ): Effect.Effect<string, ProjectHubValidationError> => {
   const resolvedRoot = path.resolve(rootDir);
   const resolvedTarget = path.resolve(resolvedRoot, relPath);
-  const relative = path.relative(resolvedRoot, resolvedTarget);
-  if (
-    relative.length === 0 ||
-    relative === ".." ||
-    relative.startsWith(`..${path.sep}`) ||
-    path.isAbsolute(relative)
-  ) {
+  if (!isWithinDir(path, resolvedRoot, resolvedTarget, false)) {
     return Effect.fail(
       new ProjectHubValidationError({
         field,
@@ -499,6 +698,104 @@ const resolveJailedPath = (
   }
   return Effect.succeed(resolvedTarget);
 };
+
+// Internal filesystem containment helpers share the enclosing transfer span.
+const isSymlink = Effect.fnUntraced(function* (fs: FileSystem.FileSystem, candidate: string) {
+  return yield* fs.readLink(candidate).pipe(
+    Effect.as(true),
+    Effect.orElseSucceed(() => false),
+  );
+});
+
+const pathExistsOrSymlink = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  candidate: string,
+  operation: string,
+) {
+  if (yield* isSymlink(fs, candidate)) {
+    return true;
+  }
+  return yield* fs
+    .exists(candidate)
+    .pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })));
+});
+
+const assertRealContainedPath = Effect.fnUntraced(function* (
+  fs: FileSystem.FileSystem,
+  path: Path.Path,
+  rootDir: string,
+  targetPath: string,
+  field: string,
+  options?: { readonly allowEqual?: boolean; readonly mustExist?: boolean },
+) {
+  const allowEqual = options?.allowEqual === true;
+  const resolvedRoot = path.resolve(rootDir);
+  const resolvedTarget = path.resolve(targetPath);
+  if (!isWithinDir(path, resolvedRoot, resolvedTarget, allowEqual)) {
+    return yield* new ProjectHubValidationError({
+      field,
+      reason: "resolved path escapes the project hub storage root",
+    });
+  }
+
+  const realRoot = yield* fs
+    .realPath(resolvedRoot)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "transfer.realpath.root", cause }),
+      ),
+    );
+
+  const relative = path.relative(resolvedRoot, resolvedTarget);
+  const segments =
+    relative.length === 0 ? [] : relative.split(path.sep).filter((s) => s.length > 0);
+  let cursor = resolvedRoot;
+  let deepestExisting = resolvedRoot;
+
+  for (const segment of segments) {
+    cursor = path.join(cursor, segment);
+    if (yield* isSymlink(fs, cursor)) {
+      return yield* new ProjectHubValidationError({
+        field,
+        reason: "symlinked ancestor or target escapes or violates project hub storage containment",
+      });
+    }
+    const exists = yield* fs
+      .exists(cursor)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "transfer.realpath.exists", cause }),
+        ),
+      );
+    if (exists) {
+      deepestExisting = cursor;
+    } else if (options?.mustExist === true) {
+      return yield* new ProjectHubStorageError({
+        operation: "transfer.realpath.missing",
+        cause: new Error(`Expected path does not exist: ${cursor}`),
+      });
+    } else {
+      break;
+    }
+  }
+
+  const realDeepest = yield* fs
+    .realPath(deepestExisting)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "transfer.realpath.target", cause }),
+      ),
+    );
+  const allowEqualReal = allowEqual || deepestExisting === resolvedRoot;
+  if (!isWithinDir(path, realRoot, realDeepest, allowEqualReal)) {
+    return yield* new ProjectHubValidationError({
+      field,
+      reason: "resolved real path escapes the project hub storage root",
+    });
+  }
+
+  return resolvedTarget;
+});
 
 const validateTimerSchedule = (
   schedule: ProjectHubBundleTimer["schedule"],
@@ -552,16 +849,22 @@ const validateTimerSchedule = (
   }
 };
 
+const decodeStrictUtf8 = (bytes: Uint8Array): string | null => {
+  try {
+    return new TextDecoder("utf-8", { fatal: true, ignoreBOM: true }).decode(bytes);
+  } catch {
+    return null;
+  }
+};
+
 const encodeArtifactBytes = (
   bytes: Uint8Array,
   kind: ProjectHubBundleArtifact["kind"],
 ): { readonly contentEncoding: ProjectHubBundleContentEncoding; readonly content: string } => {
   if (kind !== "image") {
-    try {
-      const text = new TextDecoder("utf-8", { fatal: true }).decode(bytes);
+    const text = decodeStrictUtf8(bytes);
+    if (text !== null && Buffer.compare(Buffer.from(text, "utf8"), bytes) === 0) {
       return { contentEncoding: "utf8", content: text };
-    } catch {
-      // Fall back to base64 when bytes are not valid UTF-8.
     }
   }
   return {
@@ -576,7 +879,7 @@ const decodeArtifactBytes = (
   field: string,
 ): Effect.Effect<Uint8Array, ProjectHubValidationError> => {
   if (encoding === "utf8") {
-    return Effect.succeed(new TextEncoder().encode(content));
+    return Effect.succeed(new Uint8Array(Buffer.from(content, "utf8")));
   }
   if (!BASE64_PATTERN.test(content)) {
     return Effect.fail(
@@ -589,6 +892,522 @@ const decodeArtifactBytes = (
   return Effect.succeed(new Uint8Array(Buffer.from(content, "base64")));
 };
 
+const decodeWorkerModelPreferences = (
+  raw: string | null | undefined,
+): ProjectHubWorkerModelPreferences => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) {
+    return { implementation: null, review: null };
+  }
+  try {
+    const parsed = decodeJson<Record<string, unknown> | null>(raw);
+    if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
+      return { implementation: null, review: null };
+    }
+    const impl =
+      parsed.implementation === null || parsed.implementation === undefined
+        ? null
+        : Option.getOrNull(decodeModelSelectionOption(parsed.implementation));
+    const review =
+      parsed.review === null || parsed.review === undefined
+        ? null
+        : Option.getOrNull(decodeModelSelectionOption(parsed.review));
+    return { implementation: impl, review };
+  } catch {
+    return { implementation: null, review: null };
+  }
+};
+
+const decodeAttentionPolicy = (raw: string | null | undefined): ProjectHubAttentionPolicy => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) {
+    return ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
+  }
+  try {
+    const parsed = decodeJson<unknown>(raw);
+    const decoded = decodeAttentionPolicyOption(parsed);
+    if (Option.isSome(decoded)) {
+      return decoded.value;
+    }
+  } catch {
+    // Fall back to default policy if legacy row is malformed.
+  }
+  return ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
+};
+
+// Schema introspection helper shares the enclosing transaction span.
+const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) {
+  const tables = yield* sql<{ readonly name: string }>`
+    SELECT name FROM sqlite_master WHERE type = 'table'
+  `;
+  const tableSet = new Set(tables.map((row) => row.name));
+
+  const readColumns = (table: string) =>
+    tableSet.has(table)
+      ? sql
+          .unsafe<{ readonly name: string }>(`PRAGMA table_info(${table})`)
+          .pipe(Effect.map((rows) => new Set(rows.map((row) => row.name))))
+      : Effect.succeed(new Set<string>());
+
+  const [projectCols, memoryRevCols, taskCols, outboxCols] = yield* Effect.all([
+    readColumns("hub_projects"),
+    readColumns("hub_memory_revisions"),
+    readColumns("hub_tasks"),
+    readColumns("hub_outbox_messages"),
+  ]);
+
+  return {
+    projectHasWorkerPrefs: projectCols.has("worker_model_preferences_json"),
+    projectHasRotationConfig: projectCols.has("rotation_config_json"),
+    memoryRevisionHasSummary: memoryRevCols.has("summary"),
+    memoryRevisionHasPinned: memoryRevCols.has("pinned"),
+    taskHasTargetEnvironmentId: taskCols.has("target_environment_id"),
+    outboxHasDeliverAfter: outboxCols.has("deliver_after"),
+    outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
+    hasDreamRunsTable: tableSet.has("hub_dream_runs"),
+  } satisfies HubSchemaCapabilities;
+});
+
+const insertDynamicRow = (
+  sql: SqlClient.SqlClient,
+  table: string,
+  columns: ReadonlyArray<readonly [string, string | number | null]>,
+) => {
+  const colNames = columns.map(([name]) => name).join(", ");
+  const placeholders = columns.map(() => "?").join(", ");
+  const values = columns.map(([, value]) => value);
+  return sql.unsafe(`INSERT INTO ${table} (${colNames}) VALUES (${placeholders})`, values);
+};
+
+const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAndPrepareBundle")(
+  function* (rawBundle: unknown) {
+    const digester = yield* Digest.Digest;
+    const sha256Bytes = (bytes: Uint8Array) =>
+      digester.digest(Digest.sha256, bytes).pipe(Effect.map(Hex.encode));
+
+    const bundle = yield* decodeBundleUnknown(rawBundle).pipe(
+      Effect.mapError(
+        () =>
+          new ProjectHubValidationError({
+            field: "bundle",
+            reason: "does not match ProjectHubTransferBundle v1 schema",
+          }),
+      ),
+    );
+
+    if (!SHA256_HEX_PATTERN.test(bundle.bundleSha256)) {
+      return yield* new ProjectHubValidationError({
+        field: "bundleSha256",
+        reason: "must be a 64-character lowercase hex SHA-256 digest",
+      });
+    }
+    const computedBundleSha256 = yield* computeBundleEnvelopeDigest(digester, {
+      formatVersion: bundle.formatVersion,
+      exportedAt: bundle.exportedAt,
+      sourceProjectId: bundle.sourceProjectId,
+      payload: bundle.payload,
+    });
+    if (computedBundleSha256 !== bundle.bundleSha256) {
+      return yield* new ProjectHubValidationError({
+        field: "bundleSha256",
+        reason: "bundle checksum mismatch (corrupted or tampered envelope/payload)",
+      });
+    }
+
+    const { payload } = bundle;
+    const seenMemoryPaths = new Set<string>();
+    const seenMemoryAliases = new Map<string, string>();
+    const preparedMemoryFiles: Array<{
+      readonly file: ProjectHubBundleMemoryFile;
+      readonly normalizedRelPath: string;
+      readonly bytes: Uint8Array;
+    }> = [];
+    for (const file of payload.memoryFiles) {
+      const normalizedRelPath = yield* validateSafeRelPath(
+        file.relPath,
+        "memoryFiles.relPath",
+        ALLOWED_MEMORY_EXTENSIONS,
+      );
+      if (seenMemoryPaths.has(normalizedRelPath)) {
+        return yield* new ProjectHubValidationError({
+          field: "memoryFiles.relPath",
+          reason: `duplicate memory file path '${normalizedRelPath}'`,
+        });
+      }
+      const aliasKey = normalizeAliasKey(normalizedRelPath);
+      const existingAlias = seenMemoryAliases.get(aliasKey);
+      if (existingAlias !== undefined) {
+        return yield* new ProjectHubValidationError({
+          field: "memoryFiles.relPath",
+          reason: `memory file path '${normalizedRelPath}' collides with '${existingAlias}' under case/Unicode normalization`,
+        });
+      }
+      seenMemoryPaths.add(normalizedRelPath);
+      seenMemoryAliases.set(aliasKey, normalizedRelPath);
+
+      const bytes = new Uint8Array(Buffer.from(file.content, "utf8"));
+      if (bytes.byteLength > MAX_MEMORY_FILE_BYTES) {
+        return yield* new ProjectHubValidationError({
+          field: `memoryFiles[${normalizedRelPath}].content`,
+          reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
+        });
+      }
+      if (bytes.byteLength !== file.byteSize) {
+        return yield* new ProjectHubValidationError({
+          field: `memoryFiles[${normalizedRelPath}].byteSize`,
+          reason: `byteSize mismatch (declared ${file.byteSize}, actual ${bytes.byteLength})`,
+        });
+      }
+      const actualSha256 = yield* sha256Bytes(bytes);
+      if (actualSha256 !== file.sha256) {
+        return yield* new ProjectHubValidationError({
+          field: `memoryFiles[${normalizedRelPath}].sha256`,
+          reason: "memory file checksum mismatch",
+        });
+      }
+      preparedMemoryFiles.push({ file, normalizedRelPath, bytes });
+    }
+
+    const seenRevisionIds = new Set<string>();
+    const preparedMemoryRevisions: Array<{
+      readonly revision: ProjectHubBundleMemoryRevision;
+      readonly normalizedRelPath: string;
+    }> = [];
+    for (const revision of payload.memoryRevisions) {
+      if (seenRevisionIds.has(revision.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "memoryRevisions.id",
+          reason: `duplicate memory revision id '${revision.id}'`,
+        });
+      }
+      seenRevisionIds.add(revision.id);
+      const normalizedRelPath = yield* validateSafeRelPath(
+        revision.relPath,
+        "memoryRevisions.relPath",
+        ALLOWED_MEMORY_EXTENSIONS,
+      );
+      preparedMemoryRevisions.push({ revision, normalizedRelPath });
+    }
+
+    const artifactIds = new Set<string>();
+    const artifactSlugs = new Set<string>();
+    for (const artifact of payload.artifacts) {
+      if (!ARTIFACT_SLUG_PATTERN.test(artifact.slug)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifacts[${artifact.id}].slug`,
+          reason: "must match /^[a-z0-9][a-z0-9._-]{0,127}$/",
+        });
+      }
+      if (
+        artifact.id.includes("/") ||
+        artifact.id.includes("\\") ||
+        artifact.id.includes("\0") ||
+        artifact.id === "." ||
+        artifact.id === ".."
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "artifacts.id",
+          reason: "contains forbidden path characters",
+        });
+      }
+      if (artifactIds.has(artifact.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifacts.id",
+          reason: `duplicate artifact id '${artifact.id}'`,
+        });
+      }
+      if (artifactSlugs.has(artifact.slug)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifacts.slug",
+          reason: `duplicate artifact slug '${artifact.slug}'`,
+        });
+      }
+      artifactIds.add(artifact.id);
+      artifactSlugs.add(artifact.slug);
+    }
+
+    const seenVersionIds = new Set<string>();
+    const seenArtifactVersionKeys = new Set<string>();
+    const seenStoragePaths = new Set<string>();
+    const seenStorageAliases = new Map<string, string>();
+    const preparedArtifactVersions: Array<{
+      readonly version: ProjectHubBundleArtifactVersion;
+      readonly normalizedStorageRelPath: string;
+      readonly bytes: Uint8Array;
+    }> = [];
+    for (const version of payload.artifactVersions) {
+      if (!artifactIds.has(version.artifactId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactVersions[${version.id}].artifactId`,
+          reason: `references unknown artifact '${version.artifactId}'`,
+        });
+      }
+      if (seenVersionIds.has(version.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifactVersions.id",
+          reason: `duplicate artifact version id '${version.id}'`,
+        });
+      }
+      seenVersionIds.add(version.id);
+
+      const versionKey = `${version.artifactId}:${version.version}`;
+      if (seenArtifactVersionKeys.has(versionKey)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifactVersions.version",
+          reason: `duplicate artifact version '${versionKey}'`,
+        });
+      }
+      seenArtifactVersionKeys.add(versionKey);
+
+      const normalizedStorageRelPath = yield* validateSafeRelPath(
+        version.storageRelPath,
+        `artifactVersions[${version.id}].storageRelPath`,
+      );
+      if (seenStoragePaths.has(normalizedStorageRelPath)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifactVersions.storageRelPath",
+          reason: `duplicate artifact blob path '${normalizedStorageRelPath}'`,
+        });
+      }
+      const storageAliasKey = normalizeAliasKey(normalizedStorageRelPath);
+      const existingStorageAlias = seenStorageAliases.get(storageAliasKey);
+      if (existingStorageAlias !== undefined) {
+        return yield* new ProjectHubValidationError({
+          field: "artifactVersions.storageRelPath",
+          reason: `artifact blob path '${normalizedStorageRelPath}' collides with '${existingStorageAlias}' under case/Unicode normalization`,
+        });
+      }
+      seenStoragePaths.add(normalizedStorageRelPath);
+      seenStorageAliases.set(storageAliasKey, normalizedStorageRelPath);
+
+      const bytes = yield* decodeArtifactBytes(
+        version.contentEncoding,
+        version.content,
+        `artifactVersions[${version.id}].content`,
+      );
+      if (bytes.byteLength > MAX_ARTIFACT_BYTES) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactVersions[${version.id}].content`,
+          reason: `exceeds maximum artifact size of ${MAX_ARTIFACT_BYTES} bytes`,
+        });
+      }
+      if (bytes.byteLength !== version.byteSize) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactVersions[${version.id}].byteSize`,
+          reason: `byteSize mismatch (declared ${version.byteSize}, actual ${bytes.byteLength})`,
+        });
+      }
+      const actualSha256 = yield* sha256Bytes(bytes);
+      if (actualSha256 !== version.sha256) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactVersions[${version.id}].sha256`,
+          reason: "artifact blob checksum mismatch",
+        });
+      }
+      preparedArtifactVersions.push({ version, normalizedStorageRelPath, bytes });
+    }
+
+    const channelIds = new Set<string>();
+    const channelNames = new Set<string>();
+    for (const channel of payload.channels) {
+      if (!CHANNEL_NAME_PATTERN.test(channel.name)) {
+        return yield* new ProjectHubValidationError({
+          field: `channels[${channel.id}].name`,
+          reason: "must match /^[a-z0-9][a-z0-9_-]{0,47}$/",
+        });
+      }
+      if (channelIds.has(channel.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "channels.id",
+          reason: `duplicate channel id '${channel.id}'`,
+        });
+      }
+      if (channelNames.has(channel.name)) {
+        return yield* new ProjectHubValidationError({
+          field: "channels.name",
+          reason: `duplicate channel name '${channel.name}'`,
+        });
+      }
+      channelIds.add(channel.id);
+      channelNames.add(channel.name);
+    }
+
+    const taskIds = new Set<string>();
+    const taskSeqs = new Set<number>();
+    for (const task of payload.tasks) {
+      if (!channelIds.has(task.channelId)) {
+        return yield* new ProjectHubValidationError({
+          field: `tasks[${task.id}].channelId`,
+          reason: `references unknown channel '${task.channelId}'`,
+        });
+      }
+      if (taskIds.has(task.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "tasks.id",
+          reason: `duplicate task id '${task.id}'`,
+        });
+      }
+      if (taskSeqs.has(task.seq)) {
+        return yield* new ProjectHubValidationError({
+          field: "tasks.seq",
+          reason: `duplicate task sequence '${task.seq}'`,
+        });
+      }
+      taskIds.add(task.id);
+      taskSeqs.add(task.seq);
+    }
+
+    const seenDeps = new Set<string>();
+    for (const dep of payload.taskDeps) {
+      if (!taskIds.has(dep.taskId) || !taskIds.has(dep.dependsOnTaskId)) {
+        return yield* new ProjectHubValidationError({
+          field: "taskDeps",
+          reason: `dependency (${dep.taskId} -> ${dep.dependsOnTaskId}) references unknown task`,
+        });
+      }
+      if (dep.taskId === dep.dependsOnTaskId) {
+        return yield* new ProjectHubValidationError({
+          field: "taskDeps",
+          reason: `task '${dep.taskId}' cannot depend on itself`,
+        });
+      }
+      const depKey = `${dep.taskId}:${dep.dependsOnTaskId}`;
+      if (seenDeps.has(depKey)) {
+        return yield* new ProjectHubValidationError({
+          field: "taskDeps",
+          reason: `duplicate task dependency '${depKey}'`,
+        });
+      }
+      seenDeps.add(depKey);
+    }
+
+    const seenPostIds = new Set<string>();
+    for (const post of payload.posts) {
+      if (seenPostIds.has(post.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "posts.id",
+          reason: `duplicate post id '${post.id}'`,
+        });
+      }
+      if (!channelIds.has(post.channelId)) {
+        return yield* new ProjectHubValidationError({
+          field: `posts[${post.id}].channelId`,
+          reason: `references unknown channel '${post.channelId}'`,
+        });
+      }
+      if (post.taskId !== null && !taskIds.has(post.taskId)) {
+        return yield* new ProjectHubValidationError({
+          field: `posts[${post.id}].taskId`,
+          reason: `references unknown task '${post.taskId}'`,
+        });
+      }
+      seenPostIds.add(post.id);
+    }
+
+    const seenTimerIds = new Set<string>();
+    for (const timer of payload.timers) {
+      if (seenTimerIds.has(timer.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "timers.id",
+          reason: `duplicate timer id '${timer.id}'`,
+        });
+      }
+      yield* validateTimerSchedule(timer.schedule, `timers[${timer.id}].schedule`);
+      seenTimerIds.add(timer.id);
+    }
+
+    const outboxMessages = payload.outboxMessages ?? [];
+    const seenOutboxIds = new Set<string>();
+    for (const msg of outboxMessages) {
+      if (seenOutboxIds.has(msg.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "outboxMessages.id",
+          reason: `duplicate outbox message id '${msg.id}'`,
+        });
+      }
+      seenOutboxIds.add(msg.id);
+    }
+
+    const inboxEvents = payload.inboxEvents ?? [];
+    const seenInboxIds = new Set<string>();
+    for (const event of inboxEvents) {
+      if (seenInboxIds.has(event.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "inboxEvents.id",
+          reason: `duplicate inbox event id '${event.id}'`,
+        });
+      }
+      seenInboxIds.add(event.id);
+    }
+
+    const dreamRuns = payload.dreamRuns ?? [];
+    const seenDreamRunIds = new Set<string>();
+    for (const run of dreamRuns) {
+      if (seenDreamRunIds.has(run.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "dreamRuns.id",
+          reason: `duplicate dream run id '${run.id}'`,
+        });
+      }
+      seenDreamRunIds.add(run.id);
+    }
+
+    return {
+      bundle,
+      preparedMemoryFiles,
+      preparedMemoryRevisions,
+      preparedArtifactVersions,
+      outboxMessages,
+      inboxEvents,
+      dreamRuns,
+    } satisfies PreparedTransferBundle;
+  },
+);
+
+/**
+ * Pure file-level validation helper so CLI `import` can reject missing, malformed,
+ * or tampered bundles before creating or opening any destination directory or DB.
+ */
+export const validateProjectHubBundleFile = Effect.fn(
+  "ProjectHubTransferService.validateProjectHubBundleFile",
+)(function* (inFile: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const resolvedInFile = path.resolve(inFile);
+  const exists = yield* fs
+    .exists(resolvedInFile)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "transfer.validateFile.exists", cause }),
+      ),
+    );
+  if (!exists) {
+    return yield* new ProjectHubNotFoundError({
+      entity: "ProjectHubBundleFile",
+      id: resolvedInFile,
+    });
+  }
+  const rawText = yield* fs
+    .readFileString(resolvedInFile)
+    .pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "transfer.validateFile.read", cause }),
+      ),
+    );
+  const parsed = yield* decodeUnknownJsonString(rawText).pipe(
+    Effect.mapError(
+      () =>
+        new ProjectHubValidationError({
+          field: "bundleFile",
+          reason: "file is not valid JSON",
+        }),
+    ),
+  );
+  const prepared = yield* validateAndPrepareBundle(parsed);
+  return {
+    resolvedInFile,
+    bundle: prepared.bundle,
+  };
+});
+
 export class ProjectHubTransferService extends Context.Service<
   ProjectHubTransferService,
   {
@@ -596,7 +1415,10 @@ export class ProjectHubTransferService extends Context.Service<
       projectId: ProjectId,
     ) => Effect.Effect<
       ProjectHubTransferBundle,
-      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubValidationError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
     >;
     readonly importProjectHubBundle: (
       targetProjectId: ProjectId,
@@ -615,7 +1437,10 @@ export class ProjectHubTransferService extends Context.Service<
         readonly bundle: ProjectHubTransferBundle;
         readonly byteSize: number;
       },
-      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubValidationError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
     >;
     readonly importProjectHubBundleFromFile: (
       targetProjectId: ProjectId,
@@ -646,7 +1471,6 @@ const make = Effect.gen(function* () {
 
   const sha256Bytes = (bytes: Uint8Array) =>
     digester.digest(Digest.sha256, bytes).pipe(Effect.map(Hex.encode));
-  const sha256Text = (text: string) => sha256Bytes(new TextEncoder().encode(text));
 
   const pickDefaultModelSelection = Effect.fn(
     "ProjectHubTransferService.pickDefaultModelSelection",
@@ -683,12 +1507,140 @@ const make = Effect.gen(function* () {
 
   const exportProjectHubBundle: ProjectHubTransferService["Service"]["exportProjectHubBundle"] =
     Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(function* (projectId) {
-      const config = yield* configService.get(projectId);
-      if (config === null) {
-        return yield* new ProjectHubNotFoundError({ entity: "ProjectHubConfig", id: projectId });
-      }
+      // Read all SQLite tables inside a single deferred read transaction for point-in-time consistency.
+      const snapshot = yield* NodeSqliteClient.readOnly(
+        db.sql.withTransaction(
+          Effect.gen(function* () {
+            const schema = yield* inspectHubSchema(db.sql);
+            const projectRows = yield* db.sql<HubProjectRow>`
+              SELECT * FROM hub_projects WHERE project_id = ${projectId}
+            `;
+            const projectRow = projectRows[0];
+            if (projectRow === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectHubConfig",
+                id: projectId,
+              });
+            }
 
-      const [
+            const memoryFileRows = yield* db.sql<MemoryFileRow>`
+              SELECT rel_path, revision, sha256, byte_size, summary, pinned,
+                     updated_by_thread_id, updated_by_actor, updated_at
+              FROM hub_memory_files
+              WHERE project_id = ${projectId}
+              ORDER BY rel_path ASC
+            `;
+            const memoryRevisionRows = yield* db.sql<MemoryRevisionRow>`
+              SELECT *
+              FROM hub_memory_revisions
+              WHERE project_id = ${projectId}
+              ORDER BY rel_path ASC, revision ASC, id ASC
+            `;
+            const artifactRows = yield* db.sql<ArtifactRow>`
+              SELECT id, slug, title, kind, mime_type, summary, tags_json, pinned,
+                     current_version, source_thread_id, source_run_id, source_path,
+                     created_at, updated_at, archived_at
+              FROM hub_artifacts
+              WHERE project_id = ${projectId}
+              ORDER BY slug ASC, id ASC
+            `;
+            const artifactVersionRows = yield* db.sql<ArtifactVersionRow>`
+              SELECT v.id, v.artifact_id, v.version, v.sha256, v.byte_size,
+                     v.storage_rel_path, v.change_note, v.created_by_thread_id,
+                     v.created_by_run_id, v.created_at
+              FROM hub_artifact_versions v
+              INNER JOIN hub_artifacts a ON a.id = v.artifact_id
+              WHERE a.project_id = ${projectId}
+              ORDER BY v.artifact_id ASC, v.version ASC, v.id ASC
+            `;
+            const channelRows = yield* db.sql<ChannelRow>`
+              SELECT id, name, description, created_at
+              FROM hub_channels
+              WHERE project_id = ${projectId}
+              ORDER BY created_at ASC, name ASC, id ASC
+            `;
+            const taskRows = yield* db.sql<TaskRow>`
+              SELECT *
+              FROM hub_tasks
+              WHERE project_id = ${projectId}
+              ORDER BY seq ASC, id ASC
+            `;
+            const taskDepRows = yield* db.sql<TaskDepRow>`
+              SELECT d.task_id, d.depends_on_task_id
+              FROM hub_task_deps d
+              INNER JOIN hub_tasks t ON t.id = d.task_id
+              WHERE t.project_id = ${projectId}
+              ORDER BY d.task_id ASC, d.depends_on_task_id ASC
+            `;
+            const postRows = yield* db.sql<PostRow>`
+              SELECT id, channel_id, task_id, author_kind, author_thread_id, author_label,
+                     kind, body, artifact_ids_json, mentions_json, created_at
+              FROM hub_posts
+              WHERE project_id = ${projectId}
+              ORDER BY created_at ASC, id ASC
+            `;
+            // Export both enabled and disabled timers so pause/cancel state survives migration.
+            const timerRows = yield* db.sql<TimerRow>`
+              SELECT id, kind, title, prompt_hint, schedule_json, cancel_on_event_key,
+                     enabled, next_fire_at, last_fired_at, created_by_thread_id,
+                     created_at, updated_at
+              FROM hub_timers
+              WHERE project_id = ${projectId}
+              ORDER BY created_at ASC, id ASC
+            `;
+            const outboxRows = yield* db.sql<OutboxRow>`
+              SELECT *
+              FROM hub_outbox_messages
+              WHERE project_id = ${projectId}
+              ORDER BY created_at ASC, id ASC
+            `;
+            const inboxRows = yield* db.sql<InboxRow>`
+              SELECT *
+              FROM hub_inbox_events
+              WHERE project_id = ${projectId}
+                AND status IN ('pending', 'processing')
+              ORDER BY priority ASC, created_at ASC, id ASC
+            `;
+            const dreamRunRows = schema.hasDreamRunsTable
+              ? yield* db.sql<DreamRunRow>`
+                  SELECT id, trigger, status, model_selection_json, summary,
+                         changed_paths_json, revisions_json, error_message,
+                         started_at, completed_at, reverted_at
+                  FROM hub_dream_runs
+                  WHERE project_id = ${projectId}
+                  ORDER BY started_at ASC, id ASC
+                `
+              : [];
+
+            return {
+              schema,
+              projectRow,
+              memoryFileRows,
+              memoryRevisionRows,
+              artifactRows,
+              artifactVersionRows,
+              channelRows,
+              taskRows,
+              taskDepRows,
+              postRows,
+              timerRows,
+              outboxRows,
+              inboxRows,
+              dreamRunRows,
+            };
+          }),
+        ),
+      ).pipe(
+        Effect.mapError((cause) =>
+          isProjectHubNotFoundError(cause)
+            ? cause
+            : new ProjectHubStorageError({ operation: "transfer.export.snapshot", cause }),
+        ),
+      );
+
+      const {
+        schema,
+        projectRow,
         memoryFileRows,
         memoryRevisionRows,
         artifactRows,
@@ -698,114 +1650,10 @@ const make = Effect.gen(function* () {
         taskDepRows,
         postRows,
         timerRows,
-      ] = yield* Effect.all([
-        db.sql<MemoryFileRow>`
-          SELECT rel_path, revision, sha256, byte_size, summary, pinned,
-                 updated_by_thread_id, updated_by_actor, updated_at
-          FROM hub_memory_files
-          WHERE project_id = ${projectId}
-          ORDER BY rel_path ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "transfer.export.memory", cause }),
-          ),
-        ),
-        db.sql<MemoryRevisionRow>`
-          SELECT id, rel_path, revision, content, reason, actor_thread_id, actor_kind, created_at
-          FROM hub_memory_revisions
-          WHERE project_id = ${projectId}
-          ORDER BY rel_path ASC, revision ASC, id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProjectHubStorageError({ operation: "transfer.export.memoryRevisions", cause }),
-          ),
-        ),
-        db.sql<ArtifactRow>`
-          SELECT id, slug, title, kind, mime_type, summary, tags_json, pinned,
-                 current_version, source_thread_id, source_run_id, source_path,
-                 created_at, updated_at, archived_at
-          FROM hub_artifacts
-          WHERE project_id = ${projectId}
-          ORDER BY slug ASC, id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProjectHubStorageError({ operation: "transfer.export.artifacts", cause }),
-          ),
-        ),
-        db.sql<ArtifactVersionRow>`
-          SELECT v.id, v.artifact_id, v.version, v.sha256, v.byte_size,
-                 v.storage_rel_path, v.change_note, v.created_by_thread_id,
-                 v.created_by_run_id, v.created_at
-          FROM hub_artifact_versions v
-          INNER JOIN hub_artifacts a ON a.id = v.artifact_id
-          WHERE a.project_id = ${projectId}
-          ORDER BY v.artifact_id ASC, v.version ASC, v.id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) =>
-              new ProjectHubStorageError({ operation: "transfer.export.artifactVersions", cause }),
-          ),
-        ),
-        db.sql<ChannelRow>`
-          SELECT id, name, description, created_at
-          FROM hub_channels
-          WHERE project_id = ${projectId}
-          ORDER BY created_at ASC, name ASC, id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "transfer.export.channels", cause }),
-          ),
-        ),
-        db.sql<TaskRow>`
-          SELECT id, channel_id, seq, title, description, status, priority, labels_json,
-                 claimed_by_thread_id, lease_expires_at, result_summary,
-                 result_artifact_ids_json, linked_pr_url, linked_branch,
-                 created_by_thread_id, created_at, updated_at, completed_at
-          FROM hub_tasks
-          WHERE project_id = ${projectId}
-          ORDER BY seq ASC, id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "transfer.export.tasks", cause }),
-          ),
-        ),
-        db.sql<TaskDepRow>`
-          SELECT d.task_id, d.depends_on_task_id
-          FROM hub_task_deps d
-          INNER JOIN hub_tasks t ON t.id = d.task_id
-          WHERE t.project_id = ${projectId}
-          ORDER BY d.task_id ASC, d.depends_on_task_id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "transfer.export.taskDeps", cause }),
-          ),
-        ),
-        db.sql<PostRow>`
-          SELECT id, channel_id, task_id, author_kind, author_thread_id, author_label,
-                 kind, body, artifact_ids_json, mentions_json, created_at
-          FROM hub_posts
-          WHERE project_id = ${projectId}
-          ORDER BY created_at ASC, id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "transfer.export.posts", cause }),
-          ),
-        ),
-        db.sql<TimerRow>`
-          SELECT id, kind, title, prompt_hint, schedule_json, cancel_on_event_key,
-                 enabled, next_fire_at, last_fired_at, created_by_thread_id,
-                 created_at, updated_at
-          FROM hub_timers
-          WHERE project_id = ${projectId} AND enabled = 1
-          ORDER BY created_at ASC, id ASC
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "transfer.export.timers", cause }),
-          ),
-        ),
-      ]);
+        outboxRows,
+        inboxRows,
+        dreamRunRows,
+      } = snapshot;
 
       const memoryRoot = db.memoryDir(projectId);
       const memoryFiles: Array<ProjectHubBundleMemoryFile> = [];
@@ -816,21 +1664,38 @@ const make = Effect.gen(function* () {
           ALLOWED_MEMORY_EXTENSIONS,
         );
         const absPath = yield* resolveJailedPath(path, memoryRoot, relPath, "memoryFiles.relPath");
-        const content = yield* fs
-          .readFileString(absPath)
+        yield* assertRealContainedPath(fs, path, db.rootDir, absPath, "memoryFiles.relPath", {
+          mustExist: true,
+        });
+        const contentBytes = yield* fs
+          .readFile(absPath)
           .pipe(
             Effect.mapError(
               (cause) =>
                 new ProjectHubStorageError({ operation: "transfer.export.readMemoryFile", cause }),
             ),
           );
-        const contentBytes = new TextEncoder().encode(content);
         const actualSha256 = yield* sha256Bytes(contentBytes);
+        if (contentBytes.byteLength !== Number(row.byte_size) || actualSha256 !== row.sha256) {
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectHubMemoryFile",
+            id: `${projectId}:${relPath}`,
+            reason:
+              "source Hub mutated during export (memory file bytes/hash disagree with SQLite metadata): stop or quiesce the source server and retry",
+          });
+        }
+        const content = decodeStrictUtf8(contentBytes);
+        if (content === null) {
+          return yield* new ProjectHubValidationError({
+            field: `memoryFiles[${relPath}].content`,
+            reason: "memory file on disk is not valid UTF-8",
+          });
+        }
         memoryFiles.push({
           relPath,
           revision: Number(row.revision),
-          sha256: actualSha256,
-          byteSize: contentBytes.byteLength,
+          sha256: row.sha256,
+          byteSize: Number(row.byte_size),
           summary: row.summary,
           pinned: row.pinned === 1,
           updatedByThreadId: row.updated_by_thread_id as ThreadId | null,
@@ -875,6 +1740,14 @@ const make = Effect.gen(function* () {
           storageRelPath,
           "artifactVersions.storageRelPath",
         );
+        yield* assertRealContainedPath(
+          fs,
+          path,
+          db.rootDir,
+          absPath,
+          "artifactVersions.storageRelPath",
+          { mustExist: true },
+        );
         const bytes = yield* fs.readFile(absPath).pipe(
           Effect.mapError(
             (cause) =>
@@ -885,14 +1758,22 @@ const make = Effect.gen(function* () {
           ),
         );
         const actualSha256 = yield* sha256Bytes(bytes);
+        if (bytes.byteLength !== Number(row.byte_size) || actualSha256 !== row.sha256) {
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectHubArtifactVersion",
+            id: `${projectId}:${storageRelPath}`,
+            reason:
+              "source Hub mutated during export (artifact blob bytes/hash disagree with SQLite metadata): stop or quiesce the source server and retry",
+          });
+        }
         const kind = artifactKindById.get(row.artifact_id) ?? "file_ref";
         const encoded = encodeArtifactBytes(bytes, kind);
         artifactVersions.push({
           id: row.id,
           artifactId: row.artifact_id,
           version: Number(row.version),
-          sha256: actualSha256,
-          byteSize: bytes.byteLength,
+          sha256: row.sha256,
+          byteSize: Number(row.byte_size),
           storageRelPath,
           changeNote: row.change_note,
           createdByThreadId: row.created_by_thread_id as ThreadId | null,
@@ -903,18 +1784,31 @@ const make = Effect.gen(function* () {
         });
       }
 
+      const decodedRotationConfig =
+        schema.projectHasRotationConfig && projectRow.rotation_config_json !== undefined
+          ? projectRow.rotation_config_json === null
+            ? null
+            : decodeJson<Schema.Json>(projectRow.rotation_config_json)
+          : undefined;
+
       const payload: ProjectHubBundlePayload = {
         config: {
-          enabled: config.enabled,
-          goal: config.goal,
-          sourceCoordinatorThreadId: config.coordinatorThreadId,
-          coordinatorModelSelection: config.coordinatorModelSelection,
-          workerModelPreferences: config.workerModelPreferences,
-          attentionPolicy: config.attentionPolicy,
-          dreamConfig: config.dreamConfig,
-          inboxCoalesceMs: config.inboxCoalesceMs,
-          createdAt: config.createdAt,
-          updatedAt: config.updatedAt,
+          enabled: projectRow.enabled === 1,
+          goal: projectRow.goal,
+          sourceCoordinatorThreadId: projectRow.coordinator_thread_id as ThreadId | null,
+          coordinatorModelSelection:
+            projectRow.coordinator_model_json === null
+              ? null
+              : decodeJson<ModelSelection>(projectRow.coordinator_model_json),
+          workerModelPreferences: decodeWorkerModelPreferences(
+            projectRow.worker_model_preferences_json,
+          ),
+          attentionPolicy: decodeAttentionPolicy(projectRow.attention_policy_json),
+          dreamConfig: decodeJson<ProjectHubDreamConfig>(projectRow.dream_config_json),
+          ...(decodedRotationConfig === undefined ? {} : { rotationConfig: decodedRotationConfig }),
+          inboxCoalesceMs: Number(projectRow.inbox_coalesce_ms),
+          createdAt: projectRow.created_at,
+          updatedAt: projectRow.updated_at,
         },
         memoryFiles,
         memoryRevisions: memoryRevisionRows.map((row) => ({
@@ -923,6 +1817,10 @@ const make = Effect.gen(function* () {
           revision: Number(row.revision),
           content: row.content,
           reason: row.reason,
+          ...(schema.memoryRevisionHasSummary ? { summary: row.summary ?? null } : {}),
+          ...(schema.memoryRevisionHasPinned
+            ? { pinned: row.pinned === null || row.pinned === undefined ? null : row.pinned === 1 }
+            : {}),
           actorThreadId: row.actor_thread_id as ThreadId | null,
           actorKind: row.actor_kind,
           createdAt: row.created_at,
@@ -950,6 +1848,9 @@ const make = Effect.gen(function* () {
           resultArtifactIds: decodeJson<ReadonlyArray<string>>(row.result_artifact_ids_json),
           linkedPrUrl: row.linked_pr_url,
           linkedBranch: row.linked_branch,
+          ...(schema.taskHasTargetEnvironmentId
+            ? { targetEnvironmentId: row.target_environment_id ?? null }
+            : {}),
           createdByThreadId: row.created_by_thread_id as ThreadId | null,
           createdAt: row.created_at,
           updatedAt: row.updated_at,
@@ -986,10 +1887,61 @@ const make = Effect.gen(function* () {
           createdAt: row.created_at,
           updatedAt: row.updated_at,
         })),
+        outboxMessages: outboxRows.map((row) => ({
+          id: row.id,
+          level: row.level,
+          title: row.title,
+          body: row.body,
+          dedupeKey: row.dedupe_key,
+          sourceRunId: row.source_run_id as RunId | null,
+          relatedTaskId: row.related_task_id,
+          relatedArtifactId: row.related_artifact_id,
+          status: row.status,
+          ...(schema.outboxHasDeliverAfter ? { deliverAfter: row.deliver_after ?? null } : {}),
+          ...(schema.outboxHasDigestBatchId ? { digestBatchId: row.digest_batch_id ?? null } : {}),
+          createdAt: row.created_at,
+          deliveredAt: row.delivered_at,
+          readAt: row.read_at,
+        })),
+        inboxEvents: inboxRows.map((row) => ({
+          id: row.id,
+          kind: row.kind,
+          sourceType: row.source_type,
+          sourceId: row.source_id,
+          dedupeKey: row.dedupe_key,
+          priority: Number(row.priority),
+          payload: decodeJson<Schema.Json>(row.payload_json),
+          status: row.status,
+          coalescedIntoBatchId: row.coalesced_into_batch_id,
+          coordinatorRunId: row.coordinator_run_id as RunId | null,
+          createdAt: row.created_at,
+          processedAt: row.processed_at,
+        })),
+        dreamRuns: dreamRunRows.map((row) => ({
+          id: row.id,
+          trigger: row.trigger,
+          status: row.status,
+          modelSelection:
+            row.model_selection_json === null
+              ? null
+              : decodeJson<Schema.Json>(row.model_selection_json),
+          summary: row.summary,
+          changedPaths: decodeJson<ReadonlyArray<string>>(row.changed_paths_json),
+          revisions: decodeJson<Schema.Json>(row.revisions_json),
+          errorMessage: row.error_message,
+          startedAt: row.started_at,
+          completedAt: row.completed_at,
+          revertedAt: row.reverted_at,
+        })),
       };
 
-      const bundleSha256 = yield* sha256Text(canonicalJsonStringify(payload));
       const exportedAt = yield* nowIso;
+      const bundleSha256 = yield* computeBundleEnvelopeDigest(digester, {
+        formatVersion: PROJECT_HUB_BUNDLE_FORMAT_VERSION,
+        exportedAt,
+        sourceProjectId: projectId,
+        payload,
+      });
 
       return {
         formatVersion: PROJECT_HUB_BUNDLE_FORMAT_VERSION,
@@ -999,322 +1951,6 @@ const make = Effect.gen(function* () {
         payload,
       };
     });
-
-  const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAndPrepareBundle")(
-    function* (rawBundle: unknown) {
-      const bundle = yield* decodeBundleUnknown(rawBundle).pipe(
-        Effect.mapError(
-          () =>
-            new ProjectHubValidationError({
-              field: "bundle",
-              reason: "does not match ProjectHubTransferBundle v1 schema",
-            }),
-        ),
-      );
-
-      if (!SHA256_HEX_PATTERN.test(bundle.bundleSha256)) {
-        return yield* new ProjectHubValidationError({
-          field: "bundleSha256",
-          reason: "must be a 64-character lowercase hex SHA-256 digest",
-        });
-      }
-      const computedBundleSha256 = yield* sha256Text(canonicalJsonStringify(bundle.payload));
-      if (computedBundleSha256 !== bundle.bundleSha256) {
-        return yield* new ProjectHubValidationError({
-          field: "bundleSha256",
-          reason: "bundle checksum mismatch (corrupted or tampered payload)",
-        });
-      }
-
-      const { payload } = bundle;
-      const seenMemoryPaths = new Set<string>();
-      const preparedMemoryFiles: Array<{
-        readonly file: ProjectHubBundleMemoryFile;
-        readonly normalizedRelPath: string;
-      }> = [];
-      for (const file of payload.memoryFiles) {
-        const normalizedRelPath = yield* validateSafeRelPath(
-          file.relPath,
-          "memoryFiles.relPath",
-          ALLOWED_MEMORY_EXTENSIONS,
-        );
-        if (seenMemoryPaths.has(normalizedRelPath)) {
-          return yield* new ProjectHubValidationError({
-            field: "memoryFiles.relPath",
-            reason: `duplicate memory file path '${normalizedRelPath}'`,
-          });
-        }
-        seenMemoryPaths.add(normalizedRelPath);
-
-        const bytes = new TextEncoder().encode(file.content);
-        if (bytes.byteLength > MAX_MEMORY_FILE_BYTES) {
-          return yield* new ProjectHubValidationError({
-            field: `memoryFiles[${normalizedRelPath}].content`,
-            reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
-          });
-        }
-        if (bytes.byteLength !== file.byteSize) {
-          return yield* new ProjectHubValidationError({
-            field: `memoryFiles[${normalizedRelPath}].byteSize`,
-            reason: `byteSize mismatch (declared ${file.byteSize}, actual ${bytes.byteLength})`,
-          });
-        }
-        const actualSha256 = yield* sha256Bytes(bytes);
-        if (actualSha256 !== file.sha256) {
-          return yield* new ProjectHubValidationError({
-            field: `memoryFiles[${normalizedRelPath}].sha256`,
-            reason: "memory file checksum mismatch",
-          });
-        }
-        preparedMemoryFiles.push({ file, normalizedRelPath });
-      }
-
-      const seenRevisionIds = new Set<string>();
-      const preparedMemoryRevisions: Array<{
-        readonly revision: ProjectHubBundleMemoryRevision;
-        readonly normalizedRelPath: string;
-      }> = [];
-      for (const revision of payload.memoryRevisions) {
-        if (seenRevisionIds.has(revision.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "memoryRevisions.id",
-            reason: `duplicate memory revision id '${revision.id}'`,
-          });
-        }
-        seenRevisionIds.add(revision.id);
-        const normalizedRelPath = yield* validateSafeRelPath(
-          revision.relPath,
-          "memoryRevisions.relPath",
-          ALLOWED_MEMORY_EXTENSIONS,
-        );
-        preparedMemoryRevisions.push({ revision, normalizedRelPath });
-      }
-
-      const artifactIds = new Set<string>();
-      const artifactSlugs = new Set<string>();
-      for (const artifact of payload.artifacts) {
-        if (!ARTIFACT_SLUG_PATTERN.test(artifact.slug)) {
-          return yield* new ProjectHubValidationError({
-            field: `artifacts[${artifact.id}].slug`,
-            reason: "must match /^[a-z0-9][a-z0-9._-]{0,127}$/",
-          });
-        }
-        if (
-          artifact.id.includes("/") ||
-          artifact.id.includes("\\") ||
-          artifact.id.includes("\0") ||
-          artifact.id === "." ||
-          artifact.id === ".."
-        ) {
-          return yield* new ProjectHubValidationError({
-            field: "artifacts.id",
-            reason: "contains forbidden path characters",
-          });
-        }
-        if (artifactIds.has(artifact.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "artifacts.id",
-            reason: `duplicate artifact id '${artifact.id}'`,
-          });
-        }
-        if (artifactSlugs.has(artifact.slug)) {
-          return yield* new ProjectHubValidationError({
-            field: "artifacts.slug",
-            reason: `duplicate artifact slug '${artifact.slug}'`,
-          });
-        }
-        artifactIds.add(artifact.id);
-        artifactSlugs.add(artifact.slug);
-      }
-
-      const seenVersionIds = new Set<string>();
-      const seenArtifactVersionKeys = new Set<string>();
-      const seenStoragePaths = new Set<string>();
-      const preparedArtifactVersions: Array<{
-        readonly version: ProjectHubBundleArtifactVersion;
-        readonly normalizedStorageRelPath: string;
-        readonly bytes: Uint8Array;
-      }> = [];
-      for (const version of payload.artifactVersions) {
-        if (!artifactIds.has(version.artifactId)) {
-          return yield* new ProjectHubValidationError({
-            field: `artifactVersions[${version.id}].artifactId`,
-            reason: `references unknown artifact '${version.artifactId}'`,
-          });
-        }
-        if (seenVersionIds.has(version.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "artifactVersions.id",
-            reason: `duplicate artifact version id '${version.id}'`,
-          });
-        }
-        seenVersionIds.add(version.id);
-
-        const versionKey = `${version.artifactId}:${version.version}`;
-        if (seenArtifactVersionKeys.has(versionKey)) {
-          return yield* new ProjectHubValidationError({
-            field: "artifactVersions.version",
-            reason: `duplicate artifact version '${versionKey}'`,
-          });
-        }
-        seenArtifactVersionKeys.add(versionKey);
-
-        const normalizedStorageRelPath = yield* validateSafeRelPath(
-          version.storageRelPath,
-          `artifactVersions[${version.id}].storageRelPath`,
-        );
-        if (seenStoragePaths.has(normalizedStorageRelPath)) {
-          return yield* new ProjectHubValidationError({
-            field: "artifactVersions.storageRelPath",
-            reason: `duplicate artifact blob path '${normalizedStorageRelPath}'`,
-          });
-        }
-        seenStoragePaths.add(normalizedStorageRelPath);
-
-        const bytes = yield* decodeArtifactBytes(
-          version.contentEncoding,
-          version.content,
-          `artifactVersions[${version.id}].content`,
-        );
-        if (bytes.byteLength > MAX_ARTIFACT_BYTES) {
-          return yield* new ProjectHubValidationError({
-            field: `artifactVersions[${version.id}].content`,
-            reason: `exceeds maximum artifact size of ${MAX_ARTIFACT_BYTES} bytes`,
-          });
-        }
-        if (bytes.byteLength !== version.byteSize) {
-          return yield* new ProjectHubValidationError({
-            field: `artifactVersions[${version.id}].byteSize`,
-            reason: `byteSize mismatch (declared ${version.byteSize}, actual ${bytes.byteLength})`,
-          });
-        }
-        const actualSha256 = yield* sha256Bytes(bytes);
-        if (actualSha256 !== version.sha256) {
-          return yield* new ProjectHubValidationError({
-            field: `artifactVersions[${version.id}].sha256`,
-            reason: "artifact blob checksum mismatch",
-          });
-        }
-        preparedArtifactVersions.push({ version, normalizedStorageRelPath, bytes });
-      }
-
-      const channelIds = new Set<string>();
-      const channelNames = new Set<string>();
-      for (const channel of payload.channels) {
-        if (!CHANNEL_NAME_PATTERN.test(channel.name)) {
-          return yield* new ProjectHubValidationError({
-            field: `channels[${channel.id}].name`,
-            reason: "must match /^[a-z0-9][a-z0-9_-]{0,47}$/",
-          });
-        }
-        if (channelIds.has(channel.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "channels.id",
-            reason: `duplicate channel id '${channel.id}'`,
-          });
-        }
-        if (channelNames.has(channel.name)) {
-          return yield* new ProjectHubValidationError({
-            field: "channels.name",
-            reason: `duplicate channel name '${channel.name}'`,
-          });
-        }
-        channelIds.add(channel.id);
-        channelNames.add(channel.name);
-      }
-
-      const taskIds = new Set<string>();
-      const taskSeqs = new Set<number>();
-      for (const task of payload.tasks) {
-        if (!channelIds.has(task.channelId)) {
-          return yield* new ProjectHubValidationError({
-            field: `tasks[${task.id}].channelId`,
-            reason: `references unknown channel '${task.channelId}'`,
-          });
-        }
-        if (taskIds.has(task.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "tasks.id",
-            reason: `duplicate task id '${task.id}'`,
-          });
-        }
-        if (taskSeqs.has(task.seq)) {
-          return yield* new ProjectHubValidationError({
-            field: "tasks.seq",
-            reason: `duplicate task sequence '${task.seq}'`,
-          });
-        }
-        taskIds.add(task.id);
-        taskSeqs.add(task.seq);
-      }
-
-      const seenDeps = new Set<string>();
-      for (const dep of payload.taskDeps) {
-        if (!taskIds.has(dep.taskId) || !taskIds.has(dep.dependsOnTaskId)) {
-          return yield* new ProjectHubValidationError({
-            field: "taskDeps",
-            reason: `dependency (${dep.taskId} -> ${dep.dependsOnTaskId}) references unknown task`,
-          });
-        }
-        if (dep.taskId === dep.dependsOnTaskId) {
-          return yield* new ProjectHubValidationError({
-            field: "taskDeps",
-            reason: `task '${dep.taskId}' cannot depend on itself`,
-          });
-        }
-        const depKey = `${dep.taskId}:${dep.dependsOnTaskId}`;
-        if (seenDeps.has(depKey)) {
-          return yield* new ProjectHubValidationError({
-            field: "taskDeps",
-            reason: `duplicate task dependency '${depKey}'`,
-          });
-        }
-        seenDeps.add(depKey);
-      }
-
-      const seenPostIds = new Set<string>();
-      for (const post of payload.posts) {
-        if (seenPostIds.has(post.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "posts.id",
-            reason: `duplicate post id '${post.id}'`,
-          });
-        }
-        if (!channelIds.has(post.channelId)) {
-          return yield* new ProjectHubValidationError({
-            field: `posts[${post.id}].channelId`,
-            reason: `references unknown channel '${post.channelId}'`,
-          });
-        }
-        if (post.taskId !== null && !taskIds.has(post.taskId)) {
-          return yield* new ProjectHubValidationError({
-            field: `posts[${post.id}].taskId`,
-            reason: `references unknown task '${post.taskId}'`,
-          });
-        }
-        seenPostIds.add(post.id);
-      }
-
-      const seenTimerIds = new Set<string>();
-      for (const timer of payload.timers) {
-        if (seenTimerIds.has(timer.id)) {
-          return yield* new ProjectHubValidationError({
-            field: "timers.id",
-            reason: `duplicate timer id '${timer.id}'`,
-          });
-        }
-        yield* validateTimerSchedule(timer.schedule, `timers[${timer.id}].schedule`);
-        seenTimerIds.add(timer.id);
-      }
-
-      return {
-        bundle,
-        preparedMemoryFiles,
-        preparedMemoryRevisions,
-        preparedArtifactVersions,
-      };
-    },
-  );
 
   const importProjectHubBundle: ProjectHubTransferService["Service"]["importProjectHubBundle"] =
     Effect.fn("ProjectHubTransferService.importProjectHubBundle")(
@@ -1327,38 +1963,119 @@ const make = Effect.gen(function* () {
         }
 
         const overwrite = options?.overwrite === true;
-        const { bundle, preparedMemoryFiles, preparedMemoryRevisions, preparedArtifactVersions } =
-          yield* validateAndPrepareBundle(rawBundle);
+        const {
+          bundle,
+          preparedMemoryFiles,
+          preparedMemoryRevisions,
+          preparedArtifactVersions,
+          outboxMessages,
+          inboxEvents,
+          dreamRuns,
+        } = yield* validateAndPrepareBundle(rawBundle).pipe(
+          Effect.provideService(Digest.Digest, digester),
+        );
         const { payload } = bundle;
 
-        const existing = yield* configService.get(targetProjectId);
-        if (existing !== null && !overwrite) {
+        // Precondition: the destination Project Hub must be offline during import so crash
+        // recovery from `.import-state-<uuid>.json` / `.import-backup-<uuid>` is unambiguous.
+        const projectsRoot = path.join(db.rootDir, "projects");
+        const targetDir = db.projectDir(targetProjectId);
+
+        // Verify storage containment before checking or creating any destination paths.
+        yield* assertRealContainedPath(fs, path, db.rootDir, projectsRoot, "projectsRoot");
+        yield* assertRealContainedPath(fs, path, db.rootDir, targetDir, "targetProjectId");
+
+        // Check both the SQLite row AND existing on-disk directory (plus sanitized dir collisions).
+        const existingProjectRows = yield* db.sql<{ readonly project_id: string }>`
+          SELECT project_id FROM hub_projects
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "transfer.import.listProjects", cause }),
+          ),
+        );
+        const resolvedTargetDirAlias = normalizeAliasKey(path.resolve(targetDir));
+        for (const row of existingProjectRows) {
+          if (row.project_id === targetProjectId) continue;
+          if (
+            normalizeAliasKey(path.resolve(db.projectDir(row.project_id))) ===
+            resolvedTargetDirAlias
+          ) {
+            return yield* new ProjectHubConflictError({
+              entity: "ProjectHubDirectory",
+              id: targetProjectId,
+              reason: `destination storage directory collides with existing project '${row.project_id}'`,
+            });
+          }
+        }
+
+        const hasExistingDbRow = existingProjectRows.some(
+          (row) => row.project_id === targetProjectId,
+        );
+        if (hasExistingDbRow && !overwrite) {
           return yield* new ProjectHubConflictError({
             entity: "ProjectHubConfig",
             id: targetProjectId,
             reason: "project hub already exists on destination (pass overwrite to replace)",
           });
         }
+        const preExistingTargetDir = yield* pathExistsOrSymlink(
+          fs,
+          targetDir,
+          "transfer.import.existsPrecheck",
+        );
+        if (preExistingTargetDir && !overwrite) {
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectHubDirectory",
+            id: targetProjectId,
+            reason:
+              "destination project hub directory already exists on disk without overwrite enabled (pass overwrite to replace)",
+          });
+        }
 
         const txUuid = yield* nextUuid();
-        const projectsRoot = path.join(db.rootDir, "projects");
         const stagingDir = path.join(projectsRoot, `.import-staging-${txUuid}`);
         const stagingMemoryDir = path.join(stagingDir, "memory");
         const stagingArtifactsDir = path.join(stagingDir, "artifacts");
         const backupDir = path.join(projectsRoot, `.import-backup-${txUuid}`);
-        const targetDir = db.projectDir(targetProjectId);
+        const transferStatePath = path.join(projectsRoot, `.import-state-${txUuid}.json`);
 
         let swapped = false;
         let backedUp = false;
+        let wroteTransferState = false;
 
-        const cleanupOnFailure = Effect.gen(function* () {
+        // Rollback helper shares the enclosing importProjectHubBundle span.
+        const restoreAndCleanup = Effect.fnUntraced(function* (phase: "error" | "interrupt") {
+          const failures: Array<unknown> = [];
           if (swapped) {
-            yield* fs.remove(targetDir, { recursive: true, force: true }).pipe(Effect.ignore);
-            if (backedUp) {
-              yield* fs.rename(backupDir, targetDir).pipe(Effect.ignore);
+            const removeExit = yield* Effect.exit(
+              fs.remove(targetDir, { recursive: true, force: true }),
+            );
+            if (Exit.isFailure(removeExit)) {
+              failures.push(Cause.squash(removeExit.cause));
+            } else {
+              swapped = false;
+            }
+          }
+          if (backedUp) {
+            const restoreExit = yield* Effect.exit(fs.rename(backupDir, targetDir));
+            if (Exit.isFailure(restoreExit)) {
+              const err = Cause.squash(restoreExit.cause);
+              failures.push(err);
+              yield* Effect.logError(
+                "Project Hub import rollback failed to restore backup directory; manual recovery required from backupDir",
+                { phase, targetProjectId, targetDir, backupDir, transferStatePath, cause: err },
+              );
+            } else {
+              backedUp = false;
             }
           }
           yield* fs.remove(stagingDir, { recursive: true, force: true }).pipe(Effect.ignore);
+          if (!backedUp && wroteTransferState) {
+            yield* fs.remove(transferStatePath, { force: true }).pipe(Effect.ignore);
+            wroteTransferState = false;
+          }
+          return failures;
         });
 
         const resolvedInitialCoordinatorThreadId: ThreadId | null =
@@ -1369,6 +2086,8 @@ const make = Effect.gen(function* () {
               : null;
 
         let resetClaimedTasks = 0;
+        let resetProcessingInboxEvents = 0;
+        let importedDreamRunCount = 0;
 
         yield* Effect.gen(function* () {
           yield* fs
@@ -1388,12 +2107,35 @@ const make = Effect.gen(function* () {
                 }),
             ),
           );
+          yield* assertRealContainedPath(
+            fs,
+            path,
+            db.rootDir,
+            stagingMemoryDir,
+            "stagingMemoryDir",
+            { mustExist: true },
+          );
+          yield* assertRealContainedPath(
+            fs,
+            path,
+            db.rootDir,
+            stagingArtifactsDir,
+            "stagingArtifactsDir",
+            { mustExist: true },
+          );
 
-          for (const { file, normalizedRelPath } of preparedMemoryFiles) {
+          for (const { bytes, normalizedRelPath } of preparedMemoryFiles) {
             const destPath = yield* resolveJailedPath(
               path,
               stagingMemoryDir,
               normalizedRelPath,
+              "memoryFiles.relPath",
+            );
+            yield* assertRealContainedPath(
+              fs,
+              path,
+              stagingMemoryDir,
+              destPath,
               "memoryFiles.relPath",
             );
             yield* fs
@@ -1404,8 +2146,16 @@ const make = Effect.gen(function* () {
                     new ProjectHubStorageError({ operation: "transfer.import.memoryDir", cause }),
                 ),
               );
+            yield* assertRealContainedPath(
+              fs,
+              path,
+              stagingMemoryDir,
+              path.dirname(destPath),
+              "memoryFiles.relPath",
+              { allowEqual: true, mustExist: true },
+            );
             yield* fs
-              .writeFileString(destPath, file.content)
+              .writeFile(destPath, bytes)
               .pipe(
                 Effect.mapError(
                   (cause) =>
@@ -1421,6 +2171,13 @@ const make = Effect.gen(function* () {
               normalizedStorageRelPath,
               "artifactVersions.storageRelPath",
             );
+            yield* assertRealContainedPath(
+              fs,
+              path,
+              stagingArtifactsDir,
+              destPath,
+              "artifactVersions.storageRelPath",
+            );
             yield* fs
               .makeDirectory(path.dirname(destPath), { recursive: true })
               .pipe(
@@ -1429,6 +2186,14 @@ const make = Effect.gen(function* () {
                     new ProjectHubStorageError({ operation: "transfer.import.artifactDir", cause }),
                 ),
               );
+            yield* assertRealContainedPath(
+              fs,
+              path,
+              stagingArtifactsDir,
+              path.dirname(destPath),
+              "artifactVersions.storageRelPath",
+              { allowEqual: true, mustExist: true },
+            );
             yield* fs.writeFile(destPath, bytes).pipe(
               Effect.mapError(
                 (cause) =>
@@ -1446,13 +2211,33 @@ const make = Effect.gen(function* () {
               ? null
               : encodeJson(payload.config.workerModelPreferences);
 
+          const startedAt = yield* nowIso;
+
           yield* db.sql
             .withTransaction(
               Effect.gen(function* () {
-                const existingRows = yield* db.sql<{ readonly project_id: string }>`
-                SELECT project_id FROM hub_projects WHERE project_id = ${targetProjectId}
-              `;
-                if (existingRows.length > 0) {
+                const destSchema = yield* inspectHubSchema(db.sql);
+                const allProjectRows = yield* db.sql<{ readonly project_id: string }>`
+                  SELECT project_id FROM hub_projects
+                `;
+                for (const row of allProjectRows) {
+                  if (row.project_id === targetProjectId) continue;
+                  if (
+                    normalizeAliasKey(path.resolve(db.projectDir(row.project_id))) ===
+                    resolvedTargetDirAlias
+                  ) {
+                    return yield* new ProjectHubConflictError({
+                      entity: "ProjectHubDirectory",
+                      id: targetProjectId,
+                      reason: `destination storage directory collides with existing project '${row.project_id}'`,
+                    });
+                  }
+                }
+
+                const existingInTx = allProjectRows.some(
+                  (row) => row.project_id === targetProjectId,
+                );
+                if (existingInTx) {
                   if (!overwrite) {
                     return yield* new ProjectHubConflictError({
                       entity: "ProjectHubConfig",
@@ -1462,191 +2247,194 @@ const make = Effect.gen(function* () {
                     });
                   }
                   yield* db.sql`
-                  DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
-                `;
+                    DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
+                  `;
                   yield* db.sql`
-                  DELETE FROM hub_projects WHERE project_id = ${targetProjectId}
-                `;
+                    DELETE FROM hub_projects WHERE project_id = ${targetProjectId}
+                  `;
                 } else {
                   yield* db.sql`
-                  DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
-                `;
+                    DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
+                  `;
                 }
 
-                yield* db.sql`
-                INSERT INTO hub_projects (
-                  project_id,
-                  enabled,
-                  goal,
-                  coordinator_thread_id,
-                  coordinator_model_json,
-                  worker_model_preferences_json,
-                  attention_policy_json,
-                  dream_config_json,
-                  inbox_coalesce_ms,
-                  created_at,
-                  updated_at
-                ) VALUES (
-                  ${targetProjectId},
-                  ${payload.config.enabled ? 1 : 0},
-                  ${payload.config.goal},
-                  ${resolvedInitialCoordinatorThreadId},
-                  ${
+                const projectColumns: Array<readonly [string, string | number | null]> = [
+                  ["project_id", targetProjectId],
+                  ["enabled", payload.config.enabled ? 1 : 0],
+                  ["goal", payload.config.goal],
+                  ["coordinator_thread_id", resolvedInitialCoordinatorThreadId],
+                  [
+                    "coordinator_model_json",
                     payload.config.coordinatorModelSelection === null
                       ? null
-                      : encodeJson(payload.config.coordinatorModelSelection)
-                  },
-                  ${workerModelPreferencesJson},
-                  ${encodeJson(payload.config.attentionPolicy)},
-                  ${encodeJson(payload.config.dreamConfig)},
-                  ${payload.config.inboxCoalesceMs},
-                  ${payload.config.createdAt},
-                  ${payload.config.updatedAt}
-                )
-              `;
+                      : encodeJson(payload.config.coordinatorModelSelection),
+                  ],
+                  ["attention_policy_json", encodeJson(payload.config.attentionPolicy)],
+                  ["dream_config_json", encodeJson(payload.config.dreamConfig)],
+                  ["inbox_coalesce_ms", payload.config.inboxCoalesceMs],
+                  ["created_at", payload.config.createdAt],
+                  ["updated_at", payload.config.updatedAt],
+                ];
+                if (destSchema.projectHasWorkerPrefs) {
+                  projectColumns.push([
+                    "worker_model_preferences_json",
+                    workerModelPreferencesJson,
+                  ]);
+                }
+                if (destSchema.projectHasRotationConfig) {
+                  const rotationJson =
+                    payload.config.rotationConfig === undefined ||
+                    payload.config.rotationConfig === null
+                      ? null
+                      : encodeJson(payload.config.rotationConfig);
+                  projectColumns.push(["rotation_config_json", rotationJson]);
+                }
+                yield* insertDynamicRow(db.sql, "hub_projects", projectColumns);
 
                 for (const { file, normalizedRelPath } of preparedMemoryFiles) {
                   yield* db.sql`
-                  INSERT INTO hub_memory_files (
-                    project_id,
-                    rel_path,
-                    revision,
-                    sha256,
-                    byte_size,
-                    summary,
-                    pinned,
-                    updated_by_thread_id,
-                    updated_by_actor,
-                    updated_at
-                  ) VALUES (
-                    ${targetProjectId},
-                    ${normalizedRelPath},
-                    ${file.revision},
-                    ${file.sha256},
-                    ${file.byteSize},
-                    ${file.summary},
-                    ${file.pinned ? 1 : 0},
-                    ${file.updatedByThreadId},
-                    ${file.updatedByActor},
-                    ${file.updatedAt}
-                  )
-                `;
+                    INSERT INTO hub_memory_files (
+                      project_id,
+                      rel_path,
+                      revision,
+                      sha256,
+                      byte_size,
+                      summary,
+                      pinned,
+                      updated_by_thread_id,
+                      updated_by_actor,
+                      updated_at
+                    ) VALUES (
+                      ${targetProjectId},
+                      ${normalizedRelPath},
+                      ${file.revision},
+                      ${file.sha256},
+                      ${file.byteSize},
+                      ${file.summary},
+                      ${file.pinned ? 1 : 0},
+                      ${file.updatedByThreadId},
+                      ${file.updatedByActor},
+                      ${file.updatedAt}
+                    )
+                  `;
                   yield* db.sql`
-                  INSERT INTO hub_memory_fts (project_id, rel_path, content)
-                  VALUES (${targetProjectId}, ${normalizedRelPath}, ${file.content})
-                `;
+                    INSERT INTO hub_memory_fts (project_id, rel_path, content)
+                    VALUES (${targetProjectId}, ${normalizedRelPath}, ${file.content})
+                  `;
                 }
 
                 for (const { revision, normalizedRelPath } of preparedMemoryRevisions) {
-                  yield* db.sql`
-                  INSERT INTO hub_memory_revisions (
-                    id,
-                    project_id,
-                    rel_path,
-                    revision,
-                    content,
-                    reason,
-                    actor_thread_id,
-                    actor_kind,
-                    created_at
-                  ) VALUES (
-                    ${revision.id},
-                    ${targetProjectId},
-                    ${normalizedRelPath},
-                    ${revision.revision},
-                    ${revision.content},
-                    ${revision.reason},
-                    ${revision.actorThreadId},
-                    ${revision.actorKind},
-                    ${revision.createdAt}
-                  )
-                `;
+                  const revColumns: Array<readonly [string, string | number | null]> = [
+                    ["id", revision.id],
+                    ["project_id", targetProjectId],
+                    ["rel_path", normalizedRelPath],
+                    ["revision", revision.revision],
+                    ["content", revision.content],
+                    ["reason", revision.reason],
+                    ["actor_thread_id", revision.actorThreadId],
+                    ["actor_kind", revision.actorKind],
+                    ["created_at", revision.createdAt],
+                  ];
+                  if (destSchema.memoryRevisionHasSummary) {
+                    revColumns.push(["summary", revision.summary ?? null]);
+                  }
+                  if (destSchema.memoryRevisionHasPinned) {
+                    revColumns.push([
+                      "pinned",
+                      revision.pinned === undefined || revision.pinned === null
+                        ? null
+                        : revision.pinned
+                          ? 1
+                          : 0,
+                    ]);
+                  }
+                  yield* insertDynamicRow(db.sql, "hub_memory_revisions", revColumns);
                 }
 
                 for (const artifact of payload.artifacts) {
                   yield* db.sql`
-                  INSERT INTO hub_artifacts (
-                    id,
-                    project_id,
-                    slug,
-                    title,
-                    kind,
-                    mime_type,
-                    summary,
-                    tags_json,
-                    pinned,
-                    current_version,
-                    source_thread_id,
-                    source_run_id,
-                    source_path,
-                    created_at,
-                    updated_at,
-                    archived_at
-                  ) VALUES (
-                    ${artifact.id},
-                    ${targetProjectId},
-                    ${artifact.slug},
-                    ${artifact.title},
-                    ${artifact.kind},
-                    ${artifact.mimeType},
-                    ${artifact.summary},
-                    ${encodeJson(artifact.tags)},
-                    ${artifact.pinned ? 1 : 0},
-                    ${artifact.currentVersion},
-                    ${artifact.sourceThreadId},
-                    ${artifact.sourceRunId},
-                    ${artifact.sourcePath},
-                    ${artifact.createdAt},
-                    ${artifact.updatedAt},
-                    ${artifact.archivedAt}
-                  )
-                `;
+                    INSERT INTO hub_artifacts (
+                      id,
+                      project_id,
+                      slug,
+                      title,
+                      kind,
+                      mime_type,
+                      summary,
+                      tags_json,
+                      pinned,
+                      current_version,
+                      source_thread_id,
+                      source_run_id,
+                      source_path,
+                      created_at,
+                      updated_at,
+                      archived_at
+                    ) VALUES (
+                      ${artifact.id},
+                      ${targetProjectId},
+                      ${artifact.slug},
+                      ${artifact.title},
+                      ${artifact.kind},
+                      ${artifact.mimeType},
+                      ${artifact.summary},
+                      ${encodeJson(artifact.tags)},
+                      ${artifact.pinned ? 1 : 0},
+                      ${artifact.currentVersion},
+                      ${artifact.sourceThreadId},
+                      ${artifact.sourceRunId},
+                      ${artifact.sourcePath},
+                      ${artifact.createdAt},
+                      ${artifact.updatedAt},
+                      ${artifact.archivedAt}
+                    )
+                  `;
                 }
 
                 for (const { version, normalizedStorageRelPath } of preparedArtifactVersions) {
                   yield* db.sql`
-                  INSERT INTO hub_artifact_versions (
-                    id,
-                    artifact_id,
-                    version,
-                    sha256,
-                    byte_size,
-                    storage_rel_path,
-                    change_note,
-                    created_by_thread_id,
-                    created_by_run_id,
-                    created_at
-                  ) VALUES (
-                    ${version.id},
-                    ${version.artifactId},
-                    ${version.version},
-                    ${version.sha256},
-                    ${version.byteSize},
-                    ${normalizedStorageRelPath},
-                    ${version.changeNote},
-                    ${version.createdByThreadId},
-                    ${version.createdByRunId},
-                    ${version.createdAt}
-                  )
-                `;
+                    INSERT INTO hub_artifact_versions (
+                      id,
+                      artifact_id,
+                      version,
+                      sha256,
+                      byte_size,
+                      storage_rel_path,
+                      change_note,
+                      created_by_thread_id,
+                      created_by_run_id,
+                      created_at
+                    ) VALUES (
+                      ${version.id},
+                      ${version.artifactId},
+                      ${version.version},
+                      ${version.sha256},
+                      ${version.byteSize},
+                      ${normalizedStorageRelPath},
+                      ${version.changeNote},
+                      ${version.createdByThreadId},
+                      ${version.createdByRunId},
+                      ${version.createdAt}
+                    )
+                  `;
                 }
 
                 for (const channel of payload.channels) {
                   yield* db.sql`
-                  INSERT INTO hub_channels (
-                    id,
-                    project_id,
-                    name,
-                    description,
-                    created_at
-                  ) VALUES (
-                    ${channel.id},
-                    ${targetProjectId},
-                    ${channel.name},
-                    ${channel.description},
-                    ${channel.createdAt}
-                  )
-                `;
+                    INSERT INTO hub_channels (
+                      id,
+                      project_id,
+                      name,
+                      description,
+                      created_at
+                    ) VALUES (
+                      ${channel.id},
+                      ${targetProjectId},
+                      ${channel.name},
+                      ${channel.description},
+                      ${channel.createdAt}
+                    )
+                  `;
                 }
 
                 resetClaimedTasks = 0;
@@ -1657,135 +2445,252 @@ const make = Effect.gen(function* () {
                   const importedClaimedBy = isClaimed ? null : task.claimedByThreadId;
                   const importedLeaseExpiresAt = isClaimed ? null : task.leaseExpiresAt;
 
-                  yield* db.sql`
-                  INSERT INTO hub_tasks (
-                    id,
-                    project_id,
-                    channel_id,
-                    seq,
-                    title,
-                    description,
-                    status,
-                    priority,
-                    labels_json,
-                    claimed_by_thread_id,
-                    lease_token,
-                    lease_expires_at,
-                    result_summary,
-                    result_artifact_ids_json,
-                    linked_pr_url,
-                    linked_branch,
-                    created_by_thread_id,
-                    created_at,
-                    updated_at,
-                    completed_at
-                  ) VALUES (
-                    ${task.id},
-                    ${targetProjectId},
-                    ${task.channelId},
-                    ${task.seq},
-                    ${task.title},
-                    ${task.description},
-                    ${importedStatus},
-                    ${task.priority},
-                    ${encodeJson(task.labels)},
-                    ${importedClaimedBy},
-                    NULL,
-                    ${importedLeaseExpiresAt},
-                    ${task.resultSummary},
-                    ${encodeJson(task.resultArtifactIds)},
-                    ${task.linkedPrUrl},
-                    ${task.linkedBranch},
-                    ${task.createdByThreadId},
-                    ${task.createdAt},
-                    ${task.updatedAt},
-                    ${task.completedAt}
-                  )
-                `;
+                  const taskColumns: Array<readonly [string, string | number | null]> = [
+                    ["id", task.id],
+                    ["project_id", targetProjectId],
+                    ["channel_id", task.channelId],
+                    ["seq", task.seq],
+                    ["title", task.title],
+                    ["description", task.description],
+                    ["status", importedStatus],
+                    ["priority", task.priority],
+                    ["labels_json", encodeJson(task.labels)],
+                    ["claimed_by_thread_id", importedClaimedBy],
+                    ["lease_token", null],
+                    ["lease_expires_at", importedLeaseExpiresAt],
+                    ["result_summary", task.resultSummary],
+                    ["result_artifact_ids_json", encodeJson(task.resultArtifactIds)],
+                    ["linked_pr_url", task.linkedPrUrl],
+                    ["linked_branch", task.linkedBranch],
+                    ["created_by_thread_id", task.createdByThreadId],
+                    ["created_at", task.createdAt],
+                    ["updated_at", task.updatedAt],
+                    ["completed_at", task.completedAt],
+                  ];
+                  if (destSchema.taskHasTargetEnvironmentId) {
+                    taskColumns.push(["target_environment_id", task.targetEnvironmentId ?? null]);
+                  }
+                  yield* insertDynamicRow(db.sql, "hub_tasks", taskColumns);
                 }
 
                 for (const dep of payload.taskDeps) {
                   yield* db.sql`
-                  INSERT INTO hub_task_deps (task_id, depends_on_task_id)
-                  VALUES (${dep.taskId}, ${dep.dependsOnTaskId})
-                `;
+                    INSERT INTO hub_task_deps (task_id, depends_on_task_id)
+                    VALUES (${dep.taskId}, ${dep.dependsOnTaskId})
+                  `;
                 }
 
                 for (const post of payload.posts) {
                   yield* db.sql`
-                  INSERT INTO hub_posts (
-                    id,
-                    project_id,
-                    channel_id,
-                    task_id,
-                    author_kind,
-                    author_thread_id,
-                    author_label,
-                    kind,
-                    body,
-                    artifact_ids_json,
-                    mentions_json,
-                    created_at
-                  ) VALUES (
-                    ${post.id},
-                    ${targetProjectId},
-                    ${post.channelId},
-                    ${post.taskId},
-                    ${post.authorKind},
-                    ${post.authorThreadId},
-                    ${post.authorLabel},
-                    ${post.kind},
-                    ${post.body},
-                    ${encodeJson(post.artifactIds)},
-                    ${encodeJson(post.mentions)},
-                    ${post.createdAt}
-                  )
-                `;
+                    INSERT INTO hub_posts (
+                      id,
+                      project_id,
+                      channel_id,
+                      task_id,
+                      author_kind,
+                      author_thread_id,
+                      author_label,
+                      kind,
+                      body,
+                      artifact_ids_json,
+                      mentions_json,
+                      created_at
+                    ) VALUES (
+                      ${post.id},
+                      ${targetProjectId},
+                      ${post.channelId},
+                      ${post.taskId},
+                      ${post.authorKind},
+                      ${post.authorThreadId},
+                      ${post.authorLabel},
+                      ${post.kind},
+                      ${post.body},
+                      ${encodeJson(post.artifactIds)},
+                      ${encodeJson(post.mentions)},
+                      ${post.createdAt}
+                    )
+                  `;
                 }
 
                 for (const timer of payload.timers) {
                   yield* db.sql`
-                  INSERT INTO hub_timers (
-                    id,
-                    project_id,
-                    kind,
-                    title,
-                    prompt_hint,
-                    schedule_json,
-                    cancel_on_event_key,
-                    enabled,
-                    next_fire_at,
-                    last_fired_at,
-                    created_by_thread_id,
-                    created_at,
-                    updated_at
-                  ) VALUES (
-                    ${timer.id},
-                    ${targetProjectId},
-                    ${timer.kind},
-                    ${timer.title},
-                    ${timer.promptHint},
-                    ${encodeJson(timer.schedule)},
-                    ${timer.cancelOnEventKey},
-                    ${timer.enabled ? 1 : 0},
-                    ${timer.nextFireAt},
-                    ${timer.lastFiredAt},
-                    ${timer.createdByThreadId},
-                    ${timer.createdAt},
-                    ${timer.updatedAt}
-                  )
-                `;
+                    INSERT INTO hub_timers (
+                      id,
+                      project_id,
+                      kind,
+                      title,
+                      prompt_hint,
+                      schedule_json,
+                      cancel_on_event_key,
+                      enabled,
+                      next_fire_at,
+                      last_fired_at,
+                      created_by_thread_id,
+                      created_at,
+                      updated_at
+                    ) VALUES (
+                      ${timer.id},
+                      ${targetProjectId},
+                      ${timer.kind},
+                      ${timer.title},
+                      ${timer.promptHint},
+                      ${encodeJson(timer.schedule)},
+                      ${timer.cancelOnEventKey},
+                      ${timer.enabled ? 1 : 0},
+                      ${timer.nextFireAt},
+                      ${timer.lastFiredAt},
+                      ${timer.createdByThreadId},
+                      ${timer.createdAt},
+                      ${timer.updatedAt}
+                    )
+                  `;
                 }
 
-                // Swap staged directory into place only after all SQLite writes succeed.
-                const targetExists = yield* fs
-                  .exists(targetDir)
+                for (const msg of outboxMessages) {
+                  const outboxColumns: Array<readonly [string, string | number | null]> = [
+                    ["id", msg.id],
+                    ["project_id", targetProjectId],
+                    ["level", msg.level],
+                    ["title", msg.title],
+                    ["body", msg.body],
+                    ["dedupe_key", msg.dedupeKey],
+                    ["source_run_id", msg.sourceRunId],
+                    ["related_task_id", msg.relatedTaskId],
+                    ["related_artifact_id", msg.relatedArtifactId],
+                    ["status", msg.status],
+                    ["created_at", msg.createdAt],
+                    ["delivered_at", msg.deliveredAt],
+                    ["read_at", msg.readAt],
+                  ];
+                  if (destSchema.outboxHasDeliverAfter) {
+                    outboxColumns.push(["deliver_after", msg.deliverAfter ?? null]);
+                  }
+                  if (destSchema.outboxHasDigestBatchId) {
+                    outboxColumns.push(["digest_batch_id", msg.digestBatchId ?? null]);
+                  }
+                  yield* insertDynamicRow(db.sql, "hub_outbox_messages", outboxColumns);
+                }
+
+                resetProcessingInboxEvents = 0;
+                for (const event of inboxEvents) {
+                  const isProcessing = event.status === "processing";
+                  if (isProcessing) resetProcessingInboxEvents += 1;
+                  const importedStatus = isProcessing ? "pending" : event.status;
+                  const importedBatchId = isProcessing ? null : event.coalescedIntoBatchId;
+                  const importedRunId = isProcessing ? null : event.coordinatorRunId;
+                  const importedProcessedAt = isProcessing ? null : event.processedAt;
+
+                  yield* db.sql`
+                    INSERT INTO hub_inbox_events (
+                      id,
+                      project_id,
+                      kind,
+                      source_type,
+                      source_id,
+                      dedupe_key,
+                      priority,
+                      payload_json,
+                      status,
+                      coalesced_into_batch_id,
+                      coordinator_run_id,
+                      created_at,
+                      processed_at
+                    ) VALUES (
+                      ${event.id},
+                      ${targetProjectId},
+                      ${event.kind},
+                      ${event.sourceType},
+                      ${event.sourceId},
+                      ${event.dedupeKey},
+                      ${event.priority},
+                      ${encodeJson(event.payload)},
+                      ${importedStatus},
+                      ${importedBatchId},
+                      ${importedRunId},
+                      ${event.createdAt},
+                      ${importedProcessedAt}
+                    )
+                  `;
+                }
+
+                importedDreamRunCount = 0;
+                if (destSchema.hasDreamRunsTable) {
+                  for (const run of dreamRuns) {
+                    yield* db.sql`
+                      INSERT INTO hub_dream_runs (
+                        id,
+                        project_id,
+                        trigger,
+                        status,
+                        model_selection_json,
+                        summary,
+                        changed_paths_json,
+                        revisions_json,
+                        error_message,
+                        started_at,
+                        completed_at,
+                        reverted_at
+                      ) VALUES (
+                        ${run.id},
+                        ${targetProjectId},
+                        ${run.trigger},
+                        ${run.status},
+                        ${run.modelSelection === null ? null : encodeJson(run.modelSelection)},
+                        ${run.summary},
+                        ${encodeJson(run.changedPaths)},
+                        ${encodeJson(run.revisions)},
+                        ${run.errorMessage},
+                        ${run.startedAt},
+                        ${run.completedAt},
+                        ${run.revertedAt}
+                      )
+                    `;
+                    importedDreamRunCount += 1;
+                  }
+                }
+
+                // Re-verify targetDir containment immediately before swapping into place.
+                yield* assertRealContainedPath(fs, path, db.rootDir, targetDir, "targetProjectId");
+                const targetExists = yield* pathExistsOrSymlink(
+                  fs,
+                  targetDir,
+                  "transfer.import.exists",
+                );
+                if (targetExists && !overwrite) {
+                  return yield* new ProjectHubConflictError({
+                    entity: "ProjectHubDirectory",
+                    id: targetProjectId,
+                    reason:
+                      "destination project hub directory appeared before swap without overwrite enabled",
+                  });
+                }
+
+                // Persist crash-recovery journal before modifying targetDir so an interrupted swap
+                // can be cleanly recovered while the destination server remains stopped.
+                yield* fs
+                  .writeFileString(
+                    transferStatePath,
+                    `${encodeJson({
+                      txUuid,
+                      targetProjectId,
+                      targetDir,
+                      backupDir,
+                      stagingDir,
+                      startedAt,
+                      note: "Destination server must remain offline during import. If interrupted, restore backupDir -> targetDir before restarting.",
+                    })}\n`,
+                  )
                   .pipe(
                     Effect.mapError(
                       (cause) =>
-                        new ProjectHubStorageError({ operation: "transfer.import.exists", cause }),
+                        new ProjectHubStorageError({
+                          operation: "transfer.import.writeState",
+                          cause,
+                        }),
                     ),
                   );
+                wroteTransferState = true;
+
                 if (targetExists) {
                   yield* fs.rename(targetDir, backupDir).pipe(
                     Effect.mapError(
@@ -1829,45 +2734,106 @@ const make = Effect.gen(function* () {
                 return new ProjectHubStorageError({ operation: "transfer.import.tx", cause });
               }),
             );
-        }).pipe(Effect.onError(() => cleanupOnFailure));
+        }).pipe(
+          Effect.catch((originalError) =>
+            Effect.gen(function* () {
+              const rollbackFailures = yield* restoreAndCleanup("error");
+              if (rollbackFailures.length > 0) {
+                return yield* new ProjectHubStorageError({
+                  operation: "transfer.import.rollbackRestore",
+                  cause: new AggregateError(
+                    [originalError, ...rollbackFailures],
+                    `Project Hub import failed and rollback restoration from ${backupDir} to ${targetDir} also failed`,
+                  ),
+                });
+              }
+              return yield* originalError;
+            }),
+          ),
+          Effect.onInterrupt(() => restoreAndCleanup("interrupt").pipe(Effect.asVoid)),
+        );
 
         if (backedUp) {
-          yield* fs.remove(backupDir, { recursive: true, force: true }).pipe(Effect.ignore);
+          yield* fs.remove(backupDir, { recursive: true, force: true }).pipe(
+            Effect.catch((cause) =>
+              Effect.logWarning(
+                "Project Hub import succeeded, but backup directory cleanup failed",
+                {
+                  backupDir,
+                  cause,
+                },
+              ),
+            ),
+          );
+        }
+        if (wroteTransferState) {
+          yield* fs.remove(transferStatePath, { force: true }).pipe(Effect.ignore);
         }
 
         let finalCoordinatorThreadId = resolvedInitialCoordinatorThreadId;
-        if (
-          finalCoordinatorThreadId === null &&
-          options?.createCoordinatorThread === true &&
-          Option.isSome(threadLaunchOpt)
-        ) {
-          const modelSelection = yield* pickDefaultModelSelection(
-            targetProjectId,
-            payload.config.coordinatorModelSelection,
-          );
-          if (modelSelection !== null) {
-            const launched = yield* threadLaunchOpt.value
-              .launch({
-                commandId: CommandId.make(yield* nextUuid()),
-                projectId: targetProjectId,
-                title: "Project Coordinator",
-                titleRenamed: true,
-                modelSelection,
-                runtimeMode: "full-access",
-                interactionMode: "default",
-                workspaceStrategy: { type: "root" },
-                createdBy: "user",
-                creationSource: "server",
-              })
-              .pipe(Effect.orElseSucceed(() => null));
-            if (launched !== null) {
-              finalCoordinatorThreadId = launched.threadId;
-              yield* configService
-                .updateExisting({
+        let createdCoordinatorThreadId: ThreadId | null = null;
+        let coordinatorLaunchStatus: ProjectHubCoordinatorLaunchStatus = "skipped";
+        let coordinatorLaunchError: string | null = null;
+
+        if (finalCoordinatorThreadId === null && options?.createCoordinatorThread === true) {
+          if (Option.isNone(threadLaunchOpt)) {
+            coordinatorLaunchStatus = "unavailable";
+            coordinatorLaunchError =
+              "ThreadLaunchService is unavailable in this runtime; create the Coordinator thread from the running server.";
+          } else {
+            const modelSelection = yield* pickDefaultModelSelection(
+              targetProjectId,
+              payload.config.coordinatorModelSelection,
+            );
+            if (modelSelection === null) {
+              coordinatorLaunchStatus = "unavailable";
+              coordinatorLaunchError =
+                "No ready provider or model selection is available to launch a Coordinator thread.";
+            } else {
+              const launchExit = yield* Effect.exit(
+                threadLaunchOpt.value.launch({
+                  commandId: CommandId.make(yield* nextUuid()),
                   projectId: targetProjectId,
-                  coordinatorThreadId: finalCoordinatorThreadId,
-                })
-                .pipe(Effect.ignore);
+                  title: "Project Coordinator",
+                  titleRenamed: true,
+                  modelSelection,
+                  runtimeMode: "full-access",
+                  interactionMode: "default",
+                  workspaceStrategy: { type: "root" },
+                  createdBy: "user",
+                  creationSource: "server",
+                }),
+              );
+              if (Exit.isFailure(launchExit)) {
+                coordinatorLaunchStatus = "launch_failed";
+                coordinatorLaunchError =
+                  "Failed to launch Coordinator thread after importing Project Hub state.";
+                yield* Effect.logWarning(
+                  "Project Hub import succeeded, but launching a fresh Coordinator thread failed",
+                  { targetProjectId, cause: launchExit.cause },
+                );
+              } else {
+                const launchedThreadId = launchExit.value.threadId;
+                createdCoordinatorThreadId = launchedThreadId;
+                const persistExit = yield* Effect.exit(
+                  configService.updateExisting({
+                    projectId: targetProjectId,
+                    coordinatorThreadId: launchedThreadId,
+                  }),
+                );
+                if (Exit.isFailure(persistExit)) {
+                  coordinatorLaunchStatus = "persist_failed";
+                  coordinatorLaunchError =
+                    "Coordinator thread was created, but persisting coordinatorThreadId to Project Hub config failed.";
+                  yield* Effect.logError(
+                    "Project Hub import launched a Coordinator thread, but persisting coordinatorThreadId failed",
+                    { targetProjectId, launchedThreadId, cause: persistExit.cause },
+                  );
+                } else {
+                  finalCoordinatorThreadId = launchedThreadId;
+                  coordinatorLaunchStatus = "created";
+                }
+              }
             }
           }
         }
@@ -1878,6 +2844,8 @@ const make = Effect.gen(function* () {
           configService.notifyChange({ projectId: targetProjectId, area: "artifacts" }),
           configService.notifyChange({ projectId: targetProjectId, area: "board" }),
           configService.notifyChange({ projectId: targetProjectId, area: "timers" }),
+          configService.notifyChange({ projectId: targetProjectId, area: "outbox" }),
+          configService.notifyChange({ projectId: targetProjectId, area: "inbox" }),
         ]);
 
         return {
@@ -1885,6 +2853,9 @@ const make = Effect.gen(function* () {
           targetProjectId,
           bundleSha256: bundle.bundleSha256,
           coordinatorThreadId: finalCoordinatorThreadId,
+          createdCoordinatorThreadId,
+          coordinatorLaunchStatus,
+          coordinatorLaunchError,
           memoryFileCount: preparedMemoryFiles.length,
           memoryRevisionCount: preparedMemoryRevisions.length,
           artifactCount: payload.artifacts.length,
@@ -1894,6 +2865,10 @@ const make = Effect.gen(function* () {
           taskDepCount: payload.taskDeps.length,
           postCount: payload.posts.length,
           timerCount: payload.timers.length,
+          outboxMessageCount: outboxMessages.length,
+          inboxEventCount: inboxEvents.length,
+          resetProcessingInboxEvents,
+          dreamRunCount: importedDreamRunCount,
           resetClaimedTasks,
         } satisfies ProjectHubImportSummary;
       },
@@ -1952,39 +2927,12 @@ const make = Effect.gen(function* () {
   const importProjectHubBundleFromFile: ProjectHubTransferService["Service"]["importProjectHubBundleFromFile"] =
     Effect.fn("ProjectHubTransferService.importProjectHubBundleFromFile")(
       function* (targetProjectId, inFile, options) {
-        const resolvedInFile = path.resolve(inFile);
-        const exists = yield* fs
-          .exists(resolvedInFile)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectHubStorageError({ operation: "transfer.importFile.exists", cause }),
-            ),
-          );
-        if (!exists) {
-          return yield* new ProjectHubNotFoundError({
-            entity: "ProjectHubBundleFile",
-            id: resolvedInFile,
-          });
-        }
-        const rawText = yield* fs
-          .readFileString(resolvedInFile)
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectHubStorageError({ operation: "transfer.importFile.read", cause }),
-            ),
-          );
-        const parsed = yield* decodeUnknownJsonString(rawText).pipe(
-          Effect.mapError(
-            () =>
-              new ProjectHubValidationError({
-                field: "bundleFile",
-                reason: "file is not valid JSON",
-              }),
-          ),
+        const { bundle } = yield* validateProjectHubBundleFile(inFile).pipe(
+          Effect.provideService(FileSystem.FileSystem, fs),
+          Effect.provideService(Path.Path, path),
+          Effect.provideService(Digest.Digest, digester),
         );
-        return yield* importProjectHubBundle(targetProjectId, parsed, options);
+        return yield* importProjectHubBundle(targetProjectId, bundle, options);
       },
     );
 

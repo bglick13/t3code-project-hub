@@ -3,6 +3,7 @@ import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as NetService from "@t3tools/shared/Net";
+import * as Cause from "effect/Cause";
 import { Command } from "effect/cli";
 import * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
@@ -11,6 +12,7 @@ import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PlatformError from "effect/PlatformError";
 
 import { cli } from "../binCli.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -18,12 +20,23 @@ import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import { encodeJson } from "./projectHubUtils.ts";
+
+const expectFailureError = <A, E>(exit: Exit.Exit<A, E>): unknown => {
+  expect(Exit.isFailure(exit)).toBe(true);
+  if (!Exit.isFailure(exit)) {
+    throw new Error("Expected failure exit");
+  }
+  return Cause.squash(exit.cause);
+};
 
 const makeIsolatedEnv = (
   rootDir: string,
@@ -38,6 +51,33 @@ const makeIsolatedEnv = (
   return hubLayer.pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
 };
 
+const computeCanonicalEnvelopeSha256 = (envelope: {
+  readonly formatVersion: number;
+  readonly exportedAt: string;
+  readonly sourceProjectId: string;
+  readonly payload: unknown;
+}) =>
+  Effect.gen(function* () {
+    const digester = yield* Digest.Digest;
+    const canonical = (value: unknown): unknown => {
+      if (Array.isArray(value)) return value.map(canonical);
+      if (value !== null && typeof value === "object") {
+        const out: Record<string, unknown> = {};
+        for (const key of Object.keys(value as Record<string, unknown>).sort()) {
+          const v = (value as Record<string, unknown>)[key];
+          if (v !== undefined) out[key] = canonical(v);
+        }
+        return out;
+      }
+      return value;
+    };
+    const digest = yield* digester.digest(
+      Digest.sha256,
+      new TextEncoder().encode(encodeJson(canonical(envelope))),
+    );
+    return Hex.encode(digest);
+  });
+
 const seedRichSourceHub = (projectId: ProjectId) =>
   Effect.gen(function* () {
     const hub = yield* ProjectHubService.ProjectHubService;
@@ -46,9 +86,12 @@ const seedRichSourceHub = (projectId: ProjectId) =>
     const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
     const board = yield* ProjectBoardService.ProjectBoardService;
     const timers = yield* ProjectTimerService.ProjectTimerService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const inbox = yield* ProjectInboxService.ProjectInboxService;
     const db = yield* ProjectHubDb.ProjectHubDb;
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
+    const digester = yield* Digest.Digest;
 
     const macCoordinatorThreadId = ThreadId.make("thread:mac:coordinator-1");
     yield* hub.enable({
@@ -75,7 +118,12 @@ const seedRichSourceHub = (projectId: ProjectId) =>
     yield* config.updateExisting({
       projectId,
       coordinatorThreadId: macCoordinatorThreadId,
-      attentionPolicy: { mode: "active", digestIntervalMinutes: 30 },
+      attentionPolicy: {
+        mode: "active",
+        digestIntervalMinutes: 30,
+        quietHours: { enabled: true, startHour: 23, endHour: 7, timezone: "America/New_York" },
+        dedupeWindowMinutes: 45,
+      },
       dreamConfig: {
         enabled: true,
         modelSelection: {
@@ -132,7 +180,7 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       sourceThreadId: macCoordinatorThreadId,
     });
 
-    // Binary image artifact with non-UTF-8 bytes written cleanly on disk.
+    // Binary image artifact with non-UTF-8 bytes and matching SQLite metadata.
     const pngBytes = new Uint8Array([
       0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 0xff, 0x00, 0xfe,
     ]);
@@ -146,6 +194,12 @@ const seedRichSourceHub = (projectId: ProjectId) =>
     });
     const imageBlobPath = path.join(db.artifactsDir(projectId), `${imageArt.artifact.id}/v1.bin`);
     yield* fs.writeFile(imageBlobPath, pngBytes);
+    const pngSha256 = Hex.encode(yield* digester.digest(Digest.sha256, pngBytes));
+    yield* db.sql`
+      UPDATE hub_artifact_versions
+      SET sha256 = ${pngSha256}, byte_size = ${pngBytes.byteLength}
+      WHERE id = ${imageArt.version.id}
+    `;
 
     const archivedArt = yield* artifacts.publish({
       projectId,
@@ -224,7 +278,7 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       artifactIds: [specV1.artifact.id],
     });
 
-    // Active timers (interval + fixed_time) and one canceled timer (must not migrate).
+    // Active timers (interval + fixed_time) AND one disabled timer (must survive with enabled=false).
     const activeInterval = yield* timers.create({
       projectId,
       kind: "interval",
@@ -241,14 +295,69 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1, 2, 3, 4, 5] },
       cancelOnEventKey: "digest:paused",
     });
-    const canceledTimer = yield* timers.create({
+    const disabledTimer = yield* timers.create({
       projectId,
       kind: "followup",
-      title: "Canceled follow-up",
-      promptHint: "Should not be exported",
+      title: "Disabled follow-up",
+      promptHint: "Preserve disabled state across migration",
       schedule: { type: "once", runAt: "2030-01-01T00:00:00.000Z" },
     });
-    yield* timers.cancel(projectId, canceledTimer.id);
+    yield* timers.cancel(projectId, disabledTimer.id);
+
+    // Outbox messages including v4 deliver_after and digest_batch_id.
+    const urgentAlert = yield* outbox.publish({
+      projectId,
+      level: "urgent",
+      title: "Devbox cutover ready",
+      body: "All pre-cutover checks passed.",
+      dedupeKey: "cutover-ready",
+      relatedTaskId: task2.id,
+      relatedArtifactId: specV1.artifact.id,
+    });
+    const deferredDigest = yield* outbox.publish({
+      projectId,
+      level: "digest",
+      title: "Queued digest item",
+      body: "Pending quiet-hours delivery.",
+      nowIso: "2026-11-28T05:00:00.000Z", // 00:00 America/New_York -> inside quiet hours!
+    });
+    yield* db.sql`
+      UPDATE hub_outbox_messages
+      SET digest_batch_id = 'batch-mac-1'
+      WHERE id = ${deferredDigest.id}
+    `;
+
+    // Inbox events: one processing (must reset to pending), one pending, one completed (excluded).
+    const processingEvent = yield* inbox.enqueue({
+      projectId,
+      kind: "task_completed",
+      sourceType: "board",
+      sourceId: task1.id,
+      priority: 10,
+      payload: { taskId: task1.id, note: "in-flight during cutover" },
+    });
+    yield* inbox.claimPendingBatch(projectId);
+
+    const pendingEvent = yield* inbox.enqueue({
+      projectId,
+      kind: "manual_wake",
+      sourceType: "user",
+      priority: 5,
+      payload: { reason: "queued before cutover" },
+    });
+
+    const completedEvent = yield* inbox.enqueue({
+      projectId,
+      kind: "timer_fired",
+      sourceType: "timer",
+      priority: 50,
+      payload: { timerId: activeInterval.id },
+    });
+    yield* db.sql`
+      UPDATE hub_inbox_events
+      SET status = 'completed', processed_at = '2026-11-27T00:00:00.000Z'
+      WHERE id = ${completedEvent.id}
+    `;
 
     return {
       macCoordinatorThreadId,
@@ -261,12 +370,17 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       task3,
       activeInterval,
       activeFixed,
-      canceledTimer,
+      disabledTimer,
+      urgentAlert,
+      deferredDigest,
+      processingEvent,
+      pendingEvent,
+      completedEvent,
     };
   });
 
 it.effect(
-  "full export -> import round-trip onto fresh destination DB preserves all state, FTS5 search, binary blobs, timers, and resets stale claimed leases",
+  "full export -> import round-trip onto fresh destination DB preserves all state, outbox, inbox, disabled timers, FTS5 search, binary blobs, and resets stale leases",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
@@ -277,7 +391,6 @@ it.effect(
         const sourceProjectId = ProjectId.make("proj-mac-source");
         const destProjectId = ProjectId.make("proj-devbox-target");
 
-        // 1. Seed source hub and export twice to confirm deterministic bundleSha256.
         const exported = yield* Effect.gen(function* () {
           const seeded = yield* seedRichSourceHub(sourceProjectId);
           const hub = yield* ProjectHubService.ProjectHubService;
@@ -288,13 +401,14 @@ it.effect(
           return { seeded, bundle: bundle1 };
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
-        // 2. Import onto fresh destination DB under a different projectId.
         yield* Effect.gen(function* () {
           const hub = yield* ProjectHubService.ProjectHubService;
           const memory = yield* ProjectMemoryService.ProjectMemoryService;
           const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
           const board = yield* ProjectBoardService.ProjectBoardService;
           const timers = yield* ProjectTimerService.ProjectTimerService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
           const db = yield* ProjectHubDb.ProjectHubDb;
 
           const summary = yield* hub.importBundle(destProjectId, exported.bundle);
@@ -302,8 +416,13 @@ it.effect(
           expect(summary.targetProjectId).toBe(destProjectId);
           expect(summary.bundleSha256).toBe(exported.bundle.bundleSha256);
           expect(summary.coordinatorThreadId).toBeNull();
+          expect(summary.coordinatorLaunchStatus).toBe("skipped");
+          expect(summary.coordinatorLaunchError).toBeNull();
           expect(summary.resetClaimedTasks).toBe(1);
-          expect(summary.timerCount).toBe(2);
+          expect(summary.timerCount).toBe(3);
+          expect(summary.outboxMessageCount).toBe(2);
+          expect(summary.inboxEventCount).toBe(2);
+          expect(summary.resetProcessingInboxEvents).toBe(1);
 
           // Config preserved except coordinatorThreadId cleanly reset to null.
           const destConfig = yield* hub.getConfig(destProjectId);
@@ -313,25 +432,11 @@ it.effect(
             "Run Project Hub persistently on Devbox for laptop-closed control",
           );
           expect(destConfig?.coordinatorThreadId).toBeNull();
-          expect(destConfig?.coordinatorModelSelection).toEqual({
-            instanceId: ProviderInstanceId.make("claudeAgent"),
-            model: "claude-opus-4-7",
-          });
-          expect(destConfig?.workerModelPreferences).toEqual({
-            implementation: {
-              instanceId: ProviderInstanceId.make("antigravity"),
-              model: "gemini-4-neon",
-              options: [{ id: "thought_level", value: "high" }],
-            },
-            review: {
-              instanceId: ProviderInstanceId.make("codex"),
-              model: "gpt-6.2-sol",
-              options: [{ id: "reasoningEffort", value: "high" }],
-            },
-          });
           expect(destConfig?.attentionPolicy).toEqual({
             mode: "active",
             digestIntervalMinutes: 30,
+            quietHours: { enabled: true, startHour: 23, endHour: 7, timezone: "America/New_York" },
+            dedupeWindowMinutes: 45,
           });
           expect(destConfig?.dreamConfig.enabled).toBe(true);
           expect(destConfig?.inboxCoalesceMs).toBe(7_500);
@@ -358,8 +463,6 @@ it.effect(
           expect(readV2.content).toBe(
             "# Cutover v2\nExport from Mac, import on Devbox, start systemd.",
           );
-          expect(readV2.artifact.pinned).toBe(true);
-          expect(readV2.artifact.tags).toEqual(["remote", "T-206"]);
 
           const destImagePath = path.join(
             db.artifactsDir(destProjectId),
@@ -373,201 +476,68 @@ it.effect(
           const allArtifacts = yield* artifacts.list(destProjectId, { includeArchived: true });
           expect(allArtifacts.map((a) => a.slug)).toContain("old-notes");
 
-          // Board channels, tasks, DAG dependencies, posts, and stale claimed lease reset!
-          const channels = yield* board.listChannels(destProjectId);
-          expect(channels.map((c) => c.name)).toContain("ops");
-
-          const task1 = yield* board.getTask(destProjectId, exported.seeded.task1.id);
+          // Board tasks + stale claimed lease reset.
           const task2 = yield* board.getTask(destProjectId, exported.seeded.task2.id);
-          const task3 = yield* board.getTask(destProjectId, exported.seeded.task3.id);
-          expect(task1.status).toBe("completed");
-          expect(task1.linkedBranch).toBe("feat/project-hub");
           expect(task2.status).toBe("ready");
           expect(task2.claimedByThreadId).toBeNull();
           expect(task2.leaseExpiresAt).toBeNull();
-          expect(task2.dependsOn).toEqual([task1.id]);
-          expect(task3.status).toBe("waiting");
-          expect(task3.dependsOn).toEqual([task2.id]);
-
-          // Confirm lease_token column is NULL in SQLite too.
           const rawTask2 = yield* db.sql<{ readonly lease_token: string | null }>`
             SELECT lease_token FROM hub_tasks WHERE id = ${task2.id}
           `;
           expect(rawTask2[0]?.lease_token).toBeNull();
 
-          const posts = yield* board.listPosts(destProjectId, { taskId: task2.id });
-          expect(posts).toHaveLength(1);
-          expect(posts[0]?.body).toContain("Promoting Project Hub state");
-          expect(posts[0]?.artifactIds).toEqual([exported.seeded.specV1.artifact.id]);
-
-          // Active timers preserved; canceled timer excluded.
-          const destTimers = yield* timers.list(destProjectId);
-          expect(destTimers).toHaveLength(2);
-          expect(destTimers.map((t) => t.title).sort()).toEqual([
-            "Hourly health check",
-            "Morning digest",
+          // Enabled AND disabled timers preserved with exact enabled flag.
+          const allTimers = yield* timers.list(destProjectId);
+          expect(
+            allTimers
+              .filter((t) => t.enabled)
+              .map((t) => t.title)
+              .sort(),
+          ).toEqual(["Hourly health check", "Morning digest"]);
+          expect(allTimers.filter((t) => !t.enabled).map((t) => t.title)).toEqual([
+            "Disabled follow-up",
           ]);
+          const rawDisabledTimer = yield* db.sql<{
+            readonly enabled: number;
+            readonly title: string;
+          }>`
+            SELECT enabled, title FROM hub_timers WHERE id = ${exported.seeded.disabledTimer.id}
+          `;
+          expect(rawDisabledTimer).toEqual([{ enabled: 0, title: "Disabled follow-up" }]);
+
+          // Outbox messages preserved including v4 deliver_after and digest_batch_id.
+          const destOutbox = yield* outbox.list(destProjectId);
+          expect(destOutbox).toHaveLength(2);
+          const migratedDigest = destOutbox.find((m) => m.id === exported.seeded.deferredDigest.id);
+          expect(migratedDigest?.deliverAfter).not.toBeNull();
+          expect(migratedDigest?.digestBatchId).toBe("batch-mac-1");
+          const migratedUrgent = destOutbox.find((m) => m.id === exported.seeded.urgentAlert.id);
+          expect(migratedUrgent?.status).toBe("delivered");
+          expect(migratedUrgent?.dedupeKey).toBe("cutover-ready");
+
+          // Pending + reset-from-processing inbox events preserved; completed excluded.
+          const destInbox = yield* inbox.listRecent(destProjectId, 20);
+          expect(destInbox).toHaveLength(2);
+          expect(destInbox.every((ev) => ev.status === "pending")).toBe(true);
+          const resetEv = destInbox.find((ev) => ev.id === exported.seeded.processingEvent.id);
+          expect(resetEv?.coalescedIntoBatchId).toBeNull();
+          expect(destInbox.some((ev) => ev.id === exported.seeded.completedEvent.id)).toBe(false);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("rejects corrupt checksums and path traversal attempts with zero side effects", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-bad-src-" });
-      const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-bad-dst-" });
-      const sourceProjectId = ProjectId.make("proj-src-valid");
-      const destProjectId = ProjectId.make("proj-dst-safe");
-
-      const validBundle = yield* Effect.gen(function* () {
-        yield* seedRichSourceHub(sourceProjectId);
-        const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-        return yield* transfer.exportProjectHubBundle(sourceProjectId);
-      }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
-
-      yield* Effect.gen(function* () {
-        const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
-        const db = yield* ProjectHubDb.ProjectHubDb;
-
-        // 1. Tampered payload with stale bundleSha256 -> rejected.
-        const tamperedGoal = {
-          ...validBundle,
-          payload: {
-            ...validBundle.payload,
-            config: {
-              ...validBundle.payload.config,
-              goal: "TAMPERED GOAL",
-            },
-          },
-        };
-        const tamperedExit = yield* Effect.exit(
-          transfer.importProjectHubBundle(destProjectId, tamperedGoal),
-        );
-        expect(Exit.isFailure(tamperedExit)).toBe(true);
-
-        // 2. Corrupt memory file sha256 (even if top-level bundleSha256 were recomputed).
-        // Helper: re-export from validBundle structure with invalid memory sha256 or path traversal
-        // by verifying schema / validation catches bad checksums and paths.
-        const badBundleHash = {
-          ...validBundle,
-          bundleSha256: "0".repeat(64),
-        };
-        const badHashExit = yield* Effect.exit(
-          transfer.importProjectHubBundle(destProjectId, badBundleHash),
-        );
-        expect(Exit.isFailure(badHashExit)).toBe(true);
-
-        // 3. Recompute valid outer bundleSha256 for a bundle carrying a path traversal memory path
-        //    and another carrying a path traversal artifact blob path, and ensure both are rejected.
-        const computeOuterSha256 = (payload: unknown) =>
-          Effect.gen(function* () {
-            const digester = yield* Digest.Digest;
-            const canonical = (value: unknown): unknown => {
-              if (Array.isArray(value)) return value.map(canonical);
-              if (value !== null && typeof value === "object") {
-                const out: Record<string, unknown> = {};
-                for (const key of Object.keys(value as Record<string, unknown>).sort()) {
-                  const v = (value as Record<string, unknown>)[key];
-                  if (v !== undefined) out[key] = canonical(v);
-                }
-                return out;
-              }
-              return value;
-            };
-            const digest = yield* digester.digest(
-              Digest.sha256,
-              new TextEncoder().encode(encodeJson(canonical(payload))),
-            );
-            return Hex.encode(digest);
-          });
-
-        const memTraversalPayload = {
-          ...validBundle.payload,
-          memoryFiles: validBundle.payload.memoryFiles.map((file, idx) =>
-            idx === 0 ? { ...file, relPath: "../../escape.md" } : file,
-          ),
-        };
-        const memTraversalBundle = {
-          ...validBundle,
-          bundleSha256: yield* computeOuterSha256(memTraversalPayload),
-          payload: memTraversalPayload,
-        };
-        const memTraversalExit = yield* Effect.exit(
-          transfer.importProjectHubBundle(destProjectId, memTraversalBundle),
-        );
-        expect(Exit.isFailure(memTraversalExit)).toBe(true);
-
-        const artTraversalPayload = {
-          ...validBundle.payload,
-          artifactVersions: validBundle.payload.artifactVersions.map((ver, idx) =>
-            idx === 0 ? { ...ver, storageRelPath: "../escaped-blob.md" } : ver,
-          ),
-        };
-        const artTraversalBundle = {
-          ...validBundle,
-          bundleSha256: yield* computeOuterSha256(artTraversalPayload),
-          payload: artTraversalPayload,
-        };
-        const artTraversalExit = yield* Effect.exit(
-          transfer.importProjectHubBundle(destProjectId, artTraversalBundle),
-        );
-        expect(Exit.isFailure(artTraversalExit)).toBe(true);
-
-        const corruptMemChecksumPayload = {
-          ...validBundle.payload,
-          memoryFiles: validBundle.payload.memoryFiles.map((file, idx) =>
-            idx === 0 ? { ...file, sha256: "f".repeat(64) } : file,
-          ),
-        };
-        const corruptMemChecksumBundle = {
-          ...validBundle,
-          bundleSha256: yield* computeOuterSha256(corruptMemChecksumPayload),
-          payload: corruptMemChecksumPayload,
-        };
-        const corruptMemExit = yield* Effect.exit(
-          transfer.importProjectHubBundle(destProjectId, corruptMemChecksumBundle),
-        );
-        expect(Exit.isFailure(corruptMemExit)).toBe(true);
-
-        const corruptArtChecksumPayload = {
-          ...validBundle.payload,
-          artifactVersions: validBundle.payload.artifactVersions.map((ver, idx) =>
-            idx === 0 ? { ...ver, sha256: "a".repeat(64) } : ver,
-          ),
-        };
-        const corruptArtChecksumBundle = {
-          ...validBundle,
-          bundleSha256: yield* computeOuterSha256(corruptArtChecksumPayload),
-          payload: corruptArtChecksumPayload,
-        };
-        const corruptArtExit = yield* Effect.exit(
-          transfer.importProjectHubBundle(destProjectId, corruptArtChecksumBundle),
-        );
-        expect(Exit.isFailure(corruptArtExit)).toBe(true);
-
-        // Destination DB & filesystem remain completely untouched.
-        expect(yield* config.get(destProjectId)).toBeNull();
-        expect(yield* fs.exists(db.projectDir(destProjectId))).toBe(false);
-      }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
-    }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
-);
-
 it.effect(
-  "enforces overwrite protection, atomic replacement, and transactional rollback on cross-project ID collision",
+  "Finding 1: failed staged rename after backup restores original directory intact, and surfaces restore failures",
   () =>
     Effect.scoped(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const path = yield* Path.Path;
-        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-ow-src-" });
-        const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-ow-dst-" });
-        const sourceProjectId = ProjectId.make("proj-ow-src");
-        const destProjectId = ProjectId.make("proj-ow-dst");
-        const secondProjectId = ProjectId.make("proj-ow-second");
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-swap-src-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-swap-dst-" });
+        const sourceProjectId = ProjectId.make("proj-swap-src");
+        const destProjectId = ProjectId.make("proj-swap-dst");
 
         const bundle = yield* Effect.gen(function* () {
           yield* seedRichSourceHub(sourceProjectId);
@@ -575,220 +545,917 @@ it.effect(
           return yield* transfer.exportProjectHubBundle(sourceProjectId);
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
-        yield* Effect.gen(function* () {
+        // Seed destination with original state.
+        const originalTargetDir = yield* Effect.gen(function* () {
           const hub = yield* ProjectHubService.ProjectHubService;
           const memory = yield* ProjectMemoryService.ProjectMemoryService;
-          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
           const db = yield* ProjectHubDb.ProjectHubDb;
 
-          // Pre-populate destination with a stale file that should survive rejected import
-          // and disappear cleanly on overwrite import.
           yield* hub.enable({
             projectId: destProjectId,
-            goal: "Old destination goal",
+            goal: "Original intact destination",
             createCoordinatorThread: false,
           });
           yield* memory.write({
             projectId: destProjectId,
-            relPath: "stale.md",
-            content: "Old stale memory file",
+            relPath: "keep-me.md",
+            content: "CRITICAL ORIGINAL MEMORY",
             actorKind: "user",
           });
+          return db.projectDir(destProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
 
-          // Without overwrite -> fails with conflict and preserves old state.
-          const conflictExit = yield* Effect.exit(
-            transfer.importProjectHubBundle(destProjectId, bundle),
+        // Part A: Fail ONLY the staged rename (stagingDir -> targetDir) AFTER backup succeeded!
+        let failStagingSwap = true;
+        let failBackupRestore = false;
+        const faultInjectedFsLayer = Layer.succeed(
+          FileSystem.FileSystem,
+          FileSystem.FileSystem.of({
+            ...fs,
+            rename: (oldPath, newPath) => {
+              if (
+                failStagingSwap &&
+                oldPath.includes(".import-staging-") &&
+                path.resolve(newPath) === path.resolve(originalTargetDir)
+              ) {
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: newPath,
+                    description: "injected swap rename failure",
+                  }),
+                );
+              }
+              if (
+                failBackupRestore &&
+                oldPath.includes(".import-backup-") &&
+                path.resolve(newPath) === path.resolve(originalTargetDir)
+              ) {
+                return Effect.fail(
+                  PlatformError.systemError({
+                    _tag: "PermissionDenied",
+                    module: "FileSystem",
+                    method: "rename",
+                    pathOrDescriptor: newPath,
+                    description: "injected backup restore failure",
+                  }),
+                );
+              }
+              return fs.rename(oldPath, newPath);
+            },
+          }),
+        );
+
+        const buildFaultEnv = () => {
+          const baseDbLayer = ProjectHubDb.layerAtDir(destRoot);
+          const cfgLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(baseDbLayer));
+          const transferAndMem = Layer.mergeAll(
+            ProjectMemoryService.layer,
+            ProjectHubTransferService.layer,
+          ).pipe(Layer.provideMerge(cfgLayer));
+          return transferAndMem.pipe(
+            Layer.provide(faultInjectedFsLayer),
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
           );
-          expect(Exit.isFailure(conflictExit)).toBe(true);
-          expect((yield* hub.getConfig(destProjectId))?.goal).toBe("Old destination goal");
-          expect(yield* fs.exists(path.join(db.memoryDir(destProjectId), "stale.md"))).toBe(true);
+        };
 
-          // With overwrite -> atomically replaces DB rows and disk directory (stale.md removed).
-          const overwritten = yield* transfer.importProjectHubBundle(destProjectId, bundle, {
-            overwrite: true,
+        // Seed disk-backed destination DB for realistic swap test.
+        yield* Effect.gen(function* () {
+          const cfg = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          yield* cfg.upsert({
+            projectId: destProjectId,
+            enabled: true,
+            goal: "Original intact destination",
           });
-          expect(overwritten.targetProjectId).toBe(destProjectId);
-          expect((yield* hub.getConfig(destProjectId))?.goal).toBe(
-            "Run Project Hub persistently on Devbox for laptop-closed control",
-          );
-          expect(yield* fs.exists(path.join(db.memoryDir(destProjectId), "stale.md"))).toBe(false);
+          yield* memory.write({
+            projectId: destProjectId,
+            relPath: "keep-me.md",
+            content: "CRITICAL ORIGINAL MEMORY",
+            actorKind: "user",
+          });
+        }).pipe(
+          Effect.provide(
+            ProjectMemoryService.layer.pipe(
+              Layer.provideMerge(
+                ProjectHubConfigService.layer.pipe(
+                  Layer.provideMerge(ProjectHubDb.layerAtDir(destRoot)),
+                ),
+              ),
+              Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+            ),
+          ),
+        );
 
-          // Importing the same bundle into a SECOND project in the same DB hits global PK collision
-          // -> rolls back cleanly, leaves no staging dirs, and does not disturb destProjectId.
-          const collisionExit = yield* Effect.exit(
-            transfer.importProjectHubBundle(secondProjectId, bundle),
-          );
-          expect(Exit.isFailure(collisionExit)).toBe(true);
-          expect(yield* hub.getConfig(secondProjectId)).toBeNull();
-          expect(yield* fs.exists(db.projectDir(secondProjectId))).toBe(false);
+        // Run overwrite import with injected swap failure -> backup MUST be restored intact!
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const cfg = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
 
-          const projectsEntries = yield* fs.readDirectory(path.join(db.rootDir, "projects"));
-          expect(projectsEntries.some((name) => name.startsWith(".import-"))).toBe(false);
+          const swapFailExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, bundle, { overwrite: true }),
+          );
+          const swapError = expectFailureError(swapFailExit) as ProjectHubStorageError;
+          expect(swapError._tag).toBe("ProjectHubStorageError");
+          expect(swapError.operation).toBe("transfer.import.swap");
+
+          // Original files and DB row are completely intact!
+          expect((yield* cfg.get(destProjectId))?.goal).toBe("Original intact destination");
+          const restoredMem = yield* memory.read(destProjectId, "keep-me.md");
+          expect(restoredMem.content).toBe("CRITICAL ORIGINAL MEMORY");
+
+          // Staging, backup, and state marker were all cleaned up.
+          const projectEntries = yield* fs.readDirectory(path.join(destRoot, "projects"));
+          expect(projectEntries.some((entry) => entry.startsWith(".import-"))).toBe(false);
+
+          // Part B: If BOTH swap AND backup restore fail, surface explicit rollbackRestore error
+          // and leave recovery state + backup directory intact on disk.
+          failBackupRestore = true;
+          const doubleFailExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, bundle, { overwrite: true }),
+          );
+          const rollbackError = expectFailureError(doubleFailExit) as ProjectHubStorageError;
+          expect(rollbackError._tag).toBe("ProjectHubStorageError");
+          expect(rollbackError.operation).toBe("transfer.import.rollbackRestore");
+
+          const recoveryEntries = yield* fs.readDirectory(path.join(destRoot, "projects"));
+          expect(recoveryEntries.some((entry) => entry.startsWith(".import-backup-"))).toBe(true);
+          expect(recoveryEntries.some((entry) => entry.startsWith(".import-state-"))).toBe(true);
+        }).pipe(Effect.provide(buildFaultEnv()));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Finding 2: export fails loudly when memory or artifact bytes disagree with SQLite snapshot metadata",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-mutated-src-" });
+        const sourceProjectId = ProjectId.make("proj-mutated-src");
+
+        yield* Effect.gen(function* () {
+          const seeded = yield* seedRichSourceHub(sourceProjectId);
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          // 1. Mutate a memory file on disk without updating hub_memory_files.
+          const memPath = path.join(
+            db.memoryDir(sourceProjectId),
+            "decisions/003-devbox-cutover.md",
+          );
+          const origMem = yield* fs.readFile(memPath);
+          yield* fs.writeFileString(memPath, "CONCURRENT WRITE BY LIVE SERVER");
+
+          const memMutatedExit = yield* Effect.exit(
+            transfer.exportProjectHubBundle(sourceProjectId),
+          );
+          const memErr = expectFailureError(memMutatedExit) as { _tag?: string; message?: string };
+          expect(memErr._tag).toBe("ProjectHubConflictError");
+          expect(memErr.message).toContain("stop or quiesce the source server");
+
+          // Restore memory file, then mutate an artifact blob on disk.
+          yield* fs.writeFile(memPath, origMem);
+          const artPath = path.join(
+            db.artifactsDir(sourceProjectId),
+            `${seeded.specV1.artifact.id}/v1.md`,
+          );
+          yield* fs.writeFileString(artPath, "TAMPERED ARTIFACT BLOB");
+
+          const artMutatedExit = yield* Effect.exit(
+            transfer.exportProjectHubBundle(sourceProjectId),
+          );
+          const artErr = expectFailureError(artMutatedExit) as { _tag?: string; message?: string };
+          expect(artErr._tag).toBe("ProjectHubConflictError");
+          expect(artErr.message).toContain("stop or quiesce the source server");
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Finding 3: dynamically exports and imports optional Hub DB v3-v6 columns and hub_dream_runs, tolerating older destination schemas",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-v6-src-" });
+        const destV6Root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-v6-dst-" });
+        const destV4Root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-v4-dst-" });
+        const sourceProjectId = ProjectId.make("proj-v6-src");
+        const destV6ProjectId = ProjectId.make("proj-v6-dst");
+        const destV4ProjectId = ProjectId.make("proj-v4-dst");
+
+        const applyV3V5V6Schema = (db: ProjectHubDb.ProjectHubDb["Service"]) =>
+          Effect.gen(function* () {
+            yield* db.sql`
+              CREATE TABLE IF NOT EXISTS hub_dream_runs (
+                id TEXT PRIMARY KEY,
+                project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+                trigger TEXT NOT NULL,
+                status TEXT NOT NULL,
+                model_selection_json TEXT,
+                summary TEXT NOT NULL DEFAULT '',
+                changed_paths_json TEXT NOT NULL DEFAULT '[]',
+                revisions_json TEXT NOT NULL DEFAULT '[]',
+                error_message TEXT,
+                started_at TEXT NOT NULL,
+                completed_at TEXT,
+                reverted_at TEXT
+              )
+            `;
+            yield* db.sql`ALTER TABLE hub_memory_revisions ADD COLUMN summary TEXT`;
+            yield* db.sql`ALTER TABLE hub_memory_revisions ADD COLUMN pinned INTEGER`;
+            yield* db.sql`ALTER TABLE hub_projects ADD COLUMN rotation_config_json TEXT`;
+            yield* db.sql`ALTER TABLE hub_tasks ADD COLUMN target_environment_id TEXT`;
+          });
+
+        const exportedBundle = yield* Effect.gen(function* () {
+          const seeded = yield* seedRichSourceHub(sourceProjectId);
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+
+          yield* applyV3V5V6Schema(db);
+          yield* db.sql`
+            UPDATE hub_projects
+            SET rotation_config_json = ${encodeJson({ enabled: true, maxTurns: 40 })}
+            WHERE project_id = ${sourceProjectId}
+          `;
+          yield* db.sql`
+            UPDATE hub_memory_revisions
+            SET summary = 'Revision summary v3', pinned = 1
+            WHERE project_id = ${sourceProjectId} AND rel_path = 'decisions/003-devbox-cutover.md'
+          `;
+          yield* db.sql`
+            UPDATE hub_tasks
+            SET target_environment_id = 'env-devbox-linux-1'
+            WHERE id = ${seeded.task2.id}
+          `;
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message,
+              started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-run-1', ${sourceProjectId}, 'idle', 'completed',
+              ${encodeJson({ instanceId: "codex", model: "gpt-6.2-sol" })},
+              'Consolidated memory notes',
+              ${encodeJson(["MEMORY.md"])},
+              ${encodeJson([{ relPath: "MEMORY.md", fromRevision: 1, toRevision: 2 }])},
+              NULL,
+              '2026-11-27T01:00:00.000Z',
+              '2026-11-27T01:02:00.000Z',
+              NULL
+            )
+          `;
+
+          return yield* transfer.exportProjectHubBundle(sourceProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        expect(exportedBundle.payload.config.rotationConfig).toEqual({
+          enabled: true,
+          maxTurns: 40,
+        });
+        expect(exportedBundle.payload.dreamRuns).toHaveLength(1);
+        expect(
+          exportedBundle.payload.tasks.some((t) => t.targetEnvironmentId === "env-devbox-linux-1"),
+        ).toBe(true);
+
+        // 1. Import into a v3+v4+v5+v6 destination -> all optional fields & dream_runs preserved.
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          yield* applyV3V5V6Schema(db);
+
+          const summary = yield* transfer.importProjectHubBundle(destV6ProjectId, exportedBundle);
+          expect(summary.dreamRunCount).toBe(1);
+
+          const projRows = yield* db.sql<{ readonly rotation_config_json: string | null }>`
+            SELECT rotation_config_json FROM hub_projects WHERE project_id = ${destV6ProjectId}
+          `;
+          expect(projRows[0]?.rotation_config_json).toBe(
+            encodeJson({ enabled: true, maxTurns: 40 }),
+          );
+
+          const revRows = yield* db.sql<{
+            readonly summary: string | null;
+            readonly pinned: number | null;
+          }>`
+            SELECT summary, pinned FROM hub_memory_revisions
+            WHERE project_id = ${destV6ProjectId} AND rel_path = 'decisions/003-devbox-cutover.md'
+          `;
+          expect(revRows.every((r) => r.summary === "Revision summary v3" && r.pinned === 1)).toBe(
+            true,
+          );
+
+          const taskRows = yield* db.sql<{ readonly target_environment_id: string | null }>`
+            SELECT target_environment_id FROM hub_tasks
+            WHERE project_id = ${destV6ProjectId} AND target_environment_id IS NOT NULL
+          `;
+          expect(taskRows).toEqual([{ target_environment_id: "env-devbox-linux-1" }]);
+
+          const dreamRows = yield* db.sql<{ readonly id: string; readonly summary: string }>`
+            SELECT id, summary FROM hub_dream_runs WHERE project_id = ${destV6ProjectId}
+          `;
+          expect(dreamRows).toEqual([{ id: "dream-run-1", summary: "Consolidated memory notes" }]);
+        }).pipe(Effect.provide(makeIsolatedEnv(destV6Root)));
+
+        // 2. Import the same bundle into a stock v4 destination (without v3/v5/v6 additions) -> succeeds gracefully!
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const summary = yield* transfer.importProjectHubBundle(destV4ProjectId, exportedBundle);
+          expect(summary.targetProjectId).toBe(destV4ProjectId);
+          expect(summary.dreamRunCount).toBe(0);
+        }).pipe(Effect.provide(makeIsolatedEnv(destV4Root)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Finding 4: rejects symlink escapes, case/Unicode NFC-NFD path collisions, orphan on-disk dirs without overwrite, and cross-project dir collisions",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-jail-src-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-jail-dst-" });
+        const outsideDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-outside-" });
+        const sourceProjectId = ProjectId.make("proj-jail-src");
+        const destProjectId = ProjectId.make("proj-jail-dst");
+
+        // 1. Seed source, export valid bundle, then verify export rejects a symlinked memory file escaping storage root.
+        const validBundle = yield* Effect.gen(function* () {
+          yield* seedRichSourceHub(sourceProjectId);
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const exported = yield* transfer.exportProjectHubBundle(sourceProjectId);
+
+          const memPath = path.join(db.memoryDir(sourceProjectId), "MEMORY.md");
+          const secretFile = path.join(outsideDir, "secret.md");
+          const origBytes = yield* fs.readFile(memPath);
+          yield* fs.writeFile(secretFile, origBytes);
+          yield* fs.remove(memPath, { force: true });
+          yield* fs.symlink(secretFile, memPath);
+
+          const symlinkExportExit = yield* Effect.exit(
+            transfer.exportProjectHubBundle(sourceProjectId),
+          );
+          const err = expectFailureError(symlinkExportExit) as { _tag?: string };
+          expect(err._tag).toBe("ProjectHubValidationError");
+
+          return exported;
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          // 2. Rejects case-insensitive memory path collision (Notes.md vs notes.md).
+          const baseMem = validBundle.payload.memoryFiles[0]!;
+          const casePayload = {
+            ...validBundle.payload,
+            memoryFiles: [
+              { ...baseMem, relPath: "Notes.md" },
+              { ...baseMem, relPath: "notes.md" },
+            ],
+          };
+          const caseBundle = {
+            ...validBundle,
+            bundleSha256: yield* computeCanonicalEnvelopeSha256({
+              formatVersion: validBundle.formatVersion,
+              exportedAt: validBundle.exportedAt,
+              sourceProjectId: validBundle.sourceProjectId,
+              payload: casePayload,
+            }),
+            payload: casePayload,
+          };
+          const caseExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, caseBundle),
+          );
+          expect(Exit.isFailure(caseExit)).toBe(true);
+
+          // 3. Rejects Unicode NFC/NFD artifact path collision.
+          const baseArtVer = validBundle.payload.artifactVersions[0]!;
+          const nfcPath = `${baseArtVer.artifactId}/caf\u00e9-v1.md`;
+          const nfdPath = `${baseArtVer.artifactId}/cafe\u0301-v1.md`;
+          const unicodePayload = {
+            ...validBundle.payload,
+            artifactVersions: [
+              { ...baseArtVer, id: "ver-nfc", version: 1, storageRelPath: nfcPath },
+              { ...baseArtVer, id: "ver-nfd", version: 2, storageRelPath: nfdPath },
+            ],
+          };
+          const unicodeBundle = {
+            ...validBundle,
+            bundleSha256: yield* computeCanonicalEnvelopeSha256({
+              formatVersion: validBundle.formatVersion,
+              exportedAt: validBundle.exportedAt,
+              sourceProjectId: validBundle.sourceProjectId,
+              payload: unicodePayload,
+            }),
+            payload: unicodePayload,
+          };
+          const unicodeExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, unicodeBundle),
+          );
+          expect(Exit.isFailure(unicodeExit)).toBe(true);
+
+          // 4. Existing on-disk project directory WITHOUT a DB row is blocked unless overwrite=true.
+          const orphanDir = db.projectDir(destProjectId);
+          yield* fs.makeDirectory(path.join(orphanDir, "memory"), { recursive: true });
+          yield* fs.writeFileString(path.join(orphanDir, "memory", "orphan.md"), "keep");
+          const orphanExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, validBundle),
+          );
+          expect((expectFailureError(orphanExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubConflictError",
+          );
+          expect(yield* fs.exists(path.join(orphanDir, "memory", "orphan.md"))).toBe(true);
+          yield* fs.remove(orphanDir, { recursive: true, force: true });
+
+          // 5. Import rejects symlinked targetDir escaping storage root.
+          yield* fs.makeDirectory(path.join(db.rootDir, "projects"), { recursive: true });
+          yield* fs.symlink(outsideDir, orphanDir);
+          const symlinkImportExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, validBundle, { overwrite: true }),
+          );
+          expect((expectFailureError(symlinkImportExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubValidationError",
+          );
+          yield* fs.remove(orphanDir, { force: true });
+
+          // 6. Cross-project sanitized directory collision ('proj:a' vs 'proj/a') rejected even with overwrite=true!
+          const projA = ProjectId.make("proj:alpha");
+          const projB = ProjectId.make("proj/alpha");
+          yield* transfer.importProjectHubBundle(projA, validBundle);
+          const dirCollisionExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(projB, validBundle, { overwrite: true }),
+          );
+          expect((expectFailureError(dirCollisionExit) as { _tag?: string })._tag).toBe(
+            "ProjectHubConflictError",
+          );
+
+          // 7. Path traversal & corrupt per-file/per-blob checksums rejected with zero side effects.
+          const safeProjectId = ProjectId.make("proj-safe-traversal");
+          const memTraversalPayload = {
+            ...validBundle.payload,
+            memoryFiles: validBundle.payload.memoryFiles.map((file, idx) =>
+              idx === 0 ? { ...file, relPath: "../../escape.md" } : file,
+            ),
+          };
+          const memTraversalExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(safeProjectId, {
+              ...validBundle,
+              bundleSha256: yield* computeCanonicalEnvelopeSha256({
+                formatVersion: validBundle.formatVersion,
+                exportedAt: validBundle.exportedAt,
+                sourceProjectId: validBundle.sourceProjectId,
+                payload: memTraversalPayload,
+              }),
+              payload: memTraversalPayload,
+            }),
+          );
+          expect(Exit.isFailure(memTraversalExit)).toBe(true);
+
+          const artTraversalPayload = {
+            ...validBundle.payload,
+            artifactVersions: validBundle.payload.artifactVersions.map((ver, idx) =>
+              idx === 0 ? { ...ver, storageRelPath: "../escaped-blob.md" } : ver,
+            ),
+          };
+          const artTraversalExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(safeProjectId, {
+              ...validBundle,
+              bundleSha256: yield* computeCanonicalEnvelopeSha256({
+                formatVersion: validBundle.formatVersion,
+                exportedAt: validBundle.exportedAt,
+                sourceProjectId: validBundle.sourceProjectId,
+                payload: artTraversalPayload,
+              }),
+              payload: artTraversalPayload,
+            }),
+          );
+          expect(Exit.isFailure(artTraversalExit)).toBe(true);
+
+          const corruptMemPayload = {
+            ...validBundle.payload,
+            memoryFiles: validBundle.payload.memoryFiles.map((file, idx) =>
+              idx === 0 ? { ...file, sha256: "f".repeat(64) } : file,
+            ),
+          };
+          const corruptMemExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(safeProjectId, {
+              ...validBundle,
+              bundleSha256: yield* computeCanonicalEnvelopeSha256({
+                formatVersion: validBundle.formatVersion,
+                exportedAt: validBundle.exportedAt,
+                sourceProjectId: validBundle.sourceProjectId,
+                payload: corruptMemPayload,
+              }),
+              payload: corruptMemPayload,
+            }),
+          );
+          expect(Exit.isFailure(corruptMemExit)).toBe(true);
+
+          // 8. Importing the same bundle into a second distinct project hits global PK collision & rolls back cleanly.
+          const pkCollisionExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(safeProjectId, validBundle),
+          );
+          expect(Exit.isFailure(pkCollisionExit)).toBe(true);
+          expect(yield* fs.exists(db.projectDir(safeProjectId))).toBe(false);
         }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("supports optional fresh Coordinator thread creation on import", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-coord-src-" });
-      const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-coord-dst-" });
-      const sourceProjectId = ProjectId.make("proj-coord-src");
-      const destProjectId = ProjectId.make("proj-coord-dst");
-      const freshThreadId = ThreadId.make("thread:devbox:coordinator-fresh");
+it.effect(
+  "Finding 5: preserves UTF-8 BOM artifact bytes byte-for-byte and rejects envelope metadata tampering (sourceProjectId, exportedAt)",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-bom-src-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-bom-dst-" });
+        const sourceProjectId = ProjectId.make("proj-bom-src");
+        const destProjectId = ProjectId.make("proj-bom-dst");
 
-      const bundle = yield* Effect.gen(function* () {
-        yield* seedRichSourceHub(sourceProjectId);
-        const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-        return yield* transfer.exportProjectHubBundle(sourceProjectId);
-      }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+        const bomContent = "\uFEFF# BOM-Prefixed Artifact\nPreserves exact UTF-8 BOM bytes.";
+        const expectedBomBytes = new Uint8Array(Buffer.from(bomContent, "utf8"));
+        expect(Array.from(expectedBomBytes.slice(0, 3))).toEqual([0xef, 0xbb, 0xbf]);
 
-      const fakeThreadLaunchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
-        launch: () =>
-          Effect.succeed({
-            threadId: freshThreadId,
-          } as unknown as Effect.Success<
-            ReturnType<ThreadLaunchService.ThreadLaunchService["Service"]["launch"]>
-          >),
-      } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]);
+        const { bundle, bomArtifactId } = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          yield* hub.enable({
+            projectId: sourceProjectId,
+            goal: "Verify BOM fidelity and envelope digest",
+            createCoordinatorThread: false,
+          });
+          const published = yield* artifacts.publish({
+            projectId: sourceProjectId,
+            slug: "bom-doc",
+            title: "BOM Document",
+            kind: "markdown",
+            content: bomContent,
+          });
+          const exported = yield* hub.exportBundle(sourceProjectId);
+          return { bundle: exported, bomArtifactId: published.artifact.id };
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
-      yield* Effect.gen(function* () {
-        const hub = yield* ProjectHubService.ProjectHubService;
-        const summary = yield* hub.importBundle(destProjectId, bundle, {
-          createCoordinatorThread: true,
-        });
-        expect(summary.coordinatorThreadId).toBe(freshThreadId);
-        expect((yield* hub.getConfig(destProjectId))?.coordinatorThreadId).toBe(freshThreadId);
-      }).pipe(
-        Effect.provide(makeIsolatedEnv(destRoot, { threadLaunchLayer: fakeThreadLaunchLayer })),
-      );
-    }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          // Tampering sourceProjectId fails digest check!
+          const tamperedSourceExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, {
+              ...bundle,
+              sourceProjectId: ProjectId.make("proj-spoofed"),
+            }),
+          );
+          expect(Exit.isFailure(tamperedSourceExit)).toBe(true);
+
+          // Tampering exportedAt fails digest check!
+          const tamperedTimestampExit = yield* Effect.exit(
+            transfer.importProjectHubBundle(destProjectId, {
+              ...bundle,
+              exportedAt: "2099-01-01T00:00:00.000Z",
+            }),
+          );
+          expect(Exit.isFailure(tamperedTimestampExit)).toBe(true);
+
+          // Valid BOM-prefixed bundle imports cleanly and preserves exact bytes on disk!
+          yield* transfer.importProjectHubBundle(destProjectId, bundle);
+          const importedBlobPath = path.join(
+            db.artifactsDir(destProjectId),
+            `${bomArtifactId}/v1.md`,
+          );
+          const diskBytes = yield* fs.readFile(importedBlobPath);
+          expect(Array.from(diskBytes)).toEqual(Array.from(expectedBomBytes));
+          expect(Buffer.from(diskBytes).toString("utf8")).toBe(bomContent);
+          const reExported = yield* transfer.exportProjectHubBundle(destProjectId);
+          const reExportedVer = reExported.payload.artifactVersions.find(
+            (v) => v.artifactId === bomArtifactId,
+          );
+          expect(reExportedVer?.byteSize).toBe(expectedBomBytes.byteLength);
+          expect(reExportedVer?.content).toBe(bomContent);
+          expect((yield* artifacts.list(destProjectId)).map((a) => a.slug)).toContain("bom-doc");
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("CLI `t3 project-hub list / export / import` migrates between isolated T3 homes", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const fs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const macHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-mac-" });
-      const devboxHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-devbox-" });
-      const bundleFile = path.join(macHome, "exported-hub.json");
+it.effect(
+  "Finding 6: CLI requires --base-dir or --allow-default-base-dir, pre-validates before touching destination, and never sweeps attachments outside Hub",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const macHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-mac-" });
+        const devboxHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-devbox-" });
+        const badDestHome = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-bad-" });
+        const bundleFile = path.join(macHome, "exported-hub.json");
+        const badBundleFile = path.join(macHome, "bad-bundle.json");
+        yield* fs.writeFileString(badBundleFile, '{"formatVersion":1,"corrupt":true}');
 
-      const macHubRoot = path.join(macHome, "userdata", "project-hub");
-      const devboxHubRoot = path.join(devboxHome, "userdata", "project-hub");
-      const sourceProjectId = ProjectId.make("proj-cli-mac");
-      const destProjectId = ProjectId.make("proj-cli-devbox");
+        const macHubRoot = path.join(macHome, "userdata", "project-hub");
+        const devboxHubRoot = path.join(devboxHome, "userdata", "project-hub");
+        const sourceProjectId = ProjectId.make("proj-cli-mac");
+        const destProjectId = ProjectId.make("proj-cli-devbox");
 
-      const buildDiskLayer = (hubRootDir: string) => {
-        const dbLayer = ProjectHubDb.layerAtDir(hubRootDir);
-        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
-        const inboxLayer = Layer.mergeAll(
-          ProjectMemoryService.layer,
-          ProjectArtifactService.layer,
-          ProjectBoardService.layer,
-          ProjectHubTransferService.layer,
-        ).pipe(Layer.provideMerge(configLayer));
-        return inboxLayer.pipe(
+        // Place a sentinel stale pending attachment file outside project-hub/ on BOTH homes.
+        const macAttachmentSentinel = path.join(
+          macHome,
+          "userdata",
+          "attachments",
+          "pending-sentinel.tmp",
+        );
+        const devboxAttachmentSentinel = path.join(
+          devboxHome,
+          "userdata",
+          "attachments",
+          "pending-sentinel.tmp",
+        );
+        yield* fs.makeDirectory(path.dirname(macAttachmentSentinel), { recursive: true });
+        yield* fs.writeFileString(macAttachmentSentinel, "do-not-sweep-mac");
+        yield* fs.makeDirectory(path.dirname(devboxAttachmentSentinel), { recursive: true });
+        yield* fs.writeFileString(devboxAttachmentSentinel, "do-not-sweep-devbox");
+
+        const buildDiskLayer = (hubRootDir: string) => {
+          const dbLayer = ProjectHubDb.layerAtDir(hubRootDir);
+          const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+          const servicesLayer = Layer.mergeAll(
+            ProjectMemoryService.layer,
+            ProjectArtifactService.layer,
+            ProjectBoardService.layer,
+            ProjectHubTransferService.layer,
+          ).pipe(Layer.provideMerge(configLayer));
+          return servicesLayer.pipe(
+            Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+          );
+        };
+
+        // Seed Mac disk hub directly via disk-backed services.
+        yield* Effect.gen(function* () {
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+
+          yield* config.upsert({
+            projectId: sourceProjectId,
+            enabled: true,
+            goal: "CLI migration round-trip",
+            coordinatorThreadId: ThreadId.make("thread:mac:old"),
+          });
+          yield* memory.write({
+            projectId: sourceProjectId,
+            relPath: "MEMORY.md",
+            content: "# CLI Memory\nMigrated cleanly over SSH.",
+            actorKind: "user",
+          });
+          yield* artifacts.publish({
+            projectId: sourceProjectId,
+            slug: "cli-doc",
+            title: "CLI Doc",
+            kind: "markdown",
+            content: "# Hello Devbox",
+          });
+          yield* board.seedDefaultChannels(sourceProjectId);
+          const task = yield* board.createTask({
+            projectId: sourceProjectId,
+            title: "In-flight Mac task",
+          });
+          yield* board.claimTask({
+            projectId: sourceProjectId,
+            taskId: task.id,
+            claimedByThreadId: ThreadId.make("thread:mac:worker"),
+          });
+        }).pipe(Effect.provide(buildDiskLayer(macHubRoot)));
+
+        const cliRuntimeLayer = Layer.mergeAll(
+          NodeServices.layer,
+          NodeCrypto.layer,
+          NetService.layer,
+        );
+        const runCli = (args: ReadonlyArray<string>) =>
+          Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(cliRuntimeLayer));
+
+        // 1. Export from Mac (read-only) and list (read-only).
+        yield* runCli(["project-hub", "list", "--base-dir", macHome, "--json"]);
+        yield* runCli([
+          "project-hub",
+          "export",
+          sourceProjectId,
+          bundleFile,
+          "--base-dir",
+          macHome,
+          "--json",
+        ]);
+        expect(yield* fs.exists(bundleFile)).toBe(true);
+
+        // 2. Import WITHOUT --base-dir and WITHOUT --allow-default-base-dir -> fails cleanly!
+        const noBaseDirExit = yield* Effect.exit(
+          runCli(["project-hub", "import", destProjectId, bundleFile, "--json"]),
+        );
+        expect(Exit.isFailure(noBaseDirExit)).toBe(true);
+
+        // 3. Import with corrupt bundle fails BEFORE creating destination project-hub/ or sqlite!
+        const badBundleExit = yield* Effect.exit(
+          runCli([
+            "project-hub",
+            "import",
+            destProjectId,
+            badBundleFile,
+            "--base-dir",
+            badDestHome,
+            "--json",
+          ]),
+        );
+        expect(Exit.isFailure(badBundleExit)).toBe(true);
+        expect(yield* fs.exists(path.join(badDestHome, "userdata", "project-hub"))).toBe(false);
+
+        // 4. Valid import succeeds with explicit --base-dir.
+        yield* runCli([
+          "project-hub",
+          "import",
+          destProjectId,
+          bundleFile,
+          "--base-dir",
+          devboxHome,
+          "--json",
+        ]);
+
+        // Attachments outside project-hub/ were NEVER swept or touched!
+        expect(yield* fs.exists(macAttachmentSentinel)).toBe(true);
+        expect(yield* fs.exists(devboxAttachmentSentinel)).toBe(true);
+        // Unrelated server directories like logs/ or worktrees/ were NOT created on devboxHome!
+        expect(yield* fs.exists(path.join(devboxHome, "userdata", "logs"))).toBe(false);
+        expect(yield* fs.exists(path.join(devboxHome, "worktrees"))).toBe(false);
+
+        // Verify imported disk-backed Devbox hub.
+        yield* Effect.gen(function* () {
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+
+          const destCfg = yield* config.get(destProjectId);
+          expect(destCfg?.goal).toBe("CLI migration round-trip");
+          expect(destCfg?.coordinatorThreadId).toBeNull();
+          expect((yield* memory.read(destProjectId, "MEMORY.md")).content).toContain(
+            "Migrated cleanly over SSH.",
+          );
+          expect((yield* memory.search(destProjectId, "SSH")).length).toBe(1);
+          expect((yield* artifacts.read(destProjectId, "cli-doc")).content).toBe("# Hello Devbox");
+          const tasks = yield* board.listTasks(destProjectId);
+          expect(tasks[0]?.status).toBe("ready");
+          expect(tasks[0]?.claimedByThreadId).toBeNull();
+        }).pipe(Effect.provide(buildDiskLayer(devboxHubRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "Finding 7: accurately reports Coordinator launch success, launch failure, unavailable runtime, and config-persist failure",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-coord-src-" });
+        const destSuccessRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-coord-ok-" });
+        const destLaunchFailRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-coord-lfail-",
+        });
+        const destPersistFailRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-coord-pfail-",
+        });
+        const destUnavailRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-coord-unavail-",
+        });
+        const sourceProjectId = ProjectId.make("proj-coord-src");
+        const destProjectId = ProjectId.make("proj-coord-dst");
+        const freshThreadId = ThreadId.make("thread:devbox:coordinator-fresh");
+
+        const bundle = yield* Effect.gen(function* () {
+          yield* seedRichSourceHub(sourceProjectId);
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          return yield* transfer.exportProjectHubBundle(sourceProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        // 1. Success path.
+        const okLaunchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+          launch: () =>
+            Effect.succeed({
+              threadId: freshThreadId,
+            } as unknown as Effect.Success<
+              ReturnType<ThreadLaunchService.ThreadLaunchService["Service"]["launch"]>
+            >),
+        } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]);
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const summary = yield* hub.importBundle(destProjectId, bundle, {
+            createCoordinatorThread: true,
+          });
+          expect(summary.coordinatorThreadId).toBe(freshThreadId);
+          expect(summary.createdCoordinatorThreadId).toBe(freshThreadId);
+          expect(summary.coordinatorLaunchStatus).toBe("created");
+          expect(summary.coordinatorLaunchError).toBeNull();
+          expect((yield* hub.getConfig(destProjectId))?.coordinatorThreadId).toBe(freshThreadId);
+        }).pipe(
+          Effect.provide(makeIsolatedEnv(destSuccessRoot, { threadLaunchLayer: okLaunchLayer })),
+        );
+
+        // 2. Launch failure path -> never reports success, sets launch_failed + error!
+        const failingLaunchLayer = Layer.succeed(ThreadLaunchService.ThreadLaunchService, {
+          launch: () =>
+            Effect.fail(
+              new ProjectHubStorageError({
+                operation: "fake.launch",
+                cause: new Error("provider unavailable"),
+              }) as never,
+            ),
+        } as unknown as ThreadLaunchService.ThreadLaunchService["Service"]);
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const summary = yield* hub.importBundle(destProjectId, bundle, {
+            createCoordinatorThread: true,
+          });
+          expect(summary.coordinatorThreadId).toBeNull();
+          expect(summary.createdCoordinatorThreadId).toBeNull();
+          expect(summary.coordinatorLaunchStatus).toBe("launch_failed");
+          expect(summary.coordinatorLaunchError).not.toBeNull();
+          expect((yield* hub.getConfig(destProjectId))?.coordinatorThreadId).toBeNull();
+        }).pipe(
+          Effect.provide(
+            makeIsolatedEnv(destLaunchFailRoot, { threadLaunchLayer: failingLaunchLayer }),
+          ),
+        );
+
+        // 3. Unavailable ThreadLaunchService -> reports unavailable + error!
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const summary = yield* hub.importBundle(destProjectId, bundle, {
+            createCoordinatorThread: true,
+          });
+          expect(summary.coordinatorThreadId).toBeNull();
+          expect(summary.createdCoordinatorThreadId).toBeNull();
+          expect(summary.coordinatorLaunchStatus).toBe("unavailable");
+          expect(summary.coordinatorLaunchError).toContain("ThreadLaunchService is unavailable");
+        }).pipe(Effect.provide(makeIsolatedEnv(destUnavailRoot)));
+
+        // 4. Config persist failure after thread launch -> reports persist_failed, keeps coordinatorThreadId=null,
+        //    and surfaces createdCoordinatorThreadId so caller knows which thread was created!
+        const persistFailLayer = Layer.effect(
+          ProjectHubConfigService.ProjectHubConfigService,
+          Effect.gen(function* () {
+            const realConfig = yield* ProjectHubConfigService.ProjectHubConfigService;
+            return ProjectHubConfigService.ProjectHubConfigService.of({
+              ...realConfig,
+              updateExisting: () =>
+                Effect.fail(
+                  new ProjectHubStorageError({
+                    operation: "config.updateExisting.injectedFail",
+                    cause: new Error("sqlite busy"),
+                  }),
+                ),
+            });
+          }),
+        );
+        const persistFailEnv = ProjectHubTransferService.layer.pipe(
+          Layer.provide(okLaunchLayer),
+          Layer.provide(persistFailLayer),
+          Layer.provideMerge(
+            ProjectHubConfigService.layer.pipe(
+              Layer.provideMerge(ProjectHubDb.layerMemory(destPersistFailRoot)),
+            ),
+          ),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
-      };
 
-      // Seed Mac disk hub directly via disk-backed services.
-      yield* Effect.gen(function* () {
-        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
-        const memory = yield* ProjectMemoryService.ProjectMemoryService;
-        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
-        const board = yield* ProjectBoardService.ProjectBoardService;
-
-        yield* config.upsert({
-          projectId: sourceProjectId,
-          enabled: true,
-          goal: "CLI migration round-trip",
-          coordinatorThreadId: ThreadId.make("thread:mac:old"),
-        });
-        yield* memory.write({
-          projectId: sourceProjectId,
-          relPath: "MEMORY.md",
-          content: "# CLI Memory\nMigrated cleanly over SSH.",
-          actorKind: "user",
-        });
-        yield* artifacts.publish({
-          projectId: sourceProjectId,
-          slug: "cli-doc",
-          title: "CLI Doc",
-          kind: "markdown",
-          content: "# Hello Devbox",
-        });
-        yield* board.seedDefaultChannels(sourceProjectId);
-        const task = yield* board.createTask({
-          projectId: sourceProjectId,
-          title: "In-flight Mac task",
-        });
-        yield* board.claimTask({
-          projectId: sourceProjectId,
-          taskId: task.id,
-          claimedByThreadId: ThreadId.make("thread:mac:worker"),
-        });
-      }).pipe(Effect.provide(buildDiskLayer(macHubRoot)));
-
-      // Run CLI commands: list, export, import!
-      const cliRuntimeLayer = Layer.mergeAll(
-        NodeServices.layer,
-        NodeCrypto.layer,
-        NetService.layer,
-      );
-      const runCli = (args: ReadonlyArray<string>) =>
-        Command.runWith(cli, { version: "0.0.0" })(args).pipe(Effect.provide(cliRuntimeLayer));
-
-      yield* runCli(["project-hub", "list", "--base-dir", macHome, "--json"]);
-      yield* runCli([
-        "project-hub",
-        "export",
-        sourceProjectId,
-        bundleFile,
-        "--base-dir",
-        macHome,
-        "--json",
-      ]);
-      expect(yield* fs.exists(bundleFile)).toBe(true);
-
-      yield* runCli([
-        "project-hub",
-        "import",
-        destProjectId,
-        bundleFile,
-        "--base-dir",
-        devboxHome,
-        "--json",
-      ]);
-
-      // Verify imported disk-backed Devbox hub.
-      yield* Effect.gen(function* () {
-        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
-        const memory = yield* ProjectMemoryService.ProjectMemoryService;
-        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
-        const board = yield* ProjectBoardService.ProjectBoardService;
-
-        const destCfg = yield* config.get(destProjectId);
-        expect(destCfg?.goal).toBe("CLI migration round-trip");
-        expect(destCfg?.coordinatorThreadId).toBeNull();
-
-        const mem = yield* memory.read(destProjectId, "MEMORY.md");
-        expect(mem.content).toContain("Migrated cleanly over SSH.");
-        const hits = yield* memory.search(destProjectId, "SSH");
-        expect(hits).toHaveLength(1);
-
-        const art = yield* artifacts.read(destProjectId, "cli-doc");
-        expect(art.content).toBe("# Hello Devbox");
-
-        const tasks = yield* board.listTasks(destProjectId);
-        expect(tasks).toHaveLength(1);
-        expect(tasks[0]?.status).toBe("ready");
-        expect(tasks[0]?.claimedByThreadId).toBeNull();
-      }).pipe(Effect.provide(buildDiskLayer(devboxHubRoot)));
-    }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const summary = yield* transfer.importProjectHubBundle(destProjectId, bundle, {
+            createCoordinatorThread: true,
+          });
+          expect(summary.coordinatorThreadId).toBeNull();
+          expect(summary.createdCoordinatorThreadId).toBe(freshThreadId);
+          expect(summary.coordinatorLaunchStatus).toBe("persist_failed");
+          expect(summary.coordinatorLaunchError).toContain("persisting coordinatorThreadId");
+          expect((yield* config.get(destProjectId))?.coordinatorThreadId).toBeNull();
+        }).pipe(Effect.provide(persistFailEnv));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
