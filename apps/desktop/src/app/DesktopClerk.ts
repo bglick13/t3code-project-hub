@@ -170,9 +170,13 @@ export const make = Effect.gen(function* () {
       const context = yield* Effect.context<ElectronWindow.ElectronWindow>();
       const runPromise = Effect.runPromiseWith(context);
 
+      const activeUrlScheme =
+        environment.personalOverlayUrlScheme && Option.isSome(environment.personalOverlayUrlScheme)
+          ? environment.personalOverlayUrlScheme.value
+          : undefined;
       const startProviderAuthHandoff = (value: string | undefined) => {
         if (!value) return false;
-        const request = readCodexAuthHandoff(value, environment.isDevelopment);
+        const request = readCodexAuthHandoff(value, environment.isDevelopment, activeUrlScheme);
         if (!request) return false;
         void runPromise(
           Effect.gen(function* () {

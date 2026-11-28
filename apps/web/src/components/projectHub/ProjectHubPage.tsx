@@ -262,7 +262,7 @@ function InspectedWorkerHeader({
   );
 }
 
-export function ProjectHubSplitWorkspace({
+function ProjectHubSplitWorkspace({
   environmentId,
   projectId,
   projectName,
@@ -292,23 +292,21 @@ export function ProjectHubSplitWorkspace({
     reportFailure: false,
   });
 
-  const tabNavigationKey =
-    requestedTab !== undefined ? `${requestedTab}:${navigationKey}` : undefined;
-  const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string | undefined>(
-    tabNavigationKey,
-  );
+  const resolvedTab: ProjectHubTab = requestedTab ?? "threads";
+  const tabNavigationKey = `${requestedTab ?? ""}:${navigationKey}`;
+  const [syncedTabNavigationKey, setSyncedTabNavigationKey] = useState<string>(tabNavigationKey);
   const nextFocusSeq = focusRequest?.seq ?? 0;
   const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
-  const [activeTab, setActiveTab] = useState<ProjectHubTab>(requestedTab ?? "threads");
+  const [activeTab, setActiveTab] = useState<ProjectHubTab>(resolvedTab);
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
     requestedTab ? "workspace" : "coordinator",
   );
   const [inspectedThreadId, setInspectedThreadId] = useState<ThreadId | null>(null);
   if (syncedTabNavigationKey !== tabNavigationKey) {
     setSyncedTabNavigationKey(tabNavigationKey);
+    setActiveTab(resolvedTab);
+    setInspectedThreadId(null);
     if (requestedTab !== undefined) {
-      setActiveTab(requestedTab);
-      setInspectedThreadId(null);
       setMobilePane("workspace");
     }
   }
