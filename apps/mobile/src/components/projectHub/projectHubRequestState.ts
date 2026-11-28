@@ -180,7 +180,19 @@ export async function resolveBoardPostById(input: {
     return { status: "found", post: inSnapshot, channelPosts: null };
   }
 
-  const directPosts = await input.listPosts({ postId: input.postId, limit: 1 });
+  const safeListPosts = async (query: {
+    readonly postId?: string;
+    readonly channelId?: string;
+    readonly limit: number;
+  }): Promise<ReadonlyArray<ProjectBoardPost> | null> => {
+    try {
+      return await input.listPosts(query);
+    } catch {
+      return null;
+    }
+  };
+
+  const directPosts = await safeListPosts({ postId: input.postId, limit: 1 });
   if (directPosts !== null) {
     const directMatch = directPosts.find((post) => post.id === input.postId) ?? null;
     if (directMatch !== null) {
@@ -195,8 +207,9 @@ export async function resolveBoardPostById(input: {
 
   const limit = input.limit ?? PROJECT_HUB_BOARD_HISTORY_LIMIT;
   let anyFallbackSucceeded = false;
+  let hadChannelScanError = false;
 
-  const projectPosts = await input.listPosts({ limit });
+  const projectPosts = await safeListPosts({ limit });
   if (projectPosts !== null) {
     anyFallbackSucceeded = true;
     const inProject = projectPosts.find((post) => post.id === input.postId) ?? null;
@@ -210,8 +223,11 @@ export async function resolveBoardPostById(input: {
   }
 
   for (const channelId of input.channelIds) {
-    const posts = await input.listPosts({ channelId, limit });
-    if (posts === null) continue;
+    const posts = await safeListPosts({ channelId, limit });
+    if (posts === null) {
+      hadChannelScanError = true;
+      continue;
+    }
     anyFallbackSucceeded = true;
     const match = posts.find((post) => post.id === input.postId) ?? null;
     if (match !== null) {
@@ -219,7 +235,7 @@ export async function resolveBoardPostById(input: {
     }
   }
 
-  if (anyFallbackSucceeded) {
+  if (anyFallbackSucceeded && !hadChannelScanError) {
     return { status: "not_found", post: null, channelPosts: null };
   }
   return { status: "error", post: null, channelPosts: null };

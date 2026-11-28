@@ -1,4 +1,4 @@
-import { ThreadId } from "@t3tools/contracts";
+import { ProjectId, ThreadId, type ProjectBoardPost } from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -11,6 +11,7 @@ import {
   createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   deriveProjectHubDuoLayout,
+  dismissBoardPostNotice,
   openArtifactInHub,
   resolveActiveProjectHubThreadId,
   retryBoardPostResolution,
@@ -21,6 +22,24 @@ import {
   selectHubThread,
   toggleBoardTaskFocus,
 } from "./projectHubLayout";
+
+function makeBoardPost(
+  overrides: Partial<ProjectBoardPost> & { readonly id: string; readonly channelId: string },
+): ProjectBoardPost {
+  return {
+    projectId: ProjectId.make("project-1"),
+    taskId: null,
+    authorKind: "user",
+    authorThreadId: null,
+    authorLabel: "User",
+    kind: "note",
+    body: "Archived deep-linked post",
+    artifactIds: [],
+    mentions: [],
+    createdAt: "2026-01-15T10:00:00.000Z",
+    ...overrides,
+  };
+}
 
 describe("deriveProjectHubDuoLayout", () => {
   it("uses compact single-pane mode on folded phones", () => {
@@ -462,6 +481,9 @@ describe("ProjectHubViewState and deep-link transitions", () => {
   });
 
   it("clears highlight and pending deep-link resolution when switching to All, another channel, or task filters", () => {
+    const resolvedPost = makeBoardPost({ id: "post-99", channelId: "chan-decisions" });
+    const inflightPost = makeBoardPost({ id: "post-inflight", channelId: "chan-decisions" });
+
     // 1. postId-only deep link arms pendingPostResolutionId and auto-selects the resolved channel once.
     let boardState = createInitialProjectHubBoardState({ postId: "post-99" });
     expect(boardState).toMatchObject({
@@ -469,27 +491,39 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       focusedTaskId: null,
       highlightedPostId: "post-99",
       pendingPostResolutionId: "post-99",
+      pinnedPost: null,
+      postLookupNotice: null,
     });
 
-    boardState = completeBoardPostResolution(boardState, "post-99", "chan-decisions");
+    boardState = completeBoardPostResolution(boardState, "post-99", {
+      status: "found",
+      post: resolvedPost,
+    });
     expect(boardState).toMatchObject({
       selectedChannelId: "chan-decisions",
       highlightedPostId: "post-99",
       pendingPostResolutionId: null,
+      pinnedPost: resolvedPost,
+      postLookupNotice: null,
     });
 
-    // 2. Tapping "All" clears highlightedPostId and pendingPostResolutionId so the linked channel
-    // is never re-opened.
+    // 2. Tapping "All" clears highlightedPostId, pendingPostResolutionId, pinnedPost, and notice
+    // so the linked channel is never re-opened.
     const allChannelState = selectBoardChannel(boardState, null);
     expect(allChannelState).toMatchObject({
       selectedChannelId: null,
       focusedTaskId: null,
       highlightedPostId: null,
       pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
     });
-    expect(completeBoardPostResolution(allChannelState, "post-99", "chan-decisions")).toEqual(
-      allChannelState,
-    );
+    expect(
+      completeBoardPostResolution(allChannelState, "post-99", {
+        status: "found",
+        post: resolvedPost,
+      }),
+    ).toEqual(allChannelState);
 
     // 3. Switching to another channel or toggling/clearing a task filter also clears highlight & pending target.
     const switchedChannelState = selectBoardChannel(boardState, "chan-reviews");
@@ -498,6 +532,8 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       focusedTaskId: null,
       highlightedPostId: null,
       pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
     });
 
     const focusedTaskState = toggleBoardTaskFocus(boardState, "task-7");
@@ -505,38 +541,168 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       focusedTaskId: "task-7",
       highlightedPostId: null,
       pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
     });
 
     const clearedTaskState = clearBoardTaskFocus({
       ...focusedTaskState,
       highlightedPostId: "post-104",
       pendingPostResolutionId: "post-104",
+      pinnedPost: resolvedPost,
+      postLookupNotice: "error",
     });
     expect(clearedTaskState).toMatchObject({
       focusedTaskId: null,
       highlightedPostId: null,
       pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
     });
 
     // 4. Tapping "All" while resolution is still in flight cancels it so a late completion is ignored.
     const pendingState = createInitialProjectHubBoardState({ postId: "post-inflight" });
     const navigatedAway = selectBoardChannel(pendingState, null);
     expect(navigatedAway.pendingPostResolutionId).toBeNull();
-    expect(completeBoardPostResolution(navigatedAway, "post-inflight", "chan-decisions")).toEqual(
-      navigatedAway,
-    );
+    expect(
+      completeBoardPostResolution(navigatedAway, "post-inflight", {
+        status: "found",
+        post: inflightPost,
+      }),
+    ).toEqual(navigatedAway);
 
-    // 5. Retry re-arms pending resolution for an error notice; clearBoardHighlight dismisses it.
-    const erroredState = completeBoardPostResolution(pendingState, "post-inflight", null);
+    // 5. Retry re-arms pending resolution and clears the error notice; clearBoardHighlight dismisses it.
+    const erroredState = completeBoardPostResolution(pendingState, "post-inflight", {
+      status: "error",
+    });
     expect(erroredState).toMatchObject({
       highlightedPostId: "post-inflight",
       pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: "error",
     });
     const retriedState = retryBoardPostResolution(erroredState);
-    expect(retriedState.pendingPostResolutionId).toBe("post-inflight");
+    expect(retriedState).toMatchObject({
+      pendingPostResolutionId: "post-inflight",
+      pinnedPost: null,
+      postLookupNotice: null,
+    });
     expect(clearBoardHighlight(retriedState)).toMatchObject({
       highlightedPostId: null,
       pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
+    });
+  });
+
+  it("retains pinnedPost and postLookupNotice inside lifted boardState across Board -> Overview -> Board tab switches and clears them cleanly", () => {
+    const ancientPost = makeBoardPost({
+      id: "post-older-than-500",
+      channelId: "chan-decisions",
+    });
+
+    // 1. Found historical post persists inside ProjectHubBoardState after Board -> Overview -> Board.
+    let viewState = createInitialProjectHubViewState({
+      deepLink: { postId: "post-older-than-500" },
+    });
+    let boardState = createInitialProjectHubBoardState({ postId: "post-older-than-500" });
+    boardState = completeBoardPostResolution(boardState, "post-older-than-500", {
+      status: "found",
+      post: ancientPost,
+    });
+
+    viewState = selectHubTab(viewState, "overview");
+    expect(viewState.activeTab).toBe("overview");
+    viewState = selectHubTab(viewState, "board");
+    expect(viewState.activeTab).toBe("board");
+
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      highlightedPostId: "post-older-than-500",
+      pendingPostResolutionId: null,
+      pinnedPost: ancientPost,
+      postLookupNotice: null,
+    });
+
+    // dismissBoardPostNotice is a no-op when there is no lookup notice (preserves found pinnedPost).
+    expect(dismissBoardPostNotice(boardState)).toEqual(boardState);
+
+    // Clearing pinnedPost on "All", channel switch, or a new deep link.
+    expect(selectBoardChannel(boardState, null).pinnedPost).toBeNull();
+    expect(selectBoardChannel(boardState, "chan-reviews").pinnedPost).toBeNull();
+    const replacedByDeepLink = applyDeepLinkToBoardState(boardState, {
+      postId: "post-next",
+    });
+    expect(replacedByDeepLink).toMatchObject({
+      selectedChannelId: null,
+      highlightedPostId: "post-next",
+      pendingPostResolutionId: "post-next",
+      pinnedPost: null,
+      postLookupNotice: null,
+    });
+
+    // 2. Completed "not_found" notice survives Board -> Overview -> Board and clears on Dismiss,
+    // "All", channel switch, or a new deep link.
+    let notFoundState = createInitialProjectHubBoardState({ postId: "post-deleted" });
+    notFoundState = completeBoardPostResolution(notFoundState, "post-deleted", {
+      status: "not_found",
+    });
+    viewState = selectHubTab(viewState, "overview");
+    viewState = selectHubTab(viewState, "board");
+
+    expect(notFoundState).toMatchObject({
+      highlightedPostId: "post-deleted",
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: "not_found",
+    });
+    expect(dismissBoardPostNotice(notFoundState)).toMatchObject({
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
+    });
+    expect(selectBoardChannel(notFoundState, null)).toMatchObject({
+      selectedChannelId: null,
+      highlightedPostId: null,
+      postLookupNotice: null,
+    });
+    expect(selectBoardChannel(notFoundState, "chan-reviews")).toMatchObject({
+      selectedChannelId: "chan-reviews",
+      highlightedPostId: null,
+      postLookupNotice: null,
+    });
+    expect(applyDeepLinkToBoardState(notFoundState, { channelId: "chan-general" })).toMatchObject({
+      selectedChannelId: "chan-general",
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
+    });
+
+    // 3. Completed "error" notice survives Board -> Overview -> Board and clears on Retry or Dismiss.
+    let errorState = createInitialProjectHubBoardState({ postId: "post-transient" });
+    errorState = completeBoardPostResolution(errorState, "post-transient", { status: "error" });
+    viewState = selectHubTab(viewState, "overview");
+    viewState = selectHubTab(viewState, "board");
+
+    expect(errorState).toMatchObject({
+      highlightedPostId: "post-transient",
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: "error",
+    });
+    expect(retryBoardPostResolution(errorState)).toMatchObject({
+      highlightedPostId: "post-transient",
+      pendingPostResolutionId: "post-transient",
+      pinnedPost: null,
+      postLookupNotice: null,
+    });
+    expect(dismissBoardPostNotice(errorState)).toMatchObject({
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postLookupNotice: null,
     });
   });
 });
