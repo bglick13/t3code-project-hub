@@ -3717,6 +3717,81 @@ it.effect(
 
           expect(remoteSent).toEqual([{ env: remoteEnvId, threadId: sharedId }]);
           expect(localSent).toEqual([]);
+
+          // T-209 R4 Finding 2: Exhausting the pair budget for local (null, callerId) -> (null, sharedId)
+          // MUST NOT block a linked remote author (remoteEnvId, callerId) from calling notify_peer!
+          for (let i = 0; i < 6; i += 1) {
+            const post = yield* hub.board.post({
+              projectId,
+              authorKind: "worker",
+              authorThreadId: callerId,
+              authorLabel: "Local Exhausted Author",
+              body: `Local pair message ${i}`,
+              mentions: [],
+            });
+            const reserved = yield* hub.inbox.reservePeerDelivery({
+              projectId,
+              workerThreadId: sharedId,
+              targetEnvironmentId: null,
+              postId: post.id,
+              authorThreadId: callerId,
+              authorEnvironmentId: null,
+              enforceGuard: false,
+            });
+            expect(reserved.status).toBe("claimed");
+          }
+
+          // Local author (null, callerId) is now blocked at pair cap.
+          const [localBlocked] = yield* toolkit
+            .handle("project_board", {
+              action: "notify_peer",
+              projectId,
+              targetThreadId: sharedId,
+              targetEnvironmentId: hubEnvId,
+              body: "Should hit local pair cap",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, callerScope),
+            );
+          expect(localBlocked?.isFailure).toBe(true);
+
+          // Linked remote author sharing callerId on remoteEnvId has an independent budget and succeeds!
+          const linkedAuthorScope: McpInvocationContext.McpInvocationScope = {
+            environmentId: hubEnvId,
+            requestNamespace: "peer:remote-linked-author",
+            thread: undefined,
+            client: {
+              sessionId: "sess-remote-linked-author",
+              label: "T3 Code · Remote Linked Author",
+              access: "full-access",
+              linked: true,
+              peerEnvironmentId: remoteEnvId,
+              senderThread: {
+                environmentId: remoteEnvId,
+                threadId: callerId,
+                title: "Remote Author Sharing ThreadId",
+              },
+            },
+            capabilities: new Set(["orchestration"]),
+            issuedAt: 1,
+            projectHubEnabled: true,
+          };
+          const [remoteAuthorAllowed] = yield* toolkit
+            .handle("project_board", {
+              action: "notify_peer",
+              projectId,
+              targetThreadId: sharedId,
+              targetEnvironmentId: hubEnvId,
+              body: "Remote linked author with independent budget",
+            })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, linkedAuthorScope),
+            );
+          expect(remoteAuthorAllowed?.isFailure, JSON.stringify(remoteAuthorAllowed)).toBe(false);
         }).pipe(Effect.provide(env));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),

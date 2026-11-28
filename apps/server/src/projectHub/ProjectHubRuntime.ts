@@ -2348,8 +2348,24 @@ const make = Effect.gen(function* () {
 
   const enqueueCoordinatorMentionIfNeeded = Effect.fn(
     "ProjectHubRuntime.enqueueCoordinatorMentionIfNeeded",
-  )(function* (projectId: ProjectId, post: ProjectBoardPost) {
+  )(function* (
+    projectId: ProjectId,
+    post: ProjectBoardPost,
+    callerAuth?: {
+      readonly callerLimits?: PeerCallerLimits | null | undefined;
+      readonly enforceCallerLimits?: boolean | undefined;
+    },
+  ) {
     const priority = post.authorKind === "user" ? 10 : 35;
+    const dispatchModeLimit: DispatchModeLimit | undefined =
+      callerAuth?.callerLimits != null
+        ? {
+            maxRuntimeMode: callerAuth.callerLimits.runtimeMode,
+            maxInteractionMode: callerAuth.callerLimits.interactionMode,
+          }
+        : callerAuth?.enforceCallerLimits === true
+          ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
+          : undefined;
     const enqueued = yield* inboxService
       .enqueueIfUnseen({
         projectId,
@@ -2364,6 +2380,7 @@ const make = Effect.gen(function* () {
           taskId: post.taskId,
           authorLabel: post.authorLabel,
           body: post.body.slice(0, 800),
+          ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
         },
       })
       .pipe(
@@ -2732,6 +2749,10 @@ const make = Effect.gen(function* () {
               const coordResult = yield* enqueueCoordinatorMentionIfNeeded(
                 input.projectId,
                 input.post,
+                {
+                  callerLimits: input.callerLimits,
+                  enforceCallerLimits: input.enforceCallerLimits,
+                },
               );
               if (!coordResult.ok) {
                 fanoutIncomplete = true;
@@ -2828,11 +2849,15 @@ const make = Effect.gen(function* () {
     )(function* () {
       if (
         post.authorKind === "coordinator" ||
+        (post.authorKind === "user" && post.taskId !== null) ||
         !post.mentions.some((m) => m.toLowerCase() === "coordinator")
       ) {
         return true;
       }
-      const res = yield* enqueueCoordinatorMentionIfNeeded(marker.projectId, post);
+      const res = yield* enqueueCoordinatorMentionIfNeeded(marker.projectId, post, {
+        callerLimits: marker.callerLimits,
+        enforceCallerLimits: marker.enforceCallerLimits,
+      });
       if (res.priority !== null) {
         enqueuedPriority = res.priority;
       }
