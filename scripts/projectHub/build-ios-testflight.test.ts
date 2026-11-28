@@ -19,6 +19,7 @@ import {
   buildPersonalOverlayEnv,
   discoverIosXcodeWorkspace,
   formatBuildIosTestFlightHelp,
+  formatEasRemoteVersionWarning,
   formatExportOptionsPlist,
   formatOverlaySummary,
   formatPersonalEasSubmitConfig,
@@ -728,6 +729,44 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         const helpText = formatBuildIosTestFlightHelp();
         assert.include(helpText, "EAS remote build numbering");
         assert.include(helpText, "seeds an uninitialized remote counter");
+
+        // Remote counter warning MUST scope eas build:version:get/set to apps/mobile + personal
+        // overlay env vars and never print the upstream owner or EAS project ID.
+        const easLocalWarning = formatEasRemoteVersionWarning({
+          mode: "eas-local",
+          explicitBuildNumber: "202611281027",
+          identity,
+        });
+        assert.include(easLocalWarning, "from apps/mobile");
+        assert.include(easLocalWarning, "T3CODE_MOBILE_PERSONAL_OVERLAY=1");
+        assert.include(easLocalWarning, "T3CODE_MOBILE_IOS_BUNDLE_ID=com.example.projecthub");
+        assert.include(easLocalWarning, "T3CODE_MOBILE_APPLE_TEAM_ID=AB12CD34EF");
+        assert.include(easLocalWarning, "T3CODE_MOBILE_EXPO_OWNER=my-expo-handle");
+        assert.include(
+          easLocalWarning,
+          "T3CODE_MOBILE_EAS_PROJECT_ID=11111111-2222-3333-4444-555555555555",
+        );
+        assert.include(easLocalWarning, "eas build:version:get --platform ios");
+        assert.include(easLocalWarning, "eas build:version:set --platform ios");
+        assert.notInclude(easLocalWarning, "pingdotgg");
+        assert.notInclude(easLocalWarning, DEFAULT_EAS_PROJECT_ID);
+
+        const fallbackWarning = formatEasRemoteVersionWarning({
+          mode: "eas-cloud",
+          explicitBuildNumber: undefined,
+          identity: {
+            ...identity,
+            expoOwner: "pingdotgg",
+            easProjectId: DEFAULT_EAS_PROJECT_ID,
+          },
+        });
+        assert.include(fallbackWarning, "T3CODE_MOBILE_EXPO_OWNER=<your-expo-handle>");
+        assert.include(
+          fallbackWarning,
+          "T3CODE_MOBILE_EAS_PROJECT_ID=<your-personal-eas-project-uuid>",
+        );
+        assert.notInclude(fallbackWarning, "pingdotgg");
+        assert.notInclude(fallbackWarning, DEFAULT_EAS_PROJECT_ID);
       }),
   );
 
