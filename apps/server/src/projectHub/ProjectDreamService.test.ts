@@ -1,3 +1,7 @@
+// @effect-diagnostics-next-line nodeBuiltinImport:off - spies on NodeFSP.open to verify staged FileHandle close ordering.
+import type * as NodeFSP from "node:fs/promises";
+import * as NodeOS from "node:os";
+
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -23,7 +27,7 @@ import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
-import * as NodeOS from "node:os";
+import { vi } from "vite-plus/test";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
@@ -45,6 +49,20 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import { isoFromEpochMs, makeSha256Hasher, parseIsoEpochMs } from "./projectHubUtils.ts";
+
+const openObserver = vi.hoisted(() => ({
+  onOpen: undefined as ((openPath: string, handle: NodeFSP.FileHandle) => void) | undefined,
+}));
+
+vi.mock("node:fs/promises", async (importOriginal) => {
+  const actual = await importOriginal<typeof NodeFSP>();
+  const open: typeof actual.open = async (...args) => {
+    const handle = await actual.open(...args);
+    openObserver.onOpen?.(String(args[0]), handle);
+    return handle;
+  };
+  return { ...actual, open };
+});
 
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
@@ -4103,6 +4121,26 @@ it.effect(
         const attemptedReplacedRemoves: Array<string> = [];
         const attemptedEexistRemoves: Array<string> = [];
         let protectedEexistPath: string | null = null;
+        const fdLifecycleEvents: Array<string> = [];
+
+        openObserver.onOpen = (openPath, handle) => {
+          if (
+            armTempReplaceForFile !== null &&
+            path.basename(openPath).startsWith(`.${armTempReplaceForFile}.tmp-`)
+          ) {
+            fdLifecycleEvents.push("open");
+            const originalClose = handle.close.bind(handle);
+            handle.close = async () => {
+              fdLifecycleEvents.push("close");
+              return originalClose();
+            };
+          }
+        };
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            openObserver.onOpen = undefined;
+          }),
+        );
 
         const deterministicRandomLayer = Layer.effect(
           SecureRandom.SecureRandom,
@@ -4146,11 +4184,13 @@ it.effect(
                       replacedInfo.ino._tag === "Some" ? replacedInfo.ino.value : null;
                     replacedTempLstatCalls = 1;
                     replaceCount += 1;
+                    fdLifecycleEvents.push("lstat-pre-rename");
                     return replacedInfo;
                   });
                 }
                 if (replacedTempPath !== null && targetPath === replacedTempPath) {
                   replacedTempLstatCalls += 1;
+                  fdLifecycleEvents.push("lstat-cleanup");
                 }
                 return realFs.lstat(targetPath);
               },
@@ -4284,6 +4324,15 @@ it.effect(
           expect(replacedTempLstatCalls).toBeGreaterThanOrEqual(2);
           expect(attemptedReplacedRenames).toEqual([]);
           expect(attemptedReplacedRemoves).toEqual([]);
+          // Verify handle.close() ran strictly AFTER both pre-rename validation and guarded cleanup validation.
+          expect(fdLifecycleEvents[0]).toBe("open");
+          expect(fdLifecycleEvents.indexOf("lstat-pre-rename")).toBeGreaterThan(0);
+          expect(fdLifecycleEvents.indexOf("lstat-cleanup")).toBeGreaterThan(
+            fdLifecycleEvents.indexOf("lstat-pre-rename"),
+          );
+          expect(fdLifecycleEvents.indexOf("close")).toBeGreaterThan(
+            fdLifecycleEvents.indexOf("lstat-cleanup"),
+          );
           expect(replacedTempPath).not.toBeNull();
           expect(yield* nodeFs.readFileString(replacedTempPath!)).toBe(replacementSentinel);
           const postReplaceInfo = yield* nodeFs.lstat(replacedTempPath!);
@@ -4558,6 +4607,396 @@ it.effect(
             ),
           ).toBe(importedTopic.content);
         }).pipe(Effect.provide(buildTargetStack()));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-10 Finding #1: case-insensitive temp/staging classification skips files and directories before type branching and uses empty-dir-only rmdir",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r10-case-dir-",
+        });
+        const projectId = ProjectId.make("proj-r10-case-dir");
+
+        const queuedUuids: Array<string> = [];
+        const attemptedProtectedRemoves: Array<string> = [];
+        const protectedPaths = new Set<string>();
+        let racyEmptyDirPath: string | null = null;
+        let injectedLateFile = false;
+
+        const deterministicRandomLayer = Layer.effect(
+          SecureRandom.SecureRandom,
+          Effect.gen(function* () {
+            const realRandom = yield* SecureRandom.SecureRandom;
+            return {
+              ...realRandom,
+              uuidV4: () => {
+                const next = queuedUuids.shift();
+                return next !== undefined ? Effect.succeed(next) : realRandom.uuidV4();
+              },
+            };
+          }),
+        ).pipe(Layer.provide(NodeCrypto.layer));
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              readDirectory: (targetPath: string) =>
+                Effect.gen(function* () {
+                  const entries = yield* realFs.readDirectory(targetPath);
+                  // Simulate a concurrent arrival inside an apparently empty directory right
+                  // after readDirectory returns [] and immediately before rmdir executes.
+                  if (
+                    racyEmptyDirPath !== null &&
+                    targetPath === racyEmptyDirPath &&
+                    entries.length === 0 &&
+                    !injectedLateFile
+                  ) {
+                    injectedLateFile = true;
+                    yield* realFs.writeFileString(
+                      path.join(targetPath, "late-arrival.md"),
+                      "# Appeared right before rmdir (MUST SURVIVE)\n",
+                    );
+                  }
+                  return entries;
+                }),
+              remove: (...args: Parameters<FileSystem.FileSystem["remove"]>) => {
+                const [targetPath] = args;
+                if (protectedPaths.has(targetPath.toLowerCase())) {
+                  attemptedProtectedRemoves.push(targetPath);
+                }
+                return realFs.remove(...args);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+          consolidate: () =>
+            Effect.succeed({
+              summary: "Update MEMORY.md then decisions.md",
+              updates: [
+                {
+                  relPath: "MEMORY.md",
+                  content: "# Dream updated MEMORY.md\n",
+                  summary: "Dream memory index",
+                  pinned: true,
+                },
+                {
+                  relPath: "decisions.md",
+                  content: "# Dream updated decisions.md\n",
+                  summary: "Dream decisions",
+                  pinned: false,
+                },
+              ],
+            }),
+        });
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(execLayer),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer, deterministicRandomLayer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const memoryRoot = db.memoryDir(projectId);
+          const memBefore = yield* memory.read(projectId, "MEMORY.md");
+          const decBefore = yield* memory.read(projectId, "decisions.md");
+
+          // Probe whether this volume is case-insensitive (e.g. macOS APFS/HFS+).
+          const probeLower = path.join(rootDir, ".case-probe");
+          const probeUpper = path.join(rootDir, ".CASE-PROBE");
+          yield* nodeFs.writeFileString(probeLower, "probe");
+          const isCaseInsensitiveFs = yield* nodeFs.exists(probeUpper);
+          yield* nodeFs.remove(probeLower, { force: true });
+
+          // 1. Pre-existing case-variant uppercase staging file rejected by O_EXCL during
+          //    triggerDream -> persists untouched across persistFailure -> reconcileProjectDisk!
+          const dreamRunUuid = "dddddddd-dddd-4ddd-8ddd-ddddddddddd1";
+          const firstWriteUuid = "eeeeeeee-eeee-4eee-8eee-eeeeeeeeeee1";
+          const collidingUuid = "ffffffff-ffff-4fff-8fff-fffffffffff1";
+          const upperTempPath = path.join(
+            memoryRoot,
+            `.DECISIONS.MD.TMP-${collidingUuid.toUpperCase()}`,
+          );
+          const lowerTempPath = path.join(memoryRoot, `.decisions.md.tmp-${collidingUuid}`);
+          const upperSentinel = "# Uppercase pre-existing EEXIST file (MUST SURVIVE)\n";
+          yield* nodeFs.writeFileString(upperTempPath, upperSentinel);
+          protectedPaths.add(upperTempPath.toLowerCase());
+          if (!isCaseInsensitiveFs) {
+            // On case-sensitive filesystems (e.g. Linux ext4), also seed the exact lowercase path
+            // so O_EXCL rejects the 2nd Dream write while both case variants remain protected.
+            yield* nodeFs.writeFileString(lowerTempPath, "# Lowercase EEXIST trigger\n");
+          }
+          queuedUuids.push(dreamRunUuid, firstWriteUuid, collidingUuid);
+
+          const failedDream = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+          expect(failedDream.status).toBe("failed");
+          expect(failedDream.revisions).toEqual([]);
+          expect(attemptedProtectedRemoves).toEqual([]);
+          expect(yield* nodeFs.readFileString(upperTempPath)).toBe(upperSentinel);
+          expect((yield* memory.read(projectId, "MEMORY.md")).content).toBe(memBefore.content);
+          expect((yield* memory.read(projectId, "decisions.md")).content).toBe(decBefore.content);
+
+          // Also verify other uppercase staging patterns (.TMP, .TMP., .RESTORE-) survive reconcileProjectDisk.
+          const upperDotTmp = path.join(memoryRoot, ".MEMORY.MD.TMP");
+          const upperDottedTmp = path.join(memoryRoot, ".MEMORY.MD.TMP.EXT");
+          const upperRestore = path.join(memoryRoot, ".MEMORY.MD.RESTORE-999");
+          yield* nodeFs.writeFileString(upperDotTmp, "# upper .TMP\n");
+          yield* nodeFs.writeFileString(upperDottedTmp, "# upper .TMP.\n");
+          yield* nodeFs.writeFileString(upperRestore, "# upper .RESTORE-\n");
+
+          // 2. Pre-existing empty directories at staging temp names (both root-level and nested
+          //    inside a non-authoritative parent directory) MUST survive reconcileProjectDisk,
+          //    while ordinary empty orphan directories are still removed.
+          const rootTempEmptyDir = path.join(memoryRoot, ".decisions.md.tmp-empty-dir");
+          const nestedParentDir = path.join(memoryRoot, "nested-holder");
+          const nestedUpperTempEmptyDir = path.join(nestedParentDir, ".NOTE.MD.TMP-EMPTY-DIR");
+          const nestedUpperRestoreEmptyDir = path.join(
+            nestedParentDir,
+            ".NOTE.MD.RESTORE-EMPTY-DIR",
+          );
+          const ordinaryEmptyOrphanDir = path.join(memoryRoot, "ordinary-empty-orphan");
+          yield* nodeFs.makeDirectory(rootTempEmptyDir, { recursive: true });
+          yield* nodeFs.makeDirectory(nestedUpperTempEmptyDir, { recursive: true });
+          yield* nodeFs.makeDirectory(nestedUpperRestoreEmptyDir, { recursive: true });
+          yield* nodeFs.makeDirectory(ordinaryEmptyOrphanDir, { recursive: true });
+
+          // 3. Concurrent arrival inside an empty orphan directory right before rmdir MUST NOT
+          //    be recursively wiped (NodeFSP.rmdir fails with ENOTEMPTY and preserves both).
+          const racyDir = path.join(memoryRoot, "racy-empty-dir");
+          yield* nodeFs.makeDirectory(racyDir, { recursive: true });
+          racyEmptyDirPath = racyDir;
+
+          yield* memory.reconcileProjectDisk(projectId);
+
+          expect(yield* nodeFs.readFileString(upperTempPath)).toBe(upperSentinel);
+          expect(yield* nodeFs.readFileString(upperDotTmp)).toBe("# upper .TMP\n");
+          expect(yield* nodeFs.readFileString(upperDottedTmp)).toBe("# upper .TMP.\n");
+          expect(yield* nodeFs.readFileString(upperRestore)).toBe("# upper .RESTORE-\n");
+          expect((yield* nodeFs.lstat(rootTempEmptyDir)).type).toBe("Directory");
+          expect((yield* nodeFs.lstat(nestedParentDir)).type).toBe("Directory");
+          expect((yield* nodeFs.lstat(nestedUpperTempEmptyDir)).type).toBe("Directory");
+          expect((yield* nodeFs.lstat(nestedUpperRestoreEmptyDir)).type).toBe("Directory");
+          expect(yield* nodeFs.exists(ordinaryEmptyOrphanDir)).toBe(false);
+          expect(injectedLateFile).toBe(true);
+          expect(yield* nodeFs.readFileString(path.join(racyDir, "late-arrival.md"))).toBe(
+            "# Appeared right before rmdir (MUST SURVIVE)\n",
+          );
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "Round-10 Finding #2: interrupting reconcileProjectDisk while repair rename is in flight waits for rename before closing staged FD, skips cleanup unlink, and holds writeMutex",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-r10-reconcile-interrupt-",
+        });
+        const projectId = ProjectId.make("proj-r10-reconcile-interrupt");
+
+        const renameStarted = yield* Deferred.make<void>();
+        const releaseRename = yield* Deferred.make<void>();
+        const mutexAcquired = yield* Deferred.make<void>();
+        const events: Array<string> = [];
+        let stagedTempPath: string | null = null;
+        let stagedHandleClosed = false;
+        let interceptRepair = false;
+        const attemptedTempRemoves: Array<string> = [];
+
+        openObserver.onOpen = (openPath, handle) => {
+          if (interceptRepair && path.basename(openPath).startsWith(".decisions.md.tmp-")) {
+            stagedTempPath = openPath;
+            events.push("open");
+            const originalClose = handle.close.bind(handle);
+            handle.close = async () => {
+              stagedHandleClosed = true;
+              events.push("close");
+              return originalClose();
+            };
+          }
+        };
+        yield* Effect.addFinalizer(() =>
+          Effect.sync(() => {
+            openObserver.onOpen = undefined;
+          }),
+        );
+
+        const faultFs = Layer.effect(
+          FileSystem.FileSystem,
+          Effect.gen(function* () {
+            const realFs = yield* FileSystem.FileSystem;
+            return {
+              ...realFs,
+              rename: (oldPath: string, newPath: string) => {
+                if (
+                  interceptRepair &&
+                  stagedTempPath !== null &&
+                  oldPath === stagedTempPath &&
+                  newPath.endsWith("decisions.md")
+                ) {
+                  return Effect.gen(function* () {
+                    events.push("rename:start");
+                    yield* Deferred.succeed(renameStarted, undefined);
+                    yield* Deferred.await(releaseRename);
+                    yield* realFs.rename(oldPath, newPath);
+                    events.push("rename:resolved");
+                  });
+                }
+                return realFs.rename(oldPath, newPath);
+              },
+              remove: (...args: Parameters<FileSystem.FileSystem["remove"]>) => {
+                const [targetPath] = args;
+                if (stagedTempPath !== null && targetPath === stagedTempPath) {
+                  attemptedTempRemoves.push(targetPath);
+                }
+                return realFs.remove(...args);
+              },
+            } satisfies FileSystem.FileSystem;
+          }),
+        );
+
+        const baseFs = Layer.mergeAll(
+          NodeServices.layer,
+          faultFs.pipe(Layer.provide(NodeServices.layer)),
+        );
+        const dbLayer = ProjectHubDb.layerAtDir(rootDir);
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
+        const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
+        const core = Layer.mergeAll(
+          ProjectMemoryService.layer,
+          ProjectArtifactService.layer,
+          ProjectBoardService.layer,
+          ProjectTimerService.layer,
+          ProjectOutboxService.layer,
+          ProjectHubTransferService.layer,
+        ).pipe(Layer.provideMerge(inboxLayer));
+        const dreamLayer = ProjectDreamService.layer.pipe(
+          Layer.provide(
+            Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+              consolidate: () => Effect.succeed({ summary: "noop", updates: [] }),
+            }),
+          ),
+          Layer.provideMerge(core),
+        );
+        const rotationLayer = ProjectCoordinatorRotationService.layer.pipe(
+          Layer.provide(
+            ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+          ),
+          Layer.provideMerge(dreamLayer),
+        );
+        const stack = ProjectHubService.layer.pipe(
+          Layer.provideMerge(rotationLayer),
+          Layer.provideMerge(Layer.mergeAll(baseFs, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          const committed = yield* memory.write({
+            projectId,
+            relPath: "decisions.md",
+            content: "# Committed Decisions Content\nAuthoritative SQLite revision.\n",
+            actorKind: "user",
+          });
+
+          // Corrupt decisions.md on disk so reconcileProjectDisk must stage + rename repair.
+          const decisionsPath = path.join(db.memoryDir(projectId), "decisions.md");
+          yield* nodeFs.writeFileString(decisionsPath, "# Corrupted on-disk copy\n");
+
+          interceptRepair = true;
+          const reconcileFiber = yield* Effect.forkChild(memory.reconcileProjectDisk(projectId));
+          yield* Deferred.await(renameStarted);
+
+          // Queue a concurrent write-lock waiter while repair rename is in flight.
+          const mutexWaiterFiber = yield* Effect.forkChild(
+            memory.withWriteLock(() =>
+              Effect.gen(function* () {
+                events.push("mutex:acquired");
+                yield* Deferred.succeed(mutexAcquired, undefined);
+              }),
+            ),
+          );
+
+          // Interrupt reconcileProjectDisk while rename is still pending.
+          const interruptFiber = yield* Effect.forkChild(Fiber.interrupt(reconcileFiber));
+
+          // Yield several turns: uninterruptible region MUST keep rename alive, FD open,
+          // cleanup unlink unexecuted, and writeMutex held!
+          for (let i = 0; i < 10; i++) {
+            yield* Effect.yieldNow;
+          }
+          expect(stagedHandleClosed).toBe(false);
+          expect(attemptedTempRemoves).toEqual([]);
+          expect(yield* Deferred.isDone(mutexAcquired)).toBe(false);
+          expect(events).toEqual(["open", "rename:start"]);
+
+          // Now resolve the in-flight rename callback and wait for shutdown + mutex handoff.
+          yield* Deferred.succeed(releaseRename, undefined);
+          yield* Fiber.join(interruptFiber);
+          const reconcileExit = yield* Fiber.await(reconcileFiber);
+          yield* Fiber.join(mutexWaiterFiber);
+
+          expect(Exit.isFailure(reconcileExit)).toBe(true);
+          if (Exit.isFailure(reconcileExit)) {
+            expect(Cause.hasInterrupts(reconcileExit.cause)).toBe(true);
+          }
+          expect(stagedHandleClosed).toBe(true);
+          expect(attemptedTempRemoves).toEqual([]);
+          expect(events).toEqual([
+            "open",
+            "rename:start",
+            "rename:resolved",
+            "close",
+            "mutex:acquired",
+          ]);
+          expect(yield* nodeFs.readFileString(decisionsPath)).toBe(committed.content);
+        }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
