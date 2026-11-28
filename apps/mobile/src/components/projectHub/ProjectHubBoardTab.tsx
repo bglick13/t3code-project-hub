@@ -47,6 +47,10 @@ import {
   resolveBoardPostById,
   resolveScopedBoardPosts,
   retainScopedBoardHistoryOnScopeChange,
+  seedScopedBoardHistoryPosts,
+  settleScopedBoardHistoryError,
+  settleScopedBoardHistorySuccess,
+  type ScopedBoardHistoryState,
 } from "./projectHubRequestState";
 import {
   BOARD_POST_KINDS,
@@ -95,12 +99,7 @@ export function ProjectHubBoardTab(props: {
   const [posting, setPosting] = useState(false);
 
   const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
-  const [scopedState, setScopedState] = useState<{
-    readonly requestKey: string;
-    readonly scopeKey: string;
-    readonly posts: ReadonlyArray<ProjectBoardPost> | null;
-    readonly error: string | null;
-  } | null>(null);
+  const [scopedState, setScopedState] = useState<ScopedBoardHistoryState | null>(null);
 
   const listRef = useRef<LegendListRef>(null);
   const scrolledPostRef = useRef<string | null>(null);
@@ -206,19 +205,21 @@ export function ProjectHubBoardTab(props: {
       );
       if (cancelled) return;
       if (result._tag === "Success") {
-        setScopedState({
-          requestKey,
-          scopeKey,
-          posts: result.value.posts,
-          error: null,
-        });
+        setScopedState(
+          settleScopedBoardHistorySuccess({
+            requestKey,
+            scopeKey,
+            posts: result.value.posts,
+          }),
+        );
       } else {
-        setScopedState({
-          requestKey,
-          scopeKey,
-          posts: null,
-          error: formatEnvironmentQueryError(result.cause),
-        });
+        setScopedState(
+          settleScopedBoardHistoryError({
+            requestKey,
+            scopeKey,
+            error: formatEnvironmentQueryError(result.cause),
+          }),
+        );
       }
     })();
 
@@ -239,8 +240,6 @@ export function ProjectHubBoardTab(props: {
   useEffect(() => {
     if (pendingPostResolutionId === null) return;
     const targetPostId = pendingPostResolutionId;
-    const expectedRevision = snapshot.revision;
-    const expectedNonce = scopedFetchNonce;
     let cancelled = false;
 
     void (async () => {
@@ -277,27 +276,20 @@ export function ProjectHubBoardTab(props: {
           channelId: targetPost.channelId,
           taskId: null,
         });
-        const seededRequestKey = buildScopedBoardHistoryRequestKey({
-          environmentId,
-          projectId,
-          channelId: targetPost.channelId,
-          taskId: null,
-          snapshotRevision: expectedRevision,
-          fetchNonce: expectedNonce,
-        });
         if (
           resolved.channelPosts !== null &&
           targetScopeKey !== null &&
-          seededRequestKey !== null &&
           scopedTaskId === null &&
           (selectedChannelId === null || selectedChannelId === targetPost.channelId)
         ) {
-          setScopedState({
-            requestKey: seededRequestKey,
-            scopeKey: targetScopeKey,
-            posts: resolved.channelPosts,
-            error: null,
-          });
+          const seededPosts = resolved.channelPosts;
+          setScopedState((prev) =>
+            seedScopedBoardHistoryPosts(prev, {
+              scopeKey: targetScopeKey,
+              activeHistoryRequestKey,
+              posts: seededPosts,
+            }),
+          );
         }
         onBoardStateChange((prev) =>
           completeBoardPostResolution(prev, targetPostId, { status: "found", post: targetPost }),
@@ -320,10 +312,9 @@ export function ProjectHubBoardTab(props: {
     pendingPostResolutionId,
     selectedChannelId,
     scopedTaskId,
+    activeHistoryRequestKey,
     snapshot.recentPosts,
     snapshot.channels,
-    snapshot.revision,
-    scopedFetchNonce,
     onBoardStateChange,
   ]);
 
@@ -331,7 +322,7 @@ export function ProjectHubBoardTab(props: {
     scopedScopeKey !== null && scopedState?.scopeKey === scopedScopeKey ? scopedState : null;
   const scopedHistorySettled = isScopedBoardHistorySettled({
     activeHistoryRequestKey,
-    settledHistoryRequestKey: scopedState?.requestKey ?? null,
+    settledHistoryRequestKey: matchingScopedState?.requestKey ?? null,
   });
   const scopedPosts = matchingScopedState?.posts ?? null;
   const scopedPostsError =
