@@ -1,13 +1,23 @@
+import {
+  isBareOwnerRepoSlug,
+  isUpstreamRepositorySlug,
+  isUpstreamRepositoryUrl,
+  PERSONAL_FORK_DEFAULT_REPO,
+  UPSTREAM_REPO_SLUG,
+} from "./fork-safety.ts";
+
 export const PERSONAL_COEXIST_APP_ID = "com.bglick13.t3code.projecthub";
 export const PERSONAL_COEXIST_PRODUCT_NAME = "T3 Project Hub";
 export const PERSONAL_COEXIST_USER_DATA_DIR = "t3code-project-hub";
 export const PERSONAL_COEXIST_DEFAULT_BASE_DIR = "~/.t3-project-hub";
+export const PERSONAL_COEXIST_URL_SCHEME = "t3code-hub";
 
 export const PERSONAL_DESKTOP_OVERLAY_ENV_VARS = [
   "T3CODE_DESKTOP_APP_ID",
   "T3CODE_DESKTOP_PRODUCT_NAME",
   "T3CODE_DESKTOP_USER_DATA_DIR",
   "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
+  "T3CODE_DESKTOP_URL_SCHEME",
   "T3CODE_DESKTOP_DISABLE_AUTO_UPDATE",
 ] as const;
 
@@ -15,6 +25,7 @@ export interface PersonalDesktopRuntimeOverlay {
   readonly productName?: string;
   readonly userDataDir?: string;
   readonly defaultBaseDir?: string;
+  readonly urlScheme?: string;
   readonly disableAutoUpdate?: boolean;
 }
 
@@ -22,6 +33,7 @@ export interface PersonalDesktopBuildOverlay {
   readonly appId?: string;
   readonly productName?: string;
   readonly artifactName?: string;
+  readonly urlScheme?: string;
   readonly disableAutoUpdate: boolean;
   readonly runtimeOverlay?: PersonalDesktopRuntimeOverlay;
 }
@@ -34,6 +46,14 @@ export interface DesktopOverlayValidationReport {
 
 const APP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+$/u;
 const FORBIDDEN_PRODUCT_NAME_CHARS = /[/\\:*?"<>|]/u;
+const URL_SCHEME_PATTERN = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/u;
+const OFFICIAL_ELECTRON_USER_DATA_NAMES: ReadonlySet<string> = new Set([
+  "t3code-v2",
+  "t3code-dev",
+  "t3code",
+  "t3 code (alpha)",
+  "t3 code (dev)",
+]);
 
 function hasControlChar(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -43,9 +63,127 @@ function hasControlChar(value: string): boolean {
   return false;
 }
 
-function parseOptionalFlag(value: string | undefined): boolean {
-  const normalized = value?.trim().toLowerCase();
-  return normalized === "1" || normalized === "true" || normalized === "yes";
+function parseStrictOptionalBoolean(
+  envVarName: string,
+  value: string | undefined,
+): boolean | undefined {
+  if (value === undefined) return undefined;
+  const trimmed = value.trim();
+  if (trimmed.length === 0) return undefined;
+  const normalized = trimmed.toLowerCase();
+  if (normalized === "1" || normalized === "true" || normalized === "yes") return true;
+  if (normalized === "0" || normalized === "false" || normalized === "no") return false;
+  throw new Error(
+    `Invalid ${envVarName} value "${value}". Expected one of: 1, true, yes, 0, false, no.`,
+  );
+}
+
+export function isOfficialDesktopAppId(rawValue: string): boolean {
+  const normalized = rawValue.trim().toLowerCase();
+  return normalized === "com.t3tools.t3code" || normalized.startsWith("com.t3tools.t3code.");
+}
+
+export function isOfficialDesktopUrlScheme(rawValue: string): boolean {
+  const normalized = rawValue.trim().toLowerCase();
+  return normalized === "t3code" || normalized === "t3code-dev";
+}
+
+function normalizeSlashPath(rawValue: string): string {
+  const slashed = rawValue.trim().replaceAll("\\", "/");
+  const isTilde = slashed === "~" || slashed.startsWith("~/");
+  const driveMatch = /^([A-Za-z]:)(\/.*)?$/u.exec(slashed);
+  const isRootAbsolute = !driveMatch && slashed.startsWith("/");
+  const body = isTilde
+    ? slashed.slice(2)
+    : driveMatch
+      ? (driveMatch[2] ?? "")
+      : isRootAbsolute
+        ? slashed.slice(1)
+        : slashed;
+  const segments: Array<string> = [];
+  for (const segment of body.split("/")) {
+    if (!segment || segment === ".") continue;
+    segments.push(segment);
+  }
+  if (isTilde) {
+    return segments.length > 0 ? `~/${segments.join("/")}` : "~";
+  }
+  if (driveMatch) {
+    return `${driveMatch[1]}/${segments.join("/")}`;
+  }
+  if (isRootAbsolute) {
+    return `/${segments.join("/")}`;
+  }
+  return segments.join("/");
+}
+
+function isSameOrSubSlashPath(candidate: string, forbiddenRoot: string): boolean {
+  const normalizedCandidate = candidate.toLowerCase();
+  const normalizedRoot = forbiddenRoot.toLowerCase();
+  return (
+    normalizedCandidate === normalizedRoot || normalizedCandidate.startsWith(`${normalizedRoot}/`)
+  );
+}
+
+export function matchesOfficialElectronUserDataDir(
+  rawValue: string,
+  options?: {
+    readonly homeDir?: string | undefined;
+    readonly appDataDirectory?: string | undefined;
+  },
+): boolean {
+  const normalized = normalizeSlashPath(rawValue);
+  if (!normalized) return false;
+  const lower = normalized.toLowerCase();
+
+  // Relative profile path (resolved under Electron's appData directory).
+  const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized);
+  const isTilde = normalized === "~" || normalized.startsWith("~/");
+  if (!isAbsolute && !isTilde) {
+    const firstSegment = lower.split("/")[0];
+    return firstSegment !== undefined && OFFICIAL_ELECTRON_USER_DATA_NAMES.has(firstSegment);
+  }
+
+  const candidatePaths = new Set<string>([lower]);
+  if (isTilde && options?.homeDir?.trim()) {
+    const normalizedHome = normalizeSlashPath(options.homeDir).replace(/\/+$/u, "");
+    const tail = normalized === "~" ? "" : normalized.slice(2);
+    candidatePaths.add((tail ? `${normalizedHome}/${tail}` : normalizedHome).toLowerCase());
+  }
+
+  const forbiddenBases: Array<string> = [];
+  if (options?.appDataDirectory?.trim()) {
+    forbiddenBases.push(normalizeSlashPath(options.appDataDirectory).replace(/\/+$/u, ""));
+  }
+  if (options?.homeDir?.trim()) {
+    const normalizedHome = normalizeSlashPath(options.homeDir).replace(/\/+$/u, "");
+    forbiddenBases.push(
+      `${normalizedHome}/Library/Application Support`,
+      `${normalizedHome}/.config`,
+      `${normalizedHome}/AppData/Roaming`,
+    );
+  }
+
+  for (const candidate of candidatePaths) {
+    for (const base of forbiddenBases) {
+      for (const officialName of OFFICIAL_ELECTRON_USER_DATA_NAMES) {
+        if (isSameOrSubSlashPath(candidate, `${base}/${officialName}`)) {
+          return true;
+        }
+      }
+    }
+
+    // Match standard macOS/Linux/Windows Electron profile locations even when homeDir is omitted.
+    const wellKnownMatch =
+      /^(?:~\/library\/application support\/|~\/\.config\/|~\/appdata\/roaming\/|\/users\/[^/]+\/library\/application support\/|\/home\/[^/]+\/\.config\/|[a-z]:\/users\/[^/]+\/appdata\/roaming\/)([^/]+)(?:\/|$)/u.exec(
+        candidate,
+      );
+    if (wellKnownMatch?.[1] && OFFICIAL_ELECTRON_USER_DATA_NAMES.has(wellKnownMatch[1])) {
+      return true;
+    }
+  }
+
+  return false;
 }
 
 export function validateDesktopAppId(rawValue: string): string | undefined {
@@ -74,10 +212,14 @@ export function validateDesktopUserDataDir(rawValue: string): string | undefined
   if (!trimmed || hasControlChar(trimmed)) {
     return `Invalid desktop userDataDir "${rawValue}". Must be a non-empty directory name or absolute path without control characters.`;
   }
-  const normalized = trimmed.replaceAll("\\", "/");
-  const segments = normalized.split("/");
+  const slashed = trimmed.replaceAll("\\", "/");
+  const segments = slashed.split("/");
   if (segments.some((segment) => segment === "..")) {
     return `Invalid desktop userDataDir "${rawValue}". Directory traversal ("..") is not permitted.`;
+  }
+  const normalized = normalizeSlashPath(trimmed);
+  if (!normalized || normalized === "/" || normalized === "~") {
+    return `Invalid desktop userDataDir "${rawValue}". Must resolve to a dedicated profile directory.`;
   }
   return undefined;
 }
@@ -98,12 +240,43 @@ export function validateDesktopDefaultBaseDir(rawValue: string): string | undefi
   return undefined;
 }
 
+export function validateDesktopUrlScheme(rawValue: string): string | undefined {
+  const trimmed = rawValue.trim().toLowerCase();
+  if (!trimmed || hasControlChar(trimmed) || !URL_SCHEME_PATTERN.test(trimmed)) {
+    return `Invalid desktop urlScheme "${rawValue}". Expected a lowercase t3code-* scheme such as "${PERSONAL_COEXIST_URL_SCHEME}".`;
+  }
+  return undefined;
+}
+
 export function formatPersonalArtifactName(productName: string): string {
   const slug = productName
     .trim()
     .replace(/[^A-Za-z0-9]+/gu, "-")
     .replace(/^-+|-+$/gu, "");
   return `${slug || "T3-Code"}-\${version}-\${arch}.\${ext}`;
+}
+
+function validateNonOfficialUpdateFeed(env: Readonly<Record<string, string | undefined>>): void {
+  const rawRepo = (
+    env.T3CODE_DESKTOP_UPDATE_REPOSITORY?.trim() ||
+    env.GITHUB_REPOSITORY?.trim() ||
+    ""
+  ).trim();
+  if (!rawRepo) {
+    throw new Error(
+      `Personal desktop overlay cannot enable auto-updates without a validated non-official update feed. Set T3CODE_DESKTOP_UPDATE_REPOSITORY=${PERSONAL_FORK_DEFAULT_REPO} or leave T3CODE_DESKTOP_DISABLE_AUTO_UPDATE enabled.`,
+    );
+  }
+  if (isUpstreamRepositorySlug(rawRepo) || isUpstreamRepositoryUrl(rawRepo)) {
+    throw new Error(
+      `Personal desktop overlay cannot enable auto-updates against official upstream repository "${UPSTREAM_REPO_SLUG}". Set T3CODE_DESKTOP_UPDATE_REPOSITORY to your private fork or keep T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=1.`,
+    );
+  }
+  if (!isBareOwnerRepoSlug(rawRepo)) {
+    throw new Error(
+      `Invalid desktop auto-update repository "${rawRepo}". Expected a bare non-official "owner/repo" slug such as "${PERSONAL_FORK_DEFAULT_REPO}".`,
+    );
+  }
 }
 
 export function resolvePersonalDesktopBuildOverlay(
@@ -113,18 +286,40 @@ export function resolvePersonalDesktopBuildOverlay(
   const productName = env.T3CODE_DESKTOP_PRODUCT_NAME?.trim() || undefined;
   const userDataDir = env.T3CODE_DESKTOP_USER_DATA_DIR?.trim() || undefined;
   const defaultBaseDir = env.T3CODE_DESKTOP_DEFAULT_BASE_DIR?.trim() || undefined;
-  const disableAutoUpdate = parseOptionalFlag(env.T3CODE_DESKTOP_DISABLE_AUTO_UPDATE);
+  const rawUrlScheme = env.T3CODE_DESKTOP_URL_SCHEME?.trim() || undefined;
+  const explicitDisableAutoUpdate = parseStrictOptionalBoolean(
+    "T3CODE_DESKTOP_DISABLE_AUTO_UPDATE",
+    env.T3CODE_DESKTOP_DISABLE_AUTO_UPDATE,
+  );
 
-  if (!appId && !productName && !userDataDir && !defaultBaseDir && !disableAutoUpdate) {
+  const hasIdentityOverlay = Boolean(
+    appId || productName || userDataDir || defaultBaseDir || rawUrlScheme,
+  );
+  if (!hasIdentityOverlay && explicitDisableAutoUpdate !== true) {
     return undefined;
   }
 
+  let urlScheme: string | undefined;
+  if (rawUrlScheme !== undefined) {
+    const schemeErr = validateDesktopUrlScheme(rawUrlScheme);
+    if (schemeErr) throw new Error(schemeErr);
+    urlScheme = rawUrlScheme.toLowerCase();
+  }
+
+  // Any personal overlay defaults to auto-update disabled unless explicitly opted into a validated non-official feed.
+  let disableAutoUpdate = true;
+  if (explicitDisableAutoUpdate === false) {
+    validateNonOfficialUpdateFeed(env);
+    disableAutoUpdate = false;
+  }
+
   const runtimeOverlay: PersonalDesktopRuntimeOverlay | undefined =
-    productName || userDataDir || defaultBaseDir || disableAutoUpdate
+    productName || userDataDir || defaultBaseDir || urlScheme || disableAutoUpdate
       ? {
           ...(productName ? { productName } : {}),
           ...(userDataDir ? { userDataDir } : {}),
           ...(defaultBaseDir ? { defaultBaseDir } : {}),
+          ...(urlScheme ? { urlScheme } : {}),
           ...(disableAutoUpdate ? { disableAutoUpdate: true } : {}),
         }
       : undefined;
@@ -132,6 +327,7 @@ export function resolvePersonalDesktopBuildOverlay(
   return {
     ...(appId ? { appId } : {}),
     ...(productName ? { productName, artifactName: formatPersonalArtifactName(productName) } : {}),
+    ...(urlScheme ? { urlScheme } : {}),
     disableAutoUpdate,
     ...(runtimeOverlay ? { runtimeOverlay } : {}),
   };
@@ -142,14 +338,23 @@ export function evaluatePersonalDesktopOverlay(input: {
   readonly productName?: string | undefined;
   readonly userDataDir?: string | undefined;
   readonly defaultBaseDir?: string | undefined;
+  readonly urlScheme?: string | undefined;
   readonly coexist: boolean;
+  readonly homeDir?: string | undefined;
+  readonly appDataDirectory?: string | undefined;
 }): DesktopOverlayValidationReport {
   const errors: Array<string> = [];
   const warnings: Array<string> = [];
 
   if (input.appId !== undefined) {
     const err = validateDesktopAppId(input.appId);
-    if (err) errors.push(err);
+    if (err) {
+      errors.push(err);
+    } else if (input.coexist && isOfficialDesktopAppId(input.appId)) {
+      errors.push(
+        `Coexistence build cannot reuse official bundle identifier "${input.appId.trim()}". Pick a distinct bundle ID such as "${PERSONAL_COEXIST_APP_ID}".`,
+      );
+    }
   }
   if (input.productName !== undefined) {
     const err = validateDesktopProductName(input.productName);
@@ -157,17 +362,33 @@ export function evaluatePersonalDesktopOverlay(input: {
   }
   if (input.userDataDir !== undefined) {
     const err = validateDesktopUserDataDir(input.userDataDir);
-    if (err) errors.push(err);
-    const trimmed = input.userDataDir.trim();
-    if (input.coexist && (trimmed === "t3code-v2" || trimmed === "t3code-dev")) {
+    if (err) {
+      errors.push(err);
+    } else if (
+      input.coexist &&
+      matchesOfficialElectronUserDataDir(input.userDataDir, {
+        homeDir: input.homeDir,
+        appDataDirectory: input.appDataDirectory,
+      })
+    ) {
       errors.push(
-        `Coexistence build cannot reuse upstream Electron userData directory "${trimmed}". Pick a distinct name such as "${PERSONAL_COEXIST_USER_DATA_DIR}".`,
+        `Coexistence build cannot reuse upstream Electron userData directory "${input.userDataDir.trim()}". Pick a distinct name such as "${PERSONAL_COEXIST_USER_DATA_DIR}".`,
       );
     }
   }
   if (input.defaultBaseDir !== undefined) {
     const err = validateDesktopDefaultBaseDir(input.defaultBaseDir);
     if (err) errors.push(err);
+  }
+  if (input.urlScheme !== undefined) {
+    const err = validateDesktopUrlScheme(input.urlScheme);
+    if (err) {
+      errors.push(err);
+    } else if (input.coexist && isOfficialDesktopUrlScheme(input.urlScheme)) {
+      errors.push(
+        `Coexistence build cannot reuse official URL scheme "${input.urlScheme.trim()}". Pick a distinct scheme such as "${PERSONAL_COEXIST_URL_SCHEME}".`,
+      );
+    }
   }
 
   if (input.coexist && !input.appId) {

@@ -457,6 +457,8 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
     } as unknown as ElectronApp.ElectronApp["Service"];
     const received: Array<string> = [];
     const pairLink = "t3code://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dabc";
+    const coexistPairLink =
+      "t3code-hub://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Ddef";
     yield* Effect.gen(function* () {
       const clerk = yield* DesktopClerk.DesktopClerk;
       yield* clerk.configure;
@@ -470,7 +472,9 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
       assert.strictEqual(open("t3code://new?prompt=hi"), 1);
       assert.strictEqual(open("t3code://threads/env-1/thread-1"), 1);
       assert.strictEqual(open("t3code://project-hub/env-1/proj-1?tab=overview"), 1);
+      assert.strictEqual(open("t3code-hub://project-hub/env-1/proj-1?tab=overview"), 1);
       assert.strictEqual(open(pairLink), 1);
+      assert.strictEqual(open(coexistPairLink), 1);
       assert.strictEqual(open("t3code://pair"), 0);
       assert.strictEqual(open("mailto:hello@example.com"), 0);
       assert.strictEqual(open("t3code://somewhere-else"), 0);
@@ -481,7 +485,9 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
         "t3code://new?prompt=hi",
         "t3code://threads/env-1/thread-1",
         "t3code://project-hub/env-1/proj-1?tab=overview",
+        "t3code-hub://project-hub/env-1/proj-1?tab=overview",
         pairLink,
+        coexistPairLink,
       ]);
     }).pipe(
       Effect.provide(layerDesktopClerk(true, [], "darwin", undefined, undefined, listeners)),

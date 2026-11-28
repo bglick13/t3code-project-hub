@@ -129,14 +129,28 @@ describe("link round trips", () => {
     expect(promptLinkAppPath("t3code-dev://project-hub/env-1/proj-1?tab=overview")).toBe(
       "/project-hub/env-1/proj-1?tab=overview",
     );
-    expect(promptLinkAppPath("https://app.t3.codes/project-hub/env-1/proj-1?tab=board")).toBe(
-      "/project-hub/env-1/proj-1?tab=board",
+    expect(promptLinkAppPath("t3code-hub://project-hub/env-1/proj-1?tab=overview")).toBe(
+      "/project-hub/env-1/proj-1?tab=overview",
     );
+    expect(promptLinkAppPath("t3code-hub-2://threads/env-1/thread-1")).toBe("/env-1/thread-1");
     expect(promptLinkDeepLink("/project-hub/env-1/proj-1?tab=overview")).toBe(
       "t3code://project-hub/env-1/proj-1?tab=overview",
     );
+    expect(promptLinkDeepLink("/project-hub/env-1/proj-1?tab=overview", "t3code-hub")).toBe(
+      "t3code-hub://project-hub/env-1/proj-1?tab=overview",
+    );
+    // Ordinary hosted Project Hub routes must not be hijacked by the prompt-link landing interceptor.
+    expect(promptLinkAppPath("https://app.t3.codes/project-hub/env-1/proj-1")).toBeNull();
+    expect(promptLinkAppPath("https://app.t3.codes/project-hub/env-1/proj-1?tab=board")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/env-1")).toBeNull();
     expect(promptLinkAppPath("t3code://project-hub/../proj-1")).toBeNull();
+    // Malformed percent-escapes and encoded traversal/separator segments are rejected cleanly.
+    expect(promptLinkAppPath("t3code://project-hub/%E0%A4%A/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/%ZZ")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/%2e%2e/proj-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://project-hub/env-1/a%2Fb")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/%E0%A4%A/thread-1")).toBeNull();
+    expect(promptLinkAppPath("t3code://threads/env-1/%ZZ")).toBeNull();
     expect(promptLinkAppPath("https://app.t3.codes/env-1/thread-1?prompt=go")).toBe(
       "/env-1/thread-1?prompt=go",
     );

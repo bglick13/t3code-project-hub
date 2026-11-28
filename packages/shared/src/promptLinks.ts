@@ -206,11 +206,25 @@ export function buildNewThreadLink(input: {
   return url.toString();
 }
 
-const APP_SCHEME = /^t3code(?:-[a-z]+)?:$/;
+const APP_SCHEME = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?:$/;
 const TWO_SEGMENT_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
 
-const isSafeRouteSegment = (segment: string | undefined): segment is string =>
-  segment !== undefined && segment.length > 0 && segment !== "." && segment !== "..";
+const isSafeRouteSegment = (segment: string | undefined): segment is string => {
+  if (segment === undefined || segment.length === 0) return false;
+  let decoded: string;
+  try {
+    decoded = decodeURIComponent(segment);
+  } catch {
+    return false;
+  }
+  return (
+    decoded.length > 0 &&
+    decoded !== "." &&
+    decoded !== ".." &&
+    !decoded.includes("/") &&
+    !decoded.includes("\\")
+  );
+};
 
 const parseTwoSegmentRoute = (
   pathname: string,
@@ -239,11 +253,8 @@ export function promptLinkAppPath(
   }
   if (url.origin !== parseUrl(hostedAppUrl)?.origin) return null;
   if (url.pathname === "/new") return `/new${url.search}`;
-  if (url.pathname.startsWith("/project-hub/")) {
-    const hub = parseTwoSegmentRoute(url.pathname.slice("/project-hub".length));
-    return hub ? `/project-hub/${hub[0]}/${hub[1]}${url.search}` : null;
-  }
-  // The web app's own thread route is a link only with a prompt, so reloading a tab never asks.
+  // Ordinary hosted in-app routes (including /project-hub/<env>/<proj> and /<env>/<thread>)
+  // must not be hijacked by the prompt-link landing interceptor; only explicit link forms match.
   const thread = url.pathname.startsWith("/threads/")
     ? parseTwoSegmentRoute(url.pathname.slice("/threads".length))
     : url.searchParams.has("prompt")

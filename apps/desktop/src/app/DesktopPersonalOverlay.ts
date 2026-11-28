@@ -7,6 +7,7 @@ export const DesktopPersonalOverlaySchema = Schema.Struct({
   productName: Schema.optional(Schema.String),
   userDataDir: Schema.optional(Schema.String),
   defaultBaseDir: Schema.optional(Schema.String),
+  urlScheme: Schema.optional(Schema.String),
   disableAutoUpdate: Schema.optional(Schema.Boolean),
 });
 
@@ -41,9 +42,10 @@ export function normalizeDesktopPersonalOverlay(
   const productName = normalizeOptionalString(raw.productName);
   const userDataDir = normalizeOptionalString(raw.userDataDir);
   const defaultBaseDir = normalizeOptionalString(raw.defaultBaseDir);
+  const urlScheme = normalizeOptionalString(raw.urlScheme)?.toLowerCase();
   const disableAutoUpdate = raw.disableAutoUpdate === true ? true : undefined;
 
-  if (!productName && !userDataDir && !defaultBaseDir && !disableAutoUpdate) {
+  if (!productName && !userDataDir && !defaultBaseDir && !urlScheme && !disableAutoUpdate) {
     return undefined;
   }
 
@@ -51,6 +53,7 @@ export function normalizeDesktopPersonalOverlay(
     ...(productName ? { productName } : {}),
     ...(userDataDir ? { userDataDir } : {}),
     ...(defaultBaseDir ? { defaultBaseDir } : {}),
+    ...(urlScheme ? { urlScheme } : {}),
     ...(disableAutoUpdate ? { disableAutoUpdate } : {}),
   };
 }
@@ -93,10 +96,18 @@ export function resolvePersonalUserDataDir(input: {
   const trimmed = normalizeOptionalString(input.override);
   if (!trimmed) return undefined;
   const normalizedSlashes = trimmed.replaceAll("\\", "/");
-  if (normalizedSlashes.split("/").some((segment) => segment === "..")) {
+  const segments = normalizedSlashes.split("/");
+  if (segments.some((segment) => segment === "..")) {
     return undefined;
   }
-  return input.isAbsolute(trimmed)
-    ? input.resolvePath(trimmed)
-    : input.joinPath(input.appDataDirectory, trimmed);
+  if (input.isAbsolute(trimmed)) {
+    const resolved = input.resolvePath(trimmed);
+    const resolvedAppData = input.resolvePath(input.appDataDirectory);
+    return resolved === resolvedAppData ? undefined : resolved;
+  }
+  const meaningfulSegments = segments.filter((segment) => segment.length > 0 && segment !== ".");
+  if (meaningfulSegments.length === 0) {
+    return undefined;
+  }
+  return input.joinPath(input.appDataDirectory, ...meaningfulSegments);
 }

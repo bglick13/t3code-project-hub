@@ -1,10 +1,17 @@
 import type { AnyRouter } from "@tanstack/react-router";
-import { EnvironmentId, ProjectId, type ProjectHubSummary } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type ProjectHubSnapshot,
+  type ProjectHubSummary,
+} from "@t3tools/contracts";
 import * as Option from "effect/Option";
 import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
 
-import { stubGlobal } from "../../test/render";
+import { render, stubGlobal } from "../../test/render";
 
 const state = vi.hoisted(() => ({
   mode: "notifications" as "off" | "notifications" | "sound" | "notifications-and-sound",
@@ -12,12 +19,21 @@ const state = vi.hoisted(() => ({
   toast: vi.fn(),
   closeToast: vi.fn(),
   navigate: vi.fn(),
+  hubNavigate: vi.fn(),
   sound: vi.fn(),
   settingsListeners: new Set<() => void>(),
   routeListeners: new Set<() => void>(),
   badgeClearListeners: new Set<() => void>(),
 }));
 
+vi.mock(import("@tanstack/react-router"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    useNavigate: (() => state.hubNavigate) as never,
+    Link: (({ children }: { children?: unknown }) => children ?? null) as never,
+  };
+});
 vi.mock(import("./ui/toast"), async (original) => {
   const actual = await original();
   return {
@@ -59,9 +75,53 @@ vi.mock(import("../state/presentation"), async (original) => {
       get environmentIdsAtom() {
         return environmentIdsAtom as never;
       },
+      get connectedEnvironmentIdsAtom() {
+        return connectedEnvironmentIdsAtom as never;
+      },
     },
   };
 });
+vi.mock(import("../state/entities"), async (original) => ({
+  ...(await original()),
+  useQuietThreadShell: (() => null) as never,
+  useThreadShellsForProjectRefs: (() => []) as never,
+}));
+vi.mock(import("../state/use-atom-command"), () => ({
+  useAtomCommand: (() => vi.fn(async () => ({ _tag: "Success" }))) as never,
+}));
+vi.mock(import("../hooks/useHandleNewThread"), () => ({
+  useNewThreadHandler: () => vi.fn(),
+}));
+vi.mock(import("./projectHub/ProjectHubEmbeddedThread"), () => ({
+  ProjectHubEmbeddedThread: ({ threadId }: { readonly threadId: string }) => (
+    <div data-testid={`embedded-thread-${threadId}`}>{threadId}</div>
+  ),
+}));
+vi.mock(import("./projectHub/ProjectHubThreadsTab"), () => ({
+  ProjectHubThreadsTab: ({
+    onSelectThread,
+  }: {
+    readonly onSelectThread: (threadId: ThreadId) => void;
+  }) => (
+    <div data-testid="hub-tab-threads">
+      <button type="button" onClick={() => onSelectThread(ThreadId.make("worker-1"))}>
+        Inspect worker
+      </button>
+    </div>
+  ),
+}));
+vi.mock(import("./projectHub/ProjectHubBoardTab"), () => ({
+  ProjectHubBoardTab: () => <div data-testid="hub-tab-board">Board</div>,
+}));
+vi.mock(import("./projectHub/ProjectHubMemoryTab"), () => ({
+  ProjectHubMemoryTab: () => <div data-testid="hub-tab-memory">Memory</div>,
+}));
+vi.mock(import("./projectHub/ProjectHubArtifactsTab"), () => ({
+  ProjectHubArtifactsTab: () => <div data-testid="hub-tab-artifacts">Artifacts</div>,
+}));
+vi.mock(import("./projectHub/ProjectHubOverviewTab"), () => ({
+  ProjectHubOverviewTab: () => <div data-testid="hub-tab-overview">Overview</div>,
+}));
 vi.mock(import("../hooks/useSettings"), async (original) => ({
   ...(await original()),
   subscribeClientSettings: ((listener: () => void) => {
@@ -79,6 +139,8 @@ vi.mock(import("../threadNotifications"), async (original) => ({
 }));
 
 import { startProjectHubNotifications } from "./ProjectHubNotificationCoordinator";
+import { ProjectHubSplitWorkspace } from "./projectHub/ProjectHubPage";
+import { projectHubTabFocusRequestAtom } from "./projectHub/projectHubUtils";
 
 const shellAtom = Atom.family((_id: string) => Atom.make<unknown>({ status: "idle" }));
 const summariesAtom = Atom.family((_id: string) =>
@@ -87,6 +149,7 @@ const summariesAtom = Atom.family((_id: string) =>
   ),
 );
 const environmentIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]);
+const connectedEnvironmentIdsAtom = Atom.make<ReadonlyArray<EnvironmentId>>([]);
 
 class TestNotification extends EventTarget {
   static permission = "granted";
@@ -179,6 +242,7 @@ it("focuses the desktop window and opens the Project Hub overview/outbox tab whe
     }),
   });
   registry.set(environmentIdsAtom, [remoteEnvId]);
+  registry.set(connectedEnvironmentIdsAtom, [remoteEnvId]);
   // Initial snapshot seeds the watermark without firing.
   registry.set(
     summariesAtom(remoteEnvId),
@@ -260,6 +324,7 @@ it("closes open Project Hub desktop notifications on window focus and closes toa
     }),
   });
   registry.set(environmentIdsAtom, [envId]);
+  registry.set(connectedEnvironmentIdsAtom, [envId]);
   registry.set(
     summariesAtom(envId),
     AsyncResult.success({ summaries: [makeSummary(projectId, [])] }),
@@ -347,4 +412,258 @@ it("closes open Project Hub desktop notifications on window focus and closes toa
     },
   ]);
   expect(state.closeToast).toHaveBeenCalledWith("toast-2");
+});
+
+it("closes active notifications and toasts when a saved environment transitions to disconnected while keeping its catalog ID", () => {
+  using stack = new DisposableStack();
+  TestNotification.sent = [];
+  state.mode = "notifications";
+  state.inApp = true;
+  state.navigate.mockReset();
+  state.toast.mockReset();
+  state.toast.mockReturnValue("toast-saved");
+  state.closeToast.mockReset();
+  state.badgeClearListeners.clear();
+
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  stack.defer(() => hasFocus.mockRestore());
+
+  stack.use(stubGlobal("Notification", TestNotification));
+  stack.use(
+    stubGlobal("desktopBridge", {
+      revealWindow: vi.fn(() => Promise.resolve()),
+      onNotificationBadgeClear: (listener: () => void) => {
+        state.badgeClearListeners.add(listener);
+        return () => state.badgeClearListeners.delete(listener);
+      },
+    }),
+  );
+
+  const registry = AtomRegistry.make();
+  const savedEnvId = EnvironmentId.make("environment:devbox:saved-1");
+  const projectId = ProjectId.make("proj-hub");
+  registry.set(shellAtom(savedEnvId), {
+    status: "live",
+    snapshot: Option.some({
+      projects: [{ id: projectId, title: "Saved Devbox" }],
+    }),
+  });
+  registry.set(environmentIdsAtom, [savedEnvId]);
+  registry.set(connectedEnvironmentIdsAtom, [savedEnvId]);
+  registry.set(
+    summariesAtom(savedEnvId),
+    AsyncResult.success({ summaries: [makeSummary(projectId, [])] }),
+  );
+
+  const { router } = createTestRouter();
+  stack.defer(startProjectHubNotifications(registry, router));
+
+  // Unfocused urgent alert -> open desktop notification.
+  registry.set(
+    summariesAtom(savedEnvId),
+    AsyncResult.success({
+      summaries: [
+        makeSummary(projectId, [
+          {
+            id: "urgent-disc-1",
+            seq: 1,
+            title: "Worker stalled",
+            body: "Needs input",
+            createdAt: "2026-11-28T13:10:00.000Z",
+            deliveredAt: "2026-11-28T13:10:00.000Z",
+          },
+        ]),
+      ],
+    }),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+
+  // Focused urgent alert -> open in-app toast.
+  hasFocus.mockReturnValue(true);
+  registry.set(
+    summariesAtom(savedEnvId),
+    AsyncResult.success({
+      summaries: [
+        makeSummary(projectId, [
+          {
+            id: "urgent-disc-2",
+            seq: 2,
+            title: "Approval requested",
+            body: "Review diff",
+            createdAt: "2026-11-28T13:11:00.000Z",
+            deliveredAt: "2026-11-28T13:11:00.000Z",
+          },
+        ]),
+      ],
+    }),
+  );
+  expect(state.toast).toHaveBeenCalledTimes(1);
+
+  // Saved environment drops connection: catalog ID remains in environmentIdsAtom,
+  // but connectedEnvironmentIdsAtom no longer contains savedEnvId.
+  registry.set(connectedEnvironmentIdsAtom, []);
+
+  expect(TestNotification.sent[0]!.close).toHaveBeenCalledTimes(1);
+  expect(state.closeToast).toHaveBeenCalledWith("toast-saved");
+});
+
+it("syncs tab changes to URL search params and returns to Overview on a second notification click even when URL already has tab=overview", async () => {
+  using stack = new DisposableStack();
+  TestNotification.sent = [];
+  state.mode = "notifications";
+  state.inApp = false;
+  state.navigate.mockReset();
+  state.hubNavigate.mockReset();
+  state.toast.mockReset();
+  state.closeToast.mockReset();
+  state.badgeClearListeners.clear();
+
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  stack.defer(() => hasFocus.mockRestore());
+
+  stack.use(stubGlobal("Notification", TestNotification));
+  stack.use(
+    stubGlobal("desktopBridge", {
+      revealWindow: vi.fn(() => Promise.resolve()),
+      onNotificationBadgeClear: (listener: () => void) => {
+        state.badgeClearListeners.add(listener);
+        return () => state.badgeClearListeners.delete(listener);
+      },
+    }),
+  );
+
+  const registry = AtomRegistry.make();
+  const envId = EnvironmentId.make("environment:local:mac");
+  const projectId = ProjectId.make("proj-hub");
+  registry.set(shellAtom(envId), {
+    status: "live",
+    snapshot: Option.some({
+      projects: [{ id: projectId, title: "T3 Hub" }],
+    }),
+  });
+  registry.set(environmentIdsAtom, [envId]);
+  registry.set(connectedEnvironmentIdsAtom, [envId]);
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({ summaries: [makeSummary(projectId, [])] }),
+  );
+
+  const { router } = createTestRouter([
+    {
+      routeId: "/_chat/project-hub/$environmentId/$projectId",
+      params: { environmentId: envId, projectId },
+    },
+  ]);
+  stack.defer(startProjectHubNotifications(registry, router));
+
+  const now = "2026-11-28T13:00:00.000Z";
+  const snapshot: ProjectHubSnapshot = {
+    projectId,
+    config: {
+      projectId,
+      enabled: true,
+      goal: "Ship Hub",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: { mode: "balanced", digestIntervalMinutes: 30 },
+      dreamConfig: {
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      },
+      rotationConfig: {
+        enabled: true,
+        maxTurnsBeforeRotate: 40,
+        maxHoursBeforeRotate: 24,
+        lastRotatedAt: null,
+        rotationCount: 0,
+      },
+      inboxCoalesceMs: 1000,
+      createdAt: now,
+      updatedAt: now,
+    },
+    channels: [],
+    recentPosts: [],
+    tasks: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    revision: 1,
+  };
+
+  // Start on ?tab=overview from first notification click.
+  await using screen = await render(
+    <ProjectHubSplitWorkspace
+      environmentId={envId}
+      projectId={projectId}
+      projectName="T3 Hub"
+      workspaceRoot="/tmp/repo"
+      snapshot={snapshot}
+      requestedTab="overview"
+      navigationKey="nav-1"
+      focusRequest={registry.get(projectHubTabFocusRequestAtom)}
+    />,
+  );
+  await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
+
+  // User clicks Board tab -> local state switches AND URL search param updates to tab=board.
+  await userEvent.click(page.getByRole("button", { name: "Board" }));
+  await expect.element(page.getByTestId("hub-tab-board")).toBeVisible();
+  expect(state.hubNavigate).toHaveBeenCalledTimes(1);
+  const navCall = state.hubNavigate.mock.calls[0]![0] as {
+    search: (prev: Record<string, unknown>) => Record<string, unknown>;
+    replace: boolean;
+  };
+  expect(navCall.replace).toBe(true);
+  expect(navCall.search({ tab: "overview" })).toEqual({ tab: "board" });
+
+  // Switch to Threads and open an inspected worker thread pane.
+  await userEvent.click(page.getByRole("button", { name: "Threads" }));
+  await userEvent.click(page.getByRole("button", { name: "Inspect worker" }));
+  await expect.element(page.getByTestId("embedded-thread-worker-1")).toBeVisible();
+
+  // Second urgent notification arrives and is clicked while URL still says tab=overview & nav-1.
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({
+      summaries: [
+        makeSummary(projectId, [
+          {
+            id: "urgent-second-click",
+            seq: 1,
+            title: "Second urgent alert",
+            body: "Click to return to overview",
+            createdAt: "2026-11-28T13:20:00.000Z",
+            deliveredAt: "2026-11-28T13:20:00.000Z",
+          },
+        ]),
+      ],
+    }),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  TestNotification.sent[0]!.dispatchEvent(new Event("click"));
+
+  const nextFocusRequest = registry.get(projectHubTabFocusRequestAtom);
+  expect(nextFocusRequest).not.toBeNull();
+  expect(nextFocusRequest!.tab).toBe("overview");
+
+  // Re-render with IDENTICAL requestedTab="overview" & navigationKey="nav-1", plus the bumped focusRequest.
+  await screen.rerender(
+    <ProjectHubSplitWorkspace
+      environmentId={envId}
+      projectId={projectId}
+      projectName="T3 Hub"
+      workspaceRoot="/tmp/repo"
+      snapshot={snapshot}
+      requestedTab="overview"
+      navigationKey="nav-1"
+      focusRequest={nextFocusRequest}
+    />,
+  );
+  await expect.element(page.getByTestId("hub-tab-overview")).toBeVisible();
 });

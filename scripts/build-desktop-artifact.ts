@@ -2868,9 +2868,12 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
   buildConfig.publish = null;
   if (!personalOverlay?.disableAutoUpdate && !isDesktopPreviewVersion(version)) {
     const publishConfig = yield* resolveGitHubPublishConfig(updateChannel);
-    if (publishConfig) {
+    const isOfficialUpstreamFeed =
+      publishConfig !== undefined &&
+      `${publishConfig.owner}/${publishConfig.repo}`.toLowerCase() === "pingdotgg/t3code";
+    if (publishConfig && !(personalOverlay && isOfficialUpstreamFeed)) {
       buildConfig.publish = [publishConfig];
-    } else if (mockUpdates) {
+    } else if (mockUpdates && !personalOverlay) {
       buildConfig.publish = [
         {
           provider: "generic",
@@ -2921,8 +2924,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       },
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
+          name: personalOverlay?.productName ?? "T3 Code",
+          schemes: personalOverlay?.urlScheme
+            ? [personalOverlay.urlScheme]
+            : ["t3code", "t3code-dev"],
         },
         {
           name: "Web site URL",
@@ -2974,8 +2979,10 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       maintainer: "T3 Tools <hello@t3.codes>",
       protocols: [
         {
-          name: "T3 Code",
-          schemes: ["t3code", "t3code-dev"],
+          name: personalOverlay?.productName ?? "T3 Code",
+          schemes: personalOverlay?.urlScheme
+            ? [personalOverlay.urlScheme]
+            : ["t3code", "t3code-dev"],
         },
       ],
       desktop: {

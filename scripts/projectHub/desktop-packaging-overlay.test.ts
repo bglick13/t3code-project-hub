@@ -10,6 +10,7 @@ import {
   PERSONAL_COEXIST_APP_ID,
   PERSONAL_COEXIST_DEFAULT_BASE_DIR,
   PERSONAL_COEXIST_PRODUCT_NAME,
+  PERSONAL_COEXIST_URL_SCHEME,
   PERSONAL_COEXIST_USER_DATA_DIR,
   resolvePersonalDesktopBuildOverlay,
 } from "./desktop-packaging-overlay.ts";
@@ -35,6 +36,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
         T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
         T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+        T3CODE_DESKTOP_URL_SCHEME: PERSONAL_COEXIST_URL_SCHEME,
         T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
       });
 
@@ -42,11 +44,13 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         appId: PERSONAL_COEXIST_APP_ID,
         productName: PERSONAL_COEXIST_PRODUCT_NAME,
         artifactName: "T3-Project-Hub-${version}-${arch}.${ext}",
+        urlScheme: PERSONAL_COEXIST_URL_SCHEME,
         disableAutoUpdate: true,
         runtimeOverlay: {
           productName: PERSONAL_COEXIST_PRODUCT_NAME,
           userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
           defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          urlScheme: PERSONAL_COEXIST_URL_SCHEME,
           disableAutoUpdate: true,
         },
       });
@@ -62,21 +66,126 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           productName: "Bad/Name",
           userDataDir: "../escape",
           defaultBaseDir: "~otheruser/.t3",
+          urlScheme: "bad scheme!",
           coexist: true,
         }).ok,
         false,
       );
 
-      const collidingCoexist = evaluatePersonalDesktopOverlay({
-        appId: PERSONAL_COEXIST_APP_ID,
-        productName: PERSONAL_COEXIST_PRODUCT_NAME,
-        userDataDir: "t3code-v2",
-        defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
-        coexist: true,
-      });
-      assert.equal(collidingCoexist.ok, false);
-      assert.match(collidingCoexist.errors[0]!, /t3code-v2/);
+      // Reject official/Nightly bundle IDs in coexistence mode.
+      for (const officialAppId of [
+        "com.t3tools.t3code",
+        "com.t3tools.t3code.nightly",
+        "COM.T3TOOLS.T3CODE.DEV",
+      ]) {
+        const report = evaluatePersonalDesktopOverlay({
+          appId: officialAppId,
+          productName: PERSONAL_COEXIST_PRODUCT_NAME,
+          userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
+          defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          urlScheme: PERSONAL_COEXIST_URL_SCHEME,
+          coexist: true,
+        });
+        assert.equal(report.ok, false, `expected ${officialAppId} to be rejected in coexist mode`);
+        assert.match(report.errors[0]!, /official bundle identifier/i);
+      }
+
+      // Reject official/Nightly Electron userData aliases (relative, normalized, tilde, absolute).
+      for (const collidingUserData of [
+        "t3code-v2",
+        "./t3code-v2",
+        "t3code-v2/",
+        "./t3code-v2/.",
+        "T3CODE-V2",
+        "./t3code-dev",
+        "~/Library/Application Support/t3code-v2",
+        "/Users/alice/Library/Application Support/t3code-v2",
+        "/Users/alice/Library/Application Support/./t3code-v2/",
+        "/custom/home/Library/Application Support/t3code-v2",
+      ]) {
+        const report = evaluatePersonalDesktopOverlay({
+          appId: PERSONAL_COEXIST_APP_ID,
+          productName: PERSONAL_COEXIST_PRODUCT_NAME,
+          userDataDir: collidingUserData,
+          defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          urlScheme: PERSONAL_COEXIST_URL_SCHEME,
+          coexist: true,
+          homeDir: "/custom/home",
+        });
+        assert.equal(
+          report.ok,
+          false,
+          `expected ${collidingUserData} to be rejected in coexist mode`,
+        );
+        assert.match(report.errors[0]!, /userData/i);
+      }
+
+      // Reject official URL schemes in coexistence mode.
+      for (const officialScheme of ["t3code", "t3code-dev"]) {
+        const report = evaluatePersonalDesktopOverlay({
+          appId: PERSONAL_COEXIST_APP_ID,
+          productName: PERSONAL_COEXIST_PRODUCT_NAME,
+          userDataDir: PERSONAL_COEXIST_USER_DATA_DIR,
+          defaultBaseDir: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          urlScheme: officialScheme,
+          coexist: true,
+        });
+        assert.equal(report.ok, false, `expected ${officialScheme} to be rejected in coexist mode`);
+        assert.match(report.errors[0]!, /official URL scheme/i);
+      }
     }),
+  );
+
+  it.effect(
+    "fails closed on auto-update boolean typos and defaults personal overlays to disableAutoUpdate=true",
+    () =>
+      Effect.sync(() => {
+        for (const typo of ["yess", "disabled", "on", "off", "2"]) {
+          assert.throws(
+            () =>
+              resolvePersonalDesktopBuildOverlay({
+                T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: typo,
+              }),
+            /Invalid T3CODE_DESKTOP_DISABLE_AUTO_UPDATE/,
+            `expected typo "${typo}" to throw`,
+          );
+        }
+
+        // Personal overlay without T3CODE_DESKTOP_DISABLE_AUTO_UPDATE defaults to disabled.
+        const defaulted = resolvePersonalDesktopBuildOverlay({
+          T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+        });
+        assert.equal(defaulted?.disableAutoUpdate, true);
+        assert.equal(defaulted?.runtimeOverlay?.disableAutoUpdate, true);
+
+        // Opting out without a validated non-official feed fails closed.
+        assert.throws(
+          () =>
+            resolvePersonalDesktopBuildOverlay({
+              T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+              T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "0",
+            }),
+          /non-official update feed/,
+        );
+        assert.throws(
+          () =>
+            resolvePersonalDesktopBuildOverlay({
+              T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+              T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
+              T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code",
+            }),
+          /pingdotgg\/t3code/,
+        );
+
+        // Explicit opt-out with a validated non-official feed succeeds.
+        const optedIn = resolvePersonalDesktopBuildOverlay({
+          T3CODE_DESKTOP_APP_ID: PERSONAL_COEXIST_APP_ID,
+          T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "false",
+          T3CODE_DESKTOP_UPDATE_REPOSITORY: "bglick13/t3code-project-hub",
+        });
+        assert.equal(optedIn?.disableAutoUpdate, false);
+        assert.equal(optedIn?.runtimeOverlay, undefined);
+      }),
   );
 
   it.effect(
@@ -105,6 +214,14 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         assert.equal(upstreamConfig.appId, "com.t3tools.t3code");
         assert.equal(upstreamConfig.productName, "T3 Code (Beta)");
         assert.equal(upstreamConfig.artifactName, "T3-Code-${version}-${arch}.${ext}");
+        assert.deepStrictEqual(
+          (
+            upstreamConfig.mac as {
+              readonly protocols: ReadonlyArray<{ readonly schemes: ReadonlyArray<string> }>;
+            }
+          ).protocols[0]!.schemes,
+          ["t3code", "t3code-dev"],
+        );
         assert.deepStrictEqual(upstreamConfig.publish, [
           {
             provider: "github",
@@ -119,6 +236,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           T3CODE_DESKTOP_PRODUCT_NAME: PERSONAL_COEXIST_PRODUCT_NAME,
           T3CODE_DESKTOP_USER_DATA_DIR: PERSONAL_COEXIST_USER_DATA_DIR,
           T3CODE_DESKTOP_DEFAULT_BASE_DIR: PERSONAL_COEXIST_DEFAULT_BASE_DIR,
+          T3CODE_DESKTOP_URL_SCHEME: PERSONAL_COEXIST_URL_SCHEME,
           T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
         });
         const personalConfig = yield* createBuildConfig(
@@ -146,10 +264,47 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         assert.equal(personalConfig.productName, PERSONAL_COEXIST_PRODUCT_NAME);
         assert.equal(personalConfig.artifactName, "T3-Project-Hub-${version}-${arch}.${ext}");
         assert.equal(personalConfig.publish, null);
+        assert.deepStrictEqual(
+          (
+            personalConfig.mac as {
+              readonly protocols: ReadonlyArray<{
+                readonly name: string;
+                readonly schemes: ReadonlyArray<string>;
+              }>;
+            }
+          ).protocols[0],
+          {
+            name: PERSONAL_COEXIST_PRODUCT_NAME,
+            schemes: [PERSONAL_COEXIST_URL_SCHEME],
+          },
+        );
         assert.equal(
           (personalConfig.dmg as { readonly title: string }).title,
           "T3 Project Hub 0.1.13 Installer",
         );
+
+        // Even if disableAutoUpdate=false is passed directly, createBuildConfig never publishes to official pingdotgg/t3code.
+        const guardedPersonalConfig = yield* createBuildConfig(
+          "mac",
+          "dmg",
+          "0.1.13",
+          false,
+          false,
+          undefined,
+          undefined,
+          false,
+          "arm64",
+          { appId: PERSONAL_COEXIST_APP_ID, disableAutoUpdate: false },
+        ).pipe(
+          Effect.provide(
+            ConfigProvider.layer(
+              ConfigProvider.fromEnv({
+                env: { T3CODE_DESKTOP_UPDATE_REPOSITORY: "pingdotgg/t3code" },
+              }),
+            ),
+          ),
+        );
+        assert.equal(guardedPersonalConfig.publish, null);
       }),
   );
 });

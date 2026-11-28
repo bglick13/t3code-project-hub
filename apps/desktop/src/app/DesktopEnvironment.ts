@@ -51,6 +51,8 @@ export class DesktopEnvironment extends Context.Service<
     readonly homeDirectory: string;
     readonly appDataDirectory: string;
     readonly userDataDirOverride: Option.Option<string>;
+    readonly personalOverlayUserDataDir: Option.Option<string>;
+    readonly personalOverlayUrlScheme: Option.Option<string>;
     readonly disableAutoUpdateByBuild: boolean;
     readonly baseDir: string;
     readonly stateDir: string;
@@ -206,8 +208,11 @@ const make = Effect.fn("desktop.environment.make")(function* (
     joinPath: path.join,
     t3Home: effectiveT3Home,
   });
-  const userDataDirOverride = Option.orElse(config.userDataDirOverride, () =>
-    Option.fromUndefinedOr(personalOverlay?.userDataDir),
+  const personalOverlayUserDataDir = Option.fromUndefinedOr(personalOverlay?.userDataDir);
+  const personalOverlayUrlScheme = Option.fromUndefinedOr(personalOverlay?.urlScheme);
+  const userDataDirOverride = Option.orElse(
+    config.userDataDirOverride,
+    () => personalOverlayUserDataDir,
   );
   const disableAutoUpdateByBuild = personalOverlay?.disableAutoUpdate === true;
   const linuxApplicationsDir = path.join(
@@ -229,6 +234,8 @@ const make = Effect.fn("desktop.environment.make")(function* (
     homeDirectory,
     appDataDirectory,
     userDataDirOverride,
+    personalOverlayUserDataDir,
+    personalOverlayUrlScheme,
     disableAutoUpdateByBuild,
     baseDir,
     stateDir,
