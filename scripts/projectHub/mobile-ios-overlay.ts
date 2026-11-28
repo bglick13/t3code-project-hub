@@ -28,6 +28,7 @@ export interface MobileAppConfigEnv {
   readonly T3CODE_MOBILE_VERSION?: string | undefined;
   readonly T3CODE_MOBILE_BUILD_NUMBER?: string | undefined;
   readonly T3CODE_MOBILE_EXPO_OWNER?: string | undefined;
+  readonly T3CODE_MOBILE_EXPO_SLUG?: string | undefined;
   readonly T3CODE_MOBILE_EAS_PROJECT_ID?: string | undefined;
   readonly T3CODE_MOBILE_ASSOCIATED_DOMAINS?: string | undefined;
   readonly T3CODE_MOBILE_ICON_PATH?: string | undefined;
@@ -39,6 +40,7 @@ export interface MobileAppConfigEnv {
   readonly T3_MOBILE_URL_SCHEME?: string | undefined;
   readonly T3_MOBILE_APPLE_TEAM_ID?: string | undefined;
   readonly T3_MOBILE_EXPO_OWNER?: string | undefined;
+  readonly T3_MOBILE_EXPO_SLUG?: string | undefined;
   readonly T3_MOBILE_EAS_PROJECT_ID?: string | undefined;
   readonly T3_MOBILE_UPDATES_ENABLED?: string | undefined;
   readonly T3_MOBILE_ASSOCIATED_DOMAINS?: string | undefined;
@@ -56,6 +58,7 @@ export interface ResolvedMobileAppIdentity {
   readonly iosBundleIdentifier: string;
   readonly appleTeamId: string;
   readonly expoOwner: string;
+  readonly expoSlug: string;
   readonly easProjectId: string;
   readonly isIosPersonalTeamBuild: boolean;
   readonly isPersonalOverlay: boolean;
@@ -76,6 +79,7 @@ export interface ResolvedMobileAppIdentity {
 
 export const DEFAULT_APPLE_TEAM_ID = "ARK85ZXQ4Z";
 export const DEFAULT_EXPO_OWNER = "pingdotgg";
+export const DEFAULT_EXPO_SLUG = "t3-code";
 export const DEFAULT_EAS_PROJECT_ID = "d763fcb8-d37c-41ea-a773-b54a0ab4a454";
 export const OFFICIAL_T3_ASC_APP_ID = "6787819824";
 export const DEFAULT_RELYING_PARTY = "clerk.t3.codes";
@@ -107,6 +111,7 @@ export const MOBILE_CLOUD_CONFIG_ENV_VARS = [
 const IOS_BUNDLE_IDENTIFIER_PATTERN = /^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$/;
 const URL_SCHEME_PATTERN = /^[A-Za-z][A-Za-z0-9+.-]*$/;
 const APPLE_TEAM_ID_PATTERN = /^[A-Z0-9]{10}$/;
+const EXPO_SLUG_PATTERN = /^[A-Za-z0-9_-]+$/;
 const EAS_PROJECT_ID_PATTERN = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const MARKETING_VERSION_PATTERN = /^(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)\.(?:0|[1-9]\d*)$/;
 const IOS_BUILD_NUMBER_PATTERN = /^[1-9]\d*$/;
@@ -431,6 +436,18 @@ export function resolveMobileAppIdentity(input: {
   );
   const expoOwner = customExpoOwner.value ?? DEFAULT_EXPO_OWNER;
 
+  const customExpoSlug = resolveEnvAlias(
+    input.env,
+    "T3CODE_MOBILE_EXPO_SLUG",
+    "T3_MOBILE_EXPO_SLUG",
+  );
+  if (customExpoSlug.value !== undefined && !EXPO_SLUG_PATTERN.test(customExpoSlug.value)) {
+    throw new Error(
+      `${customExpoSlug.key} must contain only letters, digits, hyphens, or underscores (received "${customExpoSlug.value}").`,
+    );
+  }
+  const expoSlug = customExpoSlug.value ?? DEFAULT_EXPO_SLUG;
+
   const customEasProjectId = resolveEnvAlias(
     input.env,
     "T3CODE_MOBILE_EAS_PROJECT_ID",
@@ -558,6 +575,7 @@ export function resolveMobileAppIdentity(input: {
     iosBundleIdentifier,
     appleTeamId,
     expoOwner,
+    expoSlug,
     easProjectId,
     isIosPersonalTeamBuild,
     isPersonalOverlay,

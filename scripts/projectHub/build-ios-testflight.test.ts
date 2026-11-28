@@ -7,6 +7,7 @@ import * as Path from "effect/Path";
 import {
   DEFAULT_APPLE_TEAM_ID,
   DEFAULT_EAS_PROJECT_ID,
+  DEFAULT_EXPO_SLUG,
   DEFAULT_PERSONAL_HUB_APP_NAME,
   DEFAULT_PERSONAL_HUB_ICON_PATH,
   DEFAULT_PERSONAL_HUB_URL_SCHEME,
@@ -991,6 +992,214 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           { repoRoot },
         );
         assert.equal(matchedAltool.ok, true);
+      }),
+  );
+
+  it.effect(
+    "supports optional --expo-slug and T3CODE_MOBILE_EXPO_SLUG while keeping t3-code as default",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-expo-slug-test-" });
+        const repoRoot = path.join(tmp, "repo");
+        const fakeHome = path.join(tmp, "home");
+        const dryRunOut = path.join(tmp, "out");
+
+        yield* fs.makeDirectory(path.join(repoRoot, "assets", "personal-hub"), { recursive: true });
+        yield* fs.makeDirectory(path.join(repoRoot, "apps", "mobile"), { recursive: true });
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+        yield* fs.writeFileString(
+          path.join(repoRoot, "assets", "personal-hub", "hub-ios-1024.png"),
+          "png",
+        );
+
+        yield* runGitCapture(repoRoot, ["init"]);
+        yield* runGitCapture(repoRoot, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+        ]);
+        yield* runGitCapture(repoRoot, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* runGitCapture(repoRoot, [
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        assert.include(formatBuildIosTestFlightHelp(), "--expo-slug");
+
+        // Default slug remains "t3-code" when unset and is omitted from EAS counter warning scopedEnv.
+        const defaultParsed = parseBuildIosTestFlightArgs([
+          "--mode",
+          "eas-local",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--expo-owner",
+          "my-expo-handle",
+          "--eas-project-id",
+          "11111111-2222-3333-4444-555555555555",
+        ]);
+        assert.equal(defaultParsed.kind, "options");
+        if (defaultParsed.kind !== "options") return;
+        assert.equal(defaultParsed.options.expoSlug, undefined);
+
+        const defaultEnv = buildPersonalOverlayEnv({
+          options: defaultParsed.options,
+          baseEnv: {},
+          iconMobileRelativePath: DEFAULT_PERSONAL_HUB_ICON_PATH,
+        });
+        assert.equal(defaultEnv.T3CODE_MOBILE_EXPO_SLUG, undefined);
+
+        const defaultIdentity = resolveMobileAppIdentity({
+          variant: {
+            appName: "T3 Code",
+            scheme: "t3code",
+            iosBundleIdentifier: "com.t3tools.t3code",
+          },
+          env: defaultEnv,
+        });
+        assert.equal(defaultIdentity.expoSlug, DEFAULT_EXPO_SLUG);
+        const defaultSubmitConfig = formatPersonalEasSubmitConfig({
+          identity: defaultIdentity,
+          ascAppId: "9876543210",
+          asc: {
+            ok: true,
+            configured: false,
+            resolvedKeyPath: undefined,
+            keyId: undefined,
+            issuerId: undefined,
+            errors: [],
+          },
+        });
+        assert.equal(
+          (defaultSubmitConfig.appJson as { readonly expo: { readonly slug: string } }).expo.slug,
+          "t3-code",
+        );
+        const defaultWarning = formatEasRemoteVersionWarning({
+          mode: "eas-local",
+          explicitBuildNumber: undefined,
+          identity: defaultIdentity,
+        });
+        assert.notInclude(defaultWarning, "T3CODE_MOBILE_EXPO_SLUG=");
+
+        // CLI --expo-slug overrides env vars and propagates to build env, submit app.json, and warning.
+        const customParsed = parseBuildIosTestFlightArgs([
+          "--mode",
+          "eas-local",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--expo-owner",
+          "my-expo-handle",
+          "--expo-slug",
+          "project-hub",
+          "--eas-project-id",
+          "11111111-2222-3333-4444-555555555555",
+          "--output-dir",
+          dryRunOut,
+          "--dry-run",
+        ]);
+        assert.equal(customParsed.kind, "options");
+        if (customParsed.kind !== "options") return;
+        assert.equal(customParsed.options.expoSlug, "project-hub");
+
+        const customEnv = buildPersonalOverlayEnv({
+          options: customParsed.options,
+          baseEnv: {
+            T3_MOBILE_EXPO_SLUG: "stale-legacy-slug",
+          },
+          iconMobileRelativePath: DEFAULT_PERSONAL_HUB_ICON_PATH,
+        });
+        assert.equal(customEnv.T3CODE_MOBILE_EXPO_SLUG, "project-hub");
+        assert.equal(customEnv.T3_MOBILE_EXPO_SLUG, undefined);
+
+        const customIdentity = resolveMobileAppIdentity({
+          variant: {
+            appName: "T3 Code",
+            scheme: "t3code",
+            iosBundleIdentifier: "com.t3tools.t3code",
+          },
+          env: customEnv,
+        });
+        assert.equal(customIdentity.expoSlug, "project-hub");
+
+        const customSubmitConfig = formatPersonalEasSubmitConfig({
+          identity: customIdentity,
+          ascAppId: "9876543210",
+          asc: {
+            ok: true,
+            configured: false,
+            resolvedKeyPath: undefined,
+            keyId: undefined,
+            issuerId: undefined,
+            errors: [],
+          },
+        });
+        assert.equal(
+          (customSubmitConfig.appJson as { readonly expo: { readonly slug: string } }).expo.slug,
+          "project-hub",
+        );
+
+        const customWarning = formatEasRemoteVersionWarning({
+          mode: "eas-local",
+          explicitBuildNumber: undefined,
+          identity: customIdentity,
+        });
+        assert.include(customWarning, "T3CODE_MOBILE_EXPO_SLUG=project-hub");
+
+        // Fallback to T3CODE_MOBILE_EXPO_SLUG / T3_MOBILE_EXPO_SLUG from env when CLI flag omitted.
+        const envFallback = buildPersonalOverlayEnv({
+          options: defaultParsed.options,
+          baseEnv: { T3CODE_MOBILE_EXPO_SLUG: "env-hub" },
+          iconMobileRelativePath: DEFAULT_PERSONAL_HUB_ICON_PATH,
+        });
+        assert.equal(envFallback.T3CODE_MOBILE_EXPO_SLUG, "env-hub");
+
+        const legacyFallback = buildPersonalOverlayEnv({
+          options: defaultParsed.options,
+          baseEnv: { T3_MOBILE_EXPO_SLUG: "legacy-hub" },
+          iconMobileRelativePath: DEFAULT_PERSONAL_HUB_ICON_PATH,
+        });
+        assert.equal(legacyFallback.T3CODE_MOBILE_EXPO_SLUG, "legacy-hub");
+        assert.equal(legacyFallback.T3_MOBILE_EXPO_SLUG, undefined);
+
+        // Valid custom slug passes dry-run; invalid slug fails closed.
+        assert.equal(
+          yield* runBuildIosTestFlight(customParsed.options, repoRoot, { homeDir: fakeHome }),
+          0,
+        );
+
+        for (const invalidSlug of ["project hub", "owner/project-hub"]) {
+          const invalidParsed = parseBuildIosTestFlightArgs([
+            "--mode",
+            "eas-local",
+            "--bundle-id",
+            "com.example.projecthub",
+            "--team-id",
+            "AB12CD34EF",
+            "--expo-owner",
+            "my-expo-handle",
+            "--expo-slug",
+            invalidSlug,
+            "--eas-project-id",
+            "11111111-2222-3333-4444-555555555555",
+            "--output-dir",
+            dryRunOut,
+            "--dry-run",
+          ]);
+          assert.equal(invalidParsed.kind, "options");
+          if (invalidParsed.kind !== "options") return;
+          assert.equal(
+            yield* runBuildIosTestFlight(invalidParsed.options, repoRoot, { homeDir: fakeHome }),
+            1,
+          );
+        }
       }),
   );
 });

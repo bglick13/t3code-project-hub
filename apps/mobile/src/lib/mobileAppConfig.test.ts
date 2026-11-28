@@ -4,6 +4,7 @@ import {
   DEFAULT_APPLE_TEAM_ID,
   DEFAULT_EAS_PROJECT_ID,
   DEFAULT_EXPO_OWNER,
+  DEFAULT_EXPO_SLUG,
   DEFAULT_MOBILE_VERSION,
   DEFAULT_PERSONAL_HUB_APP_NAME,
   DEFAULT_PERSONAL_HUB_ICON_PATH,
@@ -54,6 +55,7 @@ describe("resolveMobileAppIdentity", () => {
       iosBundleIdentifier: "com.t3tools.t3code",
       appleTeamId: DEFAULT_APPLE_TEAM_ID,
       expoOwner: DEFAULT_EXPO_OWNER,
+      expoSlug: DEFAULT_EXPO_SLUG,
       easProjectId: DEFAULT_EAS_PROJECT_ID,
       isIosPersonalTeamBuild: false,
       isPersonalOverlay: false,
@@ -100,6 +102,7 @@ describe("resolveMobileAppIdentity", () => {
       iosBundleIdentifier: "com.example.t3hub",
       appleTeamId: "AB12CD34EF",
       expoOwner: "personal-owner",
+      expoSlug: DEFAULT_EXPO_SLUG,
       easProjectId: "11111111-2222-3333-4444-555555555555",
       isIosPersonalTeamBuild: false,
       isPersonalOverlay: false,
@@ -139,6 +142,7 @@ describe("resolveMobileAppIdentity", () => {
       iosBundleIdentifier: "com.personal.projecthub",
       appleTeamId: "ZX98CV76BN",
       expoOwner: DEFAULT_EXPO_OWNER,
+      expoSlug: DEFAULT_EXPO_SLUG,
       easProjectId: DEFAULT_EAS_PROJECT_ID,
       isIosPersonalTeamBuild: false,
       isPersonalOverlay: true,
@@ -375,6 +379,30 @@ describe("resolveMobileAppIdentity", () => {
         env: {
           T3CODE_MOBILE_APPLE_TEAM_ID: "AB12CD34EF",
           T3_MOBILE_APPLE_TEAM_ID: "ZX98CV76BN",
+        },
+      }),
+    ).toThrow(/Conflicting values/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: { T3CODE_MOBILE_EXPO_SLUG: "bad slug" },
+      }),
+    ).toThrow(/T3CODE_MOBILE_EXPO_SLUG/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: { T3_MOBILE_EXPO_SLUG: "owner/project-hub" },
+      }),
+    ).toThrow(/T3_MOBILE_EXPO_SLUG/);
+
+    expect(() =>
+      resolveMobileAppIdentity({
+        variant: PROD_VARIANT,
+        env: {
+          T3CODE_MOBILE_EXPO_SLUG: "project-hub",
+          T3_MOBILE_EXPO_SLUG: "other-hub",
         },
       }),
     ).toThrow(/Conflicting values/);
