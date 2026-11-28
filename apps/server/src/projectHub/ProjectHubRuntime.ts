@@ -33,7 +33,13 @@ import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
-import { encodeJson, makeUuidGenerator, nowEpochMs, nowIso } from "./projectHubUtils.ts";
+import {
+  encodeJson,
+  makeUuidGenerator,
+  nowEpochMs,
+  nowIso,
+  parseIsoEpochMs,
+} from "./projectHubUtils.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 
 const MAX_WAKES_PER_HOUR = 20;
@@ -592,28 +598,64 @@ const make = Effect.gen(function* () {
         return { enqueuedPriority: null as number | null };
       }
       const task = taskResult.task;
+      const nowMs = yield* nowEpochMs;
+      const leaseExpiresMs =
+        task === null || task.leaseExpiresAt === null ? null : parseIsoEpochMs(task.leaseExpiresAt);
+      const isLeaseExpired = leaseExpiresMs !== null && leaseExpiresMs <= nowMs;
       const workerThreadId =
         task !== null &&
         task.status === "claimed" &&
+        !isLeaseExpired &&
         task.claimedByThreadId !== null &&
         task.claimedByThreadId !== config.coordinatorThreadId
           ? task.claimedByThreadId
           : null;
 
-      const releaseStaleClaim =
+      const staleWorkerThreadIds =
         existingWorkerThreadId !== undefined && existingWorkerThreadId !== workerThreadId
-          ? inboxService
-              .releaseWorkerDelivery({
-                projectId: input.projectId,
-                workerThreadId: existingWorkerThreadId,
-                postId: input.post.id,
-              })
-              .pipe(Effect.ignore)
-          : Effect.void;
+          ? [existingWorkerThreadId]
+          : [];
+
+      const buildCoordinatorEvent = (options?: {
+        readonly workerDeliveryFallback?: {
+          readonly workerThreadId: ThreadId;
+          readonly leaseExpired?: boolean;
+        };
+      }) => {
+        const priority = mentionsCoordinator ? 10 : 15;
+        return {
+          kind: (mentionsCoordinator ? "board_mention" : "board_comment") as
+            | "board_mention"
+            | "board_comment",
+          sourceType: "board" as const,
+          sourceId: input.post.id,
+          dedupeKey: `board-post:${input.post.id}`,
+          priority,
+          payload: {
+            postId: input.post.id,
+            channelId: input.post.channelId,
+            taskId: input.post.taskId,
+            taskSeq: task?.seq ?? null,
+            taskTitle: task?.title ?? null,
+            taskStatus: task?.status ?? null,
+            authorLabel: input.post.authorLabel,
+            kind: input.post.kind,
+            body: input.post.body.slice(0, 800),
+            ...(options?.workerDeliveryFallback !== undefined
+              ? {
+                  workerDeliveryFallback: true,
+                  workerThreadId: options.workerDeliveryFallback.workerThreadId,
+                  ...(options.workerDeliveryFallback.leaseExpired ? { leaseExpired: true } : {}),
+                }
+              : {}),
+          },
+        };
+      };
 
       if (workerThreadId !== null && task !== null) {
         const reusingExistingClaim = existingWorkerThreadId === workerThreadId;
         let delivered = false;
+        let alreadyHandledByExistingMarker = false;
         let claimedThisAttempt = reusingExistingClaim;
 
         if (dispatcher.notifyWorker !== undefined) {
@@ -632,6 +674,7 @@ const make = Effect.gen(function* () {
 
             if (claimResult.ok && !claimResult.claimed) {
               delivered = true;
+              alreadyHandledByExistingMarker = true;
               shouldDispatch = false;
             } else if (claimResult.ok && claimResult.claimed) {
               claimedThisAttempt = true;
@@ -663,13 +706,17 @@ const make = Effect.gen(function* () {
             delivered = result.ok;
             if (delivered) {
               if (claimedThisAttempt) {
-                yield* inboxService
+                const coordinatorEvent = mentionsCoordinator ? buildCoordinatorEvent() : undefined;
+                const completion = yield* inboxService
                   .completeWorkerDelivery({
                     projectId: input.projectId,
                     workerThreadId,
                     postId: input.post.id,
+                    ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
+                    ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
                   })
                   .pipe(
+                    Effect.map((res) => ({ ok: true as const, res })),
                     Effect.catch((error) =>
                       Effect.logWarning("ProjectHub worker delivery marker completion failed", {
                         projectId: input.projectId,
@@ -677,9 +724,17 @@ const make = Effect.gen(function* () {
                         workerThreadId,
                         postId: input.post.id,
                         error: String(error),
-                      }),
+                      }).pipe(Effect.as({ ok: false as const })),
                     ),
                   );
+                return {
+                  enqueuedPriority:
+                    completion.ok &&
+                    completion.res.enqueuedCoordinatorEvent &&
+                    coordinatorEvent !== undefined
+                      ? coordinatorEvent.priority
+                      : null,
+                };
               }
             } else if (result.error !== null) {
               yield* Effect.logWarning("ProjectHub worker task comment delivery failed", {
@@ -692,37 +747,59 @@ const make = Effect.gen(function* () {
           }
         }
 
-        if (delivered && !mentionsCoordinator) {
-          yield* releaseStaleClaim;
-          return { enqueuedPriority: null as number | null };
+        if (delivered) {
+          if (alreadyHandledByExistingMarker || !mentionsCoordinator) {
+            for (const staleWorkerThreadId of staleWorkerThreadIds) {
+              yield* inboxService
+                .releaseWorkerDelivery({
+                  projectId: input.projectId,
+                  workerThreadId: staleWorkerThreadId,
+                  postId: input.post.id,
+                })
+                .pipe(Effect.ignore);
+            }
+            return { enqueuedPriority: null as number | null };
+          }
+          const mentionEvent = buildCoordinatorEvent();
+          const transitioned = yield* inboxService
+            .transitionWorkerDeliveryToCoordinatorFallback({
+              projectId: input.projectId,
+              postId: input.post.id,
+              workerThreadIds: staleWorkerThreadIds,
+              fallbackEvent: mentionEvent,
+            })
+            .pipe(
+              Effect.map((res) => res.enqueued),
+              Effect.catch((error) =>
+                Effect.logWarning("ProjectHub coordinator mention enqueue failed", {
+                  projectId: input.projectId,
+                  taskId: task.id,
+                  postId: input.post.id,
+                  error: String(error),
+                }).pipe(Effect.as(false)),
+              ),
+            );
+          return { enqueuedPriority: transitioned ? mentionEvent.priority : null };
         }
 
-        const priority = mentionsCoordinator ? 10 : 15;
-        const enqueued = yield* inboxService
-          .enqueue({
+        const fallbackEvent = buildCoordinatorEvent({
+          workerDeliveryFallback: { workerThreadId },
+        });
+        const markersToRelease = [
+          ...(claimedThisAttempt ? [workerThreadId] : []),
+          ...staleWorkerThreadIds,
+        ];
+        const transitioned = yield* inboxService
+          .transitionWorkerDeliveryToCoordinatorFallback({
             projectId: input.projectId,
-            kind: mentionsCoordinator ? "board_mention" : "board_comment",
-            sourceType: "board",
-            sourceId: input.post.id,
-            dedupeKey: `board-post:${input.post.id}`,
-            priority,
-            payload: {
-              postId: input.post.id,
-              channelId: input.post.channelId,
-              taskId: input.post.taskId,
-              taskSeq: task.seq,
-              taskTitle: task.title,
-              taskStatus: task.status,
-              authorLabel: input.post.authorLabel,
-              kind: input.post.kind,
-              body: input.post.body.slice(0, 800),
-              ...(!delivered ? { workerDeliveryFallback: true, workerThreadId } : {}),
-            },
+            postId: input.post.id,
+            workerThreadIds: markersToRelease,
+            fallbackEvent,
           })
           .pipe(
-            Effect.as(true),
+            Effect.map((res) => res.enqueued),
             Effect.catch((error) =>
-              Effect.logWarning("ProjectHub coordinator fallback enqueue failed", {
+              Effect.logWarning("ProjectHub coordinator fallback transition failed", {
                 projectId: input.projectId,
                 taskId: task.id,
                 postId: input.post.id,
@@ -730,45 +807,28 @@ const make = Effect.gen(function* () {
               }).pipe(Effect.as(false)),
             ),
           );
-
-        if (!delivered && claimedThisAttempt && enqueued) {
-          yield* inboxService
-            .releaseWorkerDelivery({
-              projectId: input.projectId,
-              workerThreadId,
-              postId: input.post.id,
-            })
-            .pipe(Effect.ignore);
-        }
-        if (enqueued) {
-          yield* releaseStaleClaim;
-        }
-        return { enqueuedPriority: enqueued ? priority : null };
+        return { enqueuedPriority: transitioned ? fallbackEvent.priority : null };
       }
 
-      const priority = mentionsCoordinator ? 10 : 15;
-      const enqueued = yield* inboxService
-        .enqueue({
+      const fallbackEvent = buildCoordinatorEvent(
+        isLeaseExpired && task?.claimedByThreadId != null
+          ? {
+              workerDeliveryFallback: {
+                workerThreadId: task.claimedByThreadId,
+                leaseExpired: true,
+              },
+            }
+          : undefined,
+      );
+      const transitioned = yield* inboxService
+        .transitionWorkerDeliveryToCoordinatorFallback({
           projectId: input.projectId,
-          kind: mentionsCoordinator ? "board_mention" : "board_comment",
-          sourceType: "board",
-          sourceId: input.post.id,
-          dedupeKey: `board-post:${input.post.id}`,
-          priority,
-          payload: {
-            postId: input.post.id,
-            channelId: input.post.channelId,
-            taskId: input.post.taskId,
-            taskSeq: task?.seq ?? null,
-            taskTitle: task?.title ?? null,
-            taskStatus: task?.status ?? null,
-            authorLabel: input.post.authorLabel,
-            kind: input.post.kind,
-            body: input.post.body.slice(0, 800),
-          },
+          postId: input.post.id,
+          workerThreadIds: staleWorkerThreadIds,
+          fallbackEvent,
         })
         .pipe(
-          Effect.as(true),
+          Effect.map((res) => res.enqueued),
           Effect.catch((error) =>
             Effect.logWarning("ProjectHub task comment coordinator enqueue failed", {
               projectId: input.projectId,
@@ -777,10 +837,7 @@ const make = Effect.gen(function* () {
             }).pipe(Effect.as(false)),
           ),
         );
-      if (enqueued) {
-        yield* releaseStaleClaim;
-      }
-      return { enqueuedPriority: enqueued ? priority : null };
+      return { enqueuedPriority: transitioned ? fallbackEvent.priority : null };
     },
   );
 
@@ -1301,9 +1358,10 @@ const make = Effect.gen(function* () {
         Stream.runForEach(boardService.events, handleBoardEvent).pipe(Effect.ignoreCause),
       );
 
-      // 2b. Crash recovery: re-dispatch interrupted worker-delivery markers through the real routing path.
+      // 2b. Crash recovery: reclaim expired leases first so stale workers are never woken during replay.
       yield* forkParked(
         Effect.gen(function* () {
+          yield* boardService.sweepExpiredLeases().pipe(Effect.ignore);
           const interrupted = yield* inboxService
             .listInterruptedWorkerDeliveries()
             .pipe(Effect.orElseSucceed(() => []));
@@ -1410,9 +1468,17 @@ const make = Effect.gen(function* () {
           .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(TIMER_POLL_INTERVAL)), Effect.asVoid),
       );
       yield* forkParked(
-        boardService
-          .sweepExpiredLeases()
-          .pipe(Effect.ignore, Effect.repeat(Schedule.spaced(LEASE_SWEEP_INTERVAL)), Effect.asVoid),
+        Effect.sleep(LEASE_SWEEP_INTERVAL).pipe(
+          Effect.andThen(
+            boardService
+              .sweepExpiredLeases()
+              .pipe(
+                Effect.ignore,
+                Effect.repeat(Schedule.spaced(LEASE_SWEEP_INTERVAL)),
+                Effect.asVoid,
+              ),
+          ),
+        ),
       );
       yield* forkParked(
         outboxService
