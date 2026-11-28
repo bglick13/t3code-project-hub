@@ -1,6 +1,10 @@
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2Run,
+  type OrchestrationV2ThreadShell,
+  type ProjectBoardPost,
+  type ProjectBoardTask,
   type ProjectId,
   type ProjectInboxEvent,
   type RunId,
@@ -32,6 +36,7 @@ import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 
 const MAX_WAKES_PER_HOUR = 20;
 const WAKE_WINDOW_MS = 60 * 60_000;
+const WORKER_COMMENT_DEDUPE_WINDOW_MS = 5_000;
 const TIMER_POLL_INTERVAL = Duration.seconds(15);
 const LEASE_SWEEP_INTERVAL = Duration.seconds(30);
 const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
@@ -48,6 +53,14 @@ export interface CoordinatorDispatchPort {
     readonly coordinatorThreadId: ThreadId;
     readonly prompt: string;
   }) => Effect.Effect<{ readonly runId: RunId | null }, ProjectHubStorageError>;
+  readonly notifyWorker?: (input: {
+    readonly projectId: ProjectId;
+    readonly workerThreadId: ThreadId;
+    readonly prompt: string;
+  }) => Effect.Effect<
+    { readonly delivered: boolean; readonly runId: RunId | null },
+    ProjectHubStorageError
+  >;
 }
 
 export class ProjectHubCoordinatorDispatcher extends Context.Service<
@@ -88,9 +101,61 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
           return { runId: sent.run.id };
         },
       ),
+      notifyWorker: Effect.fn("ProjectHubCoordinatorDispatcher.notifyWorker")(function* (input) {
+        if (Option.isNone(threadManagementOpt)) {
+          return { delivered: false, runId: null };
+        }
+        const shell = yield* threadManagementOpt.value
+          .getThreadShell(input.workerThreadId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (
+          shell === null ||
+          shell.projectId !== input.projectId ||
+          shell.deletedAt !== null ||
+          shell.archivedAt !== null ||
+          shell.settledOverride === "settled" ||
+          shell.settledAt !== null
+        ) {
+          return { delivered: false, runId: null };
+        }
+        const sent = yield* threadManagementOpt.value
+          .sendToThread({
+            projectId: input.projectId,
+            commandId: CommandId.make(yield* nextUuid()),
+            threadId: input.workerThreadId,
+            messageId: MessageId.make(yield* nextUuid()),
+            text: input.prompt,
+            attachments: [],
+            mode: "queue",
+            createdBy: "system",
+            creationSource: "server",
+          })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "worker.notify", cause }),
+            ),
+          );
+        return { delivered: true, runId: sent.run.id };
+      }),
     });
   }),
 );
+
+function formatWorkerTaskCommentNotice(input: {
+  readonly task: ProjectBoardTask;
+  readonly post: ProjectBoardPost;
+}): string {
+  const body = input.post.body.trim().slice(0, 1_200);
+  return [
+    "<project_board_comment>",
+    `New ${input.post.kind} from ${input.post.authorLabel} on your claimed task #${input.task.seq} (${input.task.title}, taskId=${input.task.id}):`,
+    "",
+    body,
+    "",
+    'Take this feedback into account in your work and reply on the task via `project_board` (`action: "post"`) if a clarification or answer is needed.',
+    "</project_board_comment>",
+  ].join("\n");
+}
 
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   readonly prompt: string;
@@ -174,6 +239,9 @@ export class ProjectHubRuntime extends Context.Service<
   {
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
     readonly drainProjectNow: (projectId: ProjectId) => Effect.Effect<boolean>;
+    readonly handleBoardEvent: (
+      event: ProjectBoardService.ProjectBoardDomainEvent,
+    ) => Effect.Effect<void>;
     readonly sweepOnce: (nowIso?: string) => Effect.Effect<{
       readonly firedTimers: number;
       readonly expiredLeases: number;
@@ -206,6 +274,18 @@ const make = Effect.gen(function* () {
         options?: { readonly delayMs?: number; readonly isBreakerWait?: boolean },
       ) => Effect.Effect<void>)
     | null = null;
+  const recentWorkerComments = new Map<string, number>();
+
+  const recordWorkerCommentDelivery = (key: string, nowMs: number): void => {
+    if (recentWorkerComments.size >= 256) {
+      for (const [existingKey, ts] of recentWorkerComments) {
+        if (nowMs - ts >= WORKER_COMMENT_DEDUPE_WINDOW_MS) {
+          recentWorkerComments.delete(existingKey);
+        }
+      }
+    }
+    recentWorkerComments.set(key, nowMs);
+  };
 
   const getCircuitBreakerCooldownMs = (projectId: ProjectId, nowMs: number): number | null => {
     const history = (wakeTimestamps.get(projectId) ?? []).filter(
@@ -506,10 +586,117 @@ const make = Effect.gen(function* () {
         break;
       }
       case "post_created": {
-        if (
-          event.post.authorKind !== "coordinator" &&
-          event.post.mentions.some((m) => m.toLowerCase() === "coordinator")
-        ) {
+        if (event.post.authorKind === "coordinator" || event.post.authorKind === "system") {
+          break;
+        }
+        const config = yield* configService
+          .get(event.projectId)
+          .pipe(Effect.orElseSucceed(() => null));
+        if (config === null || !config.enabled) {
+          break;
+        }
+        const mentionsCoordinator = event.post.mentions.some(
+          (m) => m.toLowerCase() === "coordinator",
+        );
+
+        if (event.post.authorKind === "user" && event.post.taskId !== null) {
+          const task = yield* boardService
+            .getTask(event.projectId, event.post.taskId)
+            .pipe(Effect.orElseSucceed(() => null));
+          const workerThreadId =
+            task !== null &&
+            task.status === "claimed" &&
+            task.claimedByThreadId !== null &&
+            task.claimedByThreadId !== config.coordinatorThreadId
+              ? task.claimedByThreadId
+              : null;
+
+          if (workerThreadId !== null && task !== null) {
+            const nowMs = yield* nowEpochMs;
+            const workerDedupeKey = `${workerThreadId}:${event.post.id}`;
+            const lastSentAt = recentWorkerComments.get(workerDedupeKey);
+            let delivered = false;
+            if (lastSentAt !== undefined && nowMs - lastSentAt < WORKER_COMMENT_DEDUPE_WINDOW_MS) {
+              delivered = true;
+            } else if (dispatcher.notifyWorker !== undefined) {
+              const prompt = formatWorkerTaskCommentNotice({ task, post: event.post });
+              const result = yield* dispatcher
+                .notifyWorker({
+                  projectId: event.projectId,
+                  workerThreadId,
+                  prompt,
+                })
+                .pipe(
+                  Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
+                  Effect.catch((error) => Effect.succeed({ ok: false, error })),
+                );
+              delivered = result.ok;
+              if (delivered) {
+                recordWorkerCommentDelivery(workerDedupeKey, nowMs);
+              } else if (result.error !== null) {
+                yield* Effect.logWarning("ProjectHub worker task comment delivery failed", {
+                  projectId: event.projectId,
+                  taskId: task.id,
+                  workerThreadId,
+                  error: String(result.error),
+                });
+              }
+            }
+
+            if (delivered && !mentionsCoordinator) {
+              break;
+            }
+
+            yield* inboxService
+              .enqueue({
+                projectId: event.projectId,
+                kind: mentionsCoordinator ? "board_mention" : "board_comment",
+                sourceType: "board",
+                sourceId: event.post.id,
+                dedupeKey: `board-post:${event.post.id}`,
+                priority: mentionsCoordinator ? 10 : 15,
+                payload: {
+                  postId: event.post.id,
+                  channelId: event.post.channelId,
+                  taskId: event.post.taskId,
+                  taskSeq: task.seq,
+                  taskTitle: task.title,
+                  taskStatus: task.status,
+                  authorLabel: event.post.authorLabel,
+                  kind: event.post.kind,
+                  body: event.post.body.slice(0, 800),
+                  ...(!delivered ? { workerDeliveryFallback: true, workerThreadId } : {}),
+                },
+              })
+              .pipe(Effect.ignore);
+            break;
+          }
+
+          yield* inboxService
+            .enqueue({
+              projectId: event.projectId,
+              kind: mentionsCoordinator ? "board_mention" : "board_comment",
+              sourceType: "board",
+              sourceId: event.post.id,
+              dedupeKey: `board-post:${event.post.id}`,
+              priority: mentionsCoordinator ? 10 : 15,
+              payload: {
+                postId: event.post.id,
+                channelId: event.post.channelId,
+                taskId: event.post.taskId,
+                taskSeq: task?.seq ?? null,
+                taskTitle: task?.title ?? null,
+                taskStatus: task?.status ?? null,
+                authorLabel: event.post.authorLabel,
+                kind: event.post.kind,
+                body: event.post.body.slice(0, 800),
+              },
+            })
+            .pipe(Effect.ignore);
+          break;
+        }
+
+        if (mentionsCoordinator) {
           yield* inboxService
             .enqueue({
               projectId: event.projectId,
@@ -533,6 +720,59 @@ const make = Effect.gen(function* () {
       case "task_ready":
         break;
     }
+  });
+
+  const isNativelyDeliveredDelegatedCompletion = Effect.fn(
+    "ProjectHubRuntime.isNativelyDeliveredDelegatedCompletion",
+  )(function* (input: {
+    readonly projectionStore: ProjectionStore.ProjectionStoreV2["Service"];
+    readonly coordinatorThreadId: ThreadId;
+    readonly shell: OrchestrationV2ThreadShell;
+    readonly run: OrchestrationV2Run;
+  }) {
+    if (
+      input.shell.lineage.relationshipToParent !== "subagent" ||
+      input.shell.lineage.parentThreadId !== input.coordinatorThreadId
+    ) {
+      return false;
+    }
+    const delegatedTaskId =
+      input.run.delegatedTaskId ??
+      (input.shell.forkedFrom?.type === "node" ? input.shell.forkedFrom.nodeId : undefined);
+    if (delegatedTaskId === undefined) {
+      return false;
+    }
+    const parent = yield* input.projectionStore
+      .getThreadRecords(input.coordinatorThreadId, ["subagents"], {
+        subagentIds: [delegatedTaskId],
+      })
+      .pipe(Effect.orElseSucceed(() => null));
+    const task = parent?.subagents.find(
+      (candidate) =>
+        candidate.id === delegatedTaskId &&
+        candidate.origin === "app_owned" &&
+        candidate.childThreadId === input.shell.id,
+    );
+    if (task === undefined) {
+      return false;
+    }
+    // Still open: Orchestrator V2's finalizeAppOwnedSubagent is about to deliver this run natively.
+    if (task.result === null) {
+      return true;
+    }
+    // Already finalized: suppress only if this exact run produced the subagent_result transfer.
+    const child = yield* input.projectionStore
+      .getThreadRecords(input.shell.id, ["contextTransfers"])
+      .pipe(Effect.orElseSucceed(() => null));
+    return (
+      child?.contextTransfers.some(
+        (transfer) =>
+          transfer.type === "subagent_result" &&
+          transfer.sourceThreadId === input.shell.id &&
+          transfer.targetThreadId === input.coordinatorThreadId &&
+          transfer.sourcePoint.runId === input.run.id,
+      ) ?? false
+    );
   });
 
   const start: ProjectHubRuntime["Service"]["start"] = Effect.fn("ProjectHubRuntime.start")(
@@ -879,6 +1119,19 @@ const make = Effect.gen(function* () {
                 return;
               }
               if (status !== "completed" && status !== "failed") return;
+              // Skip only the delegated run whose completion Orchestrator V2 delivers natively.
+              if (
+                status === "completed" &&
+                config.coordinatorThreadId !== null &&
+                (yield* isNativelyDeliveredDelegatedCompletion({
+                  projectionStore,
+                  coordinatorThreadId: config.coordinatorThreadId,
+                  shell,
+                  run: event.payload,
+                }))
+              ) {
+                return;
+              }
               yield* inboxService
                 .enqueue({
                   projectId: shell.projectId,
@@ -933,6 +1186,7 @@ const make = Effect.gen(function* () {
   return ProjectHubRuntime.of({
     start,
     drainProjectNow,
+    handleBoardEvent,
     sweepOnce,
   });
 });

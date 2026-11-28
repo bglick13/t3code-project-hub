@@ -466,7 +466,7 @@ const make = Effect.gen(function* () {
       SELECT * FROM hub_inbox_events
       WHERE project_id = ${projectId}
         AND COALESCE(coalesced_into_batch_id, '') != ${TRACK_STATE_MARKER_BATCH_ID}
-      ORDER BY created_at DESC
+      ORDER BY created_at DESC, rowid DESC
       LIMIT ${safeLimit}
     `.pipe(
       Effect.mapError(

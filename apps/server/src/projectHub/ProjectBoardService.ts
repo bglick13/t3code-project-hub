@@ -490,8 +490,13 @@ const make = Effect.gen(function* () {
 
   const post: ProjectBoardService["Service"]["post"] = Effect.fn("ProjectBoardService.post")(
     function* (input) {
-      let channelId = input.channelId;
-      if (channelId === undefined && input.taskId != null) {
+      const explicitChannelId = input.channelId?.trim();
+      const hasExplicitChannelId = explicitChannelId !== undefined && explicitChannelId.length > 0;
+      const explicitChannelName = input.channelName?.trim();
+      const hasExplicitChannelName =
+        explicitChannelName !== undefined && explicitChannelName.length > 0;
+      let channelId = hasExplicitChannelId ? explicitChannelId : undefined;
+      if (input.taskId != null) {
         const taskRows = yield* db.sql<TaskRow>`
           SELECT * FROM hub_tasks
           WHERE project_id = ${input.projectId} AND id = ${input.taskId}
@@ -505,12 +510,14 @@ const make = Effect.gen(function* () {
         if (taskRow === undefined) {
           return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
         }
-        channelId = taskRow.channel_id;
+        if (channelId === undefined && !hasExplicitChannelName) {
+          channelId = taskRow.channel_id;
+        }
       }
 
       const channel = yield* resolveChannel(input.projectId, {
         ...(channelId === undefined ? {} : { channelId }),
-        ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+        ...(hasExplicitChannelName ? { channelName: explicitChannelName } : {}),
       });
 
       const id = yield* nextUuid();
