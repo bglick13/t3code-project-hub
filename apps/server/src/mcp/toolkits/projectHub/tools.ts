@@ -14,6 +14,7 @@ import {
   ProjectBoardPostKind,
   ProjectBoardTask,
   ProjectBoardTaskStatus,
+  ProjectDreamRun,
   ProjectHubConfig,
   ProjectHubTimer,
   ProjectHubTimerKind,
@@ -43,7 +44,12 @@ export const PROJECT_BOARD_READ_ACTIONS = [
   "list_tasks",
   "get_task",
 ] as const;
-export const PROJECT_HUB_READ_ACTIONS = ["status", "list_timers", "list_outbox"] as const;
+export const PROJECT_HUB_READ_ACTIONS = [
+  "status",
+  "list_timers",
+  "list_outbox",
+  "list_dreams",
+] as const;
 
 const sharedDeps = [
   McpInvocationContext.McpInvocationContext,
@@ -183,7 +189,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & always-on controls. Actions: status, list_timers, list_outbox, schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?).",
+    "Project Hub coordinator & always-on controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?), trigger_dream (reason?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -191,6 +197,7 @@ const ProjectHubControlTool = Tool.make("project_hub", {
       "schedule_timer",
       "cancel_timer",
       "notify_user",
+      "trigger_dream",
     ]),
     projectId: Schema.optional(ProjectId),
     timerId: Schema.optional(TrimmedNonEmptyString),
@@ -204,6 +211,8 @@ const ProjectHubControlTool = Tool.make("project_hub", {
     dedupeKey: Schema.optional(Schema.NullOr(Schema.String)),
     relatedTaskId: Schema.optional(Schema.NullOr(Schema.String)),
     relatedArtifactId: Schema.optional(Schema.NullOr(Schema.String)),
+    reason: Schema.optional(Schema.String),
+    limit: Schema.optional(PositiveInt),
   }),
   success: Schema.Struct({
     config: Schema.optional(Schema.NullOr(ProjectHubConfig)),
@@ -213,6 +222,8 @@ const ProjectHubControlTool = Tool.make("project_hub", {
     timer: Schema.optional(ProjectHubTimer),
     outbox: Schema.optional(Schema.Array(ProjectOutboxMessage)),
     outboxMessage: Schema.optional(ProjectOutboxMessage),
+    dreamRun: Schema.optional(ProjectDreamRun),
+    dreamRuns: Schema.optional(Schema.Array(ProjectDreamRun)),
   }),
   failure: OrchestratorMcpFailure,
   failureMode: "return" as const,

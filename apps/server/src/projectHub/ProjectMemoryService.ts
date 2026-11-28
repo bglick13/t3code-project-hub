@@ -12,6 +12,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -45,10 +46,22 @@ interface MemoryRevisionRow {
   readonly rel_path: string;
   readonly revision: number;
   readonly content: string;
+  readonly summary: string | null;
+  readonly pinned: number | null;
   readonly reason: string;
   readonly actor_thread_id: string | null;
   readonly actor_kind: ProjectMemoryActorKind;
   readonly created_at: string;
+}
+
+export type ProjectMemoryWriteResult = ProjectMemoryFile & {
+  readonly revisionId: string;
+};
+
+export interface ProjectMemoryRemoveResult {
+  readonly relPath: string;
+  readonly previousRevision: number | null;
+  readonly removed: boolean;
 }
 
 interface MemorySearchRow {
@@ -83,7 +96,9 @@ const decodeRevision = (row: MemoryRevisionRow): ProjectMemoryRevision => ({
   createdAt: row.created_at,
 });
 
-const normalizeRelPath = (raw: string): Effect.Effect<string, ProjectHubValidationError> => {
+export const normalizeMemoryRelPath = (
+  raw: string,
+): Effect.Effect<string, ProjectHubValidationError> => {
   const trimmed = raw.trim();
   if (
     trimmed.length === 0 ||
@@ -179,7 +194,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
     }) => Effect.Effect<
-      ProjectMemoryFile,
+      ProjectMemoryWriteResult,
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
     >;
     readonly append: (input: {
@@ -190,7 +205,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
     }) => Effect.Effect<
-      ProjectMemoryFile,
+      ProjectMemoryWriteResult,
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
     >;
     readonly search: (
@@ -210,15 +225,24 @@ export class ProjectMemoryService extends Context.Service<
       readonly projectId: ProjectId;
       readonly relPath: string;
       readonly targetRevision: number;
+      readonly expectedRevision?: number | undefined;
       readonly reason?: string | undefined;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
     }) => Effect.Effect<
-      ProjectMemoryFile,
+      ProjectMemoryWriteResult,
       | ProjectHubValidationError
       | ProjectHubNotFoundError
       | ProjectHubConflictError
       | ProjectHubStorageError
+    >;
+    readonly remove: (input: {
+      readonly projectId: ProjectId;
+      readonly relPath: string;
+      readonly expectedRevision?: number | undefined;
+    }) => Effect.Effect<
+      ProjectMemoryRemoveResult,
+      ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
     >;
   }
 >()("t3/projectHub/ProjectMemoryService") {}
@@ -230,6 +254,7 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
+  const writeMutex = Semaphore.makeUnsafe(1);
 
   const list: ProjectMemoryService["Service"]["list"] = Effect.fn("ProjectMemoryService.list")(
     function* (projectId) {
@@ -246,7 +271,7 @@ const make = Effect.gen(function* () {
 
   const read: ProjectMemoryService["Service"]["read"] = Effect.fn("ProjectMemoryService.read")(
     function* (projectId, rawRelPath) {
-      const relPath = yield* normalizeRelPath(rawRelPath);
+      const relPath = yield* normalizeMemoryRelPath(rawRelPath);
       const rows = yield* db.sql<MemoryFileRow>`
         SELECT * FROM hub_memory_files
         WHERE project_id = ${projectId} AND rel_path = ${relPath}
@@ -272,183 +297,209 @@ const make = Effect.gen(function* () {
     },
   );
 
-  const write: ProjectMemoryService["Service"]["write"] = Effect.fn("ProjectMemoryService.write")(
-    function* (input) {
-      const relPath = yield* normalizeRelPath(input.relPath);
-      const byteSize = Buffer.byteLength(input.content, "utf8");
-      if (byteSize > MAX_MEMORY_FILE_BYTES) {
-        return yield* new ProjectHubValidationError({
-          field: "content",
-          reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
-        });
-      }
+  const writeUnlocked = Effect.fn("ProjectMemoryService.writeUnlocked")(function* (
+    input: Parameters<ProjectMemoryService["Service"]["write"]>[0],
+  ) {
+    const relPath = yield* normalizeMemoryRelPath(input.relPath);
+    const byteSize = Buffer.byteLength(input.content, "utf8");
+    if (byteSize > MAX_MEMORY_FILE_BYTES) {
+      return yield* new ProjectHubValidationError({
+        field: "content",
+        reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
+      });
+    }
 
-      const existingRows = yield* db.sql<MemoryFileRow>`
+    const [existingRows, maxRevisionRows] = yield* Effect.all([
+      db.sql<MemoryFileRow>`
         SELECT * FROM hub_memory_files
         WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
-      `.pipe(
+      `,
+      db.sql<{ readonly max_revision: number | null }>`
+        SELECT MAX(revision) AS max_revision FROM hub_memory_revisions
+        WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+      `,
+    ]).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "memory.write.lookup", cause }),
+      ),
+    );
+    const existing = existingRows[0];
+
+    if (input.expectedRevision !== undefined) {
+      const currentRevision = existing === undefined ? 0 : Number(existing.revision);
+      if (currentRevision !== input.expectedRevision) {
+        return yield* new ProjectHubConflictError({
+          entity: "MemoryFile",
+          id: relPath,
+          reason: `expected revision ${input.expectedRevision}, found ${currentRevision}`,
+        });
+      }
+    }
+
+    // Revisions are strictly monotonic per (project_id, rel_path) even across delete + recreate.
+    const highestPriorRevision = Math.max(
+      existing === undefined ? 0 : Number(existing.revision),
+      Number(maxRevisionRows[0]?.max_revision ?? 0),
+    );
+    const nextRevision = highestPriorRevision + 1;
+    const hash = yield* sha256Hex(input.content);
+    const summary = input.summary ?? (existing?.summary || deriveSummary(input.content));
+    const pinned = input.pinned ?? (existing === undefined ? false : existing.pinned === 1);
+    const now = yield* nowIso;
+    const revisionId = yield* nextUuid();
+    const actorThreadId = input.actorThreadId ?? null;
+    const reason = input.reason ?? "";
+
+    const absPath = path.join(db.memoryDir(input.projectId), relPath);
+    yield* fs
+      .makeDirectory(path.dirname(absPath), { recursive: true })
+      .pipe(
         Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "memory.write.lookup", cause }),
+          (cause) => new ProjectHubStorageError({ operation: "memory.mkdir", cause }),
         ),
       );
-      const existing = existingRows[0];
+    yield* fs
+      .writeFileString(absPath, input.content)
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "memory.writeFile", cause }),
+        ),
+      );
 
-      if (input.expectedRevision !== undefined) {
-        const currentRevision = existing === undefined ? 0 : Number(existing.revision);
-        if (currentRevision !== input.expectedRevision) {
-          return yield* new ProjectHubConflictError({
-            entity: "MemoryFile",
-            id: relPath,
-            reason: `expected revision ${input.expectedRevision}, found ${currentRevision}`,
-          });
-        }
-      }
+    yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          yield* db.sql`
+            INSERT INTO hub_memory_files (
+              project_id,
+              rel_path,
+              revision,
+              sha256,
+              byte_size,
+              summary,
+              pinned,
+              updated_by_thread_id,
+              updated_by_actor,
+              updated_at
+            ) VALUES (
+              ${input.projectId},
+              ${relPath},
+              ${nextRevision},
+              ${hash},
+              ${byteSize},
+              ${summary},
+              ${pinned ? 1 : 0},
+              ${actorThreadId},
+              ${input.actorKind},
+              ${now}
+            )
+            ON CONFLICT(project_id, rel_path) DO UPDATE SET
+              revision = excluded.revision,
+              sha256 = excluded.sha256,
+              byte_size = excluded.byte_size,
+              summary = excluded.summary,
+              pinned = excluded.pinned,
+              updated_by_thread_id = excluded.updated_by_thread_id,
+              updated_by_actor = excluded.updated_by_actor,
+              updated_at = excluded.updated_at
+          `;
 
-      const nextRevision = existing === undefined ? 1 : Number(existing.revision) + 1;
-      const hash = yield* sha256Hex(input.content);
-      const summary = input.summary ?? (existing?.summary || deriveSummary(input.content));
-      const pinned = input.pinned ?? (existing === undefined ? false : existing.pinned === 1);
-      const now = yield* nowIso;
-      const revisionId = yield* nextUuid();
-      const actorThreadId = input.actorThreadId ?? null;
-      const reason = input.reason ?? "";
+          yield* db.sql`
+            INSERT INTO hub_memory_revisions (
+              id,
+              project_id,
+              rel_path,
+              revision,
+              content,
+              summary,
+              pinned,
+              reason,
+              actor_thread_id,
+              actor_kind,
+              created_at
+            ) VALUES (
+              ${revisionId},
+              ${input.projectId},
+              ${relPath},
+              ${nextRevision},
+              ${input.content},
+              ${summary},
+              ${pinned ? 1 : 0},
+              ${reason},
+              ${actorThreadId},
+              ${input.actorKind},
+              ${now}
+            )
+          `;
 
-      const absPath = path.join(db.memoryDir(input.projectId), relPath);
-      yield* fs
-        .makeDirectory(path.dirname(absPath), { recursive: true })
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "memory.mkdir", cause }),
-          ),
-        );
-      yield* fs
-        .writeFileString(absPath, input.content)
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "memory.writeFile", cause }),
-          ),
-        );
+          yield* db.sql`
+            DELETE FROM hub_memory_fts
+            WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+          `;
+          yield* db.sql`
+            INSERT INTO hub_memory_fts (project_id, rel_path, content)
+            VALUES (${input.projectId}, ${relPath}, ${input.content})
+          `;
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
+        ),
+      );
 
-      yield* db.sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* db.sql`
-              INSERT INTO hub_memory_files (
-                project_id,
-                rel_path,
-                revision,
-                sha256,
-                byte_size,
-                summary,
-                pinned,
-                updated_by_thread_id,
-                updated_by_actor,
-                updated_at
-              ) VALUES (
-                ${input.projectId},
-                ${relPath},
-                ${nextRevision},
-                ${hash},
-                ${byteSize},
-                ${summary},
-                ${pinned ? 1 : 0},
-                ${actorThreadId},
-                ${input.actorKind},
-                ${now}
-              )
-              ON CONFLICT(project_id, rel_path) DO UPDATE SET
-                revision = excluded.revision,
-                sha256 = excluded.sha256,
-                byte_size = excluded.byte_size,
-                summary = excluded.summary,
-                pinned = excluded.pinned,
-                updated_by_thread_id = excluded.updated_by_thread_id,
-                updated_by_actor = excluded.updated_by_actor,
-                updated_at = excluded.updated_at
-            `;
+    yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
 
-            yield* db.sql`
-              INSERT INTO hub_memory_revisions (
-                id,
-                project_id,
-                rel_path,
-                revision,
-                content,
-                reason,
-                actor_thread_id,
-                actor_kind,
-                created_at
-              ) VALUES (
-                ${revisionId},
-                ${input.projectId},
-                ${relPath},
-                ${nextRevision},
-                ${input.content},
-                ${reason},
-                ${actorThreadId},
-                ${input.actorKind},
-                ${now}
-              )
-            `;
+    return {
+      projectId: input.projectId,
+      relPath,
+      revision: nextRevision,
+      revisionId,
+      sha256: hash,
+      byteSize,
+      summary,
+      pinned,
+      updatedByThreadId: actorThreadId,
+      updatedByActor: input.actorKind,
+      updatedAt: now,
+      content: input.content,
+    } satisfies ProjectMemoryWriteResult;
+  });
 
-            yield* db.sql`
-              DELETE FROM hub_memory_fts
-              WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
-            `;
-            yield* db.sql`
-              INSERT INTO hub_memory_fts (project_id, rel_path, content)
-              VALUES (${input.projectId}, ${relPath}, ${input.content})
-            `;
-          }),
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "memory.writeTx", cause }),
-          ),
-        );
-
-      yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
-
-      return {
-        projectId: input.projectId,
-        relPath,
-        revision: nextRevision,
-        sha256: hash,
-        byteSize,
-        summary,
-        pinned,
-        updatedByThreadId: actorThreadId,
-        updatedByActor: input.actorKind,
-        updatedAt: now,
-        content: input.content,
-      };
+  const write: ProjectMemoryService["Service"]["write"] = Effect.fn("ProjectMemoryService.write")(
+    function* (input) {
+      return yield* writeMutex.withPermits(1)(writeUnlocked(input));
     },
   );
 
   const append: ProjectMemoryService["Service"]["append"] = Effect.fn(
     "ProjectMemoryService.append",
   )(function* (input) {
-    const existing = yield* read(input.projectId, input.relPath).pipe(
-      Effect.catchTags({
-        ProjectHubNotFoundError: () => Effect.succeed(null),
+    return yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const existing = yield* read(input.projectId, input.relPath).pipe(
+          Effect.catchTags({
+            ProjectHubNotFoundError: () => Effect.succeed(null),
+          }),
+        );
+        const separator =
+          existing === null || existing.content.length === 0
+            ? ""
+            : existing.content.endsWith("\n")
+              ? "\n"
+              : "\n\n";
+        const nextContent = `${existing?.content ?? ""}${separator}${input.text}`;
+        return yield* writeUnlocked({
+          projectId: input.projectId,
+          relPath: input.relPath,
+          content: nextContent,
+          ...(existing === null ? {} : { expectedRevision: existing.revision }),
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+          ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
+          actorKind: input.actorKind,
+        });
       }),
     );
-    const separator =
-      existing === null || existing.content.length === 0
-        ? ""
-        : existing.content.endsWith("\n")
-          ? "\n"
-          : "\n\n";
-    const nextContent = `${existing?.content ?? ""}${separator}${input.text}`;
-    return yield* write({
-      projectId: input.projectId,
-      relPath: input.relPath,
-      content: nextContent,
-      ...(existing === null ? {} : { expectedRevision: existing.revision }),
-      ...(input.reason === undefined ? {} : { reason: input.reason }),
-      ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
-      actorKind: input.actorKind,
-    });
   });
 
   const search: ProjectMemoryService["Service"]["search"] = Effect.fn(
@@ -503,7 +554,7 @@ const make = Effect.gen(function* () {
   const history: ProjectMemoryService["Service"]["history"] = Effect.fn(
     "ProjectMemoryService.history",
   )(function* (projectId, rawRelPath, limit = 25) {
-    const relPath = yield* normalizeRelPath(rawRelPath);
+    const relPath = yield* normalizeMemoryRelPath(rawRelPath);
     const safeLimit = Math.max(1, Math.min(limit, 100));
     const rows = yield* db.sql<MemoryRevisionRow>`
       SELECT * FROM hub_memory_revisions
@@ -521,30 +572,110 @@ const make = Effect.gen(function* () {
   const revert: ProjectMemoryService["Service"]["revert"] = Effect.fn(
     "ProjectMemoryService.revert",
   )(function* (input) {
-    const relPath = yield* normalizeRelPath(input.relPath);
-    const rows = yield* db.sql<MemoryRevisionRow>`
-      SELECT * FROM hub_memory_revisions
-      WHERE project_id = ${input.projectId}
-        AND rel_path = ${relPath}
-        AND revision = ${input.targetRevision}
-    `.pipe(
-      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "memory.revert", cause })),
+    return yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const relPath = yield* normalizeMemoryRelPath(input.relPath);
+        const rows = yield* db.sql<MemoryRevisionRow>`
+          SELECT * FROM hub_memory_revisions
+          WHERE project_id = ${input.projectId}
+            AND rel_path = ${relPath}
+            AND revision = ${input.targetRevision}
+          ORDER BY created_at DESC
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "memory.revert", cause }),
+          ),
+        );
+        const target = rows[0];
+        if (target === undefined) {
+          return yield* new ProjectHubNotFoundError({
+            entity: "MemoryRevision",
+            id: `${relPath}@${input.targetRevision}`,
+          });
+        }
+        return yield* writeUnlocked({
+          projectId: input.projectId,
+          relPath,
+          content: target.content,
+          ...(target.summary === null ? {} : { summary: target.summary }),
+          ...(target.pinned === null ? {} : { pinned: target.pinned === 1 }),
+          ...(input.expectedRevision === undefined
+            ? {}
+            : { expectedRevision: input.expectedRevision }),
+          reason: input.reason ?? `Reverted to revision ${input.targetRevision}`,
+          ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
+          actorKind: input.actorKind,
+        });
+      }),
     );
-    const target = rows[0];
-    if (target === undefined) {
-      return yield* new ProjectHubNotFoundError({
-        entity: "MemoryRevision",
-        id: `${relPath}@${input.targetRevision}`,
-      });
-    }
-    return yield* write({
-      projectId: input.projectId,
-      relPath,
-      content: target.content,
-      reason: input.reason ?? `Reverted to revision ${input.targetRevision}`,
-      ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
-      actorKind: input.actorKind,
-    });
+  });
+
+  const remove: ProjectMemoryService["Service"]["remove"] = Effect.fn(
+    "ProjectMemoryService.remove",
+  )(function* (input) {
+    return yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const relPath = yield* normalizeMemoryRelPath(input.relPath);
+        const existingRows = yield* db.sql<MemoryFileRow>`
+          SELECT * FROM hub_memory_files
+          WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "memory.remove.lookup", cause }),
+          ),
+        );
+        const existing = existingRows[0];
+        const currentRevision = existing === undefined ? 0 : Number(existing.revision);
+        if (input.expectedRevision !== undefined && currentRevision !== input.expectedRevision) {
+          return yield* new ProjectHubConflictError({
+            entity: "MemoryFile",
+            id: relPath,
+            reason: `expected revision ${input.expectedRevision}, found ${currentRevision}`,
+          });
+        }
+        if (existing === undefined) {
+          return {
+            relPath,
+            previousRevision: null,
+            removed: false,
+          } satisfies ProjectMemoryRemoveResult;
+        }
+
+        const absPath = path.join(db.memoryDir(input.projectId), relPath);
+        yield* fs
+          .remove(absPath, { force: true })
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "memory.removeFile", cause }),
+            ),
+          );
+        yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* db.sql`
+                DELETE FROM hub_memory_files
+                WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+              `;
+              yield* db.sql`
+                DELETE FROM hub_memory_fts
+                WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+              `;
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "memory.removeTx", cause }),
+            ),
+          );
+        yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
+        return {
+          relPath,
+          previousRevision: Number(existing.revision),
+          removed: true,
+        } satisfies ProjectMemoryRemoveResult;
+      }),
+    );
   });
 
   const seedDefaults: ProjectMemoryService["Service"]["seedDefaults"] = Effect.fn(
@@ -625,6 +756,7 @@ const make = Effect.gen(function* () {
     search,
     history,
     revert,
+    remove,
   });
 });
 

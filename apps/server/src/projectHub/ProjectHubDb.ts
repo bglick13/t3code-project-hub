@@ -314,7 +314,55 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
     );
   }
 
-  // Migration v3 is reserved for T-101.
+  if (!appliedVersions.has(3)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_dream_runs (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            trigger TEXT NOT NULL,
+            status TEXT NOT NULL,
+            model_selection_json TEXT,
+            summary TEXT NOT NULL DEFAULT '',
+            changed_paths_json TEXT NOT NULL DEFAULT '[]',
+            revisions_json TEXT NOT NULL DEFAULT '[]',
+            error_message TEXT,
+            started_at TEXT NOT NULL,
+            completed_at TEXT,
+            reverted_at TEXT
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_dream_runs_project_started
+            ON hub_dream_runs(project_id, started_at DESC)
+        `;
+
+        const memoryRevisionsTable = yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_master
+          WHERE type = 'table' AND name = 'hub_memory_revisions'
+        `;
+        if (memoryRevisionsTable.length > 0) {
+          const revColumns = yield* sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_memory_revisions)
+          `;
+          if (!revColumns.some((column) => column.name === "summary")) {
+            yield* sql`ALTER TABLE hub_memory_revisions ADD COLUMN summary TEXT`;
+          }
+          if (!revColumns.some((column) => column.name === "pinned")) {
+            yield* sql`ALTER TABLE hub_memory_revisions ADD COLUMN pinned INTEGER`;
+          }
+        }
+
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (3, '003_ProjectDreamRuns', ${appliedAt})
+        `;
+      }),
+    );
+  }
+
   if (!appliedVersions.has(4)) {
     yield* sql.withTransaction(
       Effect.gen(function* () {

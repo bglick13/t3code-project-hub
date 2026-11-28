@@ -566,6 +566,13 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             outbox: yield* hub.outbox.list(projectId, 30).pipe(Effect.mapError(mapDomainError)),
           };
         }
+        if (input.action === "list_dreams") {
+          return {
+            dreamRuns: yield* hub
+              .listDreamRuns(projectId, input.limit)
+              .pipe(Effect.mapError(mapDomainError)),
+          };
+        }
         const [pendingInboxCount, recentInbox, timers] = yield* Effect.all([
           hub.inbox.countPending(projectId),
           hub.inbox.listRecent(projectId, 20),
@@ -619,6 +626,16 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
             return {
               timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "trigger_dream") {
+            return {
+              dreamRun: yield* hub
+                .triggerDream({
+                  projectId,
+                  ...(input.reason === undefined ? {} : { reason: input.reason }),
+                })
+                .pipe(Effect.mapError(mapDomainError)),
             };
           }
           const level = input.level ?? "attention";

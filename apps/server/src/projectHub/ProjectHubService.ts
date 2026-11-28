@@ -13,6 +13,7 @@ import {
   type ProjectBoardPostKind,
   type ProjectBoardTask,
   type ProjectBoardTaskStatus,
+  type ProjectDreamRun,
   type ProjectHubConfig,
   type ProjectHubRotateCoordinatorResult,
   type ProjectHubSnapshot,
@@ -45,6 +46,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
+import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import { type ProjectHubDomainError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
@@ -117,6 +119,7 @@ export class ProjectHubService extends Context.Service<
       bundle: unknown,
       options?: ProjectHubTransferService.ProjectHubImportOptions,
     ) => Effect.Effect<ProjectHubTransferService.ProjectHubImportSummary, ProjectHubDomainError>;
+    readonly dreams: ProjectDreamService.ProjectDreamService["Service"];
     readonly writeMemoryAsUser: (input: {
       readonly projectId: ProjectId;
       readonly relPath: string;
@@ -283,6 +286,19 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       messageId: string,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
+    readonly triggerDream: (input: {
+      readonly projectId: ProjectId;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<ProjectDreamRun, ProjectHubDomainError>;
+    readonly listDreamRuns: (
+      projectId: ProjectId,
+      limit?: number | undefined,
+    ) => Effect.Effect<ReadonlyArray<ProjectDreamRun>, ProjectHubStorageError>;
+    readonly revertDreamRun: (input: {
+      readonly projectId: ProjectId;
+      readonly dreamRunId: string;
+      readonly reason?: string | undefined;
+    }) => Effect.Effect<ProjectDreamRun, ProjectHubDomainError>;
   }
 >()("t3/projectHub/ProjectHubService") {}
 
@@ -296,6 +312,7 @@ const make = Effect.gen(function* () {
   const outbox = yield* ProjectOutboxService.ProjectOutboxService;
   const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
   const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+  const dreams = yield* ProjectDreamService.ProjectDreamService;
 
   // Optional so isolated ProjectHub unit tests run without full Orchestrator V2 layers.
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
@@ -454,6 +471,7 @@ const make = Effect.gen(function* () {
         timers: [],
         outbox: [],
         recentInbox: [],
+        recentDreamRuns: [],
         revision,
       };
     }
@@ -467,6 +485,7 @@ const make = Effect.gen(function* () {
       timerList,
       outboxList,
       recentInbox,
+      recentDreamRuns,
     ] = yield* Effect.all([
       board.listChannels(projectId),
       board.listTasks(projectId),
@@ -476,6 +495,7 @@ const make = Effect.gen(function* () {
       timers.list(projectId),
       outbox.listForSnapshot(projectId, 50),
       inbox.listRecent(projectId, 40),
+      dreams.listRuns(projectId, 20),
     ]);
 
     return {
@@ -489,6 +509,7 @@ const make = Effect.gen(function* () {
       timers: timerList,
       outbox: outboxList,
       recentInbox,
+      recentDreamRuns,
       revision,
     };
   });
@@ -535,17 +556,20 @@ const make = Effect.gen(function* () {
     transfer,
     exportBundle: transfer.exportProjectHubBundle,
     importBundle: transfer.importProjectHubBundle,
+    dreams,
     writeMemoryAsUser: Effect.fn("ProjectHubService.writeMemoryAsUser")(function* (input) {
-      return yield* memory.write({
+      const { revisionId: _revisionId, ...file } = yield* memory.write({
         ...input,
         actorKind: "user" satisfies ProjectMemoryActorKind,
       });
+      return file;
     }),
     revertMemoryAsUser: Effect.fn("ProjectHubService.revertMemoryAsUser")(function* (input) {
-      return yield* memory.revert({
+      const { revisionId: _revisionId, ...file } = yield* memory.revert({
         ...input,
         actorKind: "user" satisfies ProjectMemoryActorKind,
       });
+      return file;
     }),
     readMemory: memory.read,
     memoryHistory: memory.history,
@@ -577,6 +601,15 @@ const make = Effect.gen(function* () {
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
     dismissOutbox: outbox.dismiss,
+    triggerDream: Effect.fn("ProjectHubService.triggerDream")(function* (input) {
+      return yield* dreams.triggerDream({
+        projectId: input.projectId,
+        trigger: "manual",
+        ...(input.reason === undefined ? {} : { reason: input.reason }),
+      });
+    }),
+    listDreamRuns: dreams.listRuns,
+    revertDreamRun: dreams.revertDreamRun,
   });
 });
 
@@ -597,6 +630,7 @@ const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => ({
   timers: [],
   outbox: [],
   recentInbox: [],
+  recentDreamRuns: [],
   revision: 0,
 });
 
@@ -630,6 +664,7 @@ export const layerDisabled = Layer.succeed(
     transfer: {} as ProjectHubTransferService.ProjectHubTransferService["Service"],
     exportBundle: disabledFail,
     importBundle: disabledFail,
+    dreams: {} as ProjectDreamService.ProjectDreamService["Service"],
     writeMemoryAsUser: disabledFail,
     revertMemoryAsUser: disabledFail,
     readMemory: disabledFail,
@@ -665,5 +700,10 @@ export const layerDisabled = Layer.succeed(
     publishOutbox: disabledFail,
     markOutboxRead: disabledFail,
     dismissOutbox: disabledFail,
+    triggerDream: disabledFail,
+    listDreamRuns: Effect.fn("ProjectHubService.disabled.listDreamRuns")(function* () {
+      return yield* Effect.succeed([]);
+    }),
+    revertDreamRun: disabledFail,
   }),
 );

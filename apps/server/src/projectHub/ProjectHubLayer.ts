@@ -5,6 +5,7 @@ import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectContextBuilder from "./ProjectContextBuilder.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
+import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
@@ -25,7 +26,16 @@ const makeFeedersLayer = <E, R>(dbLayer: Layer.Layer<ProjectHubDb.ProjectHubDb, 
   );
 };
 
-const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>(
+const makeServicesLayer = <
+  E,
+  R,
+  DE = never,
+  DR = never,
+  RE = never,
+  RR = never,
+  ME = never,
+  MR = never,
+>(
   feedersLayer: Layer.Layer<
     | ProjectHubDb.ProjectHubDb
     | ProjectHubConfigService.ProjectHubConfigService
@@ -40,6 +50,7 @@ const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>
     RE,
     RR
   >,
+  dreamExecutorLayer: Layer.Layer<ProjectDreamService.ProjectDreamExecutor, ME, MR>,
 ) => {
   const core = Layer.mergeAll(
     ProjectMemoryService.layer,
@@ -50,10 +61,14 @@ const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>
     ProjectHubTransferService.layer,
   ).pipe(Layer.provideMerge(feedersLayer));
 
+  const dream = ProjectDreamService.layer.pipe(
+    Layer.provide(dreamExecutorLayer),
+    Layer.provideMerge(core),
+  );
   const contextAndRotation = Layer.mergeAll(
     ProjectContextBuilder.layer,
     ProjectCoordinatorRotationService.layer.pipe(Layer.provide(rotationPortLayer)),
-  ).pipe(Layer.provideMerge(core));
+  ).pipe(Layer.provideMerge(dream));
 
   const facade = ProjectHubService.layer.pipe(Layer.provideMerge(contextAndRotation));
   const runtime = ProjectHubRuntime.layer.pipe(
@@ -71,16 +86,19 @@ export const layer = makeServicesLayer(
   layerFeeders,
   ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
   ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+  ProjectDreamService.layerDefaultDreamExecutor,
 );
 
 export const layerTest = (
   rootDir: string,
   dispatcherLayer?: Layer.Layer<ProjectHubRuntime.ProjectHubCoordinatorDispatcher>,
   rotationPortLayer?: Layer.Layer<ProjectCoordinatorRotationService.CoordinatorSessionRotationPort>,
+  dreamExecutorLayer?: Layer.Layer<ProjectDreamService.ProjectDreamExecutor>,
 ) =>
   makeServicesLayer(
     makeFeedersLayer(ProjectHubDb.layerMemory(rootDir)),
     dispatcherLayer ?? ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
     rotationPortLayer ??
       ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
+    dreamExecutorLayer ?? ProjectDreamService.layerDefaultDreamExecutor,
   );

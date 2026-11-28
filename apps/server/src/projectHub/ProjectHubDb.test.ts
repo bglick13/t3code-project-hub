@@ -274,11 +274,12 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4, 5, 6]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
-          expect(migrations[2]?.name).toBe("004_OutboxAttentionEngine");
-          expect(migrations[3]?.name).toBe("005_CoordinatorRotationConfig");
-          expect(migrations[4]?.name).toBe("006_BoardTaskTargetEnvironment");
+          expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
+          expect(migrations[3]?.name).toBe("004_OutboxAttentionEngine");
+          expect(migrations[4]?.name).toBe("005_CoordinatorRotationConfig");
+          expect(migrations[5]?.name).toBe("006_BoardTaskTargetEnvironment");
 
           const columns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_projects)
@@ -527,7 +528,7 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number }>`
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 4, 5, 6]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
           expect(existing.targetEnvironmentId).toBe(EnvironmentId.make("env-devbox"));

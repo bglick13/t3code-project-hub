@@ -28,11 +28,25 @@ import * as Stream from "effect/Stream";
 
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import { ProjectHubNotFoundError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
-import { decodeJson, encodeJson, normalizeIsoTimestamp, nowIso } from "./projectHubUtils.ts";
+import {
+  decodeJson,
+  encodeJson,
+  normalizeIsoTimestamp,
+  nowIso,
+  parseIsoEpochMs,
+} from "./projectHubUtils.ts";
 
 export interface ProjectHubChangeSignal {
   readonly projectId: ProjectId;
-  readonly area: "config" | "memory" | "artifacts" | "board" | "inbox" | "timers" | "outbox";
+  readonly area:
+    | "config"
+    | "memory"
+    | "artifacts"
+    | "board"
+    | "inbox"
+    | "timers"
+    | "outbox"
+    | "dreams";
 }
 
 export const DEFAULT_DEDUPE_WINDOW_MINUTES = 60;
@@ -478,6 +492,10 @@ export class ProjectHubConfigService extends Context.Service<
       { readonly applied: true; readonly config: ProjectHubConfig } | { readonly applied: false },
       ProjectHubNotFoundError | ProjectHubStorageError
     >;
+    readonly setDreamLastRunAt: (
+      projectId: ProjectId,
+      lastDreamAt: string,
+    ) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
       ProjectHubStorageError
@@ -892,6 +910,59 @@ const make = Effect.gen(function* () {
       return outcome;
     });
 
+  // Atomically advances dreamConfig.lastDreamAt without clobbering concurrent user edits to dreamConfig.
+  const setDreamLastRunAt: ProjectHubConfigService["Service"]["setDreamLastRunAt"] = Effect.fn(
+    "ProjectHubConfigService.setDreamLastRunAt",
+  )(function* (projectId, lastDreamAt) {
+    const saved = yield* writeMutex.withPermits(1)(
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existing = yield* get(projectId);
+            if (existing === null) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectHubConfig",
+                id: projectId,
+              });
+            }
+            const existingMs =
+              existing.dreamConfig.lastDreamAt === null
+                ? null
+                : parseIsoEpochMs(existing.dreamConfig.lastDreamAt);
+            const candidateMs = parseIsoEpochMs(lastDreamAt);
+            const nextLastDreamAt =
+              existingMs !== null && candidateMs !== null && existingMs >= candidateMs
+                ? existing.dreamConfig.lastDreamAt
+                : lastDreamAt;
+            const nextDreamConfig: ProjectHubDreamConfig = {
+              ...existing.dreamConfig,
+              lastDreamAt: nextLastDreamAt,
+            };
+            const now = yield* nowIso;
+            yield* sql`
+              UPDATE hub_projects
+              SET dream_config_json = ${encodeJson(nextDreamConfig)}, updated_at = ${now}
+              WHERE project_id = ${projectId}
+            `;
+            return {
+              ...existing,
+              dreamConfig: nextDreamConfig,
+              updatedAt: now,
+            } satisfies ProjectHubConfig;
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+              ? cause
+              : new ProjectHubStorageError({ operation: "config.setDreamLastRunAt", cause }),
+          ),
+        ),
+    );
+    yield* notifyChange({ projectId, area: "config" });
+    return saved;
+  });
+
   const listSummaries: ProjectHubConfigService["Service"]["listSummaries"] = Effect.fn(
     "ProjectHubConfigService.listSummaries",
   )(function* () {
@@ -971,6 +1042,7 @@ const make = Effect.gen(function* () {
     savePendingRotationAttempt,
     clearPendingRotationAttempt,
     completeRotationAttempt,
+    setDreamLastRunAt,
     listSummaries,
     notifyChange,
     changes: Stream.fromPubSub(hub),
