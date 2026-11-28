@@ -190,6 +190,22 @@ describe("DesktopPersonalOverlay", () => {
             t3codePersonalOverlay: {
               mode: "coexist",
               userDataDir: "t3code-project-hub",
+              defaultBaseDir: ".t3",
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "coexist",
+              userDataDir: "t3code-project-hub",
+              defaultBaseDir: "./.t3",
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "coexist",
+              userDataDir: "t3code-project-hub",
               defaultBaseDir: "~/.t3-project-hub",
               urlScheme: "t3code",
             },
@@ -273,9 +289,29 @@ describe("DesktopPersonalOverlay", () => {
         resolvePersonalBaseDir({
           homeDirectory: "/Users/alice",
           joinPath: path.join,
+          resolvePath: path.resolve,
           defaultBaseDir: "~bob/.t3",
         }),
         undefined,
+      );
+      assert.equal(
+        resolvePersonalBaseDir({
+          homeDirectory: "/Users/alice",
+          joinPath: path.join,
+          resolvePath: path.resolve,
+          defaultBaseDir: ".t3-project-hub",
+        }),
+        "/Users/alice/.t3-project-hub",
+      );
+      assert.equal(
+        resolvePersonalBaseDir({
+          homeDirectory: "/Users/alice",
+          baseDirectory: "/tmp/other-cwd",
+          joinPath: path.join,
+          resolvePath: path.resolve,
+          defaultBaseDir: "./.t3",
+        }),
+        "/tmp/other-cwd/.t3",
       );
 
       const fs = yield* FileSystem.FileSystem;

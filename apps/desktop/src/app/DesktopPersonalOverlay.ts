@@ -116,7 +116,12 @@ function isValidPersonalBaseDirSyntax(trimmed: string): boolean {
 
 function isOfficialBaseDirSyntax(trimmed: string): boolean {
   const normalized = normalizeSlashPath(trimmed).toLowerCase();
-  return normalized === "~/.t3" || normalized.startsWith("~/.t3/");
+  return (
+    normalized === "~/.t3" ||
+    normalized.startsWith("~/.t3/") ||
+    normalized === ".t3" ||
+    normalized.startsWith(".t3/")
+  );
 }
 
 function isOfficialUrlScheme(scheme: string): boolean {
@@ -419,17 +424,21 @@ export function readPackagedPersonalOverlaySync(
 
 export function resolvePersonalBaseDir(input: {
   readonly homeDirectory: string;
+  readonly baseDirectory?: string | undefined;
   readonly joinPath: (first: string, ...segments: string[]) => string;
+  readonly resolvePath?: (...segments: string[]) => string;
   readonly defaultBaseDir: string;
 }): string | undefined {
   const trimmed = input.defaultBaseDir.trim();
   if (!trimmed || hasControlChar(input.defaultBaseDir)) return undefined;
-  if (trimmed === "~") return input.homeDirectory;
+  const resolvePath = input.resolvePath ?? NodePath.resolve;
+  const anchor = input.baseDirectory ?? input.homeDirectory;
+  if (trimmed === "~") return resolvePath(input.homeDirectory);
   if (trimmed.startsWith("~/") || trimmed.startsWith("~\\")) {
-    return input.joinPath(input.homeDirectory, trimmed.slice(2));
+    return resolvePath(input.joinPath(input.homeDirectory, trimmed.slice(2)));
   }
   if (trimmed.startsWith("~")) return undefined;
-  return trimmed;
+  return resolvePath(anchor, trimmed);
 }
 
 export function resolvePersonalUserDataDir(input: {

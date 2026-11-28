@@ -13,6 +13,7 @@ export const PERSONAL_COEXIST_DEFAULT_BASE_DIR = "~/.t3-project-hub";
 export const PERSONAL_COEXIST_URL_SCHEME = "t3code-hub";
 
 export const PERSONAL_DESKTOP_OVERLAY_ENV_VARS = [
+  "T3CODE_DESKTOP_COEXIST",
   "T3CODE_DESKTOP_APP_ID",
   "T3CODE_DESKTOP_PRODUCT_NAME",
   "T3CODE_DESKTOP_USER_DATA_DIR",
@@ -90,6 +91,11 @@ export function isOfficialDesktopAppId(rawValue: string): boolean {
 export function isOfficialDesktopUrlScheme(rawValue: string): boolean {
   const normalized = rawValue.trim().toLowerCase();
   return normalized === "t3code" || normalized === "t3code-dev";
+}
+
+function isOfficialDesktopProductName(rawValue: string): boolean {
+  const normalized = rawValue.trim().replace(/\s+/gu, " ").toLowerCase();
+  return normalized === "t3 code" || /^t3 code \((?:beta|nightly|alpha|dev)\)$/u.test(normalized);
 }
 
 function normalizeSlashPath(rawValue: string): string {
@@ -235,7 +241,13 @@ export function matchesOfficialDefaultBaseDir(
   const normalized = normalizeSlashPath(rawValue);
   if (!normalized) return false;
   const lower = normalized.toLowerCase();
-  if (lower === "~/.t3" || lower.startsWith("~/.t3/")) {
+  const isAbsolute = normalized.startsWith("/") || /^[A-Za-z]:\//u.test(normalized);
+  const isTilde = normalized === "~" || normalized.startsWith("~/");
+  if (
+    lower === "~/.t3" ||
+    lower.startsWith("~/.t3/") ||
+    (!isAbsolute && !isTilde && (lower === ".t3" || lower.startsWith(".t3/")))
+  ) {
     return true;
   }
   if (homeDir?.trim()) {
@@ -245,7 +257,9 @@ export function matchesOfficialDefaultBaseDir(
         ? normalizedHome
         : normalized.startsWith("~/")
           ? `${normalizedHome}/${normalized.slice(2)}`
-          : normalized;
+          : !isAbsolute
+            ? `${normalizedHome}/${normalized}`
+            : normalized;
     if (isSameOrSubSlashPath(candidate, `${normalizedHome}/.t3`)) {
       return true;
     }
@@ -324,6 +338,10 @@ export function resolvePersonalDesktopBuildOverlay(
   const userDataDir = env.T3CODE_DESKTOP_USER_DATA_DIR?.trim() || undefined;
   const defaultBaseDir = env.T3CODE_DESKTOP_DEFAULT_BASE_DIR?.trim() || undefined;
   const rawUrlScheme = env.T3CODE_DESKTOP_URL_SCHEME?.trim() || undefined;
+  const explicitCoexist = parseStrictOptionalBoolean(
+    "T3CODE_DESKTOP_COEXIST",
+    env.T3CODE_DESKTOP_COEXIST,
+  );
   const explicitDisableAutoUpdate = parseStrictOptionalBoolean(
     "T3CODE_DESKTOP_DISABLE_AUTO_UPDATE",
     env.T3CODE_DESKTOP_DISABLE_AUTO_UPDATE,
@@ -332,7 +350,8 @@ export function resolvePersonalDesktopBuildOverlay(
   const hasIdentityOverlay = Boolean(
     appId || productName || userDataDir || defaultBaseDir || rawUrlScheme,
   );
-  if (!hasIdentityOverlay && explicitDisableAutoUpdate !== true) {
+  const isCoexist = explicitCoexist === true || hasIdentityOverlay;
+  if (!isCoexist && explicitDisableAutoUpdate !== true) {
     return undefined;
   }
 
@@ -343,7 +362,7 @@ export function resolvePersonalDesktopBuildOverlay(
     disableAutoUpdate = false;
   }
 
-  if (!hasIdentityOverlay) {
+  if (!isCoexist) {
     return {
       mode: "replace",
       disableAutoUpdate: true,
@@ -368,21 +387,22 @@ export function resolvePersonalDesktopBuildOverlay(
     throw new Error(report.errors.join(" "));
   }
 
-  const urlScheme = rawUrlScheme?.toLowerCase();
+  const urlScheme = rawUrlScheme!.toLowerCase();
   const runtimeOverlay: PersonalDesktopRuntimeOverlay = {
     mode: "coexist",
-    ...(productName ? { productName } : {}),
-    ...(userDataDir ? { userDataDir } : {}),
-    ...(defaultBaseDir ? { defaultBaseDir } : {}),
-    ...(urlScheme ? { urlScheme } : {}),
+    productName: productName!,
+    userDataDir: userDataDir!,
+    defaultBaseDir: defaultBaseDir!,
+    urlScheme,
     ...(disableAutoUpdate ? { disableAutoUpdate: true } : {}),
   };
 
   return {
     mode: "coexist",
-    ...(appId ? { appId } : {}),
-    ...(productName ? { productName, artifactName: formatPersonalArtifactName(productName) } : {}),
-    ...(urlScheme ? { urlScheme } : {}),
+    appId: appId!,
+    productName: productName!,
+    artifactName: formatPersonalArtifactName(productName!),
+    urlScheme,
     disableAutoUpdate,
     runtimeOverlay,
   };
@@ -418,10 +438,24 @@ export function evaluatePersonalDesktopOverlay(input: {
         `Coexistence build cannot reuse official bundle identifier "${input.appId.trim()}". Pick a distinct bundle ID such as "${PERSONAL_COEXIST_APP_ID}".`,
       );
     }
+  } else if (enforceCoexist) {
+    errors.push(
+      `Coexistence personal overlay requires T3CODE_DESKTOP_APP_ID (for example "${PERSONAL_COEXIST_APP_ID}") to avoid macOS bundle ID collisions with com.t3tools.t3code.`,
+    );
   }
   if (input.productName !== undefined) {
     const err = validateDesktopProductName(input.productName);
-    if (err) errors.push(err);
+    if (err) {
+      errors.push(err);
+    } else if (enforceCoexist && isOfficialDesktopProductName(input.productName)) {
+      errors.push(
+        `Coexistence build cannot reuse official product name "${input.productName.trim()}". Pick a distinct name such as "${PERSONAL_COEXIST_PRODUCT_NAME}".`,
+      );
+    }
+  } else if (enforceCoexist) {
+    errors.push(
+      `Coexistence personal overlay requires T3CODE_DESKTOP_PRODUCT_NAME (for example "${PERSONAL_COEXIST_PRODUCT_NAME}") to stay distinct from official T3 Code.`,
+    );
   }
   if (input.userDataDir !== undefined) {
     const err = validateDesktopUserDataDir(input.userDataDir);
@@ -469,11 +503,9 @@ export function evaluatePersonalDesktopOverlay(input: {
         `Coexistence build cannot reuse official URL scheme "${input.urlScheme.trim()}". Pick a distinct scheme such as "${PERSONAL_COEXIST_URL_SCHEME}".`,
       );
     }
-  }
-
-  if (input.coexist && !input.appId) {
-    warnings.push(
-      `Coexistence build without --app-id defaults to "${PERSONAL_COEXIST_APP_ID}" to avoid macOS bundle ID collisions with com.t3tools.t3code.`,
+  } else if (enforceCoexist) {
+    errors.push(
+      `Coexistence personal overlay requires T3CODE_DESKTOP_URL_SCHEME (for example "${PERSONAL_COEXIST_URL_SCHEME}") to avoid Launch Services collisions with t3code://.`,
     );
   }
 
