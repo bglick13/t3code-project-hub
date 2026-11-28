@@ -560,6 +560,148 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const ensureSafeTempFilePath = Effect.fn("ProjectMemoryService.ensureSafeTempFilePath")(
+    function* (
+      memoryRoot: string,
+      rawRelPath: string,
+      tempPath: string,
+      options: { readonly allowMissing: boolean; readonly operation: string },
+    ) {
+      const relPath = yield* normalizeMemoryRelPath(rawRelPath).pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+        ),
+      );
+      const safeRoot = yield* resolveSafeMemoryRoot(memoryRoot, {
+        createIfMissing: false,
+        operation: options.operation,
+      });
+      if (safeRoot === null) {
+        if (options.allowMissing) {
+          return { safeTempPath: null as string | null };
+        }
+        return yield* new ProjectHubStorageError({
+          operation: options.operation,
+          cause: new Error(`Refusing memory temp operation: root '${memoryRoot}' is missing`),
+        });
+      }
+
+      const { memoryRootReal } = safeRoot;
+      const segments = relPath.split("/");
+      const parentSegments = segments.slice(0, -1);
+      const tempFileName = path.basename(tempPath);
+      const expectedTempPath = path.join(memoryRoot, ...parentSegments, tempFileName);
+      if (
+        tempPath !== expectedTempPath ||
+        tempFileName.length === 0 ||
+        tempFileName === "." ||
+        tempFileName === ".." ||
+        tempFileName.includes("/") ||
+        tempFileName.includes("\\") ||
+        tempFileName.includes("\0")
+      ) {
+        return yield* new ProjectHubStorageError({
+          operation: options.operation,
+          cause: new Error(
+            `Refusing memory temp operation: temp path '${tempPath}' does not match expected parent under memory root`,
+          ),
+        });
+      }
+
+      let currentDir = memoryRoot;
+      for (const segment of parentSegments) {
+        currentDir = path.join(currentDir, segment);
+        const info = yield* lstatOptional(currentDir, options.operation);
+        if (info === null) {
+          if (options.allowMissing) {
+            return { safeTempPath: null as string | null };
+          }
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(`Refusing memory temp operation: ancestor '${currentDir}' is missing`),
+          });
+        }
+        if (info.type !== "Directory") {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory temp operation: ancestor '${currentDir}' is ${info.type} instead of a real directory`,
+            ),
+          });
+        }
+        const realDir = yield* fs
+          .realPath(currentDir)
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+            ),
+          );
+        if (!isWithinRoot(realDir, memoryRootReal)) {
+          return yield* new ProjectHubStorageError({
+            operation: options.operation,
+            cause: new Error(
+              `Refusing memory temp operation: ancestor '${currentDir}' resolves outside memory root`,
+            ),
+          });
+        }
+      }
+
+      const candidateTempPath = path.join(currentDir, tempFileName);
+      const tempInfo = yield* lstatOptional(candidateTempPath, options.operation);
+      if (tempInfo === null) {
+        if (options.allowMissing) {
+          return { safeTempPath: null as string | null };
+        }
+        return yield* new ProjectHubStorageError({
+          operation: options.operation,
+          cause: new Error(
+            `Refusing memory temp operation: temp file '${candidateTempPath}' is missing`,
+          ),
+        });
+      }
+      if (tempInfo.type !== "File") {
+        return yield* new ProjectHubStorageError({
+          operation: options.operation,
+          cause: new Error(
+            `Refusing memory temp operation: temp path '${candidateTempPath}' is ${tempInfo.type} instead of a regular file`,
+          ),
+        });
+      }
+      const realTemp = yield* fs
+        .realPath(candidateTempPath)
+        .pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: options.operation, cause }),
+          ),
+        );
+      if (!isWithinRoot(realTemp, memoryRootReal)) {
+        return yield* new ProjectHubStorageError({
+          operation: options.operation,
+          cause: new Error(
+            `Refusing memory temp operation: temp path '${candidateTempPath}' resolves outside memory root`,
+          ),
+        });
+      }
+
+      return { safeTempPath: candidateTempPath as string | null };
+    },
+  );
+
+  const findMatchingRevisionBySha256 = Effect.fn(
+    "ProjectMemoryService.findMatchingRevisionBySha256",
+  )(function* <T extends { readonly content: string }>(
+    candidates: ReadonlyArray<T>,
+    expectedSha256: string,
+  ) {
+    for (const candidate of candidates) {
+      const digest = yield* sha256Hex(candidate.content);
+      if (digest === expectedSha256) {
+        return candidate;
+      }
+    }
+    return null;
+  });
+
   // Committed SQLite (hub_memory_files + hub_memory_revisions) is authoritative so post-commit
   // disk failures can never expose stale bytes or let append resurrect reverted content.
   const read: ProjectMemoryService["Service"]["read"] = Effect.fn("ProjectMemoryService.read")(
@@ -567,18 +709,24 @@ const make = Effect.gen(function* () {
       const relPath = yield* normalizeMemoryRelPath(rawRelPath);
       const rows = yield* db.sql<MemoryFileRow & { readonly rev_content: string | null }>`
         SELECT
-          f.*,
-          (
-            SELECT r.content
-            FROM hub_memory_revisions r
-            WHERE r.project_id = f.project_id
-              AND r.rel_path = f.rel_path
-              AND r.revision = f.revision
-            ORDER BY r.created_at DESC
-            LIMIT 1
-          ) AS rev_content
+          f.project_id,
+          f.rel_path,
+          f.revision,
+          f.sha256,
+          f.byte_size,
+          f.summary,
+          f.pinned,
+          f.updated_by_thread_id,
+          f.updated_by_actor,
+          f.updated_at,
+          r.content AS rev_content
         FROM hub_memory_files f
+        LEFT JOIN hub_memory_revisions r
+          ON r.project_id = f.project_id
+          AND r.rel_path = f.rel_path
+          AND r.revision = f.revision
         WHERE f.project_id = ${projectId} AND f.rel_path = ${relPath}
+        ORDER BY r.created_at DESC, r.rowid DESC
       `.pipe(
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "memory.read", cause })),
       );
@@ -586,11 +734,17 @@ const make = Effect.gen(function* () {
       if (row === undefined) {
         return yield* new ProjectHubNotFoundError({ entity: "MemoryFile", id: relPath });
       }
-      if (row.rev_content !== null) {
-        return {
-          ...decodeMeta(row),
-          content: row.rev_content,
-        };
+      for (const candidate of rows) {
+        if (candidate.rev_content === null) {
+          continue;
+        }
+        const candidateHash = yield* sha256Hex(candidate.rev_content);
+        if (candidateHash === row.sha256) {
+          return {
+            ...decodeMeta(row),
+            content: candidate.rev_content,
+          };
+        }
       }
 
       const safeTarget = yield* ensureSafeMemoryTargetPath(db.memoryDir(projectId), relPath, {
@@ -631,15 +785,41 @@ const make = Effect.gen(function* () {
       }),
     ).pipe(Effect.mapError((cause) => new ProjectHubStorageError({ operation, cause })));
 
-  const removeTempFileBestEffort = (tempPath: string) =>
-    fs.remove(tempPath, { force: true }).pipe(
+  // Re-validates every ancestor segment and the temp file leaf via lstat + realPath containment
+  // before unlinking so a mid-operation symlink swap can never delete files outside memory/.
+  const safeRemoveTempFile = Effect.fn("ProjectMemoryService.safeRemoveTempFile")(function* (
+    memoryRoot: string,
+    relPath: string,
+    tempPath: string,
+  ) {
+    const validated = yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
+      allowMissing: true,
+      operation: "memory.cleanupTemp",
+    }).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning(
+          "ProjectMemoryService refusing to remove unsafe temp file outside memory root",
+          {
+            relPath,
+            tempPath,
+            error: cause.message,
+          },
+        ).pipe(Effect.as({ safeTempPath: null as string | null })),
+      ),
+    );
+    if (validated.safeTempPath === null) {
+      return;
+    }
+    yield* fs.remove(validated.safeTempPath, { force: true }).pipe(
       Effect.catch((cause) =>
         Effect.logWarning("ProjectMemoryService failed to clean up staged temp file", {
-          tempPath,
+          relPath,
+          tempPath: validated.safeTempPath,
           error: String(cause),
         }),
       ),
     );
+  });
 
   const reconcileProjectDiskUnlocked = Effect.fn(
     "ProjectMemoryService.reconcileProjectDiskUnlocked",
@@ -740,15 +920,29 @@ const make = Effect.gen(function* () {
                 ),
               );
             if (remaining.length === 0) {
-              yield* fs.remove(fullPath, { recursive: true, force: true }).pipe(
-                Effect.mapError(
-                  (cause) =>
-                    new ProjectHubStorageError({
-                      operation: "memory.reconcile.removeEmptyDir",
-                      cause,
-                    }),
-                ),
-              );
+              const dirInfo = yield* lstatOptional(fullPath, "memory.reconcile.removeEmptyDir");
+              if (dirInfo !== null && dirInfo.type === "Directory") {
+                const realDirPath = yield* fs.realPath(fullPath).pipe(
+                  Effect.mapError(
+                    (cause) =>
+                      new ProjectHubStorageError({
+                        operation: "memory.reconcile.removeEmptyDir",
+                        cause,
+                      }),
+                  ),
+                );
+                if (realDirPath.startsWith(realRootPrefix)) {
+                  yield* fs.remove(fullPath, { recursive: true, force: true }).pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectHubStorageError({
+                          operation: "memory.reconcile.removeEmptyDir",
+                          cause,
+                        }),
+                    ),
+                  );
+                }
+              }
             }
             continue;
           }
@@ -788,17 +982,24 @@ const make = Effect.gen(function* () {
           WHERE project_id = ${projectId}
             AND rel_path = ${row.rel_path}
             AND revision = ${row.revision}
-          ORDER BY created_at DESC
-          LIMIT 1
+          ORDER BY created_at DESC, rowid DESC
         `.pipe(
           Effect.mapError(
             (cause) =>
               new ProjectHubStorageError({ operation: "memory.reconcile.revision", cause }),
           ),
         );
-        const rev = revRows[0];
-        if (rev === undefined) {
+        if (revRows.length === 0) {
           return;
+        }
+        const rev = yield* findMatchingRevisionBySha256(revRows, row.sha256);
+        if (rev === null) {
+          return yield* new ProjectHubStorageError({
+            operation: "memory.reconcile.revision",
+            cause: new Error(
+              `No revision content matching committed SHA-256 for '${row.rel_path}' at revision ${row.revision}`,
+            ),
+          });
         }
 
         const expectedBytes = Buffer.from(rev.content, "utf8");
@@ -826,6 +1027,10 @@ const make = Effect.gen(function* () {
             createDirs: false,
             operation: "memory.reconcile.commit",
           });
+          yield* ensureSafeTempFilePath(memoryRoot, row.rel_path, tempPath, {
+            allowMissing: false,
+            operation: "memory.reconcile.commit",
+          });
           yield* fs
             .rename(tempPath, prepared.absPath)
             .pipe(
@@ -837,7 +1042,9 @@ const make = Effect.gen(function* () {
           renamed = true;
         }).pipe(
           Effect.onExit(() =>
-            tempCreated && !renamed ? removeTempFileBestEffort(tempPath) : Effect.void,
+            tempCreated && !renamed
+              ? safeRemoveTempFile(memoryRoot, row.rel_path, tempPath)
+              : Effect.void,
           ),
         );
       }).pipe(
@@ -1074,6 +1281,10 @@ const make = Effect.gen(function* () {
             createDirs: false,
             operation: "memory.commitFile",
           });
+          yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
+            allowMissing: false,
+            operation: "memory.commitFile",
+          });
           yield* fs
             .rename(tempPath, absPath)
             .pipe(
@@ -1086,7 +1297,7 @@ const make = Effect.gen(function* () {
       );
     }).pipe(
       Effect.onExit(() =>
-        tempCreated && !renamed ? removeTempFileBestEffort(tempPath) : Effect.void,
+        tempCreated && !renamed ? safeRemoveTempFile(memoryRoot, relPath, tempPath) : Effect.void,
       ),
     );
 
@@ -1188,7 +1399,7 @@ const make = Effect.gen(function* () {
     const rows = yield* db.sql<MemoryRevisionRow>`
       SELECT * FROM hub_memory_revisions
       WHERE project_id = ${projectId} AND rel_path = ${relPath}
-      ORDER BY revision DESC
+      ORDER BY revision DESC, created_at DESC, rowid DESC
       LIMIT ${safeLimit}
     `.pipe(
       Effect.mapError(
@@ -1202,17 +1413,26 @@ const make = Effect.gen(function* () {
     input: Parameters<ProjectMemoryService["Service"]["revert"]>[0],
   ) {
     const relPath = yield* normalizeMemoryRelPath(input.relPath);
-    const rows = yield* db.sql<MemoryRevisionRow>`
-      SELECT * FROM hub_memory_revisions
-      WHERE project_id = ${input.projectId}
-        AND rel_path = ${relPath}
-        AND revision = ${input.targetRevision}
-      ORDER BY created_at DESC
-      LIMIT 1
-    `.pipe(
+    const [rows, currentRows] = yield* Effect.all([
+      db.sql<MemoryRevisionRow>`
+        SELECT * FROM hub_memory_revisions
+        WHERE project_id = ${input.projectId}
+          AND rel_path = ${relPath}
+          AND revision = ${input.targetRevision}
+        ORDER BY created_at DESC, rowid DESC
+      `,
+      db.sql<Pick<MemoryFileRow, "revision" | "sha256">>`
+        SELECT revision, sha256 FROM hub_memory_files
+        WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
+      `,
+    ]).pipe(
       Effect.mapError((cause) => new ProjectHubStorageError({ operation: "memory.revert", cause })),
     );
-    const target = rows[0];
+    const current = currentRows[0];
+    const target =
+      current !== undefined && Number(current.revision) === input.targetRevision
+        ? ((yield* findMatchingRevisionBySha256(rows, current.sha256)) ?? rows[0])
+        : rows[0];
     if (target === undefined) {
       return yield* new ProjectHubNotFoundError({
         entity: "MemoryRevision",
@@ -1433,15 +1653,17 @@ const make = Effect.gen(function* () {
           WHERE project_id = ${input.projectId}
             AND rel_path = ${relPath}
             AND revision = ${op.targetRevision}
-          ORDER BY created_at DESC
-          LIMIT 1
+          ORDER BY created_at DESC, rowid DESC
         `.pipe(
         Effect.mapError(
           (cause) =>
             new ProjectHubStorageError({ operation: "memory.batch.lookupRevision", cause }),
         ),
       );
-      const target = targetRows[0];
+      const target =
+        Number(current.revision) === op.targetRevision
+          ? ((yield* findMatchingRevisionBySha256(targetRows, current.sha256)) ?? targetRows[0])
+          : targetRows[0];
       if (target === undefined) {
         return yield* new ProjectHubNotFoundError({
           entity: "MemoryRevision",
@@ -1493,7 +1715,7 @@ const make = Effect.gen(function* () {
     }
 
     const memoryRoot = db.memoryDir(input.projectId);
-    const stagedTempPaths = new Set<string>();
+    const stagedTempFiles = new Map<string, string>();
 
     const txResult = yield* Effect.gen(function* () {
       // Stage and fsync all reverted files (and validate all remove targets) without touching any
@@ -1510,7 +1732,7 @@ const make = Effect.gen(function* () {
           createDirs: true,
           operation: "memory.batch.mkdir",
         });
-        stagedTempPaths.add(item.tempPath);
+        stagedTempFiles.set(item.tempPath, item.relPath);
         yield* writeAndSyncTempFile(
           item.tempPath,
           Buffer.from(item.content, "utf8"),
@@ -1658,6 +1880,12 @@ const make = Effect.gen(function* () {
                 operation: "memory.batch.commitFile",
               }).pipe(
                 Effect.flatMap(() =>
+                  ensureSafeTempFilePath(memoryRoot, item.relPath, item.tempPath, {
+                    allowMissing: false,
+                    operation: "memory.batch.commitFile",
+                  }),
+                ),
+                Effect.flatMap(() =>
                   fs.rename(item.tempPath, item.absPath).pipe(
                     Effect.mapError(
                       (cause) =>
@@ -1670,7 +1898,7 @@ const make = Effect.gen(function* () {
                 ),
                 Effect.tap(() =>
                   Effect.sync(() => {
-                    stagedTempPaths.delete(item.tempPath);
+                    stagedTempFiles.delete(item.tempPath);
                   }),
                 ),
                 Effect.as(null),
@@ -1728,8 +1956,8 @@ const make = Effect.gen(function* () {
     }).pipe(
       Effect.onExit(() =>
         Effect.gen(function* () {
-          for (const tempPath of stagedTempPaths) {
-            yield* removeTempFileBestEffort(tempPath);
+          for (const [tempPath, relPath] of stagedTempFiles) {
+            yield* safeRemoveTempFile(memoryRoot, relPath, tempPath);
           }
         }),
       ),
