@@ -443,6 +443,12 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
         ? Option.isSome(projectHub)
         : threadProjectHub !== undefined &&
           (threadProjectHub.localEnabled || (linkedEnvironments && threadProjectHub.remoteLinked));
+    const projectHubRemoteOnly =
+      limited.thread !== undefined &&
+      threadProjectHub !== undefined &&
+      !threadProjectHub.localEnabled &&
+      linkedEnvironments &&
+      threadProjectHub.remoteLinked;
     const toolExposure = parseMcpToolExposureMode(request.headers[MCP_TOOL_EXPOSURE_HEADER]);
     return {
       ...limited,
@@ -451,6 +457,7 @@ const makeMcpAuthMiddleware = Effect.gen(function* () {
       workflows,
       origin,
       projectHubEnabled,
+      ...(projectHubRemoteOnly ? { projectHubRemoteOnly } : {}),
       ...(forge === undefined ? {} : { forge }),
       ...(toolExposure === undefined ? {} : { toolExposure }),
     };

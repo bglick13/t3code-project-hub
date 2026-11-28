@@ -59,22 +59,53 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
       message: `Changing this environment's Project Hub over a linked environment requires full-access/default mode, but this forwarded call is limited to ${caller.limits.runtimeMode}/${caller.limits.interactionMode}.`,
     });
   }
-  const targetProjectId = yield* resolveProjectId(caller, projectId);
   const hub = yield* ProjectHubService.ProjectHubService;
-  const config = yield* hub.getConfig(targetProjectId).pipe(Effect.mapError(mapDomainError));
-  if (config === null || !config.enabled) {
-    const remoteHint =
-      caller.scope.linkedEnvironments !== false && caller.scope.client?.linked !== true
-        ? " For a Project Hub on a linked environment, pass its `environmentId` and `projectId`."
-        : "";
-    return yield* invalid(
-      `Project Hub is not enabled for project '${targetProjectId}'.${remoteHint}`,
-    );
+  let targetProjectId: ProjectId;
+  let config;
+  if (caller.caller !== undefined) {
+    const ownProjectId = caller.caller.projectId;
+    const ownConfig = yield* hub.getConfig(ownProjectId).pipe(Effect.mapError(mapDomainError));
+    if (caller.scope.projectHubRemoteOnly === true || ownConfig === null || !ownConfig.enabled) {
+      const remoteHint =
+        caller.scope.linkedEnvironments !== false
+          ? " Pass a remote linked `environmentId` and `projectId` to access a Project Hub on another environment."
+          : "";
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `Project Hub is not enabled for this thread's local project '${ownProjectId}', so local Project Hub access is denied.${remoteHint}`,
+      });
+    }
+    if (projectId !== undefined && projectId !== ownProjectId) {
+      return yield* new OrchestratorMcpFailure({
+        code: "capability_denied",
+        message: `This thread may only access its own local Project Hub ('${ownProjectId}'), not '${projectId}'. To access a Project Hub on a linked environment, pass its \`environmentId\` and \`projectId\`.`,
+      });
+    }
+    targetProjectId = ownProjectId;
+    config = ownConfig;
+  } else {
+    targetProjectId = yield* resolveProjectId(caller, projectId);
+    const resolvedConfig = yield* hub
+      .getConfig(targetProjectId)
+      .pipe(Effect.mapError(mapDomainError));
+    if (resolvedConfig === null || !resolvedConfig.enabled) {
+      const remoteHint =
+        caller.scope.linkedEnvironments !== false && caller.scope.client?.linked !== true
+          ? " For a Project Hub on a linked environment, pass its `environmentId` and `projectId`."
+          : "";
+      return yield* invalid(
+        `Project Hub is not enabled for project '${targetProjectId}'.${remoteHint}`,
+      );
+    }
+    config = resolvedConfig;
   }
   const threadId = caller.scope.thread?.threadId ?? null;
+  const isPeerLinked =
+    caller.scope.client?.linked === true || caller.caller?.linkOrigin !== undefined;
   const linkedSender =
     caller.scope.client?.linked === true ? caller.scope.client.senderThread : undefined;
-  const isCoordinator = threadId !== null && config.coordinatorThreadId === threadId;
+  const isCoordinator =
+    !isPeerLinked && threadId !== null && config.coordinatorThreadId === threadId;
   const memoryActor: ProjectMemoryActorKind = isCoordinator
     ? "coordinator"
     : threadId !== null || linkedSender !== undefined
@@ -430,7 +461,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   projectId,
                   taskId,
                   ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
-                  force: isCoordinator,
+                  force: isCoordinator && input.leaseToken === undefined,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };
@@ -453,6 +484,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                     ? {}
                     : { targetEnvironmentId: input.targetEnvironmentId }),
                   ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
+                  force: isCoordinator && input.leaseToken === undefined,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };
@@ -531,10 +563,17 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     McpToolAccess.writes(
       (input) =>
         Effect.gen(function* () {
-          const { hub, projectId, threadId } = yield* resolveCallerProject(
+          const { hub, projectId, threadId, isCoordinator } = yield* resolveCallerProject(
             input.projectId,
             "write",
           );
+          if (!isCoordinator) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "Only this project's local Project Hub Coordinator thread may invoke `project_hub` control mutations (`schedule_timer`, `cancel_timer`, `notify_user`).",
+            });
+          }
           if (input.action === "schedule_timer") {
             const kind = input.kind ?? "followup";
             const title = yield* required(input.title, "title");

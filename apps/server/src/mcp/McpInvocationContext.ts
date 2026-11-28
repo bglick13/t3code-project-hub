@@ -171,6 +171,8 @@ export interface McpInvocationScope {
   readonly forge?: boolean;
   /** True when the calling thread's project has Project Hub enabled (or outside client). */
   readonly projectHubEnabled?: boolean;
+  /** True when Project Hub tools are exposed only for remote peer forwarding (local Hub disabled). */
+  readonly projectHubRemoteOnly?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
 }
