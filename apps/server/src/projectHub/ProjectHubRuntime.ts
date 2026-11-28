@@ -27,12 +27,17 @@ import * as Exit from "effect/Exit";
 import * as FiberMap from "effect/FiberMap";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
 import * as CommandReceiptStore from "../orchestration-v2/CommandReceiptStore.ts";
+import {
+  DispatchModeLimit as OrchestrationDispatchModeLimit,
+  type DispatchModeRefusal,
+} from "../orchestration-v2/DispatchModeLimit.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -398,23 +403,36 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
             (input.batchId !== undefined
               ? coordinatorBatchMessageId(input.batchId)
               : MessageId.make(yield* nextUuid()));
-          const sent = yield* threadManagementOpt.value
-            .sendToThread({
-              projectId: input.projectId,
-              commandId,
-              threadId: input.coordinatorThreadId,
-              messageId,
-              text: input.prompt,
-              attachments: [],
-              mode: "auto",
-              createdBy: "system",
-              creationSource: "server",
-            })
-            .pipe(
-              Effect.mapError(
-                (cause) => new ProjectHubStorageError({ operation: "coordinator.wake", cause }),
-              ),
-            );
+          const sendToCoordinator = threadManagementOpt.value.sendToThread({
+            projectId: input.projectId,
+            commandId,
+            threadId: input.coordinatorThreadId,
+            messageId,
+            text: input.prompt,
+            attachments: [],
+            mode: "auto",
+            createdBy: "system",
+            creationSource: "server",
+          });
+          const guardedSend =
+            input.dispatchModeLimit === undefined
+              ? sendToCoordinator
+              : Ref.make<DispatchModeRefusal | undefined>(undefined).pipe(
+                  Effect.flatMap((refused) =>
+                    sendToCoordinator.pipe(
+                      Effect.provideService(OrchestrationDispatchModeLimit, {
+                        runtimeMode: input.dispatchModeLimit!.maxRuntimeMode,
+                        interactionMode: input.dispatchModeLimit!.maxInteractionMode,
+                        refused,
+                      }),
+                    ),
+                  ),
+                );
+          const sent = yield* guardedSend.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "coordinator.wake", cause }),
+            ),
+          );
           return { runId: sent.run.id };
         },
       ),

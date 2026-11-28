@@ -356,7 +356,11 @@ const withFederationSource = (
   }
   if (Option.isNone(decoded)) return undefined;
   if (decoded.value.environmentId !== boundPeerEnvironmentId) return undefined;
+  const rawSenderHeader = request.headers[McpInvocationContext.SENDER_THREAD_HEADER];
   const senderThread = invocation.client.senderThread;
+  if (rawSenderHeader !== undefined && senderThread === undefined) {
+    return undefined;
+  }
   if (
     senderThread !== undefined &&
     (senderThread.environmentId !== boundPeerEnvironmentId ||
