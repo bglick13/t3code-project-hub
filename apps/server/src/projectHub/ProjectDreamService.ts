@@ -147,7 +147,7 @@ const DreamConsolidationOutputSchema = Schema.Struct({
 
 const LegacyDreamRunRevisionSchema = Schema.Struct({
   relPath: TrimmedNonEmptyString,
-  fromRevision: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  fromRevision: Schema.NullOr(NonNegativeInt),
   toRevision: PositiveInt,
 });
 
@@ -216,9 +216,7 @@ const parseDreamRevisions = (
     const legacy = decodeLegacyDreamRunRevisionOption(item);
     if (Option.isSome(legacy)) {
       const beforeRevision =
-        legacy.value.fromRevision !== undefined &&
-        legacy.value.fromRevision !== null &&
-        legacy.value.fromRevision > 0
+        legacy.value.fromRevision !== null && legacy.value.fromRevision > 0
           ? legacy.value.fromRevision
           : null;
       entries.push({

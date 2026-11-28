@@ -532,7 +532,7 @@ interface HubSchemaCapabilities {
 
 const LegacyDreamRunRevisionSchema = Schema.Struct({
   relPath: TrimmedNonEmptyString,
-  fromRevision: Schema.optional(Schema.NullOr(NonNegativeInt)),
+  fromRevision: Schema.NullOr(NonNegativeInt),
   toRevision: PositiveInt,
 });
 
@@ -1929,11 +1929,7 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
 
         const afterRow = afterMatches[0]!;
         const beforeRevision =
-          legacy.fromRevision !== undefined &&
-          legacy.fromRevision !== null &&
-          legacy.fromRevision > 0
-            ? legacy.fromRevision
-            : null;
+          legacy.fromRevision !== null && legacy.fromRevision > 0 ? legacy.fromRevision : null;
         const beforeMatches =
           beforeRevision === null
             ? []

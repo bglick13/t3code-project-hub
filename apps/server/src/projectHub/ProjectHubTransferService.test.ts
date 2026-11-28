@@ -983,13 +983,13 @@ it.effect(
 
         // Hub DB now ships v3 (hub_dream_runs + memory revision summary/pinned),
         // v5 (rotation_config_json), and v6 (target_environment_id) natively.
-        const { exportedBundle, memoryRev2Id } = yield* Effect.gen(function* () {
+        const exportedBundle = yield* Effect.gen(function* () {
           const seeded = yield* seedRichSourceHub(sourceProjectId);
           const db = yield* ProjectHubDb.ProjectHubDb;
           const memory = yield* ProjectMemoryService.ProjectMemoryService;
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
 
-          const memoryRev2 = yield* memory.append({
+          yield* memory.append({
             projectId: sourceProjectId,
             relPath: "MEMORY.md",
             text: "- Consolidated devbox migration notes.",
@@ -1030,10 +1030,7 @@ it.effect(
             )
           `;
 
-          return {
-            exportedBundle: yield* transfer.exportProjectHubBundle(sourceProjectId),
-            memoryRev2Id: memoryRev2.revisionId,
-          };
+          return yield* transfer.exportProjectHubBundle(sourceProjectId);
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
         expect(exportedBundle.payload.config.rotationConfig).toEqual({
@@ -1048,11 +1045,9 @@ it.effect(
           exportedBundle.payload.tasks.some((t) => t.targetEnvironmentId === "env-devbox-linux-1"),
         ).toBe(true);
 
-        // 1. Import into a v3+v4+v5+v6 destination -> all optional fields & dream_runs preserved
-        //    and legacy dream revisions normalized to canonical ProjectHubSnapshot-encodable shape.
+        // 1. Import into a v3+v4+v5+v6 destination -> all optional fields & dream_runs preserved!
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
-          const hub = yield* ProjectHubService.ProjectHubService;
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
 
           const summary = yield* transfer.importProjectHubBundle(destV6ProjectId, exportedBundle);
@@ -1092,20 +1087,6 @@ it.effect(
             SELECT id, summary FROM hub_dream_runs WHERE project_id = ${destV6ProjectId}
           `;
           expect(dreamRows).toEqual([{ id: "dream-run-1", summary: "Consolidated memory notes" }]);
-
-          const snapshot = yield* hub.getSnapshot(destV6ProjectId);
-          const encoded = encodeProjectHubSnapshot(snapshot);
-          const encodedRuns = encoded.recentDreamRuns ?? [];
-          expect(encodedRuns).toHaveLength(1);
-          expect(encodedRuns[0]?.revisionIds).toEqual([memoryRev2Id]);
-          expect(encodedRuns[0]?.revisions).toEqual([
-            expect.objectContaining({
-              relPath: "MEMORY.md",
-              revisionId: memoryRev2Id,
-              beforeRevision: 1,
-              afterRevision: 2,
-            }),
-          ]);
         }).pipe(Effect.provide(makeIsolatedEnv(destV6Root)));
 
         // 2a. Default import of a bundle containing v3/v5/v6 data into an older v4 destination
@@ -2604,49 +2585,71 @@ it.effect(
         const sourceProjectId = ProjectId.make("proj-r11-src");
         const destProjectId = ProjectId.make("proj-r11-dst");
 
-        const { legacyBundle, rev1Id, rev2Id } = yield* Effect.gen(function* () {
-          yield* seedRichSourceHub(sourceProjectId);
-          const db = yield* ProjectHubDb.ProjectHubDb;
-          const memory = yield* ProjectMemoryService.ProjectMemoryService;
-          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+        const { legacyBundle, rev1Id, rev2Id, createdNullRevId, createdZeroRevId } =
+          yield* Effect.gen(function* () {
+            yield* seedRichSourceHub(sourceProjectId);
+            const db = yield* ProjectHubDb.ProjectHubDb;
+            const memory = yield* ProjectMemoryService.ProjectMemoryService;
+            const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
 
-          const historyBefore = yield* memory.history(sourceProjectId, "MEMORY.md");
-          const rev1 = historyBefore.find((entry) => entry.revision === 1)!;
-          const rev2 = yield* memory.append({
-            projectId: sourceProjectId,
-            relPath: "MEMORY.md",
-            text: "- Dream distilled key pointer.",
-            reason: "Dream consolidation",
-            actorKind: "dream",
-          });
+            const historyBefore = yield* memory.history(sourceProjectId, "MEMORY.md");
+            const rev1 = historyBefore.find((entry) => entry.revision === 1)!;
+            const rev2 = yield* memory.append({
+              projectId: sourceProjectId,
+              relPath: "MEMORY.md",
+              text: "- Dream distilled key pointer.",
+              reason: "Dream consolidation",
+              actorKind: "dream",
+            });
+            const createdNull = yield* memory.write({
+              projectId: sourceProjectId,
+              relPath: "topics/created-null.md",
+              content: "# Created with legacy null fromRevision\n",
+              reason: "Dream creation",
+              actorKind: "dream",
+            });
+            const createdZero = yield* memory.write({
+              projectId: sourceProjectId,
+              relPath: "topics/created-zero.md",
+              content: "# Created with legacy 0 fromRevision\n",
+              reason: "Dream creation",
+              actorKind: "dream",
+            });
 
-          yield* db.sql`
-            INSERT INTO hub_dream_runs (
-              id, project_id, trigger, status, model_selection_json, summary,
-              changed_paths_json, revisions_json, error_message,
-              started_at, completed_at, reverted_at
-            ) VALUES (
-              'dream-legacy-1', ${sourceProjectId}, 'idle', 'completed',
-              ${encodeJson({ instanceId: "codex", model: "gpt-6.2-sol" })},
-              'Legacy fixture dream run',
-              ${encodeJson(["MEMORY.md"])},
-              ${encodeJson([{ relPath: "MEMORY.md", fromRevision: 1, toRevision: 2 }])},
-              NULL,
-              '2026-11-27T01:00:00.000Z',
-              '2026-11-27T01:02:00.000Z',
-              NULL
-            )
-          `;
+            yield* db.sql`
+              INSERT INTO hub_dream_runs (
+                id, project_id, trigger, status, model_selection_json, summary,
+                changed_paths_json, revisions_json, error_message,
+                started_at, completed_at, reverted_at
+              ) VALUES (
+                'dream-legacy-1', ${sourceProjectId}, 'idle', 'completed',
+                ${encodeJson({ instanceId: "codex", model: "gpt-6.2-sol" })},
+                'Legacy fixture dream run',
+                ${encodeJson(["MEMORY.md", "topics/created-null.md", "topics/created-zero.md"])},
+                ${encodeJson([
+                  { relPath: "MEMORY.md", fromRevision: 1, toRevision: 2 },
+                  { relPath: "topics/created-null.md", fromRevision: null, toRevision: 1 },
+                  { relPath: "topics/created-zero.md", fromRevision: 0, toRevision: 1 },
+                ])},
+                NULL,
+                '2026-11-27T01:00:00.000Z',
+                '2026-11-27T01:02:00.000Z',
+                NULL
+              )
+            `;
 
-          return {
-            legacyBundle: yield* transfer.exportProjectHubBundle(sourceProjectId),
-            rev1Id: rev1.id,
-            rev2Id: rev2.revisionId,
-          };
-        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+            return {
+              legacyBundle: yield* transfer.exportProjectHubBundle(sourceProjectId),
+              rev1Id: rev1.id,
+              rev2Id: rev2.revisionId,
+              createdNullRevId: createdNull.revisionId,
+              createdZeroRevId: createdZero.revisionId,
+            };
+          }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
         // 1. Transfer-to-snapshot regression: legacy { relPath, fromRevision, toRevision }
-        //    normalizes at ingestion and encodes cleanly via Schema.encodeSync(ProjectHubSnapshot).
+        //    (including explicit null/0 creation sentinels) normalizes at ingestion and encodes
+        //    cleanly via Schema.encodeSync(ProjectHubSnapshot).
         yield* Effect.gen(function* () {
           const db = yield* ProjectHubDb.ProjectHubDb;
           const hub = yield* ProjectHubService.ProjectHubService;
@@ -2670,6 +2673,18 @@ it.effect(
               beforeRevisionId: rev1Id,
               afterRevision: 2,
             }),
+            expect.objectContaining({
+              relPath: "topics/created-null.md",
+              revisionId: createdNullRevId,
+              beforeRevision: null,
+              afterRevision: 1,
+            }),
+            expect.objectContaining({
+              relPath: "topics/created-zero.md",
+              revisionId: createdZeroRevId,
+              beforeRevision: null,
+              afterRevision: 1,
+            }),
           ]);
 
           const snapshot = yield* hub.getSnapshot(destProjectId);
@@ -2679,7 +2694,7 @@ it.effect(
           expect(encodedRuns[0]).toEqual(
             expect.objectContaining({
               id: "dream-legacy-1",
-              revisionIds: [rev2Id],
+              revisionIds: [rev2Id, createdNullRevId, createdZeroRevId],
               revisions: [
                 expect.objectContaining({
                   relPath: "MEMORY.md",
@@ -2688,13 +2703,26 @@ it.effect(
                   beforeRevisionId: rev1Id,
                   afterRevision: 2,
                 }),
+                expect.objectContaining({
+                  relPath: "topics/created-null.md",
+                  revisionId: createdNullRevId,
+                  beforeRevision: null,
+                  afterRevision: 1,
+                }),
+                expect.objectContaining({
+                  relPath: "topics/created-zero.md",
+                  revisionId: createdZeroRevId,
+                  beforeRevision: null,
+                  afterRevision: 1,
+                }),
               ],
             }),
           );
         }).pipe(Effect.provide(makeIsolatedEnv(destOkRoot)));
 
-        // 2. Ingestion rejection cases: malformed, non-array, missing revisionId, or unresolvable
-        //    legacy dream revisions MUST fail cleanly at importBundle with ProjectHubValidationError.
+        // 2. Ingestion rejection cases: malformed, non-array, missing revisionId, omitted
+        //    legacy fromRevision, or unresolvable legacy dream revisions MUST fail cleanly at
+        //    importBundle with ProjectHubValidationError.
         const resignWithDreamRuns = (
           dreamRuns: NonNullable<typeof legacyBundle.payload.dreamRuns>,
         ) =>
@@ -2718,6 +2746,14 @@ it.effect(
           readonly run: typeof baseDreamRun;
           readonly expectedFieldSubstring: string;
         }> = [
+          {
+            label: "legacy revision omitting fromRevision",
+            run: {
+              ...baseDreamRun,
+              revisions: [{ relPath: "MEMORY.md", toRevision: 2 }],
+            },
+            expectedFieldSubstring: "dreamRuns[dream-legacy-1].revisions[0]",
+          },
           {
             label: "unresolvable legacy revision",
             run: {
