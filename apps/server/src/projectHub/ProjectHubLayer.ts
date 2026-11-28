@@ -10,6 +10,7 @@ import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
+import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
@@ -46,6 +47,7 @@ const makeServicesLayer = <E, R, DE = never, DR = never, RE = never, RR = never>
     ProjectBoardService.layer,
     ProjectTimerService.layer,
     ProjectOutboxService.layer,
+    ProjectHubTransferService.layer,
   ).pipe(Layer.provideMerge(feedersLayer));
 
   const contextAndRotation = Layer.mergeAll(
