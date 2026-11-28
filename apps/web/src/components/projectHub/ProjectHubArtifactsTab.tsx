@@ -1,0 +1,612 @@
+import { RegistryContext } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import type {
+  EnvironmentId,
+  ProjectArtifactContent,
+  ProjectArtifactKind,
+  ProjectArtifactVersion,
+  ProjectHubSnapshot,
+  ProjectId,
+} from "@t3tools/contracts";
+import { msg, T, useGT, useMessages, Var } from "gt-react";
+import { CodeIcon, EyeIcon, FileCodeIcon, PinIcon, PlusIcon } from "lucide-react";
+import { useContext, useEffect, useState } from "react";
+
+import { formatEnvironmentQueryError } from "../../state/query";
+import { serverEnvironment } from "../../state/server";
+import { useAtomCommand } from "../../state/use-atom-command";
+import ChatMarkdown from "../ChatMarkdown";
+import { Badge } from "../ui/badge";
+import { Button } from "../ui/button";
+import { Input } from "../ui/input";
+import { ScrollArea } from "../ui/scroll-area";
+import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
+import { Spinner } from "../ui/spinner";
+import { Textarea } from "../ui/textarea";
+import { toastManager } from "../ui/toast";
+import {
+  artifactKindLabel,
+  formatByteSize,
+  formatHubTimestamp,
+  formatJsonContent,
+  parseCsvTokens,
+  slugifyTitle,
+} from "./projectHubUtils";
+
+type ArtifactKindFilter = "all" | ProjectArtifactKind;
+
+const ARTIFACT_KINDS: ReadonlyArray<{
+  readonly value: ProjectArtifactKind;
+  readonly label: string;
+}> = [
+  { value: "markdown", label: msg("Markdown") },
+  { value: "html", label: msg("HTML") },
+  { value: "json", label: msg("JSON") },
+  { value: "code_ref", label: msg("Code Ref") },
+  { value: "file_ref", label: msg("File Ref") },
+  { value: "image", label: msg("Image") },
+];
+
+export function ProjectHubArtifactsTab({
+  environmentId,
+  projectId,
+  workspaceRoot,
+  snapshot,
+  requestedArtifactId,
+}: {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly workspaceRoot: string | undefined;
+  readonly snapshot: ProjectHubSnapshot;
+  readonly requestedArtifactId?: string | null;
+}) {
+  const gt = useGT();
+  const resolveMessage = useMessages();
+  const registry = useContext(RegistryContext);
+
+  const activeArtifacts = [...snapshot.artifacts]
+    .filter((a) => a.archivedAt === null)
+    .sort((a, b) => {
+      if (a.pinned !== b.pinned) return a.pinned ? -1 : 1;
+      return b.updatedAt.localeCompare(a.updatedAt);
+    });
+
+  const [filterText, setFilterText] = useState("");
+  const [kindFilter, setKindFilter] = useState<ArtifactKindFilter>("all");
+  const [selectedArtifactId, setSelectedArtifactId] = useState<string | null>(
+    () => requestedArtifactId ?? activeArtifacts[0]?.id ?? null,
+  );
+  const [selectedVersion, setSelectedVersion] = useState<number | null>(null);
+  const [rawView, setRawView] = useState(false);
+
+  const [loaded, setLoaded] = useState<ProjectArtifactContent | null>(null);
+  const [versions, setVersions] = useState<ReadonlyArray<ProjectArtifactVersion>>([]);
+  const [loadingContent, setLoadingContent] = useState(false);
+  const [loadError, setLoadError] = useState<string | null>(null);
+  const [pinning, setPinning] = useState(false);
+
+  const [showPublishForm, setShowPublishForm] = useState(false);
+  const [pubTitle, setPubTitle] = useState("");
+  const [pubSlug, setPubSlug] = useState("");
+  const [pubKind, setPubKind] = useState<ProjectArtifactKind>("markdown");
+  const [pubTags, setPubTags] = useState("");
+  const [pubSummary, setPubSummary] = useState("");
+  const [pubChangeNote, setPubChangeNote] = useState("");
+  const [pubContent, setPubContent] = useState("");
+  const [publishing, setPublishing] = useState(false);
+
+  const publishArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
+    reportFailure: false,
+  });
+  const pinArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPin, {
+    reportFailure: false,
+  });
+
+  const normalizedFilter = filterText.trim().toLowerCase();
+  const filteredArtifacts = activeArtifacts.filter((artifact) => {
+    if (kindFilter !== "all" && artifact.kind !== kindFilter) return false;
+    if (!normalizedFilter) return true;
+    return (
+      artifact.title.toLowerCase().includes(normalizedFilter) ||
+      artifact.slug.toLowerCase().includes(normalizedFilter) ||
+      artifact.summary.toLowerCase().includes(normalizedFilter) ||
+      artifact.tags.some((tag) => tag.toLowerCase().includes(normalizedFilter))
+    );
+  });
+
+  const selectedMeta =
+    selectedArtifactId === null
+      ? null
+      : (activeArtifacts.find((a) => a.id === selectedArtifactId) ?? null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
+  useEffect(() => {
+    if (selectedArtifactId === null) return;
+    let cancelled = false;
+    void (async () => {
+      const [contentRes, historyRes] = await Promise.all([
+        runAtomCommand(
+          registry,
+          serverEnvironment.projectHubArtifactRead,
+          {
+            environmentId,
+            input: {
+              projectId,
+              artifactIdOrSlug: selectedArtifactId,
+              ...(selectedVersion !== null ? { version: selectedVersion } : {}),
+            },
+          },
+          { reportFailure: false },
+        ),
+        runAtomCommand(
+          registry,
+          serverEnvironment.projectHubArtifactHistory,
+          {
+            environmentId,
+            input: { projectId, artifactId: selectedArtifactId },
+          },
+          { reportFailure: false },
+        ),
+      ]);
+      if (cancelled) return;
+      if (contentRes._tag === "Success") {
+        setLoaded(contentRes.value);
+        setLoadError(null);
+      } else {
+        setLoaded(null);
+        setLoadError(formatEnvironmentQueryError(contentRes.cause));
+      }
+      if (historyRes._tag === "Success") {
+        setVersions(historyRes.value.versions);
+      }
+      setLoadingContent(false);
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [registry, environmentId, projectId, selectedArtifactId, selectedVersion]);
+
+  const handleSelectArtifact = (artifactId: string) => {
+    setLoadingContent(true);
+    setSelectedArtifactId(artifactId);
+    setSelectedVersion(null);
+    setRawView(false);
+  };
+
+  const handleVersionChange = (versionStr: string | null) => {
+    if (versionStr === null) return;
+    const parsed = Number.parseInt(versionStr, 10);
+    if (Number.isNaN(parsed)) return;
+    setLoadingContent(true);
+    setSelectedVersion(parsed);
+  };
+
+  const handleTogglePin = async () => {
+    const meta = selectedMeta ?? loaded?.artifact;
+    if (!meta) return;
+    setPinning(true);
+    const result = await pinArtifact({
+      environmentId,
+      input: {
+        projectId,
+        artifactId: meta.id,
+        pinned: !meta.pinned,
+      },
+    });
+    setPinning(false);
+    if (result._tag === "Success") {
+      setLoaded((prev) =>
+        prev && prev.artifact.id === result.value.id ? { ...prev, artifact: result.value } : prev,
+      );
+      toastManager.add({
+        type: "success",
+        title: result.value.pinned ? gt("Artifact pinned") : gt("Artifact unpinned"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to update pin state"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handlePublish = async () => {
+    const trimmedTitle = pubTitle.trim();
+    const trimmedSlug = (pubSlug.trim() || slugifyTitle(trimmedTitle)).trim();
+    if (!trimmedTitle || !trimmedSlug) {
+      toastManager.add({ type: "error", title: gt("Enter an artifact title and slug") });
+      return;
+    }
+    const tags = parseCsvTokens(pubTags);
+    setPublishing(true);
+    const result = await publishArtifact({
+      environmentId,
+      input: {
+        projectId,
+        slug: trimmedSlug,
+        title: trimmedTitle,
+        kind: pubKind,
+        summary: pubSummary.trim(),
+        ...(tags.length > 0 ? { tags } : {}),
+        content: pubContent,
+        ...(pubChangeNote.trim() ? { changeNote: pubChangeNote.trim() } : {}),
+      },
+    });
+    setPublishing(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Published {title} (v{version})", {
+          title: result.value.artifact.title,
+          version: result.value.version.version,
+        }),
+      });
+      setLoaded(result.value);
+      setSelectedArtifactId(result.value.artifact.id);
+      setSelectedVersion(null);
+      setShowPublishForm(false);
+      setPubTitle("");
+      setPubSlug("");
+      setPubTags("");
+      setPubSummary("");
+      setPubChangeNote("");
+      setPubContent("");
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to publish artifact"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const displayArtifact = selectedMeta ?? loaded?.artifact ?? null;
+
+  return (
+    <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+      <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-6 py-2.5">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="w-56">
+            <Input
+              size="sm"
+              type="search"
+              value={filterText}
+              onChange={(event) => setFilterText(event.target.value)}
+              placeholder={gt("Filter artifacts by title, tag...")}
+              aria-label={gt("Filter artifacts")}
+            />
+          </div>
+          <div className="w-36">
+            <Select
+              value={kindFilter}
+              onValueChange={(value) => {
+                if (value !== null) setKindFilter(value as ArtifactKindFilter);
+              }}
+            >
+              <SelectTrigger size="sm" aria-label={gt("Filter by kind")}>
+                <SelectValue />
+              </SelectTrigger>
+              <SelectPopup>
+                <SelectItem value="all">
+                  <T>All kinds</T>
+                </SelectItem>
+                {ARTIFACT_KINDS.map((kind) => (
+                  <SelectItem key={kind.value} value={kind.value}>
+                    {resolveMessage(kind.label)}
+                  </SelectItem>
+                ))}
+              </SelectPopup>
+            </Select>
+          </div>
+        </div>
+
+        <Button
+          size="sm"
+          variant={showPublishForm ? "secondary" : "default"}
+          onClick={() => setShowPublishForm((prev) => !prev)}
+        >
+          <PlusIcon />
+          <T>Publish Artifact</T>
+        </Button>
+      </div>
+
+      {showPublishForm ? (
+        <div className="border-b border-border bg-card/60 px-6 py-4">
+          <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
+            <div className="flex items-center justify-between">
+              <h3 className="text-sm font-semibold text-foreground">
+                <T>Publish Artifact</T>
+              </h3>
+              <Button size="xs" variant="ghost" onClick={() => setShowPublishForm(false)}>
+                <T>Close</T>
+              </Button>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <Input
+                size="sm"
+                value={pubTitle}
+                onChange={(event) => {
+                  setPubTitle(event.target.value);
+                  if (!pubSlug) setPubSlug(slugifyTitle(event.target.value));
+                }}
+                placeholder={gt("Title (e.g. Architecture Diagram)")}
+                aria-label={gt("Artifact title")}
+              />
+              <Input
+                size="sm"
+                font="mono"
+                value={pubSlug}
+                onChange={(event) => setPubSlug(event.target.value)}
+                placeholder="slug-identifier"
+                aria-label={gt("Artifact slug")}
+              />
+              <Select
+                value={pubKind}
+                onValueChange={(value) => {
+                  if (value !== null) setPubKind(value as ProjectArtifactKind);
+                }}
+              >
+                <SelectTrigger size="sm" aria-label={gt("Artifact kind")}>
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectPopup>
+                  {ARTIFACT_KINDS.map((kind) => (
+                    <SelectItem key={kind.value} value={kind.value}>
+                      {resolveMessage(kind.label)}
+                    </SelectItem>
+                  ))}
+                </SelectPopup>
+              </Select>
+            </div>
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-3">
+              <Input
+                size="sm"
+                value={pubSummary}
+                onChange={(event) => setPubSummary(event.target.value)}
+                placeholder={gt("Short summary")}
+                aria-label={gt("Artifact summary")}
+              />
+              <Input
+                size="sm"
+                value={pubTags}
+                onChange={(event) => setPubTags(event.target.value)}
+                placeholder={gt("Tags (comma-separated)")}
+                aria-label={gt("Artifact tags")}
+              />
+              <Input
+                size="sm"
+                value={pubChangeNote}
+                onChange={(event) => setPubChangeNote(event.target.value)}
+                placeholder={gt("Version change note")}
+                aria-label={gt("Change note")}
+              />
+            </div>
+            <Textarea
+              rows={6}
+              size="sm"
+              value={pubContent}
+              onChange={(event) => setPubContent(event.target.value)}
+              placeholder={gt("Paste Markdown, HTML, JSON, or code reference content...")}
+              aria-label={gt("Artifact content")}
+            />
+            <div className="flex justify-end gap-2">
+              <Button size="sm" variant="ghost" onClick={() => setShowPublishForm(false)}>
+                <T>Cancel</T>
+              </Button>
+              <Button
+                size="sm"
+                disabled={publishing || !pubTitle.trim()}
+                onClick={() => void handlePublish()}
+              >
+                {publishing ? <T>Publishing...</T> : <T>Publish</T>}
+              </Button>
+            </div>
+          </div>
+        </div>
+      ) : null}
+
+      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border md:grid-cols-12 md:divide-x md:divide-y-0">
+        <aside className="flex min-h-0 flex-col md:col-span-4 lg:col-span-3">
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-1 p-2">
+              {filteredArtifacts.length === 0 ? (
+                <p className="px-2 py-8 text-center text-xs text-muted-foreground">
+                  <T>No artifacts match your filter.</T>
+                </p>
+              ) : (
+                filteredArtifacts.map((artifact) => {
+                  const isSelected = selectedArtifactId === artifact.id;
+                  return (
+                    <button
+                      key={artifact.id}
+                      type="button"
+                      onClick={() => handleSelectArtifact(artifact.id)}
+                      className={
+                        isSelected
+                          ? "flex w-full cursor-pointer flex-col gap-1.5 rounded-md bg-accent px-2.5 py-2.5 text-left"
+                          : "flex w-full cursor-pointer flex-col gap-1.5 rounded-md px-2.5 py-2.5 text-left transition-colors hover:bg-accent/60"
+                      }
+                    >
+                      <div className="flex items-start justify-between gap-1.5">
+                        <span className="line-clamp-1 text-sm font-medium text-foreground">
+                          {artifact.title}
+                        </span>
+                        {artifact.pinned ? (
+                          <PinIcon className="mt-0.5 size-3 shrink-0 text-muted-foreground" />
+                        ) : null}
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1">
+                        <Badge variant="secondary" size="sm">
+                          {artifactKindLabel(artifact.kind, resolveMessage)}
+                        </Badge>
+                        <Badge variant="outline" size="sm">
+                          {`v${artifact.currentVersion}`}
+                        </Badge>
+                        {artifact.tags.slice(0, 3).map((tag) => (
+                          <Badge key={tag} variant="outline" size="sm">
+                            {tag}
+                          </Badge>
+                        ))}
+                      </div>
+                      {artifact.summary ? (
+                        <p className="line-clamp-2 text-xs text-muted-foreground">
+                          {artifact.summary}
+                        </p>
+                      ) : null}
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </ScrollArea>
+        </aside>
+
+        <div className="flex min-h-0 flex-1 flex-col md:col-span-8 lg:col-span-9">
+          {displayArtifact === null ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
+              <FileCodeIcon className="size-6 opacity-50" />
+              <span>
+                <T>Select an artifact to preview its contents.</T>
+              </span>
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <div className="flex min-w-0 flex-col gap-0.5">
+                  <div className="flex flex-wrap items-center gap-2">
+                    <h2 className="truncate text-sm font-semibold text-foreground">
+                      {displayArtifact.title}
+                    </h2>
+                    <Badge variant="secondary" size="sm">
+                      {artifactKindLabel(displayArtifact.kind, resolveMessage)}
+                    </Badge>
+                    <span className="font-mono text-xs text-muted-foreground">
+                      {displayArtifact.slug}
+                    </span>
+                  </div>
+                  {displayArtifact.summary ? (
+                    <p className="text-xs text-muted-foreground">{displayArtifact.summary}</p>
+                  ) : null}
+                </div>
+
+                <div className="flex flex-wrap items-center gap-1.5">
+                  {displayArtifact.kind === "markdown" || displayArtifact.kind === "html" ? (
+                    <Button size="xs" variant="outline" onClick={() => setRawView((prev) => !prev)}>
+                      {rawView ? <EyeIcon /> : <CodeIcon />}
+                      {rawView ? <T>Preview</T> : <T>Raw</T>}
+                    </Button>
+                  ) : null}
+
+                  {versions.length > 0 ? (
+                    <div className="w-36">
+                      <Select
+                        value={String(loaded?.version.version ?? displayArtifact.currentVersion)}
+                        onValueChange={handleVersionChange}
+                      >
+                        <SelectTrigger size="xs" aria-label={gt("Artifact version")}>
+                          <SelectValue />
+                        </SelectTrigger>
+                        <SelectPopup>
+                          {versions.map((ver) => (
+                            <SelectItem key={ver.id} value={String(ver.version)}>
+                              {`v${ver.version} (${formatHubTimestamp(ver.createdAt, resolveMessage)})`}
+                            </SelectItem>
+                          ))}
+                        </SelectPopup>
+                      </Select>
+                    </div>
+                  ) : null}
+
+                  <Button
+                    size="xs"
+                    variant={displayArtifact.pinned ? "secondary" : "outline"}
+                    disabled={pinning}
+                    onClick={() => void handleTogglePin()}
+                  >
+                    <PinIcon />
+                    {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
+                  </Button>
+                </div>
+              </div>
+
+              <ScrollArea className="min-h-0 flex-1">
+                <div className="flex flex-col gap-3 p-4">
+                  {loadingContent ? (
+                    <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+                      <Spinner size="sm" />
+                      <T>Loading artifact...</T>
+                    </div>
+                  ) : loadError ? (
+                    <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                      {loadError}
+                    </div>
+                  ) : loaded ? (
+                    <>
+                      <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                        <span>
+                          <T>
+                            Version v<Var>{loaded.version.version}</Var>
+                          </T>
+                        </span>
+                        <span>{formatByteSize(loaded.version.byteSize)}</span>
+                        <span>{formatHubTimestamp(loaded.version.createdAt, resolveMessage)}</span>
+                        {loaded.version.changeNote ? (
+                          <span>
+                            <T>
+                              Note: <Var>{loaded.version.changeNote}</Var>
+                            </T>
+                          </span>
+                        ) : null}
+                        {loaded.artifact.sourcePath ? (
+                          <span className="font-mono">{loaded.artifact.sourcePath}</span>
+                        ) : null}
+                      </div>
+
+                      {loaded.artifact.kind === "html" && !rawView ? (
+                        <iframe
+                          sandbox="allow-scripts"
+                          srcDoc={loaded.content}
+                          title={loaded.artifact.title}
+                          className="h-[520px] w-full rounded-md border border-border bg-background"
+                        />
+                      ) : loaded.artifact.kind === "markdown" && !rawView ? (
+                        <div className="rounded-md border border-border bg-card p-4">
+                          <ChatMarkdown
+                            text={loaded.content}
+                            cwd={workspaceRoot}
+                            environmentId={environmentId}
+                          />
+                        </div>
+                      ) : loaded.artifact.kind === "image" &&
+                        !rawView &&
+                        (loaded.content.startsWith("data:image/") ||
+                          loaded.content.startsWith("https://") ||
+                          loaded.content.startsWith("http://")) ? (
+                        <div className="flex justify-center rounded-md border border-border bg-card p-4">
+                          <img
+                            src={loaded.content}
+                            alt={loaded.artifact.title}
+                            className="max-h-[520px] max-w-full rounded object-contain"
+                          />
+                        </div>
+                      ) : (
+                        <pre className="overflow-x-auto whitespace-pre-wrap rounded-md border border-border bg-card p-4 font-mono text-xs text-foreground">
+                          <code>
+                            {loaded.artifact.kind === "json"
+                              ? formatJsonContent(loaded.content)
+                              : loaded.content}
+                          </code>
+                        </pre>
+                      )}
+                    </>
+                  ) : null}
+                </div>
+              </ScrollArea>
+            </div>
+          )}
+        </div>
+      </div>
+    </div>
+  );
+}

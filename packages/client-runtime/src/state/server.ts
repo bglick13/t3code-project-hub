@@ -1484,6 +1484,16 @@ export function createServerEnvironmentAtoms<R, E>(
         ),
       ),
   });
+  const projectHubLive = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:project-hub:live",
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>) =>
+      subscribe(WS_METHODS.projectHubSubscribe, input),
+  });
+  const projectHubSummariesLive = createEnvironmentSubscriptionAtomFamily(runtime, {
+    label: "environment-data:server:project-hub:summaries",
+    subscribe: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSummariesSubscribe>) =>
+      subscribe(WS_METHODS.projectHubSummariesSubscribe, input),
+  });
   const liveWorkflowSnapshot = (environmentId: EnvironmentId) => {
     const live = workflowsLive({ environmentId, input: {} });
     return (get: Atom.AtomContext) => Option.getOrUndefined(AsyncResult.value(get(live)));
@@ -1664,6 +1674,8 @@ export function createServerEnvironmentAtoms<R, E>(
     }),
     workflowsLive,
     workflowsLiveAcross,
+    projectHubLive,
+    projectHubSummariesLive,
     workflowRun: createEnvironmentRpcQueryAtomFamily(runtime, {
       label: "environment-data:server:workflows:run",
       tag: WS_METHODS.workflowsGet,
@@ -2078,6 +2090,102 @@ export function createServerEnvironmentAtoms<R, E>(
         mode: "singleFlight",
         key: ({ environmentId }) => environmentId,
       },
+    }),
+    projectHubEnable: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:enable",
+      tag: WS_METHODS.projectHubEnable,
+    }),
+    projectHubUpdateConfig: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:update-config",
+      tag: WS_METHODS.projectHubUpdateConfig,
+    }),
+    projectHubWake: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:wake",
+      tag: WS_METHODS.projectHubWake,
+    }),
+    projectHubMemoryRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-read",
+      tag: WS_METHODS.projectHubMemoryRead,
+    }),
+    projectHubMemoryWrite: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-write",
+      tag: WS_METHODS.projectHubMemoryWrite,
+    }),
+    projectHubMemoryHistory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-history",
+      tag: WS_METHODS.projectHubMemoryHistory,
+    }),
+    projectHubMemoryRevert: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-revert",
+      tag: WS_METHODS.projectHubMemoryRevert,
+    }),
+    projectHubMemorySearch: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:memory-search",
+      tag: WS_METHODS.projectHubMemorySearch,
+    }),
+    projectHubArtifactRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-read",
+      tag: WS_METHODS.projectHubArtifactRead,
+    }),
+    projectHubArtifactPublish: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-publish",
+      tag: WS_METHODS.projectHubArtifactPublish,
+    }),
+    projectHubArtifactPin: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-pin",
+      tag: WS_METHODS.projectHubArtifactPin,
+    }),
+    projectHubArtifactHistory: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-history",
+      tag: WS_METHODS.projectHubArtifactHistory,
+    }),
+    projectHubBoardCreateChannel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-create-channel",
+      tag: WS_METHODS.projectHubBoardCreateChannel,
+    }),
+    projectHubBoardPost: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-post",
+      tag: WS_METHODS.projectHubBoardPost,
+    }),
+    projectHubBoardListPosts: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-list-posts",
+      tag: WS_METHODS.projectHubBoardListPosts,
+    }),
+    projectHubBoardCreateTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-create-task",
+      tag: WS_METHODS.projectHubBoardCreateTask,
+    }),
+    projectHubBoardUpdateTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-update-task",
+      tag: WS_METHODS.projectHubBoardUpdateTask,
+    }),
+    projectHubBoardCompleteTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-complete-task",
+      tag: WS_METHODS.projectHubBoardCompleteTask,
+    }),
+    projectHubBoardFailTask: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-fail-task",
+      tag: WS_METHODS.projectHubBoardFailTask,
+    }),
+    projectHubBoardReleaseLease: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:board-release-lease",
+      tag: WS_METHODS.projectHubBoardReleaseLease,
+    }),
+    projectHubTimerCreate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-create",
+      tag: WS_METHODS.projectHubTimerCreate,
+    }),
+    projectHubTimerCancel: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-cancel",
+      tag: WS_METHODS.projectHubTimerCancel,
+    }),
+    projectHubOutboxMarkRead: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-mark-read",
+      tag: WS_METHODS.projectHubOutboxMarkRead,
+    }),
+    projectHubOutboxDismiss: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-dismiss",
+      tag: WS_METHODS.projectHubOutboxDismiss,
     }),
   };
 }
