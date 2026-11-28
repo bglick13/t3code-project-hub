@@ -12,6 +12,7 @@ import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
+import * as ProjectHubWorkflowBridge from "./ProjectHubWorkflowBridge.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
@@ -61,9 +62,14 @@ const makeServicesLayer = <
     ProjectHubTransferService.layer,
   ).pipe(Layer.provideMerge(feedersLayer));
 
+  const workflowBridge = ProjectHubWorkflowBridge.layer.pipe(
+    Layer.provideMerge(core),
+    Layer.provide(NodeCrypto.layer),
+  );
+
   const dream = ProjectDreamService.layer.pipe(
     Layer.provide(dreamExecutorLayer),
-    Layer.provideMerge(core),
+    Layer.provideMerge(workflowBridge),
   );
   const contextAndRotation = Layer.mergeAll(
     ProjectContextBuilder.layer,
