@@ -1251,4 +1251,100 @@ describe("Board highlight scroll readiness", () => {
       }),
     ).toEqual({ action: "wait" });
   });
+
+  it("allows scrolling again when an identical Board post link is reopened after selecting All or while still highlighted", () => {
+    // 1. First open (highlightNonce = 1) scrolls once and locks.
+    const firstScroll = resolveBoardHighlightScrollAction({
+      highlightedPostId: "post-99",
+      highlightNonce: 1,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: true,
+      highlightedIndex: 7,
+      lastScrolledPostId: null,
+      lastScrolledHighlightNonce: null,
+    });
+    expect(firstScroll).toEqual({ action: "scroll", postId: "post-99", index: 7 });
+    let lastScrolled: { readonly postId: string; readonly highlightNonce: number } = {
+      postId: "post-99",
+      highlightNonce: 1,
+    };
+
+    // Same highlightNonce stays locked so user scrolling is never fought.
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: "post-99",
+        highlightNonce: 1,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: 7,
+        lastScrolledPostId: lastScrolled.postId,
+        lastScrolledHighlightNonce: lastScrolled.highlightNonce,
+      }),
+    ).toEqual({ action: "wait" });
+
+    // 2. Selecting "All" clears highlightedPostId -> resets scroll lock.
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: null,
+        highlightNonce: 1,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: -1,
+        lastScrolledPostId: lastScrolled.postId,
+        lastScrolledHighlightNonce: lastScrolled.highlightNonce,
+      }),
+    ).toEqual({ action: "reset" });
+
+    // 3. Reopening the identical post link (highlightNonce = 2) waits while pending, then scrolls.
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: "post-99",
+        highlightNonce: 2,
+        pendingPostResolutionId: "post-99",
+        scopedHistorySettled: true,
+        highlightedIndex: 7,
+        lastScrolledPostId: null,
+        lastScrolledHighlightNonce: null,
+      }),
+    ).toEqual({ action: "wait" });
+
+    const secondScroll = resolveBoardHighlightScrollAction({
+      highlightedPostId: "post-99",
+      highlightNonce: 2,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: true,
+      highlightedIndex: 7,
+      lastScrolledPostId: null,
+      lastScrolledHighlightNonce: null,
+    });
+    expect(secondScroll).toEqual({ action: "scroll", postId: "post-99", index: 7 });
+    lastScrolled = { postId: "post-99", highlightNonce: 2 };
+
+    // 4. Reopening the identical post link AGAIN while still highlighted (without selecting All,
+    // e.g. user manually scrolled away) bumps highlightNonce to 3 -> scrolls again even though
+    // lastScrolled.postId is already "post-99".
+    const thirdScroll = resolveBoardHighlightScrollAction({
+      highlightedPostId: "post-99",
+      highlightNonce: 3,
+      pendingPostResolutionId: null,
+      scopedHistorySettled: true,
+      highlightedIndex: 7,
+      lastScrolledPostId: lastScrolled.postId,
+      lastScrolledHighlightNonce: lastScrolled.highlightNonce,
+    });
+    expect(thirdScroll).toEqual({ action: "scroll", postId: "post-99", index: 7 });
+    lastScrolled = { postId: "post-99", highlightNonce: 3 };
+
+    expect(
+      resolveBoardHighlightScrollAction({
+        highlightedPostId: "post-99",
+        highlightNonce: 3,
+        pendingPostResolutionId: null,
+        scopedHistorySettled: true,
+        highlightedIndex: 7,
+        lastScrolledPostId: lastScrolled.postId,
+        lastScrolledHighlightNonce: lastScrolled.highlightNonce,
+      }),
+    ).toEqual({ action: "wait" });
+  });
 });

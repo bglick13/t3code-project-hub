@@ -88,6 +88,7 @@ export function ProjectHubBoardTab(props: {
     statusFilter,
     focusedTaskId,
     highlightedPostId,
+    highlightNonce,
     pendingPostResolutionId,
     pinnedPost,
     postLookupNotice,
@@ -102,7 +103,10 @@ export function ProjectHubBoardTab(props: {
   const [scopedState, setScopedState] = useState<ScopedBoardHistoryState | null>(null);
 
   const listRef = useRef<LegendListRef>(null);
-  const scrolledPostRef = useRef<string | null>(null);
+  const scrolledPostRef = useRef<{
+    readonly postId: string;
+    readonly highlightNonce: number;
+  } | null>(null);
 
   const canOperateTasks = useAtomValue(
     serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
@@ -240,6 +244,7 @@ export function ProjectHubBoardTab(props: {
   useEffect(() => {
     if (pendingPostResolutionId === null) return;
     const targetPostId = pendingPostResolutionId;
+    const targetHighlightNonce = highlightNonce;
     let cancelled = false;
 
     void (async () => {
@@ -292,13 +297,23 @@ export function ProjectHubBoardTab(props: {
           );
         }
         onBoardStateChange((prev) =>
-          completeBoardPostResolution(prev, targetPostId, { status: "found", post: targetPost }),
+          completeBoardPostResolution(
+            prev,
+            targetPostId,
+            { status: "found", post: targetPost },
+            targetHighlightNonce,
+          ),
         );
         return;
       }
 
       onBoardStateChange((prev) =>
-        completeBoardPostResolution(prev, targetPostId, { status: resolved.status }),
+        completeBoardPostResolution(
+          prev,
+          targetPostId,
+          { status: resolved.status },
+          targetHighlightNonce,
+        ),
       );
     })();
 
@@ -310,6 +325,7 @@ export function ProjectHubBoardTab(props: {
     environmentId,
     projectId,
     pendingPostResolutionId,
+    highlightNonce,
     selectedChannelId,
     scopedTaskId,
     activeHistoryRequestKey,
@@ -369,10 +385,12 @@ export function ProjectHubBoardTab(props: {
   useEffect(() => {
     const decision = resolveBoardHighlightScrollAction({
       highlightedPostId,
+      highlightNonce,
       pendingPostResolutionId,
       scopedHistorySettled,
       highlightedIndex,
-      lastScrolledPostId: scrolledPostRef.current,
+      lastScrolledPostId: scrolledPostRef.current?.postId ?? null,
+      lastScrolledHighlightNonce: scrolledPostRef.current?.highlightNonce ?? null,
     });
     if (decision.action === "reset") {
       scrolledPostRef.current = null;
@@ -381,13 +399,19 @@ export function ProjectHubBoardTab(props: {
     if (decision.action !== "scroll") {
       return;
     }
-    scrolledPostRef.current = decision.postId;
+    scrolledPostRef.current = { postId: decision.postId, highlightNonce };
     listRef.current?.scrollToIndex({
       index: decision.index,
       animated: true,
       viewPosition: 0.25,
     });
-  }, [highlightedPostId, pendingPostResolutionId, scopedHistorySettled, highlightedIndex]);
+  }, [
+    highlightedPostId,
+    highlightNonce,
+    pendingPostResolutionId,
+    scopedHistorySettled,
+    highlightedIndex,
+  ]);
 
   const handleTaskAction = async (
     taskId: string,
@@ -851,7 +875,7 @@ export function ProjectHubBoardTab(props: {
         ref={listRef}
         className="flex-1"
         data={feedItems}
-        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
         renderScrollComponent={NativeScrollView}

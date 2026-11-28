@@ -23,6 +23,7 @@ export interface ProjectHubDeepLinkParams {
   readonly channelId?: string | undefined;
   readonly postId?: string | undefined;
   readonly taskId?: string | undefined;
+  readonly linkEventId?: number | string | undefined;
 }
 
 export interface ProjectHubBoardState {
@@ -30,6 +31,7 @@ export interface ProjectHubBoardState {
   readonly statusFilter: ProjectHubBoardStatusFilter;
   readonly focusedTaskId: string | null;
   readonly highlightedPostId: string | null;
+  readonly highlightNonce: number;
   readonly pendingPostResolutionId: string | null;
   readonly pinnedPost: ProjectBoardPost | null;
   readonly postLookupNotice: ProjectHubBoardPostLookupNotice | null;
@@ -224,6 +226,26 @@ function nonEmptyParam(value: string | undefined): string | null {
   return trimmed && trimmed.length > 0 ? trimmed : null;
 }
 
+function normalizeLinkEventId(value: number | string | undefined): string {
+  if (typeof value === "number") {
+    return Number.isFinite(value) ? String(value) : "";
+  }
+  const trimmed = value?.trim();
+  return trimmed && trimmed.length > 0 ? trimmed : "";
+}
+
+export function buildProjectHubDeepLinkSignature(
+  deepLink?: ProjectHubDeepLinkParams | null,
+): string {
+  return JSON.stringify([
+    normalizeLinkEventId(deepLink?.linkEventId),
+    deepLink?.tab ?? "",
+    deepLink?.channelId ?? "",
+    deepLink?.postId ?? "",
+    deepLink?.taskId ?? "",
+  ]);
+}
+
 export function createInitialProjectHubBoardState(
   deepLink?: ProjectHubDeepLinkParams | null,
 ): ProjectHubBoardState {
@@ -233,6 +255,7 @@ export function createInitialProjectHubBoardState(
     statusFilter: "all",
     focusedTaskId: nonEmptyParam(deepLink?.taskId),
     highlightedPostId: postId,
+    highlightNonce: postId !== null ? 1 : 0,
     pendingPostResolutionId: postId,
     pinnedPost: null,
     postLookupNotice: null,
@@ -257,6 +280,7 @@ export function applyDeepLinkToBoardState(
       channelId !== null ? channelId : taskId === null ? null : prev.selectedChannelId,
     focusedTaskId: taskId,
     highlightedPostId: postId,
+    highlightNonce: postId !== null ? prev.highlightNonce + 1 : prev.highlightNonce,
     pendingPostResolutionId: postId,
     pinnedPost: null,
     postLookupNotice: null,
@@ -332,6 +356,7 @@ export function retryBoardPostResolution(prev: ProjectHubBoardState): ProjectHub
   }
   return {
     ...prev,
+    highlightNonce: prev.highlightNonce + 1,
     pendingPostResolutionId: prev.highlightedPostId,
     pinnedPost: null,
     postLookupNotice: null,
@@ -342,8 +367,12 @@ export function completeBoardPostResolution(
   prev: ProjectHubBoardState,
   postId: string,
   outcome: BoardPostResolutionOutcome,
+  expectedHighlightNonce?: number,
 ): ProjectHubBoardState {
   if (prev.pendingPostResolutionId !== postId) {
+    return prev;
+  }
+  if (expectedHighlightNonce !== undefined && prev.highlightNonce !== expectedHighlightNonce) {
     return prev;
   }
   if (outcome.status === "found") {

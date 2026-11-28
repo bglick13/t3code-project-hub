@@ -38,6 +38,7 @@ type ProjectHubRouteProps = StaticScreenProps<{
   readonly channelId?: string;
   readonly postId?: string;
   readonly taskId?: string;
+  readonly linkEventId?: number | string;
 }>;
 
 export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
@@ -181,6 +182,7 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
               channelId: props.route.params.channelId,
               postId: props.route.params.postId,
               taskId: props.route.params.taskId,
+              linkEventId: props.route.params.linkEventId,
             }}
             renderThreadPane={renderEmbeddedThread}
             onOpenFullscreenThread={handleOpenFullscreenThread}

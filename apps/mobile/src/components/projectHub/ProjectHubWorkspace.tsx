@@ -30,6 +30,7 @@ import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
 import {
   applyDeepLinkToBoardState,
   applyDeepLinkToViewState,
+  buildProjectHubDeepLinkSignature,
   createInitialProjectHubBoardState,
   createInitialProjectHubViewState,
   deriveProjectHubDuoLayout,
@@ -45,15 +46,6 @@ import {
   type ProjectHubMobileTab,
 } from "./projectHubLayout";
 import { PROJECT_HUB_MOBILE_TABS } from "./projectHubUtils";
-
-function deepLinkSignature(deepLink?: ProjectHubDeepLinkParams | null): string {
-  return [
-    deepLink?.tab ?? "",
-    deepLink?.channelId ?? "",
-    deepLink?.postId ?? "",
-    deepLink?.taskId ?? "",
-  ].join("|");
-}
 
 function ProjectHubThreadPaneHeader(props: {
   readonly environmentId: EnvironmentId;
@@ -223,7 +215,7 @@ export function ProjectHubWorkspace(props: {
     nativeMetrics,
   });
 
-  const currentDeepLinkSig = deepLinkSignature(props.deepLink);
+  const currentDeepLinkSig = buildProjectHubDeepLinkSignature(props.deepLink);
   const [syncedDeepLinkSig, setSyncedDeepLinkSig] = useState(currentDeepLinkSig);
   const [viewState, setViewState] = useState(() =>
     createInitialProjectHubViewState({ deepLink: props.deepLink }),

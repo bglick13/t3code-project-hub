@@ -5,6 +5,7 @@ import {
   PROJECT_HUB_SPLIT_MIN_WIDTH,
   applyDeepLinkToBoardState,
   applyDeepLinkToViewState,
+  buildProjectHubDeepLinkSignature,
   clearBoardHighlight,
   clearBoardTaskFocus,
   completeBoardPostResolution,
@@ -704,5 +705,116 @@ describe("ProjectHubViewState and deep-link transitions", () => {
       pinnedPost: null,
       postLookupNotice: null,
     });
+  });
+
+  it("treats reopening the identical Board post link after selecting All as a distinct navigation event while preserving unsent drafts", () => {
+    const resolvedPost = makeBoardPost({ id: "post-99", channelId: "chan-decisions" });
+    const firstLink = {
+      tab: "board",
+      channelId: "chan-decisions",
+      postId: "post-99",
+      linkEventId: 1,
+    } as const;
+    const reopenedIdenticalLink = {
+      tab: "board",
+      channelId: "chan-decisions",
+      postId: "post-99",
+      linkEventId: 2,
+    } as const;
+
+    // 1. First open applies tab/channel/highlight/pending lookup and stamps highlightNonce = 1.
+    let syncedSig = buildProjectHubDeepLinkSignature(firstLink);
+    let viewState = createInitialProjectHubViewState({ deepLink: firstLink });
+    let boardState = createInitialProjectHubBoardState(firstLink);
+    expect(viewState).toMatchObject({ activeTab: "board", compactPane: "hub" });
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      highlightedPostId: "post-99",
+      highlightNonce: 1,
+      pendingPostResolutionId: "post-99",
+    });
+
+    boardState = completeBoardPostResolution(
+      boardState,
+      "post-99",
+      { status: "found", post: resolvedPost },
+      boardState.highlightNonce,
+    );
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      highlightedPostId: "post-99",
+      highlightNonce: 1,
+      pendingPostResolutionId: null,
+      pinnedPost: resolvedPost,
+    });
+
+    // User types a draft, switches to Overview, switches back to Board, and taps "All".
+    boardState = { ...boardState, postBody: "Keep my unsent draft @coordinator" };
+    viewState = selectHubTab(viewState, "overview");
+    viewState = selectCompactPane(viewState, "thread");
+    boardState = selectBoardChannel(boardState, null);
+    expect(boardState).toMatchObject({
+      selectedChannelId: null,
+      highlightedPostId: null,
+      pendingPostResolutionId: null,
+      pinnedPost: null,
+      postBody: "Keep my unsent draft @coordinator",
+    });
+
+    // Without a new linkEventId, the signature is unchanged so switching tabs / selecting All
+    // never re-triggers the prior deep link.
+    expect(buildProjectHubDeepLinkSignature(firstLink)).toBe(syncedSig);
+
+    // 2. Reopening the exact same link arrives with linkEventId = 2 -> signature changes and
+    // reapplies tab, compact pane, channel, highlight, lookup, and increments highlightNonce
+    // while preserving the unsent draft.
+    const nextSig = buildProjectHubDeepLinkSignature(reopenedIdenticalLink);
+    expect(nextSig).not.toBe(syncedSig);
+    syncedSig = nextSig;
+    viewState = applyDeepLinkToViewState(viewState, reopenedIdenticalLink);
+    boardState = applyDeepLinkToBoardState(boardState, reopenedIdenticalLink);
+
+    expect(viewState).toMatchObject({ activeTab: "board", compactPane: "hub" });
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      focusedTaskId: null,
+      highlightedPostId: "post-99",
+      highlightNonce: 2,
+      pendingPostResolutionId: "post-99",
+      pinnedPost: null,
+      postLookupNotice: null,
+      postBody: "Keep my unsent draft @coordinator",
+    });
+
+    // A stale completion from highlightNonce 1 is ignored; highlightNonce 2 completes cleanly.
+    expect(
+      completeBoardPostResolution(
+        boardState,
+        "post-99",
+        { status: "found", post: resolvedPost },
+        1,
+      ),
+    ).toBe(boardState);
+    boardState = completeBoardPostResolution(
+      boardState,
+      "post-99",
+      { status: "found", post: resolvedPost },
+      2,
+    );
+    expect(boardState).toMatchObject({
+      selectedChannelId: "chan-decisions",
+      highlightedPostId: "post-99",
+      highlightNonce: 2,
+      pendingPostResolutionId: null,
+      pinnedPost: resolvedPost,
+      postBody: "Keep my unsent draft @coordinator",
+    });
+
+    // 3. A bare ProjectHub navigation (no tab/channel/task/post params) with a new linkEventId
+    // leaves existing view/board state and draft untouched.
+    const bareNav = { linkEventId: 3 } as const;
+    expect(buildProjectHubDeepLinkSignature(bareNav)).not.toBe(syncedSig);
+    expect(applyDeepLinkToViewState(viewState, bareNav)).toBe(viewState);
+    expect(applyDeepLinkToBoardState(boardState, bareNav)).toBe(boardState);
   });
 });

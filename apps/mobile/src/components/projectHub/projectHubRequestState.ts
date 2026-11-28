@@ -236,10 +236,12 @@ export function isScopedBoardHistorySettled(input: {
  */
 export function resolveBoardHighlightScrollAction(input: {
   readonly highlightedPostId: string | null;
+  readonly highlightNonce?: number;
   readonly pendingPostResolutionId: string | null;
   readonly scopedHistorySettled: boolean;
   readonly highlightedIndex: number;
   readonly lastScrolledPostId: string | null;
+  readonly lastScrolledHighlightNonce?: number | null;
 }): BoardHighlightScrollAction {
   if (input.highlightedPostId === null) {
     return { action: "reset" };
@@ -250,7 +252,10 @@ export function resolveBoardHighlightScrollAction(input: {
   if (input.highlightedIndex < 0) {
     return { action: "wait" };
   }
-  if (input.lastScrolledPostId === input.highlightedPostId) {
+  const samePost = input.lastScrolledPostId === input.highlightedPostId;
+  const sameEvent =
+    input.highlightNonce === undefined || input.lastScrolledHighlightNonce === input.highlightNonce;
+  if (samePost && sameEvent) {
     return { action: "wait" };
   }
   return {
