@@ -686,6 +686,19 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               .pipe(Effect.mapError(mapDomainError)),
           };
         }
+        if (input.action === "list_comments") {
+          const artifactId = yield* required(
+            input.artifactId ?? input.artifactIdOrSlug ?? input.slug,
+            "artifactId",
+          );
+          return {
+            comments: yield* hub
+              .listArtifactComments(projectId, artifactId, {
+                includeResolved: input.includeResolved === true,
+              })
+              .pipe(Effect.mapError(mapDomainError)),
+          };
+        }
         const key = yield* required(
           input.artifactIdOrSlug ?? input.slug ?? input.artifactId,
           "artifactIdOrSlug",
@@ -700,10 +713,18 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
     McpToolAccess.writes(
       (input) =>
         Effect.gen(function* () {
-          const { hub, projectId, threadId } = yield* resolveCallerProject(
-            input.projectId,
-            "write",
-          );
+          const {
+            caller,
+            hub,
+            projectId,
+            config,
+            threadId,
+            effectiveThreadId,
+            authorEnvironmentId,
+            effectiveLimits,
+            boardAuthor,
+            authorLabel,
+          } = yield* resolveCallerProject(input.projectId, "write");
           if (input.action === "pin") {
             const artifactId = yield* required(
               input.artifactId ?? input.artifactIdOrSlug,
@@ -725,6 +746,73 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             return {
               artifact: yield* hub.artifacts
                 .archive(projectId, artifactId, archived)
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "reply_comment") {
+            const anchorId = yield* required(input.anchorId, "anchorId");
+            const body = yield* required(input.body, "body");
+            const extractedMentions = extractBoardMentions(body, input.mentions);
+            if (hasPotentialPeerMentions(extractedMentions)) {
+              const [tasks, nowMs, remoteProbe] = yield* Effect.all([
+                hub.board.listTasks(projectId).pipe(Effect.mapError(mapDomainError)),
+                nowEpochMs,
+                resolveRemotePeerProbe,
+              ]);
+              const resolved = yield* resolvePeerMentionTargets({
+                projectId,
+                config,
+                mentions: extractedMentions,
+                tasks,
+                nowMs,
+                threadManagement: caller.threads,
+                localEnvironmentId: caller.scope.environmentId,
+                remoteProbe,
+                authorThreadId: effectiveThreadId,
+                authorEnvironmentId,
+              });
+              if (resolved.transientErrors.length > 0) {
+                yield* assertNotLinked(caller, "notify a worker on another linked environment");
+              }
+              yield* assertPeerTargetsAuthorized({
+                caller,
+                effectiveLimits,
+                targets: resolved.targets,
+              });
+            }
+            return {
+              comment: yield* hub
+                .replyArtifactComment({
+                  projectId,
+                  anchorId,
+                  body,
+                  ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
+                  authorKind: boardAuthor,
+                  authorThreadId: effectiveThreadId,
+                  authorLabel,
+                  peerDeliveryContext: {
+                    authorEnvironmentId:
+                      authorEnvironmentId === caller.scope.environmentId
+                        ? null
+                        : authorEnvironmentId,
+                    callerLimits: effectiveLimits,
+                    enforceCallerLimits: true,
+                  },
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (input.action === "resolve_comment") {
+            const anchorId = yield* required(input.anchorId, "anchorId");
+            const resolved = input.resolved ?? true;
+            return {
+              comment: yield* hub
+                .resolveArtifactComment({
+                  projectId,
+                  anchorId,
+                  resolved,
+                  resolvedBy: resolved ? authorLabel : null,
+                })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }

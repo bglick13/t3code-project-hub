@@ -11,6 +11,8 @@ import {
   MAX_CROSS_PROJECT_HOP_COUNT,
   resolveSystemIanaTimezone,
   type ModelSelection,
+  type ProjectArtifactCommentAnchor,
+  type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectArtifactKind,
   type ProjectArtifactMeta,
@@ -353,6 +355,48 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       artifactId: string,
     ) => Effect.Effect<ReadonlyArray<ProjectArtifactVersion>, ProjectHubDomainError>;
+    readonly listArtifactComments: (
+      projectId: ProjectId,
+      artifactIdOrSlug: string,
+      options?: { readonly includeResolved?: boolean | undefined },
+    ) => Effect.Effect<ReadonlyArray<ProjectArtifactCommentThread>, ProjectHubDomainError>;
+    readonly createArtifactComment: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly artifactVersion: number;
+      readonly quote: string;
+      readonly prefixContext?: string | undefined;
+      readonly suffixContext?: string | undefined;
+      readonly startOffset: number;
+      readonly endOffset: number;
+      readonly body: string;
+      readonly channelName?: string | undefined;
+      readonly mentions?: ReadonlyArray<string> | undefined;
+      readonly authorKind: ProjectBoardAuthorKind;
+      readonly authorThreadId?: ThreadId | null | undefined;
+      readonly authorLabel: string;
+      readonly peerDeliveryContext?:
+        | ProjectBoardService.ProjectBoardPostPeerDeliveryContext
+        | undefined;
+    }) => Effect.Effect<ProjectArtifactCommentThread, ProjectHubDomainError>;
+    readonly replyArtifactComment: (input: {
+      readonly projectId: ProjectId;
+      readonly anchorId: string;
+      readonly body: string;
+      readonly mentions?: ReadonlyArray<string> | undefined;
+      readonly authorKind: ProjectBoardAuthorKind;
+      readonly authorThreadId?: ThreadId | null | undefined;
+      readonly authorLabel: string;
+      readonly peerDeliveryContext?:
+        | ProjectBoardService.ProjectBoardPostPeerDeliveryContext
+        | undefined;
+    }) => Effect.Effect<ProjectArtifactCommentThread, ProjectHubDomainError>;
+    readonly resolveArtifactComment: (input: {
+      readonly projectId: ProjectId;
+      readonly anchorId: string;
+      readonly resolved: boolean;
+      readonly resolvedBy?: string | null | undefined;
+    }) => Effect.Effect<ProjectArtifactCommentThread, ProjectHubDomainError>;
     readonly createChannel: (input: {
       readonly projectId: ProjectId;
       readonly name: string;
@@ -2490,6 +2534,141 @@ const make = Effect.gen(function* () {
     publishArtifact: artifacts.publish,
     pinArtifact: artifacts.pin,
     artifactHistory: artifacts.history,
+    listArtifactComments: artifacts.listComments,
+    createArtifactComment: Effect.fn("ProjectHubService.createArtifactComment")(function* (input) {
+      const quote = input.quote;
+      if (quote.trim().length === 0) {
+        return yield* new ProjectHubValidationError({
+          field: "quote",
+          reason: "must not be empty",
+        });
+      }
+      if (input.endOffset <= input.startOffset || input.startOffset < 0) {
+        return yield* new ProjectHubValidationError({
+          field: "endOffset",
+          reason: "must be greater than startOffset",
+        });
+      }
+      const body = input.body.trim();
+      if (body.length === 0) {
+        return yield* new ProjectHubValidationError({
+          field: "body",
+          reason: "must not be empty",
+        });
+      }
+      const { artifact, version } = yield* artifacts.resolveArtifactAndVersion(
+        input.projectId,
+        input.artifactId,
+        input.artifactVersion,
+      );
+      let channelId: string | undefined;
+      if (input.channelName === undefined) {
+        const channels = yield* board.listChannels(input.projectId);
+        const reviews = channels.find((c) => c.name === "reviews");
+        if (reviews !== undefined) {
+          channelId = reviews.id;
+        }
+      }
+      const authorTargetThreadId = version.createdByThreadId ?? artifact.sourceThreadId;
+      const persistFanoutIntent = input.authorKind === "user" && authorTargetThreadId !== null;
+      let createdAnchor: ProjectArtifactCommentAnchor | null = null;
+      const rootPost = yield* board.post({
+        projectId: input.projectId,
+        ...(channelId === undefined ? {} : { channelId }),
+        ...(input.channelName === undefined ? {} : { channelName: input.channelName }),
+        authorKind: input.authorKind,
+        ...(input.authorThreadId === undefined ? {} : { authorThreadId: input.authorThreadId }),
+        authorLabel: input.authorLabel,
+        kind: "review",
+        body,
+        artifactIds: [artifact.id],
+        ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
+        ...(input.peerDeliveryContext === undefined
+          ? {}
+          : { peerDeliveryContext: input.peerDeliveryContext }),
+        persistFanoutIntent,
+        onInTransaction: (post) =>
+          artifacts
+            .insertCommentAnchorInTx({
+              projectId: input.projectId,
+              artifactId: artifact.id,
+              artifactVersion: version.version,
+              rootPostId: post.id,
+              quote,
+              prefixContext: input.prefixContext ?? "",
+              suffixContext: input.suffixContext ?? "",
+              startOffset: input.startOffset,
+              endOffset: input.endOffset,
+              createdAt: post.createdAt,
+            })
+            .pipe(
+              Effect.tap((anchor) =>
+                Effect.sync(() => {
+                  createdAnchor = anchor;
+                }),
+              ),
+              Effect.asVoid,
+            ),
+      });
+      yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
+      if (createdAnchor === null) {
+        return yield* new ProjectHubStorageError({
+          operation: "artifact.createComment.missingAnchor",
+          cause: new Error("Comment anchor was not created during transaction"),
+        });
+      }
+      return {
+        anchor: createdAnchor,
+        rootPost,
+        replies: [],
+      };
+    }),
+    replyArtifactComment: Effect.fn("ProjectHubService.replyArtifactComment")(function* (input) {
+      const body = input.body.trim();
+      if (body.length === 0) {
+        return yield* new ProjectHubValidationError({
+          field: "body",
+          reason: "must not be empty",
+        });
+      }
+      const existing = yield* artifacts.getCommentThread(input.projectId, input.anchorId);
+      const { artifact, version } = yield* artifacts.resolveArtifactAndVersion(
+        input.projectId,
+        existing.anchor.artifactId,
+        existing.anchor.artifactVersion,
+      );
+      const authorTargetThreadId = version.createdByThreadId ?? artifact.sourceThreadId;
+      const persistFanoutIntent = input.authorKind === "user" && authorTargetThreadId !== null;
+      yield* board.post({
+        projectId: input.projectId,
+        channelId: existing.rootPost.channelId,
+        authorKind: input.authorKind,
+        ...(input.authorThreadId === undefined ? {} : { authorThreadId: input.authorThreadId }),
+        authorLabel: input.authorLabel,
+        kind: "review",
+        body,
+        artifactIds: [existing.anchor.artifactId],
+        ...(input.mentions === undefined ? {} : { mentions: input.mentions }),
+        ...(input.peerDeliveryContext === undefined
+          ? {}
+          : { peerDeliveryContext: input.peerDeliveryContext }),
+        persistFanoutIntent,
+        onInTransaction: (post) =>
+          artifacts.insertCommentReplyInTx({
+            projectId: input.projectId,
+            anchorId: existing.anchor.id,
+            postId: post.id,
+            createdAt: post.createdAt,
+          }),
+      });
+      yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
+      return yield* artifacts.getCommentThread(input.projectId, existing.anchor.id);
+    }),
+    resolveArtifactComment: Effect.fn("ProjectHubService.resolveArtifactComment")(
+      function* (input) {
+        return yield* artifacts.resolveComment(input);
+      },
+    ),
     createChannel: board.createChannel,
     createPost: board.post,
     listPosts: board.listPosts,
@@ -2635,6 +2814,14 @@ export const layerDisabled = Layer.succeed(
     artifactHistory: Effect.fn("ProjectHubService.disabled.artifactHistory")(function* () {
       return yield* Effect.succeed([]);
     }),
+    listArtifactComments: Effect.fn("ProjectHubService.disabled.listArtifactComments")(
+      function* () {
+        return yield* Effect.succeed([]);
+      },
+    ),
+    createArtifactComment: disabledFail,
+    replyArtifactComment: disabledFail,
+    resolveArtifactComment: disabledFail,
     createChannel: disabledFail,
     createPost: disabledFail,
     listPosts: Effect.fn("ProjectHubService.disabled.listPosts")(function* () {

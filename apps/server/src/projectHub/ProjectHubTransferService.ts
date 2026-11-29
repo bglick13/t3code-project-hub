@@ -302,6 +302,31 @@ const ProjectHubBundleDreamRun = Schema.Struct({
 });
 type ProjectHubBundleDreamRun = typeof ProjectHubBundleDreamRun.Type;
 
+const ProjectHubBundleArtifactCommentAnchor = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  artifactId: TrimmedNonEmptyString,
+  artifactVersion: PositiveInt,
+  rootPostId: TrimmedNonEmptyString,
+  quote: TrimmedNonEmptyString,
+  prefixContext: Schema.String,
+  suffixContext: Schema.String,
+  startOffset: NonNegativeInt,
+  endOffset: PositiveInt,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+  resolvedBy: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+type ProjectHubBundleArtifactCommentAnchor = typeof ProjectHubBundleArtifactCommentAnchor.Type;
+
+const ProjectHubBundleArtifactCommentReply = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  anchorId: TrimmedNonEmptyString,
+  postId: TrimmedNonEmptyString,
+  createdAt: IsoDateTime,
+});
+type ProjectHubBundleArtifactCommentReply = typeof ProjectHubBundleArtifactCommentReply.Type;
+
 const ProjectHubBundlePayload = Schema.Struct({
   config: ProjectHubBundleConfig,
   memoryFiles: Schema.Array(ProjectHubBundleMemoryFile),
@@ -316,6 +341,8 @@ const ProjectHubBundlePayload = Schema.Struct({
   outboxMessages: Schema.optional(Schema.Array(ProjectHubBundleOutboxMessage)),
   inboxEvents: Schema.optional(Schema.Array(ProjectHubBundleInboxEvent)),
   dreamRuns: Schema.optional(Schema.Array(ProjectHubBundleDreamRun)),
+  artifactCommentAnchors: Schema.optional(Schema.Array(ProjectHubBundleArtifactCommentAnchor)),
+  artifactCommentReplies: Schema.optional(Schema.Array(ProjectHubBundleArtifactCommentReply)),
 });
 type ProjectHubBundlePayload = typeof ProjectHubBundlePayload.Type;
 
@@ -330,13 +357,8 @@ const ProjectHubTransferBundleSchema = Schema.Struct({
 export type ProjectHubTransferBundle = typeof ProjectHubTransferBundleSchema.Type;
 
 export interface ProjectHubExportOptions {
-  /**
-   * Optional destination schema compatibility target.
-   * Passing `8` omits v9/v10 fields (`config.maxWakesPerHour`, `config.reviewPolicy`,
-   * `tasks[].reviewRound`) and passing `9` omits v10 review-convergence fields before
-   * computing `bundleSha256` so older server binaries can verify and import the bundle.
-   */
-  readonly targetSchemaVersion?: 8 | 9 | 10 | 11 | undefined;
+  /** Omit fields newer than this schema version before hashing so older servers can verify and import the bundle. */
+  readonly targetSchemaVersion?: 8 | 9 | 10 | 11 | 12 | undefined;
 }
 
 export interface ProjectHubImportOptions {
@@ -376,6 +398,8 @@ export interface ProjectHubImportSummary {
   readonly inboxEventCount: number;
   readonly resetProcessingInboxEvents: number;
   readonly dreamRunCount: number;
+  readonly artifactCommentAnchorCount: number;
+  readonly artifactCommentReplyCount: number;
   readonly resetClaimedTasks: number;
 }
 
@@ -565,6 +589,29 @@ interface DreamRunRow {
   readonly reverted_at: string | null;
 }
 
+interface ArtifactCommentAnchorRow {
+  readonly id: string;
+  readonly artifact_id: string;
+  readonly artifact_version: number;
+  readonly root_post_id: string;
+  readonly quote: string;
+  readonly prefix_context: string;
+  readonly suffix_context: string;
+  readonly start_offset: number;
+  readonly end_offset: number;
+  readonly resolved_at: string | null;
+  readonly resolved_by: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface ArtifactCommentReplyRow {
+  readonly id: string;
+  readonly anchor_id: string;
+  readonly post_id: string;
+  readonly created_at: string;
+}
+
 interface HubSchemaCapabilities {
   readonly projectHasWorkerPrefs: boolean;
   readonly projectHasRotationConfig: boolean;
@@ -580,6 +627,8 @@ interface HubSchemaCapabilities {
   readonly outboxHasDeliverAfter: boolean;
   readonly outboxHasDigestBatchId: boolean;
   readonly hasDreamRunsTable: boolean;
+  readonly hasArtifactCommentAnchorsTable: boolean;
+  readonly hasArtifactCommentRepliesTable: boolean;
 }
 
 const LegacyDreamRunRevisionSchema = Schema.Struct({
@@ -621,6 +670,8 @@ interface PreparedTransferBundle {
   readonly outboxMessages: ReadonlyArray<ProjectHubBundleOutboxMessage>;
   readonly inboxEvents: ReadonlyArray<ProjectHubBundleInboxEvent>;
   readonly dreamRuns: ReadonlyArray<PreparedDreamRun>;
+  readonly artifactCommentAnchors: ReadonlyArray<ProjectHubBundleArtifactCommentAnchor>;
+  readonly artifactCommentReplies: ReadonlyArray<ProjectHubBundleArtifactCommentReply>;
 }
 
 const decodeBundleUnknown = Schema.decodeUnknownEffect(ProjectHubTransferBundleSchema);
@@ -1404,6 +1455,8 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     outboxHasDeliverAfter: outboxCols.has("deliver_after"),
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
+    hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
+    hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
   } satisfies HubSchemaCapabilities;
 });
 
@@ -1509,6 +1562,12 @@ const findMissingDestinationSchemaFeatures = (
   }
   if (!destSchema.hasDreamRunsTable && prepared.dreamRuns.length > 0) {
     missing.push("hub_dream_runs");
+  }
+  if (!destSchema.hasArtifactCommentAnchorsTable && prepared.artifactCommentAnchors.length > 0) {
+    missing.push("hub_artifact_comment_anchors");
+  }
+  if (!destSchema.hasArtifactCommentRepliesTable && prepared.artifactCommentReplies.length > 0) {
+    missing.push("hub_artifact_comment_replies");
   }
   return missing;
 };
@@ -2070,6 +2129,84 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       });
     }
 
+    const artifactCommentAnchors = payload.artifactCommentAnchors ?? [];
+    const seenAnchorIds = new Set<string>();
+    const seenAnchorRootPostIds = new Set<string>();
+    const anchorRootPostById = new Map<string, string>();
+    for (const anchor of artifactCommentAnchors) {
+      if (seenAnchorIds.has(anchor.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifactCommentAnchors.id",
+          reason: `duplicate artifact comment anchor id '${anchor.id}'`,
+        });
+      }
+      if (!artifactIds.has(anchor.artifactId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentAnchors[${anchor.id}].artifactId`,
+          reason: `references unknown artifact '${anchor.artifactId}'`,
+        });
+      }
+      if (!seenPostIds.has(anchor.rootPostId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentAnchors[${anchor.id}].rootPostId`,
+          reason: `references unknown post '${anchor.rootPostId}'`,
+        });
+      }
+      if (seenAnchorRootPostIds.has(anchor.rootPostId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentAnchors[${anchor.id}].rootPostId`,
+          reason: `duplicate root post id '${anchor.rootPostId}'`,
+        });
+      }
+      if (anchor.endOffset <= anchor.startOffset) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentAnchors[${anchor.id}].endOffset`,
+          reason: "must be greater than startOffset",
+        });
+      }
+      seenAnchorIds.add(anchor.id);
+      seenAnchorRootPostIds.add(anchor.rootPostId);
+      anchorRootPostById.set(anchor.id, anchor.rootPostId);
+    }
+
+    const artifactCommentReplies = payload.artifactCommentReplies ?? [];
+    const seenReplyIds = new Set<string>();
+    const seenReplyPostIds = new Set<string>();
+    for (const reply of artifactCommentReplies) {
+      if (seenReplyIds.has(reply.id)) {
+        return yield* new ProjectHubValidationError({
+          field: "artifactCommentReplies.id",
+          reason: `duplicate artifact comment reply id '${reply.id}'`,
+        });
+      }
+      if (!seenAnchorIds.has(reply.anchorId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentReplies[${reply.id}].anchorId`,
+          reason: `references unknown anchor '${reply.anchorId}'`,
+        });
+      }
+      if (!seenPostIds.has(reply.postId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentReplies[${reply.id}].postId`,
+          reason: `references unknown post '${reply.postId}'`,
+        });
+      }
+      if (seenReplyPostIds.has(reply.postId) || seenAnchorRootPostIds.has(reply.postId)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentReplies[${reply.id}].postId`,
+          reason: `post '${reply.postId}' is already linked to an artifact comment`,
+        });
+      }
+      if (anchorRootPostById.get(reply.anchorId) === reply.postId) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentReplies[${reply.id}].postId`,
+          reason: "reply postId cannot equal anchor rootPostId",
+        });
+      }
+      seenReplyIds.add(reply.id);
+      seenReplyPostIds.add(reply.postId);
+    }
+
     return {
       bundle,
       preparedMemoryFiles,
@@ -2078,6 +2215,8 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       outboxMessages,
       inboxEvents,
       dreamRuns,
+      artifactCommentAnchors,
+      artifactCommentReplies,
     } satisfies PreparedTransferBundle;
   },
 );
@@ -2235,17 +2374,23 @@ const make = Effect.gen(function* () {
         targetSchemaVersion !== 8 &&
         targetSchemaVersion !== 9 &&
         targetSchemaVersion !== 10 &&
-        targetSchemaVersion !== 11
+        targetSchemaVersion !== 11 &&
+        targetSchemaVersion !== 12
       ) {
         return yield* new ProjectHubValidationError({
           field: "targetSchemaVersion",
-          reason: "must be 8, 9, 10, or 11",
+          reason: "must be 8, 9, 10, 11, or 12",
         });
       }
       const omitV9MaxWakesField = targetSchemaVersion === 8;
       const omitV10ReviewFields = targetSchemaVersion === 8 || targetSchemaVersion === 9;
       const omitV11VisitFields =
         targetSchemaVersion === 8 || targetSchemaVersion === 9 || targetSchemaVersion === 10;
+      const omitV12ArtifactComments =
+        targetSchemaVersion === 8 ||
+        targetSchemaVersion === 9 ||
+        targetSchemaVersion === 10 ||
+        targetSchemaVersion === 11;
 
       yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
 
@@ -2362,6 +2507,26 @@ const make = Effect.gen(function* () {
                   ORDER BY started_at ASC, id ASC
                 `
               : [];
+            const artifactCommentAnchorRows =
+              !omitV12ArtifactComments && schema.hasArtifactCommentAnchorsTable
+                ? yield* db.sql<ArtifactCommentAnchorRow>`
+                    SELECT id, artifact_id, artifact_version, root_post_id, quote,
+                           prefix_context, suffix_context, start_offset, end_offset,
+                           resolved_at, resolved_by, created_at, updated_at
+                    FROM hub_artifact_comment_anchors
+                    WHERE project_id = ${projectId}
+                    ORDER BY created_at ASC, id ASC
+                  `
+                : [];
+            const artifactCommentReplyRows =
+              !omitV12ArtifactComments && schema.hasArtifactCommentRepliesTable
+                ? yield* db.sql<ArtifactCommentReplyRow>`
+                    SELECT id, anchor_id, post_id, created_at
+                    FROM hub_artifact_comment_replies
+                    WHERE project_id = ${projectId}
+                    ORDER BY created_at ASC, id ASC
+                  `
+                : [];
 
             return {
               schema,
@@ -2378,6 +2543,8 @@ const make = Effect.gen(function* () {
               outboxRows,
               inboxRows,
               dreamRunRows,
+              artifactCommentAnchorRows,
+              artifactCommentReplyRows,
             };
           }),
         ),
@@ -2404,6 +2571,8 @@ const make = Effect.gen(function* () {
         outboxRows,
         inboxRows,
         dreamRunRows,
+        artifactCommentAnchorRows,
+        artifactCommentReplyRows,
       } = snapshot;
 
       const memoryRoot = db.memoryDir(projectId);
@@ -2752,6 +2921,35 @@ const make = Effect.gen(function* () {
           completedAt: row.completed_at,
           revertedAt: row.reverted_at,
         })),
+        ...(!omitV12ArtifactComments && artifactCommentAnchorRows.length > 0
+          ? {
+              artifactCommentAnchors: artifactCommentAnchorRows.map((row) => ({
+                id: row.id,
+                artifactId: row.artifact_id,
+                artifactVersion: Number(row.artifact_version),
+                rootPostId: row.root_post_id,
+                quote: row.quote,
+                prefixContext: row.prefix_context,
+                suffixContext: row.suffix_context,
+                startOffset: Number(row.start_offset),
+                endOffset: Number(row.end_offset),
+                resolvedAt: row.resolved_at,
+                resolvedBy: row.resolved_by,
+                createdAt: row.created_at,
+                updatedAt: row.updated_at,
+              })),
+            }
+          : {}),
+        ...(!omitV12ArtifactComments && artifactCommentReplyRows.length > 0
+          ? {
+              artifactCommentReplies: artifactCommentReplyRows.map((row) => ({
+                id: row.id,
+                anchorId: row.anchor_id,
+                postId: row.post_id,
+                createdAt: row.created_at,
+              })),
+            }
+          : {}),
       };
 
       const exportedAt = yield* nowIso;
@@ -2794,6 +2992,8 @@ const make = Effect.gen(function* () {
           outboxMessages,
           inboxEvents,
           dreamRuns,
+          artifactCommentAnchors,
+          artifactCommentReplies,
         } = prepared;
         const { payload } = bundle;
 
@@ -2941,6 +3141,8 @@ const make = Effect.gen(function* () {
         let resetClaimedTasks = 0;
         let resetProcessingInboxEvents = 0;
         let importedDreamRunCount = 0;
+        let importedArtifactCommentAnchorCount = 0;
+        let importedArtifactCommentReplyCount = 0;
 
         yield* Effect.gen(function* () {
           yield* fs
@@ -3578,6 +3780,68 @@ const make = Effect.gen(function* () {
                   }
                 }
 
+                importedArtifactCommentAnchorCount = 0;
+                if (destSchema.hasArtifactCommentAnchorsTable) {
+                  for (const anchor of artifactCommentAnchors) {
+                    yield* db.sql`
+                      INSERT INTO hub_artifact_comment_anchors (
+                        id,
+                        project_id,
+                        artifact_id,
+                        artifact_version,
+                        root_post_id,
+                        quote,
+                        prefix_context,
+                        suffix_context,
+                        start_offset,
+                        end_offset,
+                        resolved_at,
+                        resolved_by,
+                        created_at,
+                        updated_at
+                      ) VALUES (
+                        ${anchor.id},
+                        ${targetProjectId},
+                        ${anchor.artifactId},
+                        ${anchor.artifactVersion},
+                        ${anchor.rootPostId},
+                        ${anchor.quote},
+                        ${anchor.prefixContext},
+                        ${anchor.suffixContext},
+                        ${anchor.startOffset},
+                        ${anchor.endOffset},
+                        ${anchor.resolvedAt},
+                        ${anchor.resolvedBy},
+                        ${anchor.createdAt},
+                        ${anchor.updatedAt}
+                      )
+                    `;
+                    importedArtifactCommentAnchorCount += 1;
+                  }
+                }
+
+                importedArtifactCommentReplyCount = 0;
+                if (destSchema.hasArtifactCommentRepliesTable) {
+                  for (const reply of artifactCommentReplies) {
+                    yield* db.sql`
+                      INSERT INTO hub_artifact_comment_replies (
+                        id,
+                        project_id,
+                        anchor_id,
+                        post_id,
+                        created_at
+                      ) VALUES (
+                        ${reply.id},
+                        ${targetProjectId},
+                        ${reply.anchorId},
+                        ${reply.postId},
+                        ${reply.createdAt}
+                      )
+                    `;
+                    importedArtifactCommentReplyCount += 1;
+                  }
+                }
+
                 // Re-verify targetDir containment immediately before swapping into place.
                 yield* assertRealContainedPath(fs, path, db.rootDir, targetDir, "targetProjectId");
                 const targetExists = yield* pathExistsOrSymlink(
@@ -3834,6 +4098,8 @@ const make = Effect.gen(function* () {
           inboxEventCount: inboxEvents.length,
           resetProcessingInboxEvents,
           dreamRunCount: importedDreamRunCount,
+          artifactCommentAnchorCount: importedArtifactCommentAnchorCount,
+          artifactCommentReplyCount: importedArtifactCommentReplyCount,
           resetClaimedTasks,
         } satisfies ProjectHubImportSummary;
       },

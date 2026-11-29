@@ -56,6 +56,7 @@ import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
 import * as OrchestrationEventStore from "../persistence/OrchestrationEventStore.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
+import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
@@ -791,6 +792,42 @@ function formatWorkerTaskCommentNotice(input: {
   ].join("\n");
 }
 
+function buildArtifactCommentPayload(
+  artifactComment: ProjectArtifactService.ArtifactCommentRoutingContext,
+) {
+  return {
+    anchorId: artifactComment.anchor.id,
+    artifactId: artifactComment.artifact.id,
+    artifactSlug: artifactComment.artifact.slug,
+    artifactTitle: artifactComment.artifact.title.slice(0, 160),
+    artifactVersion: artifactComment.anchor.artifactVersion,
+    quote: artifactComment.anchor.quote.slice(0, 280),
+    isReply: artifactComment.isReply,
+  };
+}
+
+function formatWorkerArtifactCommentNotice(input: {
+  readonly artifactComment: ProjectArtifactService.ArtifactCommentRoutingContext;
+  readonly post: ProjectBoardPost;
+}): string {
+  const body = input.post.body.trim().slice(0, 1_200);
+  const quote = input.artifactComment.anchor.quote.trim().slice(0, 400);
+  const kindLabel = input.artifactComment.isReply
+    ? "reply on an inline artifact comment"
+    : "inline artifact comment";
+  return [
+    "<project_artifact_comment>",
+    `New ${kindLabel} from ${input.post.authorLabel} on artifact "${input.artifactComment.artifact.title}" (slug=${input.artifactComment.artifact.slug}, v${input.artifactComment.anchor.artifactVersion}, anchorId=${input.artifactComment.anchor.id}):`,
+    "",
+    `Quoted passage: "${quote}"`,
+    "",
+    body,
+    "",
+    `Reply directly in the margin thread via \`project_artifact\` (\`action: "reply_comment"\`, \`anchorId: "${input.artifactComment.anchor.id}"\`, \`body: "..."\`), resolve via \`resolve_comment\`, and/or publish an updated \`v(N+1)\` via \`publish\`.`,
+    "</project_artifact_comment>",
+  ].join("\n");
+}
+
 function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: number): string {
   const payload =
     event.payload !== null && typeof event.payload === "object" && !Array.isArray(event.payload)
@@ -859,6 +896,7 @@ function formatWorkerPeerNotice(input: {
   readonly post: ProjectBoardPost;
   readonly channelName?: string | null;
   readonly task?: ProjectBoardTask | null;
+  readonly artifactComment?: ProjectArtifactService.ArtifactCommentRoutingContext | null;
   readonly hopDepth?: number | null;
 }): string {
   const body = input.post.body.trim().slice(0, 1_200);
@@ -867,6 +905,11 @@ function formatWorkerPeerNotice(input: {
   if (input.task != null) {
     locationParts.push(`task #${input.task.seq} (${input.task.title}, taskId=${input.task.id})`);
   }
+  if (input.artifactComment != null) {
+    locationParts.push(
+      `artifact ${input.artifactComment.artifact.slug}@v${input.artifactComment.anchor.artifactVersion} (anchorId=${input.artifactComment.anchor.id})`,
+    );
+  }
   const location = locationParts.length > 0 ? ` in ${locationParts.join(" / ")}` : "";
   const senderRef =
     input.post.authorThreadId !== null
@@ -874,13 +917,22 @@ function formatWorkerPeerNotice(input: {
       : input.post.authorLabel;
   const hopNote =
     input.hopDepth != null ? ` [peer hop ${input.hopDepth}/${MAX_PEER_HOP_DEPTH}]` : "";
+  const quoteLines =
+    input.artifactComment != null
+      ? [`Quoted passage: "${input.artifactComment.anchor.quote.trim().slice(0, 400)}"`, ""]
+      : [];
+  const replyGuidance =
+    input.artifactComment != null
+      ? `Reply in the artifact margin thread via \`project_artifact\` (\`action: "reply_comment"\`, \`anchorId: "${input.artifactComment.anchor.id}"\`) or publish an updated \`v(N+1)\`, and only mention \`@coordinator\` if escalation is required.`
+      : "Coordinate directly via `project_board` (`notify_peer` or `post` with `mentions`) only if a reply or action is genuinely needed; avoid unnecessary back-and-forth chatter and only mention `@coordinator` if escalation is required.";
   return [
     "<project_peer_notice>",
     `Direct peer ${input.post.kind} from ${senderRef}${location} (postId=${input.post.id})${hopNote}:`,
     "",
+    ...quoteLines,
     body,
     "",
-    "Coordinate directly via `project_board` (`notify_peer` or `post` with `mentions`) only if a reply or action is genuinely needed; avoid unnecessary back-and-forth chatter and only mention `@coordinator` if escalation is required.",
+    replyGuidance,
     "</project_peer_notice>",
   ].join("\n");
 }
@@ -933,9 +985,21 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   const hasCrossProjectMessage = orderedEvents.some(
     (event) => event.kind === "cross_project_message",
   );
+  const hasArtifactComment = orderedEvents.some(
+    (event) =>
+      event.payload !== null &&
+      typeof event.payload === "object" &&
+      !Array.isArray(event.payload) &&
+      (event.payload as { readonly artifactComment?: unknown }).artifactComment !== undefined,
+  );
   const footerLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
+    ...(hasArtifactComment
+      ? [
+          'For inline artifact comments: reply directly in the margin thread via `project_artifact` (`action: "reply_comment"`, `anchorId`, `body`), resolve via `resolve_comment`, and/or publish `v(N+1)` via `publish`.',
+        ]
+      : []),
     ...(hasCrossProjectMessage
       ? [
           `For \`cross_project_message\` events: triage locally; only send a follow-up via \`project_hub\` \`message_project\` with \`replyToEventId\` and \`hopCount = incoming hopCount + 1\` when \`hopCount < ${MAX_CROSS_PROJECT_HOP_COUNT}\` (never bounce back when \`hopCount >= ${MAX_CROSS_PROJECT_HOP_COUNT}\`).`,
@@ -1114,6 +1178,9 @@ const make = Effect.gen(function* () {
   const dispatcher = yield* ProjectHubCoordinatorDispatcher;
 
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+  const artifactServiceOpt = yield* Effect.serviceOption(
+    ProjectArtifactService.ProjectArtifactService,
+  );
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const threadManagementOpt = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
@@ -1943,6 +2010,387 @@ const make = Effect.gen(function* () {
     };
   });
 
+  const lookupArtifactCommentContext = Effect.fn("ProjectHubRuntime.lookupArtifactCommentContext")(
+    function* (projectId: ProjectId, postId: string) {
+      if (Option.isNone(artifactServiceOpt)) {
+        return {
+          ok: true as const,
+          context: null as ProjectArtifactService.ArtifactCommentRoutingContext | null,
+        };
+      }
+      return yield* artifactServiceOpt.value
+        .getCommentRoutingContextByPostId(projectId, postId)
+        .pipe(
+          Effect.map((context) => ({ ok: true as const, context })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
+    },
+  );
+
+  const buildArtifactCommentCoordinatorEvent = (input: {
+    readonly post: ProjectBoardPost;
+    readonly artifactComment: ProjectArtifactService.ArtifactCommentRoutingContext;
+    readonly mentionsCoordinator: boolean;
+    readonly workerDeliveryFallback?: {
+      readonly workerThreadId: ThreadId;
+    };
+    readonly peerDeliveryContext?: ProjectBoardService.ProjectBoardPostPeerDeliveryContext;
+  }) => {
+    const priority = input.mentionsCoordinator
+      ? HUMAN_COORDINATOR_MENTION_PRIORITY
+      : HUMAN_BOARD_COMMENT_PRIORITY;
+    const dispatchModeLimit: DispatchModeLimit | undefined =
+      input.peerDeliveryContext?.callerLimits != null
+        ? {
+            maxRuntimeMode: input.peerDeliveryContext.callerLimits.runtimeMode,
+            maxInteractionMode: input.peerDeliveryContext.callerLimits.interactionMode,
+          }
+        : input.peerDeliveryContext?.enforceCallerLimits === true
+          ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
+          : undefined;
+    return {
+      kind: (input.mentionsCoordinator ? "board_mention" : "board_comment") as
+        | "board_mention"
+        | "board_comment",
+      sourceType: "board" as const,
+      sourceId: input.post.id,
+      dedupeKey: `board-post:${input.post.id}`,
+      priority,
+      payload: {
+        postId: input.post.id,
+        channelId: input.post.channelId,
+        taskId: null,
+        authorKind: input.post.authorKind,
+        authorLabel: input.post.authorLabel,
+        kind: input.post.kind,
+        body: input.post.body.slice(0, 500),
+        artifactComment: buildArtifactCommentPayload(input.artifactComment),
+        ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
+        ...(input.workerDeliveryFallback !== undefined
+          ? {
+              workerDeliveryFallback: true,
+              workerThreadId: input.workerDeliveryFallback.workerThreadId,
+            }
+          : {}),
+      },
+    };
+  };
+
+  const routeUserArtifactComment = Effect.fn("ProjectHubRuntime.routeUserArtifactComment")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly post: ProjectBoardPost;
+      readonly artifactComment?: ProjectArtifactService.ArtifactCommentRoutingContext | null;
+      readonly existingClaimWorkerThreadIds?: ReadonlyArray<ThreadId>;
+      readonly peerDeliveryContext?: ProjectBoardService.ProjectBoardPostPeerDeliveryContext;
+    }): Effect.fn.Return<{
+      readonly enqueuedPriority: number | null;
+      readonly needsRetry?: boolean;
+      readonly routedWorkerThreadId?: ThreadId | null;
+    }> {
+      const commentKey = taskCommentKey(input.projectId, input.post.id);
+      return yield* Effect.acquireUseRelease(
+        Effect.sync(() => {
+          inFlightTaskComments.add(commentKey);
+        }),
+        () =>
+          Effect.gen(function* () {
+            const existingWorkerThreadIds = Array.from(
+              new Set(input.existingClaimWorkerThreadIds ?? []),
+            );
+            const existingWorkerSet = new Set<ThreadId>(existingWorkerThreadIds);
+            const releaseAllExistingMarkers = Effect.fn(
+              "ProjectHubRuntime.routeUserArtifactComment.releaseAllExistingMarkers",
+            )(function* () {
+              let allReleased = true;
+              for (const workerThreadId of existingWorkerThreadIds) {
+                const released = yield* inboxService
+                  .releaseWorkerDelivery({
+                    projectId: input.projectId,
+                    workerThreadId,
+                    postId: input.post.id,
+                  })
+                  .pipe(
+                    Effect.as(true),
+                    Effect.orElseSucceed(() => false),
+                  );
+                if (!released) {
+                  allReleased = false;
+                }
+              }
+              return allReleased;
+            });
+
+            const configResult = yield* configService.get(input.projectId).pipe(
+              Effect.map((config) => ({ ok: true as const, config })),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+            );
+            if (!configResult.ok) {
+              return { enqueuedPriority: null as number | null, needsRetry: true };
+            }
+            const config = configResult.config;
+            if (config === null || !config.enabled || input.post.authorKind !== "user") {
+              const allReleased = yield* releaseAllExistingMarkers();
+              return {
+                enqueuedPriority: null as number | null,
+                ...(!allReleased ? { needsRetry: true } : {}),
+              };
+            }
+
+            let artifactComment = input.artifactComment ?? null;
+            if (artifactComment === null) {
+              const lookup = yield* lookupArtifactCommentContext(input.projectId, input.post.id);
+              if (!lookup.ok) {
+                return { enqueuedPriority: null as number | null, needsRetry: true };
+              }
+              artifactComment = lookup.context;
+            }
+            if (artifactComment === null) {
+              const allReleased = yield* releaseAllExistingMarkers();
+              return {
+                enqueuedPriority: null as number | null,
+                ...(!allReleased ? { needsRetry: true } : {}),
+              };
+            }
+
+            const mentionsCoordinator = input.post.mentions.some(
+              (m) => m.toLowerCase() === "coordinator",
+            );
+            const authorThreadId =
+              artifactComment.versionAuthorThreadId ?? artifactComment.artifact.sourceThreadId;
+            const workerThreadId =
+              authorThreadId !== null && authorThreadId !== config.coordinatorThreadId
+                ? authorThreadId
+                : null;
+            const staleWorkerThreadIds = existingWorkerThreadIds.filter(
+              (id) => id !== workerThreadId,
+            );
+
+            const buildCoordinatorEvent = (options?: {
+              readonly workerDeliveryFallback?: { readonly workerThreadId: ThreadId };
+            }) =>
+              buildArtifactCommentCoordinatorEvent({
+                post: input.post,
+                artifactComment,
+                mentionsCoordinator,
+                ...(input.peerDeliveryContext !== undefined
+                  ? { peerDeliveryContext: input.peerDeliveryContext }
+                  : {}),
+                ...(options?.workerDeliveryFallback !== undefined
+                  ? { workerDeliveryFallback: options.workerDeliveryFallback }
+                  : {}),
+              });
+
+            if (workerThreadId !== null) {
+              const reusingExistingClaim = existingWorkerSet.has(workerThreadId);
+              let delivered = false;
+              let alreadyHandledByExistingMarker = false;
+              let claimedThisAttempt = reusingExistingClaim;
+
+              if (dispatcher.notifyWorker !== undefined) {
+                let shouldDispatch = true;
+                if (!reusingExistingClaim) {
+                  const claimResult = yield* inboxService
+                    .tryClaimWorkerDelivery({
+                      projectId: input.projectId,
+                      workerThreadId,
+                      postId: input.post.id,
+                      ...(input.peerDeliveryContext?.callerLimits !== undefined
+                        ? { callerLimits: input.peerDeliveryContext.callerLimits }
+                        : {}),
+                      ...(input.peerDeliveryContext?.enforceCallerLimits === true
+                        ? { enforceCallerLimits: true }
+                        : {}),
+                    })
+                    .pipe(
+                      Effect.map((claimed) => ({ ok: true as const, claimed })),
+                      Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+                    );
+                  if (claimResult.ok && !claimResult.claimed) {
+                    delivered = true;
+                    alreadyHandledByExistingMarker = true;
+                    shouldDispatch = false;
+                  } else if (claimResult.ok && claimResult.claimed) {
+                    claimedThisAttempt = true;
+                  }
+                }
+
+                if (shouldDispatch) {
+                  const prompt = formatWorkerArtifactCommentNotice({
+                    artifactComment,
+                    post: input.post,
+                  });
+                  const workerCmdId = workerDeliveryCommandId(workerThreadId, input.post.id);
+                  const result = yield* dispatcher
+                    .notifyWorker({
+                      projectId: input.projectId,
+                      workerThreadId,
+                      prompt,
+                      commandId: workerCmdId,
+                      messageId: workerDeliveryMessageId(workerThreadId, input.post.id),
+                      ...(input.peerDeliveryContext?.callerLimits !== undefined
+                        ? { callerLimits: input.peerDeliveryContext.callerLimits }
+                        : {}),
+                      ...(input.peerDeliveryContext?.enforceCallerLimits === true
+                        ? { enforceCallerLimits: true }
+                        : {}),
+                    })
+                    .pipe(
+                      Effect.map((ok) => ({ ok: ok.delivered, error: null as unknown })),
+                      Effect.catch((error) => Effect.succeed({ ok: false, error })),
+                    );
+                  delivered = result.ok;
+                  if (!delivered && result.error !== null) {
+                    const committedAfterError = yield* lookupCommittedDispatch(workerCmdId, {
+                      projectId: input.projectId,
+                      workerThreadId,
+                      postId: input.post.id,
+                      phase: "artifact_comment_worker_notify_error",
+                    });
+                    if (committedAfterError.status === "committed") {
+                      delivered = true;
+                    } else if (committedAfterError.status === "unknown") {
+                      return {
+                        enqueuedPriority: null as number | null,
+                        needsRetry: true,
+                        routedWorkerThreadId: workerThreadId,
+                      };
+                    }
+                  }
+                  if (delivered && claimedThisAttempt) {
+                    const coordinatorEvent = mentionsCoordinator
+                      ? buildCoordinatorEvent()
+                      : undefined;
+                    const completion = yield* inboxService
+                      .completeWorkerDelivery({
+                        projectId: input.projectId,
+                        workerThreadId,
+                        postId: input.post.id,
+                        ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
+                        ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
+                      })
+                      .pipe(
+                        Effect.map((res) => ({ ok: true as const, res })),
+                        Effect.orElseSucceed(() => ({ ok: false as const })),
+                      );
+                    return {
+                      enqueuedPriority:
+                        completion.ok &&
+                        completion.res.enqueuedCoordinatorEvent &&
+                        coordinatorEvent !== undefined
+                          ? coordinatorEvent.priority
+                          : null,
+                      ...(!completion.ok ? { needsRetry: true } : {}),
+                      routedWorkerThreadId: workerThreadId,
+                    };
+                  }
+                }
+              }
+
+              if (delivered) {
+                if (alreadyHandledByExistingMarker || !mentionsCoordinator) {
+                  let allReleased = true;
+                  for (const staleId of staleWorkerThreadIds) {
+                    const released = yield* inboxService
+                      .releaseWorkerDelivery({
+                        projectId: input.projectId,
+                        workerThreadId: staleId,
+                        postId: input.post.id,
+                      })
+                      .pipe(
+                        Effect.as(true),
+                        Effect.orElseSucceed(() => false),
+                      );
+                    if (!released) allReleased = false;
+                  }
+                  return {
+                    enqueuedPriority: null as number | null,
+                    ...(!allReleased ? { needsRetry: true } : {}),
+                    routedWorkerThreadId: workerThreadId,
+                  };
+                }
+                const mentionEvent = buildCoordinatorEvent();
+                const transitioned = yield* inboxService
+                  .transitionWorkerDeliveryToCoordinatorFallback({
+                    projectId: input.projectId,
+                    postId: input.post.id,
+                    workerThreadIds: staleWorkerThreadIds,
+                    fallbackEvent: mentionEvent,
+                  })
+                  .pipe(
+                    Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
+                    Effect.orElseSucceed(() => ({ ok: false as const, enqueued: false })),
+                  );
+                return {
+                  enqueuedPriority: transitioned.enqueued ? mentionEvent.priority : null,
+                  ...(!transitioned.ok ? { needsRetry: true } : {}),
+                  routedWorkerThreadId: workerThreadId,
+                };
+              }
+
+              // Authoring worker is unavailable/settled/archived: fall back to Coordinator so human review is never dropped.
+              const fallbackEvent = buildCoordinatorEvent({
+                workerDeliveryFallback: { workerThreadId },
+              });
+              const markersToRelease = [
+                ...(claimedThisAttempt ? [workerThreadId] : []),
+                ...staleWorkerThreadIds,
+              ];
+              const transitioned = yield* inboxService
+                .transitionWorkerDeliveryToCoordinatorFallback({
+                  projectId: input.projectId,
+                  postId: input.post.id,
+                  workerThreadIds: markersToRelease,
+                  fallbackEvent,
+                })
+                .pipe(
+                  Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
+                  Effect.orElseSucceed(() => ({ ok: false as const, enqueued: false })),
+                );
+              return {
+                enqueuedPriority: transitioned.enqueued ? fallbackEvent.priority : null,
+                ...(!transitioned.ok ? { needsRetry: true } : {}),
+                routedWorkerThreadId: workerThreadId,
+              };
+            }
+
+            const isCoordinatorAuthored =
+              authorThreadId !== null && authorThreadId === config.coordinatorThreadId;
+            if (isCoordinatorAuthored || mentionsCoordinator) {
+              const coordEvent = buildCoordinatorEvent();
+              const transitioned = yield* inboxService
+                .transitionWorkerDeliveryToCoordinatorFallback({
+                  projectId: input.projectId,
+                  postId: input.post.id,
+                  workerThreadIds: staleWorkerThreadIds,
+                  fallbackEvent: coordEvent,
+                })
+                .pipe(
+                  Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
+                  Effect.orElseSucceed(() => ({ ok: false as const, enqueued: false })),
+                );
+              return {
+                enqueuedPriority: transitioned.enqueued ? coordEvent.priority : null,
+                ...(!transitioned.ok ? { needsRetry: true } : {}),
+                routedWorkerThreadId: null,
+              };
+            }
+
+            const allReleased = yield* releaseAllExistingMarkers();
+            return {
+              enqueuedPriority: null as number | null,
+              ...(!allReleased ? { needsRetry: true } : {}),
+              routedWorkerThreadId: null,
+            };
+          }),
+        () =>
+          Effect.sync(() => {
+            inFlightTaskComments.delete(commentKey);
+          }),
+      );
+    },
+  );
+
   const buildTaskCommentCoordinatorEvent = (input: {
     readonly post: ProjectBoardPost;
     readonly task: ProjectBoardTask | null;
@@ -2468,11 +2916,11 @@ const make = Effect.gen(function* () {
 
     if (committedWorkerThreadId !== null) {
       const mentionsCoordinator =
-        post.authorKind === "user" &&
-        post.taskId !== null &&
-        post.mentions.some((m) => m.toLowerCase() === "coordinator");
-      let coordinatorEvent: ReturnType<typeof buildTaskCommentCoordinatorEvent> | undefined =
-        undefined;
+        post.authorKind === "user" && post.mentions.some((m) => m.toLowerCase() === "coordinator");
+      let coordinatorEvent:
+        | ReturnType<typeof buildTaskCommentCoordinatorEvent>
+        | ReturnType<typeof buildArtifactCommentCoordinatorEvent>
+        | undefined = undefined;
       if (mentionsCoordinator) {
         const configResult = yield* configService.get(group.projectId).pipe(
           Effect.map((config) => ({ ok: true as const, config })),
@@ -2491,42 +2939,68 @@ const make = Effect.gen(function* () {
           return { enqueuedPriority: null, needsRetry: true };
         }
         if (configResult.config !== null && configResult.config.enabled) {
-          const taskResult = yield* boardService.getTask(group.projectId, post.taskId!).pipe(
-            Effect.map((task) => ({ ok: true as const, task: task as ProjectBoardTask | null })),
-            Effect.catchTags({
-              ProjectHubNotFoundError: () =>
-                Effect.succeed({ ok: true as const, task: null as ProjectBoardTask | null }),
-            }),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-          );
-          if (!taskResult.ok) {
-            yield* Effect.logWarning(
-              "ProjectHub worker-delivery reconciliation failed to read task",
-              {
-                projectId: group.projectId,
-                workerThreadId: committedWorkerThreadId,
-                postId: group.postId,
-                taskId: post.taskId,
-                error: String(taskResult.error),
-              },
+          if (post.taskId !== null) {
+            const taskResult = yield* boardService.getTask(group.projectId, post.taskId).pipe(
+              Effect.map((task) => ({ ok: true as const, task: task as ProjectBoardTask | null })),
+              Effect.catchTags({
+                ProjectHubNotFoundError: () =>
+                  Effect.succeed({ ok: true as const, task: null as ProjectBoardTask | null }),
+              }),
+              Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
             );
-            return { enqueuedPriority: null, needsRetry: true };
+            if (!taskResult.ok) {
+              yield* Effect.logWarning(
+                "ProjectHub worker-delivery reconciliation failed to read task",
+                {
+                  projectId: group.projectId,
+                  workerThreadId: committedWorkerThreadId,
+                  postId: group.postId,
+                  taskId: post.taskId,
+                  error: String(taskResult.error),
+                },
+              );
+              return { enqueuedPriority: null, needsRetry: true };
+            }
+            coordinatorEvent = buildTaskCommentCoordinatorEvent({
+              post,
+              task: taskResult.task,
+              mentionsCoordinator: true,
+              ...(group.callerLimits !== undefined || group.enforceCallerLimits === true
+                ? {
+                    peerDeliveryContext: {
+                      ...(group.callerLimits !== undefined
+                        ? { callerLimits: group.callerLimits }
+                        : {}),
+                      ...(group.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
+                    },
+                  }
+                : {}),
+            });
+          } else {
+            const artifactLookup = yield* lookupArtifactCommentContext(group.projectId, post.id);
+            if (!artifactLookup.ok) {
+              return { enqueuedPriority: null, needsRetry: true };
+            }
+            if (artifactLookup.context !== null) {
+              coordinatorEvent = buildArtifactCommentCoordinatorEvent({
+                post,
+                artifactComment: artifactLookup.context,
+                mentionsCoordinator: true,
+                ...(group.callerLimits !== undefined || group.enforceCallerLimits === true
+                  ? {
+                      peerDeliveryContext: {
+                        ...(group.callerLimits !== undefined
+                          ? { callerLimits: group.callerLimits }
+                          : {}),
+                        ...(group.enforceCallerLimits === true
+                          ? { enforceCallerLimits: true }
+                          : {}),
+                      },
+                    }
+                  : {}),
+              });
+            }
           }
-          coordinatorEvent = buildTaskCommentCoordinatorEvent({
-            post,
-            task: taskResult.task,
-            mentionsCoordinator: true,
-            ...(group.callerLimits !== undefined || group.enforceCallerLimits === true
-              ? {
-                  peerDeliveryContext: {
-                    ...(group.callerLimits !== undefined
-                      ? { callerLimits: group.callerLimits }
-                      : {}),
-                    ...(group.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
-                  },
-                }
-              : {}),
-          });
         }
       }
       const staleWorkerThreadIds = group.workerThreadIds.filter(
@@ -2571,19 +3045,27 @@ const make = Effect.gen(function* () {
       return { enqueuedPriority: null, needsRetry: true };
     }
 
-    const routed = yield* routeUserTaskComment({
-      projectId: group.projectId,
-      post,
-      existingClaimWorkerThreadIds: group.workerThreadIds,
-      ...(group.callerLimits !== undefined || group.enforceCallerLimits === true
+    const peerDeliveryContext =
+      group.callerLimits !== undefined || group.enforceCallerLimits === true
         ? {
-            peerDeliveryContext: {
-              ...(group.callerLimits !== undefined ? { callerLimits: group.callerLimits } : {}),
-              ...(group.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
-            },
+            ...(group.callerLimits !== undefined ? { callerLimits: group.callerLimits } : {}),
+            ...(group.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
           }
-        : {}),
-    });
+        : undefined;
+    const routed =
+      post.taskId !== null
+        ? yield* routeUserTaskComment({
+            projectId: group.projectId,
+            post,
+            existingClaimWorkerThreadIds: group.workerThreadIds,
+            ...(peerDeliveryContext === undefined ? {} : { peerDeliveryContext }),
+          })
+        : yield* routeUserArtifactComment({
+            projectId: group.projectId,
+            post,
+            existingClaimWorkerThreadIds: group.workerThreadIds,
+            ...(peerDeliveryContext === undefined ? {} : { peerDeliveryContext }),
+          });
     return {
       enqueuedPriority: routed.enqueuedPriority,
       needsRetry: routed.needsRetry === true,
@@ -2613,6 +3095,8 @@ const make = Effect.gen(function* () {
         : callerAuth?.enforceCallerLimits === true
           ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
           : undefined;
+    const artifactLookup = yield* lookupArtifactCommentContext(projectId, post.id);
+    const artifactComment = artifactLookup.ok ? artifactLookup.context : null;
     const enqueued = yield* inboxService
       .enqueueIfUnseen({
         projectId,
@@ -2627,7 +3111,10 @@ const make = Effect.gen(function* () {
           taskId: post.taskId,
           authorKind: post.authorKind,
           authorLabel: post.authorLabel,
-          body: post.body.slice(0, 800),
+          body: post.body.slice(0, artifactComment !== null ? 500 : 800),
+          ...(artifactComment !== null
+            ? { artifactComment: buildArtifactCommentPayload(artifactComment) }
+            : {}),
           ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
         },
       })
@@ -2683,10 +3170,12 @@ const make = Effect.gen(function* () {
         targetIsRemote ? input.targetEnvironmentId : null,
       );
       const msgId = peerDeliveryMessageId(input.workerThreadId, input.post.id);
+      const artifactLookup = yield* lookupArtifactCommentContext(input.projectId, input.post.id);
       const prompt = formatWorkerPeerNotice({
         post: input.post,
         channelName: input.channelName,
         task: input.task,
+        artifactComment: artifactLookup.ok ? artifactLookup.context : null,
         hopDepth: input.hopDepth,
       });
 
@@ -2800,6 +3289,7 @@ const make = Effect.gen(function* () {
       readonly explicitTargets?: ReadonlyArray<PeerDeliveryTarget>;
       readonly skipCoordinatorMention?: boolean;
       readonly excludeTaskOwnerFromPeerMentions?: boolean;
+      readonly excludeWorkerThreadId?: ThreadId | null;
     }): Effect.fn.Return<{
       readonly enqueuedPriority: number | null;
       readonly needsRetry: boolean;
@@ -2872,6 +3362,11 @@ const make = Effect.gen(function* () {
                       ),
                     );
                   }
+                }
+                if (input.excludeWorkerThreadId != null) {
+                  excludeMembers.add(
+                    peerMemberKey(null, input.excludeWorkerThreadId, localEnvironmentId),
+                  );
                 }
 
                 const resolved = yield* resolvePeerMentionTargets({
@@ -3279,9 +3774,61 @@ const make = Effect.gen(function* () {
         );
       return { enqueuedPriority: null, needsRetry: !completed };
     }
+    const post = postResult.post;
+    if (post.authorKind === "user" && post.taskId === null) {
+      const artifactLookup = yield* lookupArtifactCommentContext(intent.projectId, post.id);
+      if (!artifactLookup.ok) {
+        return { enqueuedPriority: null, needsRetry: true };
+      }
+      if (artifactLookup.context !== null) {
+        const peerCtx: ProjectBoardService.ProjectBoardPostPeerDeliveryContext | undefined =
+          intent.authorEnvironmentId !== undefined ||
+          intent.callerLimits !== undefined ||
+          intent.enforceCallerLimits === true ||
+          intent.explicitTargets !== undefined
+            ? {
+                ...(intent.authorEnvironmentId !== undefined
+                  ? { authorEnvironmentId: intent.authorEnvironmentId }
+                  : {}),
+                ...(intent.callerLimits !== undefined ? { callerLimits: intent.callerLimits } : {}),
+                ...(intent.enforceCallerLimits === true ? { enforceCallerLimits: true } : {}),
+                ...(intent.explicitTargets !== undefined
+                  ? { explicitTargets: intent.explicitTargets }
+                  : {}),
+              }
+            : undefined;
+        const routed = yield* routeUserArtifactComment({
+          projectId: intent.projectId,
+          post,
+          artifactComment: artifactLookup.context,
+          ...(peerCtx === undefined ? {} : { peerDeliveryContext: peerCtx }),
+        });
+        if (routed.needsRetry === true) {
+          return { enqueuedPriority: routed.enqueuedPriority, needsRetry: true };
+        }
+        const peerRouted = yield* routePeerMentionPost({
+          projectId: intent.projectId,
+          post,
+          authorEnvironmentId: intent.authorEnvironmentId,
+          callerLimits: intent.callerLimits,
+          enforceCallerLimits: intent.enforceCallerLimits,
+          ...(intent.explicitTargets === undefined
+            ? {}
+            : { explicitTargets: intent.explicitTargets }),
+          skipCoordinatorMention: true,
+          ...(routed.routedWorkerThreadId != null
+            ? { excludeWorkerThreadId: routed.routedWorkerThreadId }
+            : {}),
+        });
+        return {
+          enqueuedPriority: routed.enqueuedPriority ?? peerRouted.enqueuedPriority,
+          needsRetry: peerRouted.needsRetry,
+        };
+      }
+    }
     return yield* routePeerMentionPost({
       projectId: intent.projectId,
-      post: postResult.post,
+      post,
       authorEnvironmentId: intent.authorEnvironmentId,
       callerLimits: intent.callerLimits,
       enforceCallerLimits: intent.enforceCallerLimits,
@@ -3417,6 +3964,63 @@ const make = Effect.gen(function* () {
             }
           }
           break;
+        }
+        if (event.post.authorKind === "user" && event.post.taskId === null) {
+          const artifactLookup = yield* lookupArtifactCommentContext(
+            event.projectId,
+            event.post.id,
+          );
+          if (!artifactLookup.ok) {
+            pendingLiveTaskCommentRetries.set(commentKey, {
+              projectId: event.projectId,
+              post: event.post,
+              ...(peerCtx === undefined ? {} : { peerDeliveryContext: peerCtx }),
+            });
+            yield* scheduleWorkerDeliveryRecovery();
+            break;
+          }
+          if (artifactLookup.context !== null) {
+            const routed = yield* routeUserArtifactComment({
+              projectId: event.projectId,
+              post: event.post,
+              artifactComment: artifactLookup.context,
+              ...(peerCtx === undefined ? {} : { peerDeliveryContext: peerCtx }),
+            });
+            if (routed.enqueuedPriority !== null) {
+              yield* scheduleProjectDrain(event.projectId, routed.enqueuedPriority);
+            }
+            if (routed.needsRetry === true) {
+              pendingLiveTaskCommentRetries.set(commentKey, {
+                projectId: event.projectId,
+                post: event.post,
+                ...(peerCtx === undefined ? {} : { peerDeliveryContext: peerCtx }),
+              });
+              yield* scheduleWorkerDeliveryRecovery();
+              break;
+            }
+            pendingLiveTaskCommentRetries.delete(commentKey);
+            const peerRouted = yield* routePeerMentionPost({
+              projectId: event.projectId,
+              post: event.post,
+              ...peerCtxFields,
+              skipCoordinatorMention: true,
+              ...(routed.routedWorkerThreadId != null
+                ? { excludeWorkerThreadId: routed.routedWorkerThreadId }
+                : {}),
+            });
+            if (peerRouted.needsRetry) {
+              pendingLivePeerMentionRetries.set(commentKey, {
+                projectId: event.projectId,
+                post: event.post,
+                ...peerCtxFields,
+                skipCoordinatorMention: true,
+              });
+              yield* scheduleWorkerDeliveryRecovery();
+            } else {
+              pendingLivePeerMentionRetries.delete(commentKey);
+            }
+            break;
+          }
         }
         if (event.post.authorKind === "coordinator") {
           if (hasExplicitTargets || hasPotentialPeerMentions(event.post.mentions)) {
@@ -4254,13 +4858,23 @@ const make = Effect.gen(function* () {
             ) {
               continue;
             }
-            const routed = yield* routeUserTaskComment({
-              projectId: entry.projectId,
-              post: entry.post,
-              ...(entry.peerDeliveryContext === undefined
-                ? {}
-                : { peerDeliveryContext: entry.peerDeliveryContext }),
-            }).pipe(
+            const routed = yield* (
+              entry.post.taskId !== null
+                ? routeUserTaskComment({
+                    projectId: entry.projectId,
+                    post: entry.post,
+                    ...(entry.peerDeliveryContext === undefined
+                      ? {}
+                      : { peerDeliveryContext: entry.peerDeliveryContext }),
+                  })
+                : routeUserArtifactComment({
+                    projectId: entry.projectId,
+                    post: entry.post,
+                    ...(entry.peerDeliveryContext === undefined
+                      ? {}
+                      : { peerDeliveryContext: entry.peerDeliveryContext }),
+                  })
+            ).pipe(
               Effect.catchCause(() =>
                 Effect.succeed({
                   enqueuedPriority: null as number | null,

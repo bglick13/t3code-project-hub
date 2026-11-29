@@ -1,0 +1,562 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as NodeServices from "@effect/platform-node/NodeServices";
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  type ProjectArtifactCommentThread,
+  ProjectId,
+  ProviderInstanceId,
+  reanchorArtifactComment,
+  RunId,
+  ThreadId,
+} from "@t3tools/contracts";
+import * as Effect from "effect/Effect";
+import * as FileSystem from "effect/FileSystem";
+import * as Layer from "effect/Layer";
+import * as Path from "effect/Path";
+import * as Stream from "effect/Stream";
+
+import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
+import * as McpToolAccess from "../mcp/McpToolAccess.ts";
+import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectHubHandlers from "../mcp/toolkits/projectHub/handlers.ts";
+import { ProjectHubToolkit } from "../mcp/toolkits/projectHub/tools.ts";
+import * as ProjectHubLayer from "./ProjectHubLayer.ts";
+import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
+import * as ProjectHubService from "./ProjectHubService.ts";
+
+const makeTestLayer = (
+  rootDir: string,
+  options?: {
+    readonly dispatchedPrompts?: Array<{ projectId: string; prompt: string }>;
+    readonly workerNotices?: Array<{ workerThreadId: ThreadId; prompt: string }>;
+    readonly workerNotifyResult?: (workerThreadId: ThreadId) => {
+      readonly delivered: boolean;
+      readonly runId: RunId | null;
+    };
+  },
+) =>
+  ProjectHubLayer.layerTest(
+    rootDir,
+    Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+      wakeCoordinator: ({ projectId, prompt }) =>
+        Effect.sync(() => {
+          options?.dispatchedPrompts?.push({ projectId, prompt });
+          return { runId: RunId.make(`coord-run-${options?.dispatchedPrompts?.length ?? 1}`) };
+        }),
+      notifyWorker: ({ workerThreadId, prompt }) =>
+        Effect.sync(() => {
+          options?.workerNotices?.push({ workerThreadId, prompt });
+          if (options?.workerNotifyResult !== undefined) {
+            return options.workerNotifyResult(workerThreadId);
+          }
+          return { delivered: true, runId: RunId.make("worker-run-1") };
+        }),
+    }),
+  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+const withTempRoot = <A, E, R>(prefix: string, body: (rootDir: string) => Effect.Effect<A, E, R>) =>
+  Effect.acquireUseRelease(
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      return yield* fs.makeTempDirectory({ prefix });
+    }),
+    body,
+    (dir) =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        yield* fs.remove(dir, { recursive: true, force: true }).pipe(Effect.ignore);
+      }),
+  ).pipe(Effect.provide(NodeServices.layer));
+
+it.effect(
+  "creates inline artifact comments backed by hub_posts, supports replies, resolve/reopen, and survives v(N+1) fuzzy re-anchoring",
+  () =>
+    withTempRoot("t3-artifact-comments-lifecycle-", (rootDir) =>
+      Effect.gen(function* () {
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const projectId = ProjectId.make("proj-comments-1");
+        yield* hub.enable({ projectId, goal: "Inline review test" });
+
+        const v1Text = [
+          "# Architecture Spec",
+          "",
+          "The worker pool uses SQLite WAL for crash recovery.",
+          "Checkpoints are written atomically.",
+        ].join("\n");
+        const publishedV1 = yield* hub.publishArtifact({
+          projectId,
+          slug: "arch-spec",
+          title: "Architecture Spec",
+          kind: "markdown",
+          content: v1Text,
+        });
+
+        const quote = "worker pool uses SQLite WAL";
+        const startOffset = v1Text.indexOf(quote);
+        const endOffset = startOffset + quote.length;
+        const created = yield* hub.createArtifactComment({
+          projectId,
+          artifactId: publishedV1.artifact.id,
+          artifactVersion: 1,
+          quote,
+          prefixContext: v1Text.slice(Math.max(0, startOffset - 24), startOffset),
+          suffixContext: v1Text.slice(endOffset, endOffset + 24),
+          startOffset,
+          endOffset,
+          body: "Should we document WAL checkpoint size limits here?",
+          authorKind: "user",
+          authorLabel: "You",
+        });
+
+        expect(created.anchor.artifactId).toBe(publishedV1.artifact.id);
+        expect(created.anchor.artifactVersion).toBe(1);
+        expect(created.anchor.resolvedAt).toBeNull();
+        expect(created.rootPost.kind).toBe("review");
+        expect(created.rootPost.artifactIds).toEqual([publishedV1.artifact.id]);
+        expect(created.replies).toEqual([]);
+
+        // Verify the root comment is a real Board post in #reviews.
+        const channels = yield* hub.board.listChannels(projectId);
+        const reviewsChannel = channels.find((c) => c.name === "reviews");
+        expect(reviewsChannel).toBeDefined();
+        expect(created.rootPost.channelId).toBe(reviewsChannel!.id);
+        const boardPosts = yield* hub.listPosts(projectId, { channelId: reviewsChannel!.id });
+        expect(boardPosts.some((p) => p.id === created.rootPost.id)).toBe(true);
+
+        // Reply in thread -> also stored as a real Board post in the same channel.
+        const withReply = yield* hub.replyArtifactComment({
+          projectId,
+          anchorId: created.anchor.id,
+          body: "Good point — adding the 64MB WAL limit in v2.",
+          authorKind: "coordinator",
+          authorLabel: "Coordinator",
+        });
+        expect(withReply.replies).toHaveLength(1);
+        expect(withReply.replies[0]!.channelId).toBe(reviewsChannel!.id);
+        expect(withReply.replies[0]!.body).toContain("64MB WAL limit");
+
+        // Publish v2 with shifted offsets -> fuzzy re-anchor tracks the passage cleanly.
+        const v2Text = [
+          "# Architecture Spec",
+          "",
+          "Added executive overview paragraph that shifts every offset down.",
+          "",
+          "The worker pool uses SQLite WAL for crash recovery (64MB limit).",
+          "Checkpoints are written atomically.",
+        ].join("\n");
+        yield* hub.publishArtifact({
+          projectId,
+          slug: "arch-spec",
+          title: "Architecture Spec",
+          kind: "markdown",
+          content: v2Text,
+          changeNote: "Documented 64MB WAL limit",
+        });
+        const reanchoredV2 = reanchorArtifactComment(v2Text, withReply.anchor);
+        expect(reanchoredV2.status).toBe("anchored");
+        expect(reanchoredV2.startOffset).toBe(v2Text.indexOf(quote));
+        expect(reanchoredV2.endOffset).toBe(v2Text.indexOf(quote) + quote.length);
+
+        // Resolve -> hidden from default open list, visible with includeResolved: true, reopenable!
+        const resolved = yield* hub.resolveArtifactComment({
+          projectId,
+          anchorId: created.anchor.id,
+          resolved: true,
+          resolvedBy: "You",
+        });
+        expect(resolved.anchor.resolvedAt).not.toBeNull();
+        expect(resolved.anchor.resolvedBy).toBe("You");
+
+        const openOnly = yield* hub.listArtifactComments(projectId, publishedV1.artifact.id);
+        expect(openOnly).toHaveLength(0);
+        const allThreads = yield* hub.listArtifactComments(projectId, publishedV1.artifact.id, {
+          includeResolved: true,
+        });
+        expect(allThreads).toHaveLength(1);
+        expect(allThreads[0]!.replies).toHaveLength(1);
+
+        const reopened = yield* hub.resolveArtifactComment({
+          projectId,
+          anchorId: created.anchor.id,
+          resolved: false,
+          resolvedBy: null,
+        });
+        expect(reopened.anchor.resolvedAt).toBeNull();
+        expect(reopened.anchor.resolvedBy).toBeNull();
+        const openAfterReopen = yield* hub.listArtifactComments(projectId, publishedV1.artifact.id);
+        expect(openAfterReopen).toHaveLength(1);
+      }).pipe(Effect.provide(makeTestLayer(rootDir))),
+    ),
+);
+
+it.effect(
+  "routes inline comments on worker-authored artifacts to the authoring worker, falls back to coordinator when unavailable, and routes @coordinator / coordinator-authored comments",
+  () =>
+    withTempRoot("t3-artifact-comments-routing-", (rootDir) =>
+      Effect.gen(function* () {
+        const dispatchedPrompts: Array<{ projectId: string; prompt: string }> = [];
+        const workerNotices: Array<{ workerThreadId: ThreadId; prompt: string }> = [];
+        const activeWorkers = new Set<ThreadId>([ThreadId.make("worker-author-1")]);
+
+        const layer = makeTestLayer(rootDir, {
+          dispatchedPrompts,
+          workerNotices,
+          workerNotifyResult: (workerThreadId) =>
+            activeWorkers.has(workerThreadId)
+              ? { delivered: true, runId: RunId.make("worker-run-ok") }
+              : { delivered: false, runId: null },
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+          const projectId = ProjectId.make("proj-comments-route");
+          const coordThreadId = ThreadId.make("coord-thread-1");
+          const workerThreadId = ThreadId.make("worker-author-1");
+          const deadWorkerThreadId = ThreadId.make("worker-settled-2");
+
+          yield* hub.enable({ projectId, goal: "Routing test" });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordThreadId });
+
+          // 1. Worker-authored artifact -> wakes authoring worker AND (with @coordinator) also enqueues coordinator mention.
+          const workerArtifact = yield* hub.publishArtifact({
+            projectId,
+            slug: "worker-plan",
+            title: "Worker Implementation Plan",
+            kind: "markdown",
+            content: "Step 1: migrate schema cleanly without touching upstream.",
+            sourceThreadId: workerThreadId,
+          });
+          const comment1 = yield* hub.createArtifactComment({
+            projectId,
+            artifactId: workerArtifact.artifact.id,
+            artifactVersion: 1,
+            quote: "migrate schema cleanly",
+            prefixContext: "Step 1: ",
+            suffixContext: " without touching upstream.",
+            startOffset: 8,
+            endOffset: 30,
+            body: "Please add an index on artifact_id too @coordinator",
+            authorKind: "user",
+            authorLabel: "You",
+          });
+
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: comment1.rootPost,
+          });
+
+          expect(workerNotices).toHaveLength(1);
+          expect(workerNotices[0]!.workerThreadId).toBe(workerThreadId);
+          expect(workerNotices[0]!.prompt).toContain("worker-plan");
+          expect(workerNotices[0]!.prompt).toContain("migrate schema cleanly");
+          expect(workerNotices[0]!.prompt).toContain(comment1.anchor.id);
+          expect(workerNotices[0]!.prompt).toContain("reply_comment");
+
+          // Coordinator also received the @coordinator mention with artifactComment payload.
+          yield* runtime.drainProjectNow(projectId);
+          expect(dispatchedPrompts).toHaveLength(1);
+          expect(dispatchedPrompts[0]!.prompt).toContain("worker-plan");
+          expect(dispatchedPrompts[0]!.prompt).toContain("migrate schema cleanly");
+          expect(dispatchedPrompts[0]!.prompt).toContain("reply_comment");
+
+          // 2. Settled/unavailable authoring worker -> falls back cleanly to Coordinator inbox.
+          const deadWorkerArtifact = yield* hub.publishArtifact({
+            projectId,
+            slug: "settled-worker-doc",
+            title: "Settled Worker Doc",
+            kind: "markdown",
+            content: "Draft benchmark numbers for cold start.",
+            sourceThreadId: deadWorkerThreadId,
+          });
+          const comment2 = yield* hub.createArtifactComment({
+            projectId,
+            artifactId: deadWorkerArtifact.artifact.id,
+            artifactVersion: 1,
+            quote: "cold start",
+            prefixContext: "benchmark numbers for ",
+            suffixContext: ".",
+            startOffset: 28,
+            endOffset: 38,
+            body: "Can we include p99 latency as well?",
+            authorKind: "user",
+            authorLabel: "You",
+          });
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: comment2.rootPost,
+          });
+          yield* runtime.drainProjectNow(projectId);
+          expect(dispatchedPrompts).toHaveLength(2);
+          expect(dispatchedPrompts[1]!.prompt).toContain("settled-worker-doc");
+          expect(dispatchedPrompts[1]!.prompt).toContain("workerDeliveryFallback");
+
+          // 3. Coordinator-authored artifact without explicit @coordinator -> routes to Coordinator.
+          const coordArtifact = yield* hub.publishArtifact({
+            projectId,
+            slug: "coord-roadmap",
+            title: "Coordinator Roadmap",
+            kind: "markdown",
+            content: "Milestone M8 delivers inline artifact review.",
+            sourceThreadId: coordThreadId,
+          });
+          const comment3 = yield* hub.createArtifactComment({
+            projectId,
+            artifactId: coordArtifact.artifact.id,
+            artifactVersion: 1,
+            quote: "inline artifact review",
+            prefixContext: "Milestone M8 delivers ",
+            suffixContext: ".",
+            startOffset: 22,
+            endOffset: 44,
+            body: "Let's also include mobile read/reply support.",
+            authorKind: "user",
+            authorLabel: "You",
+          });
+          yield* runtime.handleBoardEvent({
+            type: "post_created",
+            projectId,
+            post: comment3.rootPost,
+          });
+          yield* runtime.drainProjectNow(projectId);
+          expect(dispatchedPrompts).toHaveLength(3);
+          expect(dispatchedPrompts[2]!.prompt).toContain("coord-roadmap");
+          expect(dispatchedPrompts[2]!.prompt).toContain("inline artifact review");
+        }).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.effect(
+  "round-trips hub_artifact_comment_anchors and replies in ProjectHubTransferService and omits v12 fields for <=11 or empty hubs",
+  () =>
+    withTempRoot("t3-artifact-comments-transfer-", (baseDir) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const srcRoot = path.join(baseDir, "src");
+        const dstRoot = path.join(baseDir, "dst");
+        const projectId = ProjectId.make("proj-transfer-comments");
+        const targetProjectId = ProjectId.make("proj-transfer-comments-dst");
+
+        // 1. Untouched hub with zero comments omits v12 keys even on default export.
+        const emptyBundle = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({ projectId, goal: "Transfer test" });
+          return yield* hub.exportBundle(projectId);
+        }).pipe(Effect.provide(makeTestLayer(srcRoot)));
+        expect("artifactCommentAnchors" in emptyBundle.payload).toBe(false);
+        expect("artifactCommentReplies" in emptyBundle.payload).toBe(false);
+
+        // 2. Seed artifact + inline comment + reply + resolved state, export default/v12 and v11/v8.
+        const exported = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({ projectId, goal: "Transfer test" });
+          const art = yield* hub.publishArtifact({
+            projectId,
+            slug: "design-doc",
+            title: "Design Doc",
+            kind: "markdown",
+            content: "Portable hub bundles verify SHA-256 integrity.",
+          });
+          const thread = yield* hub.createArtifactComment({
+            projectId,
+            artifactId: art.artifact.id,
+            artifactVersion: 1,
+            quote: "SHA-256 integrity",
+            prefixContext: "verify ",
+            suffixContext: ".",
+            startOffset: 28,
+            endOffset: 45,
+            body: "Verify round-trip of anchors too.",
+            authorKind: "user",
+            authorLabel: "You",
+          });
+          yield* hub.replyArtifactComment({
+            projectId,
+            anchorId: thread.anchor.id,
+            body: "Done and verified.",
+            authorKind: "coordinator",
+            authorLabel: "Coordinator",
+          });
+          yield* hub.resolveArtifactComment({
+            projectId,
+            anchorId: thread.anchor.id,
+            resolved: true,
+            resolvedBy: "Coordinator",
+          });
+
+          const v12Bundle = yield* hub.exportBundle(projectId, { targetSchemaVersion: 12 });
+          const v11Bundle = yield* hub.exportBundle(projectId, { targetSchemaVersion: 11 });
+          const v8Bundle = yield* hub.exportBundle(projectId, { targetSchemaVersion: 8 });
+          return {
+            artId: art.artifact.id,
+            anchorId: thread.anchor.id,
+            v12Bundle,
+            v11Bundle,
+            v8Bundle,
+          };
+        }).pipe(Effect.provide(makeTestLayer(srcRoot)));
+
+        expect(exported.v12Bundle.payload.artifactCommentAnchors).toHaveLength(1);
+        expect(exported.v12Bundle.payload.artifactCommentReplies).toHaveLength(1);
+        expect("artifactCommentAnchors" in exported.v11Bundle.payload).toBe(false);
+        expect("artifactCommentReplies" in exported.v11Bundle.payload).toBe(false);
+        expect("artifactCommentAnchors" in exported.v8Bundle.payload).toBe(false);
+        expect("artifactCommentReplies" in exported.v8Bundle.payload).toBe(false);
+
+        // 3. Import v12 bundle into a fresh hub and verify comments + replies + resolved state restored.
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const summary = yield* hub.importBundle(targetProjectId, exported.v12Bundle);
+          expect(summary.artifactCommentAnchorCount).toBe(1);
+          expect(summary.artifactCommentReplyCount).toBe(1);
+
+          const restored = yield* hub.listArtifactComments(targetProjectId, exported.artId, {
+            includeResolved: true,
+          });
+          expect(restored).toHaveLength(1);
+          expect(restored[0]!.anchor.id).toBe(exported.anchorId);
+          expect(restored[0]!.anchor.quote).toBe("SHA-256 integrity");
+          expect(restored[0]!.anchor.resolvedBy).toBe("Coordinator");
+          expect(restored[0]!.replies).toHaveLength(1);
+          expect(restored[0]!.replies[0]!.body).toBe("Done and verified.");
+        }).pipe(Effect.provide(makeTestLayer(dstRoot)));
+      }),
+    ),
+);
+
+it.effect(
+  "exposes list_comments, reply_comment, and resolve_comment via project_artifact MCP tool",
+  () =>
+    withTempRoot("t3-artifact-comments-mcp-", (rootDir) =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("proj-mcp-comments");
+        const envId = EnvironmentId.make("env-local");
+        const workerThreadId = ThreadId.make("worker-mcp-1");
+        const mockShell = {
+          ...McpToolAccessTestkit.liveThreadShell(workerThreadId),
+          projectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Worker MCP",
+        };
+        const fakeThreadManagement = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(mockShell),
+          listProjectThreads: () => Effect.succeed([mockShell]),
+        });
+        const scope: McpInvocationContext.McpInvocationScope = {
+          environmentId: envId,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "test",
+          projectHubEnabled: true,
+          thread: {
+            threadId: workerThreadId,
+            providerSessionId: "sess-mcp-1",
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        };
+
+        const baseLayer = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(makeTestLayer(rootDir), fakeThreadManagement, NodeCrypto.layer),
+          ),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const toolkit = yield* ProjectHubToolkit;
+          yield* hub.enable({ projectId, goal: "MCP artifact comments" });
+          const art = yield* hub.publishArtifact({
+            projectId,
+            slug: "mcp-spec",
+            title: "MCP Spec",
+            kind: "markdown",
+            content: "Agents can list, reply to, and resolve inline comments.",
+            sourceThreadId: workerThreadId,
+          });
+          const created = yield* hub.createArtifactComment({
+            projectId,
+            artifactId: art.artifact.id,
+            artifactVersion: 1,
+            quote: "list, reply to, and resolve",
+            prefixContext: "Agents can ",
+            suffixContext: " inline comments.",
+            startOffset: 11,
+            endOffset: 38,
+            body: "Can you confirm resolve supports reopening too?",
+            authorKind: "user",
+            authorLabel: "You",
+          });
+
+          const [listed] = yield* toolkit
+            .handle("project_artifact", {
+              action: "list_comments",
+              artifactId: art.artifact.slug,
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          expect(listed?.isFailure).toBe(false);
+          if (listed && !listed.isFailure) {
+            const listResult = listed.result as {
+              readonly comments?: ReadonlyArray<ProjectArtifactCommentThread>;
+            };
+            expect(listResult.comments).toHaveLength(1);
+            expect(listResult.comments![0]!.anchor.id).toBe(created.anchor.id);
+          }
+
+          const [replied] = yield* toolkit
+            .handle("project_artifact", {
+              action: "reply_comment",
+              anchorId: created.anchor.id,
+              body: "Confirmed — `resolve_comment` accepts `resolved: false` to reopen.",
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          expect(replied?.isFailure).toBe(false);
+          if (replied && !replied.isFailure) {
+            const replyResult = replied.result as {
+              readonly comment?: ProjectArtifactCommentThread;
+            };
+            expect(replyResult.comment?.replies).toHaveLength(1);
+            expect(replyResult.comment?.replies[0]!.authorKind).toBe("worker");
+          }
+
+          const [resolved] = yield* toolkit
+            .handle("project_artifact", {
+              action: "resolve_comment",
+              anchorId: created.anchor.id,
+              resolved: true,
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          expect(resolved?.isFailure).toBe(false);
+          if (resolved && !resolved.isFailure) {
+            const resolveResult = resolved.result as {
+              readonly comment?: ProjectArtifactCommentThread;
+            };
+            expect(resolveResult.comment?.anchor.resolvedAt).not.toBeNull();
+          }
+
+          const [reopened] = yield* toolkit
+            .handle("project_artifact", {
+              action: "resolve_comment",
+              anchorId: created.anchor.id,
+              resolved: false,
+            })
+            .pipe(Stream.unwrap, Stream.runCollect);
+          expect(reopened?.isFailure).toBe(false);
+          if (reopened && !reopened.isFailure) {
+            const reopenResult = reopened.result as {
+              readonly comment?: ProjectArtifactCommentThread;
+            };
+            expect(reopenResult.comment?.anchor.resolvedAt).toBeNull();
+          }
+        }).pipe(
+          Effect.provide(baseLayer),
+          Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        );
+      }),
+    ),
+);

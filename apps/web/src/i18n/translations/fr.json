@@ -14165,5 +14165,53 @@
     },
     " ",
     "autres fusionnées"
-  ]
+  ],
+  "7119b2efe161b9f6": "Écrire un commentaire... Utilisez @coordinator pour notifier le coordinateur",
+  "2fa385af3a691736": "Texte du commentaire en ligne",
+  "fa522290be09c3a3": "Répondre dans le fil...",
+  "c448dd8fa6891310": "Répondre au fil de commentaires",
+  "d31dc412ebd02566": "Commentaires",
+  "40ae7fe6500374a5": "Masquer les résolus",
+  "7f49794a51e6a2fd": [
+    "Afficher les résolus (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "dacd2b2ef0cb7b1b": "Nouveau commentaire en ligne",
+  "32ad6b9868508897": "Commenter",
+  "6ee92c130f5751f7": "Chargement des commentaires...",
+  "e732fa21c71ce66e": "Sélectionnez du texte dans le document Markdown pour démarrer un fil de commentaire en ligne.",
+  "1a2cc39f39e5dd32": "Aucun commentaire en ligne ouvert sur cet artefact.",
+  "37483f4819b7b26a": [
+    "Passage modifié dans v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "453894637a81520e": "Résolu",
+  "dac3b2d38c7afd2f": "Envoi...",
+  "8dd1af28f77c440a": "Répondre",
+  "182049c015041be2": "Rouvrir",
+  "4d25254b06677a81": "Résoudre",
+  "dcd86c90e8474675": "Voir le commentaire sur : {quote}",
+  "47710b6f02bf386d": "Ajouter un commentaire en ligne sur la sélection",
+  "a96e388da6ce72c5": "Échec de l'ajout du commentaire en ligne",
+  "a71ced4c35135ee0": "Échec de la réponse au commentaire",
+  "d338b2a2c331c0d2": "Échec de la mise à jour du statut du commentaire",
+  "ee9db433d8401da4": [
+    "Commentaires (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "60d0910408f3ff44": "Document"
 }

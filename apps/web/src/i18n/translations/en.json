@@ -14181,5 +14181,53 @@
     },
     " ",
     "more merged"
-  ]
+  ],
+  "7119b2efe161b9f6": "Write a comment... Use @coordinator to notify the coordinator",
+  "2fa385af3a691736": "Inline comment text",
+  "fa522290be09c3a3": "Reply in thread...",
+  "c448dd8fa6891310": "Reply to comment thread",
+  "d31dc412ebd02566": "Comments",
+  "40ae7fe6500374a5": "Hide resolved",
+  "7f49794a51e6a2fd": [
+    "Show resolved (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "dacd2b2ef0cb7b1b": "New inline comment",
+  "32ad6b9868508897": "Comment",
+  "6ee92c130f5751f7": "Loading comments...",
+  "e732fa21c71ce66e": "Select any text in the Markdown document to start an inline comment thread.",
+  "1a2cc39f39e5dd32": "No open inline comments on this artifact.",
+  "37483f4819b7b26a": [
+    "Passage changed in v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "453894637a81520e": "Resolved",
+  "dac3b2d38c7afd2f": "Sending...",
+  "8dd1af28f77c440a": "Reply",
+  "182049c015041be2": "Reopen",
+  "4d25254b06677a81": "Resolve",
+  "dcd86c90e8474675": "View comment on: {quote}",
+  "47710b6f02bf386d": "Add inline comment on selection",
+  "a96e388da6ce72c5": "Failed to add inline comment",
+  "a71ced4c35135ee0": "Failed to reply to comment",
+  "d338b2a2c331c0d2": "Failed to update comment status",
+  "ee9db433d8401da4": [
+    "Comments (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "60d0910408f3ff44": "Document"
 }

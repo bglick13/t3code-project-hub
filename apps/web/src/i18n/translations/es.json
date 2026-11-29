@@ -14160,5 +14160,53 @@
     },
     " ",
     "más fusionados"
-  ]
+  ],
+  "7119b2efe161b9f6": "Escribe un comentario... Usa @coordinator para notificar al coordinador",
+  "2fa385af3a691736": "Texto del comentario en línea",
+  "fa522290be09c3a3": "Responder en el hilo...",
+  "c448dd8fa6891310": "Responder al hilo de comentarios",
+  "d31dc412ebd02566": "Comentarios",
+  "40ae7fe6500374a5": "Ocultar resueltos",
+  "7f49794a51e6a2fd": [
+    "Mostrar resueltos (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "dacd2b2ef0cb7b1b": "Nuevo comentario en línea",
+  "32ad6b9868508897": "Comentar",
+  "6ee92c130f5751f7": "Cargando comentarios...",
+  "e732fa21c71ce66e": "Selecciona cualquier texto en el documento Markdown para iniciar un hilo de comentarios en línea.",
+  "1a2cc39f39e5dd32": "No hay comentarios en línea abiertos en este artefacto.",
+  "37483f4819b7b26a": [
+    "El pasaje cambió en v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "453894637a81520e": "Resuelto",
+  "dac3b2d38c7afd2f": "Enviando...",
+  "8dd1af28f77c440a": "Responder",
+  "182049c015041be2": "Reabrir",
+  "4d25254b06677a81": "Resolver",
+  "dcd86c90e8474675": "Ver comentario sobre: {quote}",
+  "47710b6f02bf386d": "Agregar comentario en línea a la selección",
+  "a96e388da6ce72c5": "No se pudo agregar el comentario en línea",
+  "a71ced4c35135ee0": "No se pudo responder al comentario",
+  "d338b2a2c331c0d2": "No se pudo actualizar el estado del comentario",
+  "ee9db433d8401da4": [
+    "Comentarios (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "60d0910408f3ff44": "Documento"
 }

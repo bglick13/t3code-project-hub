@@ -614,6 +614,63 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(12)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_artifact_comment_anchors (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            artifact_id TEXT NOT NULL REFERENCES hub_artifacts(id) ON DELETE CASCADE,
+            artifact_version INTEGER NOT NULL,
+            root_post_id TEXT NOT NULL UNIQUE REFERENCES hub_posts(id) ON DELETE CASCADE,
+            quote TEXT NOT NULL,
+            prefix_context TEXT NOT NULL DEFAULT '',
+            suffix_context TEXT NOT NULL DEFAULT '',
+            start_offset INTEGER NOT NULL,
+            end_offset INTEGER NOT NULL,
+            resolved_at TEXT,
+            resolved_by TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_comment_anchors_artifact
+            ON hub_artifact_comment_anchors(project_id, artifact_id, created_at ASC)
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_comment_anchors_root_post
+            ON hub_artifact_comment_anchors(root_post_id)
+        `;
+
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_artifact_comment_replies (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            anchor_id TEXT NOT NULL REFERENCES hub_artifact_comment_anchors(id) ON DELETE CASCADE,
+            post_id TEXT NOT NULL UNIQUE REFERENCES hub_posts(id) ON DELETE CASCADE,
+            created_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_comment_replies_anchor
+            ON hub_artifact_comment_replies(anchor_id, created_at ASC)
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_artifact_comment_replies_post
+            ON hub_artifact_comment_replies(post_id)
+        `;
+
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (12, '012_ArtifactCommentAnchors', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

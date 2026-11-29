@@ -137,6 +137,7 @@ it.effect(
         [9, "009_CircuitBreakerMaxWakesPerHour"],
         [10, "010_ReviewConvergencePolicy"],
         [11, "011_UserVisitTracking"],
+        [12, "012_ArtifactCommentAnchors"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`

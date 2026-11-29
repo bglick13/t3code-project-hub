@@ -6,17 +6,23 @@ import {
   OrchestrationV2SearchThreadsResult,
 } from "./orchestrationV2.ts";
 import {
+  ProjectArtifactCommentThread,
   ProjectArtifactContent,
   ProjectArtifactMeta,
   ProjectBoardChannel,
   ProjectBoardPost,
   ProjectBoardTask,
   ProjectDreamRun,
+  ProjectHubArtifactCreateCommentInput,
   ProjectHubArtifactHistoryInput,
   ProjectHubArtifactHistoryResult,
+  ProjectHubArtifactListCommentsInput,
+  ProjectHubArtifactListCommentsResult,
   ProjectHubArtifactPinInput,
   ProjectHubArtifactPublishInput,
   ProjectHubArtifactReadInput,
+  ProjectHubArtifactReplyCommentInput,
+  ProjectHubArtifactResolveCommentInput,
   ProjectHubBoardCreateChannelInput,
   ProjectHubBoardCreateTaskInput,
   ProjectHubBoardListPostsInput,
@@ -727,6 +733,10 @@ export const WS_METHODS = {
   projectHubArtifactPublish: "projectHub.artifactPublish",
   projectHubArtifactPin: "projectHub.artifactPin",
   projectHubArtifactHistory: "projectHub.artifactHistory",
+  projectHubArtifactListComments: "projectHub.artifactListComments",
+  projectHubArtifactCreateComment: "projectHub.artifactCreateComment",
+  projectHubArtifactReplyComment: "projectHub.artifactReplyComment",
+  projectHubArtifactResolveComment: "projectHub.artifactResolveComment",
   projectHubBoardCreateChannel: "projectHub.boardCreateChannel",
   projectHubBoardPost: "projectHub.boardPost",
   projectHubBoardListPosts: "projectHub.boardListPosts",
@@ -2609,6 +2619,33 @@ const WsProjectHubArtifactHistoryRpc = Rpc.make(WS_METHODS.projectHubArtifactHis
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubArtifactListCommentsRpc = Rpc.make(WS_METHODS.projectHubArtifactListComments, {
+  payload: ProjectHubArtifactListCommentsInput,
+  success: ProjectHubArtifactListCommentsResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactCreateCommentRpc = Rpc.make(WS_METHODS.projectHubArtifactCreateComment, {
+  payload: ProjectHubArtifactCreateCommentInput,
+  success: ProjectArtifactCommentThread,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactReplyCommentRpc = Rpc.make(WS_METHODS.projectHubArtifactReplyComment, {
+  payload: ProjectHubArtifactReplyCommentInput,
+  success: ProjectArtifactCommentThread,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubArtifactResolveCommentRpc = Rpc.make(
+  WS_METHODS.projectHubArtifactResolveComment,
+  {
+    payload: ProjectHubArtifactResolveCommentInput,
+    success: ProjectArtifactCommentThread,
+    error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsProjectHubBoardCreateChannelRpc = Rpc.make(WS_METHODS.projectHubBoardCreateChannel, {
   payload: ProjectHubBoardCreateChannelInput,
   success: ProjectBoardChannel,
@@ -3071,6 +3108,10 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubArtifactPublishRpc,
   WsProjectHubArtifactPinRpc,
   WsProjectHubArtifactHistoryRpc,
+  WsProjectHubArtifactListCommentsRpc,
+  WsProjectHubArtifactCreateCommentRpc,
+  WsProjectHubArtifactReplyCommentRpc,
+  WsProjectHubArtifactResolveCommentRpc,
   WsProjectHubBoardCreateChannelRpc,
   WsProjectHubBoardPostRpc,
   WsProjectHubBoardListPostsRpc,

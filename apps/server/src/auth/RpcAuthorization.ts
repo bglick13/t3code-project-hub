@@ -144,6 +144,7 @@ export const RPC_REQUIRED_SCOPES = {
   [WS_METHODS.projectHubMemorySearch]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubArtifactRead]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubArtifactHistory]: AuthOrchestrationReadScope,
+  [WS_METHODS.projectHubArtifactListComments]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubBoardListPosts]: AuthOrchestrationReadScope,
   [WS_METHODS.projectHubDreamList]: AuthOrchestrationReadScope,
   [WS_METHODS.secretsAnswerRequest]: AuthOrchestrationOperateScope,

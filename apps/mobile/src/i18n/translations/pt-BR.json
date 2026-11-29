@@ -6168,5 +6168,18 @@
   "443619189dc444e2": "Hora final",
   "36c41d0d11bf948e": "Fuso horário (opcional)",
   "41dfb2b206ae1806": "As horas de início e término devem ser diferentes.",
-  "5790f6be26474bf2": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC)."
+  "5790f6be26474bf2": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC).",
+  "a71ced4c35135ee0": "Falha ao responder ao comentário",
+  "d338b2a2c331c0d2": "Falha ao atualizar status do comentário",
+  "bcf6555af88dbd33": "Comentários inline ({count})",
+  "da62c8e1693b9cf0": "Ocultar resolvidos",
+  "9e7ded191c9f9438": "Mostrar resolvidos ({count})",
+  "1441be271c8f035b": "Trecho alterado na v{version}",
+  "c448dd8fa6891310": "Responder à thread de comentários",
+  "a39e67854a5e2f99": "Responder na thread…",
+  "30c53f2f85ed34da": "Reabrir",
+  "ccab0165663bc6dc": "Resolver",
+  "16c7399e366bb4fa": "Responder",
+  "1a2cc39f39e5dd32": "Nenhum comentário inline aberto neste artefato.",
+  "453894637a81520e": "Resolvido"
 }
