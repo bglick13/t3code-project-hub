@@ -111,6 +111,31 @@ describe("createMobileProjectHubNotificationGate", () => {
     expect(next.toNotify.map((entry) => entry.alert.id)).toEqual(["u1", "att1"]);
   });
 
+  it("notifies attention alerts from unreadAttentionOutbox and dismisses them once read", () => {
+    const gate = createMobileProjectHubNotificationGate();
+    gate.observe(ENV_A, [makeSummary(PROJ_1, [])]);
+
+    const arrived = gate.observe(ENV_A, [
+      {
+        ...makeSummary(PROJ_1, [makeAlert("u1", { deliveredAt: "2026-11-28T10:01:00.000Z" })]),
+        unreadAttentionOutbox: [
+          makeAlert("q1", { seq: 2, deliveredAt: "2026-11-28T10:02:00.000Z" }),
+        ],
+      },
+    ]);
+    expect(arrived.toNotify.map((entry) => [entry.alert.id, entry.alert.level])).toEqual([
+      ["u1", undefined],
+      ["q1", "attention"],
+    ]);
+
+    const read = gate.observe(ENV_A, [
+      makeSummary(PROJ_1, [makeAlert("u1", { deliveredAt: "2026-11-28T10:01:00.000Z" })]),
+    ]);
+    expect(read.toDismissIdentifiers).toEqual([
+      projectHubNotificationIdentifier(ENV_A, PROJ_1, "q1"),
+    ]);
+  });
+
   it("emits dismiss identifiers when alerts are acknowledged, disabled, or the environment disconnects", () => {
     const gate = createMobileProjectHubNotificationGate();
     gate.observe(ENV_A, [makeSummary(PROJ_1, [])]);
@@ -168,6 +193,19 @@ describe("createMobileProjectHubNotificationGate", () => {
       tab: "overview",
       deepLink: "/project-hub/env-devbox/proj-1/overview",
     });
+  });
+});
+
+describe("buildProjectHubUrgentNotificationContent", () => {
+  it("falls back to the attention label for an empty attention alert body", () => {
+    const payload = buildProjectHubUrgentNotificationContent({
+      environmentId: ENV_A,
+      projectId: PROJ_1,
+      projectTitle: "Devbox Hub",
+      alert: makeAlert("q2", { title: "Which region?", body: "", level: "attention" }),
+    });
+
+    expect(payload.body).toBe("Attention");
   });
 });
 

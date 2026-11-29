@@ -152,6 +152,16 @@ interface EnvironmentAlertTrackingState {
   activeIdentifiersByAlertKey: Map<string, string>;
 }
 
+function summaryAlerts(summary: ProjectHubSummary): ReadonlyArray<MobileProjectHubOutboxAlert> {
+  return [
+    ...(summary.unreadUrgentOutbox as ReadonlyArray<MobileProjectHubOutboxAlert>),
+    ...(summary.unreadAttentionOutbox ?? []).map((alert) => ({
+      ...alert,
+      level: "attention" as const,
+    })),
+  ];
+}
+
 function isNotifiableLevel(level: ProjectOutboxLevel | undefined): boolean {
   return level === undefined || level === "urgent" || level === "attention";
 }
@@ -209,7 +219,7 @@ export function buildProjectHubUrgentNotificationContent(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectTitle: string;
-  readonly alert: ProjectOutboxUrgentAlert;
+  readonly alert: MobileProjectHubOutboxAlert;
   readonly resolveMessage?: MessageResolver;
 }) {
   const resolve = input.resolveMessage ?? m;
@@ -219,7 +229,12 @@ export function buildProjectHubUrgentNotificationContent(input: {
       ? `${trimmedProjectTitle}: ${input.alert.title}`
       : input.alert.title;
   const trimmedBody = input.alert.body.trim();
-  const body = trimmedBody.length > 0 ? trimmedBody : resolve(msg("Urgent project alert"));
+  const body =
+    trimmedBody.length > 0
+      ? trimmedBody
+      : input.alert.level === "attention"
+        ? resolve(msg("Attention", { $context: "outbox severity" }))
+        : resolve(msg("Urgent project alert"));
   const deepLink = encodeProjectHubDeepLink({
     environmentId: String(input.environmentId),
     projectId: String(input.projectId),
@@ -279,7 +294,7 @@ export function createMobileProjectHubNotificationGate() {
 
       for (const summary of summaries) {
         if (!summary.enabled) continue;
-        for (const alert of summary.unreadUrgentOutbox as ReadonlyArray<MobileProjectHubOutboxAlert>) {
+        for (const alert of summaryAlerts(summary)) {
           if (!isNotifiableLevel(alert.level)) continue;
           const alertKey = projectHubAlertKey(environmentId, summary.projectId, alert.id);
           const identifier = projectHubNotificationIdentifier(

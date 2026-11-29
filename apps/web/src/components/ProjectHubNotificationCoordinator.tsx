@@ -129,10 +129,13 @@ export function startProjectHubNotifications(
     closeOpenNotifications(matchesActive);
   };
 
-  const present = ({ environmentId, projectId, alert }: ProjectHubUrgentDelivery) => {
+  const present = ({ environmentId, projectId, alert, level }: ProjectHubUrgentDelivery) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const projectTitle = resolveProjectTitle(environmentId, projectId);
     const headline = `${projectTitle}: ${alert.title}`;
+    const isUrgent = level === "urgent";
+    const body =
+      alert.body || (isUrgent ? m(msg("Urgent project alert")) : m(msg("Needs attention")));
     const openHubOutbox = () => {
       requestProjectHubTabFocus(registry, {
         environmentId,
@@ -157,14 +160,18 @@ export function startProjectHubNotifications(
       const toastKey = hubKey(environmentId, projectId);
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => forgetToast(toastKey, toastId),
-        type: "error",
+        type: isUrgent ? "error" : "warning",
         title: headline,
-        description: alert.body || m(msg("Urgent project alert")),
+        description: body,
         data: {
           hideCopyButton: true,
-          leadingIcon: (
-            <CircleAlertIcon aria-hidden className="size-4 text-destructive-foreground" />
-          ),
+          ...(isUrgent
+            ? {
+                leadingIcon: (
+                  <CircleAlertIcon aria-hidden className="size-4 text-destructive-foreground" />
+                ),
+              }
+            : {}),
         },
         actionProps: {
           children: m(msg("Open Project Hub")),
@@ -196,7 +203,7 @@ export function startProjectHubNotifications(
     try {
       openNotifications.get(tag)?.notification.close();
       const notification = new Notification(headline, {
-        body: alert.body || m(msg("Urgent project alert")),
+        body,
         tag,
         silent: true,
         requireInteraction: isWindowsPlatform(navigator.platform),

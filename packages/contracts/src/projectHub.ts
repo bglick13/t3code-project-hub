@@ -581,6 +581,8 @@ export const ProjectHubSummary = Schema.Struct({
   unreadOutboxCount: NonNegativeInt,
   urgentUnreadCount: NonNegativeInt,
   unreadUrgentOutbox: Schema.Array(ProjectOutboxUrgentAlert),
+  // Servers predating attention alerts omit this; clients treat it as empty.
+  unreadAttentionOutbox: Schema.optional(Schema.Array(ProjectOutboxUrgentAlert)),
   readyTaskCount: NonNegativeInt,
   claimedTaskCount: NonNegativeInt,
   blockedTaskCount: NonNegativeInt,

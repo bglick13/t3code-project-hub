@@ -161,6 +161,7 @@ it.effect(
       expect(summariesDuringQuiet[0]?.unreadUrgentOutbox.map((item) => item.id)).toEqual([
         urgentAlert.id,
       ]);
+      expect(summariesDuringQuiet[0]?.unreadAttentionOutbox).toEqual([]);
 
       // Sweeping while still inside quiet hours (06:30 UTC) delivers nothing.
       const midQuietSweep = yield* runtime.sweepOnce("2026-11-28T06:30:00.000Z");
@@ -180,6 +181,14 @@ it.effect(
       expect(flushedAttention?.deliverAfter).toBeNull();
       expect(flushedDigest?.status).toBe("delivered");
       expect(flushedDigest?.deliveredAt).toBe("2026-11-28T07:00:00.000Z");
+
+      const summariesAfterQuiet = yield* config.listSummaries();
+      expect(summariesAfterQuiet[0]?.unreadUrgentOutbox.map((item) => item.id)).toEqual([
+        urgentAlert.id,
+      ]);
+      expect(summariesAfterQuiet[0]?.unreadAttentionOutbox?.map((item) => item.id)).toEqual([
+        deferredAttention.id,
+      ]);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("quiet-hours"))),

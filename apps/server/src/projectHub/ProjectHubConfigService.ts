@@ -359,6 +359,7 @@ interface HubSummaryRow {
   readonly coordinator_thread_id: string | null;
   readonly unread_outbox_count: number;
   readonly urgent_unread_count: number;
+  readonly attention_unread_count: number;
   readonly ready_task_count: number;
   readonly claimed_task_count: number;
   readonly blocked_task_count: number;
@@ -463,10 +464,11 @@ const mergeWorkerModelPreferences = (
   };
 };
 
-interface HubUrgentOutboxRow {
+interface HubAlertOutboxRow {
   readonly seq: number;
   readonly id: string;
   readonly project_id: string;
+  readonly level: "attention" | "urgent";
   readonly title: string;
   readonly body: string;
   readonly created_at: string;
@@ -1704,6 +1706,7 @@ const make = Effect.gen(function* () {
         p.coordinator_thread_id,
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level IN ('digest', 'attention', 'urgent')) AS unread_outbox_count,
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'urgent') AS urgent_unread_count,
+        (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'attention') AS attention_unread_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'ready') AS ready_task_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'claimed') AS claimed_task_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'blocked') AS blocked_task_count,
@@ -1717,11 +1720,16 @@ const make = Effect.gen(function* () {
     );
 
     const urgentByProject = new Map<string, Array<ProjectOutboxUrgentAlert>>();
-    if (rows.some((row) => Number(row.urgent_unread_count) > 0)) {
-      const urgentRows = yield* sql<HubUrgentOutboxRow>`
-        SELECT rowid AS seq, id, project_id, title, body, created_at, delivered_at
+    const attentionByProject = new Map<string, Array<ProjectOutboxUrgentAlert>>();
+    if (
+      rows.some(
+        (row) => Number(row.urgent_unread_count) > 0 || Number(row.attention_unread_count) > 0,
+      )
+    ) {
+      const alertRows = yield* sql<HubAlertOutboxRow>`
+        SELECT rowid AS seq, id, project_id, level, title, body, created_at, delivered_at
         FROM hub_outbox_messages
-        WHERE status = 'delivered' AND level = 'urgent'
+        WHERE status = 'delivered' AND level IN ('attention', 'urgent')
         ORDER BY COALESCE(delivered_at, created_at) ASC, rowid ASC
       `.pipe(
         Effect.mapError(
@@ -1729,20 +1737,21 @@ const make = Effect.gen(function* () {
             new ProjectHubStorageError({ operation: "config.listSummaries.urgentOutbox", cause }),
         ),
       );
-      for (const urgentRow of urgentRows) {
-        const list = urgentByProject.get(urgentRow.project_id) ?? [];
+      for (const alertRow of alertRows) {
+        const byProject = alertRow.level === "urgent" ? urgentByProject : attentionByProject;
+        const list = byProject.get(alertRow.project_id) ?? [];
         list.push({
-          id: urgentRow.id,
-          seq: Number(urgentRow.seq),
-          title: urgentRow.title,
+          id: alertRow.id,
+          seq: Number(alertRow.seq),
+          title: alertRow.title,
           body:
-            urgentRow.body.length > MAX_URGENT_BODY_PREVIEW_CHARS
-              ? `${urgentRow.body.slice(0, MAX_URGENT_BODY_PREVIEW_CHARS)}…`
-              : urgentRow.body,
-          createdAt: urgentRow.created_at,
-          deliveredAt: urgentRow.delivered_at,
+            alertRow.body.length > MAX_URGENT_BODY_PREVIEW_CHARS
+              ? `${alertRow.body.slice(0, MAX_URGENT_BODY_PREVIEW_CHARS)}…`
+              : alertRow.body,
+          createdAt: alertRow.created_at,
+          deliveredAt: alertRow.delivered_at,
         });
-        urgentByProject.set(urgentRow.project_id, list);
+        byProject.set(alertRow.project_id, list);
       }
     }
 
@@ -1754,6 +1763,7 @@ const make = Effect.gen(function* () {
       unreadOutboxCount: Number(row.unread_outbox_count),
       urgentUnreadCount: Number(row.urgent_unread_count),
       unreadUrgentOutbox: urgentByProject.get(row.project_id) ?? [],
+      unreadAttentionOutbox: attentionByProject.get(row.project_id) ?? [],
       readyTaskCount: Number(row.ready_task_count),
       claimedTaskCount: Number(row.claimed_task_count),
       blockedTaskCount: Number(row.blocked_task_count),

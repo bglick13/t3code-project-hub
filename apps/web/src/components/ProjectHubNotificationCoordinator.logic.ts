@@ -13,7 +13,15 @@ export interface ProjectHubUrgentDelivery {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly alert: ProjectOutboxUrgentAlert;
+  readonly level: "attention" | "urgent";
 }
+
+const summaryAlerts = (
+  summary: ProjectHubSummary,
+): ReadonlyArray<Pick<ProjectHubUrgentDelivery, "alert" | "level">> => [
+  ...summary.unreadUrgentOutbox.map((alert) => ({ alert, level: "urgent" as const })),
+  ...(summary.unreadAttentionOutbox ?? []).map((alert) => ({ alert, level: "attention" as const })),
+];
 
 export interface ProjectHubUrgentWatermark {
   readonly deliveredAtMs: number;
@@ -87,7 +95,7 @@ export function createProjectHubUrgentNotificationGate() {
 
       for (const summary of summaries) {
         if (!summary.enabled) continue;
-        for (const alert of summary.unreadUrgentOutbox) {
+        for (const { alert, level } of summaryAlerts(summary)) {
           const alertKey = `${summary.projectId}:${alert.id}`;
           const cursor = alertWatermark(alert);
 
@@ -99,6 +107,7 @@ export function createProjectHubUrgentNotificationGate() {
                 environmentId,
                 projectId: summary.projectId,
                 alert,
+                level,
               });
             }
           }

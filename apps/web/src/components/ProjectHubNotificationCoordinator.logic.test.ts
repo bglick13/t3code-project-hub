@@ -229,6 +229,24 @@ describe("createProjectHubUrgentNotificationGate", () => {
     expect(sameMsGate.observe(ENV_A, sameMsSummaries)).toEqual([]);
   });
 
+  it("emits new attention alerts beside urgent ones, tagged with their level", () => {
+    const gate = createProjectHubUrgentNotificationGate();
+    gate.observe(ENV_A, [makeSummary([])]);
+
+    const deliveries = gate.observe(ENV_A, [
+      {
+        ...makeSummary([makeAlert("msg-urgent", "Deploy failed", "2026-11-28T01:00:00.000Z", 1)]),
+        unreadAttentionOutbox: [
+          makeAlert("msg-question", "Which region?", "2026-11-28T01:00:01.000Z", 2),
+        ],
+      },
+    ]);
+    expect(deliveries.map((d) => [d.alert.id, d.level])).toEqual([
+      ["msg-urgent", "urgent"],
+      ["msg-question", "attention"],
+    ]);
+  });
+
   it("ignores disabled projects and produces compact notification tags", () => {
     const gate = createProjectHubUrgentNotificationGate();
     gate.observe(ENV_A, []);

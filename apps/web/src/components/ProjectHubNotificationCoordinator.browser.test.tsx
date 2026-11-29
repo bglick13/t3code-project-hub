@@ -437,6 +437,91 @@ it("closes open Project Hub desktop notifications on window focus and closes toa
   expect(state.closeToast).toHaveBeenCalledWith("toast-2");
 });
 
+it("presents attention alerts as desktop notifications and warning toasts", () => {
+  using stack = new DisposableStack();
+  TestNotification.sent = [];
+  state.mode = "notifications";
+  state.inApp = true;
+  state.navigate.mockReset();
+  state.toast.mockReset();
+  state.toast.mockReturnValue("toast-attention");
+  state.closeToast.mockReset();
+  state.badgeClearListeners.clear();
+
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  stack.defer(() => hasFocus.mockRestore());
+  stack.use(stubGlobal("Notification", TestNotification));
+
+  const registry = AtomRegistry.make();
+  const envId = EnvironmentId.make("environment:local:mac");
+  const projectId = ProjectId.make("proj-hub");
+  registry.set(shellAtom(envId), {
+    status: "live",
+    snapshot: Option.some({
+      projects: [{ id: projectId, title: "T3 Code" }],
+    }),
+  });
+  registry.set(environmentIdsAtom, [envId]);
+  registry.set(connectedEnvironmentIdsAtom, [envId]);
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({ summaries: [makeSummary(projectId, [])] }),
+  );
+
+  const { router } = createTestRouter();
+  stack.defer(startProjectHubNotifications(registry, router));
+
+  const attentionSummary = (
+    alerts: ProjectHubSummary["unreadUrgentOutbox"],
+  ): ProjectHubSummary => ({ ...makeSummary(projectId, []), unreadAttentionOutbox: alerts });
+
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({
+      summaries: [
+        attentionSummary([
+          {
+            id: "attention-desktop",
+            seq: 1,
+            title: "Which region?",
+            body: "",
+            createdAt: "2026-11-28T13:01:00.000Z",
+            deliveredAt: "2026-11-28T13:01:00.000Z",
+          },
+        ]),
+      ],
+    }),
+  );
+  expect(TestNotification.sent).toHaveLength(1);
+  expect(TestNotification.sent[0]!.title).toBe("T3 Code: Which region?");
+  expect(TestNotification.sent[0]!.options.body).toBe("Needs attention");
+
+  hasFocus.mockReturnValue(true);
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({
+      summaries: [
+        attentionSummary([
+          {
+            id: "attention-toast",
+            seq: 2,
+            title: "Pick a name",
+            body: "Two options are ready",
+            createdAt: "2026-11-28T13:02:00.000Z",
+            deliveredAt: "2026-11-28T13:02:00.000Z",
+          },
+        ]),
+      ],
+    }),
+  );
+  expect(state.toast).toHaveBeenCalledTimes(1);
+  expect(state.toast.mock.calls[0]![0]).toMatchObject({
+    type: "warning",
+    title: "T3 Code: Pick a name",
+    description: "Two options are ready",
+  });
+});
+
 it("closes active notifications and toasts when a saved environment transitions to disconnected while keeping its catalog ID", () => {
   using stack = new DisposableStack();
   TestNotification.sent = [];
