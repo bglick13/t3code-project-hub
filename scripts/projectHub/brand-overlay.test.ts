@@ -232,7 +232,7 @@ describe("brand/brand.json", () => {
     }
   });
 
-  it("rebrands the stack-rebase author, and limits sign-in to email code and turns analytics and feedback off only in the public flavor", () => {
+  it("rebrands the stack-rebase author, and limits sign-in to email code and turns analytics, relay traces and feedback off only in the public flavor", () => {
     const patched = (flavor: BrandFlavor, file: string) =>
       overlayPatches(manifest, flavor)
         .filter((patch) => patch.file === file)
@@ -240,17 +240,68 @@ describe("brand/brand.json", () => {
           (text, patch) => applyPatch(text, patch, manifest),
           NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
         );
-    const clerk = "apps/web/src/components/clerk/clerkAppearance.ts";
-    for (const element of ["socialButtonsRoot", "footerAction__usePasskey"]) {
-      expect(patched("public", clerk)).toContain(`${element}: "hidden"`);
-      expect(patched("personal", clerk)).not.toContain(element);
+    const both = (file: string) => ({
+      public: patched("public", file),
+      personal: patched("personal", file),
+    });
+
+    const appearance = both("apps/web/src/components/clerk/clerkAppearance.ts");
+    for (const element of [
+      "socialButtonsRoot",
+      "dividerRow",
+      "footerAction__usePasskey",
+      "profileSection__connectedAccounts",
+      "profileSection__passkeys",
+    ]) {
+      expect(appearance.public).toContain(`    ${element}: "hidden",\n`);
+      expect(appearance.personal).not.toContain(element);
     }
-    const doNotTrack = "packages/shared/src/otelEnvironment.ts";
-    expect(patched("public", doNotTrack)).toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
-    expect(patched("personal", doNotTrack)).not.toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
-    const capabilities = "apps/server/src/environment/ServerEnvironment.ts";
-    expect(patched("public", capabilities)).toContain("agentFeedback: false,");
-    expect(patched("personal", capabilities)).toContain("agentFeedback: true,");
+    const shell = both("apps/web/src/components/clerk/ElectronManagedAuthShell.tsx");
+    for (const check of [
+      "isSupported",
+      "isAutoFillSupported",
+      "isPlatformAuthenticatorSupported",
+    ]) {
+      expect(shell.public).toMatch(new RegExp(`\\n  ${check}: (async )?\\(\\) => false,\\n`, "u"));
+    }
+    expect(shell.public).toContain('\nReflect.deleteProperty(window, "PublicKeyCredential");\n');
+    expect(shell.public).toContain("passkeys={publicPasskeys}");
+    expect(shell.personal).toContain("passkeys={passkeys}");
+    expect(shell.personal).not.toContain("PublicKeyCredential");
+
+    const doNotTrack = both("packages/shared/src/otelEnvironment.ts");
+    expect(doNotTrack.public).toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
+    expect(doNotTrack.personal).not.toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
+
+    // Neither the hosted-web default nor a primary server's answer may turn the web exporter on.
+    const relay = both("apps/web/src/cloud/publicConfig.ts");
+    expect(relay.public).toContain(
+      "export function relayTelemetryEnabled(): boolean | null {\n  return false;\n}\n",
+    );
+    expect(relay.public).toContain(
+      "export function setServerRelayTelemetry(_allowed: boolean | null): void {}\n",
+    );
+    expect(relay.public).not.toMatch(
+      /isHostedStaticApp|serverRelayTelemetry|desktopRelayTelemetry/u,
+    );
+    expect(relay.personal).toContain(
+      "return serverRelayTelemetry ?? (isHostedStaticApp() ? true : null);",
+    );
+
+    const capabilities = both("apps/server/src/environment/ServerEnvironment.ts");
+    expect(capabilities.public).toContain("agentFeedback: false,");
+    expect(capabilities.personal).toContain("agentFeedback: true,");
+    // Every settings value the service hands out, and the CLI's own read of the file, is clamped.
+    const settings = both("apps/server/src/serverSettings.ts");
+    expect(settings.public).toContain(
+      "  const toEffective = (settings: ServerSettings) =>\n    withAgentFeedbackOff(\n",
+    );
+    expect(settings.public).toContain(
+      "export const readServerSettingsFromDisk = Effect.gen(function* () {",
+    );
+    expect(settings.public).toContain("  return withAgentFeedbackOff(\n    managed.applyLocks(\n");
+    expect(settings.public.match(/withAgentFeedbackOff\(/gu)).toHaveLength(2);
+    expect(settings.personal).not.toContain("withAgentFeedbackOff");
 
     const stackRebase = "packages/source-control-github/src/server/githubStackRebase.ts";
     for (const flavor of FLAVORS) {

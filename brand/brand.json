@@ -261,6 +261,41 @@
           "file": "apps/server/src/environment/ServerEnvironment.ts",
           "find": "      agentFeedback: true,\n",
           "replace": "      // Public flavor: feedback reports are off, so clients hide their switch.\n      agentFeedback: false,\n"
+        },
+        {
+          "file": "apps/web/src/components/clerk/ElectronManagedAuthShell.tsx",
+          "find": "import { clerkAppearance } from \"./clerkAppearance\";\n",
+          "replace": "import { clerkAppearance } from \"./clerkAppearance\";\n\n// Public flavor: passkey RP IDs never include this app. Reporting no support keeps Clerk from\n// preselecting passkeys; \"Use another method\" checks window.PublicKeyCredential directly.\nconst publicPasskeys = {\n  ...passkeys,\n  isSupported: () => false,\n  isAutoFillSupported: async () => false,\n  isPlatformAuthenticatorSupported: async () => false,\n};\nReflect.deleteProperty(window, \"PublicKeyCredential\");\n"
+        },
+        {
+          "file": "apps/web/src/components/clerk/ElectronManagedAuthShell.tsx",
+          "find": "passkeys={passkeys}",
+          "replace": "passkeys={publicPasskeys}"
+        },
+        {
+          "file": "apps/web/src/cloud/publicConfig.ts",
+          "find": "\nimport { isHostedStaticApp } from \"../hostedPairing\";\n",
+          "replace": ""
+        },
+        {
+          "file": "apps/web/src/cloud/publicConfig.ts",
+          "find": "let desktopRelayTelemetry: boolean | null = null;\nlet serverRelayTelemetry: boolean | null = null;\n\nexport function setServerRelayTelemetry(allowed: boolean | null): void {\n  serverRelayTelemetry = allowed;\n}\n\nexport function relayTelemetryEnabled(): boolean | null {\n  if (typeof window === \"undefined\") return true;\n  if (window.desktopBridge) {\n    desktopRelayTelemetry ??= window.desktopBridge.getRelayTelemetryEnabled();\n    return desktopRelayTelemetry;\n  }\n  return serverRelayTelemetry ?? (isHostedStaticApp() ? true : null);\n}\n",
+          "replace": "// Public flavor: relay traces never leave this app, whatever the host or primary server allows.\nexport function setServerRelayTelemetry(_allowed: boolean | null): void {}\n\nexport function relayTelemetryEnabled(): boolean | null {\n  return false;\n}\n"
+        },
+        {
+          "file": "apps/server/src/serverSettings.ts",
+          "find": "const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);\n",
+          "replace": "const decodeServerSettings = Schema.decodeUnknownEffect(ServerSettings);\n\n// Public flavor: feedback is off whatever the settings file or a client says.\nconst withAgentFeedbackOff = (settings: ServerSettings): ServerSettings =>\n  settings.agentFeedback.mode === \"off\"\n    ? settings\n    : { ...settings, agentFeedback: { ...settings.agentFeedback, mode: \"off\" } };\n"
+        },
+        {
+          "file": "apps/server/src/serverSettings.ts",
+          "find": "    resolveTextGenerationProvider(\n      managedProviders.applyLimits(managed.applyLocks(settings)),\n      managedProviders.isDriverAllowed,\n    );",
+          "replace": "    withAgentFeedbackOff(\n      resolveTextGenerationProvider(\n        managedProviders.applyLimits(managed.applyLocks(settings)),\n        managedProviders.isDriverAllowed,\n      ),\n    );"
+        },
+        {
+          "file": "apps/server/src/serverSettings.ts",
+          "find": "  return managed.applyLocks(\n    Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,\n  );",
+          "replace": "  return withAgentFeedbackOff(\n    managed.applyLocks(\n      Option.isNone(raw) ? managed.defaults : decodeSettingsFile(raw.value, managed).settings,\n    ),\n  );"
         }
       ]
     }
