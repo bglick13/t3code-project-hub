@@ -191,8 +191,7 @@ export function extractOpenUserRequestsSection(
   const collected: Array<string> = [];
 
   for (const line of lines) {
-    const trimmed = line.trimStart();
-    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
     if (fenceMatch !== null) {
       const marker = fenceMatch[1]!;
       const rest = fenceMatch[2] ?? "";
@@ -215,7 +214,7 @@ export function extractOpenUserRequestsSection(
     }
 
     if (!inFence) {
-      const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
+      const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/.exec(line);
       if (headingMatch !== null) {
         const level = headingMatch[1]!.length;
         const headingText = headingMatch[2]!.trim();

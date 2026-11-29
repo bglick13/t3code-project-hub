@@ -8001,6 +8001,7 @@ it.effect(
         let extraParentSubagents: Array<OrchestrationV2Subagent> = [];
         let childTransfers: Array<OrchestrationV2ContextTransfer> = [];
         let childRuns: Array<OrchestrationV2Run> = [];
+        let onChildRecordRead: (() => void) | undefined;
         let childMessages: Array<{
           readonly id: MessageId;
           readonly threadId: ThreadId;
@@ -8086,6 +8087,7 @@ it.effect(
               });
             }
             if (threadId === childThreadId) {
+              onChildRecordRead?.();
               return Effect.succeed({
                 contextTransfers: childTransfers,
                 runs: childRuns,
@@ -8294,6 +8296,74 @@ it.effect(
             (e) => (e.payload as { runId?: string }).runId,
           );
           expect(finalRecordedRunIds).not.toContain(grandchildWakeRunId);
+
+          // 6. Native finalization commits both task.result and subagent_result BETWEEN our initial child read
+          // and our parent read -> re-checking child contextTransfers suppresses duplicate Coordinator wake!
+          const raceRunId = RunId.make("run-t303-race-commit");
+          const raceNodeId = NodeId.make("node-t303-race-commit");
+          const raceRun: OrchestrationV2Run = {
+            ...makeRun(raceRunId, childThreadId, 5, "completed"),
+            delegatedTaskId: raceNodeId,
+          };
+          childRuns = [...childRuns, raceRun];
+          let raceChildReadCount = 0;
+          extraParentSubagents = [
+            ...extraParentSubagents,
+            {
+              id: raceNodeId,
+              threadId: coordinatorThreadId,
+              runId: RunId.make("run-parent-3"),
+              parentNodeId: NodeId.make("node-parent-root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: null,
+              prompt: "Run race commit check",
+              title: "Race commit task",
+              model: "gpt-6.2-sol",
+              status: "completed",
+              result: "Native result already committed",
+              startedAt: now,
+              completedAt: now,
+              updatedAt: now,
+            } satisfies OrchestrationV2Subagent,
+          ];
+          onChildRecordRead = () => {
+            raceChildReadCount += 1;
+            if (raceChildReadCount === 2) {
+              childTransfers = [
+                ...childTransfers,
+                {
+                  id: ContextTransferId.make("transfer-t303-race"),
+                  type: "subagent_result",
+                  sourceThreadId: childThreadId,
+                  targetThreadId: coordinatorThreadId,
+                  sourcePoint: { runId: raceRunId },
+                  targetPoint: { runId: RunId.make("run-parent-3") },
+                  content: "Native result already committed",
+                  createdAt: now,
+                } as unknown as OrchestrationV2ContextTransfer,
+              ];
+            }
+          };
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-race-commit-complete",
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: raceRunId,
+            occurredAt: now,
+            payload: raceRun,
+          } as OrchestrationV2DomainEvent);
+
+          yield* flushReactor("direct-race-commit");
+          onChildRecordRead = undefined;
+          const afterRaceRunIds = (yield* inbox.listRecent(projectId, 10)).map(
+            (e) => (e.payload as { runId?: string }).runId,
+          );
+          expect(afterRaceRunIds).not.toContain(raceRunId);
 
           yield* fs.remove(db.rootDir, { recursive: true, force: true });
         }).pipe(Effect.provide(baseEnv));
