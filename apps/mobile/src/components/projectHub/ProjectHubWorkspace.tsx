@@ -1,5 +1,11 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
+import type {
+  EnvironmentId,
+  ProjectHubCatchUpBrief,
+  ProjectHubSnapshot,
+  ProjectId,
+  ThreadId,
+} from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
@@ -238,9 +244,48 @@ export function ProjectHubWorkspace(props: {
   const canEnable = useAtomValue(
     serverEnvironment.projectHubEnable.permissionAtom(props.environmentId),
   );
+  const canAcknowledgeVisit = useAtomValue(
+    serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(props.environmentId),
+  );
   const enableHub = useAtomCommand(serverEnvironment.projectHubEnable, {
     reportFailure: false,
   });
+  const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
+    reportFailure: false,
+  });
+  const [catchUpBrief, setCatchUpBrief] = useState<ProjectHubCatchUpBrief | null>(null);
+  const acknowledgedVisitKeyRef = useRef<string | null>(null);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session against the server
+  useEffect(() => {
+    if (!canAcknowledgeVisit || props.snapshot.config?.enabled !== true) return;
+    const visitKey = `${props.environmentId}:${props.projectId}`;
+    if (acknowledgedVisitKeyRef.current === visitKey) return;
+    acknowledgedVisitKeyRef.current = visitKey;
+    let cancelled = false;
+    void acknowledgeVisit({
+      environmentId: props.environmentId,
+      input: { projectId: props.projectId },
+    }).then((result) => {
+      if (cancelled) return;
+      if (result._tag === "Success" && result.value.brief !== null) {
+        setCatchUpBrief(result.value.brief);
+        if (props.deepLink?.tab === undefined) {
+          setViewState((prev) => selectHubTab(prev, "overview"));
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    acknowledgeVisit,
+    canAcknowledgeVisit,
+    props.deepLink?.tab,
+    props.environmentId,
+    props.projectId,
+    props.snapshot.config?.enabled,
+  ]);
 
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;
   const activeThreadId = resolveActiveProjectHubThreadId(viewState, coordinatorThreadId);
@@ -385,6 +430,8 @@ export function ProjectHubWorkspace(props: {
           projectId={props.projectId}
           snapshot={props.snapshot}
           activeWorkerCount={props.activeWorkerCount}
+          catchUpBrief={catchUpBrief}
+          onDismissCatchUpBrief={() => setCatchUpBrief(null)}
           onJumpToCoordinator={handleJumpToCoordinator}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}

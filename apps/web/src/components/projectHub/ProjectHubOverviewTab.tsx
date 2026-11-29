@@ -1,32 +1,41 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
-import type {
-  EnvironmentId,
-  ModelSelection,
-  ProjectHubAttentionMode,
-  ProjectHubSnapshot,
-  ProjectHubTimerKind,
-  ProjectHubTimerSchedule,
-  ProjectHubWorkerModelPreferences,
-  ProjectId,
+import {
+  evaluateAttentionSuppression,
+  isValidIanaTimezone,
+  type EnvironmentId,
+  type ModelSelection,
+  type ProjectHubAttentionMode,
+  type ProjectHubAttentionPolicy,
+  type ProjectHubCatchUpBrief,
+  type ProjectHubSnapshot,
+  type ProjectHubTimerKind,
+  type ProjectHubTimerSchedule,
+  type ProjectHubWorkerModelPreferences,
+  type ProjectId,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
 import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
+  AlertTriangleIcon,
   BellIcon,
+  BellOffIcon,
+  CheckCircle2Icon,
   CheckIcon,
   ClockIcon,
   CpuIcon,
   ExternalLinkIcon,
   InboxIcon,
+  MessageSquareIcon,
+  MoonIcon,
   PlusIcon,
   RotateCcwIcon,
   Trash2Icon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -51,7 +60,14 @@ import { Switch } from "../ui/switch";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { Toggle, ToggleGroup } from "../ui/toggle-group";
-import { resolveInboxStatusCounts } from "./projectHubAutomationLogic";
+import {
+  DEFAULT_ATTENTION_POLICY,
+  formatHourLabel,
+  formatQuietHoursWindow,
+  isQuietHoursRangeValid,
+  resolveInboxStatusCounts,
+  serializeAttentionPolicy,
+} from "./projectHubAutomationLogic";
 import {
   formatHubTimestamp,
   formatTimerSchedule,
@@ -98,6 +114,8 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
   review: null,
 };
 
+const QUIET_HOURS_OPTIONS: ReadonlyArray<number> = Array.from({ length: 24 }, (_, hour) => hour);
+
 type TimerFormMode = "followup" | "interval" | "fixed_time";
 type OutboxFilter = "unread" | "urgent" | "all";
 
@@ -106,23 +124,33 @@ export function ProjectHubOverviewTab({
   projectId,
   workspaceRoot,
   snapshot,
+  catchUpBrief,
+  onDismissCatchUpBrief,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly workspaceRoot?: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
+  readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
+  readonly onDismissCatchUpBrief?: (() => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
   const navigate = useNavigate();
   const config = snapshot.config;
   const serverGoal = config?.goal ?? "";
-  const serverAttentionMode: ProjectHubAttentionMode = config?.attentionPolicy.mode ?? "balanced";
+  const serverAttention: ProjectHubAttentionPolicy =
+    config?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
+  const serverAttentionMode: ProjectHubAttentionMode = serverAttention.mode;
+  const serverAttentionKey = serializeAttentionPolicy(serverAttention);
   const workerModelPreferences: ProjectHubWorkerModelPreferences =
     config?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES;
 
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
+  );
+  const canAcknowledgeVisit = useAtomValue(
+    serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(environmentId),
   );
   const supportsProjectHubFederation =
     useServerConfigs().get(environmentId)?.environment.capabilities.projectHubFederation === true;
@@ -147,6 +175,28 @@ export function ProjectHubOverviewTab({
     setGoalDraft(serverGoal);
   }
 
+  const [syncedAttentionKey, setSyncedAttentionKey] = useState(serverAttentionKey);
+  const [quietHoursEnabled, setQuietHoursEnabled] = useState(
+    serverAttention.quietHours?.enabled ?? false,
+  );
+  const [quietStartHour, setQuietStartHour] = useState(serverAttention.quietHours?.startHour ?? 22);
+  const [quietEndHour, setQuietEndHour] = useState(serverAttention.quietHours?.endHour ?? 7);
+  const [quietTimezoneDraft, setQuietTimezoneDraft] = useState(
+    serverAttention.quietHours?.timezone ?? "",
+  );
+  if (syncedAttentionKey !== serverAttentionKey) {
+    setSyncedAttentionKey(serverAttentionKey);
+    setQuietHoursEnabled(serverAttention.quietHours?.enabled ?? false);
+    setQuietStartHour(serverAttention.quietHours?.startHour ?? 22);
+    setQuietEndHour(serverAttention.quietHours?.endHour ?? 7);
+    setQuietTimezoneDraft(serverAttention.quietHours?.timezone ?? "");
+  }
+
+  const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
+  const [savingAttention, setSavingAttention] = useState(false);
+  const [localCatchUpBrief, setLocalCatchUpBrief] = useState<ProjectHubCatchUpBrief | null>(null);
+  const acknowledgedVisitKeyRef = useRef<string | null>(null);
+
   const [savingGoal, setSavingGoal] = useState(false);
   const [savingCrossProject, setSavingCrossProject] = useState(false);
   const [busyWorkerRoles, setBusyWorkerRoles] = useState<ReadonlySet<WorkerModelRole>>(
@@ -167,11 +217,68 @@ export function ProjectHubOverviewTab({
   const [creatingTimer, setCreatingTimer] = useState(false);
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig);
+  const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
+    reportFailure: false,
+  });
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake);
   const markOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkRead);
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
   const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate);
   const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes paused DND badge when dndPausedUntil elapses
+  useEffect(() => {
+    const pausedUntil = serverAttention.dndPausedUntil;
+    if (!pausedUntil) return;
+    const pausedMs = Date.parse(pausedUntil);
+    if (!Number.isFinite(pausedMs)) return;
+    const remainingMs = pausedMs - Date.now();
+    if (remainingMs > 2_147_483_647) return;
+    const timeoutId = window.setTimeout(
+      () => {
+        setPolicyNowMs(Date.now());
+      },
+      Math.max(0, remainingMs) + 50,
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [serverAttention.dndPausedUntil]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges standalone Overview visit once per project session when not controlled by ProjectHubPage
+  useEffect(() => {
+    if (catchUpBrief !== undefined) return;
+    if (!canAcknowledgeVisit || config === null || !config.enabled) return;
+    const visitKey = `${environmentId}:${projectId}`;
+    if (acknowledgedVisitKeyRef.current === visitKey) return;
+    acknowledgedVisitKeyRef.current = visitKey;
+    let cancelled = false;
+    void acknowledgeVisit({
+      environmentId,
+      input: { projectId },
+    }).then((result) => {
+      if (cancelled) return;
+      if (result._tag === "Success" && result.value.brief !== null) {
+        setLocalCatchUpBrief(result.value.brief);
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [acknowledgeVisit, canAcknowledgeVisit, catchUpBrief, config, environmentId, projectId]);
+
+  const activeCatchUpBrief = catchUpBrief !== undefined ? catchUpBrief : localCatchUpBrief;
+  const suppression = evaluateAttentionSuppression(policyNowMs, serverAttention);
+  const trimmedTimezone = quietTimezoneDraft.trim();
+  const timezoneValid = trimmedTimezone.length === 0 || isValidIanaTimezone(trimmedTimezone);
+  const quietHoursRangeValid = isQuietHoursRangeValid(
+    quietHoursEnabled,
+    quietStartHour,
+    quietEndHour,
+  );
+  const quietHoursDirty =
+    quietHoursEnabled !== (serverAttention.quietHours?.enabled ?? false) ||
+    quietStartHour !== (serverAttention.quietHours?.startHour ?? 22) ||
+    quietEndHour !== (serverAttention.quietHours?.endHour ?? 7) ||
+    trimmedTimezone !== (serverAttention.quietHours?.timezone ?? "");
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
@@ -250,23 +357,114 @@ export function ProjectHubOverviewTab({
     }
   };
 
-  const handleAttentionModeChange = async (mode: ProjectHubAttentionMode) => {
-    if (!config) return;
+  const saveAttentionPolicyPatch = async (
+    nextPolicy: ProjectHubAttentionPolicy,
+    successTitle: string,
+  ) => {
+    if (!config || !canUpdateConfig) return;
+    setSavingAttention(true);
     const result = await updateConfig({
       environmentId,
       input: {
         projectId,
-        attentionPolicy: {
-          ...config.attentionPolicy,
-          mode,
-        },
+        attentionPolicy: nextPolicy,
       },
     });
+    setSavingAttention(false);
     if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: gt("Attention policy set to {mode}", { mode }),
+        title: successTitle,
       });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to update attention policy"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleAttentionModeChange = async (mode: ProjectHubAttentionMode) => {
+    if (!config || mode === serverAttentionMode) return;
+    await saveAttentionPolicyPatch(
+      {
+        ...config.attentionPolicy,
+        mode,
+      },
+      gt("Attention policy set to {mode}", { mode }),
+    );
+  };
+
+  const handleDndToggle = async (checked: boolean) => {
+    if (!config || !canUpdateConfig) return;
+    await saveAttentionPolicyPatch(
+      {
+        ...config.attentionPolicy,
+        dndEnabled: checked,
+        dndPausedUntil: null,
+      },
+      checked ? gt("Do Not Disturb enabled") : gt("Do Not Disturb disabled"),
+    );
+  };
+
+  const handleResumeSuppression = async () => {
+    if (!config || !canUpdateConfig) return;
+    await saveAttentionPolicyPatch(
+      {
+        ...config.attentionPolicy,
+        dndPausedUntil: null,
+      },
+      suppression.pausedReason === "quiet_hours"
+        ? gt("Quiet hours re-enabled")
+        : gt("Do Not Disturb re-enabled"),
+    );
+  };
+
+  const handleQuietHoursToggle = async (checked: boolean) => {
+    setQuietHoursEnabled(checked);
+    if (!config || !canUpdateConfig) return;
+    if (
+      checked &&
+      (!isQuietHoursRangeValid(true, quietStartHour, quietEndHour) || !timezoneValid)
+    ) {
+      return;
+    }
+    await saveAttentionPolicyPatch(
+      {
+        ...config.attentionPolicy,
+        quietHours: {
+          enabled: checked,
+          startHour: quietStartHour,
+          endHour: quietEndHour,
+          ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
+        },
+      },
+      checked ? gt("Quiet hours enabled") : gt("Quiet hours disabled"),
+    );
+  };
+
+  const handleSaveQuietHours = async () => {
+    if (!config || !canUpdateConfig || !quietHoursRangeValid || !timezoneValid) return;
+    await saveAttentionPolicyPatch(
+      {
+        ...config.attentionPolicy,
+        quietHours: {
+          enabled: quietHoursEnabled,
+          startHour: quietStartHour,
+          endHour: quietEndHour,
+          ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
+        },
+      },
+      gt("Quiet hours updated"),
+    );
+  };
+
+  const handleDismissCatchUpBrief = () => {
+    if (onDismissCatchUpBrief) {
+      onDismissCatchUpBrief();
+    } else {
+      setLocalCatchUpBrief(null);
     }
   };
 
@@ -432,9 +630,282 @@ export function ProjectHubOverviewTab({
     { key: "artifacts", label: gt("Artifacts"), value: activeArtifactCount },
   ];
 
+  const catchUpBriefHasItems =
+    activeCatchUpBrief !== null &&
+    (activeCatchUpBrief.completedTasksTotal > 0 ||
+      activeCatchUpBrief.blockedOrFailedTasksTotal > 0 ||
+      activeCatchUpBrief.unreadOutboxTotal > 0 ||
+      activeCatchUpBrief.recentDecisionsAndReviewsTotal > 0);
+  const currentQuietHoursSummary = formatQuietHoursWindow({
+    enabled: quietHoursEnabled,
+    startHour: quietStartHour,
+    endHour: quietEndHour,
+    ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
+  });
+
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className="mx-auto flex w-full max-w-6xl flex-col gap-6 p-6">
+        {activeCatchUpBrief !== null ? (
+          <section
+            aria-label={gt("Catch-Up Brief")}
+            data-overview-section="catch-up-brief"
+            className="flex flex-col gap-4 rounded-lg border border-border bg-card p-4"
+          >
+            <div className="flex flex-wrap items-start justify-between gap-3">
+              <div className="flex min-w-0 flex-col gap-1">
+                <div className="flex flex-wrap items-center gap-2">
+                  <ClockIcon className="size-4 text-primary" />
+                  <h2 className="text-sm font-semibold text-foreground">
+                    <T>Catch-Up Brief</T>
+                  </h2>
+                  {suppression.paused ? (
+                    <Badge variant="info" size="sm">
+                      {activeCatchUpBrief.triggeredBy === "quiet_hours" ? (
+                        <T>Quiet hours paused for this session</T>
+                      ) : activeCatchUpBrief.triggeredBy === "both" ? (
+                        <T>DND & quiet hours paused for this session</T>
+                      ) : (
+                        <T>DND paused for this session</T>
+                      )}
+                    </Badge>
+                  ) : suppression.suppressed ? (
+                    <Badge variant="warning" size="sm">
+                      {suppression.activeReason === "quiet_hours" ? (
+                        <T>Quiet hours re-enabled</T>
+                      ) : (
+                        <T>DND re-enabled</T>
+                      )}
+                    </Badge>
+                  ) : null}
+                </div>
+                <p className="text-xs text-muted-foreground">
+                  {suppression.paused && suppression.pausedUntil ? (
+                    <T>
+                      Activity since{" "}
+                      <Var>{formatHubTimestamp(activeCatchUpBrief.since, resolveMessage)}</Var> ·
+                      alerts active until{" "}
+                      <Var>{formatHubTimestamp(suppression.pausedUntil, resolveMessage)}</Var>.
+                    </T>
+                  ) : (
+                    <T>
+                      Activity since{" "}
+                      <Var>{formatHubTimestamp(activeCatchUpBrief.since, resolveMessage)}</Var>.
+                    </T>
+                  )}
+                </p>
+              </div>
+
+              <div className="flex shrink-0 flex-wrap items-center gap-1.5">
+                {suppression.paused && canUpdateConfig ? (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={savingAttention || config === null}
+                    onClick={() => void handleResumeSuppression()}
+                  >
+                    <BellOffIcon />
+                    {suppression.pausedReason === "quiet_hours" ? (
+                      <T>Re-enable Quiet Hours</T>
+                    ) : (
+                      <T>Re-enable DND</T>
+                    )}
+                  </Button>
+                ) : null}
+                <Button
+                  size="xs"
+                  variant="ghost"
+                  onClick={handleDismissCatchUpBrief}
+                  aria-label={gt("Dismiss catch-up brief")}
+                >
+                  <XIcon />
+                  <T>Dismiss</T>
+                </Button>
+              </div>
+            </div>
+
+            {!catchUpBriefHasItems ? (
+              <p className="rounded-md border border-border/60 bg-background px-3 py-2.5 text-xs text-muted-foreground">
+                <T>All quiet since your last visit. No new task, outbox, or board updates.</T>
+              </p>
+            ) : (
+              <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+                {activeCatchUpBrief.completedTasksTotal > 0 ? (
+                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <CheckCircle2Icon className="size-3.5 text-muted-foreground" />
+                        <T>Completed Tasks</T>
+                      </span>
+                      <Badge variant="success" size="sm">
+                        {activeCatchUpBrief.completedTasksTotal}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {activeCatchUpBrief.completedTasks.map((task) => (
+                        <div key={task.id} className="flex flex-col gap-0.5 text-xs">
+                          <span className="font-medium text-foreground">
+                            #{task.seq} {task.title}
+                          </span>
+                          {task.resultSummary ? (
+                            <span className="line-clamp-2 text-muted-foreground">
+                              {task.resultSummary}
+                            </span>
+                          ) : null}
+                        </div>
+                      ))}
+                      {activeCatchUpBrief.completedTasksTotal >
+                      activeCatchUpBrief.completedTasks.length ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            +
+                            <Var>
+                              {activeCatchUpBrief.completedTasksTotal -
+                                activeCatchUpBrief.completedTasks.length}
+                            </Var>{" "}
+                            more completed
+                          </T>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {activeCatchUpBrief.blockedOrFailedTasksTotal > 0 ? (
+                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <AlertTriangleIcon className="size-3.5 text-destructive-foreground" />
+                        <T>Blocked & Failed Tasks</T>
+                      </span>
+                      <Badge variant="destructive" size="sm">
+                        {activeCatchUpBrief.blockedOrFailedTasksTotal}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {activeCatchUpBrief.blockedOrFailedTasks.map((task) => (
+                        <div key={task.id} className="flex flex-col gap-0.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">
+                              #{task.seq} {task.title}
+                            </span>
+                            <Badge
+                              variant={task.status === "failed" ? "destructive" : "warning"}
+                              size="sm"
+                            >
+                              {task.status}
+                            </Badge>
+                          </div>
+                          {task.resultSummary ? (
+                            <span className="line-clamp-2 text-muted-foreground">
+                              {task.resultSummary}
+                            </span>
+                          ) : null}
+                        </div>
+                      ))}
+                      {activeCatchUpBrief.blockedOrFailedTasksTotal >
+                      activeCatchUpBrief.blockedOrFailedTasks.length ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            +
+                            <Var>
+                              {activeCatchUpBrief.blockedOrFailedTasksTotal -
+                                activeCatchUpBrief.blockedOrFailedTasks.length}
+                            </Var>{" "}
+                            more needing attention
+                          </T>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {activeCatchUpBrief.unreadOutboxTotal > 0 ? (
+                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <BellIcon className="size-3.5 text-muted-foreground" />
+                        <T>Unread Outbox & Digests</T>
+                      </span>
+                      <Badge variant="warning" size="sm">
+                        {activeCatchUpBrief.unreadOutboxTotal}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {activeCatchUpBrief.unreadOutbox.map((item) => (
+                        <div key={item.id} className="flex flex-col gap-0.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant={outboxLevelBadgeVariant(item.level)} size="sm">
+                              {item.level}
+                            </Badge>
+                            <span className="font-medium text-foreground">{item.title}</span>
+                          </div>
+                          {item.body ? (
+                            <span className="line-clamp-2 text-muted-foreground">{item.body}</span>
+                          ) : null}
+                        </div>
+                      ))}
+                      {activeCatchUpBrief.unreadOutboxTotal >
+                      activeCatchUpBrief.unreadOutbox.length ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            +
+                            <Var>
+                              {activeCatchUpBrief.unreadOutboxTotal -
+                                activeCatchUpBrief.unreadOutbox.length}
+                            </Var>{" "}
+                            more unread alerts
+                          </T>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {activeCatchUpBrief.recentDecisionsAndReviewsTotal > 0 ? (
+                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <MessageSquareIcon className="size-3.5 text-muted-foreground" />
+                        <T>Recent Decisions & Reviews</T>
+                      </span>
+                      <Badge variant="secondary" size="sm">
+                        {activeCatchUpBrief.recentDecisionsAndReviewsTotal}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {activeCatchUpBrief.recentDecisionsAndReviews.map((post) => (
+                        <div key={post.id} className="flex flex-col gap-0.5 text-xs">
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <Badge variant="outline" size="sm">
+                              {post.kind}
+                            </Badge>
+                            <span className="font-medium text-foreground">{post.authorLabel}</span>
+                          </div>
+                          <span className="line-clamp-2 text-muted-foreground">{post.body}</span>
+                        </div>
+                      ))}
+                      {activeCatchUpBrief.recentDecisionsAndReviewsTotal >
+                      activeCatchUpBrief.recentDecisionsAndReviews.length ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            +
+                            <Var>
+                              {activeCatchUpBrief.recentDecisionsAndReviewsTotal -
+                                activeCatchUpBrief.recentDecisionsAndReviews.length}
+                            </Var>{" "}
+                            more posts
+                          </T>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+              </div>
+            )}
+          </section>
+        ) : null}
+
         <section
           aria-label={gt("Project metrics")}
           className="grid grid-cols-2 gap-3 sm:grid-cols-3 lg:grid-cols-6"
@@ -463,27 +934,6 @@ export function ProjectHubOverviewTab({
               </p>
             </div>
             <div className="flex flex-wrap items-center gap-2">
-              <div className="min-w-36 shrink-0">
-                <Select
-                  value={serverAttentionMode}
-                  onValueChange={(value) => {
-                    if (value !== null) {
-                      void handleAttentionModeChange(value as ProjectHubAttentionMode);
-                    }
-                  }}
-                >
-                  <SelectTrigger size="sm" aria-label={gt("Attention policy")}>
-                    <SelectValue />
-                  </SelectTrigger>
-                  <SelectPopup>
-                    {ATTENTION_MODES.map((mode) => (
-                      <SelectItem key={mode.value} value={mode.value}>
-                        {resolveMessage(mode.label)}
-                      </SelectItem>
-                    ))}
-                  </SelectPopup>
-                </Select>
-              </div>
               <Button
                 size="sm"
                 variant="outline"
@@ -562,6 +1012,238 @@ export function ProjectHubOverviewTab({
               />
             </div>
           ) : null}
+        </section>
+
+        <section
+          aria-label={gt("Politeness & Quiet Hours")}
+          data-overview-section="politeness-dnd"
+          className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2">
+            <div className="flex flex-wrap items-center gap-2">
+              {suppression.suppressed ? (
+                <BellOffIcon className="size-4 text-muted-foreground" />
+              ) : (
+                <MoonIcon className="size-4 text-muted-foreground" />
+              )}
+              <h2 className="text-sm font-semibold text-foreground">
+                <T>Politeness & Quiet Hours</T>
+              </h2>
+              {suppression.suppressed ? (
+                <Badge variant="warning" size="sm">
+                  {suppression.activeReason === "quiet_hours" ? (
+                    <T>Quiet hours active</T>
+                  ) : (
+                    <T>DND active</T>
+                  )}
+                </Badge>
+              ) : suppression.paused ? (
+                <Badge variant="info" size="sm">
+                  <T>Paused for session</T>
+                </Badge>
+              ) : (
+                <Badge variant="success" size="sm">
+                  <T>Delivering alerts</T>
+                </Badge>
+              )}
+            </div>
+            {suppression.paused && canUpdateConfig ? (
+              <Button
+                size="xs"
+                variant="outline"
+                disabled={savingAttention || config === null}
+                onClick={() => void handleResumeSuppression()}
+              >
+                <BellOffIcon />
+                {suppression.pausedReason === "quiet_hours" ? (
+                  <T>Re-enable Quiet Hours</T>
+                ) : (
+                  <T>Re-enable DND</T>
+                )}
+              </Button>
+            ) : null}
+          </div>
+
+          <div className="grid grid-cols-1 gap-3 md:grid-cols-2">
+            <div className="flex flex-col justify-between gap-2 rounded-md border border-border/70 bg-background p-3">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  <T>Politeness level</T>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  <T>Controls digest cadence and proactive notifications.</T>
+                </span>
+              </div>
+              <ToggleGroup
+                value={[serverAttentionMode]}
+                onValueChange={(next) => {
+                  const picked = next[0];
+                  if (picked === "quiet" || picked === "balanced" || picked === "active") {
+                    void handleAttentionModeChange(picked);
+                  }
+                }}
+                aria-label={gt("Politeness level")}
+              >
+                {ATTENTION_MODES.map((mode) => (
+                  <Toggle
+                    key={mode.value}
+                    value={mode.value}
+                    disabled={savingAttention || config === null || !canUpdateConfig}
+                  >
+                    {resolveMessage(mode.label)}
+                  </Toggle>
+                ))}
+              </ToggleGroup>
+            </div>
+
+            <div className="flex items-center justify-between gap-3 rounded-md border border-border/70 bg-background p-3">
+              <div className="flex min-w-0 flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  <T>Do Not Disturb</T>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {suppression.paused && suppression.pausedUntil ? (
+                    <T>
+                      Paused until{" "}
+                      <Var>{formatHubTimestamp(suppression.pausedUntil, resolveMessage)}</Var> for
+                      this session.
+                    </T>
+                  ) : (
+                    <T>
+                      Defer non-urgent alerts; auto-pauses with a catch-up brief when you visit.
+                    </T>
+                  )}
+                </span>
+              </div>
+              <Switch
+                checked={suppression.manualDndEnabled}
+                disabled={savingAttention || config === null || !canUpdateConfig}
+                aria-label={gt("Do Not Disturb")}
+                onCheckedChange={(checked) => void handleDndToggle(Boolean(checked))}
+              />
+            </div>
+          </div>
+
+          <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background p-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <div className="flex flex-wrap items-center gap-2">
+                  <span className="text-xs font-medium text-foreground">
+                    <T>Quiet hours</T>
+                  </span>
+                  {quietHoursEnabled ? (
+                    <Badge variant="outline" size="sm">
+                      {currentQuietHoursSummary}
+                    </Badge>
+                  ) : null}
+                </div>
+                <span className="text-xs text-muted-foreground">
+                  <T>
+                    Defer non-urgent alerts outside working hours and summarize on your next visit.
+                  </T>
+                </span>
+              </div>
+              <Switch
+                checked={quietHoursEnabled}
+                disabled={savingAttention || config === null || !canUpdateConfig}
+                aria-label={gt("Enable quiet hours")}
+                onCheckedChange={(checked) => void handleQuietHoursToggle(Boolean(checked))}
+              />
+            </div>
+
+            {quietHoursEnabled ? (
+              <div className="flex flex-col gap-2 pt-1">
+                <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">
+                      <T>Start hour</T>
+                    </span>
+                    <Select
+                      value={String(quietStartHour)}
+                      onValueChange={(value) => {
+                        if (value !== null) setQuietStartHour(Number.parseInt(value, 10));
+                      }}
+                      disabled={savingAttention || config === null || !canUpdateConfig}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt("Quiet hours start")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {QUIET_HOURS_OPTIONS.map((hour) => (
+                          <SelectItem key={hour} value={String(hour)}>
+                            {formatHourLabel(hour)}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">
+                      <T>End hour</T>
+                    </span>
+                    <Select
+                      value={String(quietEndHour)}
+                      onValueChange={(value) => {
+                        if (value !== null) setQuietEndHour(Number.parseInt(value, 10));
+                      }}
+                      disabled={savingAttention || config === null || !canUpdateConfig}
+                    >
+                      <SelectTrigger size="sm" aria-label={gt("Quiet hours end")}>
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectPopup>
+                        {QUIET_HOURS_OPTIONS.map((hour) => (
+                          <SelectItem key={hour} value={String(hour)}>
+                            {formatHourLabel(hour)}
+                          </SelectItem>
+                        ))}
+                      </SelectPopup>
+                    </Select>
+                  </div>
+                  <div className="flex flex-col gap-1">
+                    <span className="text-xs text-muted-foreground">
+                      <T>Timezone (optional)</T>
+                    </span>
+                    <Input
+                      size="sm"
+                      value={quietTimezoneDraft}
+                      disabled={savingAttention || config === null || !canUpdateConfig}
+                      onChange={(event) => setQuietTimezoneDraft(event.target.value)}
+                      placeholder={gt("Server local")}
+                      aria-label={gt("Quiet hours timezone")}
+                    />
+                  </div>
+                </div>
+                {!quietHoursRangeValid ? (
+                  <p className="text-xs text-destructive-foreground">
+                    <T>Start and end hours must be different when quiet hours are enabled.</T>
+                  </p>
+                ) : null}
+                {!timezoneValid ? (
+                  <p className="text-xs text-destructive-foreground">
+                    <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                  </p>
+                ) : null}
+                {quietHoursDirty ? (
+                  <div className="flex justify-end">
+                    <Button
+                      size="xs"
+                      disabled={
+                        savingAttention ||
+                        !quietHoursRangeValid ||
+                        !timezoneValid ||
+                        config === null ||
+                        !canUpdateConfig
+                      }
+                      onClick={() => void handleSaveQuietHours()}
+                    >
+                      {savingAttention ? <T>Saving...</T> : <T>Save quiet hours</T>}
+                    </Button>
+                  </div>
+                ) : null}
+              </div>
+            ) : null}
+          </div>
         </section>
 
         <section className="flex flex-col gap-3 rounded-lg border border-border bg-card p-4">

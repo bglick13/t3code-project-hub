@@ -280,7 +280,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -291,6 +291,7 @@ it.effect(
           expect(migrations[7]?.name).toBe("008_BootstrapReceiptOwnership");
           expect(migrations[8]?.name).toBe("009_CircuitBreakerMaxWakesPerHour");
           expect(migrations[9]?.name).toBe("010_ReviewConvergencePolicy");
+          expect(migrations[10]?.name).toBe("011_UserVisitTracking");
 
           const receiptColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_bootstrap_receipts)
@@ -575,7 +576,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");

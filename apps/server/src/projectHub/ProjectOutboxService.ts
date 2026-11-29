@@ -1,6 +1,8 @@
 import {
+  computeQuietHoursEndIso,
+  evaluateAttentionSuppression,
+  isWithinQuietHours,
   MAX_ATTENTION_WINDOW_MINUTES,
-  type ProjectHubQuietHours,
   type ProjectId,
   type ProjectOutboxLevel,
   type ProjectOutboxMessage,
@@ -8,10 +10,8 @@ import {
   type RunId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
-import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 
@@ -26,9 +26,8 @@ import {
   parseIsoEpochMs,
 } from "./projectHubUtils.ts";
 
-const QUIET_HOURS_STEP_MS = 15 * 60_000;
-// 50 hours covers extreme DST spring-forward schedules (e.g., 03->02 skips an entire 02:xx day, spanning 46 hours).
-const QUIET_HOURS_MAX_STEPS = 50 * 4;
+export { computeQuietHoursEndIso, isWithinQuietHours };
+
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
 const clampAttentionMinutes = (value: number | undefined, fallback: number): number => {
@@ -74,54 +73,6 @@ const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   readAt: row.read_at,
 });
 
-function resolveHourInTimezone(epochMs: number, timezone?: string): number {
-  const instant = DateTime.makeUnsafe(epochMs);
-  if (timezone !== undefined && timezone.trim().length > 0) {
-    const zone = DateTime.zoneFromString(timezone.trim());
-    if (Option.isSome(zone)) {
-      return DateTime.getPart(DateTime.setZone(instant, zone.value), "hour");
-    }
-  }
-  return DateTime.getPart(DateTime.setZone(instant, DateTime.zoneMakeLocal()), "hour");
-}
-
-export function isWithinQuietHours(
-  epochMs: number,
-  quietHours: ProjectHubQuietHours | null | undefined,
-): boolean {
-  if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
-    return false;
-  }
-  const { startHour, endHour, timezone } = quietHours;
-  if (startHour === endHour) {
-    return false;
-  }
-  const hour = resolveHourInTimezone(epochMs, timezone);
-  if (startHour < endHour) {
-    return hour >= startHour && hour < endHour;
-  }
-  return hour >= startHour || hour < endHour;
-}
-
-export function computeQuietHoursEndIso(
-  epochMs: number,
-  quietHours: ProjectHubQuietHours | null | undefined,
-): string | null {
-  if (!isWithinQuietHours(epochMs, quietHours)) {
-    return null;
-  }
-  // Stepping by 15 minutes covers half/quarter-hour UTC offsets and DST transitions without calendar drift.
-  const firstStep =
-    Math.floor(epochMs / QUIET_HOURS_STEP_MS) * QUIET_HOURS_STEP_MS + QUIET_HOURS_STEP_MS;
-  for (let step = 0; step < QUIET_HOURS_MAX_STEPS; step += 1) {
-    const candidateMs = firstStep + step * QUIET_HOURS_STEP_MS;
-    if (!isWithinQuietHours(candidateMs, quietHours)) {
-      return isoFromEpochMs(candidateMs);
-    }
-  }
-  return null;
-}
-
 const formatDigestSummaryBody = (items: ReadonlyArray<OutboxRow>): string =>
   items
     .map((item) => {
@@ -153,6 +104,7 @@ export class ProjectOutboxService extends Context.Service<
     }) => Effect.Effect<ProjectOutboxMessage, ProjectHubStorageError>;
     readonly flushPendingDigests: (
       nowIso?: string | undefined,
+      projectId?: ProjectId | undefined,
     ) => Effect.Effect<OutboxFlushResult, ProjectHubStorageError>;
     readonly list: (
       projectId: ProjectId,
@@ -200,7 +152,12 @@ const make = Effect.gen(function* () {
 
         const now = input.nowIso ?? (yield* nowIso);
         const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
-        const inQuietHours = isWithinQuietHours(nowMs, policy.quietHours);
+        const suppression = evaluateAttentionSuppression(nowMs, policy);
+        const suppressedByPolicy = suppression.suppressed;
+        const quietHoursDeliverAfter =
+          suppressedByPolicy && !suppression.manualDndEnabled
+            ? computeQuietHoursEndIso(nowMs, policy.quietHours)
+            : null;
         const id = yield* nextUuid();
         const sourceRunId = input.sourceRunId ?? null;
         const relatedTaskId = input.relatedTaskId ?? null;
@@ -241,12 +198,10 @@ const make = Effect.gen(function* () {
                 deliveredAt = now;
               } else if (input.level === "digest") {
                 status = "pending";
-                deliverAfter = inQuietHours
-                  ? computeQuietHoursEndIso(nowMs, policy.quietHours)
-                  : null;
-              } else if (inQuietHours) {
+                deliverAfter = quietHoursDeliverAfter;
+              } else if (suppressedByPolicy) {
                 status = "pending";
-                deliverAfter = computeQuietHoursEndIso(nowMs, policy.quietHours);
+                deliverAfter = quietHoursDeliverAfter;
               } else {
                 status = "delivered";
                 deliveredAt = now;
@@ -323,20 +278,24 @@ const make = Effect.gen(function* () {
 
   const flushPendingDigests: ProjectOutboxService["Service"]["flushPendingDigests"] = Effect.fn(
     "ProjectOutboxService.flushPendingDigests",
-  )(function* (overrideNowIso) {
+  )(function* (overrideNowIso, filterProjectId) {
     const { result, changedProjectIds } = yield* writeMutex.withPermits(1)(
       Effect.gen(function* () {
         const currentIso = overrideNowIso ?? (yield* nowIso);
         const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
 
-        const projectRows = yield* db.sql<{ readonly project_id: string }>`
-          SELECT DISTINCT project_id FROM hub_outbox_messages
-          WHERE status = 'pending'
-        `.pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "outbox.flush.projects", cause }),
-          ),
-        );
+        const projectRows =
+          filterProjectId !== undefined
+            ? [{ project_id: filterProjectId }]
+            : yield* db.sql<{ readonly project_id: string }>`
+                SELECT DISTINCT project_id FROM hub_outbox_messages
+                WHERE status = 'pending'
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "outbox.flush.projects", cause }),
+                ),
+              );
 
         const deliveredMessages: Array<ProjectOutboxMessage> = [];
         const changedProjects: Array<ProjectId> = [];
@@ -350,7 +309,7 @@ const make = Effect.gen(function* () {
           if (config !== null && !config.enabled) continue;
           const policy =
             config?.attentionPolicy ?? ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
-          if (isWithinQuietHours(nowMs, policy.quietHours)) continue;
+          if (evaluateAttentionSuppression(nowMs, policy).suppressed) continue;
 
           const intervalMs =
             clampAttentionMinutes(

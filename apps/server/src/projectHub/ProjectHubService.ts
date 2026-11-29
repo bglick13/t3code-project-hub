@@ -1,6 +1,7 @@
 import {
   CommandId,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
+  DEFAULT_CATCHUP_WINDOW_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
@@ -20,9 +21,11 @@ import {
   type ProjectBoardTask,
   type ProjectBoardTaskStatus,
   type ProjectDreamRun,
+  type ProjectHubAcknowledgeVisitResult,
   type ProjectHubBootstrapArtifactInput,
   type ProjectHubBootstrapResult,
   type ProjectHubBootstrapTaskInput,
+  type ProjectHubCatchUpBrief,
   type ProjectHubConfig,
   type ProjectHubCrossProjectMessageResult,
   type ProjectHubDirectoryEntry,
@@ -43,6 +46,7 @@ import {
   type ProjectMemorySearchHit,
   type ProjectOutboxLevel,
   type ProjectOutboxMessage,
+  type ProjectOutboxStatus,
   type ProviderInteractionMode,
   type RunId,
   type RuntimeMode,
@@ -91,13 +95,23 @@ import { listActiveProjectPeers } from "./projectHubPeers.ts";
 import {
   decodeJson,
   encodeJson,
+  isoFromEpochMs,
   makeSha256Hasher,
   makeUuidGenerator,
   nowEpochMs,
   nowIso,
+  parseIsoEpochMs,
 } from "./projectHubUtils.ts";
 
 const CROSS_PROJECT_CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
+const CATCHUP_SECTION_LIMIT = 8;
+const CATCHUP_PREVIEW_MAX_CHARS = 240;
+
+const truncateCatchUpPreview = (raw: string): string => {
+  const trimmed = raw.trim();
+  if (trimmed.length <= CATCHUP_PREVIEW_MAX_CHARS) return trimmed;
+  return `${trimmed.slice(0, CATCHUP_PREVIEW_MAX_CHARS - 1).trimEnd()}…`;
+};
 
 const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
 const isProjectHubCrossProjectDeniedError = Schema.is(ProjectHubCrossProjectDeniedError);
@@ -173,6 +187,12 @@ export class ProjectHubService extends Context.Service<
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
+    }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
+    readonly acknowledgeUserVisit: (input: {
+      readonly projectId: ProjectId;
+    }) => Effect.Effect<ProjectHubAcknowledgeVisitResult, ProjectHubDomainError>;
+    readonly resumeAttentionSuppression: (input: {
+      readonly projectId: ProjectId;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly listHubs: (options?: {
       readonly environmentId?: EnvironmentId | undefined;
@@ -606,6 +626,243 @@ const make = Effect.gen(function* () {
     }
     return updated;
   });
+
+  const buildCatchUpBrief = Effect.fn("ProjectHubService.buildCatchUpBrief")(function* (input: {
+    readonly projectId: ProjectId;
+    readonly sinceIso: string;
+    readonly generatedAt: string;
+    readonly triggeredBy: ProjectHubCatchUpBrief["triggeredBy"];
+    readonly pausedUntil: string;
+  }) {
+    interface CatchUpTaskRow {
+      readonly id: string;
+      readonly seq: number;
+      readonly title: string;
+      readonly status: ProjectBoardTaskStatus;
+      readonly result_summary: string | null;
+      readonly linked_pr_url: string | null;
+      readonly activity_at: string;
+    }
+    interface CatchUpOutboxRow {
+      readonly id: string;
+      readonly level: ProjectOutboxLevel;
+      readonly title: string;
+      readonly body: string;
+      readonly status: ProjectOutboxStatus;
+      readonly created_at: string;
+    }
+    interface CatchUpPostRow {
+      readonly id: string;
+      readonly kind: ProjectBoardPostKind;
+      readonly author_label: string;
+      readonly body: string;
+      readonly task_id: string | null;
+      readonly created_at: string;
+    }
+    interface CountRow {
+      readonly count: number;
+    }
+
+    const [
+      completedRows,
+      completedCountRows,
+      blockedOrFailedRows,
+      blockedOrFailedCountRows,
+      outboxRows,
+      outboxCountRows,
+      postRows,
+      postCountRows,
+    ] = yield* Effect.all([
+      db.sql<CatchUpTaskRow>`
+        SELECT
+          id,
+          seq,
+          title,
+          status,
+          result_summary,
+          linked_pr_url,
+          COALESCE(completed_at, updated_at) AS activity_at
+        FROM hub_tasks
+        WHERE project_id = ${input.projectId}
+          AND status = 'completed'
+          AND COALESCE(completed_at, updated_at) >= ${input.sinceIso}
+        ORDER BY COALESCE(completed_at, updated_at) DESC, seq DESC
+        LIMIT ${CATCHUP_SECTION_LIMIT}
+      `,
+      db.sql<CountRow>`
+        SELECT COUNT(*) AS count
+        FROM hub_tasks
+        WHERE project_id = ${input.projectId}
+          AND status = 'completed'
+          AND COALESCE(completed_at, updated_at) >= ${input.sinceIso}
+      `,
+      db.sql<CatchUpTaskRow>`
+        SELECT
+          id,
+          seq,
+          title,
+          status,
+          result_summary,
+          linked_pr_url,
+          updated_at AS activity_at
+        FROM hub_tasks
+        WHERE project_id = ${input.projectId}
+          AND (
+            status = 'blocked'
+            OR (status = 'failed' AND updated_at >= ${input.sinceIso})
+          )
+        ORDER BY CASE status WHEN 'blocked' THEN 0 ELSE 1 END ASC, updated_at DESC, seq DESC
+        LIMIT ${CATCHUP_SECTION_LIMIT}
+      `,
+      db.sql<CountRow>`
+        SELECT COUNT(*) AS count
+        FROM hub_tasks
+        WHERE project_id = ${input.projectId}
+          AND (
+            status = 'blocked'
+            OR (status = 'failed' AND updated_at >= ${input.sinceIso})
+          )
+      `,
+      db.sql<CatchUpOutboxRow>`
+        SELECT id, level, title, body, status, created_at
+        FROM hub_outbox_messages
+        WHERE project_id = ${input.projectId}
+          AND status IN ('delivered', 'pending')
+          AND level != 'silent'
+        ORDER BY
+          CASE level WHEN 'urgent' THEN 0 WHEN 'attention' THEN 1 ELSE 2 END ASC,
+          created_at DESC,
+          rowid DESC
+        LIMIT ${CATCHUP_SECTION_LIMIT}
+      `,
+      db.sql<CountRow>`
+        SELECT COUNT(*) AS count
+        FROM hub_outbox_messages
+        WHERE project_id = ${input.projectId}
+          AND status IN ('delivered', 'pending')
+          AND level != 'silent'
+      `,
+      db.sql<CatchUpPostRow>`
+        SELECT id, kind, author_label, body, task_id, created_at
+        FROM hub_posts
+        WHERE project_id = ${input.projectId}
+          AND kind IN ('decision', 'review')
+          AND created_at >= ${input.sinceIso}
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ${CATCHUP_SECTION_LIMIT}
+      `,
+      db.sql<CountRow>`
+        SELECT COUNT(*) AS count
+        FROM hub_posts
+        WHERE project_id = ${input.projectId}
+          AND kind IN ('decision', 'review')
+          AND created_at >= ${input.sinceIso}
+      `,
+    ]).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "hub.buildCatchUpBrief", cause }),
+      ),
+    );
+
+    return {
+      since: input.sinceIso,
+      generatedAt: input.generatedAt,
+      triggeredBy: input.triggeredBy,
+      pausedUntil: input.pausedUntil,
+      completedTasks: completedRows.map((row) => ({
+        id: row.id,
+        seq: Number(row.seq),
+        title: row.title,
+        status: row.status,
+        resultSummary:
+          row.result_summary !== null && row.result_summary.trim().length > 0
+            ? truncateCatchUpPreview(row.result_summary)
+            : null,
+        linkedPrUrl: row.linked_pr_url,
+        updatedAt: row.activity_at,
+      })),
+      completedTasksTotal: Number(completedCountRows[0]?.count ?? 0),
+      blockedOrFailedTasks: blockedOrFailedRows.map((row) => ({
+        id: row.id,
+        seq: Number(row.seq),
+        title: row.title,
+        status: row.status,
+        resultSummary:
+          row.result_summary !== null && row.result_summary.trim().length > 0
+            ? truncateCatchUpPreview(row.result_summary)
+            : null,
+        linkedPrUrl: row.linked_pr_url,
+        updatedAt: row.activity_at,
+      })),
+      blockedOrFailedTasksTotal: Number(blockedOrFailedCountRows[0]?.count ?? 0),
+      unreadOutbox: outboxRows.map((row) => ({
+        id: row.id,
+        level: row.level,
+        title: row.title,
+        body: truncateCatchUpPreview(row.body),
+        status: row.status,
+        createdAt: row.created_at,
+      })),
+      unreadOutboxTotal: Number(outboxCountRows[0]?.count ?? 0),
+      recentDecisionsAndReviews: postRows.map((row) => ({
+        id: row.id,
+        kind: row.kind,
+        authorLabel: row.author_label,
+        body: truncateCatchUpPreview(row.body),
+        taskId: row.task_id,
+        createdAt: row.created_at,
+      })),
+      recentDecisionsAndReviewsTotal: Number(postCountRows[0]?.count ?? 0),
+    } satisfies ProjectHubCatchUpBrief;
+  });
+
+  const acknowledgeUserVisit: ProjectHubService["Service"]["acknowledgeUserVisit"] = Effect.fn(
+    "ProjectHubService.acknowledgeUserVisit",
+  )(function* (input) {
+    const visit = yield* configService.recordUserVisitAndPause(input.projectId);
+    if (!visit.wasSuppressed || visit.triggeredBy === null || visit.pausedUntil === null) {
+      return {
+        wasSuppressed: false,
+        dndPaused: visit.pausedUntil !== null,
+        pausedUntil: visit.pausedUntil,
+        lastUserVisitAt: visit.lastUserVisitAt,
+        previousVisitAt: visit.previousVisitAt,
+        brief: null,
+        config: visit.config,
+      } satisfies ProjectHubAcknowledgeVisitResult;
+    }
+
+    yield* outbox.flushPendingDigests(visit.lastUserVisitAt, input.projectId);
+    const nowMs = parseIsoEpochMs(visit.lastUserVisitAt) ?? (yield* nowEpochMs);
+    const prevMs = visit.previousVisitAt !== null ? parseIsoEpochMs(visit.previousVisitAt) : null;
+    const sinceIso =
+      prevMs !== null && prevMs <= nowMs && visit.previousVisitAt !== null
+        ? visit.previousVisitAt
+        : isoFromEpochMs(nowMs - DEFAULT_CATCHUP_WINDOW_MS);
+
+    const brief = yield* buildCatchUpBrief({
+      projectId: input.projectId,
+      sinceIso,
+      generatedAt: visit.lastUserVisitAt,
+      triggeredBy: visit.triggeredBy,
+      pausedUntil: visit.pausedUntil,
+    });
+
+    return {
+      wasSuppressed: true,
+      dndPaused: true,
+      pausedUntil: visit.pausedUntil,
+      lastUserVisitAt: visit.lastUserVisitAt,
+      previousVisitAt: visit.previousVisitAt,
+      brief,
+      config: visit.config,
+    } satisfies ProjectHubAcknowledgeVisitResult;
+  });
+
+  const resumeAttentionSuppression: ProjectHubService["Service"]["resumeAttentionSuppression"] =
+    Effect.fn("ProjectHubService.resumeAttentionSuppression")(function* (input) {
+      return yield* configService.resumeAttentionSuppression(input.projectId);
+    });
 
   const assertLiveProject = Effect.fn("ProjectHubService.assertLiveProject")(function* (
     projectId: ProjectId,
@@ -2030,6 +2287,8 @@ const make = Effect.gen(function* () {
     getConfig: configService.get,
     enable,
     updateConfig,
+    acknowledgeUserVisit,
+    resumeAttentionSuppression,
     listHubs,
     bootstrapProject,
     sendCrossProjectMessage,
@@ -2169,6 +2428,8 @@ export const layerDisabled = Layer.succeed(
     }),
     enable: disabledFail,
     updateConfig: disabledFail,
+    acknowledgeUserVisit: disabledFail,
+    resumeAttentionSuppression: disabledFail,
     listHubs: Effect.fn("ProjectHubService.disabled.listHubs")(function* () {
       return yield* Effect.succeed([]);
     }),

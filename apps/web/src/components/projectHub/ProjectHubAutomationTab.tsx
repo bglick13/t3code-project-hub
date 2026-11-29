@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
+  evaluateAttentionSuppression,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
@@ -72,6 +73,7 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
   buildValidatedTimerSchedule,
+  DEFAULT_ATTENTION_POLICY,
   formatCircuitBreakerAutoResumeEta,
   formatCoordinatorModelLabel,
   formatHourLabel,
@@ -82,6 +84,7 @@ import {
   parseMaxWakesPerHourDraft,
   resolveDreamRevisionDiff,
   resolveInboxStatusCounts,
+  serializeAttentionPolicy,
   totalInboxCount,
   type MemoryDiffLine,
   type TimerScheduleValidationError,
@@ -142,17 +145,6 @@ const ATTENTION_MODES: ReadonlyArray<{
 
 const QUIET_HOURS_OPTIONS: ReadonlyArray<number> = Array.from({ length: 24 }, (_, hour) => hour);
 
-const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
-  mode: "balanced",
-  digestIntervalMinutes: 60,
-  dedupeWindowMinutes: 60,
-  quietHours: {
-    enabled: false,
-    startHour: 22,
-    endHour: 7,
-  },
-};
-
 const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
   enabled: false,
   modelSelection: null,
@@ -174,22 +166,6 @@ interface DreamDiffState {
   readonly loading: boolean;
   readonly error: string | null;
   readonly entries: ReadonlyArray<DreamRevisionDiffEntry>;
-}
-
-function serializeAttentionPolicy(policy: ProjectHubAttentionPolicy): string {
-  return JSON.stringify({
-    mode: policy.mode,
-    digestIntervalMinutes: policy.digestIntervalMinutes,
-    dedupeWindowMinutes: policy.dedupeWindowMinutes ?? 60,
-    quietHours: policy.quietHours
-      ? {
-          enabled: policy.quietHours.enabled,
-          startHour: policy.quietHours.startHour,
-          endHour: policy.quietHours.endHour,
-          timezone: policy.quietHours.timezone ?? "",
-        }
-      : { enabled: false, startHour: 22, endHour: 7, timezone: "" },
-  });
 }
 
 function serializeDreamConfig(dreamConfig: ProjectHubDreamConfig): string {
@@ -373,6 +349,7 @@ export function ProjectHubAutomationTab({
   const [dedupeWindowDraft, setDedupeWindowDraft] = useState(
     String(serverAttention.dedupeWindowMinutes ?? 60),
   );
+  const [dndEnabled, setDndEnabled] = useState(serverAttention.dndEnabled === true);
   const [quietHoursEnabled, setQuietHoursEnabled] = useState(
     serverAttention.quietHours?.enabled ?? false,
   );
@@ -382,17 +359,39 @@ export function ProjectHubAutomationTab({
     serverAttention.quietHours?.timezone ?? "",
   );
   const [savingAttention, setSavingAttention] = useState(false);
+  const [resumingSuppression, setResumingSuppression] = useState(false);
+  const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
 
   if (syncedAttentionKey !== serverAttentionKey) {
     setSyncedAttentionKey(serverAttentionKey);
     setAttentionMode(serverAttention.mode);
     setDigestIntervalDraft(String(serverAttention.digestIntervalMinutes));
     setDedupeWindowDraft(String(serverAttention.dedupeWindowMinutes ?? 60));
+    setDndEnabled(serverAttention.dndEnabled === true);
     setQuietHoursEnabled(serverAttention.quietHours?.enabled ?? false);
     setQuietStartHour(serverAttention.quietHours?.startHour ?? 22);
     setQuietEndHour(serverAttention.quietHours?.endHour ?? 7);
     setQuietTimezoneDraft(serverAttention.quietHours?.timezone ?? "");
   }
+
+  const attentionSuppression = evaluateAttentionSuppression(policyNowMs, serverAttention);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes paused DND status when dndPausedUntil elapses
+  useEffect(() => {
+    const pausedUntil = serverAttention.dndPausedUntil;
+    if (!pausedUntil) return;
+    const pausedMs = Date.parse(pausedUntil);
+    if (!Number.isFinite(pausedMs)) return;
+    const remainingMs = pausedMs - Date.now();
+    if (remainingMs > 2_147_483_647) return;
+    const timeoutId = window.setTimeout(
+      () => {
+        setPolicyNowMs(Date.now());
+      },
+      Math.max(0, remainingMs) + 50,
+    );
+    return () => window.clearTimeout(timeoutId);
+  }, [serverAttention.dndPausedUntil]);
 
   const serverDream = config?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
   const serverDreamKey = serializeDreamConfig(serverDream);
@@ -459,6 +458,11 @@ export function ProjectHubAutomationTab({
     timezoneValid &&
     quietHoursRangeValid;
 
+  const serverDndEnabled = serverAttention.dndEnabled === true;
+  const includeDndEnabled = dndEnabled || serverDndEnabled;
+  const clearPausedOnSave =
+    (dndEnabled && !serverDndEnabled) || (!dndEnabled && !quietHoursEnabled);
+
   const attentionDraftPolicy: ProjectHubAttentionPolicy | null =
     parsedDigestInterval !== null &&
     parsedDedupeWindow !== null &&
@@ -468,6 +472,14 @@ export function ProjectHubAutomationTab({
           mode: attentionMode,
           digestIntervalMinutes: parsedDigestInterval,
           dedupeWindowMinutes: parsedDedupeWindow,
+          ...(includeDndEnabled ? { dndEnabled } : {}),
+          ...(clearPausedOnSave
+            ? serverAttention.dndPausedUntil
+              ? { dndPausedUntil: null }
+              : {}
+            : serverAttention.dndPausedUntil
+              ? { dndPausedUntil: serverAttention.dndPausedUntil }
+              : {}),
           quietHours: {
             enabled: quietHoursEnabled,
             startHour: quietStartHour,
@@ -601,6 +613,37 @@ export function ProjectHubAutomationTab({
       toastManager.add({
         type: "error",
         title: gt("Failed to save circuit breaker limit"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleResumeSuppression = async () => {
+    if (!config || !canUpdateConfig) return;
+    setResumingSuppression(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        attentionPolicy: {
+          ...config.attentionPolicy,
+          dndPausedUntil: null,
+        },
+      },
+    });
+    setResumingSuppression(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title:
+          attentionSuppression.pausedReason === "quiet_hours"
+            ? gt("Quiet hours re-enabled")
+            : gt("Do Not Disturb re-enabled"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to re-enable suppression"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1036,11 +1079,40 @@ export function ProjectHubAutomationTab({
             className="flex flex-col justify-between gap-4 rounded-lg border border-border bg-card p-4"
           >
             <div className="flex flex-col gap-3">
-              <div className="flex items-center gap-2">
-                <BellIcon className="size-4 text-muted-foreground" />
-                <h2 className="text-sm font-semibold text-foreground">
-                  <T>Attention Policy</T>
-                </h2>
+              <div className="flex flex-wrap items-center justify-between gap-2">
+                <div className="flex items-center gap-2">
+                  <BellIcon className="size-4 text-muted-foreground" />
+                  <h2 className="text-sm font-semibold text-foreground">
+                    <T>Attention Policy</T>
+                  </h2>
+                </div>
+                {attentionSuppression.paused ? (
+                  <div className="flex items-center gap-1.5">
+                    <Badge variant="info" size="sm">
+                      <T>Paused for session</T>
+                    </Badge>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={resumingSuppression || !canUpdateConfig || config === null}
+                      onClick={() => void handleResumeSuppression()}
+                    >
+                      {attentionSuppression.pausedReason === "quiet_hours" ? (
+                        <T>Re-enable Quiet Hours</T>
+                      ) : (
+                        <T>Re-enable DND</T>
+                      )}
+                    </Button>
+                  </div>
+                ) : attentionSuppression.suppressed ? (
+                  <Badge variant="warning" size="sm">
+                    {attentionSuppression.activeReason === "quiet_hours" ? (
+                      <T>Quiet hours active</T>
+                    ) : (
+                      <T>DND active</T>
+                    )}
+                  </Badge>
+                ) : null}
               </div>
 
               <div className="flex flex-col gap-1.5">
@@ -1118,6 +1190,33 @@ export function ProjectHubAutomationTab({
                     aria-label={gt("Dedupe window minutes")}
                   />
                 </div>
+              </div>
+
+              <div className="flex items-center justify-between gap-2 rounded-md border border-border/70 bg-background p-3">
+                <div className="flex flex-col gap-0.5">
+                  <span className="text-xs font-medium text-foreground">
+                    <T>Do Not Disturb</T>
+                  </span>
+                  <span className="text-xs text-muted-foreground">
+                    {attentionSuppression.paused && attentionSuppression.pausedUntil ? (
+                      <T>
+                        Paused for this session until{" "}
+                        <Var>
+                          {formatHubTimestamp(attentionSuppression.pausedUntil, resolveMessage)}
+                        </Var>
+                        .
+                      </T>
+                    ) : (
+                      <T>Defer non-urgent alerts until turned off or paused on visit.</T>
+                    )}
+                  </span>
+                </div>
+                <Switch
+                  checked={dndEnabled}
+                  disabled={!canUpdateConfig || config === null}
+                  onCheckedChange={(checked) => setDndEnabled(Boolean(checked))}
+                  aria-label={gt("Do Not Disturb")}
+                />
               </div>
 
               <div className="flex flex-col gap-2.5 rounded-md border border-border/70 bg-background p-3">

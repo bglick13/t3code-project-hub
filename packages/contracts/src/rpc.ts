@@ -42,6 +42,8 @@ import {
   ProjectHubResetCircuitBreakerInput,
   ProjectHubResetCircuitBreakerResult,
   ProjectHubRotateCoordinatorInput,
+  ProjectHubAcknowledgeVisitInput,
+  ProjectHubAcknowledgeVisitResult,
   ProjectHubRotateCoordinatorResult,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
@@ -710,6 +712,7 @@ export const WS_METHODS = {
   projectHubSummariesSubscribe: "projectHub.summariesSubscribe",
   projectHubEnable: "projectHub.enable",
   projectHubUpdateConfig: "projectHub.updateConfig",
+  projectHubAcknowledgeVisit: "projectHub.acknowledgeVisit",
   projectHubWake: "projectHub.wake",
   projectHubResetCircuitBreaker: "projectHub.resetCircuitBreaker",
   projectHubRotateCoordinator: "projectHub.rotateCoordinator",
@@ -2513,6 +2516,12 @@ const WsProjectHubUpdateConfigRpc = Rpc.make(WS_METHODS.projectHubUpdateConfig, 
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubAcknowledgeVisitRpc = Rpc.make(WS_METHODS.projectHubAcknowledgeVisit, {
+  payload: ProjectHubAcknowledgeVisitInput,
+  success: ProjectHubAcknowledgeVisitResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubWakeRpc = Rpc.make(WS_METHODS.projectHubWake, {
   payload: ProjectHubWakeInput,
   success: ProjectInboxEvent,
@@ -3033,6 +3042,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubSummariesSubscribeRpc,
   WsProjectHubEnableRpc,
   WsProjectHubUpdateConfigRpc,
+  WsProjectHubAcknowledgeVisitRpc,
   WsProjectHubWakeRpc,
   WsProjectHubResetCircuitBreakerRpc,
   WsProjectHubRotateCoordinatorRpc,

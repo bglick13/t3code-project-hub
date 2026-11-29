@@ -1,4 +1,6 @@
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
+import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 import {
@@ -20,6 +22,13 @@ export const DEFAULT_PROJECT_BOARD_LEASE_MS = 25 * 60_000;
 export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 50;
 export const MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR = 5;
 export const MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR = 200;
+export const DEFAULT_CATCHUP_WINDOW_MS = 12 * 60 * 60 * 1000;
+
+const DEFAULT_DND_PAUSE_MS = 4 * 60 * 60 * 1000;
+
+const QUIET_HOURS_STEP_MS = 15 * 60_000;
+// 50 hours covers extreme DST spring-forward schedules (e.g., 03->02 skips an entire 02:xx day, spanning 46 hours).
+const QUIET_HOURS_MAX_STEPS = 50 * 4;
 
 export const ProjectHubMaxWakesPerHour = Schema.Int.check(
   Schema.isBetween({
@@ -69,13 +78,148 @@ export const ProjectHubQuietHours = Schema.Struct({
 });
 export type ProjectHubQuietHours = typeof ProjectHubQuietHours.Type;
 
+export const ProjectHubSuppressionReason = Schema.Literals(["dnd", "quiet_hours", "both"]);
+export type ProjectHubSuppressionReason = typeof ProjectHubSuppressionReason.Type;
+
 export const ProjectHubAttentionPolicy = Schema.Struct({
   mode: ProjectHubAttentionMode,
   digestIntervalMinutes: ProjectHubAttentionMinutes,
   quietHours: Schema.optional(Schema.NullOr(ProjectHubQuietHours)),
   dedupeWindowMinutes: Schema.optional(ProjectHubAttentionMinutes),
+  dndEnabled: Schema.optional(Schema.Boolean),
+  dndPausedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type ProjectHubAttentionPolicy = typeof ProjectHubAttentionPolicy.Type;
+
+export interface ProjectHubAttentionSuppressionStatus {
+  readonly suppressed: boolean;
+  readonly activeReason: ProjectHubSuppressionReason | null;
+  readonly paused: boolean;
+  readonly pausedReason: ProjectHubSuppressionReason | null;
+  readonly pausedUntil: string | null;
+  readonly manualDndEnabled: boolean;
+  readonly inQuietHoursWindow: boolean;
+}
+
+function resolveHourInTimezone(epochMs: number, timezone?: string): number {
+  const instant = DateTime.makeUnsafe(epochMs);
+  if (timezone !== undefined && timezone.trim().length > 0) {
+    const zone = DateTime.zoneFromString(timezone.trim());
+    if (Option.isSome(zone)) {
+      return DateTime.getPart(DateTime.setZone(instant, zone.value), "hour");
+    }
+  }
+  return DateTime.getPart(DateTime.setZone(instant, DateTime.zoneMakeLocal()), "hour");
+}
+
+export function isWithinQuietHours(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+): boolean {
+  if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
+    return false;
+  }
+  const { startHour, endHour, timezone } = quietHours;
+  if (startHour === endHour) {
+    return false;
+  }
+  const hour = resolveHourInTimezone(epochMs, timezone);
+  if (startHour < endHour) {
+    return hour >= startHour && hour < endHour;
+  }
+  return hour >= startHour || hour < endHour;
+}
+
+export function computeQuietHoursEndIso(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+): string | null {
+  if (!isWithinQuietHours(epochMs, quietHours)) {
+    return null;
+  }
+  // Stepping by 15 minutes covers half/quarter-hour UTC offsets and DST transitions without calendar drift.
+  const firstStep =
+    Math.floor(epochMs / QUIET_HOURS_STEP_MS) * QUIET_HOURS_STEP_MS + QUIET_HOURS_STEP_MS;
+  for (let step = 0; step < QUIET_HOURS_MAX_STEPS; step += 1) {
+    const candidateMs = firstStep + step * QUIET_HOURS_STEP_MS;
+    if (!isWithinQuietHours(candidateMs, quietHours)) {
+      return DateTime.formatIso(DateTime.makeUnsafe(candidateMs));
+    }
+  }
+  return null;
+}
+
+export function evaluateAttentionSuppression(
+  epochMs: number,
+  policy: ProjectHubAttentionPolicy | null | undefined,
+): ProjectHubAttentionSuppressionStatus {
+  const manualDndEnabled = policy?.dndEnabled === true;
+  const inQuietHoursWindow = isWithinQuietHours(epochMs, policy?.quietHours);
+  const underlyingReason: ProjectHubSuppressionReason | null =
+    manualDndEnabled && inQuietHoursWindow
+      ? "both"
+      : manualDndEnabled
+        ? "dnd"
+        : inQuietHoursWindow
+          ? "quiet_hours"
+          : null;
+
+  if (underlyingReason === null) {
+    return {
+      suppressed: false,
+      activeReason: null,
+      paused: false,
+      pausedReason: null,
+      pausedUntil: null,
+      manualDndEnabled,
+      inQuietHoursWindow,
+    };
+  }
+
+  const rawPausedUntil = policy?.dndPausedUntil ?? null;
+  const pausedUntilMs = rawPausedUntil !== null ? Date.parse(rawPausedUntil) : Number.NaN;
+  const hasActivePause = Number.isFinite(pausedUntilMs) && pausedUntilMs > epochMs;
+  if (hasActivePause) {
+    return {
+      suppressed: false,
+      activeReason: null,
+      paused: true,
+      pausedReason: underlyingReason,
+      pausedUntil: rawPausedUntil,
+      manualDndEnabled,
+      inQuietHoursWindow,
+    };
+  }
+
+  return {
+    suppressed: true,
+    activeReason: underlyingReason,
+    paused: false,
+    pausedReason: null,
+    pausedUntil: null,
+    manualDndEnabled,
+    inQuietHoursWindow,
+  };
+}
+
+export function computeDndPauseUntilIso(
+  epochMs: number,
+  policy: ProjectHubAttentionPolicy,
+  defaultPauseMs: number = DEFAULT_DND_PAUSE_MS,
+): string {
+  const manualDndEnabled = policy.dndEnabled === true;
+  const quietHoursEndIso = computeQuietHoursEndIso(epochMs, policy.quietHours);
+  const quietHoursEndMs = quietHoursEndIso !== null ? Date.parse(quietHoursEndIso) : Number.NaN;
+  const sessionFallbackMs = epochMs + defaultPauseMs;
+
+  if (!manualDndEnabled && Number.isFinite(quietHoursEndMs) && quietHoursEndMs > epochMs) {
+    return DateTime.formatIso(DateTime.makeUnsafe(quietHoursEndMs));
+  }
+  if (manualDndEnabled && Number.isFinite(quietHoursEndMs) && quietHoursEndMs > sessionFallbackMs) {
+    return DateTime.formatIso(DateTime.makeUnsafe(quietHoursEndMs));
+  }
+  return DateTime.formatIso(DateTime.makeUnsafe(sessionFallbackMs));
+}
 
 export const ProjectHubDreamConfig = Schema.Struct({
   enabled: Schema.Boolean,
@@ -1080,6 +1224,69 @@ export const ProjectHubDreamRevertInput = Schema.Struct({
   reason: Schema.optional(Schema.String),
 });
 export type ProjectHubDreamRevertInput = typeof ProjectHubDreamRevertInput.Type;
+
+export const ProjectHubCatchUpTaskItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  seq: PositiveInt,
+  title: TrimmedNonEmptyString,
+  status: ProjectBoardTaskStatus,
+  resultSummary: Schema.NullOr(Schema.String),
+  linkedPrUrl: Schema.NullOr(Schema.String),
+  updatedAt: IsoDateTime,
+});
+export type ProjectHubCatchUpTaskItem = typeof ProjectHubCatchUpTaskItem.Type;
+
+export const ProjectHubCatchUpOutboxItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  level: ProjectOutboxLevel,
+  title: TrimmedNonEmptyString,
+  body: Schema.String,
+  status: ProjectOutboxStatus,
+  createdAt: IsoDateTime,
+});
+export type ProjectHubCatchUpOutboxItem = typeof ProjectHubCatchUpOutboxItem.Type;
+
+export const ProjectHubCatchUpPostItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  kind: ProjectBoardPostKind,
+  authorLabel: TrimmedNonEmptyString,
+  body: Schema.String,
+  taskId: Schema.NullOr(TrimmedNonEmptyString),
+  createdAt: IsoDateTime,
+});
+export type ProjectHubCatchUpPostItem = typeof ProjectHubCatchUpPostItem.Type;
+
+export const ProjectHubCatchUpBrief = Schema.Struct({
+  since: IsoDateTime,
+  generatedAt: IsoDateTime,
+  triggeredBy: ProjectHubSuppressionReason,
+  pausedUntil: IsoDateTime,
+  completedTasks: Schema.Array(ProjectHubCatchUpTaskItem),
+  completedTasksTotal: NonNegativeInt,
+  blockedOrFailedTasks: Schema.Array(ProjectHubCatchUpTaskItem),
+  blockedOrFailedTasksTotal: NonNegativeInt,
+  unreadOutbox: Schema.Array(ProjectHubCatchUpOutboxItem),
+  unreadOutboxTotal: NonNegativeInt,
+  recentDecisionsAndReviews: Schema.Array(ProjectHubCatchUpPostItem),
+  recentDecisionsAndReviewsTotal: NonNegativeInt,
+});
+export type ProjectHubCatchUpBrief = typeof ProjectHubCatchUpBrief.Type;
+
+export const ProjectHubAcknowledgeVisitInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubAcknowledgeVisitInput = typeof ProjectHubAcknowledgeVisitInput.Type;
+
+export const ProjectHubAcknowledgeVisitResult = Schema.Struct({
+  wasSuppressed: Schema.Boolean,
+  dndPaused: Schema.Boolean,
+  pausedUntil: Schema.NullOr(IsoDateTime),
+  lastUserVisitAt: IsoDateTime,
+  previousVisitAt: Schema.NullOr(IsoDateTime),
+  brief: Schema.NullOr(ProjectHubCatchUpBrief),
+  config: ProjectHubConfig,
+});
+export type ProjectHubAcknowledgeVisitResult = typeof ProjectHubAcknowledgeVisitResult.Type;
 
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",

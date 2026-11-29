@@ -3,6 +3,8 @@ import {
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   ProjectId,
+  type ProjectHubAttentionPolicy,
+  type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
 import type { ReactNode } from "react";
@@ -15,6 +17,16 @@ import "../../index.css";
 const ENV_ID = EnvironmentId.make("env-overview");
 const PROJECT_ID = ProjectId.make("proj-overview");
 const updateConfigSpy = vi.fn();
+const acknowledgeVisitSpy = vi.fn();
+let mockAcknowledgeVisitResponse: Record<string, unknown> = {
+  wasSuppressed: false,
+  dndPaused: false,
+  pausedUntil: null,
+  lastUserVisitAt: "2026-11-28T15:00:00.000Z",
+  previousVisitAt: null,
+  brief: null,
+  config: null,
+};
 let mockProjectHubFederationCapability: boolean | undefined = true;
 
 vi.mock(import("../../state/entities"), async (original) => ({
@@ -45,6 +57,12 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       projectHubUpdateConfig: {
         ...actual.serverEnvironment.projectHubUpdateConfig,
+        __mockKind: "updateConfig",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubAcknowledgeVisit: {
+        ...actual.serverEnvironment.projectHubAcknowledgeVisit,
+        __mockKind: "acknowledgeVisit",
         permissionAtom: () => allowPermission,
       } as never,
     },
@@ -52,7 +70,11 @@ vi.mock(import("../../state/server"), async (original) => {
 });
 
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: ((cmd: unknown) => async (payload: unknown) => {
+  useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "acknowledgeVisit") {
+      acknowledgeVisitSpy(cmd, payload);
+      return { _tag: "Success" as const, value: mockAcknowledgeVisitResponse };
+    }
     updateConfigSpy(cmd, payload);
     return { _tag: "Success" as const, value: {} };
   }) as never,
@@ -76,7 +98,14 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
 
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
 
-function makeSnapshot(allowCrossProjectMessages: boolean): ProjectHubSnapshot {
+function makeSnapshot(
+  allowCrossProjectMessages: boolean,
+  attentionPolicy: ProjectHubAttentionPolicy = {
+    mode: "balanced",
+    digestIntervalMinutes: 60,
+    quietHours: null,
+  },
+): ProjectHubSnapshot {
   const now = "2026-11-28T15:00:00.000Z";
   return {
     projectId: PROJECT_ID,
@@ -87,11 +116,7 @@ function makeSnapshot(allowCrossProjectMessages: boolean): ProjectHubSnapshot {
       coordinatorThreadId: null,
       coordinatorModelSelection: null,
       workerModelPreferences: { implementation: null, review: null },
-      attentionPolicy: {
-        mode: "balanced",
-        digestIntervalMinutes: 60,
-        quietHours: null,
-      },
+      attentionPolicy,
       dreamConfig: {
         enabled: false,
         modelSelection: null,
@@ -193,4 +218,205 @@ it("hides allowCrossProjectMessages switch against pre-T-210 servers lacking cap
       .element(page.getByRole("switch", { name: "Allow cross-project messages" }))
       .not.toBeInTheDocument();
   }
+});
+
+it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overview", async () => {
+  mockProjectHubFederationCapability = true;
+  updateConfigSpy.mockClear();
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeSnapshot(true, {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        dedupeWindowMinutes: 60,
+        quietHours: { enabled: false, startHour: 22, endHour: 7 },
+      })}
+      catchUpBrief={null}
+    />,
+  );
+
+  // Switch politeness level from Balanced -> Quiet.
+  await userEvent.click(page.getByRole("button", { name: "Quiet" }));
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: expect.objectContaining({
+          mode: "quiet",
+        }),
+      },
+    }),
+  );
+
+  // Enable Do Not Disturb.
+  const dndSwitch = page.getByRole("switch", { name: "Do Not Disturb" });
+  await expect.element(dndSwitch).not.toBeChecked();
+  await userEvent.click(dndSwitch);
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: expect.objectContaining({
+          dndEnabled: true,
+          dndPausedUntil: null,
+        }),
+      },
+    }),
+  );
+
+  // Enable Quiet Hours and edit timezone.
+  const quietSwitch = page.getByRole("switch", { name: "Enable quiet hours" });
+  await userEvent.click(quietSwitch);
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: expect.objectContaining({
+          quietHours: {
+            enabled: true,
+            startHour: 22,
+            endHour: 7,
+          },
+        }),
+      },
+    }),
+  );
+
+  const tzInput = page.getByLabelText("Quiet hours timezone");
+  await userEvent.type(tzInput, "America/New_York");
+  await userEvent.click(page.getByRole("button", { name: "Save quiet hours" }));
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: expect.objectContaining({
+          quietHours: {
+            enabled: true,
+            startHour: 22,
+            endHour: 7,
+            timezone: "America/New_York",
+          },
+        }),
+      },
+    }),
+  );
+});
+
+it("renders out-of-hours Catch-Up Brief with one-click Re-enable DND and Dismiss actions", async () => {
+  updateConfigSpy.mockClear();
+  acknowledgeVisitSpy.mockClear();
+  const futurePause = "2099-11-28T16:00:00.000Z";
+  const brief: ProjectHubCatchUpBrief = {
+    since: "2026-11-28T02:00:00.000Z",
+    generatedAt: "2026-11-28T14:00:00.000Z",
+    triggeredBy: "dnd",
+    pausedUntil: futurePause,
+    completedTasks: [
+      {
+        id: "task-done-1",
+        seq: 12,
+        title: "Merge outbox engine",
+        status: "completed",
+        resultSummary: "All tests green",
+        linkedPrUrl: null,
+        updatedAt: "2026-11-28T10:00:00.000Z",
+      },
+    ],
+    completedTasksTotal: 1,
+    blockedOrFailedTasks: [
+      {
+        id: "task-blk-1",
+        seq: 13,
+        title: "Fix flaky CI step",
+        status: "blocked",
+        resultSummary: "Waiting on credentials",
+        linkedPrUrl: null,
+        updatedAt: "2026-11-28T11:00:00.000Z",
+      },
+    ],
+    blockedOrFailedTasksTotal: 1,
+    unreadOutbox: [
+      {
+        id: "outbox-1",
+        level: "attention",
+        title: "Nightly build digest",
+        body: "3 PRs merged overnight",
+        status: "delivered",
+        createdAt: "2026-11-28T09:00:00.000Z",
+      },
+    ],
+    unreadOutboxTotal: 1,
+    recentDecisionsAndReviews: [
+      {
+        id: "post-1",
+        kind: "decision",
+        authorLabel: "Coordinator",
+        body: "Keep DND pause bounded to 4 hours.",
+        taskId: null,
+        createdAt: "2026-11-28T08:00:00.000Z",
+      },
+    ],
+    recentDecisionsAndReviewsTotal: 1,
+  };
+  mockAcknowledgeVisitResponse = {
+    wasSuppressed: true,
+    dndPaused: true,
+    pausedUntil: futurePause,
+    lastUserVisitAt: "2026-11-28T14:00:00.000Z",
+    previousVisitAt: "2026-11-28T02:00:00.000Z",
+    brief,
+    config: null,
+  };
+
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={makeSnapshot(true, {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        dndEnabled: true,
+        dndPausedUntil: futurePause,
+        quietHours: { enabled: false, startHour: 22, endHour: 7 },
+      })}
+    />,
+  );
+
+  await expect.element(page.getByText("Catch-Up Brief")).toBeVisible();
+  await expect.element(page.getByText("DND paused for this session")).toBeVisible();
+  await expect.element(page.getByText("#12 Merge outbox engine")).toBeVisible();
+  await expect.element(page.getByText("#13 Fix flaky CI step")).toBeVisible();
+  await expect.element(page.getByText("Nightly build digest")).toBeVisible();
+  await expect.element(page.getByText("Keep DND pause bounded to 4 hours.")).toBeVisible();
+  expect(acknowledgeVisitSpy).toHaveBeenCalledTimes(1);
+
+  // One-click Re-enable DND clears dndPausedUntil.
+  await userEvent.click(page.getByRole("button", { name: "Re-enable DND" }).first());
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: expect.objectContaining({
+          dndEnabled: true,
+          dndPausedUntil: null,
+        }),
+      },
+    }),
+  );
+
+  // Dismiss removes the Catch-Up Brief card.
+  await userEvent.click(page.getByRole("button", { name: "Dismiss catch-up brief" }));
+  await expect.element(page.getByText("Catch-Up Brief")).not.toBeInTheDocument();
 });

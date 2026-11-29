@@ -13287,7 +13287,6 @@
   "0b582d66deafc830": "Memory Files",
   "817047065121ef0c": "Artifacts",
   "40e68868ac85c78f": "Project metrics",
-  "62586ce1f0fc35ee": "Attention policy",
   "2242bda59fa0f952": "Describe what this project is aiming to achieve, milestones, and priorities...",
   "a5a41867f4fb3b4e": "Project goal",
   "3ae48ed443e89d3a": "Updated {when}",
@@ -13841,5 +13840,132 @@
       "v": "v"
     },
     "."
-  ]
+  ],
+  "6095e9230a1491c5": "Horas de silencio reactivadas",
+  "64eedb9781e55aca": "No molestar reactivado",
+  "4eb313361643f2cc": "No se pudo reactivar la supresión",
+  "06a2c31e2c0d4397": "No molestar",
+  "457d0602e6c66548": "En pausa para esta sesión",
+  "31517263b0978bc8": "Reactivar horas de silencio",
+  "097dae17624ee242": "Reactivar No molestar",
+  "3af79670f0ab5c54": "Horas de silencio activas",
+  "ae1cc6b5fe803612": "No molestar activo",
+  "43a6c71a9278bfeb": "No molestar",
+  "ad53c5aa19621c54": [
+    "En pausa para esta sesión hasta",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "d5d2b28b18f3854c": "Aplazar alertas no urgentes hasta desactivar o pausar al visitar.",
+  "0d60b710cd4a00d2": "No se pudo actualizar la política de atención",
+  "0d0f3168fb4ca43f": "No molestar activado",
+  "e99d6110007db51f": "No molestar desactivado",
+  "e8e5bee0e385d786": "Horas de silencio activadas",
+  "57fbdfa4015ab5ae": "Horas de silencio desactivadas",
+  "da90265ba6172d42": "Horas de silencio actualizadas",
+  "d81b6d6a2707f998": "Resumen de novedades",
+  "596a52c6233d5aa5": "Descartar resumen de novedades",
+  "9932ac8d3e9b23bf": "Cortesía y horas de silencio",
+  "35087e1719b5f525": "Nivel de cortesía",
+  "7a6e56002545748d": "Resumen de novedades",
+  "aaae8766bc314852": "Horas de silencio en pausa para esta sesión",
+  "3df7ad8492aed883": "No molestar y horas de silencio en pausa para esta sesión",
+  "d496ac44f81bfaf2": "No molestar en pausa para esta sesión",
+  "5d88f191c599367c": "Horas de silencio reactivadas",
+  "6eae86891bbd3965": "No molestar reactivado",
+  "0f8a6a97d109f39d": [
+    "Actividad desde",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · alertas activas hasta",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "d15dc2d82cec5c82": [
+    "Actividad desde",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a0e78823a7cf14e4": "Todo tranquilo desde tu última visita. Sin novedades en tareas, bandeja de salida ni tablero.",
+  "a8b7273a097cf7c8": "Tareas completadas",
+  "b8881e5b4c1271e6": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "completadas más"
+  ],
+  "b6c8c6f78e591969": "Tareas bloqueadas y fallidas",
+  "1cad37ef3b932808": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "más requieren atención"
+  ],
+  "c99e887b4bfec385": "Bandeja de salida y resúmenes sin leer",
+  "159144a641acee95": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "alertas sin leer más"
+  ],
+  "8534a9c642255177": "Decisiones y revisiones recientes",
+  "2ebc61bde416514b": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "publicaciones más"
+  ],
+  "2862794243ac28ef": "Cortesía y horas de silencio",
+  "9d9917ee64e1eb67": "Entregando alertas",
+  "08af6094d8667646": "Nivel de cortesía",
+  "a0fb5e3c2a6638da": "Controla la frecuencia de resúmenes y las notificaciones proactivas.",
+  "f2450a37dd95bd3a": [
+    "En pausa hasta",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " para esta sesión."
+  ],
+  "fbf5276b5fd8b8b2": "Aplazar alertas no urgentes; se pausa automáticamente con un resumen al visitar.",
+  "5908f42753cba437": "Aplazar alertas no urgentes fuera del horario laboral y resumir en tu próxima visita.",
+  "0949d3cef424a831": "Guardar horas de silencio",
+  "87d0b7005cf0bc62": "Resumen"
 }

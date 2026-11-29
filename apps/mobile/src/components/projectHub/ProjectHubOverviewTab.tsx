@@ -1,7 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react-native";
-import { useState } from "react";
+import {
+  evaluateAttentionSuppression,
+  type EnvironmentId,
+  type ProjectHubAttentionMode,
+  type ProjectHubAttentionPolicy,
+  type ProjectHubCatchUpBrief,
+  type ProjectHubSnapshot,
+  type ProjectId,
+  type ThreadId,
+} from "@t3tools/contracts";
+import { msg, T, useGT, useMessages, Var } from "gt-react-native";
+import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -16,11 +25,25 @@ import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import { formatHubTimestamp, outboxLevelTone } from "./projectHubUtils";
 
+const ATTENTION_MODES: ReadonlyArray<{
+  readonly value: ProjectHubAttentionMode;
+  readonly label: string;
+}> = [
+  { value: "quiet", label: msg("Quiet", { $context: "Project Hub attention mode" }) },
+  { value: "balanced", label: msg("Balanced", { $context: "Project Hub attention mode" }) },
+  { value: "active", label: msg("Active", { $context: "Project Hub attention mode" }) },
+];
+
+const formatHour = (hour: number): string =>
+  `${String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, "0")}:00`;
+
 export function ProjectHubOverviewTab(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly snapshot: ProjectHubSnapshot;
   readonly activeWorkerCount: number;
+  readonly catchUpBrief?: ProjectHubCatchUpBrief | null | undefined;
+  readonly onDismissCatchUpBrief?: (() => void) | undefined;
   readonly onJumpToCoordinator: () => void;
   readonly onOpenThread: (threadId: ThreadId) => void;
   readonly onOpenArtifact: (artifactId: string) => void;
@@ -28,8 +51,13 @@ export function ProjectHubOverviewTab(props: {
   const gt = useGT();
   const resolveMessage = useMessages();
   const { snapshot, environmentId, projectId } = props;
-  const serverGoal = snapshot.config?.goal ?? "";
-  const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
+  const config = snapshot.config;
+  const serverGoal = config?.goal ?? "";
+  const serverAttention: ProjectHubAttentionPolicy = config?.attentionPolicy ?? {
+    mode: "balanced",
+    digestIntervalMinutes: 60,
+  };
+  const coordinatorThreadId = config?.coordinatorThreadId ?? null;
 
   const canUpdateConfig = useAtomValue(
     serverEnvironment.projectHubUpdateConfig.permissionAtom(environmentId),
@@ -48,6 +76,8 @@ export function ProjectHubOverviewTab(props: {
   }
 
   const [savingGoal, setSavingGoal] = useState(false);
+  const [savingAttention, setSavingAttention] = useState(false);
+  const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
   const [waking, setWaking] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
@@ -64,6 +94,32 @@ export function ProjectHubOverviewTab(props: {
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss, {
     reportFailure: false,
   });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes paused DND status when dndPausedUntil elapses
+  useEffect(() => {
+    const pausedUntil = serverAttention.dndPausedUntil;
+    if (!pausedUntil) return;
+    const pausedMs = Date.parse(pausedUntil);
+    if (!Number.isFinite(pausedMs)) return;
+    const remainingMs = pausedMs - Date.now();
+    if (remainingMs > 2_147_483_647) return;
+    const timeoutId = setTimeout(
+      () => {
+        setPolicyNowMs(Date.now());
+      },
+      Math.max(0, remainingMs) + 50,
+    );
+    return () => clearTimeout(timeoutId);
+  }, [serverAttention.dndPausedUntil]);
+
+  const suppression = evaluateAttentionSuppression(policyNowMs, serverAttention);
+  const catchUpBrief = props.catchUpBrief ?? null;
+  const catchUpBriefHasItems =
+    catchUpBrief !== null &&
+    (catchUpBrief.completedTasksTotal > 0 ||
+      catchUpBrief.blockedOrFailedTasksTotal > 0 ||
+      catchUpBrief.unreadOutboxTotal > 0 ||
+      catchUpBrief.recentDecisionsAndReviewsTotal > 0);
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
@@ -91,6 +147,51 @@ export function ProjectHubOverviewTab(props: {
         formatEnvironmentQueryError(result.cause, resolveMessage),
       );
     }
+  };
+
+  const handleSaveAttentionPolicy = async (nextPolicy: ProjectHubAttentionPolicy) => {
+    if (!config || !canUpdateConfig) return;
+    setSavingAttention(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        attentionPolicy: nextPolicy,
+      },
+    });
+    setSavingAttention(false);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to update attention policy"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleAttentionModeChange = async (mode: ProjectHubAttentionMode) => {
+    if (!config || mode === serverAttention.mode) return;
+    await handleSaveAttentionPolicy({
+      ...config.attentionPolicy,
+      mode,
+    });
+  };
+
+  const handleToggleDnd = async () => {
+    if (!config) return;
+    const nextEnabled = !suppression.manualDndEnabled;
+    await handleSaveAttentionPolicy({
+      ...config.attentionPolicy,
+      dndEnabled: nextEnabled,
+      dndPausedUntil: null,
+    });
+  };
+
+  const handleResumeSuppression = async () => {
+    if (!config) return;
+    await handleSaveAttentionPolicy({
+      ...config.attentionPolicy,
+      dndPausedUntil: null,
+    });
   };
 
   const handleWake = async () => {
@@ -147,6 +248,130 @@ export function ProjectHubOverviewTab(props: {
       contentContainerClassName="gap-4 px-4 py-4 pb-10"
       keyboardShouldPersistTaps="handled"
     >
+      {catchUpBrief !== null ? (
+        <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+          <View className="flex-row items-center justify-between gap-2">
+            <View className="min-w-0 flex-1 flex-row items-center gap-2">
+              <SymbolView name="moon" size={16} tintColorClassName="accent-foreground" />
+              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                <T>Catch-Up Brief</T>
+              </Text>
+            </View>
+            {suppression.paused ? (
+              <StatusPill
+                label={gt("Paused for session")}
+                pillClassName="bg-update"
+                textClassName="text-update-foreground"
+                size="compact"
+              />
+            ) : null}
+          </View>
+
+          <Text textRole="caption" className="text-foreground-muted">
+            <T>
+              Activity since <Var>{formatHubTimestamp(catchUpBrief.since, resolveMessage)}</Var>
+            </T>
+          </Text>
+
+          {!catchUpBriefHasItems ? (
+            <Text textRole="footnote" className="text-foreground-muted">
+              <T>All quiet since your last visit.</T>
+            </Text>
+          ) : (
+            <View className="gap-2">
+              {catchUpBrief.completedTasksTotal > 0 ? (
+                <View className="gap-1 rounded-xl border border-border-subtle bg-screen p-2.5">
+                  <Text textRole="caption" className="font-t3-semibold text-foreground">
+                    <T>
+                      Completed tasks (<Var>{catchUpBrief.completedTasksTotal}</Var>)
+                    </T>
+                  </Text>
+                  {catchUpBrief.completedTasks.slice(0, 3).map((task) => (
+                    <Text key={task.id} textRole="caption" className="text-foreground-muted">
+                      #{task.seq} {task.title}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
+              {catchUpBrief.blockedOrFailedTasksTotal > 0 ? (
+                <View className="gap-1 rounded-xl border border-border-subtle bg-screen p-2.5">
+                  <Text textRole="caption" className="font-t3-semibold text-danger-foreground">
+                    <T>
+                      Blocked & failed (<Var>{catchUpBrief.blockedOrFailedTasksTotal}</Var>)
+                    </T>
+                  </Text>
+                  {catchUpBrief.blockedOrFailedTasks.slice(0, 3).map((task) => (
+                    <Text key={task.id} textRole="caption" className="text-foreground-muted">
+                      #{task.seq} {task.title}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
+              {catchUpBrief.unreadOutboxTotal > 0 ? (
+                <View className="gap-1 rounded-xl border border-border-subtle bg-screen p-2.5">
+                  <Text textRole="caption" className="font-t3-semibold text-foreground">
+                    <T>
+                      Unread outbox (<Var>{catchUpBrief.unreadOutboxTotal}</Var>)
+                    </T>
+                  </Text>
+                  {catchUpBrief.unreadOutbox.slice(0, 3).map((item) => (
+                    <Text key={item.id} textRole="caption" className="text-foreground-muted">
+                      {item.title}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+
+              {catchUpBrief.recentDecisionsAndReviewsTotal > 0 ? (
+                <View className="gap-1 rounded-xl border border-border-subtle bg-screen p-2.5">
+                  <Text textRole="caption" className="font-t3-semibold text-foreground">
+                    <T>
+                      Decisions & reviews (<Var>{catchUpBrief.recentDecisionsAndReviewsTotal}</Var>)
+                    </T>
+                  </Text>
+                  {catchUpBrief.recentDecisionsAndReviews.slice(0, 3).map((post) => (
+                    <Text
+                      key={post.id}
+                      textRole="caption"
+                      numberOfLines={2}
+                      className="text-foreground-muted"
+                    >
+                      {post.authorLabel}: {post.body}
+                    </Text>
+                  ))}
+                </View>
+              ) : null}
+            </View>
+          )}
+
+          <View className="flex-row flex-wrap items-center gap-2">
+            {suppression.paused && canUpdateConfig ? (
+              <Chip
+                label={
+                  suppression.pausedReason === "quiet_hours"
+                    ? gt("Re-enable Quiet Hours")
+                    : gt("Re-enable DND")
+                }
+                icon="moon"
+                size="small"
+                disabled={savingAttention}
+                onPress={() => void handleResumeSuppression()}
+              />
+            ) : null}
+            {props.onDismissCatchUpBrief ? (
+              <Chip
+                label={gt("Dismiss")}
+                icon="xmark"
+                size="small"
+                onPress={props.onDismissCatchUpBrief}
+              />
+            ) : null}
+          </View>
+        </View>
+      ) : null}
+
       <View className="flex-row flex-wrap gap-2">
         <Button
           label={waking ? gt("Waking…") : gt("Wake Coordinator")}
@@ -274,6 +499,91 @@ export function ProjectHubOverviewTab(props: {
             <T>No project goal set yet.</T>
           </Text>
         )}
+      </View>
+
+      <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+        <View className="flex-row items-center justify-between gap-2">
+          <View className="flex-row items-center gap-2">
+            <SymbolView name="moon" size={16} tintColorClassName="accent-foreground" />
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>Politeness & DND</T>
+            </Text>
+          </View>
+          <StatusPill
+            label={
+              suppression.suppressed
+                ? suppression.activeReason === "quiet_hours"
+                  ? gt("Quiet hours")
+                  : gt("DND active")
+                : suppression.paused
+                  ? gt("Paused")
+                  : gt("Active", { $context: "alert delivery status" })
+            }
+            pillClassName={
+              suppression.suppressed
+                ? "bg-warning"
+                : suppression.paused
+                  ? "bg-update"
+                  : "bg-adaptive-emerald-500-a12-a16"
+            }
+            textClassName={
+              suppression.suppressed
+                ? "text-warning-foreground"
+                : suppression.paused
+                  ? "text-update-foreground"
+                  : "text-adaptive-emerald-700-300"
+            }
+            size="compact"
+          />
+        </View>
+
+        <View className="flex-row flex-wrap gap-1.5">
+          {ATTENTION_MODES.map((entry) => (
+            <Chip
+              key={entry.value}
+              label={resolveMessage(entry.label)}
+              size="small"
+              selected={serverAttention.mode === entry.value}
+              disabled={!canUpdateConfig || savingAttention || config === null}
+              onPress={() => void handleAttentionModeChange(entry.value)}
+            />
+          ))}
+        </View>
+
+        <View className="flex-row flex-wrap items-center gap-2">
+          <Chip
+            label={suppression.manualDndEnabled ? gt("DND: On") : gt("DND: Off")}
+            icon="moon"
+            size="small"
+            selected={suppression.manualDndEnabled}
+            disabled={!canUpdateConfig || savingAttention || config === null}
+            onPress={() => void handleToggleDnd()}
+          />
+          {suppression.paused && canUpdateConfig ? (
+            <Chip
+              label={
+                suppression.pausedReason === "quiet_hours"
+                  ? gt("Re-enable Quiet Hours")
+                  : gt("Re-enable DND")
+              }
+              icon="checkmark.circle"
+              size="small"
+              disabled={savingAttention}
+              onPress={() => void handleResumeSuppression()}
+            />
+          ) : null}
+        </View>
+
+        {serverAttention.quietHours?.enabled ? (
+          <Text textRole="caption" className="text-foreground-muted">
+            <T>
+              Quiet hours:{" "}
+              <Var>
+                {`${formatHour(serverAttention.quietHours.startHour)}–${formatHour(serverAttention.quietHours.endHour)}${serverAttention.quietHours.timezone ? ` (${serverAttention.quietHours.timezone})` : ""}`}
+              </Var>
+            </T>
+          </Text>
+        ) : null}
       </View>
 
       <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">

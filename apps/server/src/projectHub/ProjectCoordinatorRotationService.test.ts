@@ -148,7 +148,9 @@ it.effect(
         const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
         SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
       `;
-        expect(migrations.map((m) => Number(m.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+        expect(migrations.map((m) => Number(m.version))).toEqual([
+          1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+        ]);
 
         const columns = yield* db.sql<{ readonly name: string }>`
         PRAGMA table_info(hub_projects)

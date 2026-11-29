@@ -13292,7 +13292,6 @@
   "0b582d66deafc830": "Memory Files",
   "817047065121ef0c": "Artifacts",
   "40e68868ac85c78f": "Project metrics",
-  "62586ce1f0fc35ee": "Attention policy",
   "2242bda59fa0f952": "Describe what this project is aiming to achieve, milestones, and priorities...",
   "a5a41867f4fb3b4e": "Project goal",
   "3ae48ed443e89d3a": "Updated {when}",
@@ -13845,5 +13844,132 @@
       "v": "v"
     },
     " ein."
-  ]
+  ],
+  "6095e9230a1491c5": "Ruhezeiten wieder aktiviert",
+  "64eedb9781e55aca": "Bitte nicht stören wieder aktiviert",
+  "4eb313361643f2cc": "Unterdrückung konnte nicht wieder aktiviert werden",
+  "06a2c31e2c0d4397": "Bitte nicht stören",
+  "457d0602e6c66548": "Für diese Sitzung pausiert",
+  "31517263b0978bc8": "Ruhezeiten wieder aktivieren",
+  "097dae17624ee242": "Bitte nicht stören aktivieren",
+  "3af79670f0ab5c54": "Ruhezeiten aktiv",
+  "ae1cc6b5fe803612": "Bitte nicht stören aktiv",
+  "43a6c71a9278bfeb": "Bitte nicht stören",
+  "ad53c5aa19621c54": [
+    "Für diese Sitzung pausiert bis",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "d5d2b28b18f3854c": "Nicht dringende Benachrichtigungen zurückstellen, bis deaktiviert oder beim Besuch pausiert.",
+  "0d60b710cd4a00d2": "Aufmerksamkeitsrichtlinie konnte nicht aktualisiert werden",
+  "0d0f3168fb4ca43f": "Bitte nicht stören aktiviert",
+  "e99d6110007db51f": "Bitte nicht stören deaktiviert",
+  "e8e5bee0e385d786": "Ruhezeiten aktiviert",
+  "57fbdfa4015ab5ae": "Ruhezeiten deaktiviert",
+  "da90265ba6172d42": "Ruhezeiten aktualisiert",
+  "d81b6d6a2707f998": "Zusammenfassung",
+  "596a52c6233d5aa5": "Zusammenfassung schließen",
+  "9932ac8d3e9b23bf": "Höflichkeit & Ruhezeiten",
+  "35087e1719b5f525": "Höflichkeitsstufe",
+  "7a6e56002545748d": "Zusammenfassung",
+  "aaae8766bc314852": "Ruhezeiten für diese Sitzung pausiert",
+  "3df7ad8492aed883": "Bitte nicht stören & Ruhezeiten für diese Sitzung pausiert",
+  "d496ac44f81bfaf2": "Bitte nicht stören für diese Sitzung pausiert",
+  "5d88f191c599367c": "Ruhezeiten wieder aktiviert",
+  "6eae86891bbd3965": "Bitte nicht stören wieder aktiviert",
+  "0f8a6a97d109f39d": [
+    "Aktivität seit",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · Benachrichtigungen aktiv bis",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "d15dc2d82cec5c82": [
+    "Aktivität seit",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a0e78823a7cf14e4": "Alles ruhig seit Ihrem letzten Besuch. Keine neuen Aufgaben-, Postausgangs- oder Board-Updates.",
+  "a8b7273a097cf7c8": "Abgeschlossene Aufgaben",
+  "b8881e5b4c1271e6": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "weitere abgeschlossen"
+  ],
+  "b6c8c6f78e591969": "Blockierte & fehlgeschlagene Aufgaben",
+  "1cad37ef3b932808": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "weitere erfordern Aufmerksamkeit"
+  ],
+  "c99e887b4bfec385": "Ungelesener Postausgang & Zusammenfassungen",
+  "159144a641acee95": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "weitere ungelesene Benachrichtigungen"
+  ],
+  "8534a9c642255177": "Aktuelle Entscheidungen & Reviews",
+  "2ebc61bde416514b": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "weitere Beiträge"
+  ],
+  "2862794243ac28ef": "Höflichkeit & Ruhezeiten",
+  "9d9917ee64e1eb67": "Benachrichtigungen aktiv",
+  "08af6094d8667646": "Höflichkeitsstufe",
+  "a0fb5e3c2a6638da": "Steuert die Zusammenfassungsfrequenz und proaktive Benachrichtigungen.",
+  "f2450a37dd95bd3a": [
+    "Bis",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " für diese Sitzung pausiert."
+  ],
+  "fbf5276b5fd8b8b2": "Nicht dringende Benachrichtigungen zurückstellen; pausiert beim Besuch automatisch mit einer Zusammenfassung.",
+  "5908f42753cba437": "Nicht dringende Benachrichtigungen außerhalb der Arbeitszeiten zurückstellen und beim nächsten Besuch zusammenfassen.",
+  "0949d3cef424a831": "Ruhezeiten speichern",
+  "87d0b7005cf0bc62": "Übersicht"
 }

@@ -5983,5 +5983,74 @@
   ],
   "2533b25d8c3e1b48": "Inga uppgifter matchar din sökning.",
   "88c4214c745418be": "Inga uppgifter i den här kanalen ännu.",
-  "e90a2abceb41dd12": "Inga inlägg matchar din sökning."
+  "e90a2abceb41dd12": "Inga inlägg matchar din sökning.",
+  "0b8418593a4b0804": "Tyst",
+  "8969e103e4faaa50": "Balanserad",
+  "2f7f52c5a5d63839": "Aktiv",
+  "0d60b710cd4a00d2": "Det gick inte att uppdatera aviseringspolicyn",
+  "5e30bef8623be28a": "Pausat för denna session",
+  "a7169d6a07938ae7": "Återaktivera tysta timmar",
+  "55c4f6f680b11a52": "Återaktivera Stör ej",
+  "ed2a7edf70be6763": "Tysta timmar",
+  "b28919a440b4158d": "Stör ej aktivt",
+  "0a1ab3194d17d5de": "Pausad",
+  "acec84959a2a5e4a": "Aktiv",
+  "3c3cd1ce60a5ea61": "Stör ej: På",
+  "23f83e395596e1b0": "Stör ej: Av",
+  "7a6e56002545748d": "Sammanfattning",
+  "52e1f4c4ad114e99": "Allt lugnt sedan ditt senaste besök.",
+  "af661f9f2ffc4726": [
+    "Slutförda uppgifter (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4441c2c7e6ea6410": [
+    "Blockerade och misslyckade (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b383aaf1b88a28e4": [
+    "Oläst utkorg (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4da2779e4d36f446": [
+    "Beslut och granskningar (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "a589a6f644bdeb38": "Artighet och Stör ej",
+  "dcc47bb7094bd602": [
+    "Tysta timmar:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe365a3c34267ecc": [
+    "Aktivitet sedan ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }
