@@ -1768,3 +1768,124 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "T-306 Round 2 (#4): coalescing into a pending Dream brief updates createdAt so it surfaces in Catch-Up after an intervening visit while preserving deliverAfter and same-day dedupe",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-outbox-coalesce-catchup-",
+        });
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+          const projectId = ProjectId.make("proj-outbox-coalesce-catchup");
+
+          // 12:00 UTC inside daytime quiet hours (11:00 -> 15:00 UTC) so deliverAfter = 15:00 UTC.
+          yield* TestClock.setTime(Date.parse("2026-11-28T12:00:00.000Z"));
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            attentionPolicy: {
+              mode: "balanced",
+              digestIntervalMinutes: 60,
+              dedupeWindowMinutes: 60,
+              quietHours: { enabled: true, startHour: 11, endHour: 15, timezone: "UTC" },
+            },
+          });
+
+          // 12:00 UTC: initial pending Dream brief.
+          const initialBrief = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Morning Dream Brief",
+            body: "12:00 finding: consolidated decisions.md",
+            dedupeKey: "dream:brief:2026-11-28",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+          });
+          expect(initialBrief.status).toBe("pending");
+          expect(initialBrief.createdAt).toBe("2026-11-28T12:00:00.000Z");
+          expect(initialBrief.deliverAfter).toBe("2026-11-28T15:00:00.000Z");
+
+          // 12:05 UTC: intervening user visit records lastUserVisitAt = 12:05, then resumes suppression.
+          yield* TestClock.setTime(Date.parse("2026-11-28T12:05:00.000Z"));
+          const visit1205 = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(visit1205.wasSuppressed).toBe(true);
+          expect(visit1205.lastUserVisitAt).toBe("2026-11-28T12:05:00.000Z");
+          expect(visit1205.brief?.unreadOutbox.map((item) => item.id)).toContain(initialBrief.id);
+          yield* hub.resumeAttentionSuppression({ projectId });
+
+          // 12:10 UTC: second Dream run coalesces a new finding into the existing pending brief.
+          yield* TestClock.setTime(Date.parse("2026-11-28T12:10:00.000Z"));
+          const coalescedBrief = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Dream Brief",
+            body: "12:10 finding: stale path bootstrap.js detected",
+            dedupeKey: "dream:brief:2026-11-28",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+          });
+          expect(coalescedBrief.id).toBe(initialBrief.id);
+          expect(coalescedBrief.status).toBe("pending");
+          expect(coalescedBrief.createdAt).toBe("2026-11-28T12:10:00.000Z");
+          expect(coalescedBrief.deliverAfter).toBe("2026-11-28T15:00:00.000Z");
+          expect(coalescedBrief.dedupeKey).toBe("dream:brief:2026-11-28");
+          expect(coalescedBrief.body).toContain("12:00 finding: consolidated decisions.md");
+          expect(coalescedBrief.body).toContain("12:10 finding: stale path bootstrap.js detected");
+
+          // 12:15 UTC: user returns -> Catch-Up Brief (since 12:05) MUST include the coalesced brief!
+          yield* TestClock.setTime(Date.parse("2026-11-28T12:15:00.000Z"));
+          const visit1215 = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(visit1215.wasSuppressed).toBe(true);
+          expect(visit1215.brief).not.toBeNull();
+          expect(visit1215.brief?.since).toBe("2026-11-28T12:05:00.000Z");
+          const catchUpItem = visit1215.brief?.unreadOutbox.find(
+            (item) => item.id === initialBrief.id,
+          );
+          expect(catchUpItem).toBeDefined();
+          expect(catchUpItem?.createdAt).toBe("2026-11-28T12:10:00.000Z");
+          expect(catchUpItem?.body).toContain("12:10 finding: stale path bootstrap.js detected");
+
+          // Original quiet-hours deliverAfter schedule remains intact while pending.
+          const listedBeforeFlush = yield* outbox.list(projectId);
+          expect(listedBeforeFlush).toHaveLength(1);
+          expect(listedBeforeFlush[0]?.deliverAfter).toBe("2026-11-28T15:00:00.000Z");
+
+          // 15:00 UTC: quiet hours end -> flush delivers the coalesced brief.
+          yield* TestClock.setTime(Date.parse("2026-11-28T15:00:00.000Z"));
+          const flushed = yield* outbox.flushPendingDigests(undefined, projectId);
+          expect(flushed.deliveredMessages).toHaveLength(1);
+          expect(flushed.deliveredMessages[0]?.id).toBe(initialBrief.id);
+          expect(flushed.deliveredMessages[0]?.body).toContain(
+            "12:10 finding: stale path bootstrap.js detected",
+          );
+
+          // 16:30 UTC: same-day repeat with the same dedupeKey stays suppressed!
+          yield* TestClock.setTime(Date.parse("2026-11-28T16:30:00.000Z"));
+          const sameDayRepeat = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Dream Brief",
+            body: "16:30 duplicate same-day finding",
+            dedupeKey: "dream:brief:2026-11-28",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+          });
+          expect(sameDayRepeat.status).toBe("suppressed");
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

@@ -431,7 +431,15 @@ export const extractOpenUserRequestsBlock = (
   while (trimmedEnd > startLine + 1 && lines[trimmedEnd - 1]?.trim().length === 0) {
     trimmedEnd -= 1;
   }
-  const body = bodyLines.join("\n").trim();
+  let bodyStart = 0;
+  let bodyEnd = bodyLines.length;
+  while (bodyStart < bodyEnd && bodyLines[bodyStart]!.trim().length === 0) {
+    bodyStart += 1;
+  }
+  while (bodyEnd > bodyStart && bodyLines[bodyEnd - 1]!.trim().length === 0) {
+    bodyEnd -= 1;
+  }
+  const body = bodyLines.slice(bodyStart, bodyEnd).join("\n");
   const fullSection = lines.slice(startLine, trimmedEnd).join("\n").trimEnd();
   return {
     headingLine,
@@ -480,11 +488,45 @@ const closeUnclosedFence = (markdown: string): string => {
   return trimmed.length === 0 ? closingFence : `${trimmed}\n${closingFence}`;
 };
 
-const extractPinnedBodyLines = (body: string): ReadonlyArray<string> =>
-  body
-    .split(/\r?\n/)
-    .map((line) => line.trim())
-    .filter((line) => line.length > 0);
+interface PinnedBodyLineEntry {
+  readonly text: string;
+  readonly fenced: boolean;
+}
+
+const extractPinnedBodyEntries = (body: string): ReadonlyArray<PinnedBodyLineEntry> => {
+  const entries: Array<PinnedBodyLineEntry> = [];
+  let inFence = false;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+
+  for (const line of body.split(/\r?\n/)) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2] ?? "";
+      const char = marker[0] as "`" | "~";
+      if (!inFence) {
+        if (char !== "`" || !rest.includes("`")) {
+          inFence = true;
+          fenceChar = char;
+          fenceLength = marker.length;
+          continue;
+        }
+      } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
+        inFence = false;
+        fenceChar = null;
+        fenceLength = 0;
+        continue;
+      }
+    }
+
+    const trimmed = line.trim();
+    if (trimmed.length === 0) continue;
+    entries.push({ text: trimmed, fenced: inFence });
+  }
+
+  return entries;
+};
 
 const isPinnedLinePreserved = (previousLine: string, candidateLine: string): boolean => {
   if (candidateLine === previousLine) return true;
@@ -498,13 +540,17 @@ const areAllPinnedLinesPreserved = (
   candidate: OpenUserRequestsBlock | null,
 ): boolean => {
   if (candidate === null || candidate.body.length === 0) return false;
-  const prevLines = extractPinnedBodyLines(previous.body);
-  if (prevLines.length === 0) return true;
-  const candidateLines = extractPinnedBodyLines(candidate.body);
+  if (candidate.hasUnclosedFence && !previous.hasUnclosedFence) return false;
+  const prevEntries = extractPinnedBodyEntries(previous.body);
+  if (prevEntries.length === 0) return true;
+  const candidateEntries = extractPinnedBodyEntries(candidate.body);
   const used = new Set<number>();
-  for (const prevLine of prevLines) {
-    const matchIdx = candidateLines.findIndex(
-      (line, idx) => !used.has(idx) && isPinnedLinePreserved(prevLine, line),
+  for (const prevEntry of prevEntries) {
+    const matchIdx = candidateEntries.findIndex(
+      (entry, idx) =>
+        !used.has(idx) &&
+        entry.fenced === prevEntry.fenced &&
+        isPinnedLinePreserved(prevEntry.text, entry.text),
     );
     if (matchIdx === -1) return false;
     used.add(matchIdx);
@@ -1288,27 +1334,231 @@ const AWS_ACCESS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
 const URL_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/g;
 
 const SECRET_KEY_NAMES =
-  "(?:x[-_])?api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|token|secret|password|passwd|authorization|cookie|set[-_]?cookie";
+  "(?:x[-_])?api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|x[-_](?:auth|session|csrf|xsrf)[-_]?token|csrf[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|session[-_]?id|session|credentials?|token|secret|password|passwd|passphrase|proxy[-_]?authorization|authorization|set[-_]?cookies?|cookies?";
 
-const ESCAPED_QUOTED_KEY_VALUE_SECRET_RE = new RegExp(
-  `(\\\\["'])(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)(?:\\\\"(?:\\\\\\\\.|[^"\\\\])*\\\\"|\\\\'(?:\\\\\\\\.|[^'\\\\])*\\\\'|[^\\s,;})\\]]+)`,
-  "gi",
-);
+const HTTP_HEADER_LINE_SECRET_RE =
+  /^([ \t]*(?:set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token|x-session-token|x-csrf-token|x-xsrf-token)[ \t]*:)([ \t]*)([^\r\n]+)/gim;
 
-const QUOTED_KEY_VALUE_SECRET_RE = new RegExp(
-  `(["'])(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;})\\]]+)`,
+const INLINE_COOKIE_HEADER_SECRET_RE =
+  /(^|[\s;,({[])((?:set-cookie|cookie)[ \t]*:)([ \t]*)((?:\[REDACTED\]|[^\r\n}\]])+)/gi;
+
+const STRUCTURED_SECRET_KEY_RE = new RegExp(
+  `(?:(\\\\(?:["']))(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)|(["'])(${SECRET_KEY_NAMES})\\4(\\s*:\\s*)|(?<![A-Za-z0-9_-])(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?=[\\[{"']))`,
   "gi",
 );
 
 const UNQUOTED_KEY_VALUE_SECRET_RE = new RegExp(
-  `\\b(${SECRET_KEY_NAMES})(\\s*[=:]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?:Bearer|Basic|Token)\\s+[^\\s,;})&]+|[^\\s,;})\\]&]+)`,
+  `\\b(${SECRET_KEY_NAMES})(\\s*[=:]\\s*)(?:\\[REDACTED\\]|"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?:Bearer|Basic|Token)\\s+[^\\s,;})&]+|[^\\s,;})\\]&]+)`,
   "gi",
 );
 
-const redactSecretsFromErrorText = (raw: string): string =>
-  raw
-    .replace(ESCAPED_QUOTED_KEY_VALUE_SECRET_RE, '$1$2$1$3\\"[REDACTED]\\"')
-    .replace(QUOTED_KEY_VALUE_SECRET_RE, '$1$2$1$3"[REDACTED]"')
+const countPrecedingBackslashes = (text: string, index: number): number => {
+  let count = 0;
+  for (let i = index - 1; i >= 0 && text[i] === "\\"; i -= 1) {
+    count += 1;
+  }
+  return count;
+};
+
+const scanStructuredValueEnd = (
+  text: string,
+  start: number,
+  options: {
+    readonly escaped: boolean;
+    readonly outerQuote?: '"' | "'";
+    readonly allowPrimitive: boolean;
+  },
+): number => {
+  if (start >= text.length) return start;
+  const first = text[start]!;
+
+  if (options.escaped) {
+    const outerQuote = options.outerQuote ?? '"';
+    if (first === "\\" && (text[start + 1] === '"' || text[start + 1] === "'")) {
+      const quote = text[start + 1]!;
+      for (let i = start + 2; i < text.length; i += 1) {
+        const ch = text[i]!;
+        if (ch === quote) {
+          const bsCount = countPrecedingBackslashes(text, i);
+          if (bsCount % 4 === 1) {
+            return i + 1;
+          }
+          if (ch === outerQuote && bsCount % 2 === 0) {
+            return i;
+          }
+        } else if (ch === outerQuote && countPrecedingBackslashes(text, i) % 2 === 0) {
+          return i;
+        }
+      }
+      return text.length;
+    }
+
+    if (first === "[" || first === "{") {
+      const stack: Array<"]" | "}"> = [first === "[" ? "]" : "}"];
+      let inString: '"' | "'" | null = null;
+      for (let i = start + 1; i < text.length; i += 1) {
+        const ch = text[i]!;
+        if (ch === '"' || ch === "'") {
+          const bsCount = countPrecedingBackslashes(text, i);
+          if (ch === outerQuote && bsCount % 2 === 0) {
+            return i;
+          }
+          if (bsCount % 4 === 1) {
+            if (inString === null) {
+              inString = ch;
+            } else if (inString === ch) {
+              inString = null;
+            }
+          }
+          continue;
+        }
+        if (inString !== null) continue;
+        if (ch === "[") {
+          stack.push("]");
+        } else if (ch === "{") {
+          stack.push("}");
+        } else if (ch === "]" || ch === "}") {
+          if (stack[stack.length - 1] === ch) {
+            stack.pop();
+            if (stack.length === 0) {
+              return i + 1;
+            }
+          }
+        }
+      }
+      return text.length;
+    }
+
+    if (!options.allowPrimitive) return start;
+    let i = start;
+    while (i < text.length) {
+      const ch = text[i]!;
+      if (ch === outerQuote && countPrecedingBackslashes(text, i) % 2 === 0) break;
+      if (/[\s,;})\]\r\n]/.test(ch)) break;
+      i += 1;
+    }
+    return i;
+  }
+
+  if (first === '"' || first === "'") {
+    for (let i = start + 1; i < text.length; i += 1) {
+      if (text[i] === first && countPrecedingBackslashes(text, i) % 2 === 0) {
+        return i + 1;
+      }
+    }
+    return text.length;
+  }
+
+  if (first === "[" || first === "{") {
+    const stack: Array<"]" | "}"> = [first === "[" ? "]" : "}"];
+    let inString: '"' | "'" | null = null;
+    for (let i = start + 1; i < text.length; i += 1) {
+      const ch = text[i]!;
+      if (ch === '"' || ch === "'") {
+        if (countPrecedingBackslashes(text, i) % 2 === 0) {
+          if (inString === null) {
+            inString = ch;
+          } else if (inString === ch) {
+            inString = null;
+          }
+        }
+        continue;
+      }
+      if (inString !== null) continue;
+      if (ch === "[") {
+        stack.push("]");
+      } else if (ch === "{") {
+        stack.push("}");
+      } else if (ch === "]" || ch === "}") {
+        if (stack[stack.length - 1] === ch) {
+          stack.pop();
+          if (stack.length === 0) {
+            return i + 1;
+          }
+        }
+      }
+    }
+    return text.length;
+  }
+
+  if (!options.allowPrimitive) return start;
+  let i = start;
+  while (i < text.length && !/[\s,;})\]\r\n]/.test(text[i]!)) {
+    i += 1;
+  }
+  return i;
+};
+
+const redactStructuredSensitiveValues = (raw: string): string => {
+  const regex = new RegExp(STRUCTURED_SECRET_KEY_RE.source, STRUCTURED_SECRET_KEY_RE.flags);
+  let output = "";
+  let cursor = 0;
+
+  while (true) {
+    const match = regex.exec(raw);
+    if (match === null) break;
+    const valueStart = match.index + match[0].length;
+    const escapedQuote = match[1];
+    const quotedQuote = match[4];
+
+    if (
+      escapedQuote === undefined &&
+      quotedQuote === undefined &&
+      raw.startsWith("[REDACTED]", valueStart)
+    ) {
+      regex.lastIndex = valueStart + "[REDACTED]".length;
+      continue;
+    }
+
+    const valueEnd =
+      escapedQuote !== undefined
+        ? scanStructuredValueEnd(raw, valueStart, {
+            escaped: true,
+            outerQuote: escapedQuote[1] as '"' | "'",
+            allowPrimitive: true,
+          })
+        : quotedQuote !== undefined
+          ? scanStructuredValueEnd(raw, valueStart, {
+              escaped: false,
+              allowPrimitive: true,
+            })
+          : scanStructuredValueEnd(raw, valueStart, {
+              escaped: false,
+              allowPrimitive: false,
+            });
+
+    if (valueEnd <= valueStart) {
+      regex.lastIndex = valueStart;
+      continue;
+    }
+
+    const replacement =
+      escapedQuote !== undefined
+        ? `${escapedQuote}[REDACTED]${escapedQuote}`
+        : quotedQuote !== undefined
+          ? '"[REDACTED]"'
+          : "[REDACTED]";
+
+    output += raw.slice(cursor, valueStart) + replacement;
+    cursor = valueEnd;
+    regex.lastIndex = valueEnd;
+  }
+
+  return cursor === 0 ? raw : output + raw.slice(cursor);
+};
+
+export const redactSecretsFromErrorText = (raw: string): string =>
+  redactStructuredSensitiveValues(raw)
+    .replace(HTTP_HEADER_LINE_SECRET_RE, (full, prefix: string, space: string, value: string) =>
+      value.trim() === "[REDACTED]" ? full : `${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
+    )
+    .replace(
+      INLINE_COOKIE_HEADER_SECRET_RE,
+      (full, lead: string, prefix: string, space: string, value: string) =>
+        /^\[REDACTED\](?:$|[\s,})])/.test(value)
+          ? full
+          : `${lead}${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
+    )
     .replace(UNQUOTED_KEY_VALUE_SECRET_RE, "$1$2[REDACTED]")
     .replace(BEARER_SECRET_RE, "$1 [REDACTED]")
     .replace(JWT_SECRET_RE, "[REDACTED]")
