@@ -30,9 +30,10 @@ function isAlive(pid: number) {
   }
 }
 
-// A fake devbox: $HOME, the pinned Node, and stubs driven by files in state/. Each restart
-// advances MainPID/start time and writes a state/proc cmdline naming current/dist/bin.mjs (or
-// state/cmdline_bin). CRASHLOOP start-limits the unit until reset-failed; `*_once` flags fire once.
+// A fake devbox: $HOME, the pinned Node, and stubs driven by files in state/. Each restart bumps
+// MainPID/start time and writes a cmdline: the release `current` resolves to once daemon-reload
+// loaded the drop-in, else literal current/dist/bin.mjs (state/cmdline_bin overrides both).
+// CRASHLOOP start-limits the unit until reset-failed; `*_once` flags fire once.
 function makeHost(options: { homeName?: string } = {}) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "devbox-release-test-"));
   cleanups.push(() => NodeFS.rmSync(root, { recursive: true, force: true }));
@@ -58,6 +59,10 @@ function makeHost(options: { homeName?: string } = {}) {
   const calls = NodePath.join(state, "calls");
   const s = (name: string) => JSON.stringify(NodePath.join(state, name));
   const current = `"$(readlink -f ${JSON.stringify(NodePath.join(releaseRoot, "current"))})"`;
+  const dropin = NodePath.join(
+    home,
+    ".config/systemd/user/t3code-project-hub.service.d/10-resolved-release.conf",
+  );
   writeExecutable(
     NodePath.join(home, ".local/share/vite-plus/js_runtime/node/26.13.1/bin/node"),
     `[ "$1" = -e ] && exec "${process.execPath}" "$@"
@@ -85,6 +90,11 @@ touch "$out/dist/bin.mjs" "$out/dist/client/index.html"`,
     `echo "systemctl $*" >> ${JSON.stringify(calls)}
 once() { [ -e ${JSON.stringify(state)}/"$1" ] && rm ${JSON.stringify(state)}/"$1"; }
 case "$*" in
+  *daemon-reload*)
+    rm -f ${s("dropin_loaded")}
+    [ -e ${JSON.stringify(dropin)} ] && [ ! -e ${s("reload_noop")} ] && touch ${s("dropin_loaded")}
+    exit 0 ;;
+  *NeedDaemonReload*) [ -e ${s("need_reload")} ] && echo yes || echo no ;;
   *reset-failed*) rm -f ${s("limited")} ;;
   *restart*)
     once restart_fail_once && exit 1
@@ -94,6 +104,7 @@ case "$*" in
     echo $pid > ${s("mainpid")}
     echo $(( $(cat ${s("startts")}) + 1 )) > ${s("startts")}
     bin=${JSON.stringify(NodePath.join(releaseRoot, "current/dist/bin.mjs"))}
+    [ -e ${s("dropin_loaded")} ] && bin=${current}/dist/bin.mjs
     [ -e ${s("cmdline_bin")} ] && bin="$(cat ${s("cmdline_bin")})"
     mkdir -p ${JSON.stringify(proc)}/$pid
     printf 'node\\0%s\\0serve\\0' "$bin" > ${JSON.stringify(proc)}/$pid/cmdline
@@ -196,6 +207,7 @@ exec /bin/ln "$@"`,
     state,
     proc,
     tool: NodePath.join(releaseRoot, "bin/devbox-release.sh"),
+    dropin,
     stubs,
     releaseRoot,
     env,
@@ -258,7 +270,9 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     const { release } = makeCheckouts(host);
     const result = host.run(["stage", "--checkout", release], SMOKE_ENV);
     expect(result.code, result.stderr).toBe(0);
-    const releases = NodeFS.readdirSync(host.releaseRoot).filter((n) => n !== "bin");
+    const releases = NodeFS.readdirSync(host.releaseRoot).filter(
+      (n) => !["bin", ".lock"].includes(n),
+    );
     expect(releases).toHaveLength(1);
     const [name] = releases;
     expect(name).toMatch(/^[0-9a-f]{12}-[0-9]{14}$/);
@@ -279,6 +293,26 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     const smokePid = Number(NodeFS.readFileSync(NodePath.join(host.state, "smokepid"), "utf8"));
     expect(isAlive(smokePid)).toBe(false);
     expect(leftovers(host)).toEqual({ smokeHomes: [], stageDirs: [] });
+  });
+
+  // R3-02: e.g. `stage --ref <commit before the lock>` must not install that script as the tool.
+  it.each([
+    { label: "no STATE_FORMAT", format: "" },
+    { label: "STATE_FORMAT=1", format: "STATE_FORMAT=1\n" },
+  ])("never installs a legacy script as the tool ($label)", ({ format }) => {
+    const host = makeHost();
+    const { main, release } = makeCheckouts(host);
+    const legacy = NodeFS.readFileSync(SCRIPT, "utf8").replace(/^STATE_FORMAT=.*\n/m, format);
+    NodeFS.writeFileSync(NodePath.join(main, "scripts/projectHub/devbox-release.sh"), legacy);
+    host.git(main, "commit", "-qam", "legacy");
+    host.git(main, "branch", "-f", "feat/project-hub");
+    const result = host.run(["stage", "--checkout", release], SMOKE_ENV);
+    expect(result.stdout).toContain("staged ");
+    expect(result.stderr).toMatch(
+      /refusing to install .* state format [01] \(0 = none\) is older than 2/,
+    );
+    expect(result.stderr).toContain("was not updated");
+    expect(NodeFS.existsSync(host.tool)).toBe(false);
   });
 
   it("rejects HTTP from a listener that is not the smoke child, and cleans up", () => {
@@ -461,6 +495,106 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       expect(status).toContain("tailscale serve ok https://devbox.ts.test/");
       expect(status).toContain("t3 connect ok");
       expect(status).toContain(`DONE current=${next}`);
+      expect(NodeFS.readFileSync(host.dropin, "utf8")).toBe(host.run(["print-dropin"]).stdout);
+      expect(host.calls()).toMatch(/daemon-reload\n(.*\n)*.*reset-failed .*\n.*restart/);
+    });
+
+    it("writes the drop-in once, and reloads again only when systemd has a stale copy", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW);
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(0);
+      const inode = NodeFS.statSync(host.dropin).ino;
+      expect(host.run(["upgrade", "--detached", OLD]).code).toBe(0);
+      expect(host.status()).not.toContain("installed");
+      expect(host.status()).toContain(`DONE current=${old}`);
+      expect(NodeFS.statSync(host.dropin).ino).toBe(inode);
+      expect(NodeFS.readdirSync(NodePath.dirname(host.dropin))).toEqual([
+        "10-resolved-release.conf",
+      ]);
+      expect(host.calls().match(/daemon-reload/g)).toHaveLength(1);
+
+      host.flag("need_reload");
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(0);
+      expect(host.calls().match(/daemon-reload/g)).toHaveLength(2);
+    });
+
+    it("the drop-in's ExecStart launches node with the release current resolves to", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      const execStart = host
+        .run(["print-dropin"])
+        .stdout.split("\n")
+        .filter((line) => line.startsWith("ExecStart="));
+      expect(execStart[0]).toBe("ExecStart=");
+      // systemd turns $$ into $; the rest is one single-quoted word for /bin/sh -c.
+      const command = /^ExecStart=\/bin\/sh -c '(.*)'$/
+        .exec(execStart[1]!)![1]!
+        .replaceAll("$$", "$");
+      writeExecutable(
+        NodePath.join(host.home, ".local/share/vite-plus/js_runtime/node/26.13.1/bin/node"),
+        `printf '%s\\n' "$0" "$@"`,
+      );
+      const launched = NodeChildProcess.spawnSync("/bin/sh", ["-c", command], {
+        env: { HOME: host.home, PATH: "/usr/bin:/bin" },
+        encoding: "utf8",
+      });
+      expect(launched.stdout.trimEnd().split("\n")).toEqual([
+        NodePath.join(host.home, ".local/share/vite-plus/js_runtime/node/26.13.1/bin/node"),
+        `${old}/dist/bin.mjs`,
+        "serve",
+        "--no-browser",
+        "--lan",
+        "--port",
+        "3773",
+        "--base-dir",
+        NodePath.join(host.home, ".t3"),
+      ]);
+    });
+
+    // R3-01: argv names current/dist/bin.mjs, which resolves to whatever current is at check time.
+    it("treats an unresolved current/ argv as an unknown release: no DONE, marker kept", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW);
+      host.flag("reload_noop");
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
+      const status = host.status();
+      expect(status).toContain("runs an unknown release");
+      expect(status).toContain("ROLLBACK UNHEALTHY");
+      expect(status).not.toContain("DONE");
+      expect(status).not.toContain("ROLLED BACK ok");
+      expect(host.exists("pending-upgrade")).toBe(true);
+    });
+
+    it("recover keeps the marker while the serving argv still names current/", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD, { failLink: true });
+      host.setCurrent(old);
+      host.makeRelease(NEW);
+      host.flag("restart_fail_once");
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
+      NodeFS.rmSync(NodePath.join(old, "FAIL_LINK"));
+
+      // The reviewer's case: a new, listening, HTTP-healthy MainPID whose argv is the symlink.
+      host.unflag("dropin_loaded");
+      host.flag("reload_noop");
+      expect(host.run(["recover"]).code).toBe(1);
+      expect(host.current()).toBe(old);
+      expect(host.status()).toContain("runs an unknown release");
+      expect(host.status()).toContain("RECOVER FAILED");
+      expect(host.status()).not.toContain("RECOVERED ok");
+      expect(host.read("pending-upgrade")).toContain("phase=recover");
+      expect(host.run(["prune"]).code).toBe(1);
+      expect(host.exists(NEW)).toBe(true);
+
+      host.unflag("reload_noop");
+      host.flag("need_reload");
+      expect(host.run(["recover"]).code).toBe(0);
+      expect(host.status()).toContain(`RECOVERED ok current=${old}`);
     });
 
     it("rolls back when the restart fails while the old process stays healthy", () => {
@@ -566,7 +700,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       const next = host.makeRelease(NEW, { unhealthy: true });
       host.flag("cmdline_bin", NodePath.join(next, "dist/bin.mjs"));
       expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
-      expect(host.status()).toContain(`runs ${next}/dist/bin.mjs, not ${old}`);
+      expect(host.status()).toContain(`runs ${next}, not ${old}`);
       expect(host.status()).toContain("ROLLBACK UNHEALTHY: manual recovery");
       expect(host.status()).not.toContain("ROLLED BACK ok");
       expect(host.exists("pending-upgrade")).toBe(true);
@@ -735,14 +869,12 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     cleanups.push(() => holder.kill());
     await new Promise((resolve) => holder.stdout.once("data", resolve));
 
-    for (const args of [
-      ["prune", "--keep", "1"],
-      ["upgrade", names[0]!],
-    ]) {
+    for (const args of [["prune", "--keep", "1"], ["upgrade", names[0]!], ["install-tool"]]) {
       const result = host.run(args);
       expect(result.code, args.join(" ")).toBe(1);
-      expect(result.stderr).toContain("another upgrade or prune holds");
+      expect(result.stderr).toContain("another upgrade, prune, or tool install holds");
     }
     for (const name of names) expect(host.exists(name)).toBe(true);
+    expect(host.exists("bin/devbox-release.sh")).toBe(false);
   });
 });
