@@ -3333,8 +3333,10 @@ const make = Effect.gen(function* () {
     if (task === undefined) {
       return false;
     }
-    const hasResultTransfer =
-      child?.contextTransfers.some(
+    const matchesResultTransfer = (
+      transfers: ReadonlyArray<OrchestrationV2ContextTransfer> | undefined,
+    ): boolean =>
+      transfers?.some(
         (transfer) =>
           transfer.type === "subagent_result" &&
           transfer.sourceThreadId === input.shell.id &&
@@ -3345,8 +3347,18 @@ const make = Effect.gen(function* () {
               transfer.sourcePoint.runId === undefined &&
               input.run.ordinal === 1)),
       ) ?? false;
-    if (hasResultTransfer) {
+    if (matchesResultTransfer(child?.contextTransfers)) {
       return true;
+    }
+    // Native finalization may have committed both task.result and the subagent_result transfer
+    // between our initial child read and our parent read; re-check contextTransfers once.
+    if (task.result !== null) {
+      const refreshed = yield* input.projectionStore
+        .getThreadRecords(input.shell.id, ["contextTransfers"])
+        .pipe(Effect.orElseSucceed(() => null));
+      if (matchesResultTransfer(refreshed?.contextTransfers)) {
+        return true;
+      }
     }
     // Already finalized (or cancelled/disposed) without a matching subagent_result transfer for this run.
     if (
