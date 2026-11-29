@@ -231,6 +231,7 @@ const mockCreateComment = vi.fn();
 const mockReplyComment = vi.fn();
 const mockResolveComment = vi.fn();
 let createCommentGate: Promise<void> | null = null;
+let failListComments = false;
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
@@ -261,6 +262,7 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         return { _tag: "Success", value: { versions: VERSIONS } };
       }
       if (label.endsWith("artifact-list-comments")) {
+        if (failListComments) return { _tag: "Failure", cause: new Error("list failed") };
         return { _tag: "Success", value: { comments: [...mockThreads] } };
       }
       return actual.runAtomCommand(
@@ -767,5 +769,53 @@ it("R1-3: drops a delayed create response for artifact A after switching to arti
     );
   } finally {
     createCommentGate = null;
+  }
+});
+
+it("R3-1: keeps a successful create when the initial comment list failed", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = [];
+  mockCreateComment.mockClear();
+  failListComments = true;
+
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByText("Event-driven push notifications replace polling."))
+      .toBeVisible();
+    const paragraph = Array.from(document.querySelectorAll("p")).find((el) =>
+      el.textContent?.includes("Event-driven push notifications replace polling."),
+    )!;
+    const textNode = paragraph.firstChild as Text;
+    const phraseStart = (textNode.nodeValue ?? "").indexOf("push notifications");
+    const range = document.createRange();
+    range.setStart(textNode, phraseStart);
+    range.setEnd(textNode, phraseStart + "push notifications".length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+    await userEvent.click(screen.getByRole("button", { name: /Add inline comment on selection/i }));
+    await userEvent.type(screen.getByLabelText("Inline comment text"), "Created while list failed");
+    await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));
+    expect(mockCreateComment).toHaveBeenCalledTimes(1);
+
+    await expect.element(screen.getByText("Created while list failed")).toBeVisible();
+    await expect
+      .poll(() => document.querySelector('[data-artifact-comment-id="anchor-new-4"]'))
+      .not.toBeNull();
+  } finally {
+    failListComments = false;
   }
 });

@@ -266,6 +266,7 @@ function hasExactContextAt(
 export function reanchorArtifactComment(
   targetText: string,
   anchor: ArtifactCommentAnchorSelector,
+  options: { readonly onRecordedVersion: boolean },
 ): ResolvedArtifactCommentAnchor {
   const detached: ResolvedArtifactCommentAnchor = {
     status: "detached",
@@ -286,8 +287,11 @@ export function reanchorArtifactComment(
   const originalStart = Math.max(0, Math.trunc(anchor.startOffset));
   const originalEnd = Math.max(originalStart, Math.trunc(anchor.endOffset));
 
-  // Tier 1: exact offset match (prefer immediately when context agrees or no context was stored).
+  // Tier 1: recorded offsets only identify the passage on the version they were recorded on.
+  // On later versions an identical copy may now sit at the old offset, so Tier 2 must see
+  // every verbatim copy and detach on a tie.
   const exactOffsetMatches =
+    options.onRecordedVersion &&
     originalEnd > originalStart &&
     originalEnd <= targetText.length &&
     targetText.slice(originalStart, originalEnd) === quote;

@@ -162,7 +162,9 @@ it.effect(
           content: v2Text,
           changeNote: "Documented 64MB WAL limit",
         });
-        const reanchoredV2 = reanchorArtifactComment(v2Text, withReply.anchor);
+        const reanchoredV2 = reanchorArtifactComment(v2Text, withReply.anchor, {
+          onRecordedVersion: false,
+        });
         expect(reanchoredV2.status).toBe("anchored");
         expect(reanchoredV2.startOffset).toBe(v2Text.indexOf(quote));
         expect(reanchoredV2.endOffset).toBe(v2Text.indexOf(quote) + quote.length);

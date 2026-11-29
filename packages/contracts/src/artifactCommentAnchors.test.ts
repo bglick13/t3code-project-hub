@@ -5,6 +5,9 @@ import {
   reanchorArtifactComment,
 } from "./artifactCommentAnchors.ts";
 
+const RECORDED = { onRecordedVersion: true } as const;
+const LATER = { onRecordedVersion: false } as const;
+
 describe("artifactCommentAnchors", () => {
   it("anchors via exact_offset when document is unchanged", () => {
     const doc = "Alpha intro. The worker pool uses SQLite WAL for crash recovery. Tail.";
@@ -13,7 +16,7 @@ describe("artifactCommentAnchors", () => {
     const selector = extractArtifactCommentAnchorSelector(doc, start, end);
     expect(selector).not.toBeNull();
 
-    const resolved = reanchorArtifactComment(doc, selector!);
+    const resolved = reanchorArtifactComment(doc, selector!, RECORDED);
     expect(resolved).toEqual({
       status: "anchored",
       matchKind: "exact_offset",
@@ -35,7 +38,7 @@ describe("artifactCommentAnchors", () => {
       "Another worker pool appears here in a different section.\n\n" +
       "Intro.\nThe worker pool uses SQLite WAL for crash recovery.\nDone.";
 
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     const expectedStart = v2.lastIndexOf("worker pool");
     expect(resolved.status).toBe("anchored");
     expect(resolved.matchKind).toBe("exact_context");
@@ -55,7 +58,7 @@ describe("artifactCommentAnchors", () => {
       "Section B: retry policy is linear. Moved -> Section A: retry policy is exponential.";
     expect(v2.slice(start, end)).toBe("retry policy");
 
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     const expectedStart = v2.lastIndexOf("retry policy");
     expect(resolved.status).toBe("anchored");
     expect(resolved.matchKind).toBe("exact_context");
@@ -71,7 +74,7 @@ describe("artifactCommentAnchors", () => {
 
     const v2 =
       "Completely rewritten preface — deterministic fuzzy quote matching — brand new conclusion.";
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     const expectedStart = v2.indexOf("deterministic fuzzy quote matching");
     expect(resolved.status).toBe("anchored");
     expect(resolved.matchKind).toBe("unique_quote");
@@ -94,7 +97,7 @@ describe("artifactCommentAnchors", () => {
       "Chapter 1: Auth tokens expire after 15 minutes.",
       "Chapter 3 (updated): Auth tokens expire after 45 minutes in staging.",
     ].join("\n");
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     const expectedStart = v2.lastIndexOf("Auth tokens expire");
     expect(resolved.status).toBe("anchored");
     expect(resolved.matchKind).toBe("context_scored");
@@ -109,7 +112,7 @@ describe("artifactCommentAnchors", () => {
     const selector = extractArtifactCommentAnchorSelector(v1, start, end, 20);
 
     const v2 = "The coordinator\n  drains   inbox\nevents in deterministic order.";
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     expect(resolved.status).toBe("anchored");
     expect(resolved.matchKind).toBe("normalized_quote");
     expect(resolved.startOffset).toBe(v2.indexOf("drains"));
@@ -124,7 +127,7 @@ describe("artifactCommentAnchors", () => {
     const selector = extractArtifactCommentAnchorSelector(v1, start, end);
 
     const v2 = "Event-driven push architecture reacts immediately.";
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     expect(resolved).toEqual({
       status: "detached",
       matchKind: "detached",
@@ -136,13 +139,17 @@ describe("artifactCommentAnchors", () => {
   });
 
   it("detaches ambiguous short quotes when none of the occurrences shares context", () => {
-    const resolved = reanchorArtifactComment("one two one three one", {
-      quote: "one",
-      prefixContext: "completely different prefix ",
-      suffixContext: " unrelated suffix",
-      startOffset: 0,
-      endOffset: 3,
-    });
+    const resolved = reanchorArtifactComment(
+      "one two one three one",
+      {
+        quote: "one",
+        prefixContext: "completely different prefix ",
+        suffixContext: " unrelated suffix",
+        startOffset: 0,
+        endOffset: 3,
+      },
+      LATER,
+    );
     expect(resolved.status).toBe("detached");
     expect(resolved.matchKind).toBe("detached");
   });
@@ -163,7 +170,7 @@ describe("artifactCommentAnchors", () => {
       `Search indexer: ${sentence} Queue depth grows gradually.`,
       `Email sender: ${sentence} Deliveries pause during maintenance.`,
     ].join("\n");
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     expect(resolved.status).toBe("detached");
     expect(resolved.matchKind).toBe("detached");
   });
@@ -184,7 +191,7 @@ describe("artifactCommentAnchors", () => {
       `Search: ${sentence} Alerts go to search.`,
       `Email: ${sentence} Alerts go to email.`,
     ].join("\n");
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     expect(resolved.status).toBe("detached");
     expect(resolved.matchKind).toBe("detached");
   });
@@ -204,7 +211,7 @@ describe("artifactCommentAnchors", () => {
       "Beta module: worker\npool uses SQLite WAL in tests.",
       "Gamma module: worker  pool\nuses SQLite WAL in staging.",
     ].join("\n");
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     expect(resolved.status).toBe("detached");
     expect(resolved.matchKind).toBe("detached");
   });
@@ -221,8 +228,27 @@ describe("artifactCommentAnchors", () => {
 
     // A new introduction shifts offsets, then the entire original passage is duplicated.
     const v2 = ["A new introduction paragraph.", passage, passage].join("\n\n");
-    const resolved = reanchorArtifactComment(v2, selector!);
+    const resolved = reanchorArtifactComment(v2, selector!, LATER);
     expect(resolved.status).toBe("detached");
     expect(resolved.matchKind).toBe("detached");
+  });
+
+  it("detaches a later-version tie between verbatim copies even when one sits at the recorded offset", () => {
+    const passage =
+      "Workers claim leases before mutating tasks. Expired leases return the task to ready.";
+    const quote = "Expired leases";
+    const start = passage.indexOf(quote);
+    const selector = extractArtifactCommentAnchorSelector(passage, start, start + quote.length);
+    expect(selector).not.toBeNull();
+
+    const v2 = [passage, passage].join("\n\n");
+    expect(v2.slice(start, start + quote.length)).toBe(quote);
+    expect(reanchorArtifactComment(v2, selector!, LATER).status).toBe("detached");
+    // On the recorded version the exact offset is the discriminating evidence.
+    expect(reanchorArtifactComment(v2, selector!, RECORDED)).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      startOffset: start,
+    });
   });
 });

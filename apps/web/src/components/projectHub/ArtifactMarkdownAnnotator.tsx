@@ -37,6 +37,7 @@ function computeAnnotatorHighlights(
   params: {
     readonly key: string;
     readonly text: string;
+    readonly artifactVersion: number;
     readonly commentThreads: ReadonlyArray<ProjectArtifactCommentThread>;
     readonly includeResolved: boolean;
     readonly focusedThreadId: string | null;
@@ -55,7 +56,9 @@ function computeAnnotatorHighlights(
   const highlightInputs: Array<ArtifactHighlightInput> = [];
 
   for (const thread of params.commentThreads) {
-    const resolved = reanchorArtifactComment(plainText, thread.anchor);
+    const resolved = reanchorArtifactComment(plainText, thread.anchor, {
+      onRecordedVersion: thread.anchor.artifactVersion === params.artifactVersion,
+    });
     resolvedMap.set(thread.anchor.id, resolved);
 
     const isResolved = thread.anchor.resolvedAt !== null;
@@ -78,7 +81,9 @@ function computeAnnotatorHighlights(
   }
 
   if (params.draftAnchor !== null) {
-    const resolvedDraft = reanchorArtifactComment(plainText, params.draftAnchor);
+    const resolvedDraft = reanchorArtifactComment(plainText, params.draftAnchor, {
+      onRecordedVersion: true,
+    });
     if (
       resolvedDraft.status === "anchored" &&
       resolvedDraft.startOffset !== null &&
@@ -112,6 +117,7 @@ const MemoizedMarkdownBody = memo(function MemoizedMarkdownBody({
 
 export function ArtifactMarkdownAnnotator({
   artifactKey,
+  artifactVersion,
   markdown,
   cwd,
   environmentId,
@@ -126,6 +132,7 @@ export function ArtifactMarkdownAnnotator({
   onAnchorsResolved,
 }: {
   readonly artifactKey: string;
+  readonly artifactVersion: number;
   readonly markdown: string;
   readonly cwd: string | undefined;
   readonly environmentId: EnvironmentId;
@@ -163,6 +170,7 @@ export function ArtifactMarkdownAnnotator({
     const measured = computeAnnotatorHighlights(contentEl, hostEl, {
       key: artifactKey,
       text: markdown,
+      artifactVersion,
       commentThreads: threads,
       includeResolved: showResolved,
       focusedThreadId: activeThreadId,
@@ -183,6 +191,7 @@ export function ArtifactMarkdownAnnotator({
     const measured = computeAnnotatorHighlights(contentEl, hostEl, {
       key: artifactKey,
       text: markdown,
+      artifactVersion,
       commentThreads: threads,
       includeResolved: showResolved,
       focusedThreadId: activeThreadId,
@@ -193,7 +202,15 @@ export function ArtifactMarkdownAnnotator({
       areHighlightOverlayRectsEqual(prev, measured.nextRects) ? prev : measured.nextRects,
     );
     reportAnchorsResolved(measured.resolvedMap);
-  }, [artifactKey, markdown, threads, showResolved, activeThreadId, pendingDraftAnchor]);
+  }, [
+    artifactKey,
+    artifactVersion,
+    markdown,
+    threads,
+    showResolved,
+    activeThreadId,
+    pendingDraftAnchor,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Recomputes non-mutating overlay rects when layout resizes, nested containers scroll, or async Markdown rendering updates content.
   useEffect(() => {
@@ -356,12 +373,16 @@ export function ArtifactMarkdownAnnotator({
     }
   };
 
+  // Pointer clicks pass through the overlay to the host hit test; only keyboard and assistive
+  // activation (synthetic `click()` without coordinates) target the highlight itself.
+  const activateOverlay = (event: React.SyntheticEvent<HTMLSpanElement>, commentId: string) => {
+    if (commentId === "__draft__") return;
+    event.preventDefault();
+    onSelectThread(commentId);
+  };
+
   const handleOverlayKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>, commentId: string) => {
-    if (event.key !== "Enter" && event.key !== " ") return;
-    if (commentId !== "__draft__") {
-      event.preventDefault();
-      onSelectThread(commentId);
-    }
+    if (event.key === "Enter" || event.key === " ") activateOverlay(event, commentId);
   };
 
   const handleTriggerComment = () => {
@@ -441,6 +462,11 @@ export function ArtifactMarkdownAnnotator({
                 onKeyDown={
                   rect.isPrimaryInteractive
                     ? (event) => handleOverlayKeyDown(event, rect.primaryId)
+                    : undefined
+                }
+                onClick={
+                  rect.isPrimaryInteractive
+                    ? (event) => activateOverlay(event, rect.primaryId)
                     : undefined
                 }
               />

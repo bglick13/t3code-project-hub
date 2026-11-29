@@ -76,6 +76,7 @@ it("keeps Markdown links clickable under a covering highlight while plain highli
   await using screen = await render(
     <ArtifactMarkdownAnnotator
       artifactKey="art-links:1"
+      artifactVersion={1}
       markdown={MARKDOWN}
       cwd={undefined}
       environmentId={ENV_ID}
@@ -154,4 +155,9 @@ it("keeps Markdown links clickable under a covering highlight while plain highli
   linkOverlay.focus();
   await userEvent.keyboard("{Enter}");
   expect(onSelectThread).toHaveBeenCalledWith("link-comment");
+
+  // Assistive activation dispatches a coordinate-less click on the highlight itself.
+  onSelectThread.mockClear();
+  linkOverlay.click();
+  expect(onSelectThread).toHaveBeenCalledExactlyOnceWith("link-comment");
 });

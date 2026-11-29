@@ -32,4 +32,11 @@ describe("projectMarkdownToAnchorText", () => {
     // An escaped ampersand is not a reference.
     expect(projectMarkdownToAnchorText("\\&amp;")).toBe("&amp;");
   });
+
+  it("keeps literal pipes outside tables and balanced parentheses in link destinations", () => {
+    expect(projectMarkdownToAnchorText("Caf&eacute; | &euro;")).toBe("Café | €");
+    expect(
+      projectMarkdownToAnchorText("See [the spec](https://example.com/a_(b)) for details."),
+    ).toBe("See the spec for details.");
+  });
 });
