@@ -56,7 +56,11 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
-import { decodeOutboxOptions } from "./ProjectOutboxService.ts";
+import {
+  decodeOutboxOptions,
+  outboxAnswerProblem,
+  outboxOptionsProblem,
+} from "./ProjectOutboxService.ts";
 import {
   ProjectHubConflictError,
   ProjectHubNotFoundError,
@@ -361,9 +365,12 @@ const ProjectHubTransferBundleSchema = Schema.Struct({
 });
 export type ProjectHubTransferBundle = typeof ProjectHubTransferBundleSchema.Type;
 
+/** The newest `targetSchemaVersion` this server exports, and the schema it imports. */
+const CURRENT_HUB_SCHEMA_VERSION = 13;
+
 export interface ProjectHubExportOptions {
   /** Omit fields newer than this schema version before hashing so older servers can verify and import the bundle. */
-  readonly targetSchemaVersion?: 8 | 9 | 10 | 11 | 12 | undefined;
+  readonly targetSchemaVersion?: 8 | 9 | 10 | 11 | 12 | 13 | undefined;
 }
 
 export interface ProjectHubImportOptions {
@@ -1545,6 +1552,12 @@ const findMissingDestinationSchemaFeatures = (
     missing.push("hub_tasks.target_environment_id");
   }
   if (
+    !destSchema.outboxHasOptions &&
+    (payload.outboxMessages ?? []).some((message) => message.options !== undefined)
+  ) {
+    missing.push("hub_outbox_messages.options_json");
+  }
+  if (
     !destSchema.taskHasReviewRound &&
     payload.tasks.some((task) => task.reviewRound !== undefined && task.reviewRound > 0)
   ) {
@@ -1624,7 +1637,7 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
     if (computedBundleSha256 !== bundle.bundleSha256) {
       return yield* new ProjectHubValidationError({
         field: "bundleSha256",
-        reason: "bundle checksum mismatch (corrupted or tampered envelope/payload)",
+        reason: `bundle checksum mismatch (corrupted or tampered envelope/payload); if a newer server exported it, re-export there with --target-schema-version ${CURRENT_HUB_SCHEMA_VERSION}`,
       });
     }
 
@@ -1940,6 +1953,16 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
         });
       }
       seenOutboxIds.add(msg.id);
+      if (msg.options !== undefined) {
+        const problem =
+          outboxOptionsProblem(msg.options) ?? outboxAnswerProblem(msg.options, msg.answerOptionId);
+        if (problem !== null) {
+          return yield* new ProjectHubValidationError({
+            field: `outboxMessages[${msg.id}].options`,
+            reason: problem,
+          });
+        }
+      }
     }
 
     const rawInboxEvents = payload.inboxEvents ?? [];
@@ -2392,11 +2415,12 @@ const make = Effect.gen(function* () {
         targetSchemaVersion !== 9 &&
         targetSchemaVersion !== 10 &&
         targetSchemaVersion !== 11 &&
-        targetSchemaVersion !== 12
+        targetSchemaVersion !== 12 &&
+        targetSchemaVersion !== 13
       ) {
         return yield* new ProjectHubValidationError({
           field: "targetSchemaVersion",
-          reason: "must be 8, 9, 10, 11, or 12",
+          reason: "must be 8, 9, 10, 11, 12, or 13",
         });
       }
       const omitV9MaxWakesField = targetSchemaVersion === 8;
@@ -2408,6 +2432,8 @@ const make = Effect.gen(function* () {
         targetSchemaVersion === 9 ||
         targetSchemaVersion === 10 ||
         targetSchemaVersion === 11;
+      // Before v13 an Outbox question exports as a plain notice, so older importers verify it.
+      const omitV13OutboxQuestions = omitV12ArtifactComments || targetSchemaVersion === 12;
 
       yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
 
@@ -2904,7 +2930,7 @@ const make = Effect.gen(function* () {
           status: row.status,
           ...(schema.outboxHasDeliverAfter ? { deliverAfter: row.deliver_after ?? null } : {}),
           ...(schema.outboxHasDigestBatchId ? { digestBatchId: row.digest_batch_id ?? null } : {}),
-          ...(row.options_json == null
+          ...(omitV13OutboxQuestions || row.options_json == null
             ? {}
             : {
                 options: decodeOutboxOptions(row.options_json),

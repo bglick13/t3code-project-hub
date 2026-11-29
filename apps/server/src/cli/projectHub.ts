@@ -44,7 +44,7 @@ const preserveCoordinatorThreadFlag = Flag.Boolean("preserve-coordinator-thread"
 
 const targetSchemaVersionFlag = Flag.Int("target-schema-version").pipe(
   Flag.withDescription(
-    "Optional destination Hub schema version compatibility target (8 omits v9+ fields; 9 omits v10+ review/visit fields; 10 omits v11 visit/catch-up fields; 11 keeps full v11 fields).",
+    "Optional destination Hub schema version compatibility target (8 omits v9+ fields; 9 omits v10+ review/visit fields; 10 omits v11+ visit/catch-up fields; 11 omits v12+ artifact comments; 12 omits v13 Outbox question choices).",
   ),
   Flag.optional,
 );
@@ -216,11 +216,14 @@ const exportCommand = Command.make("export", {
             requestedTargetSchemaVersion !== 9 &&
             requestedTargetSchemaVersion !== 10 &&
             requestedTargetSchemaVersion !== 11 &&
-            requestedTargetSchemaVersion !== 12
+            requestedTargetSchemaVersion !== 12 &&
+            requestedTargetSchemaVersion !== 13
           ) {
-            return yield* failCliUserError("--target-schema-version must be 8, 9, 10, 11, or 12.");
+            return yield* failCliUserError(
+              "--target-schema-version must be 8, 9, 10, 11, 12, or 13.",
+            );
           }
-          const targetSchemaVersion: 8 | 9 | 10 | 11 | 12 | undefined =
+          const targetSchemaVersion: 8 | 9 | 10 | 11 | 12 | 13 | undefined =
             requestedTargetSchemaVersion;
 
           const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(

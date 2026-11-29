@@ -571,6 +571,94 @@ it.effect(
 );
 
 it.effect(
+  "Outbox questions downgrade to plain notices for v12 importers and are validated on import",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-transfer-questions-" });
+        const sourceProjectId = ProjectId.make("proj-questions-source");
+
+        yield* Effect.gen(function* () {
+          const seeded = yield* seedRichSourceHub(sourceProjectId);
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const envelope = (bundle: ProjectHubTransferService.ProjectHubTransferBundle) => ({
+            formatVersion: bundle.formatVersion,
+            exportedAt: bundle.exportedAt,
+            sourceProjectId: bundle.sourceProjectId,
+          });
+          // A v12 importer's schema drops the question fields before it re-hashes the payload.
+          const v12Sha = (bundle: ProjectHubTransferService.ProjectHubTransferBundle) => {
+            const payload = JSON.parse(JSON.stringify(bundle.payload)) as {
+              outboxMessages: Array<Record<string, unknown>>;
+            };
+            for (const message of payload.outboxMessages) {
+              delete message.options;
+              delete message.answerOptionId;
+              delete message.answeredAt;
+            }
+            return computeCanonicalEnvelopeSha256({ ...envelope(bundle), payload });
+          };
+
+          const full = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          expect(full.payload.outboxMessages?.some((m) => m.options !== undefined)).toBe(true);
+          expect(yield* v12Sha(full)).not.toBe(full.bundleSha256);
+
+          const v12 = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+            targetSchemaVersion: 12,
+          });
+          const v12Urgent = v12.payload.outboxMessages?.find((m) => m.id === seeded.urgentAlert.id);
+          expect(v12Urgent).toBeDefined();
+          expect(v12Urgent && "options" in v12Urgent).toBe(false);
+          expect(yield* v12Sha(v12)).toBe(v12.bundleSha256);
+
+          const corrupt = yield* Effect.flip(
+            transfer.importProjectHubBundle(ProjectId.make("proj-questions-corrupt"), {
+              ...full,
+              exportedAt: "2020-01-01T00:00:00.000Z",
+            }),
+          );
+          expect(corrupt.message).toContain("--target-schema-version 13");
+
+          const resign = (payload: typeof full.payload) =>
+            Effect.map(
+              computeCanonicalEnvelopeSha256({ ...envelope(full), payload }),
+              (bundleSha256) => ({ ...full, payload, bundleSha256 }),
+            );
+          const withUrgent = (patch: Record<string, unknown>) => ({
+            ...full.payload,
+            outboxMessages: (full.payload.outboxMessages ?? []).map((m) =>
+              m.id === seeded.urgentAlert.id ? { ...m, ...patch } : m,
+            ),
+          });
+          const strayAnswer = yield* Effect.flip(
+            transfer.importProjectHubBundle(
+              ProjectId.make("proj-questions-stray"),
+              yield* resign(withUrgent({ answerOptionId: "nope" })),
+            ),
+          );
+          expect(strayAnswer.message).toContain("'nope' is not one of the options");
+          const duplicateIds = yield* Effect.flip(
+            transfer.importProjectHubBundle(
+              ProjectId.make("proj-questions-dupes"),
+              yield* resign(
+                withUrgent({
+                  options: [
+                    { id: "go", label: "Go" },
+                    { id: "go", label: "Go again" },
+                  ],
+                  answerOptionId: null,
+                }),
+              ),
+            ),
+          );
+          expect(duplicateIds.message).toContain("option ids must be unique");
+        }).pipe(Effect.provide(makeIsolatedEnv(root)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
   "Finding 1: failed staged rename after backup restores original directory intact, and surfaces restore failures",
   () =>
     Effect.scoped(

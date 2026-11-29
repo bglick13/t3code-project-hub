@@ -251,6 +251,16 @@ it.effect(
           .pipe(Stream.unwrap, Stream.runCollect);
         expect(singleOption?.isFailure).toBe(true);
 
+        const [emptyOptions] = yield* toolkit
+          .handle("project_hub", {
+            action: "notify_user",
+            title: "Pick one",
+            body: "",
+            options: [],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(emptyOptions?.isFailure).toBe(true);
+
         yield* hub.updateConfig({
           projectId,
           workerModelPreferences: {

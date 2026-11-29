@@ -273,7 +273,7 @@ fi
 # 3. Import the bundle (requires explicit --base-dir <dir> or --allow-default-base-dir)
 #    Resets coordinatorThreadId to null, claimed task leases to ready, and processing inbox rows to pending.
 #    Fails closed if the destination DB schema lacks tables/columns needed by non-empty bundle data:
-#    - To target an older v8 server binary, run `project-hub export ... --target-schema-version 8` on the source machine.
+#    - To target an older server binary, run `project-hub export ... --target-schema-version <its Hub schema version>` on the source machine (for example 8, or 12 to export Outbox questions as plain notices). An older binary reports a newer bundle as a checksum mismatch.
 #    - Pass `--allow-lossy-downgrade` on import only when importing a newer-schema bundle on a current server whose DB schema lacks newer columns and you explicitly accept dropping those fields.
 #    Only restart the service and remove the transfer bundle if import succeeds.
 "$NODE" "$BIN" project-hub import "$DEVBOX_PROJECT_ID" "$BUNDLE" --base-dir "$HOME/.t3" \

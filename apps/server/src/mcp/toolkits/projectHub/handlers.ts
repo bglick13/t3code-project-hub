@@ -1583,7 +1583,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             const title = yield* required(input.title, "title");
             const body = yield* required(input.body, "body");
             const options = input.options ?? [];
-            if (options.length > 0) {
+            if (input.options !== undefined) {
               const problem = outboxOptionsProblem(options);
               if (problem !== null) return yield* invalid(`\`options\`: ${problem}.`);
               if (level !== "attention" && level !== "urgent") {
