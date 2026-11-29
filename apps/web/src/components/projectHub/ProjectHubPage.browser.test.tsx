@@ -383,7 +383,7 @@ function setupMultiEnvFixtures() {
   const localProject = makeProject({
     id: LOCAL_PROJECT_ID,
     environmentId: LOCAL_ENV_ID,
-    workspaceRoot: "/Users/ben/t3code",
+    workspaceRoot: "/Users/dev/t3code",
   });
   const remoteProject = makeProject({
     id: REMOTE_PROJECT_ID,

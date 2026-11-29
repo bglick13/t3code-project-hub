@@ -920,7 +920,7 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         ]);
         assert.equal(parsed.kind, "options");
         if (parsed.kind !== "options") return;
-        const shellEnv = { HOME: "/Users/ben", ...brandOverlayEnv(manifest, sourced).desktop };
+        const shellEnv = { HOME: "/Users/dev", ...brandOverlayEnv(manifest, sourced).desktop };
         const [build] = planPersonalReleaseCommands(parsed.options, shellEnv);
         const childEnv: Record<string, string | undefined> = { ...shellEnv, ...build?.setEnv };
         for (const key of build?.unsetEnv ?? []) delete childEnv[key];

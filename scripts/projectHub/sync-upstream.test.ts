@@ -326,8 +326,8 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           "0123456789abcdef0123456789abcdef01234567",
         );
         assert.equal(
-          resolveRehearsalWorktreePath("/Users/ben/repos/t3code", "run-1"),
-          "/Users/ben/repos/.t3-sync-rehearsal-run-1",
+          resolveRehearsalWorktreePath("/Users/dev/repos/t3code", "run-1"),
+          "/Users/dev/repos/.t3-sync-rehearsal-run-1",
         );
 
         assert.equal(shellQuote("simple"), "simple");
@@ -338,13 +338,13 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         if (dryParsed.kind === "options") {
           const dryPlan = planSyncCommands(dryParsed.options, {
             currentBranch: "feat/project-hub",
-            rehearsalDir: "/Users/ben/repos/.t3-sync-rehearsal-test/worktree",
+            rehearsalDir: "/Users/dev/repos/.t3-sync-rehearsal-test/worktree",
           });
           assert.deepStrictEqual(dryPlan.map(formatPlannedCommand), [
             "git fetch origin",
-            "git worktree add --detach /Users/ben/repos/.t3-sync-rehearsal-test/worktree refs/heads/feat/project-hub",
-            "git -C /Users/ben/repos/.t3-sync-rehearsal-test/worktree rebase --no-update-refs refs/remotes/origin/main",
-            "git worktree remove --force /Users/ben/repos/.t3-sync-rehearsal-test/worktree",
+            "git worktree add --detach /Users/dev/repos/.t3-sync-rehearsal-test/worktree refs/heads/feat/project-hub",
+            "git -C /Users/dev/repos/.t3-sync-rehearsal-test/worktree rebase --no-update-refs refs/remotes/origin/main",
+            "git worktree remove --force /Users/dev/repos/.t3-sync-rehearsal-test/worktree",
           ]);
         }
 
