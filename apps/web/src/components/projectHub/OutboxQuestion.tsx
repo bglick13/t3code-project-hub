@@ -62,9 +62,9 @@ export function OutboxQuestionChoices({
             }}
           >
             {choice.selected ? <CheckIcon /> : null}
-            {choice.label}
+            <span className="min-w-0 text-left">{choice.label}</span>
             {choice.recommended ? (
-              <Badge variant="info" size="sm">
+              <Badge variant={choice.selected ? "secondary" : "info"} size="sm">
                 <T>Recommended</T>
               </Badge>
             ) : null}
