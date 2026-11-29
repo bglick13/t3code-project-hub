@@ -1,17 +1,21 @@
 import {
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  MAX_PROJECT_HUB_REVIEW_ROUNDS,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ModelSelection,
   ProjectHubAttentionPolicy,
+  ProjectHubReviewPolicy,
   type ProjectHubAttentionMode,
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubQuietHours,
+  type ProjectHubReviewPolicyPatch,
   type ProjectHubRotationConfig,
   type ProjectHubSummary,
   type ProjectHubWorkerModelPreferences,
@@ -234,6 +238,8 @@ export const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences 
 export const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig =
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG;
 
+export const DEFAULT_REVIEW_POLICY: ProjectHubReviewPolicy = DEFAULT_PROJECT_HUB_REVIEW_POLICY;
+
 export const DEFAULT_INBOX_COALESCE_MS = 5_000;
 
 export const normalizeMaxWakesPerHour = (
@@ -257,6 +263,7 @@ interface HubProjectRow {
   readonly attention_policy_json: string;
   readonly dream_config_json: string;
   readonly rotation_config_json?: string | null;
+  readonly review_policy_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
   readonly max_wakes_per_hour?: number | null;
   readonly inbox_coalesce_ms: number;
@@ -278,8 +285,63 @@ interface HubSummaryRow {
 }
 
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
+const decodeReviewPolicyOption = Schema.decodeUnknownOption(ProjectHubReviewPolicy);
 const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+
+const normalizeReviewMaxRounds = (value: unknown, fallback: number): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  const truncated = Math.trunc(value);
+  if (truncated < 1) return fallback;
+  return Math.min(truncated, MAX_PROJECT_HUB_REVIEW_ROUNDS);
+};
+
+const normalizeReviewPolicy = (
+  raw: unknown,
+  fallback: ProjectHubReviewPolicy = DEFAULT_REVIEW_POLICY,
+): ProjectHubReviewPolicy => {
+  if (raw === null || raw === undefined || typeof raw !== "object" || Array.isArray(raw)) {
+    return fallback;
+  }
+  const record = raw as Record<string, unknown>;
+  return {
+    maxRounds: normalizeReviewMaxRounds(record.maxRounds, fallback.maxRounds),
+    escalateUnresolvedP1:
+      typeof record.escalateUnresolvedP1 === "boolean"
+        ? record.escalateUnresolvedP1
+        : fallback.escalateUnresolvedP1,
+  };
+};
+
+const decodeReviewPolicy = (raw: string | null | undefined): ProjectHubReviewPolicy => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) {
+    return DEFAULT_REVIEW_POLICY;
+  }
+  try {
+    const parsed = decodeJson<unknown>(raw);
+    const decoded = decodeReviewPolicyOption(parsed);
+    if (Option.isSome(decoded)) {
+      return decoded.value;
+    }
+    return normalizeReviewPolicy(parsed, DEFAULT_REVIEW_POLICY);
+  } catch {
+    return DEFAULT_REVIEW_POLICY;
+  }
+};
+
+const mergeReviewPolicy = (
+  existing: ProjectHubReviewPolicy,
+  patch: ProjectHubReviewPolicyPatch | undefined,
+): ProjectHubReviewPolicy => {
+  if (patch === undefined) return existing;
+  return normalizeReviewPolicy(
+    {
+      maxRounds: patch.maxRounds ?? existing.maxRounds,
+      escalateUnresolvedP1: patch.escalateUnresolvedP1 ?? existing.escalateUnresolvedP1,
+    },
+    existing,
+  );
+};
 
 const decodeStoredModelSelection = (value: unknown): ModelSelection | null => {
   if (value === null || value === undefined) return null;
@@ -472,6 +534,7 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   attentionPolicy: decodeAttentionPolicy(row.attention_policy_json),
   dreamConfig: decodeJson<ProjectHubDreamConfig>(row.dream_config_json),
   rotationConfig: decodeStoredRotationState(row.rotation_config_json).config,
+  reviewPolicy: decodeReviewPolicy(row.review_policy_json),
   allowCrossProjectMessages:
     row.allow_cross_project_messages === undefined || row.allow_cross_project_messages === null
       ? DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES
@@ -514,6 +577,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
+      readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -528,6 +592,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
+      readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -725,6 +790,10 @@ const make = Effect.gen(function* () {
             config: rotationConfig,
             pendingAttempt: nextPendingAttempt,
           });
+          const reviewPolicy = mergeReviewPolicy(
+            existing?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
+            input.reviewPolicy,
+          );
           const allowCrossProjectMessages =
             input.allowCrossProjectMessages ??
             existing?.allowCrossProjectMessages ??
@@ -751,6 +820,7 @@ const make = Effect.gen(function* () {
               attention_policy_json,
               dream_config_json,
               rotation_config_json,
+              review_policy_json,
               allow_cross_project_messages,
               max_wakes_per_hour,
               inbox_coalesce_ms,
@@ -766,6 +836,7 @@ const make = Effect.gen(function* () {
               ${encodeJson(attentionPolicy)},
               ${encodeJson(dreamConfig)},
               ${rotationConfigJson},
+              ${encodeJson(reviewPolicy)},
               ${allowCrossProjectMessages ? 1 : 0},
               ${maxWakesPerHour},
               ${inboxCoalesceMs},
@@ -781,6 +852,7 @@ const make = Effect.gen(function* () {
               attention_policy_json = excluded.attention_policy_json,
               dream_config_json = excluded.dream_config_json,
               rotation_config_json = excluded.rotation_config_json,
+              review_policy_json = excluded.review_policy_json,
               allow_cross_project_messages = excluded.allow_cross_project_messages,
               max_wakes_per_hour = excluded.max_wakes_per_hour,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
@@ -797,6 +869,7 @@ const make = Effect.gen(function* () {
             attentionPolicy,
             dreamConfig,
             rotationConfig,
+            reviewPolicy,
             allowCrossProjectMessages,
             maxWakesPerHour,
             inboxCoalesceMs,

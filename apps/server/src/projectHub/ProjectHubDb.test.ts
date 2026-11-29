@@ -279,7 +279,9 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+          ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
           expect(migrations[3]?.name).toBe("004_OutboxAttentionEngine");
@@ -288,6 +290,7 @@ it.effect(
           expect(migrations[6]?.name).toBe("007_CrossProjectMessaging");
           expect(migrations[7]?.name).toBe("008_BootstrapReceiptOwnership");
           expect(migrations[8]?.name).toBe("009_CircuitBreakerMaxWakesPerHour");
+          expect(migrations[9]?.name).toBe("010_ReviewConvergencePolicy");
 
           const receiptColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_bootstrap_receipts)
@@ -302,6 +305,7 @@ it.effect(
           expect(columns.some((col) => col.name === "worker_model_preferences_json")).toBe(true);
           expect(columns.some((col) => col.name === "rotation_config_json")).toBe(true);
           expect(columns.some((col) => col.name === "max_wakes_per_hour")).toBe(true);
+          expect(columns.some((col) => col.name === "review_policy_json")).toBe(true);
 
           const outboxColumns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_outbox_messages)
@@ -313,25 +317,50 @@ it.effect(
           PRAGMA table_info(hub_tasks)
         `;
           expect(taskColumns.some((col) => col.name === "target_environment_id")).toBe(true);
+          expect(taskColumns.some((col) => col.name === "review_round")).toBe(true);
 
           const legacyProjectId = ProjectId.make("proj-v1");
           const legacyTask = yield* boardService.getTask(legacyProjectId, "task-v1");
           expect(legacyTask.targetEnvironmentId).toBeNull();
+          expect(legacyTask.reviewRound).toBe(0);
 
           const devboxEnv = EnvironmentId.make("env-devbox");
           const updatedLegacyTask = yield* boardService.updateTask({
             projectId: legacyProjectId,
             taskId: "task-v1",
             targetEnvironmentId: devboxEnv,
+            reviewRound: 2,
           });
           expect(updatedLegacyTask.targetEnvironmentId).toBe(devboxEnv);
+          expect(updatedLegacyTask.reviewRound).toBe(2);
           const legacyConfig = yield* configService.get(legacyProjectId);
           expect(legacyConfig).not.toBeNull();
           expect(legacyConfig?.goal).toBe("Legacy v1 goal");
           expect(legacyConfig?.maxWakesPerHour).toBe(50);
+          expect(legacyConfig?.reviewPolicy).toEqual({
+            maxRounds: 4,
+            escalateUnresolvedP1: true,
+          });
           expect(legacyConfig?.workerModelPreferences).toEqual({
             implementation: null,
             review: null,
+          });
+
+          const patchedReviewPolicy = yield* configService.updateExisting({
+            projectId: legacyProjectId,
+            reviewPolicy: { maxRounds: 3 },
+          });
+          expect(patchedReviewPolicy.reviewPolicy).toEqual({
+            maxRounds: 3,
+            escalateUnresolvedP1: true,
+          });
+          const patchedEscalation = yield* configService.updateExisting({
+            projectId: legacyProjectId,
+            reviewPolicy: { escalateUnresolvedP1: false },
+          });
+          expect(patchedEscalation.reviewPolicy).toEqual({
+            maxRounds: 3,
+            escalateUnresolvedP1: false,
           });
 
           // Concurrent per-role patches must both stick without clobbering each other.
@@ -545,7 +574,9 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number }>`
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10,
+          ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
           expect(existing.targetEnvironmentId).toBe(EnvironmentId.make("env-devbox"));

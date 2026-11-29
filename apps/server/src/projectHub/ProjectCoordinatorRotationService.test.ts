@@ -267,6 +267,7 @@ it.effect(
           lastRotatedAt: "2026-05-01T00:00:00.000Z",
           rotationCount: 1,
         },
+        reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
         allowCrossProjectMessages: true,
         maxWakesPerHour: 50,
         inboxCoalesceMs: 5000,

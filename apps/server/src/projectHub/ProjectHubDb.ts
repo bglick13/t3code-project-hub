@@ -552,6 +552,43 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(10)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const existingTables = yield* sql<{ readonly name: string }>`
+          SELECT name FROM sqlite_master
+          WHERE type = 'table' AND name IN ('hub_projects', 'hub_tasks')
+        `;
+        const tableNames = new Set(existingTables.map((row) => row.name));
+        if (tableNames.has("hub_projects")) {
+          const projectColumns = yield* sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_projects)
+          `;
+          if (!projectColumns.some((column) => column.name === "review_policy_json")) {
+            yield* sql`
+              ALTER TABLE hub_projects ADD COLUMN review_policy_json TEXT
+            `;
+          }
+        }
+        if (tableNames.has("hub_tasks")) {
+          const taskColumns = yield* sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_tasks)
+          `;
+          if (!taskColumns.some((column) => column.name === "review_round")) {
+            yield* sql`
+              ALTER TABLE hub_tasks ADD COLUMN review_round INTEGER NOT NULL DEFAULT 0
+            `;
+          }
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (10, '010_ReviewConvergencePolicy', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

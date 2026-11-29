@@ -135,6 +135,7 @@ it.effect(
         [7, "007_CrossProjectMessaging"],
         [8, "008_BootstrapReceiptOwnership"],
         [9, "009_CircuitBreakerMaxWakesPerHour"],
+        [10, "010_ReviewConvergencePolicy"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`

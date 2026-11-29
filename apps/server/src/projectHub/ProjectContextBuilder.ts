@@ -3,6 +3,7 @@ import {
   type ProjectBoardPeer,
   type ProjectBoardPost,
   type ProjectBoardTask,
+  type ProjectHubReviewPolicy,
   type ProjectId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -286,6 +287,24 @@ export class ProjectContextBuilder extends Context.Service<
   }
 >()("t3/projectHub/ProjectContextBuilder") {}
 
+const formatReviewPolicyGuidance = (policy: ProjectHubReviewPolicy): string => {
+  const maxRounds = policy.maxRounds;
+  const escalation = policy.escalateUnresolvedP1
+    ? "escalate unresolved P1 via `attention` Outbox"
+    : "record unresolved P1 in `#reviews`";
+  const roundRules =
+    maxRounds === 1
+      ? "R1 full P1/P2"
+      : maxRounds === 2
+        ? "R1 full P1/P2; R2 blocker verification only"
+        : maxRounds === 3
+          ? "R1 full P1/P2; R2 P1+regressions only; R3 blocker verification only"
+          : maxRounds === 4
+            ? "R1–2 full P1/P2; R3 P1+regressions only; R4 blocker verification only"
+            : `R1–2 full P1/P2; R3–${maxRounds - 1} P1+regressions only; R${maxRounds} blocker verification only`;
+  return `### Review Policy (max ${maxRounds} rounds)\nTrack \`reviewRound\` on Board tasks. ${roundRules}. Beyond R${maxRounds}: ${escalation}; decline non-blocking nits/extreme edge cases with written rationale in \`#reviews\`.`;
+};
+
 const buildSiblingWorkersSection = (
   peers: ReadonlyArray<ProjectBoardPeer>,
   hasClaimedTask: boolean,
@@ -551,6 +570,7 @@ const make = Effect.gen(function* () {
           `### Preferred Worker Models\nUse these \`delegate_task\` \`target\` settings when dispatching workers:\n${workerLines.join("\n")}`,
         );
       }
+      pushPrecedingSection(formatReviewPolicyGuidance(config.reviewPolicy));
     }
 
     const pushTruncatedSection = (heading: string, rawContent: string, capChars: number) => {
