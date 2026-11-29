@@ -13760,5 +13760,102 @@
   "2533b25d8c3e1b48": "Ninguna tarea coincide con tu búsqueda.",
   "32dd81e11594cb17": "Aún no hay tareas.",
   "e90a2abceb41dd12": "Ninguna publicación coincide con tu búsqueda.",
-  "5cd89cfd9ef6a613": "Cargando..."
+  "5cd89cfd9ef6a613": "Cargando...",
+  "c7bbc72e7da31311": "Límite del disyuntor guardado",
+  "41b45e4d4288dadb": "No se pudo guardar el límite del disyuntor",
+  "46d4ecb0b88c1e65": "Máx. activaciones por hora",
+  "9c515a6bc4a70118": "Máx. activaciones por hora",
+  "2318c789571868d5": "Protección contra bucles",
+  "8909311009492cdf": "Fallos consecutivos",
+  "25fef3f6a083f905": "Guardar límite",
+  "693a142ed16df12e": [
+    "Pausado por protección contra bucles (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " activaciones repetidas rápidas). Se reanuda automáticamente en ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (a las ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "e25dc0dc6f6a8a39": [
+    "Pausado por protección contra bucles (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " activaciones repetidas rápidas)."
+  ],
+  "0fddb2fcb60bcd0d": [
+    "Pausado tras ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " fallos de activación consecutivos. Se reanuda automáticamente en ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (a las ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "723ab18036e86274": [
+    "Pausado tras ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " fallos de activación consecutivos."
+  ],
+  "7ed7801606624bd4": [
+    "Las activaciones autónomas están pausadas. Se reanuda automáticamente en ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (a las ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")."
+  ],
+  "57ebaf01c7c5d853": [
+    "Introduce un número entero entre ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " y ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ]
 }

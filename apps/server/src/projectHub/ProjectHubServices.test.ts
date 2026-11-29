@@ -8482,3 +8482,213 @@ it.effect(
       }).pipe(Effect.provide(NodeServices.layer)),
     ),
 );
+
+it.effect(
+  "auto-heartbeats active local worker task leases beyond 25m while preserving leaseToken and expires idle, crashed, or remote tasks on schedule",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-auto-heartbeat-leases-",
+        });
+        const projectId = ProjectId.make("proj-auto-heartbeat");
+        const localEnvId = EnvironmentId.make("env-local-heartbeat");
+        const remoteEnvId = EnvironmentId.make("env-remote-heartbeat");
+
+        const activeWorkerId = ThreadId.make("thread-worker-active");
+        const idleWorkerId = ThreadId.make("thread-worker-idle");
+        const crashedWorkerId = ThreadId.make("thread-worker-crashed");
+        const remoteWorkerId = ThreadId.make("thread-worker-remote");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell | null>([
+          [
+            activeWorkerId,
+            {
+              id: activeWorkerId,
+              projectId,
+              status: "running",
+              activeRunId: RunId.make("run-active-worker-1"),
+              activityRunStatus: "running",
+              deletedAt: null,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+            } as unknown as OrchestrationV2ThreadShell,
+          ],
+          [
+            idleWorkerId,
+            {
+              id: idleWorkerId,
+              projectId,
+              status: "idle",
+              activeRunId: null,
+              activityRunStatus: null,
+              deletedAt: null,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+            } as unknown as OrchestrationV2ThreadShell,
+          ],
+          // Crashed / deleted worker thread has no live shell.
+          [crashedWorkerId, null],
+          // Even if a local shell happened to share the remote worker's threadId, remote tasks must not auto-heartbeat locally.
+          [
+            remoteWorkerId,
+            {
+              id: remoteWorkerId,
+              projectId,
+              status: "running",
+              activeRunId: RunId.make("run-shadow-local"),
+              activityRunStatus: "running",
+              deletedAt: null,
+              archivedAt: null,
+              settledOverride: null,
+              settledAt: null,
+            } as unknown as OrchestrationV2ThreadShell,
+          ],
+        ]);
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: (threadId: ThreadId) => Effect.succeed(shells.get(threadId) ?? null),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+        const serverEnvLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(localEnvId),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const envLayer = ProjectHubLayer.layerTest(path.join(rootDir, "hub")).pipe(
+          Layer.provide(Layer.mergeAll(threadManagementLayer, serverEnvLayer)),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const board = yield* ProjectBoardService.ProjectBoardService;
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+            yield* hub.enable({
+              projectId,
+              goal: "Verify auto-heartbeating leases and 25m default duration",
+              createCoordinatorThread: false,
+            });
+
+            // Capture lease_expired board domain events.
+            const expiredTaskIds: Array<string> = [];
+            yield* board.events.pipe(
+              Stream.runForEach((event) =>
+                event.type === "lease_expired"
+                  ? Effect.sync(() => {
+                      expiredTaskIds.push(event.task.id);
+                    })
+                  : Effect.void,
+              ),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+
+            const activeTask = yield* board.createTask({
+              projectId,
+              title: "Long-running active worker task",
+            });
+            const idleTask = yield* board.createTask({
+              projectId,
+              title: "Idle worker task",
+            });
+            const crashedTask = yield* board.createTask({
+              projectId,
+              title: "Crashed worker task",
+            });
+            const remoteTask = yield* board.createTask({
+              projectId,
+              title: "Remote worker task",
+              targetEnvironmentId: remoteEnvId,
+            });
+
+            // Claim all 4 tasks with default leaseMs (must be 25 minutes = 1_500_000 ms).
+            const activeClaim = yield* board.claimTask({
+              projectId,
+              taskId: activeTask.id,
+              claimedByThreadId: activeWorkerId,
+              localEnvironmentId: localEnvId,
+            });
+            const idleClaim = yield* board.claimTask({
+              projectId,
+              taskId: idleTask.id,
+              claimedByThreadId: idleWorkerId,
+              localEnvironmentId: localEnvId,
+            });
+            const crashedClaim = yield* board.claimTask({
+              projectId,
+              taskId: crashedTask.id,
+              claimedByThreadId: crashedWorkerId,
+              localEnvironmentId: localEnvId,
+            });
+            const remoteClaim = yield* board.claimTask({
+              projectId,
+              taskId: remoteTask.id,
+              claimedByThreadId: remoteWorkerId,
+              claimedByEnvironmentId: remoteEnvId,
+              localEnvironmentId: localEnvId,
+            });
+
+            expect(activeClaim).not.toBeNull();
+            expect(idleClaim).not.toBeNull();
+            expect(crashedClaim).not.toBeNull();
+            expect(remoteClaim).not.toBeNull();
+
+            const claimedAtMs = Date.parse(activeClaim!.task.updatedAt);
+            const initialExpiryMs = Date.parse(activeClaim!.leaseExpiresAt);
+            expect(initialExpiryMs - claimedAtMs).toBe(25 * 60_000);
+
+            yield* runtime.start();
+
+            // Advance TestClock past 25 minutes (to 35 minutes) in periodic sweep increments.
+            // Active worker's lease must auto-heartbeat around t=20m without emitting lease_expired,
+            // while idle, crashed, and remote tasks expire cleanly at t=25m.
+            yield* TestClock.adjust("35 minutes");
+
+            const activeAfter = yield* board.getTask(projectId, activeTask.id);
+            expect(activeAfter.status).toBe("claimed");
+            expect(activeAfter.claimedByThreadId).toBe(activeWorkerId);
+            expect(Date.parse(activeAfter.leaseExpiresAt!)).toBeGreaterThan(initialExpiryMs);
+            expect(expiredTaskIds).not.toContain(activeTask.id);
+
+            const idleAfter = yield* board.getTask(projectId, idleTask.id);
+            const crashedAfter = yield* board.getTask(projectId, crashedTask.id);
+            const remoteAfter = yield* board.getTask(projectId, remoteTask.id);
+            expect(idleAfter.status).toBe("ready");
+            expect(crashedAfter.status).toBe("ready");
+            expect(remoteAfter.status).toBe("ready");
+            expect(expiredTaskIds).toContain(idleTask.id);
+            expect(expiredTaskIds).toContain(crashedTask.id);
+            expect(expiredTaskIds).toContain(remoteTask.id);
+
+            // Idle worker's stale leaseToken must fail with claim_lost.
+            const staleExit = yield* Effect.exit(
+              board.completeTask({
+                projectId,
+                taskId: idleTask.id,
+                leaseToken: idleClaim!.leaseToken,
+                resultSummary: "Too late",
+              }),
+            );
+            expect(Exit.isFailure(staleExit)).toBe(true);
+
+            // Active worker's ORIGINAL leaseToken remains valid after auto-heartbeat beyond 25m!
+            const completed = yield* board.completeTask({
+              projectId,
+              taskId: activeTask.id,
+              leaseToken: activeClaim!.leaseToken,
+              resultSummary: "Completed long-running task seamlessly after 35 minutes",
+            });
+            expect(completed.task.status).toBe("completed");
+          }),
+        ).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

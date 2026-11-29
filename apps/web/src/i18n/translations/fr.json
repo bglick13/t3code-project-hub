@@ -13765,5 +13765,102 @@
   "2533b25d8c3e1b48": "Aucune tâche ne correspond à votre recherche.",
   "32dd81e11594cb17": "Aucune tâche pour le moment.",
   "e90a2abceb41dd12": "Aucun message ne correspond à votre recherche.",
-  "5cd89cfd9ef6a613": "Chargement..."
+  "5cd89cfd9ef6a613": "Chargement...",
+  "c7bbc72e7da31311": "Limite du disjoncteur enregistrée",
+  "41b45e4d4288dadb": "Échec de l’enregistrement de la limite du disjoncteur",
+  "46d4ecb0b88c1e65": "Réveils max par heure",
+  "9c515a6bc4a70118": "Réveils max par heure",
+  "2318c789571868d5": "Protection anti-boucle",
+  "8909311009492cdf": "Échecs consécutifs",
+  "25fef3f6a083f905": "Enregistrer la limite",
+  "693a142ed16df12e": [
+    "Mis en pause par la protection anti-boucle (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " réveils répétés rapides). Reprise automatique dans ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (à ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "e25dc0dc6f6a8a39": [
+    "Mis en pause par la protection anti-boucle (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " réveils répétés rapides)."
+  ],
+  "0fddb2fcb60bcd0d": [
+    "Mis en pause après ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " échecs de réveil consécutifs. Reprise automatique dans ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (à ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "723ab18036e86274": [
+    "Mis en pause après ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " échecs de réveil consécutifs."
+  ],
+  "7ed7801606624bd4": [
+    "Les réveils autonomes sont en pause. Reprise automatique dans ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (à ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")."
+  ],
+  "57ebaf01c7c5d853": [
+    "Saisissez un nombre entier entre ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " et ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ]
 }

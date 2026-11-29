@@ -2,12 +2,18 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  DEFAULT_PROJECT_BOARD_LEASE_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ProjectDreamRunRevision,
+  ProjectHubCircuitBreakerState,
   ProjectHubConfig,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
+  ProjectHubUpdateConfigInput,
   ProjectInboxEvent,
 } from "./projectHub.ts";
 
@@ -46,6 +52,61 @@ describe("ProjectHubConfig wire compatibility", () => {
     const decoded = decodeProjectHubConfig(LEGACY_CONFIG_WITHOUT_ROTATION);
     expect(decoded.rotationConfig).toEqual(DEFAULT_PROJECT_HUB_ROTATION_CONFIG);
     expect(decoded.allowCrossProjectMessages).toBe(true);
+    expect(decoded.maxWakesPerHour).toBe(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR);
+    expect(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR).toBe(50);
+    expect(DEFAULT_PROJECT_BOARD_LEASE_MS).toBe(25 * 60_000);
+  });
+
+  it("validates maxWakesPerHour bounds and decodes legacy/upgraded circuitBreaker payloads", () => {
+    const decodeUpdate = Schema.decodeUnknownSync(ProjectHubUpdateConfigInput);
+    const decodeBreaker = Schema.decodeUnknownSync(ProjectHubCircuitBreakerState);
+
+    expect(
+      decodeUpdate({
+        projectId: "proj-1",
+        maxWakesPerHour: MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+      }).maxWakesPerHour,
+    ).toBe(5);
+    expect(
+      decodeUpdate({
+        projectId: "proj-1",
+        maxWakesPerHour: MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+      }).maxWakesPerHour,
+    ).toBe(200);
+    expect(() =>
+      decodeUpdate({
+        projectId: "proj-1",
+        maxWakesPerHour: MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR - 1,
+      }),
+    ).toThrow();
+    expect(() =>
+      decodeUpdate({
+        projectId: "proj-1",
+        maxWakesPerHour: MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR + 1,
+      }),
+    ).toThrow();
+
+    const legacyBreaker = decodeBreaker({
+      wakesInWindow: 20,
+      maxWakesPerHour: 20,
+      tripped: true,
+      cooldownUntil: "2026-11-28T16:00:00.000Z",
+    });
+    expect(legacyBreaker.tripReason).toBeUndefined();
+    expect(legacyBreaker.consecutiveFailures).toBeUndefined();
+    expect(legacyBreaker.rapidWakesInWindow).toBeUndefined();
+
+    const upgradedBreaker = decodeBreaker({
+      wakesInWindow: 7,
+      maxWakesPerHour: 80,
+      tripped: true,
+      cooldownUntil: "2026-11-28T16:05:00.000Z",
+      tripReason: "tight_loop",
+      consecutiveFailures: 0,
+      rapidWakesInWindow: 5,
+    });
+    expect(upgradedBreaker.tripReason).toBe("tight_loop");
+    expect(upgradedBreaker.rapidWakesInWindow).toBe(5);
   });
 
   it("preserves explicit allowCrossProjectMessages false when present", () => {

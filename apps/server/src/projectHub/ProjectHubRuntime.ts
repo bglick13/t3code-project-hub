@@ -13,6 +13,7 @@ import {
   OrchestratorMcpThreadSendResult,
   type ProjectBoardPost,
   type ProjectBoardTask,
+  type ProjectHubCircuitBreakerState,
   type ProjectId,
   type ProjectInboxEvent,
   ProviderInteractionMode,
@@ -77,6 +78,7 @@ import {
 } from "./projectHubPeers.ts";
 import {
   encodeJson,
+  isoFromEpochMs,
   makeUuidGenerator,
   nowEpochMs,
   nowIso,
@@ -88,6 +90,7 @@ const MAX_WAKES_PER_HOUR = ProjectCircuitBreakerService.MAX_WAKES_PER_HOUR;
 const WAKE_WINDOW_MS = ProjectCircuitBreakerService.WAKE_WINDOW_MS;
 const TIMER_POLL_INTERVAL = Duration.seconds(15);
 const LEASE_SWEEP_INTERVAL = Duration.seconds(30);
+const LEASE_HEARTBEAT_MARGIN_MS = 5 * 60_000;
 const OUTBOX_FLUSH_INTERVAL = Duration.seconds(30);
 const ROTATION_SWEEP_INTERVAL = Duration.minutes(5);
 const ROTATION_RETRY_BASE_MS = 1_000;
@@ -1008,6 +1011,71 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   };
 }
 
+const isWorkerThreadActivelyRunning = (
+  shell: Pick<
+    OrchestrationV2ThreadShell,
+    | "projectId"
+    | "deletedAt"
+    | "archivedAt"
+    | "settledOverride"
+    | "settledAt"
+    | "activeRunId"
+    | "activityRunStatus"
+    | "status"
+  > | null,
+  projectId: ProjectId,
+): boolean => {
+  if (
+    shell === null ||
+    shell.projectId !== projectId ||
+    shell.deletedAt !== null ||
+    shell.archivedAt !== null ||
+    shell.settledOverride === "settled" ||
+    shell.settledAt !== null
+  ) {
+    return false;
+  }
+  if (shell.activeRunId !== null || shell.activityRunStatus != null) {
+    return true;
+  }
+  if (shell.status === "preparing" || shell.status === "queued" || shell.status === "starting") {
+    return true;
+  }
+  return shell.status !== "rolled_back" && isOrchestrationV2WorkActive(shell.status);
+};
+
+const formatCircuitBreakerAlert = (
+  state: ProjectHubCircuitBreakerState,
+  cooldownRemainingMs: number,
+): { readonly title: string; readonly body: string } => {
+  const remainingLabel =
+    ProjectCircuitBreakerService.formatBreakerCooldownDuration(cooldownRemainingMs);
+  const resumeSuffix =
+    state.cooldownUntil !== null
+      ? `Auto-resumes in ${remainingLabel} (at ${state.cooldownUntil}), or click Reset & Resume in the Automation tab to resume immediately.`
+      : `Auto-resumes in ${remainingLabel}, or click Reset & Resume in the Automation tab to resume immediately.`;
+  if (state.tripReason === "consecutive_failures") {
+    const failures =
+      state.consecutiveFailures ?? ProjectCircuitBreakerService.CONSECUTIVE_FAILURE_THRESHOLD;
+    return {
+      title: "Project Coordinator paused after repeated wake failures",
+      body: `Paused after ${failures} consecutive coordinator wake failures. ${resumeSuffix}`,
+    };
+  }
+  if (state.tripReason === "tight_loop") {
+    const rapidCount =
+      state.rapidWakesInWindow ?? ProjectCircuitBreakerService.TIGHT_LOOP_THRESHOLD;
+    return {
+      title: "Project Coordinator paused by tight-loop guard",
+      body: `Detected ${rapidCount} rapid repeated coordinator wakes within 3m. ${resumeSuffix}`,
+    };
+  }
+  return {
+    title: "Project Coordinator paused by circuit breaker",
+    body: `Reached ${state.maxWakesPerHour} autonomous coordinator wakeups in the last hour. ${resumeSuffix}`,
+  };
+};
+
 export class ProjectHubRuntime extends Context.Service<
   ProjectHubRuntime,
   {
@@ -1019,6 +1087,7 @@ export class ProjectHubRuntime extends Context.Service<
     readonly sweepOnce: (nowIso?: string) => Effect.Effect<{
       readonly firedTimers: number;
       readonly expiredLeases: number;
+      readonly heartbeatedLeases: number;
       readonly flushedOutboxMessages: number;
       readonly rotatedProjects: number;
       readonly triggeredDreams: number;
@@ -1181,22 +1250,45 @@ const make = Effect.gen(function* () {
           ),
         );
 
-  const getCircuitBreakerCooldownMs = (projectId: ProjectId, nowMs: number): number | null => {
+  const checkCircuitBreaker = (
+    projectId: ProjectId,
+    nowMs: number,
+    maxWakesPerHour: number,
+  ): ProjectCircuitBreakerService.CircuitBreakerCheckResult => {
     if (Option.isSome(circuitBreakerOpt)) {
-      return circuitBreakerOpt.value.getCooldownMs(projectId, nowMs);
+      return circuitBreakerOpt.value.checkTrip(projectId, nowMs, maxWakesPerHour);
     }
     const history = (wakeTimestamps.get(projectId) ?? []).filter(
       (ts) => nowMs - ts < WAKE_WINDOW_MS,
     );
     wakeTimestamps.set(projectId, history);
-    if (history.length < MAX_WAKES_PER_HOUR) return null;
-    const oldestTs = Math.min(...history);
-    return Math.max(1, oldestTs + WAKE_WINDOW_MS - nowMs);
+    const limit = maxWakesPerHour ?? MAX_WAKES_PER_HOUR;
+    const tripped = history.length >= limit;
+    const cooldownUntilMs =
+      tripped && history.length > 0
+        ? Math.max(nowMs + 1, Math.min(...history) + WAKE_WINDOW_MS)
+        : null;
+    return {
+      state: {
+        wakesInWindow: history.length,
+        maxWakesPerHour: limit,
+        tripped,
+        cooldownUntil: cooldownUntilMs !== null ? isoFromEpochMs(cooldownUntilMs) : null,
+        tripReason: tripped ? "hourly_budget" : null,
+        consecutiveFailures: 0,
+        rapidWakesInWindow: 0,
+      },
+      cooldownRemainingMs: cooldownUntilMs !== null ? Math.max(1, cooldownUntilMs - nowMs) : null,
+    };
   };
 
-  const recordWake = (projectId: ProjectId, nowMs: number): Effect.Effect<void> => {
+  const recordWake = (
+    projectId: ProjectId,
+    nowMs: number,
+    options?: ProjectCircuitBreakerService.RecordWakeOptions,
+  ): Effect.Effect<void> => {
     if (Option.isSome(circuitBreakerOpt)) {
-      return circuitBreakerOpt.value.recordWake(projectId, nowMs);
+      return circuitBreakerOpt.value.recordWake(projectId, nowMs, options);
     }
     return Effect.sync(() => {
       const history = (wakeTimestamps.get(projectId) ?? []).filter(
@@ -1301,18 +1393,28 @@ const make = Effect.gen(function* () {
           return { status: "empty" as const };
         }
         const nowMs = yield* nowEpochMs;
-        const cooldownRemainingMs = getCircuitBreakerCooldownMs(projectId, nowMs);
-        if (cooldownRemainingMs !== null) {
+        const breakerCheck = checkCircuitBreaker(projectId, nowMs, config.maxWakesPerHour);
+        if (breakerCheck.cooldownRemainingMs !== null) {
+          const alert = formatCircuitBreakerAlert(
+            breakerCheck.state,
+            breakerCheck.cooldownRemainingMs,
+          );
+          const tripReason = breakerCheck.state.tripReason ?? "hourly_budget";
+          const cooldownBucket =
+            breakerCheck.state.cooldownUntil ?? String(Math.floor(nowMs / WAKE_WINDOW_MS));
           yield* outboxService
             .publish({
               projectId,
               level: "urgent",
-              title: "Project Coordinator paused by circuit breaker",
-              body: `Reached ${MAX_WAKES_PER_HOUR} autonomous coordinator wakeups in the last hour. Review pending inbox events before resuming.`,
-              dedupeKey: `circuit-breaker:${projectId}:${Math.floor(nowMs / WAKE_WINDOW_MS)}`,
+              title: alert.title,
+              body: alert.body,
+              dedupeKey: `circuit-breaker:${projectId}:${tripReason}:${cooldownBucket}`,
             })
             .pipe(Effect.ignore);
-          return { status: "circuit_breaker" as const, cooldownRemainingMs };
+          return {
+            status: "circuit_breaker" as const,
+            cooldownRemainingMs: breakerCheck.cooldownRemainingMs,
+          };
         }
 
         // Rotate before claiming pending inbox rows so queued events remain intact and drain into the fresh session.
@@ -1577,7 +1679,12 @@ const make = Effect.gen(function* () {
             );
 
             if (result.ok) {
-              yield* recordWake(projectId, yield* nowEpochMs);
+              const tightLoopKey =
+                ProjectCircuitBreakerService.classifyInboxBatchTightLoopKey(eligibleEvents);
+              yield* recordWake(projectId, yield* nowEpochMs, {
+                failed: false,
+                tightLoopKey,
+              });
               return yield* settleCommittedBatch(
                 {
                   threadId: coordinatorThreadId,
@@ -1602,7 +1709,7 @@ const make = Effect.gen(function* () {
               return yield* requeueForReconcileRetry();
             }
 
-            yield* recordWake(projectId, yield* nowEpochMs);
+            yield* recordWake(projectId, yield* nowEpochMs, { failed: true });
             yield* Effect.logWarning("ProjectHub coordinator wake failed", {
               projectId,
               batchId: batch.batchId,
@@ -1709,6 +1816,90 @@ const make = Effect.gen(function* () {
     return rotated;
   });
 
+  const readWorkerThreadShell = (
+    threadId: ThreadId,
+  ): Effect.Effect<OrchestrationV2ThreadShell | null> => {
+    if (Option.isSome(threadManagementOpt)) {
+      return threadManagementOpt.value
+        .getThreadShell(threadId)
+        .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    }
+    if (Option.isSome(projectionStoreOpt)) {
+      return projectionStoreOpt.value
+        .getThreadShell(threadId)
+        .pipe(Effect.catchCause(() => Effect.succeed(null)));
+    }
+    return Effect.succeed(null);
+  };
+
+  const maintainAndSweepLeases = Effect.fn("ProjectHubRuntime.maintainAndSweepLeases")(function* (
+    overrideNowIso?: string,
+  ) {
+    const nowMs =
+      overrideNowIso !== undefined
+        ? (parseIsoEpochMs(overrideNowIso) ?? (yield* nowEpochMs))
+        : yield* nowEpochMs;
+    const currentIso = overrideNowIso ?? isoFromEpochMs(nowMs);
+    const heartbeatCutoffIso = isoFromEpochMs(nowMs + LEASE_HEARTBEAT_MARGIN_MS);
+
+    const localEnvironmentId = Option.isSome(serverEnvironmentOpt)
+      ? yield* serverEnvironmentOpt.value.getEnvironmentId.pipe(Effect.orElseSucceed(() => null))
+      : null;
+
+    const approaching = yield* boardService
+      .listLeasesExpiringBefore(heartbeatCutoffIso)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>));
+
+    const heartbeated: Array<ProjectBoardTask> = [];
+    for (const task of approaching) {
+      if (task.claimedByThreadId === null || task.leaseExpiresAt === null) continue;
+      if (isRemoteEnvironment(task.targetEnvironmentId, localEnvironmentId)) {
+        // Remote workers execute on another environment; skip local shell inspection so
+        // remote/offline leases expire cleanly on schedule without blocking on peer RPCs.
+        continue;
+      }
+      const shell = yield* readWorkerThreadShell(task.claimedByThreadId);
+      if (!isWorkerThreadActivelyRunning(shell, task.projectId)) {
+        continue;
+      }
+      const renewed = yield* boardService
+        .heartbeatLease({
+          projectId: task.projectId,
+          taskId: task.id,
+          expectedThreadId: task.claimedByThreadId,
+          expectedLeaseExpiresAt: task.leaseExpiresAt,
+          nowIso: currentIso,
+        })
+        .pipe(
+          Effect.catch((error) =>
+            Effect.logWarning("ProjectHub failed to auto-heartbeat active worker task lease", {
+              projectId: task.projectId,
+              taskId: task.id,
+              taskSeq: task.seq,
+              threadId: task.claimedByThreadId,
+              error: String(error),
+            }).pipe(Effect.as(null)),
+          ),
+        );
+      if (renewed !== null) {
+        heartbeated.push(renewed);
+        yield* Effect.logInfo("ProjectHub auto-heartbeated active worker task lease", {
+          projectId: task.projectId,
+          taskId: task.id,
+          taskSeq: task.seq,
+          threadId: task.claimedByThreadId,
+          previousLeaseExpiresAt: task.leaseExpiresAt,
+          leaseExpiresAt: renewed.leaseExpiresAt,
+        });
+      }
+    }
+
+    const expired = yield* boardService
+      .sweepExpiredLeases(currentIso)
+      .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>));
+    return { heartbeated, expired };
+  });
+
   const sweepOnce: ProjectHubRuntime["Service"]["sweepOnce"] = Effect.fn(
     "ProjectHubRuntime.sweepOnce",
   )(function* (overrideNowIso) {
@@ -1722,9 +1913,7 @@ const make = Effect.gen(function* () {
     const idleDreams = yield* dreamService
       .sweepIdleDreams(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
-    const expired = yield* boardService
-      .sweepExpiredLeases(currentIso)
-      .pipe(Effect.orElseSucceed(() => []));
+    const leaseSweep = yield* maintainAndSweepLeases(currentIso);
     const flushed = yield* outboxService.flushPendingDigests(currentIso).pipe(
       Effect.orElseSucceed(() => ({
         deliveredMessages: [],
@@ -1736,7 +1925,8 @@ const make = Effect.gen(function* () {
     const rotated = yield* sweepRotationsAndScheduleDrains(currentIso);
     return {
       firedTimers: fired.length,
-      expiredLeases: expired.length,
+      expiredLeases: leaseSweep.expired.length,
+      heartbeatedLeases: leaseSweep.heartbeated.length,
       flushedOutboxMessages: flushed.deliveredMessages.length,
       rotatedProjects: rotated.length,
       triggeredDreams: scheduledDreams.length + idleDreams.length,
@@ -4075,7 +4265,7 @@ const make = Effect.gen(function* () {
 
       yield* forkParked(
         Effect.gen(function* () {
-          yield* boardService.sweepExpiredLeases().pipe(Effect.ignore);
+          yield* maintainAndSweepLeases().pipe(Effect.ignore);
           let retryAttempt = 0;
           let firstPass = true;
           while (true) {
@@ -4256,13 +4446,11 @@ const make = Effect.gen(function* () {
       yield* forkParked(
         Effect.sleep(LEASE_SWEEP_INTERVAL).pipe(
           Effect.andThen(
-            boardService
-              .sweepExpiredLeases()
-              .pipe(
-                Effect.ignore,
-                Effect.repeat(Schedule.spaced(LEASE_SWEEP_INTERVAL)),
-                Effect.asVoid,
-              ),
+            maintainAndSweepLeases().pipe(
+              Effect.ignore,
+              Effect.repeat(Schedule.spaced(LEASE_SWEEP_INTERVAL)),
+              Effect.asVoid,
+            ),
           ),
         ),
       );

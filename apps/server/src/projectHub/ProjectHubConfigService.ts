@@ -1,8 +1,11 @@
 import {
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
+  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
+  MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ModelSelection,
   ProjectHubAttentionPolicy,
   type ProjectHubAttentionMode,
@@ -233,6 +236,17 @@ export const DEFAULT_ROTATION_CONFIG: ProjectHubRotationConfig =
 
 export const DEFAULT_INBOX_COALESCE_MS = 5_000;
 
+export const normalizeMaxWakesPerHour = (
+  value: unknown,
+  fallback: number = DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
+  return Math.max(
+    MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+    Math.min(MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR, Math.trunc(value)),
+  );
+};
+
 interface HubProjectRow {
   readonly project_id: string;
   readonly enabled: number;
@@ -244,6 +258,7 @@ interface HubProjectRow {
   readonly dream_config_json: string;
   readonly rotation_config_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
+  readonly max_wakes_per_hour?: number | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -461,6 +476,12 @@ const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
     row.allow_cross_project_messages === undefined || row.allow_cross_project_messages === null
       ? DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES
       : row.allow_cross_project_messages !== 0,
+  maxWakesPerHour: normalizeMaxWakesPerHour(
+    row.max_wakes_per_hour === undefined || row.max_wakes_per_hour === null
+      ? undefined
+      : Number(row.max_wakes_per_hour),
+    DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  ),
   inboxCoalesceMs: Number(row.inbox_coalesce_ms),
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -474,6 +495,7 @@ export class ProjectHubConfigService extends Context.Service<
     ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
     readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly isEnabledSync: (projectId: ProjectId) => boolean;
+    readonly getMaxWakesPerHourSync: (projectId: ProjectId) => number;
     readonly listEnabledProjectIds: () => Effect.Effect<
       ReadonlyArray<ProjectId>,
       ProjectHubStorageError
@@ -493,6 +515,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
+      readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubStorageError>;
     readonly updateExisting: (input: {
@@ -506,6 +529,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
+      readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly getPendingRotationAttempt: (
@@ -568,7 +592,10 @@ const make = Effect.gen(function* () {
   const get: ProjectHubConfigService["Service"]["get"] = Effect.fn("ProjectHubConfigService.get")(
     function* (projectId) {
       const row = yield* getRow(projectId);
-      return row === null ? null : decodeRow(row);
+      if (row === null) return null;
+      const decoded = decodeRow(row);
+      maxWakesPerHourByProject.set(projectId, decoded.maxWakesPerHour);
+      return decoded;
     },
   );
 
@@ -610,12 +637,30 @@ const make = Effect.gen(function* () {
     return rows.map(decodeRow);
   });
 
-  const initialEnabled = yield* listEnabledProjectIds().pipe(
-    Effect.catchCause(() => Effect.succeed<ReadonlyArray<ProjectId>>([])),
+  const initialRows = yield* sql<{
+    readonly project_id: string;
+    readonly enabled: number;
+    readonly max_wakes_per_hour: number | null;
+  }>`
+    SELECT project_id, enabled, max_wakes_per_hour FROM hub_projects ORDER BY created_at ASC
+  `.pipe(Effect.catchCause(() => Effect.succeed([])));
+  const enabledProjectIds = new Set<ProjectId>(
+    initialRows.filter((row) => row.enabled === 1).map((row) => row.project_id as ProjectId),
   );
-  const enabledProjectIds = new Set<ProjectId>(initialEnabled);
+  const maxWakesPerHourByProject = new Map<ProjectId, number>(
+    initialRows.map((row) => [
+      row.project_id as ProjectId,
+      normalizeMaxWakesPerHour(
+        row.max_wakes_per_hour === null ? undefined : Number(row.max_wakes_per_hour),
+        DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+      ),
+    ]),
+  );
   const isEnabledSync: ProjectHubConfigService["Service"]["isEnabledSync"] = (projectId) =>
     enabledProjectIds.has(projectId);
+  const getMaxWakesPerHourSync: ProjectHubConfigService["Service"]["getMaxWakesPerHourSync"] = (
+    projectId,
+  ) => maxWakesPerHourByProject.get(projectId) ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR;
 
   const upsertLocked = Effect.fn("ProjectHubConfigService.upsertLocked")(function* (
     input: Parameters<ProjectHubConfigService["Service"]["upsert"]>[0],
@@ -684,6 +729,13 @@ const make = Effect.gen(function* () {
             input.allowCrossProjectMessages ??
             existing?.allowCrossProjectMessages ??
             DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES;
+          const maxWakesPerHour =
+            input.maxWakesPerHour !== undefined
+              ? normalizeMaxWakesPerHour(
+                  input.maxWakesPerHour,
+                  existing?.maxWakesPerHour ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+                )
+              : (existing?.maxWakesPerHour ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR);
           const inboxCoalesceMs =
             input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
           const createdAt = existing?.createdAt ?? now;
@@ -700,6 +752,7 @@ const make = Effect.gen(function* () {
               dream_config_json,
               rotation_config_json,
               allow_cross_project_messages,
+              max_wakes_per_hour,
               inbox_coalesce_ms,
               created_at,
               updated_at
@@ -714,6 +767,7 @@ const make = Effect.gen(function* () {
               ${encodeJson(dreamConfig)},
               ${rotationConfigJson},
               ${allowCrossProjectMessages ? 1 : 0},
+              ${maxWakesPerHour},
               ${inboxCoalesceMs},
               ${createdAt},
               ${now}
@@ -728,6 +782,7 @@ const make = Effect.gen(function* () {
               dream_config_json = excluded.dream_config_json,
               rotation_config_json = excluded.rotation_config_json,
               allow_cross_project_messages = excluded.allow_cross_project_messages,
+              max_wakes_per_hour = excluded.max_wakes_per_hour,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
               updated_at = excluded.updated_at
           `;
@@ -743,6 +798,7 @@ const make = Effect.gen(function* () {
             dreamConfig,
             rotationConfig,
             allowCrossProjectMessages,
+            maxWakesPerHour,
             inboxCoalesceMs,
             createdAt,
             updatedAt: now,
@@ -762,6 +818,7 @@ const make = Effect.gen(function* () {
     } else {
       enabledProjectIds.delete(saved.projectId);
     }
+    maxWakesPerHourByProject.set(saved.projectId, saved.maxWakesPerHour);
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
   });
@@ -1099,6 +1156,7 @@ const make = Effect.gen(function* () {
     get,
     isEnabled,
     isEnabledSync,
+    getMaxWakesPerHourSync,
     listEnabledProjectIds,
     listEnabledConfigs,
     upsert,

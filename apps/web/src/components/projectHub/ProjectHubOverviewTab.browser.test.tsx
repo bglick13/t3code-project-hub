@@ -107,6 +107,7 @@ function makeSnapshot(allowCrossProjectMessages: boolean): ProjectHubSnapshot {
         rotationCount: 0,
       },
       allowCrossProjectMessages,
+      maxWakesPerHour: 50,
       inboxCoalesceMs: 1000,
       createdAt: now,
       updatedAt: now,

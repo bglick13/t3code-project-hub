@@ -1041,6 +1041,7 @@ it.effect(
             NodePlatformCrypto.layer,
             Layer.mock(ProjectHubConfigService.ProjectHubConfigService)({
               isEnabledSync: () => true,
+              getMaxWakesPerHourSync: () => 50,
             }),
             Layer.mock(ProjectInboxService.ProjectInboxService)({
               enqueueIfUnseen: () => Effect.die(new Error("sqlite exploded")),
@@ -2956,7 +2957,7 @@ it.effect(
             ),
           );
 
-        for (let i = 0; i < 20; i += 1) {
+        for (let i = 0; i < 5; i += 1) {
           yield* inbox.enqueue({
             projectId: failBreakerProjectId,
             kind: "timer_fired",
@@ -2968,22 +2969,24 @@ it.effect(
           yield* TestClock.adjust("1 seconds");
           yield* Effect.yieldNow;
         }
-        expect(consecutiveFailureCalls).toBe(20);
+        expect(consecutiveFailureCalls).toBe(5);
 
         yield* inbox.enqueue({
           projectId: failBreakerProjectId,
           kind: "timer_fired",
           sourceType: "timer",
-          sourceId: "fail-breaker-paused-21",
+          sourceId: "fail-breaker-paused-6",
           priority: 40,
-          payload: { marker: "PAUSED_AFTER_20_FAILURES" },
+          payload: { marker: "PAUSED_AFTER_5_FAILURES" },
         });
         yield* TestClock.adjust("1 seconds");
         yield* Effect.yieldNow;
-        expect(consecutiveFailureCalls).toBe(20);
+        expect(consecutiveFailureCalls).toBe(5);
         expect(yield* inbox.countPending(failBreakerProjectId)).toBe(1);
         const failBreakerAlerts = yield* outbox.list(failBreakerProjectId, 10);
-        expect(failBreakerAlerts.some((a) => a.title.includes("circuit breaker"))).toBe(true);
+        expect(failBreakerAlerts.some((a) => a.title.includes("repeated wake failures"))).toBe(
+          true,
+        );
 
         // 2. Urgent enqueue during an in-flight drain MUST NOT interrupt the active drain or strand
         //    claimed rows in `processing`, and MUST drain immediately once the in-flight drain settles.
@@ -3072,6 +3075,7 @@ it.effect(
           projectId: breakerProjectId,
           coordinatorThreadId: ThreadId.make("thread-coord-breaker"),
           inboxCoalesceMs: 1_000,
+          maxWakesPerHour: 20,
         });
 
         const breakerPrompts: Array<string> = [];

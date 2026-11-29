@@ -2,6 +2,7 @@ import {
   CommandId,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   MAX_CROSS_PROJECT_HOP_COUNT,
@@ -154,6 +155,7 @@ export class ProjectHubService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
+      readonly maxWakesPerHour?: number | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly updateConfig: (input: {
@@ -167,6 +169,7 @@ export class ProjectHubService extends Context.Service<
       readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
       readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
+      readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly listHubs: (options?: {
@@ -556,6 +559,9 @@ const make = Effect.gen(function* () {
             ...(input.allowCrossProjectMessages === undefined
               ? {}
               : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
+            ...(input.maxWakesPerHour === undefined
+              ? {}
+              : { maxWakesPerHour: input.maxWakesPerHour }),
           });
           if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
             rotation.clearDeferredRotation(input.projectId);
@@ -574,20 +580,24 @@ const make = Effect.gen(function* () {
   const updateConfig: ProjectHubService["Service"]["updateConfig"] = Effect.fn(
     "ProjectHubService.updateConfig",
   )(function* (input) {
-    if (input.coordinatorThreadId !== undefined) {
-      return yield* rotation.withProjectLock(
-        input.projectId,
-        Effect.gen(function* () {
-          const existing = yield* configService.get(input.projectId);
-          const updated = yield* configService.updateExisting(input);
-          if (existing !== null && existing.coordinatorThreadId !== updated.coordinatorThreadId) {
-            rotation.clearDeferredRotation(input.projectId);
-          }
-          return updated;
-        }),
-      );
+    const updated =
+      input.coordinatorThreadId !== undefined
+        ? yield* rotation.withProjectLock(
+            input.projectId,
+            Effect.gen(function* () {
+              const existing = yield* configService.get(input.projectId);
+              const next = yield* configService.updateExisting(input);
+              if (existing !== null && existing.coordinatorThreadId !== next.coordinatorThreadId) {
+                rotation.clearDeferredRotation(input.projectId);
+              }
+              return next;
+            }),
+          )
+        : yield* configService.updateExisting(input);
+    if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
+      yield* circuitBreakerOpt.value.onConfigUpdated(input.projectId);
     }
-    return yield* configService.updateExisting(input);
+    return updated;
   });
 
   const assertLiveProject = Effect.fn("ProjectHubService.assertLiveProject")(function* (
@@ -1142,6 +1152,7 @@ const make = Effect.gen(function* () {
           dreamConfig: ProjectHubConfigService.DEFAULT_DREAM_CONFIG,
           rotationConfig: ProjectHubConfigService.DEFAULT_ROTATION_CONFIG,
           allowCrossProjectMessages,
+          maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
           inboxCoalesceMs: ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS,
           createdAt: now,
           updatedAt: now,
@@ -1289,6 +1300,7 @@ const make = Effect.gen(function* () {
                     dream_config_json,
                     rotation_config_json,
                     allow_cross_project_messages,
+                    max_wakes_per_hour,
                     inbox_coalesce_ms,
                     created_at,
                     updated_at
@@ -1303,6 +1315,7 @@ const make = Effect.gen(function* () {
                     ${encodeJson(ProjectHubConfigService.DEFAULT_DREAM_CONFIG)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_ROTATION_CONFIG)},
                     ${allowCrossProjectMessages ? 1 : 0},
+                    ${DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR},
                     ${ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS},
                     ${now},
                     ${now}

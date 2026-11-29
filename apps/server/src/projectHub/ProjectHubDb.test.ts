@@ -279,7 +279,7 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
           expect(migrations[3]?.name).toBe("004_OutboxAttentionEngine");
@@ -287,6 +287,7 @@ it.effect(
           expect(migrations[5]?.name).toBe("006_BoardTaskTargetEnvironment");
           expect(migrations[6]?.name).toBe("007_CrossProjectMessaging");
           expect(migrations[7]?.name).toBe("008_BootstrapReceiptOwnership");
+          expect(migrations[8]?.name).toBe("009_CircuitBreakerMaxWakesPerHour");
 
           const receiptColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_bootstrap_receipts)
@@ -300,6 +301,7 @@ it.effect(
         `;
           expect(columns.some((col) => col.name === "worker_model_preferences_json")).toBe(true);
           expect(columns.some((col) => col.name === "rotation_config_json")).toBe(true);
+          expect(columns.some((col) => col.name === "max_wakes_per_hour")).toBe(true);
 
           const outboxColumns = yield* db.sql<{ readonly name: string }>`
           PRAGMA table_info(hub_outbox_messages)
@@ -326,6 +328,7 @@ it.effect(
           const legacyConfig = yield* configService.get(legacyProjectId);
           expect(legacyConfig).not.toBeNull();
           expect(legacyConfig?.goal).toBe("Legacy v1 goal");
+          expect(legacyConfig?.maxWakesPerHour).toBe(50);
           expect(legacyConfig?.workerModelPreferences).toEqual({
             implementation: null,
             review: null,
@@ -542,7 +545,7 @@ it.effect(
           const migrations = yield* db.sql<{ readonly version: number }>`
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
-          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+          expect(migrations.map((row) => Number(row.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");
           expect(existing.targetEnvironmentId).toBe(EnvironmentId.make("env-devbox"));

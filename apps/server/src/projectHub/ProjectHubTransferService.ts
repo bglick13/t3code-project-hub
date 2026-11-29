@@ -3,6 +3,7 @@ import * as NodeFS from "node:fs";
 
 import {
   CommandId,
+  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   IsoDateTime,
   ModelSelection,
   NonNegativeInt,
@@ -16,6 +17,7 @@ import {
   ProjectDreamTrigger,
   ProjectHubAttentionPolicy,
   ProjectHubDreamConfig,
+  ProjectHubMaxWakesPerHour,
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
   ProjectHubWorkerModelPreferences,
@@ -90,6 +92,7 @@ const ProjectHubBundleConfig = Schema.Struct({
   dreamConfig: ProjectHubDreamConfig,
   rotationConfig: Schema.optional(Schema.NullOr(Schema.Json)),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+  maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -351,6 +354,7 @@ interface HubProjectRow {
   readonly dream_config_json: string;
   readonly rotation_config_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
+  readonly max_wakes_per_hour?: number | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -525,6 +529,7 @@ interface HubSchemaCapabilities {
   readonly projectHasWorkerPrefs: boolean;
   readonly projectHasRotationConfig: boolean;
   readonly projectHasAllowCrossProjectMessages: boolean;
+  readonly projectHasMaxWakesPerHour: boolean;
   readonly memoryRevisionHasSummary: boolean;
   readonly memoryRevisionHasPinned: boolean;
   readonly taskHasTargetEnvironmentId: boolean;
@@ -1343,6 +1348,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     projectHasWorkerPrefs: projectCols.has("worker_model_preferences_json"),
     projectHasRotationConfig: projectCols.has("rotation_config_json"),
     projectHasAllowCrossProjectMessages: projectCols.has("allow_cross_project_messages"),
+    projectHasMaxWakesPerHour: projectCols.has("max_wakes_per_hour"),
     memoryRevisionHasSummary: memoryRevCols.has("summary"),
     memoryRevisionHasPinned: memoryRevCols.has("pinned"),
     taskHasTargetEnvironmentId: taskCols.has("target_environment_id"),
@@ -2455,6 +2461,16 @@ const make = Effect.gen(function* () {
           projectRow.allow_cross_project_messages !== null
             ? { allowCrossProjectMessages: projectRow.allow_cross_project_messages !== 0 }
             : {}),
+          ...(schema.projectHasMaxWakesPerHour &&
+          projectRow.max_wakes_per_hour !== undefined &&
+          projectRow.max_wakes_per_hour !== null
+            ? {
+                maxWakesPerHour: ProjectHubConfigService.normalizeMaxWakesPerHour(
+                  Number(projectRow.max_wakes_per_hour),
+                  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+                ),
+              }
+            : {}),
           inboxCoalesceMs: Number(projectRow.inbox_coalesce_ms),
           createdAt: projectRow.created_at,
           updatedAt: projectRow.updated_at,
@@ -2989,6 +3005,15 @@ const make = Effect.gen(function* () {
                   projectColumns.push([
                     "allow_cross_project_messages",
                     payload.config.allowCrossProjectMessages === false ? 0 : 1,
+                  ]);
+                }
+                if (destSchema.projectHasMaxWakesPerHour) {
+                  projectColumns.push([
+                    "max_wakes_per_hour",
+                    ProjectHubConfigService.normalizeMaxWakesPerHour(
+                      payload.config.maxWakesPerHour,
+                      DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+                    ),
                   ]);
                 }
                 yield* insertDynamicRow(db.sql, "hub_projects", projectColumns);

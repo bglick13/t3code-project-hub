@@ -13764,5 +13764,102 @@
   "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
   "32dd81e11594cb17": "Noch keine Aufgaben.",
   "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche.",
-  "5cd89cfd9ef6a613": "Wird geladen..."
+  "5cd89cfd9ef6a613": "Wird geladen...",
+  "c7bbc72e7da31311": "Circuit-Breaker-Limit gespeichert",
+  "41b45e4d4288dadb": "Circuit-Breaker-Limit konnte nicht gespeichert werden",
+  "46d4ecb0b88c1e65": "Max. Aufrufe pro Stunde",
+  "9c515a6bc4a70118": "Max. Aufrufe pro Stunde",
+  "2318c789571868d5": "Endlosschleifenschutz",
+  "8909311009492cdf": "Aufeinanderfolgende Fehler",
+  "25fef3f6a083f905": "Limit speichern",
+  "693a142ed16df12e": [
+    "Durch Endlosschleifenschutz pausiert (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " schnelle wiederholte Aufrufe). Automatische Fortsetzung in ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (um ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "e25dc0dc6f6a8a39": [
+    "Durch Endlosschleifenschutz pausiert (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " schnelle wiederholte Aufrufe)."
+  ],
+  "0fddb2fcb60bcd0d": [
+    "Nach ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " aufeinanderfolgenden Aufruffehlern pausiert. Automatische Fortsetzung in ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (um ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "723ab18036e86274": [
+    "Nach ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " aufeinanderfolgenden Aufruffehlern pausiert."
+  ],
+  "7ed7801606624bd4": [
+    "Autonome Aufrufe sind pausiert. Automatische Fortsetzung in ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (um ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")."
+  ],
+  "57ebaf01c7c5d853": [
+    "Gib eine ganze Zahl zwischen ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " und ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ein."
+  ]
 }
