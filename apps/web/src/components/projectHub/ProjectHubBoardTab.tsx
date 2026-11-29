@@ -1,7 +1,14 @@
+import { RegistryContext } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
-import { filterProjectHubBoard } from "@t3tools/client-runtime/project-hub-board-search";
+import {
+  filterProjectHubBoard,
+  mergeScopedBoardPosts,
+  PROJECT_HUB_BOARD_HISTORY_LIMIT,
+} from "@t3tools/client-runtime/project-hub-board-search";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  ProjectBoardPost,
   ProjectBoardPostKind,
   ProjectBoardTask,
   ProjectBoardTaskStatus,
@@ -24,9 +31,9 @@ import {
   XCircleIcon,
   XIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
 
-import { useThreadShellsForProjectRefs } from "../../state/entities";
+import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -78,6 +85,11 @@ const BOARD_MARKDOWN_BASE_CLASS = "project-hub-board-markdown max-w-full text-xs
 const BOARD_MARKDOWN_FOREGROUND_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-foreground`;
 const BOARD_MARKDOWN_MUTED_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-muted-foreground`;
 
+const OVERLAY_SELECTOR =
+  '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open], [role="menu"], [role="listbox"], [data-slot$="-popup"]:not([data-slot="tooltip-popup"]):not([role="tooltip"])';
+const MODAL_SELECTOR = '[role="dialog"], [role="alertdialog"], [aria-modal="true"], dialog[open]';
+const HIDDEN_OVERLAY_ANCESTOR_SELECTOR = '[hidden], [inert], [data-closed], [aria-hidden="true"]';
+
 function isEditableElement(target: EventTarget | null): boolean {
   if (!(target instanceof HTMLElement)) {
     return false;
@@ -93,6 +105,28 @@ function isEditableElement(target: EventTarget | null): boolean {
   return target.closest('[contenteditable="true"], [contenteditable=""]') !== null;
 }
 
+function hasExternalActiveOverlay(target: EventTarget | null, input: HTMLInputElement): boolean {
+  const isExternalOverlay = (element: Element | null) =>
+    element !== null &&
+    !element.contains(input) &&
+    element.closest(HIDDEN_OVERLAY_ANCESTOR_SELECTOR) === null &&
+    element.closest('[data-slot="toast-viewport"]') === null;
+
+  if (target instanceof HTMLElement && isExternalOverlay(target.closest(OVERLAY_SELECTOR))) {
+    return true;
+  }
+  const active = document.activeElement;
+  if (active instanceof HTMLElement && isExternalOverlay(active.closest(OVERLAY_SELECTOR))) {
+    return true;
+  }
+  for (const modal of document.querySelectorAll(MODAL_SELECTOR)) {
+    if (isExternalOverlay(modal)) {
+      return true;
+    }
+  }
+  return false;
+}
+
 export function ProjectHubBoardTab({
   environmentId,
   projectId,
@@ -106,12 +140,17 @@ export function ProjectHubBoardTab({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const registry = useContext(RegistryContext);
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>("all");
   const [searchQuery, setSearchQuery] = useState("");
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [scopedHistory, setScopedHistory] = useState<{
+    readonly scopeKey: string;
+    readonly posts: ReadonlyArray<ProjectBoardPost>;
+  } | null>(null);
 
   const [showChannelForm, setShowChannelForm] = useState(false);
   const [channelName, setChannelName] = useState("");
@@ -132,7 +171,9 @@ export function ProjectHubBoardTab({
 
   const searchInputRef = useRef<HTMLInputElement>(null);
 
-  const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
+  const workerThreadTitles = useThreadTitlesForProjectRefs([
+    scopeProjectRef(environmentId, projectId),
+  ]);
 
   const createChannel = useAtomCommand(serverEnvironment.projectHubBoardCreateChannel);
   const createTask = useAtomCommand(serverEnvironment.projectHubBoardCreateTask);
@@ -146,6 +187,7 @@ export function ProjectHubBoardTab({
     const handleKeyDown = (event: KeyboardEvent) => {
       if (
         event.key !== "/" ||
+        event.isComposing ||
         event.metaKey ||
         event.ctrlKey ||
         event.altKey ||
@@ -157,7 +199,7 @@ export function ProjectHubBoardTab({
         return;
       }
       const input = searchInputRef.current;
-      if (!input) {
+      if (!input || hasExternalActiveOverlay(event.target, input)) {
         return;
       }
       event.preventDefault();
@@ -186,12 +228,6 @@ export function ProjectHubBoardTab({
     taskById.set(task.id, task);
   }
   const channelById = new Map(snapshot.channels.map((ch) => [ch.id, ch]));
-  const workerThreadTitles = new Map<string, string>();
-  for (const thread of projectThreads) {
-    if (thread.title.trim().length > 0) {
-      workerThreadTitles.set(thread.id, thread.title);
-    }
-  }
 
   const channelTasks =
     activeChannel === null
@@ -199,15 +235,65 @@ export function ProjectHubBoardTab({
       : snapshot.tasks.filter((task) => task.channelId === activeChannel.id);
 
   const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
+  const scopedChannelId = focusedTask !== null ? null : (activeChannel?.id ?? null);
+  const scopedTaskId = focusedTask?.id ?? null;
+  const scopedScopeKey =
+    scopedTaskId !== null
+      ? JSON.stringify([environmentId, projectId, "task", scopedTaskId])
+      : scopedChannelId !== null
+        ? JSON.stringify([environmentId, projectId, "channel", scopedChannelId])
+        : null;
+  const activeHistoryRequestKey =
+    scopedScopeKey === null ? null : JSON.stringify([scopedScopeKey, snapshot.revision]);
 
-  const scopedPosts = snapshot.recentPosts.filter((post) => {
-    if (focusedTask !== null) {
-      return post.taskId === focusedTask.id;
-    }
-    if (activeChannel !== null) {
-      return post.channelId === activeChannel.id;
-    }
-    return true;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history beyond the snapshot's latest 100 posts for web/mobile parity.
+  useEffect(() => {
+    if (scopedScopeKey === null || activeHistoryRequestKey === null) return;
+    let cancelled = false;
+    const scopeKey = scopedScopeKey;
+
+    void (async () => {
+      const result = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubBoardListPosts,
+        {
+          environmentId,
+          input: {
+            projectId,
+            ...(scopedTaskId !== null ? { taskId: scopedTaskId } : {}),
+            ...(scopedChannelId !== null ? { channelId: scopedChannelId } : {}),
+            limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (result._tag === "Success") {
+        setScopedHistory({ scopeKey, posts: result.value.posts });
+      }
+    })();
+
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    scopedChannelId,
+    scopedTaskId,
+    scopedScopeKey,
+    activeHistoryRequestKey,
+  ]);
+
+  const scopedPosts = mergeScopedBoardPosts({
+    snapshotPosts: snapshot.recentPosts,
+    scopedPosts:
+      scopedScopeKey !== null && scopedHistory?.scopeKey === scopedScopeKey
+        ? scopedHistory.posts
+        : null,
+    channelId: scopedChannelId,
+    taskId: scopedTaskId,
   });
 
   const boardFilter = filterProjectHubBoard({
@@ -457,7 +543,7 @@ export function ProjectHubBoardTab({
         </Button>
       </div>
 
-      <div className="flex flex-col gap-2 border-b border-border bg-card/30 px-6 py-2">
+      <div className="flex shrink-0 flex-col gap-2 border-b border-border bg-card/30 px-6 py-2">
         <div className="flex flex-wrap items-center gap-2">
           <div className="min-w-52 flex-1 sm:max-w-md">
             <InputGroup>
@@ -471,7 +557,13 @@ export function ProjectHubBoardTab({
                 value={searchQuery}
                 onChange={(event) => setSearchQuery(event.target.value)}
                 onKeyDown={(event) => {
-                  if (event.key !== "Escape") return;
+                  if (
+                    event.key !== "Escape" ||
+                    event.nativeEvent.isComposing ||
+                    event.keyCode === 229
+                  ) {
+                    return;
+                  }
                   event.preventDefault();
                   event.stopPropagation();
                   setSearchQuery("");
@@ -519,7 +611,10 @@ export function ProjectHubBoardTab({
         </div>
 
         {labelOptions.length > 0 ? (
-          <div className="flex flex-wrap items-center gap-1">
+          <div
+            data-board-label-filter-bar=""
+            className="flex max-h-16 flex-wrap items-center gap-1 overflow-y-auto"
+          >
             <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted-foreground">
               <TagIcon className="size-3" aria-hidden />
               <T>Labels:</T>

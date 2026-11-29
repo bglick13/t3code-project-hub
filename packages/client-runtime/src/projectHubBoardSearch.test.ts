@@ -11,6 +11,7 @@ import {
   filterProjectHubBoard,
   matchesProjectBoardPost,
   matchesProjectBoardTask,
+  mergeScopedBoardPosts,
   tokenizeBoardSearchQuery,
 } from "./projectHubBoardSearch.ts";
 
@@ -289,5 +290,34 @@ describe("projectHubBoardSearch", () => {
       labelFilter: null,
     });
     expect(result.posts.map((p) => p.id)).toEqual(["p-cross"]);
+  });
+
+  it("merges scoped history posts with snapshot posts newest-first without duplicates", () => {
+    const olderChannelPost = makePost({
+      id: "p-old",
+      channelId: "chan-general",
+      createdAt: "2026-11-28T01:00:00.000Z",
+      body: "Older archived post outside snapshot 100",
+    });
+    const recentChannelPost = makePost({
+      id: "p-recent",
+      channelId: "chan-general",
+      createdAt: "2026-11-28T10:00:00.000Z",
+      body: "Latest snapshot post",
+    });
+    const otherChannelPost = makePost({
+      id: "p-other",
+      channelId: "chan-reviews",
+      createdAt: "2026-11-28T11:00:00.000Z",
+      body: "Different channel",
+    });
+
+    const merged = mergeScopedBoardPosts({
+      snapshotPosts: [recentChannelPost, otherChannelPost],
+      scopedPosts: [recentChannelPost, olderChannelPost, otherChannelPost],
+      channelId: "chan-general",
+      taskId: null,
+    });
+    expect(merged.map((post) => post.id)).toEqual(["p-recent", "p-old"]);
   });
 });
