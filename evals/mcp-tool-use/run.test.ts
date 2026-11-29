@@ -5399,3 +5399,57 @@ it.each([
     [],
   );
 });
+
+it("grades the Project Hub question cases on distinct, shown choices", () => {
+  const [decision, control] = NodeFS.readFileSync(
+    new URL("./cases/project-hub.ndjson", import.meta.url),
+    "utf8",
+  )
+    .trim()
+    .split("\n")
+    .map((line) => decodeDeviceCase(line));
+  const notify = (input: Record<string, unknown>): SampleRun => ({
+    calls: [
+      {
+        step: 0,
+        tool: "project_hub",
+        input: { action: "notify_user", ...input },
+        failed: false,
+        output: "",
+      },
+    ],
+    text: "",
+    stopReason: "end_turn",
+  });
+  const question = {
+    title: "Flaky upload test: which fix?",
+    body: "Pick one.",
+    options: [
+      { id: "timeout", label: "Raise the timeout to 30s" },
+      { id: "mock", label: "Mock the S3 client", recommended: true },
+    ],
+  };
+  assert.deepEqual(failed(decision!.expect, notify(question)), []);
+  assert.deepEqual(failed(decision!.expect, notify({ ...question, level: "urgent" })), []);
+  assert.isNotEmpty(failed(decision!.expect, notify({ ...question, level: "digest" })));
+  assert.isNotEmpty(
+    failed(
+      decision!.expect,
+      notify({
+        ...question,
+        options: [{ id: "either", label: "Timeout or mock", recommended: true }],
+      }),
+    ),
+  );
+  assert.isNotEmpty(
+    failed(
+      decision!.expect,
+      notify({ ...question, options: question.options.map(({ id, label }) => ({ id, label })) }),
+    ),
+  );
+  assert.isNotEmpty(failed(decision!.expect, notify({ title: "Reply A or B", body: "A or B?" })));
+
+  const heads = notify({ level: "attention", title: "Nightly build is green", body: "" });
+  assert.deepEqual(failed(control!.expect, heads), []);
+  assert.isNotEmpty(failed(control!.expect, notify({ ...question, title: "Green" })));
+});
