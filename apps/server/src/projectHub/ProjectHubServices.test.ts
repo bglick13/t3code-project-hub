@@ -227,7 +227,7 @@ it.effect("artifact service: publish, versioning, pin, archive, and HTML viewpor
 );
 
 it.effect(
-  "artifact service: atomic createIfAbsent preserves existing active artifacts under sequential and concurrent races",
+  "artifact service: atomic createIfAbsent preserves existing active and archived artifacts under sequential and concurrent races",
   () =>
     Effect.gen(function* () {
       const db = yield* ProjectHubDb.ProjectHubDb;
@@ -291,9 +291,9 @@ it.effect(
       expect(attempt.content).toBe("# Keep me");
       expect(yield* artifacts.history(projectId, md.artifact.id)).toHaveLength(1);
 
-      // 3. Archived artifact is treated as absent: createIfAbsent unarchives & creates v2 cleanly.
+      // 3. An archived slug is still occupied: createIfAbsent leaves its kind, version, and archive state alone.
       yield* artifacts.archive(projectId, md.artifact.id, true);
-      const recreated = yield* artifacts.publish({
+      const archivedAttempt = yield* artifacts.publish({
         projectId,
         slug: "collision-slug",
         title: "Seeded JSON After Archive",
@@ -301,10 +301,12 @@ it.effect(
         content: JSON.stringify({ seeded: true }),
         createIfAbsent: true,
       });
-      expect(recreated.artifact.kind).toBe("json");
-      expect(recreated.artifact.archivedAt).toBeNull();
-      expect(recreated.artifact.currentVersion).toBe(2);
-      expect(recreated.content).toBe(JSON.stringify({ seeded: true }));
+      expect(archivedAttempt.artifact.id).toBe(md.artifact.id);
+      expect(archivedAttempt.artifact.kind).toBe("markdown");
+      expect(archivedAttempt.artifact.archivedAt).not.toBeNull();
+      expect(archivedAttempt.artifact.currentVersion).toBe(1);
+      expect(archivedAttempt.content).toBe("# Keep me");
+      expect(yield* artifacts.history(projectId, md.artifact.id)).toHaveLength(1);
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("art-create-if-absent"))),

@@ -97,6 +97,18 @@ export function ArtifactStudioTemplatePicker({
         });
         return;
       }
+      if (sampleResult.value.artifact.archivedAt !== null) {
+        setCreatingTemplateId(null);
+        toastManager.add({
+          type: "error",
+          title: gt("Companion dataset slug is already in use"),
+          description: gt(
+            "Artifact {slug} is archived. Restore or rename it before seeding a sample JSON dataset.",
+            { slug: template.sampleDataset.slug },
+          ),
+        });
+        return;
+      }
       if (sampleResult.value.artifact.kind !== "json") {
         setCreatingTemplateId(null);
         toastManager.add({

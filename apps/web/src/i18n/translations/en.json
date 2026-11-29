@@ -3237,10 +3237,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "on the computer that opened this page"
-      ]
+      "c": [" ", "on the computer that opened this page"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3252,10 +3249,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· whoever runs it gets this access"
-      ]
+      "c": [" ", "· whoever runs it gets this access"]
     }
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
@@ -14146,5 +14140,6 @@
   "bae8862cc18de109": "Board DAG",
   "fbf6c3ade6a107e0": "Companion dataset slug is already in use",
   "a1a4455b32cb76cb": "Artifact {slug} already exists as {kind}. Rename or remove it before seeding a sample JSON dataset.",
+  "e6ecded1467aa2b7": "Artifact {slug} is archived. Restore or rename it before seeding a sample JSON dataset.",
   "adea2e124cbffe29": "used by {kind}"
 }

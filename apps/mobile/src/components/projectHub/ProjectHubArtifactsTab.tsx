@@ -489,7 +489,10 @@ export function ProjectHubArtifactsTab(props: {
                     <View className="flex-row flex-wrap items-center justify-between gap-2">
                       <View className="flex-row items-center gap-1.5">
                         <View className="rounded-full bg-update px-2 py-0.5">
-                          <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                          <Text
+                            textRole="micro"
+                            className="font-t3-semibold text-update-foreground"
+                          >
                             <T>Artifact Studio</T>
                           </Text>
                         </View>
@@ -521,8 +524,9 @@ export function ProjectHubArtifactsTab(props: {
                           <T>
                             <Var>{boardSummary.total}</Var> total ·{" "}
                             <Var>{boardSummary.completed}</Var> completed ·{" "}
-                            <Var>{boardSummary.claimed}</Var> active · <Var>{boardSummary.ready}</Var>{" "}
-                            ready · <Var>{boardSummary.blocked}</Var> blocked
+                            <Var>{boardSummary.claimed}</Var> active ·{" "}
+                            <Var>{boardSummary.ready}</Var> ready ·{" "}
+                            <Var>{boardSummary.blocked}</Var> blocked
                           </T>
                         </Text>
                       </View>
@@ -550,7 +554,10 @@ export function ProjectHubArtifactsTab(props: {
                             className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle/40 px-3 py-2.5 active:opacity-75"
                           >
                             <View className="min-w-0 flex-1 gap-0.5">
-                              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                              <Text
+                                textRole="footnote"
+                                className="font-t3-semibold text-foreground"
+                              >
                                 {jsonArtifact.title}
                               </Text>
                               <Text textRole="caption" className="font-mono text-foreground-muted">
