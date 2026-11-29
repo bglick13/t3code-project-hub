@@ -11,6 +11,7 @@ import {
 } from "@t3tools/contracts";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -113,7 +114,10 @@ const makeHarness = Effect.fnUntraced(function* () {
   const relay = { linked: true };
   const publications: Publication[] = [];
   const delivered = yield* Queue.unbounded<Publication>();
-  const events = yield* Queue.unbounded<OrchestrationV2DomainEvent>();
+  // Capacity 1, so an offer returns only once the previous event was taken off the stream.
+  const events = yield* Queue.bounded<OrchestrationV2DomainEvent>(1);
+  // Runs after a thread's snapshot is read, before the pass uses it.
+  const afterSnapshot = new Map<ThreadId, Effect.Effect<void>>();
   // As the relay does: a claim's unchanged state is skipped, and a hand-back lands only while linked.
   const shown = new Map<ThreadId, string>();
   const record = (publication: Publication) =>
@@ -127,8 +131,13 @@ const makeHarness = Effect.fnUntraced(function* () {
           Layer.mergeAll(
             Layer.mock(ThreadManagement.ThreadManagementService)({
               getAgentAwarenessSnapshot: (threadId) =>
-                Effect.sync(() => {
+                Effect.gen(function* () {
                   const thread = threadId === undefined ? undefined : shells.get(threadId);
+                  const hook = threadId === undefined ? undefined : afterSnapshot.get(threadId);
+                  if (threadId !== undefined && hook !== undefined) {
+                    afterSnapshot.delete(threadId);
+                    yield* hook;
+                  }
                   return { snapshotSequence: 1, threads: thread === undefined ? [] : [thread] };
                 }),
               streamDomainEvents: Stream.fromQueue(events),
@@ -195,13 +204,14 @@ const makeHarness = Effect.fnUntraced(function* () {
     publications,
     delivered,
     events,
+    afterSnapshot,
     phases,
     claims,
   };
 });
 
 const threadEvent = (
-  type: "thread.archived" | "thread.unarchived",
+  type: "thread.archived" | "thread.unarchived" | "thread.settled",
   thread: OrchestrationV2ThreadShell,
 ): OrchestrationV2DomainEvent => ({
   id: EventId.make(`event:${type}`),
@@ -210,6 +220,9 @@ const threadEvent = (
   occurredAt: DateTime.makeUnsafe(NOW),
   payload: idleThreadProjection(thread).thread,
 });
+
+// Offering it twice after an event returns only once that event was handled.
+const unrelated = threadEvent("thread.settled", shell(ThreadId.make("other"), "completed"));
 
 const cleanUp = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
@@ -287,9 +300,8 @@ it.effect("follows the Coordinator's run and unread Outbox, and clears when read
     assert.deepEqual(phases(), [
       "running:Coordinator is working",
       "coordinator-thread:cleared",
-      // A question outranks an older notice, and the oldest remaining item leads after it is answered.
+      // A question outranks an older notice; the notice still unread keeps the same episode open.
       "waiting_for_input:Pick a database",
-      "waiting_for_input:Review the release notes",
       "coordinator-thread:cleared",
       "failed:Coordinator turn failed",
       "coordinator-thread:cleared",
@@ -302,6 +314,37 @@ it.effect("follows the Coordinator's run and unread Outbox, and clears when read
     assert.isTrue(publications.every((publication) => publication.threadId === COORDINATOR));
     yield* cleanUp;
   }).pipe(Effect.provide(makeTestEnv("phases"))),
+);
+
+it.effect("keeps one row per unread episode, so a new lead never alerts again", () =>
+  Effect.gen(function* () {
+    const { publisher, outbox, phases } = yield* makeHarness();
+    const ask = (title: string, nowIso: string) =>
+      outbox.publish({
+        projectId: PROJECT_ID,
+        level: "urgent",
+        title,
+        body: "",
+        options: [{ id: "a", label: "Yes" }],
+        nowIso,
+      });
+    const first = yield* ask("Ship it?", "2026-11-29T12:01:00.000Z");
+    const second = yield* ask("Rotate keys?", "2026-11-29T12:02:00.000Z");
+    yield* publisher.reconcile;
+    // Notification-only devices alert on every attention publish, so B taking the lead publishes nothing.
+    yield* outbox.answer({ projectId: PROJECT_ID, messageId: first.id, optionId: "a" });
+    yield* publisher.reconcile;
+    yield* outbox.answer({ projectId: PROJECT_ID, messageId: second.id, optionId: "a" });
+    yield* publisher.reconcile;
+    yield* ask("Merge now?", "2026-11-29T12:03:00.000Z");
+    yield* publisher.reconcile;
+    assert.deepEqual(phases(), [
+      "waiting_for_input:Ship it?",
+      "running:Coordinator is working",
+      "waiting_for_input:Merge now?",
+    ]);
+    yield* cleanUp;
+  }).pipe(Effect.provide(makeTestEnv("episode"))),
 );
 
 it.effect("a failure alert and a question still lead behind a backlog of older notices", () =>
@@ -427,6 +470,77 @@ it.effect("an unarchived Coordinator is claimed again without another Hub write"
       yield* cleanUp;
     }),
   ).pipe(Effect.provide(makeTestEnv("unarchive"))),
+);
+
+it.effect("a Coordinator event during the pass that first reads it wakes another pass", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { publisher, config, shells, events, delivered, afterSnapshot, phases } =
+        yield* makeHarness();
+      const next = ThreadId.make("next-coordinator");
+      shells.set(next, shell(next, "running"));
+      yield* publisher.start();
+      yield* Queue.take(delivered);
+      yield* TestClock.adjust("2 seconds");
+
+      const held = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      afterSnapshot.set(
+        next,
+        Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+      );
+      yield* config.updateExisting({ projectId: PROJECT_ID, coordinatorThreadId: next });
+      yield* TestClock.adjust("2 seconds");
+      yield* Deferred.await(held);
+      // The new Coordinator finishes after the pass read it as running.
+      const completed = shell(next, "completed");
+      shells.set(next, completed);
+      yield* Queue.offer(events, threadEvent("thread.settled", completed));
+      yield* Queue.offer(events, unrelated);
+      yield* Queue.offer(events, unrelated);
+      yield* Deferred.succeed(resume, undefined);
+      yield* Queue.take(delivered);
+      yield* Queue.take(delivered);
+
+      yield* TestClock.adjust("2 seconds");
+      yield* Queue.take(delivered);
+      assert.deepEqual(phases(), [
+        "running:Coordinator is working",
+        "coordinator-thread:released",
+        "running:Coordinator is working",
+        "next-coordinator:cleared",
+      ]);
+      yield* cleanUp;
+    }),
+  ).pipe(Effect.provide(makeTestEnv("mid-pass-event"))),
+);
+
+it.effect("a Coordinator event during the startup pass wakes another pass", () =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const { publisher, shells, events, delivered, afterSnapshot, phases } = yield* makeHarness();
+      const held = yield* Deferred.make<void>();
+      const resume = yield* Deferred.make<void>();
+      afterSnapshot.set(
+        COORDINATOR,
+        Deferred.succeed(held, undefined).pipe(Effect.andThen(Deferred.await(resume))),
+      );
+      yield* publisher.start();
+      yield* Deferred.await(held);
+      const completed = shell(COORDINATOR, "completed");
+      shells.set(COORDINATOR, completed);
+      yield* Queue.offer(events, threadEvent("thread.settled", completed));
+      yield* Queue.offer(events, unrelated);
+      yield* Queue.offer(events, unrelated);
+      yield* Deferred.succeed(resume, undefined);
+      yield* Queue.take(delivered);
+
+      yield* TestClock.adjust("2 seconds");
+      yield* Queue.take(delivered);
+      assert.deepEqual(phases(), ["running:Coordinator is working", "coordinator-thread:cleared"]);
+      yield* cleanUp;
+    }),
+  ).pipe(Effect.provide(makeTestEnv("startup-event"))),
 );
 
 it.effect("coalesces a burst of Outbox writes into one debounced publish", () =>

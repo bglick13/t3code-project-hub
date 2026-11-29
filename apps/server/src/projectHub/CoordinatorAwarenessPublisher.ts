@@ -28,6 +28,11 @@ const DEBOUNCE = "2 seconds";
 /** While a hand-back or a read is pending; matches the relay's own unlinked retry ceiling. */
 const RETRY = "60 seconds";
 const HEADLINE_MAX_LENGTH = 120;
+const ALERTING_PHASES = new Set<RelayAgentActivityState["phase"]>([
+  "waiting_for_input",
+  "waiting_for_approval",
+  "failed",
+]);
 
 export class CoordinatorAwarenessPublisher extends Context.Service<
   CoordinatorAwarenessPublisher,
@@ -94,6 +99,9 @@ const make = Effect.gen(function* () {
   const relay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
   // Every configured Coordinator, archived ones included, so an unarchive wakes the publisher.
   let coordinatorIds = new Set<ThreadId>();
+  // Notification-only devices alert on every attention publish, so a row keeps the state that
+  // opened its episode until the phase changes, as a Live Activity's aggregate alerts only once.
+  const episodes = new Map<ThreadId, RelayAgentActivityState>();
   const wake = yield* Queue.dropping<void>(1);
 
   /** Undefined hands the thread back; null shows nothing while keeping the claim. */
@@ -132,11 +140,11 @@ const make = Effect.gen(function* () {
       >();
       // A project whose read failed keeps its claim until a read succeeds.
       const unreadable = new Set<string>();
-      const configured = new Set<ThreadId>();
+      // Before any snapshot, so an event that lands mid-pass wakes another one.
+      coordinatorIds = new Set(configs.flatMap((config) => config.coordinatorThreadId ?? []));
       for (const config of configs) {
         if (config.coordinatorThreadId === null) continue;
         const threadId = config.coordinatorThreadId;
-        configured.add(threadId);
         const read = yield* desiredState(environmentId, config.projectId, threadId).pipe(
           Effect.map((state) => ({ state })),
           Effect.catchCause((cause) =>
@@ -150,10 +158,19 @@ const make = Effect.gen(function* () {
           settled = false;
           unreadable.add(config.projectId);
         } else if (read.state !== undefined) {
-          desired.set(threadId, { projectId: config.projectId, state: read.state });
+          const pinned = episodes.get(threadId);
+          const state =
+            read.state !== null && pinned?.phase === read.state.phase ? pinned : read.state;
+          if (state !== null && ALERTING_PHASES.has(state.phase)) episodes.set(threadId, state);
+          else episodes.delete(threadId);
+          desired.set(threadId, { projectId: config.projectId, state });
+        } else {
+          episodes.delete(threadId);
         }
       }
-      coordinatorIds = configured;
+      for (const threadId of episodes.keys()) {
+        if (!coordinatorIds.has(threadId)) episodes.delete(threadId);
+      }
       for (const claim of claims) {
         if (desired.has(claim.thread_id) || unreadable.has(claim.project_id)) continue;
         if (yield* relay.releaseState(claim.thread_id)) {
@@ -201,6 +218,8 @@ const make = Effect.gen(function* () {
       Effect.gen(function* () {
         // The first pass claims each Coordinator before the relay's startup catch-up projects it.
         let settled = yield* reconcile;
+        // The event streams subscribe alongside the first pass; re-read once they are live.
+        yield* Queue.offer(wake, undefined);
         while (true) {
           if (settled) yield* Queue.take(wake);
           else yield* Effect.race(Queue.take(wake), Effect.sleep(RETRY));

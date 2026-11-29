@@ -455,6 +455,8 @@ export const make = Effect.gen(function* () {
   const ownedStates = new Map<ThreadId, RelayAgentActivityState | null>();
   // Handed-back rows whose replacement has not reached the relay yet.
   const releasedThreads = new Set<ThreadId>();
+  // Hand-backs the relay took, so a repeated release cannot clear the projection's newer row.
+  const acknowledgedReleases = new Set<ThreadId>();
 
   const readSecretString = (name: string) =>
     secrets
@@ -546,9 +548,11 @@ export const make = Effect.gen(function* () {
       yield* resetPublishedConnection;
       publishedRelayConfig = relayConfig;
       // No projection event replays a claimed or handed-back row on a new relay connection.
-      yield* Effect.forEach([...ownedStates.keys(), ...releasedThreads], enqueueTopLevelPublish, {
-        discard: true,
-      });
+      yield* Effect.forEach(
+        [...ownedStates.keys(), ...releasedThreads].filter((id) => id !== threadId),
+        enqueueTopLevelPublish,
+        { discard: true },
+      );
     }
     const environmentId = yield* serverEnvironment.getEnvironmentId;
 
@@ -677,6 +681,7 @@ export const make = Effect.gen(function* () {
         withRelayClientTracing,
       );
       releasedThreads.delete(threadId);
+      acknowledgedReleases.add(threadId);
       publishConfirmDeadlines.delete(threadId);
       heldCompletions.delete(threadId);
       yield* Ref.update(publishedStateByThreadRef, (publishedStates) =>
@@ -939,11 +944,22 @@ export const make = Effect.gen(function* () {
     }
   });
 
+  // Run through the worker, which drops its delivery cache once it sees publishing off, so a
+  // re-enable replays an unchanged claimed row even with no thread event in between.
+  const resetClaimedRows = Effect.suspend(() =>
+    publishedRelayConfig === undefined
+      ? Effect.void
+      : Effect.forEach([...ownedStates.keys(), ...releasedThreads], enqueueThreadPublish, {
+          discard: true,
+        }).pipe(Effect.andThen(worker.drain)),
+  );
+
   const publishActiveThreadsUnsafe = Effect.gen(function* () {
     const relayUrl = yield* readSecretString(RELAY_URL_SECRET).pipe(
       Effect.orElseSucceed(() => null),
     );
     if (!relayUrl) {
+      yield* resetClaimedRows;
       yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
       return "unlinked" as const;
     }
@@ -951,11 +967,13 @@ export const make = Effect.gen(function* () {
       Effect.orElseSucceed(() => false),
     );
     if (!publishAgentActivity) {
+      yield* resetClaimedRows;
       yield* Effect.logDebug("agent activity snapshot skipped; publication disabled");
       return "disabled" as const;
     }
     const relayConfig = yield* readRelayConfig.pipe(Effect.orElseSucceed(() => null));
     if (!relayConfig) {
+      yield* resetClaimedRows;
       yield* Effect.logDebug("agent activity snapshot skipped; relay link credentials unavailable");
       return "unlinked" as const;
     }
@@ -1088,12 +1106,14 @@ export const make = Effect.gen(function* () {
   )(function* (threadId, state) {
     ownedStates.set(threadId, state);
     releasedThreads.delete(threadId);
+    acknowledgedReleases.delete(threadId);
     yield* enqueueThreadPublish(threadId);
   });
 
   const releaseState: AgentAwarenessRelay["Service"]["releaseState"] = Effect.fn(
     "AgentAwarenessRelay.releaseState",
   )(function* (threadId) {
+    if (acknowledgedReleases.has(threadId)) return true;
     ownedStates.delete(threadId);
     releasedThreads.add(threadId);
     yield* enqueueThreadPublish(threadId);

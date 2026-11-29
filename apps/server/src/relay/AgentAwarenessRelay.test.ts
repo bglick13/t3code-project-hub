@@ -923,8 +923,11 @@ describe("AgentAwarenessRelay", () => {
       assert.equal(publications[1]?.authorization, "Bearer credential-2");
       assert.deepEqual(publications[1]?.state, owned());
 
+      // Only the preference catch-ups run; no thread event resets the delivery cache in between.
       yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
-      yield* relay.publishThread(THREAD_ID);
+      yield* relay.requestCatchUp();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
       yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
       yield* relay.requestCatchUp();
       yield* TestClock.adjust("1 second");
@@ -940,7 +943,13 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.start();
       yield* relay.publishState(THREAD_ID, owned());
       yield* relay.drain;
-      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      yield* Ref.set(
+        currentShell,
+        shell({
+          status: "completed",
+          latestRunCompletedAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+        }),
+      );
 
       yield* unlinkRelay(secrets);
       assert.isFalse(yield* relay.releaseState(THREAD_ID));
@@ -951,11 +960,40 @@ describe("AgentAwarenessRelay", () => {
       yield* relay.requestCatchUp();
       yield* TestClock.adjust("1 second");
       yield* relay.drain;
+      // Adopting the new connection must not replay the hand-back it is publishing as a completion.
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state),
         [owned(), null],
       );
       assert.isTrue(yield* relay.releaseState(THREAD_ID));
+      assert.equal(publications.length, 2);
+    }),
+  );
+
+  it.effect("a repeated hand-back leaves the projection's newer row alone", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishState(THREAD_ID, owned());
+      yield* relay.drain;
+      assert.isTrue(yield* relay.releaseState(THREAD_ID));
+      yield* Ref.set(
+        currentShell,
+        shell({
+          status: "completed",
+          latestRunCompletedAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      const projected = publications.length;
+      assert.equal(publications.at(-1)?.state?.phase, "completed");
+
+      // A late retry of the acknowledged hand-back must not tombstone that completion.
+      assert.isTrue(yield* relay.releaseState(THREAD_ID));
+      assert.equal(publications.length, projected);
     }),
   );
 
