@@ -1,9 +1,11 @@
 #!/usr/bin/env node
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeRuntime from "@effect/platform-node/NodeRuntime";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
@@ -31,6 +33,7 @@ export const PROTECTED_EXACT_PATHS = [
   "apps/server/src/persistence/Migrations.ts",
   "apps/server/src/orchestration/Orchestrator.ts",
   "apps/server/src/orchestration-v2/Orchestrator.ts",
+  "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
   "apps/mobile/eas.json",
 ] as const;
 
@@ -92,6 +95,9 @@ export interface MergeTrainResult {
   readonly verifiedSha?: string;
   readonly worktreePath?: string;
   readonly worktreeCleanedUp?: boolean;
+  readonly refUpdated?: boolean;
+  readonly checkoutUpdated?: boolean;
+  readonly rollbackSucceeded?: boolean;
   readonly pushed?: boolean;
   readonly plannedCommands?: ReadonlyArray<PlannedCommand>;
   readonly touchedProtectedPaths?: ReadonlyArray<string>;
@@ -114,11 +120,20 @@ export interface RunMergeTrainOverrides {
     PlatformError.PlatformError,
     ChildProcessSpawner.ChildProcessSpawner
   >;
+  readonly onAfterRefUpdate?: () => Effect.Effect<
+    void,
+    PlatformError.PlatformError,
+    ChildProcessSpawner.ChildProcessSpawner
+  >;
   readonly onBeforePush?: () => Effect.Effect<
     void,
     PlatformError.PlatformError,
     ChildProcessSpawner.ChildProcessSpawner
   >;
+  readonly onBeforeRemoteGit?: (input: {
+    readonly operation: "ls-remote" | "push";
+    readonly args: ReadonlyArray<string>;
+  }) => Effect.Effect<void, PlatformError.PlatformError, ChildProcessSpawner.ChildProcessSpawner>;
 }
 
 const DEFAULT_TARGET_BRANCH = "feat/project-hub";
@@ -646,7 +661,14 @@ export function planMergeTrainCommands(
     commands.push({
       label: `Push verified OID to ${options.remote}/${options.target}`,
       command: "git",
-      args: ["push", "--no-follow-tags", pushDestination, `${verifiedSha}:${targetRef}`],
+      args: [
+        "-c",
+        "http.followRedirects=false",
+        "push",
+        "--no-follow-tags",
+        pushDestination,
+        `${verifiedSha}:${targetRef}`,
+      ],
     });
   }
 
@@ -793,12 +815,140 @@ const resolveAndVerifyPushDestination = Effect.fn("projectHub.mergeTrain.resolve
   },
 );
 
+export function buildPinnedRemoteGitInvocation(input: {
+  readonly verifiedPushUrl: string;
+  readonly destinationToken: string;
+  readonly subcommandArgs: ReadonlyArray<string>;
+  readonly baseEnv?: Readonly<Record<string, string | undefined>>;
+}): {
+  readonly args: ReadonlyArray<string>;
+  readonly env?: Readonly<Record<string, string>>;
+} {
+  if (!input.verifiedPushUrl.includes("=")) {
+    return {
+      args: [
+        "-c",
+        "http.followRedirects=false",
+        "-c",
+        `url.${input.verifiedPushUrl}.insteadOf=${input.destinationToken}`,
+        "-c",
+        `url.${input.verifiedPushUrl}.pushInsteadOf=${input.destinationToken}`,
+        ...input.subcommandArgs,
+      ],
+    };
+  }
+
+  // Fallback for destinations containing "=" where `-c key=value` would split inside the subsection.
+  const env: Record<string, string> = {};
+  for (const [key, value] of Object.entries(input.baseEnv ?? {})) {
+    if (value !== undefined) {
+      env[key] = value;
+    }
+  }
+  const existingCount = Number.parseInt(env.GIT_CONFIG_COUNT ?? "0", 10);
+  const startIndex = Number.isFinite(existingCount) && existingCount > 0 ? existingCount : 0;
+  env[`GIT_CONFIG_KEY_${startIndex}`] = `url.${input.verifiedPushUrl}.insteadOf`;
+  env[`GIT_CONFIG_VALUE_${startIndex}`] = input.destinationToken;
+  env[`GIT_CONFIG_KEY_${startIndex + 1}`] = `url.${input.verifiedPushUrl}.pushInsteadOf`;
+  env[`GIT_CONFIG_VALUE_${startIndex + 1}`] = input.destinationToken;
+  env.GIT_CONFIG_COUNT = String(startIndex + 2);
+
+  return {
+    args: ["-c", "http.followRedirects=false", ...input.subcommandArgs],
+    env,
+  };
+}
+
+const runPinnedRemoteGit = Effect.fn("projectHub.mergeTrain.runPinnedRemoteGit")(function* (input: {
+  readonly cwd: string;
+  readonly verifiedPushUrl: string;
+  readonly operation: "ls-remote" | "push";
+  readonly buildSubcommandArgs: (destinationToken: string) => ReadonlyArray<string>;
+  readonly overrides?: RunMergeTrainOverrides | undefined;
+}) {
+  const baseEnv = yield* HostProcess.Environment;
+  // Pin the destination via a per-call random prefix so no pre-existing or racing
+  // url.*.insteadOf / url.*.pushInsteadOf rule can match a longer prefix or re-rewrite it.
+  const tokenEntropy = yield* Effect.flatMap(SecureRandom.SecureRandom, (random) =>
+    random.uuidV4(),
+  ).pipe(Effect.provide(NodeCrypto.layer));
+  const destinationToken = `t3-merge-train-verified-${tokenEntropy.replaceAll("-", "")}:`;
+  const invocation = buildPinnedRemoteGitInvocation({
+    verifiedPushUrl: input.verifiedPushUrl,
+    destinationToken,
+    subcommandArgs: input.buildSubcommandArgs(destinationToken),
+    baseEnv,
+  });
+  if (input.overrides?.onBeforeRemoteGit) {
+    yield* input.overrides.onBeforeRemoteGit({
+      operation: input.operation,
+      args: invocation.args,
+    });
+  }
+  return yield* runCommandCapture({
+    command: "git",
+    args: ["-c", "core.quotePath=false", ...invocation.args],
+    cwd: input.cwd,
+    ...(invocation.env ? { env: invocation.env } : {}),
+  });
+});
+
+const isCommitAncestor = Effect.fn("projectHub.mergeTrain.isCommitAncestor")(function* (
+  cwd: string,
+  ancestorOid: string,
+  descendantOid: string,
+) {
+  const checkResult = yield* runGitCapture(cwd, [
+    "--no-optional-locks",
+    "merge-base",
+    "--is-ancestor",
+    ancestorOid,
+    descendantOid,
+  ]);
+  return checkResult.exitCode === 0;
+});
+
+const inspectRemoteTargetTip = Effect.fn("projectHub.mergeTrain.inspectRemoteTargetTip")(function* (
+  repoRoot: string,
+  remote: string,
+  targetBranch: string,
+  verifiedPushUrl: string,
+  overrides?: RunMergeTrainOverrides,
+) {
+  const targetRef = `refs/heads/${targetBranch}`;
+  const lsRemoteResult = yield* runPinnedRemoteGit({
+    cwd: repoRoot,
+    verifiedPushUrl,
+    operation: "ls-remote",
+    buildSubcommandArgs: (destinationToken) => [
+      "--no-optional-locks",
+      "ls-remote",
+      "--heads",
+      destinationToken,
+      targetRef,
+    ],
+    overrides,
+  });
+  if (lsRemoteResult.exitCode !== 0) {
+    return {
+      ok: false as const,
+      error: `Failed to inspect remote "${remote}" (${verifiedPushUrl}): ${lsRemoteResult.stderr.trim() || lsRemoteResult.stdout.trim() || `git ls-remote exited ${lsRemoteResult.exitCode}`}`,
+    };
+  }
+  return {
+    ok: true as const,
+    remoteTargetOid: parseRemoteBranchOid(lsRemoteResult.stdout, targetBranch),
+  };
+});
+
 const pushVerifiedOid = Effect.fn("projectHub.mergeTrain.pushVerifiedOid")(function* (
   repoRoot: string,
   remote: string,
   targetBranch: string,
   verifiedSha: string,
   expectedPushUrl: string,
+  verifiedBaseOid?: string,
+  overrides?: RunMergeTrainOverrides,
 ) {
   const verifiedDest = yield* resolveAndVerifyPushDestination(repoRoot, remote, expectedPushUrl);
   if (!verifiedDest.ok) {
@@ -807,13 +957,62 @@ const pushVerifiedOid = Effect.fn("projectHub.mergeTrain.pushVerifiedOid")(funct
       errors: verifiedDest.errors,
     };
   }
-  const targetRef = `refs/heads/${targetBranch}`;
-  const pushResult = yield* runGitCapture(repoRoot, [
-    "push",
-    "--no-follow-tags",
+  const remoteTipCheck = yield* inspectRemoteTargetTip(
+    repoRoot,
+    remote,
+    targetBranch,
     verifiedDest.verifiedPushUrl,
-    `${verifiedSha}:${targetRef}`,
-  ]);
+    overrides,
+  );
+  if (!remoteTipCheck.ok) {
+    return {
+      ok: false as const,
+      errors: [remoteTipCheck.error],
+    };
+  }
+  const liveRemoteOid = remoteTipCheck.remoteTargetOid;
+  if (liveRemoteOid === verifiedSha) {
+    return { ok: true as const, alreadySynced: true as const };
+  }
+  if (liveRemoteOid !== undefined) {
+    const remoteIsAncestor = yield* isCommitAncestor(repoRoot, liveRemoteOid, verifiedSha);
+    if (!remoteIsAncestor) {
+      return {
+        ok: false as const,
+        errors: [
+          `Refusing push: remote "${remote}/${targetBranch}" is at ${liveRemoteOid.slice(0, 12)}, which is not an ancestor of ${verifiedSha.slice(0, 12)}. Fetch and reconcile before pushing.`,
+        ],
+      };
+    }
+    if (verifiedBaseOid !== undefined) {
+      const coveredByVerification = yield* isCommitAncestor(
+        repoRoot,
+        verifiedBaseOid,
+        liveRemoteOid,
+      );
+      if (!coveredByVerification) {
+        return {
+          ok: false as const,
+          errors: [
+            `TOCTOU abort: remote "${remote}/${targetBranch}" moved to ${liveRemoteOid.slice(0, 12)}, which is outside the verified range starting at ${verifiedBaseOid.slice(0, 12)}. Re-run merge-train so the full outgoing range is audited and checked.`,
+          ],
+        };
+      }
+    }
+  }
+  const targetRef = `refs/heads/${targetBranch}`;
+  const pushResult = yield* runPinnedRemoteGit({
+    cwd: repoRoot,
+    verifiedPushUrl: verifiedDest.verifiedPushUrl,
+    operation: "push",
+    buildSubcommandArgs: (destinationToken) => [
+      "push",
+      "--no-follow-tags",
+      destinationToken,
+      `${verifiedSha}:${targetRef}`,
+    ],
+    overrides,
+  });
   if (pushResult.exitCode !== 0) {
     return {
       ok: false as const,
@@ -831,7 +1030,163 @@ const pushVerifiedOid = Effect.fn("projectHub.mergeTrain.pushVerifiedOid")(funct
   if (validTrackingRef.exitCode === 0) {
     yield* runGitCapture(repoRoot, ["update-ref", trackingRef, verifiedSha]).pipe(Effect.ignore);
   }
-  return { ok: true as const };
+  return { ok: true as const, alreadySynced: false as const };
+});
+
+const removeOwnedWorktreeRegistration = Effect.fn(
+  "projectHub.mergeTrain.removeOwnedWorktreeRegistration",
+)(function* (repoRoot: string, targetWorktreePath: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const commonDirResult = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
+    "rev-parse",
+    "--git-common-dir",
+  ]);
+  if (commonDirResult.exitCode !== 0 || commonDirResult.stdout.trim().length === 0) {
+    return { removed: false as const, locked: false as const };
+  }
+  const worktreesAdminDir = path.join(
+    path.resolve(repoRoot, commonDirResult.stdout.trim()),
+    "worktrees",
+  );
+  if (!(yield* fs.exists(worktreesAdminDir).pipe(Effect.orElseSucceed(() => false)))) {
+    return { removed: false as const, locked: false as const };
+  }
+
+  const normalizedTargetDir = path.resolve(targetWorktreePath);
+  const realTargetDir = yield* fs
+    .realPath(normalizedTargetDir)
+    .pipe(Effect.orElseSucceed(() => normalizedTargetDir));
+  const targetGitFiles = new Set<string>([
+    path.join(normalizedTargetDir, ".git"),
+    path.join(realTargetDir, ".git"),
+  ]);
+
+  const entries = yield* fs
+    .readDirectory(worktreesAdminDir)
+    .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<string>));
+  let removedAny = false;
+  let foundLocked = false;
+
+  for (const entryName of entries) {
+    const entryDir = path.join(worktreesAdminDir, entryName);
+    const gitdirFile = path.join(entryDir, "gitdir");
+    const rawGitdir = yield* fs
+      .readFileString(gitdirFile)
+      .pipe(Effect.orElseSucceed(() => undefined));
+    if (rawGitdir === undefined) continue;
+    const trimmedGitdir = rawGitdir.trim();
+    if (trimmedGitdir.length === 0) continue;
+
+    const resolvedGitdir = path.resolve(repoRoot, trimmedGitdir);
+    const gitdirParent = path.dirname(resolvedGitdir);
+    const realGitdirParent = yield* fs
+      .realPath(gitdirParent)
+      .pipe(Effect.orElseSucceed(() => gitdirParent));
+    const canonicalGitdir = path.join(realGitdirParent, path.basename(resolvedGitdir));
+
+    if (!targetGitFiles.has(resolvedGitdir) && !targetGitFiles.has(canonicalGitdir)) {
+      continue;
+    }
+
+    const lockFile = path.join(entryDir, "locked");
+    if (yield* fs.exists(lockFile).pipe(Effect.orElseSucceed(() => false))) {
+      foundLocked = true;
+      continue;
+    }
+
+    const removed = yield* fs.remove(entryDir, { recursive: true, force: true }).pipe(
+      Effect.as(true),
+      Effect.orElseSucceed(() => false),
+    );
+    if (removed) {
+      removedAny = true;
+    }
+  }
+
+  return { removed: removedAny, locked: foundLocked };
+});
+
+const cleanupOwnedWorktree = Effect.fn("projectHub.mergeTrain.cleanupOwnedWorktree")(function* (
+  repoRoot: string,
+  tempWorktreeContainer: string,
+  worktreePath: string,
+  keepWorktree: boolean,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  if (keepWorktree) {
+    yield* Console.log(`Keeping isolated worktree at ${worktreePath} (--keep-worktree).`);
+    return false;
+  }
+
+  const worktreeExistsBefore = yield* fs
+    .exists(worktreePath)
+    .pipe(Effect.orElseSucceed(() => true));
+  const registrationBefore = yield* isWorktreeRegistered(repoRoot, worktreePath).pipe(
+    Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
+  );
+
+  if (worktreeExistsBefore) {
+    const worktreeInProgress = yield* detectInProgressGitOperation(worktreePath).pipe(
+      Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
+    );
+    if (
+      worktreeInProgress.some((marker) => marker.includes("rebase") || marker === "REBASE_HEAD")
+    ) {
+      yield* runGitCapture(worktreePath, ["rebase", "--abort"]).pipe(Effect.ignore);
+    }
+  }
+
+  if (worktreeExistsBefore || registrationBefore.registered || !registrationBefore.ok) {
+    yield* runGitCapture(repoRoot, ["worktree", "remove", "--force", worktreePath]).pipe(
+      Effect.ignore,
+    );
+  }
+
+  // Never run repo-wide `git worktree prune`; if this run's registration survived
+  // `worktree remove --force` (for example after an interrupted add), remove only our own entry.
+  const registrationMid = yield* isWorktreeRegistered(repoRoot, worktreePath).pipe(
+    Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
+  );
+  let worktreeLocked = false;
+  if (registrationMid.registered || !registrationMid.ok) {
+    const registrationCleanup = yield* removeOwnedWorktreeRegistration(repoRoot, worktreePath).pipe(
+      Effect.orElseSucceed(() => ({ removed: false as const, locked: false as const })),
+    );
+    worktreeLocked = registrationCleanup.locked;
+  }
+
+  if (!worktreeLocked) {
+    const containerExistsMid = yield* fs
+      .exists(tempWorktreeContainer)
+      .pipe(Effect.orElseSucceed(() => true));
+    if (containerExistsMid) {
+      yield* fs.remove(tempWorktreeContainer, { recursive: true, force: true }).pipe(Effect.ignore);
+    }
+  }
+
+  const [containerExistsAfter, worktreeExistsAfter, registrationAfter] = yield* Effect.all(
+    [
+      fs.exists(tempWorktreeContainer).pipe(Effect.orElseSucceed(() => true)),
+      fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)),
+      isWorktreeRegistered(repoRoot, worktreePath).pipe(
+        Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
+      ),
+    ],
+    { concurrency: 3 },
+  );
+  const worktreeCleanedUp =
+    !containerExistsAfter &&
+    !worktreeExistsAfter &&
+    registrationAfter.ok &&
+    !registrationAfter.registered;
+  if (!worktreeCleanedUp) {
+    yield* Console.error(
+      `merge-train: Failed to completely clean up isolated worktree "${worktreePath}" (containerExists=${containerExistsAfter}, worktreeExists=${worktreeExistsAfter}, registered=${registrationAfter.registered}).`,
+    );
+  }
+  return worktreeCleanedUp;
 });
 
 const isWorktreeRegistered = Effect.fn("projectHub.mergeTrain.isWorktreeRegistered")(function* (
@@ -1185,10 +1540,6 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       } satisfies MergeTrainResult;
     }
 
-    if (overrides?.onBeforePush) {
-      yield* overrides.onBeforePush();
-    }
-
     const reVerifiedPush = yield* resolveAndVerifyPushDestination(
       repoRoot,
       options.remote,
@@ -1205,17 +1556,17 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       });
     }
 
-    const lsRemoteResult = yield* runGitCapture(repoRoot, [
-      "--no-optional-locks",
-      "ls-remote",
-      "--heads",
+    const remoteTipCheck = yield* inspectRemoteTargetTip(
+      repoRoot,
+      options.remote,
+      options.target,
       reVerifiedPush.verifiedPushUrl,
-      targetRef,
-    ]);
-    if (lsRemoteResult.exitCode !== 0) {
+      overrides,
+    );
+    if (!remoteTipCheck.ok) {
       return yield* fail(
         [
-          `Candidate "${candidateRef}" is already in "${options.target}" (${initialTargetOid.slice(0, 12)}), but failed to inspect remote "${options.remote}" (${reVerifiedPush.verifiedPushUrl}): ${lsRemoteResult.stderr.trim() || lsRemoteResult.stdout.trim() || `git ls-remote exited ${lsRemoteResult.exitCode}`}`,
+          `Candidate "${candidateRef}" is already in "${options.target}" (${initialTargetOid.slice(0, 12)}), but ${remoteTipCheck.error}`,
         ],
         {
           repoRoot,
@@ -1228,7 +1579,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       );
     }
 
-    const remoteTargetOid = parseRemoteBranchOid(lsRemoteResult.stdout, options.target);
+    const remoteTargetOid = remoteTipCheck.remoteTargetOid;
     if (remoteTargetOid === initialTargetOid) {
       yield* Console.log(
         `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) is already contained in "${options.target}" and synced on ${options.remote}/${options.target} (${initialTargetOid.slice(0, 12)}).`,
@@ -1249,12 +1600,255 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       } satisfies MergeTrainResult;
     }
 
+    if (remoteTargetOid !== undefined) {
+      const remoteIsAncestor = yield* isCommitAncestor(repoRoot, remoteTargetOid, initialTargetOid);
+      if (!remoteIsAncestor) {
+        return yield* fail(
+          [
+            `Remote "${options.remote}/${options.target}" is at ${remoteTargetOid.slice(0, 12)}, which is not an ancestor of local "${options.target}" (${initialTargetOid.slice(0, 12)}). Fetch and reconcile before pushing.`,
+          ],
+          {
+            repoRoot,
+            alreadyUpToDate: true,
+            initialTargetOid,
+            candidateOid,
+            verifiedSha: initialTargetOid,
+            pushed: false,
+          },
+        );
+      }
+
+      const outgoingProtected = yield* auditDiffProtectedPaths(
+        repoRoot,
+        `${remoteTargetOid}..${initialTargetOid}`,
+      );
+      if (!outgoingProtected.ok) {
+        return yield* fail([outgoingProtected.error], {
+          repoRoot,
+          alreadyUpToDate: true,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha: initialTargetOid,
+          pushed: false,
+          touchedProtectedPaths: outgoingProtected.touched,
+        });
+      }
+
+      const outgoingDiffCheck = yield* runGitCapture(repoRoot, [
+        "--no-optional-locks",
+        "diff",
+        "--check",
+        `${remoteTargetOid}..${initialTargetOid}`,
+      ]);
+      if (outgoingDiffCheck.exitCode !== 0) {
+        const detail = outgoingDiffCheck.stdout.trim() || outgoingDiffCheck.stderr.trim();
+        return yield* fail(
+          [
+            `git diff --check ${remoteTargetOid.slice(0, 12)}..${initialTargetOid.slice(0, 12)} failed: ${detail}`,
+          ],
+          {
+            repoRoot,
+            alreadyUpToDate: true,
+            initialTargetOid,
+            candidateOid,
+            verifiedSha: initialTargetOid,
+            pushed: false,
+          },
+        );
+      }
+
+      const siblingParent = resolveMergeTrainWorktreeParent(repoRoot);
+      const retryContainer = yield* fs.makeTempDirectory({
+        directory: siblingParent,
+        prefix: ".t3-merge-train-",
+      });
+      const retryWorktreePath = path.join(retryContainer, "worktree");
+      let retryWorktreeCleanedUp = false;
+
+      const cleanupRetryWorktree = Effect.gen(function* () {
+        retryWorktreeCleanedUp = yield* cleanupOwnedWorktree(
+          repoRoot,
+          retryContainer,
+          retryWorktreePath,
+          options.keepWorktree,
+        );
+      });
+
+      const verifyAndPushRetry = Effect.gen(function* () {
+        const addResult = yield* runGitCapture(repoRoot, [
+          "worktree",
+          "add",
+          "--detach",
+          retryWorktreePath,
+          initialTargetOid,
+        ]);
+        if (addResult.exitCode !== 0) {
+          return yield* fail(
+            [
+              `Failed to create isolated sibling worktree at "${retryWorktreePath}": ${addResult.stderr.trim() || addResult.stdout.trim()}`,
+            ],
+            {
+              repoRoot,
+              alreadyUpToDate: true,
+              initialTargetOid,
+              candidateOid,
+              verifiedSha: initialTargetOid,
+              worktreePath: retryWorktreePath,
+              pushed: false,
+            },
+          );
+        }
+
+        const checkEnv = buildMergeTrainCheckEnv(baseEnv);
+        if (!overrides?.runVpCheck) {
+          const [hasPkgJson, hasLockfile, hasNodeModules] = yield* Effect.all(
+            [
+              fs.exists(path.join(retryWorktreePath, "package.json")),
+              fs.exists(path.join(retryWorktreePath, "pnpm-lock.yaml")),
+              fs.exists(path.join(retryWorktreePath, "node_modules")),
+            ],
+            { concurrency: 3 },
+          );
+          if (hasPkgJson && hasLockfile && !hasNodeModules) {
+            const installResult = yield* runVpStepInWorktree(
+              retryWorktreePath,
+              ["i", "--frozen-lockfile"],
+              checkEnv,
+            );
+            if (installResult.exitCode !== 0) {
+              return yield* fail(
+                [
+                  `vp i --frozen-lockfile failed in isolated worktree: ${installResult.stderr.trim() || installResult.stdout.trim()}`,
+                ],
+                {
+                  repoRoot,
+                  alreadyUpToDate: true,
+                  initialTargetOid,
+                  candidateOid,
+                  verifiedSha: initialTargetOid,
+                  worktreePath: retryWorktreePath,
+                  pushed: false,
+                },
+              );
+            }
+          }
+        }
+
+        if (!options.skipI18n) {
+          const i18nResult = yield* runVpStepInWorktree(
+            retryWorktreePath,
+            ["run", "i18n:check"],
+            checkEnv,
+            overrides,
+          );
+          if (i18nResult.exitCode !== 0) {
+            return yield* fail(
+              [
+                `vp run i18n:check failed in isolated worktree: ${i18nResult.stderr.trim() || i18nResult.stdout.trim()}`,
+              ],
+              {
+                repoRoot,
+                alreadyUpToDate: true,
+                initialTargetOid,
+                candidateOid,
+                verifiedSha: initialTargetOid,
+                worktreePath: retryWorktreePath,
+                pushed: false,
+              },
+            );
+          }
+        }
+
+        const checkChangedResult = yield* runVpStepInWorktree(
+          retryWorktreePath,
+          ["run", "check:changed", remoteTargetOid],
+          checkEnv,
+          overrides,
+        );
+        if (checkChangedResult.exitCode !== 0) {
+          return yield* fail(
+            [
+              `vp run check:changed ${remoteTargetOid.slice(0, 12)} failed in isolated worktree: ${checkChangedResult.stderr.trim() || checkChangedResult.stdout.trim()}`,
+            ],
+            {
+              repoRoot,
+              alreadyUpToDate: true,
+              initialTargetOid,
+              candidateOid,
+              verifiedSha: initialTargetOid,
+              worktreePath: retryWorktreePath,
+              pushed: false,
+            },
+          );
+        }
+
+        if (overrides?.onBeforePush) {
+          yield* overrides.onBeforePush();
+        }
+
+        const pushOutcome = yield* pushVerifiedOid(
+          repoRoot,
+          options.remote,
+          options.target,
+          initialTargetOid,
+          reVerifiedPush.verifiedPushUrl,
+          remoteTargetOid,
+          overrides,
+        );
+        if (!pushOutcome.ok) {
+          return yield* fail(pushOutcome.errors, {
+            repoRoot,
+            alreadyUpToDate: true,
+            initialTargetOid,
+            candidateOid,
+            verifiedSha: initialTargetOid,
+            worktreePath: retryWorktreePath,
+            pushed: false,
+          });
+        }
+
+        const pushed = !pushOutcome.alreadySynced;
+        yield* Console.log(
+          pushed
+            ? `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) was already contained in "${options.target}"; verified ${remoteTargetOid.slice(0, 12)}..${initialTargetOid.slice(0, 12)} and pushed ${initialTargetOid.slice(0, 12)} to ${options.remote}/${options.target}.`
+            : `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) is already contained in "${options.target}" and synced on ${options.remote}/${options.target} (${initialTargetOid.slice(0, 12)}).`,
+        );
+        return {
+          ok: true,
+          dryRun: false,
+          alreadyUpToDate: true,
+          repoRoot,
+          targetBranch: options.target,
+          candidateRef,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha: initialTargetOid,
+          worktreePath: retryWorktreePath,
+          pushed,
+          touchedProtectedPaths: [],
+          errors: [],
+        } satisfies MergeTrainResult;
+      });
+
+      const retryOutcome = yield* verifyAndPushRetry.pipe(Effect.ensuring(cleanupRetryWorktree));
+      return {
+        ...retryOutcome,
+        worktreeCleanedUp: retryWorktreeCleanedUp,
+      } satisfies MergeTrainResult;
+    }
+
+    if (overrides?.onBeforePush) {
+      yield* overrides.onBeforePush();
+    }
+
     const pushOutcome = yield* pushVerifiedOid(
       repoRoot,
       options.remote,
       options.target,
       initialTargetOid,
       reVerifiedPush.verifiedPushUrl,
+      undefined,
+      overrides,
     );
     if (!pushOutcome.ok) {
       return yield* fail(pushOutcome.errors, {
@@ -1267,6 +1861,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       });
     }
 
+    const pushed = !pushOutcome.alreadySynced;
     yield* Console.log(
       `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) was already contained in "${options.target}"; pushed ${initialTargetOid.slice(0, 12)} to ${options.remote}/${options.target}.`,
     );
@@ -1280,10 +1875,58 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       initialTargetOid,
       candidateOid,
       verifiedSha: initialTargetOid,
-      pushed: true,
+      pushed,
       touchedProtectedPaths: [],
       errors: [],
     } satisfies MergeTrainResult;
+  }
+
+  // 6b. When pushing, inspect remote target tip so any local-only commits on target are also audited and checked.
+  let verificationBaseOid = initialTargetOid;
+  if (!options.skipPush) {
+    const initialRemoteCheck = yield* inspectRemoteTargetTip(
+      repoRoot,
+      options.remote,
+      options.target,
+      verifiedPushUrl!,
+      overrides,
+    );
+    if (!initialRemoteCheck.ok) {
+      return yield* fail([initialRemoteCheck.error], {
+        repoRoot,
+        initialTargetOid,
+        candidateOid,
+      });
+    }
+    const initialRemoteTargetOid = initialRemoteCheck.remoteTargetOid;
+    if (initialRemoteTargetOid !== undefined && initialRemoteTargetOid !== initialTargetOid) {
+      const remoteIsAncestor = yield* isCommitAncestor(
+        repoRoot,
+        initialRemoteTargetOid,
+        initialTargetOid,
+      );
+      if (!remoteIsAncestor) {
+        return yield* fail(
+          [
+            `Remote "${options.remote}/${options.target}" is at ${initialRemoteTargetOid.slice(0, 12)}, which is not an ancestor of local "${options.target}" (${initialTargetOid.slice(0, 12)}). Fetch and reconcile before running merge-train.`,
+          ],
+          { repoRoot, initialTargetOid, candidateOid },
+        );
+      }
+      const localOnlyProtected = yield* auditDiffProtectedPaths(
+        repoRoot,
+        `${initialRemoteTargetOid}..${initialTargetOid}`,
+      );
+      if (!localOnlyProtected.ok) {
+        return yield* fail([localOnlyProtected.error], {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          touchedProtectedPaths: localOnlyProtected.touched,
+        });
+      }
+      verificationBaseOid = initialRemoteTargetOid;
+    }
   }
 
   // 7. Create isolated sibling worktree next to repoRoot (NOT /tmp).
@@ -1296,79 +1939,12 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
   let worktreeCleanedUp = false;
 
   const cleanupWorktree = Effect.gen(function* () {
-    if (options.keepWorktree) {
-      yield* Console.log(`Keeping isolated worktree at ${worktreePath} (--keep-worktree).`);
-      return;
-    }
-    const worktreeExistsBefore = yield* fs
-      .exists(worktreePath)
-      .pipe(Effect.orElseSucceed(() => true));
-    const registrationBefore = yield* isWorktreeRegistered(repoRoot, worktreePath).pipe(
-      Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
+    worktreeCleanedUp = yield* cleanupOwnedWorktree(
+      repoRoot,
+      tempWorktreeContainer,
+      worktreePath,
+      options.keepWorktree,
     );
-
-    if (worktreeExistsBefore) {
-      const worktreeInProgress = yield* detectInProgressGitOperation(worktreePath).pipe(
-        Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
-      );
-      if (
-        worktreeInProgress.some((marker) => marker.includes("rebase") || marker === "REBASE_HEAD")
-      ) {
-        yield* runGitCapture(worktreePath, ["rebase", "--abort"]).pipe(Effect.ignore);
-      }
-    }
-
-    let removeCommandFailed = false;
-    if (worktreeExistsBefore || registrationBefore.registered || !registrationBefore.ok) {
-      const removeResult = yield* runGitCapture(repoRoot, [
-        "worktree",
-        "remove",
-        "--force",
-        worktreePath,
-      ]).pipe(
-        Effect.orElseSucceed(() => ({
-          exitCode: 1,
-          stdout: "",
-          stderr: "git worktree remove failed to spawn",
-        })),
-      );
-      if (removeResult.exitCode !== 0) {
-        removeCommandFailed = true;
-      }
-      yield* runGitCapture(repoRoot, ["worktree", "prune"]).pipe(Effect.ignore);
-    }
-
-    const containerExistsMid = yield* fs
-      .exists(tempWorktreeContainer)
-      .pipe(Effect.orElseSucceed(() => true));
-    if (containerExistsMid) {
-      yield* fs.remove(tempWorktreeContainer, { recursive: true, force: true }).pipe(Effect.ignore);
-    }
-
-    if (removeCommandFailed) {
-      yield* runGitCapture(repoRoot, ["worktree", "prune"]).pipe(Effect.ignore);
-    }
-
-    const [containerExistsAfter, worktreeExistsAfter, registrationAfter] = yield* Effect.all(
-      [
-        fs.exists(tempWorktreeContainer).pipe(Effect.orElseSucceed(() => true)),
-        fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)),
-        isWorktreeRegistered(repoRoot, worktreePath).pipe(
-          Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
-        ),
-      ],
-      { concurrency: 3 },
-    );
-    worktreeCleanedUp =
-      !containerExistsAfter &&
-      !worktreeExistsAfter &&
-      registrationAfter.ok &&
-      !registrationAfter.registered;
-    if (!worktreeCleanedUp) {
-      yield* Console.error(
-        `merge-train: Failed to completely clean up isolated worktree "${worktreePath}" (containerExists=${containerExistsAfter}, worktreeExists=${worktreeExistsAfter}, registered=${registrationAfter.registered}).`,
-      );
-    }
   });
 
   const executeInIsolatedWorktree = Effect.gen(function* () {
@@ -1437,10 +2013,10 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     }
     const verifiedSha = verifiedShaResult.stdout.trim();
 
-    // 9. Audit protected paths on actual rebased commits (target..HEAD).
+    // 9. Audit protected paths across the full outgoing range (remoteTip..HEAD or target..HEAD).
     const postRebaseProtected = yield* auditDiffProtectedPaths(
       worktreePath,
-      `${initialTargetOid}..HEAD`,
+      `${verificationBaseOid}..HEAD`,
     );
     if (!postRebaseProtected.ok) {
       return yield* fail([postRebaseProtected.error], {
@@ -1453,22 +2029,22 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       });
     }
 
-    // 10. Run git diff --check <target>..HEAD inside isolated worktree.
+    // 10. Run git diff --check across the full outgoing range inside isolated worktree.
     const diffCheckResult = yield* runGitCapture(worktreePath, [
       "--no-optional-locks",
       "diff",
       "--check",
-      `${initialTargetOid}..HEAD`,
+      `${verificationBaseOid}..HEAD`,
     ]);
     if (diffCheckResult.exitCode !== 0) {
       const detail = diffCheckResult.stdout.trim() || diffCheckResult.stderr.trim();
       return yield* fail(
-        [`git diff --check ${initialTargetOid.slice(0, 12)}..HEAD failed: ${detail}`],
+        [`git diff --check ${verificationBaseOid.slice(0, 12)}..HEAD failed: ${detail}`],
         { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
       );
     }
 
-    // 11. Run sanitized vp checks inside isolated worktree.
+    // 11. Run sanitized vp checks inside isolated worktree across the full outgoing range.
     const checkEnv = buildMergeTrainCheckEnv(baseEnv);
 
     if (!overrides?.runVpCheck) {
@@ -1516,14 +2092,14 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
 
     const checkChangedResult = yield* runVpStepInWorktree(
       worktreePath,
-      ["run", "check:changed", initialTargetOid],
+      ["run", "check:changed", verificationBaseOid],
       checkEnv,
       overrides,
     );
     if (checkChangedResult.exitCode !== 0) {
       return yield* fail(
         [
-          `vp run check:changed ${initialTargetOid.slice(0, 12)} failed in isolated worktree: ${checkChangedResult.stderr.trim() || checkChangedResult.stdout.trim()}`,
+          `vp run check:changed ${verificationBaseOid.slice(0, 12)} failed in isolated worktree: ${checkChangedResult.stderr.trim() || checkChangedResult.stdout.trim()}`,
         ],
         { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
       );
@@ -1619,7 +2195,15 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         [
           `Target working tree cannot cleanly fast-forward from ${initialTargetOid.slice(0, 12)} to ${verifiedSha.slice(0, 12)}: ${dryReadTreeResult.stderr.trim() || dryReadTreeResult.stdout.trim()}`,
         ],
-        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+        {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+          refUpdated: false,
+          checkoutUpdated: false,
+        },
       );
     }
 
@@ -1636,34 +2220,79 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         [
           `TOCTOU abort: atomic ref update of ${targetRef} from ${initialTargetOid.slice(0, 12)} to ${verifiedSha.slice(0, 12)} failed: ${updateRefResult.stderr.trim() || updateRefResult.stdout.trim()}`,
         ],
-        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+        {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+          refUpdated: false,
+          checkoutUpdated: false,
+        },
       );
     }
 
-    const rollbackTargetRef = runGitCapture(repoRoot, [
-      "update-ref",
-      "-m",
-      `merge-train: rollback ${options.target} to ${initialTargetOid.slice(0, 12)}`,
-      targetRef,
-      initialTargetOid,
-      verifiedSha,
-    ]).pipe(Effect.ignore);
+    if (overrides?.onAfterRefUpdate) {
+      yield* overrides.onAfterRefUpdate();
+    }
 
-    const postUpdateHeadResult = yield* runGitCapture(repoRoot, [
-      "--no-optional-locks",
-      "symbolic-ref",
-      "--quiet",
-      "HEAD",
-    ]);
+    const attemptRollbackTargetRef = Effect.gen(function* () {
+      const rollbackResult = yield* runGitCapture(repoRoot, [
+        "update-ref",
+        "-m",
+        `merge-train: rollback ${options.target} to ${initialTargetOid.slice(0, 12)}`,
+        targetRef,
+        initialTargetOid,
+        verifiedSha,
+      ]).pipe(
+        Effect.orElseSucceed(() => ({
+          exitCode: 1,
+          stdout: "",
+          stderr: "git update-ref rollback failed to spawn",
+        })),
+      );
+      return {
+        ok: rollbackResult.exitCode === 0,
+        detail:
+          rollbackResult.stderr.trim() ||
+          rollbackResult.stdout.trim() ||
+          `git update-ref exited ${rollbackResult.exitCode}`,
+      };
+    });
+
+    const [postUpdateHeadResult, postUpdateHeadOidResult] = yield* Effect.all(
+      [
+        runGitCapture(repoRoot, ["--no-optional-locks", "symbolic-ref", "--quiet", "HEAD"]),
+        runGitCapture(repoRoot, ["--no-optional-locks", "rev-parse", "--verify", "HEAD^{commit}"]),
+      ],
+      { concurrency: 2 },
+    );
     const postUpdateHead =
       postUpdateHeadResult.exitCode === 0 ? postUpdateHeadResult.stdout.trim() : "";
-    if (postUpdateHead !== targetRef) {
-      yield* rollbackTargetRef;
+    const postUpdateHeadOid =
+      postUpdateHeadOidResult.exitCode === 0 ? postUpdateHeadOidResult.stdout.trim() : "";
+    if (postUpdateHead !== targetRef || postUpdateHeadOid !== verifiedSha) {
+      const rollback = yield* attemptRollbackTargetRef;
+      const reason =
+        postUpdateHead !== targetRef
+          ? `Target repository switched branches during atomic update (expected "${targetRef}", found ${postUpdateHead ? `"${postUpdateHead}"` : "detached HEAD"})`
+          : `Target HEAD changed during atomic update (expected ${verifiedSha.slice(0, 12)}, found ${postUpdateHeadOid ? postUpdateHeadOid.slice(0, 12) : "unresolved"})`;
       return yield* fail(
         [
-          `Target repository switched branches during atomic update (expected "${targetRef}", found ${postUpdateHead ? `"${postUpdateHead}"` : "detached HEAD"}). Rolled back ${targetRef}.`,
+          rollback.ok
+            ? `${reason}. Refused checkout update and rolled back ${targetRef} to ${initialTargetOid.slice(0, 12)}.`
+            : `${reason}. Refused checkout update, and rollback of ${targetRef} to ${initialTargetOid.slice(0, 12)} FAILED (${rollback.detail}). Manual recovery required.`,
         ],
-        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+        {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+          refUpdated: !rollback.ok,
+          checkoutUpdated: false,
+          rollbackSucceeded: rollback.ok,
+        },
       );
     }
 
@@ -1675,12 +2304,56 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       verifiedSha,
     ]);
     if (applyReadTreeResult.exitCode !== 0) {
-      yield* rollbackTargetRef;
+      const readTreeDetail =
+        applyReadTreeResult.stderr.trim() ||
+        applyReadTreeResult.stdout.trim() ||
+        `git read-tree exited ${applyReadTreeResult.exitCode}`;
+      const rollback = yield* attemptRollbackTargetRef;
       return yield* fail(
         [
-          `Failed to update target index and working tree to ${verifiedSha.slice(0, 12)} (rolled back ${targetRef}): ${applyReadTreeResult.stderr.trim() || applyReadTreeResult.stdout.trim()}`,
+          rollback.ok
+            ? `Failed to update target index and working tree to ${verifiedSha.slice(0, 12)} (rolled back ${targetRef} to ${initialTargetOid.slice(0, 12)}): ${readTreeDetail}`
+            : `Failed to update target index and working tree to ${verifiedSha.slice(0, 12)} (${readTreeDetail}), and rollback of ${targetRef} to ${initialTargetOid.slice(0, 12)} FAILED (${rollback.detail}). Manual recovery required.`,
         ],
-        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+        {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+          refUpdated: !rollback.ok,
+          checkoutUpdated: false,
+          rollbackSucceeded: rollback.ok,
+        },
+      );
+    }
+
+    const postReadTreeHeadResult = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
+      "symbolic-ref",
+      "--quiet",
+      "HEAD",
+    ]);
+    const postReadTreeHead =
+      postReadTreeHeadResult.exitCode === 0 ? postReadTreeHeadResult.stdout.trim() : "";
+    if (postReadTreeHead !== targetRef) {
+      const rollback = yield* attemptRollbackTargetRef;
+      return yield* fail(
+        [
+          rollback.ok
+            ? `Target repository switched branches while updating working tree (expected "${targetRef}", found ${postReadTreeHead ? `"${postReadTreeHead}"` : "detached HEAD"}). Rolled back ${targetRef} to ${initialTargetOid.slice(0, 12)}; inspect working tree state.`
+            : `Target repository switched branches while updating working tree (expected "${targetRef}", found ${postReadTreeHead ? `"${postReadTreeHead}"` : "detached HEAD"}), and rollback of ${targetRef} to ${initialTargetOid.slice(0, 12)} FAILED (${rollback.detail}). Manual recovery required.`,
+        ],
+        {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+          refUpdated: !rollback.ok,
+          checkoutUpdated: false,
+          rollbackSucceeded: rollback.ok,
+        },
       );
     }
 
@@ -1696,16 +2369,27 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         options.target,
         verifiedSha,
         verifiedPushUrl!,
+        verificationBaseOid,
+        overrides,
       );
       if (!pushOutcome.ok) {
         return yield* fail(
           [
             `Merged locally to ${verifiedSha.slice(0, 12)}, but push failed: ${pushOutcome.errors.join("; ")}`,
           ],
-          { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath, pushed: false },
+          {
+            repoRoot,
+            initialTargetOid,
+            candidateOid,
+            verifiedSha,
+            worktreePath,
+            refUpdated: true,
+            checkoutUpdated: true,
+            pushed: false,
+          },
         );
       }
-      pushed = true;
+      pushed = !pushOutcome.alreadySynced;
     }
 
     yield* Console.log(
@@ -1723,6 +2407,8 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       candidateOid,
       verifiedSha,
       worktreePath,
+      refUpdated: true,
+      checkoutUpdated: true,
       pushed,
       touchedProtectedPaths: [],
       errors: [],

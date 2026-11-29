@@ -42,6 +42,13 @@ const preserveCoordinatorThreadFlag = Flag.Boolean("preserve-coordinator-thread"
   Flag.withDefault(false),
 );
 
+const targetSchemaVersionFlag = Flag.Int("target-schema-version").pipe(
+  Flag.withDescription(
+    "Optional destination Hub schema version compatibility target (8 omits v9 reviewPolicy/reviewRound fields for older v8 binaries; 9 keeps full v9 fields).",
+  ),
+  Flag.optional,
+);
+
 const allowDefaultBaseDirFlag = Flag.Boolean("allow-default-base-dir").pipe(
   Flag.withDescription(
     "Allow importing into the default T3 Code home (~/.t3 or T3CODE_HOME) without passing --base-dir.",
@@ -187,6 +194,7 @@ const listCommand = Command.make("list", {
 const exportCommand = Command.make("export", {
   ...projectLocationFlags,
   json: jsonFlag,
+  targetSchemaVersion: targetSchemaVersionFlag,
   projectId: Argument.String("projectId").pipe(
     Argument.withDescription("Source project ID to export from Project Hub."),
   ),
@@ -201,6 +209,16 @@ const exportCommand = Command.make("export", {
     Effect.fn("cli.projectHub.export")(function* (flags) {
       yield* withOptionalQuietLogs(
         Effect.gen(function* () {
+          const requestedTargetSchemaVersion = Option.getOrUndefined(flags.targetSchemaVersion);
+          if (
+            requestedTargetSchemaVersion !== undefined &&
+            requestedTargetSchemaVersion !== 8 &&
+            requestedTargetSchemaVersion !== 9
+          ) {
+            return yield* failCliUserError("--target-schema-version must be 8 or 9.");
+          }
+          const targetSchemaVersion: 8 | 9 | undefined = requestedTargetSchemaVersion;
+
           const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(
             flags.baseDir,
           );
@@ -223,6 +241,7 @@ const exportCommand = Command.make("export", {
             return yield* transfer.exportProjectHubBundleToFile(
               ProjectId.make(flags.projectId),
               expandedOutFile,
+              targetSchemaVersion === undefined ? undefined : { targetSchemaVersion },
             );
           }).pipe(
             Effect.provide(layer),

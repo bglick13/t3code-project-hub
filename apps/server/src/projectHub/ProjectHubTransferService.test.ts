@@ -2924,7 +2924,7 @@ it.effect(
             expect(recomputedV8Sha).toBe(exported.bundleSha256);
           });
 
-        yield* Effect.gen(function* () {
+        const { customExport, v8DowngradeExport } = yield* Effect.gen(function* () {
           const hub = yield* ProjectHubService.ProjectHubService;
           const config = yield* ProjectHubConfigService.ProjectHubConfigService;
           const board = yield* ProjectBoardService.ProjectBoardService;
@@ -2978,7 +2978,74 @@ it.effect(
             escalateUnresolvedP1: false,
           });
           expect(customExport.payload.tasks[0]!.reviewRound).toBe(2);
+
+          // 4. R2 Finding #6: explicit targetSchemaVersion: 8 omits v9 reviewPolicy/reviewRound so even
+          //    hubs using review-convergence metadata export a v8-binary checksum-compatible bundle!
+          const v8DowngradeExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+            targetSchemaVersion: 8,
+          });
+          expect("reviewPolicy" in v8DowngradeExport.payload.config).toBe(false);
+          expect("reviewRound" in v8DowngradeExport.payload.tasks[0]!).toBe(false);
+          yield* assertV8Compatible(v8DowngradeExport);
+
+          // 5. Explicit targetSchemaVersion: 9 retains full v9 review metadata; unsupported values fail closed.
+          const v9ExplicitExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+            targetSchemaVersion: 9,
+          });
+          expect(v9ExplicitExport.payload.config.reviewPolicy).toEqual({
+            maxRounds: 2,
+            escalateUnresolvedP1: false,
+          });
+          expect(v9ExplicitExport.payload.tasks[0]!.reviewRound).toBe(2);
+
+          const invalidTargetExit = yield* Effect.exit(
+            transfer.exportProjectHubBundle(sourceProjectId, {
+              targetSchemaVersion: 7 as 8,
+            }),
+          );
+          const invalidTargetErr = expectFailureError(invalidTargetExit) as {
+            _tag?: string;
+            field?: string;
+          };
+          expect(invalidTargetErr._tag).toBe("ProjectHubValidationError");
+          expect(invalidTargetErr.field).toBe("targetSchemaVersion");
+
+          return { customExport, v8DowngradeExport };
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        // 6. Importing the v9 customExport into a v8 DB without allowLossyDowngrade clearly distinguishes
+        //    local --allow-lossy-downgrade from older v8 server binaries needing --target-schema-version 8.
+        const destV8Root = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-v8-compat-dst-",
+        });
+        const destV8ProjectId = ProjectId.make("project-v8-compat-dst");
+        yield* Effect.gen(function* () {
+          const destDb = yield* ProjectHubDb.ProjectHubDb;
+          const destTransfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          yield* destDb.sql`ALTER TABLE hub_projects DROP COLUMN review_policy_json`;
+          yield* destDb.sql`ALTER TABLE hub_tasks DROP COLUMN review_round`;
+
+          const missingExit = yield* Effect.exit(
+            destTransfer.importProjectHubBundle(destV8ProjectId, customExport),
+          );
+          const missingErr = expectFailureError(missingExit) as {
+            _tag?: string;
+            field?: string;
+            message?: string;
+          };
+          expect(missingErr._tag).toBe("ProjectHubValidationError");
+          expect(missingErr.field).toBe("schema");
+          expect(missingErr.message).toContain("--allow-lossy-downgrade");
+          expect(missingErr.message).toContain("--target-schema-version 8");
+
+          // Importing the explicit targetSchemaVersion: 8 export into the v8 DB succeeds WITHOUT lossy downgrade!
+          const summary = yield* destTransfer.importProjectHubBundle(
+            destV8ProjectId,
+            v8DowngradeExport,
+          );
+          expect(summary.targetProjectId).toBe(destV8ProjectId);
+          expect(summary.taskCount).toBe(1);
+        }).pipe(Effect.provide(makeIsolatedEnv(destV8Root)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

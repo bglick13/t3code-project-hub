@@ -8,6 +8,7 @@ import * as Path from "effect/Path";
 import { runGitCapture, type CommandResult } from "./fork-safety.ts";
 import {
   buildMergeTrainCheckEnv,
+  buildPinnedRemoteGitInvocation,
   evaluateMergeTrainRemoteSafety,
   findProtectedPaths,
   formatMergeTrainHelp,
@@ -172,6 +173,9 @@ describe("merge-train pure helpers", () => {
   });
 
   it("detects every protected exact path and protected directory prefix", () => {
+    expect(PROTECTED_EXACT_PATHS).toContain(
+      "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+    );
     for (const exact of PROTECTED_EXACT_PATHS) {
       expect(isProtectedPath(exact)).toBe(true);
       expect(isProtectedPath(`./${exact}`)).toBe(true);
@@ -382,11 +386,62 @@ describe("merge-train pure helpers", () => {
       planned.some(
         (step) =>
           step.command === "git" &&
-          step.args[0] === "push" &&
+          step.args[0] === "-c" &&
+          step.args[1] === "http.followRedirects=false" &&
+          step.args[2] === "push" &&
           step.args.includes("https://github.com/bglick13/t3code-project-hub.git") &&
           step.args.includes("<verified-sha>:refs/heads/feat/project-hub"),
       ),
     ).toBe(true);
+
+    const standardPinned = buildPinnedRemoteGitInvocation({
+      verifiedPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
+      destinationToken: "t3-merge-train-verified-abc:",
+      subcommandArgs: [
+        "push",
+        "--no-follow-tags",
+        "t3-merge-train-verified-abc:",
+        "abc:refs/heads/main",
+      ],
+    });
+    expect(standardPinned.env).toBeUndefined();
+    expect(standardPinned.args).toEqual([
+      "-c",
+      "http.followRedirects=false",
+      "-c",
+      "url.https://github.com/bglick13/t3code-project-hub.git.insteadOf=t3-merge-train-verified-abc:",
+      "-c",
+      "url.https://github.com/bglick13/t3code-project-hub.git.pushInsteadOf=t3-merge-train-verified-abc:",
+      "push",
+      "--no-follow-tags",
+      "t3-merge-train-verified-abc:",
+      "abc:refs/heads/main",
+    ]);
+
+    const equalsPinned = buildPinnedRemoteGitInvocation({
+      verifiedPushUrl: "/tmp/fork=1/repo.git",
+      destinationToken: "t3-merge-train-verified-def:",
+      subcommandArgs: ["ls-remote", "--heads", "t3-merge-train-verified-def:", "refs/heads/main"],
+      baseEnv: {
+        PATH: "/usr/bin",
+        GIT_CONFIG_COUNT: "1",
+        GIT_CONFIG_KEY_0: "core.autocrlf",
+        GIT_CONFIG_VALUE_0: "false",
+      },
+    });
+    expect(equalsPinned.args).toEqual([
+      "-c",
+      "http.followRedirects=false",
+      "ls-remote",
+      "--heads",
+      "t3-merge-train-verified-def:",
+      "refs/heads/main",
+    ]);
+    expect(equalsPinned.env?.GIT_CONFIG_COUNT).toBe("3");
+    expect(equalsPinned.env?.GIT_CONFIG_KEY_1).toBe("url./tmp/fork=1/repo.git.insteadOf");
+    expect(equalsPinned.env?.GIT_CONFIG_VALUE_1).toBe("t3-merge-train-verified-def:");
+    expect(equalsPinned.env?.GIT_CONFIG_KEY_2).toBe("url./tmp/fork=1/repo.git.pushInsteadOf");
+    expect(equalsPinned.env?.GIT_CONFIG_VALUE_2).toBe("t3-merge-train-verified-def:");
   });
 });
 
@@ -1264,6 +1319,558 @@ describe("merge-train git integration", () => {
             "Failed to inspect target repository cleanliness",
           );
           yield* runGitOk(repoDir, ["config", "--unset", "core.worktree"]);
+          expect(yield* runGitOk(repoDir, ["rev-parse", "HEAD"])).toBe(initialHead);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "R2 Finding 1: disables HTTP redirects and stays invariant to url.*.insteadOf/pushInsteadOf mutations on ls-remote and push",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { sandbox, repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+
+          const evilBareDir = path.join(sandbox, "evil-upstream.git");
+          yield* fs.makeDirectory(evilBareDir, { recursive: true });
+          yield* runGitOk(evilBareDir, ["init", "--bare", "--initial-branch", targetBranch]);
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/r2-f1-pinned-push"]);
+          yield* fs.writeFileString(path.join(repoDir, "pinned.txt"), "pinned push\n");
+          yield* runGitOk(repoDir, ["add", "pinned.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: pinned destination test"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          const seenRemoteOps: Array<{
+            readonly operation: "ls-remote" | "push";
+            readonly args: ReadonlyArray<string>;
+          }> = [];
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+
+          const result = yield* runMergeTrain(
+            {
+              branch: "t3/r2-f1-pinned-push",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp),
+              onBeforeRemoteGit: ({ operation, args }) =>
+                Effect.gen(function* () {
+                  seenRemoteOps.push({ operation, args });
+                  // Simulate a concurrent config mutation right AFTER validation and right BEFORE git runs.
+                  if (operation === "push") {
+                    yield* runGitOk(repoDir, [
+                      "config",
+                      `url.${evilBareDir}.insteadOf`,
+                      bareForkDir,
+                    ]);
+                    yield* runGitOk(repoDir, [
+                      "config",
+                      `url.${evilBareDir}.pushInsteadOf`,
+                      bareForkDir,
+                    ]);
+                    yield* runGitOk(repoDir, [
+                      "config",
+                      "--add",
+                      `url.${evilBareDir}.insteadOf`,
+                      "",
+                    ]);
+                    yield* runGitOk(repoDir, [
+                      "config",
+                      "--add",
+                      `url.${evilBareDir}.pushInsteadOf`,
+                      "",
+                    ]);
+                  }
+                }),
+            },
+          );
+
+          expect(result.ok).toBe(true);
+          expect(result.pushed).toBe(true);
+          expect(seenRemoteOps.some((entry) => entry.operation === "ls-remote")).toBe(true);
+          expect(seenRemoteOps.some((entry) => entry.operation === "push")).toBe(true);
+          for (const op of seenRemoteOps) {
+            const flagIdx = op.args.indexOf("http.followRedirects=false");
+            expect(flagIdx).toBeGreaterThan(0);
+            expect(op.args[flagIdx - 1]).toBe("-c");
+          }
+
+          // Verified fork received verifiedSha; evil rewrite destination stayed completely empty!
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            result.verifiedSha,
+          );
+          const evilRefCheck = yield* runGitCapture(evilBareDir, [
+            "rev-parse",
+            "--verify",
+            `refs/heads/${targetBranch}`,
+          ]);
+          expect(evilRefCheck.exitCode).not.toBe(0);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "R2 Finding 2: audits protected paths and runs check:changed across remoteTip..outgoingSha on both regular push and retry push",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+          const remoteTip = yield* runGitOk(bareForkDir, [
+            "rev-parse",
+            `refs/heads/${targetBranch}`,
+          ]);
+
+          // Part 1: Local-only commit on target touching a protected path must block BOTH regular push AND alreadyUpToDate retry push.
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/clean-candidate"]);
+          yield* fs.writeFileString(path.join(repoDir, "clean.txt"), "clean candidate\n");
+          yield* runGitOk(repoDir, ["add", "clean.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: clean candidate"]);
+
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+          yield* fs.makeDirectory(path.join(repoDir, "apps/server/src/persistence"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            path.join(repoDir, "apps/server/src/persistence/Migrations.ts"),
+            "export const sneaky = true;\n",
+          );
+          yield* runGitOk(repoDir, ["add", "apps/server/src/persistence/Migrations.ts"]);
+          yield* runGitOk(repoDir, [
+            "commit",
+            "-m",
+            "chore: local-only protected commit on target",
+          ]);
+          const localProtectedHead = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          const recordedVp1: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const blockedRegular = yield* runMergeTrain(
+            {
+              branch: "t3/clean-candidate",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp1) },
+          );
+          expect(blockedRegular.ok).toBe(false);
+          expect(blockedRegular.touchedProtectedPaths).toEqual([
+            "apps/server/src/persistence/Migrations.ts",
+          ]);
+          expect(recordedVp1).toHaveLength(0);
+          expect(yield* runGitOk(repoDir, ["rev-parse", "HEAD"])).toBe(localProtectedHead);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            remoteTip,
+          );
+
+          // Also create a ref already contained in target (alreadyUpToDate retry path) and prove it is blocked too!
+          const blockedRetry = yield* runMergeTrain(
+            {
+              commit: remoteTip,
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp1) },
+          );
+          expect(blockedRetry.ok).toBe(false);
+          expect(blockedRetry.alreadyUpToDate).toBe(true);
+          expect(blockedRetry.pushed).toBe(false);
+          expect(blockedRetry.touchedProtectedPaths).toEqual([
+            "apps/server/src/persistence/Migrations.ts",
+          ]);
+          expect(recordedVp1).toHaveLength(0);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            remoteTip,
+          );
+
+          // Part 2: Reset target back to remoteTip, add a NON-protected local-only commit on target,
+          // and prove check:changed receives remoteTip (covering the full outgoing range) on BOTH retry and regular push!
+          yield* runGitOk(repoDir, ["reset", "--hard", remoteTip]);
+          yield* fs.writeFileString(path.join(repoDir, "local-only.txt"), "local only\n");
+          yield* runGitOk(repoDir, ["add", "local-only.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: local-only non-protected commit"]);
+          const localCleanHead = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          // Retry path with failing check:changed must NOT push!
+          const recordedVpRetryFail: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const retryCheckFail = yield* runMergeTrain(
+            {
+              commit: localCleanHead,
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVpRetryFail, { "check:changed": 1 }) },
+          );
+          expect(retryCheckFail.ok).toBe(false);
+          expect(retryCheckFail.pushed).toBe(false);
+          expect(retryCheckFail.worktreeCleanedUp).toBe(true);
+          expect(recordedVpRetryFail.map((c) => c.args)).toEqual([
+            ["run", "check:changed", remoteTip],
+          ]);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            remoteTip,
+          );
+
+          // Regular path with local-only commit on target must run check:changed against remoteTip (NOT localCleanHead)!
+          const recordedVpRegular: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const regularPass = yield* runMergeTrain(
+            {
+              branch: "t3/clean-candidate",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVpRegular) },
+          );
+          expect(regularPass.ok).toBe(true);
+          expect(regularPass.pushed).toBe(true);
+          expect(regularPass.refUpdated).toBe(true);
+          expect(regularPass.checkoutUpdated).toBe(true);
+          expect(recordedVpRegular.map((c) => c.args)).toEqual([
+            ["run", "check:changed", remoteTip],
+          ]);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            regularPass.verifiedSha,
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "R2 Finding 3: refuses checkout on concurrent branch switch and reports exact refUpdated/checkoutUpdated/rollbackSucceeded when checkout or rollback fails",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, targetBranch } = yield* createTestGitFixture();
+          const initialHead = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          yield* runGitOk(repoDir, ["branch", "other-branch"]);
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/landing-state"]);
+          yield* fs.writeFileString(path.join(repoDir, "landed.txt"), "landed content\n");
+          yield* runGitOk(repoDir, ["add", "landed.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: landing state test"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // Case 1: Concurrent branch switch after update-ref -> refuses read-tree, rolls back targetRef cleanly.
+          const recordedVp1: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const switchResult = yield* runMergeTrain(
+            {
+              branch: "t3/landing-state",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp1),
+              onAfterRefUpdate: () =>
+                runGitOk(repoDir, ["symbolic-ref", "HEAD", "refs/heads/other-branch"]).pipe(
+                  Effect.asVoid,
+                ),
+            },
+          );
+          expect(switchResult.ok).toBe(false);
+          expect(switchResult.refUpdated).toBe(false);
+          expect(switchResult.checkoutUpdated).toBe(false);
+          expect(switchResult.rollbackSucceeded).toBe(true);
+          expect(switchResult.errors.join("\n")).toContain("rolled back");
+          // Neither targetRef nor other-branch working tree received landed.txt!
+          expect(yield* runGitOk(repoDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            initialHead,
+          );
+          expect(yield* fs.exists(path.join(repoDir, "landed.txt"))).toBe(false);
+
+          // Switch back to targetBranch for Case 2 & Case 3.
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // Case 2: read-tree -m -u fails (untracked file collides with landed.txt), rollback succeeds.
+          const collidingFile = path.join(repoDir, "landed.txt");
+          const recordedVp2: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const checkoutFailRollbackOk = yield* runMergeTrain(
+            {
+              branch: "t3/landing-state",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp2),
+              onAfterRefUpdate: () =>
+                fs.writeFileString(collidingFile, "blocking untracked file\n"),
+            },
+          );
+          expect(checkoutFailRollbackOk.ok).toBe(false);
+          expect(checkoutFailRollbackOk.refUpdated).toBe(false);
+          expect(checkoutFailRollbackOk.checkoutUpdated).toBe(false);
+          expect(checkoutFailRollbackOk.rollbackSucceeded).toBe(true);
+          expect(checkoutFailRollbackOk.errors.join("\n")).toContain("rolled back");
+          expect(yield* runGitOk(repoDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            initialHead,
+          );
+          expect(yield* fs.readFileString(collidingFile)).toBe("blocking untracked file\n");
+          yield* fs.remove(collidingFile);
+
+          // Case 3: Checkout fails AND CAS rollback fails (another writer moved targetRef to a distinct commit).
+          // Must report refUpdated: true, checkoutUpdated: false, rollbackSucceeded: false and NOT claim rollback succeeded!
+          yield* runGitOk(repoDir, ["checkout", "other-branch"]);
+          yield* fs.writeFileString(path.join(repoDir, "distinct.txt"), "distinct commit\n");
+          yield* runGitOk(repoDir, ["add", "distinct.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: distinct commit for rollback failure"]);
+          const distinctCommit = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          const recordedVp3: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const rollbackFailResult = yield* runMergeTrain(
+            {
+              branch: "t3/landing-state",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp3),
+              onAfterRefUpdate: () =>
+                runGitOk(repoDir, [
+                  "update-ref",
+                  `refs/heads/${targetBranch}`,
+                  distinctCommit,
+                ]).pipe(Effect.asVoid),
+            },
+          );
+          expect(rollbackFailResult.ok).toBe(false);
+          expect(rollbackFailResult.refUpdated).toBe(true);
+          expect(rollbackFailResult.checkoutUpdated).toBe(false);
+          expect(rollbackFailResult.rollbackSucceeded).toBe(false);
+          expect(rollbackFailResult.errors.join("\n")).toContain("FAILED");
+          expect(rollbackFailResult.errors.join("\n")).not.toContain("(rolled back");
+          expect(yield* runGitOk(repoDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            distinctCommit,
+          );
+          expect(yield* fs.exists(path.join(repoDir, "landed.txt"))).toBe(false);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "R2 Finding 4: cleans up only this run's worktree without pruning unrelated missing/unavailable worktrees",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { sandbox, repoDir, targetBranch } = yield* createTestGitFixture();
+
+          // Create an unrelated worktree and delete its directory from disk to simulate an unavailable/unmounted worktree.
+          const unrelatedWorktree = path.join(sandbox, "unrelated-offline-wt");
+          yield* runGitOk(repoDir, ["worktree", "add", "--detach", unrelatedWorktree, "HEAD"]);
+          yield* fs.remove(unrelatedWorktree, { recursive: true, force: true });
+
+          const listBefore = yield* runGitOk(repoDir, ["worktree", "list", "--porcelain"]);
+          expect(listBefore).toContain(unrelatedWorktree);
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/preserve-unrelated-wt"]);
+          yield* fs.writeFileString(path.join(repoDir, "keep-wt.txt"), "keep unrelated\n");
+          yield* runGitOk(repoDir, ["add", "keep-wt.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: preserve unrelated worktree"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // First: force a stale-registration cleanup path by deleting this run's worktree dir during runVpCheck.
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const staleCleanupResult = yield* runMergeTrain(
+            {
+              branch: "t3/preserve-unrelated-wt",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: (input) =>
+                Effect.gen(function* () {
+                  // Simulate this run's worktree directory disappearing so `worktree remove` fails
+                  // and surgical owned-registration cleanup must remove ONLY this run's admin dir.
+                  yield* fs.remove(input.worktreePath, { recursive: true, force: true });
+                  return yield* stubPassingVp(recordedVp, { "check:changed": 1 })(input);
+                }),
+            },
+          );
+          expect(staleCleanupResult.ok).toBe(false);
+          expect(staleCleanupResult.worktreeCleanedUp).toBe(true);
+          const listAfterStale = yield* runGitOk(repoDir, ["worktree", "list", "--porcelain"]);
+          expect(listAfterStale).not.toContain(staleCleanupResult.worktreePath!);
+          expect(listAfterStale).toContain(unrelatedWorktree);
+
+          // Second: normal successful run also leaves unrelated missing worktree untouched.
+          const normalResult = yield* runMergeTrain(
+            {
+              branch: "t3/preserve-unrelated-wt",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp) },
+          );
+          expect(normalResult.ok).toBe(true);
+          expect(normalResult.worktreeCleanedUp).toBe(true);
+          const listAfterNormal = yield* runGitOk(repoDir, ["worktree", "list", "--porcelain"]);
+          expect(listAfterNormal).not.toContain(normalResult.worktreePath!);
+          expect(listAfterNormal).toContain(unrelatedWorktree);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "R2 Finding 5: rejects candidates modifying apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, targetBranch } = yield* createTestGitFixture();
+          const initialHead = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/touches-turn-start"]);
+          yield* fs.makeDirectory(path.join(repoDir, "apps/server/src/orchestration-v2"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(
+            path.join(repoDir, "apps/server/src/orchestration-v2/ProviderTurnStartService.ts"),
+            "export const modified = true;\n",
+          );
+          yield* runGitOk(repoDir, ["add", "."]);
+          yield* runGitOk(repoDir, ["commit", "-m", "chore: touch ProviderTurnStartService"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          const dryResult = yield* runMergeTrain({
+            branch: "t3/touches-turn-start",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            keepWorktree: false,
+          });
+          expect(dryResult.ok).toBe(false);
+          expect(dryResult.touchedProtectedPaths).toEqual([
+            "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+          ]);
+
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const liveResult = yield* runMergeTrain(
+            {
+              branch: "t3/touches-turn-start",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp) },
+          );
+          expect(liveResult.ok).toBe(false);
+          expect(liveResult.touchedProtectedPaths).toEqual([
+            "apps/server/src/orchestration-v2/ProviderTurnStartService.ts",
+          ]);
+          expect(recordedVp).toHaveLength(0);
           expect(yield* runGitOk(repoDir, ["rev-parse", "HEAD"])).toBe(initialHead);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
