@@ -1,3 +1,4 @@
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -5,6 +6,7 @@ import {
   ProjectHubAttentionPolicy,
   ProjectId,
 } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -17,9 +19,11 @@ import * as NodeOS from "node:os";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 
 const makeTestEnv = (suffix: string) =>
@@ -1122,13 +1126,21 @@ it.effect(
       const outboxAfterVisit = yield* outbox.list(projectId, 10);
       expect(outboxAfterVisit.find((m) => m.id === deferredAttention.id)?.status).toBe("delivered");
 
-      // Repeated visit 10s later is idempotent: no duplicate brief and no visit timestamp churn.
+      // Repeated visit 10s later before dismissal replays the persisted brief without churning lastUserVisitAt.
       yield* TestClock.adjust("10 seconds");
       const repeatVisit = yield* hub.acknowledgeUserVisit({ projectId });
       expect(repeatVisit.wasSuppressed).toBe(false);
       expect(repeatVisit.dndPaused).toBe(true);
-      expect(repeatVisit.brief).toBeNull();
+      expect(repeatVisit.brief).toEqual(firstVisit.brief);
       expect(repeatVisit.lastUserVisitAt).toBe("2026-11-28T04:30:00.000Z");
+
+      // Explicit dismissal clears the replayable brief while keeping the session pause active.
+      const dismissedVisit = yield* hub.acknowledgeUserVisit({ projectId, dismissBrief: true });
+      expect(dismissedVisit.dndPaused).toBe(true);
+      expect(dismissedVisit.brief).toBeNull();
+      const afterDismissVisit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(afterDismissVisit.dndPaused).toBe(true);
+      expect(afterDismissVisit.brief).toBeNull();
 
       // Alerts published while session pause is active deliver immediately.
       const liveAlert = yield* outbox.publish({
@@ -1228,11 +1240,10 @@ it.effect(
         dndVisit.brief?.completedTasks.some((t) => t.title === "Pre-visit completed task"),
       ).toBe(false);
 
-      // Re-enable DND via updateConfig (dndPausedUntil: null) — same path UI uses.
+      // Re-enable DND via updateConfig partial patch (dndPausedUntil: null) — same path UI uses.
       const reEnabled = yield* hub.updateConfig({
         projectId,
         attentionPolicy: {
-          ...dndVisit.config.attentionPolicy,
           dndPausedUntil: null,
         },
       });
@@ -1249,4 +1260,287 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("visit-manual-dnd"))),
+);
+
+it.effect(
+  "acknowledgeUserVisit includes merged PRs, excludes stale pre-visit outbox items, merges partial attentionPolicy patches, and exposes serverTimeZone",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-visit-merges-and-patches");
+      yield* TestClock.setTime(Date.parse("2026-11-25T10:00:00.000Z"));
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      // Publish an old unread outbox message 3 days before the visit window.
+      const staleOutbox = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Stale alert from 3 days ago",
+        body: "Should not crowd out fresh catch-up brief items",
+      });
+      expect(staleOutbox.status).toBe("delivered");
+
+      // Record an explicit prior daytime visit at 2026-11-27T20:00:00Z.
+      yield* TestClock.setTime(Date.parse("2026-11-27T20:00:00.000Z"));
+      const priorVisit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(priorVisit.brief).toBeNull();
+      expect(priorVisit.lastUserVisitAt).toBe("2026-11-27T20:00:00.000Z");
+
+      // Enable manual DND + quiet hours with timezone via partial patch.
+      yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: {
+          dndEnabled: true,
+          quietHours: {
+            enabled: true,
+            startHour: 22,
+            endHour: 7,
+            timezone: "America/New_York",
+          },
+        },
+      });
+
+      // Overnight activity inside the visit window:
+      // 1. Completed task with linkedPrUrl.
+      yield* TestClock.setTime(Date.parse("2026-11-28T03:00:00.000Z"));
+      const task = yield* hub.createTask({
+        projectId,
+        title: "Land PR #412",
+      });
+      yield* hub.updateTask({
+        projectId,
+        taskId: task.id,
+        linkedPrUrl: "https://github.com/t3code/t3code/pull/412",
+      });
+      yield* hub.completeTask({
+        projectId,
+        taskId: task.id,
+        resultSummary: "Merged cleanly",
+      });
+
+      // 2. Merged PR event + closed PR event + internal track-state marker.
+      yield* inbox.enqueueTrackTransitionIfChanged({
+        projectId,
+        kind: "pr_status_changed",
+        sourceType: "system",
+        sourceId: "github:t3code/t3code#412",
+        trackPrefix: "pr:github:t3code/t3code#412:ended:",
+        stateSignature: "merged",
+        priority: 25,
+        payload: {
+          prKey: "github:t3code/t3code#412",
+          number: 412,
+          repository: "t3code/t3code",
+          url: "https://github.com/t3code/t3code/pull/412",
+          title: "Fix catch-up brief merges",
+          state: "merged",
+          baseBranch: "main",
+          mergedBy: "octocat",
+        },
+      });
+      yield* inbox.enqueueTrackTransitionIfChanged({
+        projectId,
+        kind: "pr_status_changed",
+        sourceType: "system",
+        sourceId: "github:t3code/t3code#413",
+        trackPrefix: "pr:github:t3code/t3code#413:ended:",
+        stateSignature: "closed",
+        priority: 35,
+        payload: {
+          prKey: "github:t3code/t3code#413",
+          number: 413,
+          repository: "t3code/t3code",
+          url: "https://github.com/t3code/t3code/pull/413",
+          title: "Closed draft PR",
+          state: "closed",
+          baseBranch: "main",
+        },
+      });
+      yield* inbox.recordTrackState({
+        projectId,
+        kind: "pr_status_changed",
+        sourceType: "system",
+        sourceId: "github:t3code/t3code#412",
+        trackPrefix: "pr:github:t3code/t3code#412:ended:",
+        stateSignature: "open",
+      });
+
+      // 3. Fresh deferred attention outbox item during the visit window.
+      const freshDeferred = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Fresh overnight update",
+        body: "Deferred until visit",
+      });
+      expect(freshDeferred.status).toBe("pending");
+
+      yield* TestClock.setTime(Date.parse("2026-11-28T04:00:00.000Z"));
+      const visit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(visit.wasSuppressed).toBe(true);
+      expect(visit.brief).not.toBeNull();
+      expect(visit.brief?.completedTasks[0]?.linkedPrUrl).toBe(
+        "https://github.com/t3code/t3code/pull/412",
+      );
+      expect(visit.brief?.mergedPullRequestsTotal).toBe(1);
+      expect(visit.brief?.mergedPullRequests).toHaveLength(1);
+      expect(visit.brief?.mergedPullRequests[0]).toMatchObject({
+        prKey: "github:t3code/t3code#412",
+        number: 412,
+        title: "Fix catch-up brief merges",
+        url: "https://github.com/t3code/t3code/pull/412",
+        baseBranch: "main",
+        mergedBy: "octocat",
+      });
+      // Stale 3-day-old unread outbox item excluded; fresh deferred item promoted & included.
+      expect(visit.brief?.unreadOutboxTotal).toBe(1);
+      expect(visit.brief?.unreadOutbox.map((item) => item.id)).toEqual([freshDeferred.id]);
+
+      // Partial patch: changing mode preserves dndPausedUntil, dndEnabled, and quietHours.timezone!
+      const modePatched = yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: { mode: "quiet" },
+      });
+      expect(modePatched.attentionPolicy).toMatchObject({
+        mode: "quiet",
+        dndEnabled: true,
+        dndPausedUntil: visit.pausedUntil,
+        quietHours: {
+          enabled: true,
+          startHour: 22,
+          endHour: 7,
+          timezone: "America/New_York",
+        },
+      });
+
+      // Partial quietHours patch omitting timezone preserves timezone & hours.
+      const quietToggled = yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: { quietHours: { enabled: false } },
+      });
+      expect(quietToggled.attentionPolicy.quietHours).toEqual({
+        enabled: false,
+        startHour: 22,
+        endHour: 7,
+        timezone: "America/New_York",
+      });
+      expect(quietToggled.attentionPolicy.dndPausedUntil).toBe(visit.pausedUntil);
+
+      // Explicit timezone: null clears timezone without touching mode or dndEnabled.
+      const tzCleared = yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: {
+          quietHours: { enabled: true, startHour: 23, endHour: 6, timezone: null },
+        },
+      });
+      expect(tzCleared.attentionPolicy.quietHours).toEqual({
+        enabled: true,
+        startHour: 23,
+        endHour: 6,
+      });
+      expect(tzCleared.attentionPolicy.mode).toBe("quiet");
+      expect(tzCleared.attentionPolicy.dndEnabled).toBe(true);
+
+      // Snapshot exposes resolved serverTimeZone.
+      const snapshot = yield* hub.getSnapshot(projectId);
+      expect(typeof snapshot.serverTimeZone).toBe("string");
+      expect(snapshot.serverTimeZone!.length).toBeGreaterThan(0);
+
+      // Partial patch clearing dndPausedUntil also clears the replayable brief.
+      const resumed = yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: { dndPausedUntil: null },
+      });
+      expect(resumed.attentionPolicy.dndPausedUntil).toBeUndefined();
+      expect(resumed.attentionPolicy.mode).toBe("quiet");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("visit-merges-and-patches"))),
+);
+
+it.effect(
+  "acknowledgeUserVisit does not consume catch-up window or pause when flush fails, and succeeds cleanly on retry",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-visit-retry-",
+        });
+        let failOnce = true;
+
+        const baseEnv = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const realOutbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const flakyOutbox = ProjectOutboxService.ProjectOutboxService.of({
+            ...realOutbox,
+            flushPendingDigests: (overrideNowIso, filterProjectId, options) =>
+              Effect.gen(function* () {
+                if (failOnce) {
+                  failOnce = false;
+                  return yield* new ProjectHubStorageError({
+                    operation: "outbox.flush.injectedFailure",
+                    cause: new Error("transient sqlite busy"),
+                  });
+                }
+                return yield* realOutbox.flushPendingDigests(
+                  overrideNowIso,
+                  filterProjectId,
+                  options,
+                );
+              }),
+          });
+          const hubCtx = yield* Layer.build(
+            Layer.fresh(ProjectHubService.layer).pipe(
+              Layer.provide(Layer.succeed(ProjectOutboxService.ProjectOutboxService, flakyOutbox)),
+            ),
+          );
+          const hub = Context.get(hubCtx, ProjectHubService.ProjectHubService);
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+
+          const projectId = ProjectId.make("proj-visit-retry");
+          yield* TestClock.setTime(Date.parse("2026-11-28T10:00:00.000Z"));
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            attentionPolicy: { dndEnabled: true },
+          });
+
+          const task = yield* hub.createTask({
+            projectId,
+            title: "Completed while DND active",
+          });
+          yield* hub.completeTask({ projectId, taskId: task.id });
+
+          yield* TestClock.setTime(Date.parse("2026-11-28T12:00:00.000Z"));
+          const failedExit = yield* Effect.exit(hub.acknowledgeUserVisit({ projectId }));
+          expect(failedExit._tag).toBe("Failure");
+
+          // Pause and visit cursor must NOT have been committed on failure.
+          const afterFailureConfig = yield* config.get(projectId);
+          expect(afterFailureConfig?.attentionPolicy.dndPausedUntil).toBeUndefined();
+
+          // Retry succeeds and returns the complete brief!
+          const retried = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(retried.wasSuppressed).toBe(true);
+          expect(retried.dndPaused).toBe(true);
+          expect(retried.brief).not.toBeNull();
+          expect(retried.brief?.completedTasksTotal).toBe(1);
+          expect(retried.brief?.completedTasks[0]?.title).toBe("Completed while DND active");
+
+          // Simulated dropped response: calling acknowledgeUserVisit again replays the persisted brief.
+          const replayed = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(replayed.wasSuppressed).toBe(false);
+          expect(replayed.dndPaused).toBe(true);
+          expect(replayed.brief).toEqual(retried.brief);
+        }).pipe(Effect.provide(baseEnv));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
 );

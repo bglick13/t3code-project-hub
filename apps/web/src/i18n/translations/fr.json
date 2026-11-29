@@ -14154,5 +14154,16 @@
   "fbf5276b5fd8b8b2": "Différer les alertes non urgentes ; se met en pause automatiquement avec un résumé à votre visite.",
   "5908f42753cba437": "Différer les alertes non urgentes hors des heures de travail et résumer lors de votre prochaine visite.",
   "0949d3cef424a831": "Enregistrer les heures silencieuses",
-  "87d0b7005cf0bc62": "Résumé"
+  "87d0b7005cf0bc62": "Résumé",
+  "67c05428d1ee14da": "Pull requests fusionnées",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autres fusionnées"
+  ]
 }

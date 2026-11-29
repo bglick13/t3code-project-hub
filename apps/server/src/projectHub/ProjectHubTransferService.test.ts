@@ -2979,7 +2979,7 @@ it.effect(
           });
           expect(customExport.payload.tasks[0]!.reviewRound).toBe(2);
 
-          // 4. R2 Finding #6: explicit targetSchemaVersion: 8 omits v9 reviewPolicy/reviewRound so even
+          // 4. R2 Finding #6: explicit targetSchemaVersion: 8 omits v9+ fields so even
           //    hubs using review-convergence metadata export a v8-binary checksum-compatible bundle!
           const v8DowngradeExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
             targetSchemaVersion: 8,
@@ -2988,7 +2988,7 @@ it.effect(
           expect("reviewRound" in v8DowngradeExport.payload.tasks[0]!).toBe(false);
           yield* assertV8Compatible(v8DowngradeExport);
 
-          // 5. Explicit targetSchemaVersion: 9 omits v10 review metadata while targetSchemaVersion: 10 retains it; unsupported values fail closed.
+          // 5. Explicit targetSchemaVersion: 9 omits v10 review metadata while targetSchemaVersion: 10/11 retains it; unsupported values fail closed.
           const v9DowngradeExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
             targetSchemaVersion: 9,
           });
@@ -3003,6 +3003,15 @@ it.effect(
             escalateUnresolvedP1: false,
           });
           expect(v10ExplicitExport.payload.tasks[0]!.reviewRound).toBe(2);
+
+          const v11ExplicitExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+            targetSchemaVersion: 11,
+          });
+          expect(v11ExplicitExport.payload.config.reviewPolicy).toEqual({
+            maxRounds: 2,
+            escalateUnresolvedP1: false,
+          });
+          expect(v11ExplicitExport.payload.tasks[0]!.reviewRound).toBe(2);
 
           const invalidTargetExit = yield* Effect.exit(
             transfer.exportProjectHubBundle(sourceProjectId, {
@@ -3019,7 +3028,7 @@ it.effect(
           return { customExport, v8DowngradeExport };
         }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
 
-        // 6. Importing the v9 customExport into a v8 DB without allowLossyDowngrade clearly distinguishes
+        // 6. Importing the v10 customExport into a v8 DB without allowLossyDowngrade clearly distinguishes
         //    local --allow-lossy-downgrade from older v8 server binaries needing --target-schema-version 8.
         const destV8Root = yield* fs.makeTempDirectoryScoped({
           prefix: "t3-hub-v8-compat-dst-",
@@ -3052,6 +3061,134 @@ it.effect(
           expect(summary.targetProjectId).toBe(destV8ProjectId);
           expect(summary.taskCount).toBe(1);
         }).pipe(Effect.provide(makeIsolatedEnv(destV8Root)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "v11 transfer round-trips last_user_visit_at and active_catch_up_brief_json while omitting unset or downgraded visit fields for v8/v9/v10 compatibility",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const untouchedSrcRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-v11-untouched-src-",
+        });
+        const visitedSrcRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-v11-visited-src-",
+        });
+        const destRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-v11-dst-",
+        });
+
+        const untouchedProjectId = ProjectId.make("proj-v11-untouched");
+        const visitedProjectId = ProjectId.make("proj-v11-visited");
+        const destProjectId = ProjectId.make("proj-v11-restored");
+
+        // 1. Untouched hub omits lastUserVisitAt and activeCatchUpBrief from the exported bundle.
+        const untouchedBundle = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({
+            projectId: untouchedProjectId,
+            goal: "Untouched v11 hub",
+            createCoordinatorThread: false,
+          });
+          return yield* hub.exportBundle(untouchedProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(untouchedSrcRoot)));
+
+        expect("lastUserVisitAt" in untouchedBundle.payload.config).toBe(false);
+        expect("activeCatchUpBrief" in untouchedBundle.payload.config).toBe(false);
+
+        // 2. Hub with visit cursor + active un-dismissed Catch-Up Brief round-trips both intact
+        //    and omits them when targeting schema versions 8, 9, or 10.
+        const {
+          visitedBundle,
+          v8Bundle,
+          v9Bundle,
+          v10Bundle,
+          v11Bundle,
+          originalVisit,
+        } = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          yield* hub.enable({
+            projectId: visitedProjectId,
+            goal: "Visited v11 hub",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({
+            projectId: visitedProjectId,
+            attentionPolicy: { dndEnabled: true },
+          });
+          const task = yield* hub.createTask({
+            projectId: visitedProjectId,
+            title: "Shipped before transfer",
+          });
+          yield* hub.completeTask({
+            projectId: visitedProjectId,
+            taskId: task.id,
+            resultSummary: "Ready for review",
+          });
+          const visit = yield* hub.acknowledgeUserVisit({ projectId: visitedProjectId });
+          expect(visit.wasSuppressed).toBe(true);
+          expect(visit.brief).not.toBeNull();
+          const bundle = yield* hub.exportBundle(visitedProjectId);
+          const v8 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+            targetSchemaVersion: 8,
+          });
+          const v9 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+            targetSchemaVersion: 9,
+          });
+          const v10 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+            targetSchemaVersion: 10,
+          });
+          const v11 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+            targetSchemaVersion: 11,
+          });
+          return {
+            visitedBundle: bundle,
+            v8Bundle: v8,
+            v9Bundle: v9,
+            v10Bundle: v10,
+            v11Bundle: v11,
+            originalVisit: visit,
+          };
+        }).pipe(Effect.provide(makeIsolatedEnv(visitedSrcRoot)));
+
+        expect(visitedBundle.payload.config.lastUserVisitAt).toBe(originalVisit.lastUserVisitAt);
+        expect(visitedBundle.payload.config.activeCatchUpBrief?.brief).toEqual(originalVisit.brief);
+        expect("lastUserVisitAt" in v8Bundle.payload.config).toBe(false);
+        expect("activeCatchUpBrief" in v8Bundle.payload.config).toBe(false);
+        expect("lastUserVisitAt" in v9Bundle.payload.config).toBe(false);
+        expect("activeCatchUpBrief" in v9Bundle.payload.config).toBe(false);
+        expect("lastUserVisitAt" in v10Bundle.payload.config).toBe(false);
+        expect("activeCatchUpBrief" in v10Bundle.payload.config).toBe(false);
+        expect(v11Bundle.payload.config.lastUserVisitAt).toBe(originalVisit.lastUserVisitAt);
+        expect(v11Bundle.payload.config.activeCatchUpBrief?.brief).toEqual(originalVisit.brief);
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+
+          yield* hub.importBundle(destProjectId, visitedBundle);
+
+          const rows = yield* db.sql<{
+            readonly last_user_visit_at: string | null;
+            readonly active_catch_up_brief_json: string | null;
+          }>`
+            SELECT last_user_visit_at, active_catch_up_brief_json
+            FROM hub_projects
+            WHERE project_id = ${destProjectId}
+          `;
+          expect(rows[0]?.last_user_visit_at).toBe(originalVisit.lastUserVisitAt);
+          expect(rows[0]?.active_catch_up_brief_json).not.toBeNull();
+
+          // Calling acknowledgeUserVisit on the restored hub replays the persisted brief without losing the cursor!
+          const restoredVisit = yield* hub.acknowledgeUserVisit({ projectId: destProjectId });
+          expect(restoredVisit.dndPaused).toBe(true);
+          expect(restoredVisit.lastUserVisitAt).toBe(originalVisit.lastUserVisitAt);
+          expect(restoredVisit.brief).toEqual(originalVisit.brief);
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

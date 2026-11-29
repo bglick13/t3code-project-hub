@@ -1,5 +1,4 @@
 import {
-  computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
@@ -11,16 +10,18 @@ import {
   MAX_PROJECT_HUB_REVIEW_ROUNDS,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ModelSelection,
+  ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
   ProjectHubReviewPolicy,
+  type ProjectHubAcknowledgeVisitResult,
   type ProjectHubAttentionMode,
+  type ProjectHubAttentionPolicyPatch,
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubQuietHours,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotationConfig,
   type ProjectHubSummary,
-  type ProjectHubSuppressionReason,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
@@ -107,6 +108,9 @@ const VALID_ATTENTION_MODES: ReadonlySet<string> = new Set<ProjectHubAttentionMo
 ]);
 
 const decodeAttentionPolicyOption = Schema.decodeUnknownOption(ProjectHubAttentionPolicy);
+const decodeActiveCatchUpBriefReceiptOption = Schema.decodeUnknownOption(
+  ProjectHubActiveCatchUpBriefReceipt,
+);
 
 const clampHour = (value: unknown, fallback: number): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -138,7 +142,17 @@ const normalizeQuietHours = (
   const record = raw as Record<string, unknown>;
   const fallbackQuietHours = fallback ?? DEFAULT_QUIET_HOURS;
   const enabled = typeof record.enabled === "boolean" ? record.enabled : fallbackQuietHours.enabled;
-  const timezone = normalizeTimezone(record.timezone);
+  let timezone: string | undefined;
+  if (
+    record.timezone === null ||
+    (typeof record.timezone === "string" && record.timezone.trim().length === 0)
+  ) {
+    timezone = undefined;
+  } else if (record.timezone === undefined) {
+    timezone = fallbackQuietHours.timezone;
+  } else {
+    timezone = normalizeTimezone(record.timezone) ?? fallbackQuietHours.timezone;
+  }
   return {
     enabled,
     startHour: clampHour(record.startHour, fallbackQuietHours.startHour),
@@ -149,14 +163,26 @@ const normalizeQuietHours = (
 
 const VISIT_WRITE_THROTTLE_MS = 60_000;
 
-export interface RecordUserVisitOutcome {
-  readonly wasSuppressed: boolean;
-  readonly triggeredBy: ProjectHubSuppressionReason | null;
-  readonly pausedUntil: string | null;
-  readonly lastUserVisitAt: string;
-  readonly previousVisitAt: string | null;
+export interface UserVisitState {
   readonly config: ProjectHubConfig;
+  readonly lastUserVisitAt: string | null;
+  readonly activeCatchUpBriefReceipt: ProjectHubActiveCatchUpBriefReceipt | null;
 }
+
+const decodeActiveCatchUpBriefReceipt = (
+  raw: string | null | undefined,
+): ProjectHubActiveCatchUpBriefReceipt | null => {
+  if (raw === null || raw === undefined || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const parsed = decodeJson<unknown>(raw);
+    const decoded = decodeActiveCatchUpBriefReceiptOption(parsed);
+    return Option.isSome(decoded) ? decoded.value : null;
+  } catch {
+    return null;
+  }
+};
 
 const normalizeAttentionPolicy = (
   raw: unknown,
@@ -317,6 +343,7 @@ interface HubProjectRow {
   readonly allow_cross_project_messages?: number | null;
   readonly max_wakes_per_hour?: number | null;
   readonly last_user_visit_at?: string | null;
+  readonly active_catch_up_brief_json?: string | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -626,7 +653,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
-      readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
+      readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
@@ -641,7 +668,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
-      readonly attentionPolicy?: ProjectHubAttentionPolicy | undefined;
+      readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: ProjectHubDreamConfig | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
@@ -680,10 +707,32 @@ export class ProjectHubConfigService extends Context.Service<
       projectId: ProjectId,
       lastDreamAt: string,
     ) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
-    readonly recordUserVisitAndPause: (
+    readonly inspectUserVisitState: (
       projectId: ProjectId,
     ) => Effect.Effect<
-      RecordUserVisitOutcome,
+      UserVisitState,
+      ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
+    >;
+    readonly commitUserVisitPause: (input: {
+      readonly projectId: ProjectId;
+      readonly visitAt: string;
+      readonly pausedUntil: string;
+      readonly receipt: ProjectHubActiveCatchUpBriefReceipt;
+    }) => Effect.Effect<
+      ProjectHubAcknowledgeVisitResult,
+      ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
+    >;
+    readonly recordNonSuppressedUserVisit: (
+      projectId: ProjectId,
+      visitAt: string,
+    ) => Effect.Effect<
+      ProjectHubAcknowledgeVisitResult,
+      ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
+    >;
+    readonly dismissActiveCatchUpBrief: (
+      projectId: ProjectId,
+    ) => Effect.Effect<
+      ProjectHubAcknowledgeVisitResult,
       ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
     >;
     readonly resumeAttentionSuppression: (
@@ -869,6 +918,13 @@ const make = Effect.gen(function* () {
           const inboxCoalesceMs =
             input.inboxCoalesceMs ?? existing?.inboxCoalesceMs ?? DEFAULT_INBOX_COALESCE_MS;
           const createdAt = existing?.createdAt ?? now;
+          const shouldClearActiveCatchUpBrief =
+            !enabled ||
+            (existing?.attentionPolicy.dndPausedUntil !== undefined &&
+              attentionPolicy.dndPausedUntil === undefined);
+          const activeCatchUpBriefJson = shouldClearActiveCatchUpBrief
+            ? null
+            : (existingRow?.active_catch_up_brief_json ?? null);
 
           yield* sql`
             INSERT INTO hub_projects (
@@ -884,6 +940,7 @@ const make = Effect.gen(function* () {
               review_policy_json,
               allow_cross_project_messages,
               max_wakes_per_hour,
+              active_catch_up_brief_json,
               inbox_coalesce_ms,
               created_at,
               updated_at
@@ -900,6 +957,7 @@ const make = Effect.gen(function* () {
               ${encodeJson(reviewPolicy)},
               ${allowCrossProjectMessages ? 1 : 0},
               ${maxWakesPerHour},
+              ${activeCatchUpBriefJson},
               ${inboxCoalesceMs},
               ${createdAt},
               ${now}
@@ -916,6 +974,7 @@ const make = Effect.gen(function* () {
               review_policy_json = excluded.review_policy_json,
               allow_cross_project_messages = excluded.allow_cross_project_messages,
               max_wakes_per_hour = excluded.max_wakes_per_hour,
+              active_catch_up_brief_json = excluded.active_catch_up_brief_json,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
               updated_at = excluded.updated_at
           `;
@@ -1218,9 +1277,261 @@ const make = Effect.gen(function* () {
     return saved;
   });
 
-  const recordUserVisitAndPause: ProjectHubConfigService["Service"]["recordUserVisitAndPause"] =
-    Effect.fn("ProjectHubConfigService.recordUserVisitAndPause")(function* (projectId) {
-      const { outcome, configChanged } = yield* writeMutex.withPermits(1)(
+  const inspectUserVisitState: ProjectHubConfigService["Service"]["inspectUserVisitState"] =
+    Effect.fn("ProjectHubConfigService.inspectUserVisitState")(function* (projectId) {
+      const row = yield* getRow(projectId);
+      if (row === null) {
+        return yield* new ProjectHubNotFoundError({
+          entity: "ProjectHubConfig",
+          id: projectId,
+        });
+      }
+      const config = decodeRow(row);
+      if (!config.enabled) {
+        return yield* new ProjectHubNotEnabledError({ projectId });
+      }
+      return {
+        config,
+        lastUserVisitAt: normalizeIsoTimestamp(row.last_user_visit_at ?? null),
+        activeCatchUpBriefReceipt: decodeActiveCatchUpBriefReceipt(row.active_catch_up_brief_json),
+      } satisfies UserVisitState;
+    });
+
+  const commitUserVisitPause: ProjectHubConfigService["Service"]["commitUserVisitPause"] =
+    Effect.fn("ProjectHubConfigService.commitUserVisitPause")(function* (input) {
+      const { result, configChanged } = yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const row = yield* getRow(input.projectId);
+              if (row === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: input.projectId,
+                });
+              }
+              const existing = decodeRow(row);
+              if (!existing.enabled) {
+                return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+              }
+
+              const visitMs = parseIsoEpochMs(input.visitAt) ?? (yield* nowEpochMs);
+              const existingLastVisit = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
+              const existingReceipt = decodeActiveCatchUpBriefReceipt(
+                row.active_catch_up_brief_json,
+              );
+              const suppression = evaluateAttentionSuppression(visitMs, existing.attentionPolicy);
+
+              if (suppression.paused) {
+                if (existingReceipt !== null) {
+                  return {
+                    configChanged: false,
+                    result: {
+                      wasSuppressed: false,
+                      dndPaused: true,
+                      pausedUntil: suppression.pausedUntil,
+                      lastUserVisitAt: existingLastVisit ?? existingReceipt.brief.generatedAt,
+                      previousVisitAt: existingReceipt.previousVisitAt,
+                      brief: existingReceipt.brief,
+                      config: existing,
+                    } satisfies ProjectHubAcknowledgeVisitResult,
+                  };
+                }
+                return {
+                  configChanged: false,
+                  result: {
+                    wasSuppressed: false,
+                    dndPaused: true,
+                    pausedUntil: suppression.pausedUntil,
+                    lastUserVisitAt: existingLastVisit ?? input.visitAt,
+                    previousVisitAt: existingLastVisit,
+                    brief: null,
+                    config: existing,
+                  } satisfies ProjectHubAcknowledgeVisitResult,
+                };
+              }
+
+              if (!suppression.suppressed) {
+                if (row.active_catch_up_brief_json != null) {
+                  yield* sql`
+                    UPDATE hub_projects
+                    SET active_catch_up_brief_json = NULL,
+                        last_user_visit_at = ${input.visitAt}
+                    WHERE project_id = ${input.projectId}
+                  `;
+                } else {
+                  yield* sql`
+                    UPDATE hub_projects
+                    SET last_user_visit_at = ${input.visitAt}
+                    WHERE project_id = ${input.projectId}
+                  `;
+                }
+                return {
+                  configChanged: false,
+                  result: {
+                    wasSuppressed: false,
+                    dndPaused: false,
+                    pausedUntil: null,
+                    lastUserVisitAt: input.visitAt,
+                    previousVisitAt: existingLastVisit,
+                    brief: null,
+                    config: existing,
+                  } satisfies ProjectHubAcknowledgeVisitResult,
+                };
+              }
+
+              const nextPolicy: ProjectHubAttentionPolicy = {
+                ...existing.attentionPolicy,
+                dndPausedUntil: input.pausedUntil,
+              };
+              const receiptJson = encodeJson(input.receipt);
+              yield* sql`
+                UPDATE hub_projects
+                SET attention_policy_json = ${encodeJson(nextPolicy)},
+                    last_user_visit_at = ${input.visitAt},
+                    active_catch_up_brief_json = ${receiptJson},
+                    updated_at = ${input.visitAt}
+                WHERE project_id = ${input.projectId}
+              `;
+              const updatedConfig: ProjectHubConfig = {
+                ...existing,
+                attentionPolicy: nextPolicy,
+                updatedAt: input.visitAt,
+              };
+              return {
+                configChanged: true,
+                result: {
+                  wasSuppressed: true,
+                  dndPaused: true,
+                  pausedUntil: input.pausedUntil,
+                  lastUserVisitAt: input.visitAt,
+                  previousVisitAt: input.receipt.previousVisitAt,
+                  brief: input.receipt.brief,
+                  config: updatedConfig,
+                } satisfies ProjectHubAcknowledgeVisitResult,
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) ||
+              isProjectHubNotEnabledError(cause) ||
+              isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.commitUserVisitPause",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+
+      if (configChanged) {
+        yield* notifyChange({ projectId: input.projectId, area: "config" });
+      }
+      return result;
+    });
+
+  const recordNonSuppressedUserVisit: ProjectHubConfigService["Service"]["recordNonSuppressedUserVisit"] =
+    Effect.fn("ProjectHubConfigService.recordNonSuppressedUserVisit")(
+      function* (projectId, visitAt) {
+        return yield* writeMutex.withPermits(1)(
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const row = yield* getRow(projectId);
+                if (row === null) {
+                  return yield* new ProjectHubNotFoundError({
+                    entity: "ProjectHubConfig",
+                    id: projectId,
+                  });
+                }
+                const existing = decodeRow(row);
+                if (!existing.enabled) {
+                  return yield* new ProjectHubNotEnabledError({ projectId });
+                }
+
+                const nowMs = parseIsoEpochMs(visitAt) ?? (yield* nowEpochMs);
+                const previousVisitAt = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
+                const previousVisitMs =
+                  previousVisitAt === null ? null : parseIsoEpochMs(previousVisitAt);
+                const existingReceipt = decodeActiveCatchUpBriefReceipt(
+                  row.active_catch_up_brief_json,
+                );
+                const suppression = evaluateAttentionSuppression(nowMs, existing.attentionPolicy);
+
+                if (suppression.paused && existingReceipt !== null) {
+                  return {
+                    wasSuppressed: false,
+                    dndPaused: true,
+                    pausedUntil: suppression.pausedUntil,
+                    lastUserVisitAt: previousVisitAt ?? existingReceipt.brief.generatedAt,
+                    previousVisitAt: existingReceipt.previousVisitAt,
+                    brief: existingReceipt.brief,
+                    config: existing,
+                  } satisfies ProjectHubAcknowledgeVisitResult;
+                }
+
+                const clearStaleReceipt =
+                  !suppression.paused && row.active_catch_up_brief_json != null;
+                const withinThrottle =
+                  previousVisitMs !== null &&
+                  nowMs >= previousVisitMs &&
+                  nowMs - previousVisitMs < VISIT_WRITE_THROTTLE_MS;
+                const nextVisitAt =
+                  withinThrottle && previousVisitAt !== null ? previousVisitAt : visitAt;
+
+                if (clearStaleReceipt && !withinThrottle) {
+                  yield* sql`
+                  UPDATE hub_projects
+                  SET last_user_visit_at = ${visitAt},
+                      active_catch_up_brief_json = NULL
+                  WHERE project_id = ${projectId}
+                `;
+                } else if (clearStaleReceipt) {
+                  yield* sql`
+                  UPDATE hub_projects
+                  SET active_catch_up_brief_json = NULL
+                  WHERE project_id = ${projectId}
+                `;
+                } else if (!withinThrottle) {
+                  yield* sql`
+                  UPDATE hub_projects
+                  SET last_user_visit_at = ${visitAt}
+                  WHERE project_id = ${projectId}
+                `;
+                }
+
+                return {
+                  wasSuppressed: false,
+                  dndPaused: suppression.paused,
+                  pausedUntil: suppression.paused ? suppression.pausedUntil : null,
+                  lastUserVisitAt: nextVisitAt,
+                  previousVisitAt,
+                  brief: null,
+                  config: existing,
+                } satisfies ProjectHubAcknowledgeVisitResult;
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                isProjectHubNotFoundError(cause) ||
+                isProjectHubNotEnabledError(cause) ||
+                isProjectHubStorageError(cause)
+                  ? cause
+                  : new ProjectHubStorageError({
+                      operation: "config.recordNonSuppressedUserVisit",
+                      cause,
+                    }),
+              ),
+            ),
+        );
+      },
+    );
+
+  const dismissActiveCatchUpBrief: ProjectHubConfigService["Service"]["dismissActiveCatchUpBrief"] =
+    Effect.fn("ProjectHubConfigService.dismissActiveCatchUpBrief")(function* (projectId) {
+      return yield* writeMutex.withPermits(1)(
         sql
           .withTransaction(
             Effect.gen(function* () {
@@ -1236,68 +1547,28 @@ const make = Effect.gen(function* () {
                 return yield* new ProjectHubNotEnabledError({ projectId });
               }
 
+              if (row.active_catch_up_brief_json != null) {
+                yield* sql`
+                  UPDATE hub_projects
+                  SET active_catch_up_brief_json = NULL
+                  WHERE project_id = ${projectId}
+                `;
+              }
+
               const now = yield* nowIso;
               const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
-              const previousVisitAt = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
-              const previousVisitMs =
-                previousVisitAt === null ? null : parseIsoEpochMs(previousVisitAt);
+              const existingLastVisit = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
               const suppression = evaluateAttentionSuppression(nowMs, existing.attentionPolicy);
 
-              if (suppression.suppressed && suppression.activeReason !== null) {
-                const pausedUntil = computeDndPauseUntilIso(nowMs, existing.attentionPolicy);
-                const nextPolicy: ProjectHubAttentionPolicy = {
-                  ...existing.attentionPolicy,
-                  dndPausedUntil: pausedUntil,
-                };
-                yield* sql`
-                  UPDATE hub_projects
-                  SET attention_policy_json = ${encodeJson(nextPolicy)},
-                      last_user_visit_at = ${now},
-                      updated_at = ${now}
-                  WHERE project_id = ${projectId}
-                `;
-                const updatedConfig: ProjectHubConfig = {
-                  ...existing,
-                  attentionPolicy: nextPolicy,
-                  updatedAt: now,
-                };
-                return {
-                  configChanged: true,
-                  outcome: {
-                    wasSuppressed: true,
-                    triggeredBy: suppression.activeReason,
-                    pausedUntil,
-                    lastUserVisitAt: now,
-                    previousVisitAt,
-                    config: updatedConfig,
-                  } satisfies RecordUserVisitOutcome,
-                };
-              }
-
-              const withinThrottle =
-                previousVisitMs !== null &&
-                nowMs >= previousVisitMs &&
-                nowMs - previousVisitMs < VISIT_WRITE_THROTTLE_MS;
-              if (!withinThrottle) {
-                yield* sql`
-                  UPDATE hub_projects
-                  SET last_user_visit_at = ${now}
-                  WHERE project_id = ${projectId}
-                `;
-              }
-
               return {
-                configChanged: false,
-                outcome: {
-                  wasSuppressed: false,
-                  triggeredBy: null,
-                  pausedUntil: suppression.paused ? suppression.pausedUntil : null,
-                  lastUserVisitAt:
-                    withinThrottle && previousVisitAt !== null ? previousVisitAt : now,
-                  previousVisitAt,
-                  config: existing,
-                } satisfies RecordUserVisitOutcome,
-              };
+                wasSuppressed: false,
+                dndPaused: suppression.paused,
+                pausedUntil: suppression.paused ? suppression.pausedUntil : null,
+                lastUserVisitAt: existingLastVisit ?? now,
+                previousVisitAt: existingLastVisit,
+                brief: null,
+                config: existing,
+              } satisfies ProjectHubAcknowledgeVisitResult;
             }),
           )
           .pipe(
@@ -1307,17 +1578,12 @@ const make = Effect.gen(function* () {
               isProjectHubStorageError(cause)
                 ? cause
                 : new ProjectHubStorageError({
-                    operation: "config.recordUserVisitAndPause",
+                    operation: "config.dismissActiveCatchUpBrief",
                     cause,
                   }),
             ),
           ),
       );
-
-      if (configChanged) {
-        yield* notifyChange({ projectId, area: "config" });
-      }
-      return outcome;
     });
 
   const resumeAttentionSuppression: ProjectHubConfigService["Service"]["resumeAttentionSuppression"] =
@@ -1334,12 +1600,14 @@ const make = Effect.gen(function* () {
                 });
               }
               const existing = decodeRow(row);
-              if (existing.attentionPolicy.dndPausedUntil === undefined) {
+              if (
+                existing.attentionPolicy.dndPausedUntil === undefined &&
+                row.active_catch_up_brief_json == null
+              ) {
                 return { saved: existing, changed: false };
               }
               const nextPolicy = normalizeAttentionPolicy(
                 {
-                  ...existing.attentionPolicy,
                   dndPausedUntil: null,
                 },
                 existing.attentionPolicy,
@@ -1348,6 +1616,7 @@ const make = Effect.gen(function* () {
               yield* sql`
                 UPDATE hub_projects
                 SET attention_policy_json = ${encodeJson(nextPolicy)},
+                    active_catch_up_brief_json = NULL,
                     updated_at = ${now}
                 WHERE project_id = ${projectId}
               `;
@@ -1461,7 +1730,10 @@ const make = Effect.gen(function* () {
     clearPendingRotationAttempt,
     completeRotationAttempt,
     setDreamLastRunAt,
-    recordUserVisitAndPause,
+    inspectUserVisitState,
+    commitUserVisitPause,
+    recordNonSuppressedUserVisit,
+    dismissActiveCatchUpBrief,
     resumeAttentionSuppression,
     listSummaries,
     notifyChange,

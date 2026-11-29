@@ -14161,5 +14161,16 @@
   "fbf5276b5fd8b8b2": "Skjut upp icke-brådskande aviseringar; pausas automatiskt med en sammanfattning vid besök.",
   "5908f42753cba437": "Skjut upp icke-brådskande aviseringar utanför arbetstid och sammanfatta vid nästa besök.",
   "0949d3cef424a831": "Spara tysta timmar",
-  "87d0b7005cf0bc62": "Översikt"
+  "87d0b7005cf0bc62": "Översikt",
+  "67c05428d1ee14da": "Sammanslagna pull requests",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "fler sammanslagna"
+  ]
 }

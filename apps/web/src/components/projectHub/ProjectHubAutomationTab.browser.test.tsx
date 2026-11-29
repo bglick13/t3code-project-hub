@@ -329,7 +329,6 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
     input: {
       projectId: PROJECT_ID,
       attentionPolicy: {
-        mode: "balanced",
         digestIntervalMinutes: 90,
         dedupeWindowMinutes: 30,
         quietHours: {
@@ -809,10 +808,9 @@ it("stays synced with Overview Do Not Disturb and exposes one-click Re-enable DN
     environmentId: ENV_ID,
     input: {
       projectId: PROJECT_ID,
-      attentionPolicy: expect.objectContaining({
-        dndEnabled: true,
+      attentionPolicy: {
         dndPausedUntil: null,
-      }),
+      },
     },
   });
 });

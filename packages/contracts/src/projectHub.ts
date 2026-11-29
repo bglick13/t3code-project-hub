@@ -70,6 +70,22 @@ const isIanaTimezone = Schema.makeFilter(isValidIanaTimezone, {
 export const ProjectHubIanaTimezone = TrimmedNonEmptyString.check(isIanaTimezone);
 export type ProjectHubIanaTimezone = typeof ProjectHubIanaTimezone.Type;
 
+export function resolveSystemIanaTimezone(): string | undefined {
+  try {
+    const resolved = Intl.DateTimeFormat().resolvedOptions().timeZone?.trim();
+    if (
+      resolved &&
+      isValidIanaTimezone(resolved) &&
+      Option.isSome(DateTime.zoneFromString(resolved))
+    ) {
+      return resolved;
+    }
+  } catch {
+    // Fall back to undefined when host Intl timezone is unavailable.
+  }
+  return undefined;
+}
+
 export const ProjectHubQuietHours = Schema.Struct({
   enabled: Schema.Boolean,
   startHour: ProjectHubQuietHoursHour,
@@ -77,6 +93,14 @@ export const ProjectHubQuietHours = Schema.Struct({
   timezone: Schema.optional(ProjectHubIanaTimezone),
 });
 export type ProjectHubQuietHours = typeof ProjectHubQuietHours.Type;
+
+export const ProjectHubQuietHoursPatch = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  startHour: Schema.optional(ProjectHubQuietHoursHour),
+  endHour: Schema.optional(ProjectHubQuietHoursHour),
+  timezone: Schema.optional(Schema.NullOr(ProjectHubIanaTimezone)),
+});
+export type ProjectHubQuietHoursPatch = typeof ProjectHubQuietHoursPatch.Type;
 
 export const ProjectHubSuppressionReason = Schema.Literals(["dnd", "quiet_hours", "both"]);
 export type ProjectHubSuppressionReason = typeof ProjectHubSuppressionReason.Type;
@@ -91,6 +115,16 @@ export const ProjectHubAttentionPolicy = Schema.Struct({
 });
 export type ProjectHubAttentionPolicy = typeof ProjectHubAttentionPolicy.Type;
 
+export const ProjectHubAttentionPolicyPatch = Schema.Struct({
+  mode: Schema.optional(ProjectHubAttentionMode),
+  digestIntervalMinutes: Schema.optional(ProjectHubAttentionMinutes),
+  quietHours: Schema.optional(Schema.NullOr(ProjectHubQuietHoursPatch)),
+  dedupeWindowMinutes: Schema.optional(ProjectHubAttentionMinutes),
+  dndEnabled: Schema.optional(Schema.Boolean),
+  dndPausedUntil: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type ProjectHubAttentionPolicyPatch = typeof ProjectHubAttentionPolicyPatch.Type;
+
 export interface ProjectHubAttentionSuppressionStatus {
   readonly suppressed: boolean;
   readonly activeReason: ProjectHubSuppressionReason | null;
@@ -101,12 +135,18 @@ export interface ProjectHubAttentionSuppressionStatus {
   readonly inQuietHoursWindow: boolean;
 }
 
-function resolveHourInTimezone(epochMs: number, timezone?: string): number {
+function resolveHourInTimezone(
+  epochMs: number,
+  timezone?: string,
+  fallbackTimezone?: string,
+): number {
   const instant = DateTime.makeUnsafe(epochMs);
-  if (timezone !== undefined && timezone.trim().length > 0) {
-    const zone = DateTime.zoneFromString(timezone.trim());
-    if (Option.isSome(zone)) {
-      return DateTime.getPart(DateTime.setZone(instant, zone.value), "hour");
+  for (const candidate of [timezone, fallbackTimezone]) {
+    if (candidate !== undefined && candidate.trim().length > 0) {
+      const zone = DateTime.zoneFromString(candidate.trim());
+      if (Option.isSome(zone)) {
+        return DateTime.getPart(DateTime.setZone(instant, zone.value), "hour");
+      }
     }
   }
   return DateTime.getPart(DateTime.setZone(instant, DateTime.zoneMakeLocal()), "hour");
@@ -115,6 +155,7 @@ function resolveHourInTimezone(epochMs: number, timezone?: string): number {
 export function isWithinQuietHours(
   epochMs: number,
   quietHours: ProjectHubQuietHours | null | undefined,
+  fallbackTimezone?: string,
 ): boolean {
   if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
     return false;
@@ -123,38 +164,80 @@ export function isWithinQuietHours(
   if (startHour === endHour) {
     return false;
   }
-  const hour = resolveHourInTimezone(epochMs, timezone);
+  const hour = resolveHourInTimezone(epochMs, timezone, fallbackTimezone);
   if (startHour < endHour) {
     return hour >= startHour && hour < endHour;
   }
   return hour >= startHour || hour < endHour;
 }
 
-export function computeQuietHoursEndIso(
+function computeNextQuietHoursTransitionMs(
   epochMs: number,
   quietHours: ProjectHubQuietHours | null | undefined,
-): string | null {
-  if (!isWithinQuietHours(epochMs, quietHours)) {
+  fallbackTimezone?: string,
+): number | null {
+  if (quietHours === null || quietHours === undefined || !quietHours.enabled) {
     return null;
   }
+  if (quietHours.startHour === quietHours.endHour) {
+    return null;
+  }
+  const currentlyInQuiet = isWithinQuietHours(epochMs, quietHours, fallbackTimezone);
   // Stepping by 15 minutes covers half/quarter-hour UTC offsets and DST transitions without calendar drift.
   const firstStep =
     Math.floor(epochMs / QUIET_HOURS_STEP_MS) * QUIET_HOURS_STEP_MS + QUIET_HOURS_STEP_MS;
   for (let step = 0; step < QUIET_HOURS_MAX_STEPS; step += 1) {
     const candidateMs = firstStep + step * QUIET_HOURS_STEP_MS;
-    if (!isWithinQuietHours(candidateMs, quietHours)) {
-      return DateTime.formatIso(DateTime.makeUnsafe(candidateMs));
+    if (isWithinQuietHours(candidateMs, quietHours, fallbackTimezone) !== currentlyInQuiet) {
+      return candidateMs;
     }
   }
   return null;
 }
 
+export function computeQuietHoursEndIso(
+  epochMs: number,
+  quietHours: ProjectHubQuietHours | null | undefined,
+  fallbackTimezone?: string,
+): string | null {
+  if (!isWithinQuietHours(epochMs, quietHours, fallbackTimezone)) {
+    return null;
+  }
+  const transitionMs = computeNextQuietHoursTransitionMs(epochMs, quietHours, fallbackTimezone);
+  return transitionMs === null ? null : DateTime.formatIso(DateTime.makeUnsafe(transitionMs));
+}
+
+export function computeNextAttentionTransitionMs(
+  epochMs: number,
+  policy: ProjectHubAttentionPolicy | null | undefined,
+  fallbackTimezone?: string,
+): number | null {
+  let nextMs: number | null = null;
+  const rawPausedUntil = policy?.dndPausedUntil ?? null;
+  if (rawPausedUntil !== null) {
+    const pausedMs = Date.parse(rawPausedUntil);
+    if (Number.isFinite(pausedMs) && pausedMs > epochMs) {
+      nextMs = pausedMs;
+    }
+  }
+  const quietTransitionMs = computeNextQuietHoursTransitionMs(
+    epochMs,
+    policy?.quietHours,
+    fallbackTimezone,
+  );
+  if (quietTransitionMs !== null && quietTransitionMs > epochMs) {
+    nextMs = nextMs === null ? quietTransitionMs : Math.min(nextMs, quietTransitionMs);
+  }
+  return nextMs;
+}
+
 export function evaluateAttentionSuppression(
   epochMs: number,
   policy: ProjectHubAttentionPolicy | null | undefined,
+  fallbackTimezone?: string,
 ): ProjectHubAttentionSuppressionStatus {
   const manualDndEnabled = policy?.dndEnabled === true;
-  const inQuietHoursWindow = isWithinQuietHours(epochMs, policy?.quietHours);
+  const inQuietHoursWindow = isWithinQuietHours(epochMs, policy?.quietHours, fallbackTimezone);
   const underlyingReason: ProjectHubSuppressionReason | null =
     manualDndEnabled && inQuietHoursWindow
       ? "both"
@@ -206,9 +289,10 @@ export function computeDndPauseUntilIso(
   epochMs: number,
   policy: ProjectHubAttentionPolicy,
   defaultPauseMs: number = DEFAULT_DND_PAUSE_MS,
+  fallbackTimezone?: string,
 ): string {
   const manualDndEnabled = policy.dndEnabled === true;
-  const quietHoursEndIso = computeQuietHoursEndIso(epochMs, policy.quietHours);
+  const quietHoursEndIso = computeQuietHoursEndIso(epochMs, policy.quietHours, fallbackTimezone);
   const quietHoursEndMs = quietHoursEndIso !== null ? Date.parse(quietHoursEndIso) : Number.NaN;
   const sessionFallbackMs = epochMs + defaultPauseMs;
 
@@ -890,6 +974,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   circuitBreaker: ProjectHubCircuitBreakerState.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE)),
   ),
+  // Resolved server/host IANA timezone so remote clients evaluate Quiet Hours 1:1 with the server.
+  serverTimeZone: Schema.optional(ProjectHubIanaTimezone),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
@@ -926,7 +1012,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   coordinatorThreadId: Schema.optional(Schema.NullOr(ThreadId)),
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
-  attentionPolicy: Schema.optional(ProjectHubAttentionPolicy),
+  attentionPolicy: Schema.optional(ProjectHubAttentionPolicyPatch),
   dreamConfig: Schema.optional(ProjectHubDreamConfig),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
   reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
@@ -1256,6 +1342,19 @@ export const ProjectHubCatchUpPostItem = Schema.Struct({
 });
 export type ProjectHubCatchUpPostItem = typeof ProjectHubCatchUpPostItem.Type;
 
+export const ProjectHubCatchUpMergedPrItem = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  prKey: TrimmedNonEmptyString,
+  number: Schema.NullOr(PositiveInt),
+  repository: Schema.NullOr(Schema.String),
+  title: Schema.NullOr(Schema.String),
+  url: Schema.NullOr(Schema.String),
+  baseBranch: Schema.NullOr(Schema.String),
+  mergedBy: Schema.NullOr(Schema.String),
+  mergedAt: IsoDateTime,
+});
+export type ProjectHubCatchUpMergedPrItem = typeof ProjectHubCatchUpMergedPrItem.Type;
+
 export const ProjectHubCatchUpBrief = Schema.Struct({
   since: IsoDateTime,
   generatedAt: IsoDateTime,
@@ -1269,11 +1368,22 @@ export const ProjectHubCatchUpBrief = Schema.Struct({
   unreadOutboxTotal: NonNegativeInt,
   recentDecisionsAndReviews: Schema.Array(ProjectHubCatchUpPostItem),
   recentDecisionsAndReviewsTotal: NonNegativeInt,
+  mergedPullRequests: Schema.Array(ProjectHubCatchUpMergedPrItem).pipe(
+    Schema.withDecodingDefault(Effect.succeed([] as const)),
+  ),
+  mergedPullRequestsTotal: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
 });
 export type ProjectHubCatchUpBrief = typeof ProjectHubCatchUpBrief.Type;
 
+export const ProjectHubActiveCatchUpBriefReceipt = Schema.Struct({
+  brief: ProjectHubCatchUpBrief,
+  previousVisitAt: Schema.NullOr(IsoDateTime),
+});
+export type ProjectHubActiveCatchUpBriefReceipt = typeof ProjectHubActiveCatchUpBriefReceipt.Type;
+
 export const ProjectHubAcknowledgeVisitInput = Schema.Struct({
   projectId: ProjectId,
+  dismissBrief: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubAcknowledgeVisitInput = typeof ProjectHubAcknowledgeVisitInput.Type;
 

@@ -6145,5 +6145,28 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "a5d807d7664c08f7": "Horário silencioso: Ativado",
+  "b584bd0414a04b30": "Horário silencioso: Desativado",
+  "1cedf4cc09b08c66": "Editar horário silencioso",
+  "e492ba2fea36f0f0": "Diminuir hora inicial do horário silencioso",
+  "5c8e545306c38351": "Aumentar hora inicial do horário silencioso",
+  "59202794c0fb6f12": "Diminuir hora final do horário silencioso",
+  "7a92cb7c62dba011": "Aumentar hora final do horário silencioso",
+  "348972709994bfe2": "Fuso horário silencioso",
+  "62c676b3a4b86932": "Local do servidor",
+  "da3f763cc31a47d4": [
+    "PRs mesclados (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "8d00f45ebc1baaff": "Hora inicial",
+  "443619189dc444e2": "Hora final",
+  "36c41d0d11bf948e": "Fuso horário (opcional)",
+  "41dfb2b206ae1806": "As horas de início e término devem ser diferentes.",
+  "5790f6be26474bf2": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC)."
 }

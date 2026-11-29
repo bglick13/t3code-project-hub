@@ -6151,5 +6151,28 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "a5d807d7664c08f7": "Tysta timmar: På",
+  "b584bd0414a04b30": "Tysta timmar: Av",
+  "1cedf4cc09b08c66": "Redigera tysta timmar",
+  "e492ba2fea36f0f0": "Minska starttimme för tysta timmar",
+  "5c8e545306c38351": "Öka starttimme för tysta timmar",
+  "59202794c0fb6f12": "Minska sluttimme för tysta timmar",
+  "7a92cb7c62dba011": "Öka sluttimme för tysta timmar",
+  "348972709994bfe2": "Tidszon för tysta timmar",
+  "62c676b3a4b86932": "Serverns lokala tid",
+  "da3f763cc31a47d4": [
+    "Sammanslagna PR (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "8d00f45ebc1baaff": "Starttimme",
+  "443619189dc444e2": "Sluttimme",
+  "36c41d0d11bf948e": "Tidszon (valfritt)",
+  "41dfb2b206ae1806": "Start- och sluttid måste vara olika.",
+  "5790f6be26474bf2": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC)."
 }

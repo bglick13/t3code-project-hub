@@ -6156,5 +6156,28 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "a5d807d7664c08f7": "Quiet hours: On",
+  "b584bd0414a04b30": "Quiet hours: Off",
+  "1cedf4cc09b08c66": "Edit quiet hours",
+  "e492ba2fea36f0f0": "Decrease quiet hours start",
+  "5c8e545306c38351": "Increase quiet hours start",
+  "59202794c0fb6f12": "Decrease quiet hours end",
+  "7a92cb7c62dba011": "Increase quiet hours end",
+  "348972709994bfe2": "Quiet hours timezone",
+  "62c676b3a4b86932": "Server local",
+  "da3f763cc31a47d4": [
+    "Merged PRs (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "8d00f45ebc1baaff": "Start hour",
+  "443619189dc444e2": "End hour",
+  "36c41d0d11bf948e": "Timezone (optional)",
+  "41dfb2b206ae1806": "Start and end hours must be different.",
+  "5790f6be26474bf2": "Enter a valid IANA timezone (for example, America/New_York or UTC)."
 }

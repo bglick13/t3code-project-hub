@@ -14170,5 +14170,16 @@
   "fbf5276b5fd8b8b2": "Defer non-urgent alerts; auto-pauses with a catch-up brief when you visit.",
   "5908f42753cba437": "Defer non-urgent alerts outside working hours and summarize on your next visit.",
   "0949d3cef424a831": "Save quiet hours",
-  "87d0b7005cf0bc62": "Brief"
+  "87d0b7005cf0bc62": "Brief",
+  "67c05428d1ee14da": "Merged Pull Requests",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "more merged"
+  ]
 }

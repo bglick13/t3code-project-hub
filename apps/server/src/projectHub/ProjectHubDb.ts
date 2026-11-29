@@ -601,6 +601,11 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             ALTER TABLE hub_projects ADD COLUMN last_user_visit_at TEXT
           `;
         }
+        if (!columns.some((column) => column.name === "active_catch_up_brief_json")) {
+          yield* sql`
+            ALTER TABLE hub_projects ADD COLUMN active_catch_up_brief_json TEXT
+          `;
+        }
         const appliedAt = yield* nowIso;
         yield* sql`
           INSERT INTO hub_schema_migrations (version, name, applied_at)

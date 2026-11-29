@@ -14153,5 +14153,16 @@
   "fbf5276b5fd8b8b2": "Nicht dringende Benachrichtigungen zurückstellen; pausiert beim Besuch automatisch mit einer Zusammenfassung.",
   "5908f42753cba437": "Nicht dringende Benachrichtigungen außerhalb der Arbeitszeiten zurückstellen und beim nächsten Besuch zusammenfassen.",
   "0949d3cef424a831": "Ruhezeiten speichern",
-  "87d0b7005cf0bc62": "Übersicht"
+  "87d0b7005cf0bc62": "Übersicht",
+  "67c05428d1ee14da": "Gemergte Pull Requests",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "weitere gemergt"
+  ]
 }

@@ -14149,5 +14149,16 @@
   "fbf5276b5fd8b8b2": "Aplazar alertas no urgentes; se pausa automáticamente con un resumen al visitar.",
   "5908f42753cba437": "Aplazar alertas no urgentes fuera del horario laboral y resumir en tu próxima visita.",
   "0949d3cef424a831": "Guardar horas de silencio",
-  "87d0b7005cf0bc62": "Resumen"
+  "87d0b7005cf0bc62": "Resumen",
+  "67c05428d1ee14da": "Pull Requests fusionados",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "más fusionados"
+  ]
 }
