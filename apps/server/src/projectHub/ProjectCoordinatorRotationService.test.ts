@@ -2510,6 +2510,55 @@ it.effect(
         expect(fallbackHandoff).toContain("- Please review PR #42 before merging.");
         expect(fallbackHandoff).not.toContain("System churn");
 
+        // Regression: genuine human directives whose prose mentions delegated tasks must NOT be dropped,
+        // and a 3-backtick fence nested inside a 4-backtick fence must NOT terminate ## Open User Requests early.
+        const nestedFenceMemory = [
+          "# Memory",
+          "",
+          "## Open User Requests",
+          "- Keep first pinned request.",
+          "````markdown",
+          "```",
+          "## Sample Heading Inside 4-Backtick Fence",
+          "```",
+          "````",
+          "- Keep second pinned request after nested fence.",
+          "",
+          "## Next Real Section",
+          "- Not part of Open User Requests.",
+        ].join("\n");
+        const nestedExtracted =
+          ProjectCoordinatorRotationService.extractOpenUserRequestsSection(nestedFenceMemory);
+        expect(nestedExtracted).toContain("- Keep first pinned request.");
+        expect(nestedExtracted).toContain("- Keep second pinned request after nested fence.");
+        expect(nestedExtracted).not.toContain("Not part of Open User Requests.");
+
+        harness.stats = {
+          turnsSinceBoundary: 40,
+          hasActiveRun: false,
+          sessionStartedAt: "2026-10-01T14:00:00.000Z",
+          recentMessages: [
+            {
+              role: "user",
+              createdBy: "user",
+              text: "Delegated task #20 failed. Retry it with the original settings.",
+            },
+          ],
+        };
+        const rotatedHumanProse = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Verify human prose mentioning delegated task is preserved",
+          nowIso: "2026-10-01T15:00:00.000Z",
+        });
+        expect(rotatedHumanProse.rotated).toBe(true);
+        const proseCheckpoint = (yield* memory.read(projectId, "episodic/2026-10-01.md")).content;
+        expect(proseCheckpoint).toContain(
+          "- Delegated task #20 failed. Retry it with the original settings.",
+        );
+        expect(harness.resets[2]?.handoffPrompt ?? "").toContain(
+          "- Delegated task #20 failed. Retry it with the original settings.",
+        );
+
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(env));
     }),

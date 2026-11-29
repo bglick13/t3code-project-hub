@@ -307,3 +307,32 @@ it("renders the breadcrumb environment switcher in enabled split-workspace view 
       .not.toBeInTheDocument();
   }
 });
+
+it("keeps the environment switcher visible on narrow screens when starting on the Workspace pane", async () => {
+  await page.viewport(640, 800);
+  navigateSpy.mockClear();
+  setupMultiEnvFixtures();
+  mockRouteParams = { environmentId: REMOTE_ENV_ID, projectId: REMOTE_PROJECT_ID };
+  mockRouteSearch = { tab: "board" };
+  mockSnapshot = makeSnapshot(REMOTE_PROJECT_ID, true);
+
+  await using _screen = await render(<ProjectHubPage />);
+
+  const switcher = page.getByRole("button", {
+    name: "Switch Project Hub environment (Devbox)",
+  });
+  await expect.element(switcher).toBeVisible();
+  await userEvent.click(switcher);
+
+  const macbookItem = page.getByRole("menuitem", { name: /MacBook/ });
+  await expect.element(macbookItem).toBeVisible();
+  await userEvent.click(macbookItem);
+  expect(navigateSpy).toHaveBeenCalledWith({
+    to: "/project-hub/$environmentId/$projectId",
+    params: {
+      environmentId: LOCAL_ENV_ID,
+      projectId: LOCAL_PROJECT_ID,
+    },
+    search: { tab: "board" },
+  });
+});

@@ -7997,8 +7997,21 @@ it.effect(
 
         let taskResult: string | null = null;
         let taskStatus: OrchestrationV2Subagent["status"] = "running";
+        const followUpNodeId = NodeId.make("node-t303-followup");
+        let extraParentSubagents: Array<OrchestrationV2Subagent> = [];
         let childTransfers: Array<OrchestrationV2ContextTransfer> = [];
         let childRuns: Array<OrchestrationV2Run> = [];
+        let childMessages: Array<{
+          readonly id: MessageId;
+          readonly threadId: ThreadId;
+          readonly runId: RunId | null;
+          readonly role: "user";
+          readonly delegatedCompletion?: {
+            readonly parentRunId: RunId;
+            readonly generation: number;
+            readonly taskIds: ReadonlyArray<NodeId>;
+          };
+        }> = [];
 
         const mockProjectionStore = Layer.mock(ProjectionStore.ProjectionStoreV2)({
           getThreadShell: (threadId) => {
@@ -8064,6 +8077,7 @@ it.effect(
                     completedAt: taskResult === null ? null : now,
                     updatedAt: now,
                   } satisfies OrchestrationV2Subagent,
+                  ...extraParentSubagents,
                 ],
                 contextTransfers: [],
                 runs: [],
@@ -8075,7 +8089,7 @@ it.effect(
               return Effect.succeed({
                 contextTransfers: childTransfers,
                 runs: childRuns,
-                messages: [],
+                messages: childMessages,
                 subagents: [],
                 providerThreads: [],
               });
@@ -8219,6 +8233,67 @@ it.effect(
           expect(recordedRunIds).toContain(workerFailedRunId);
           expect(recordedRunIds).toContain(manualFailedRunId);
           expect(recordedRunIds).not.toContain(failedDelegatedRunId);
+
+          // 5. Tagged follow-up task on the direct child delegates a grandchild and resumes on an
+          // untagged completion run before subagent_result commits -> MUST ALSO be suppressed!
+          const followUpRunId = RunId.make("run-t303-followup-1");
+          const grandchildWakeRunId = RunId.make("run-t303-grandchild-wake");
+          extraParentSubagents = [
+            {
+              id: followUpNodeId,
+              threadId: coordinatorThreadId,
+              runId: RunId.make("run-parent-2"),
+              parentNodeId: NodeId.make("node-parent-root"),
+              origin: "app_owned",
+              createdBy: "agent",
+              driver: ProviderDriverKind.make("codex"),
+              providerInstanceId: ProviderInstanceId.make("codex"),
+              providerThreadId: null,
+              childThreadId,
+              nativeTaskRef: null,
+              prompt: "Run follow-up with grandchild",
+              title: "Delegated follow-up",
+              model: "gpt-6.2-sol",
+              status: "running",
+              result: null,
+              startedAt: now,
+              completedAt: null,
+              updatedAt: now,
+            } satisfies OrchestrationV2Subagent,
+          ];
+          const followUpRun: OrchestrationV2Run = {
+            ...makeRun(followUpRunId, childThreadId, 3, "completed"),
+            delegatedTaskId: followUpNodeId,
+          };
+          const grandchildWakeRun = makeRun(grandchildWakeRunId, childThreadId, 4, "completed");
+          childRuns = [failedDelegatedRun, manualFailedRun, followUpRun, grandchildWakeRun];
+          childMessages = [
+            {
+              id: MessageId.make("msg-grandchild-wake"),
+              threadId: childThreadId,
+              runId: grandchildWakeRunId,
+              role: "user",
+              delegatedCompletion: {
+                parentRunId: followUpRunId,
+                generation: 1,
+                taskIds: [NodeId.make("node-grandchild-1")],
+              },
+            },
+          ];
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-grandchild-wake-complete",
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: grandchildWakeRunId,
+            occurredAt: now,
+            payload: grandchildWakeRun,
+          } as OrchestrationV2DomainEvent);
+
+          yield* flushReactor("direct-followup-grandchild-wake");
+          const finalRecordedRunIds = (yield* inbox.listRecent(projectId, 10)).map(
+            (e) => (e.payload as { runId?: string }).runId,
+          );
+          expect(finalRecordedRunIds).not.toContain(grandchildWakeRunId);
 
           yield* fs.remove(db.rootDir, { recursive: true, force: true });
         }).pipe(Effect.provide(baseEnv));

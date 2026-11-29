@@ -52,8 +52,6 @@ const SYNTHETIC_MESSAGE_ID_PREFIXES = [
   "project-hub:worker-comment-msg:",
   "project-hub:peer-msg:",
 ] as const;
-const AUTOMATED_PROMPT_PREFIX_PATTERN =
-  /^(?:\[T3 Code:[^\]]*\]|Delegated task(?:s)?\b[^\n]*(?:finished|completed|failed|settled|cancelled|interrupted))/i;
 const ACTIVE_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "queued",
   "preparing",
@@ -151,10 +149,7 @@ const isSyntheticCoordinatorPrompt = (text: string, messageId?: string): boolean
     return true;
   }
   const trimmed = text.trimStart();
-  return (
-    SYNTHETIC_PROMPT_TAGS.some((tag) => trimmed.startsWith(tag)) ||
-    AUTOMATED_PROMPT_PREFIX_PATTERN.test(trimmed)
-  );
+  return SYNTHETIC_PROMPT_TAGS.some((tag) => trimmed.startsWith(tag));
 };
 
 const isGenuineHumanUserMessage = (input: {
@@ -191,20 +186,27 @@ export function extractOpenUserRequestsSection(
   const lines = memoryMarkdown.split(/\r?\n/);
   let inFence = false;
   let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
   let sectionLevel: number | null = null;
   const collected: Array<string> = [];
 
   for (const line of lines) {
     const trimmed = line.trimStart();
-    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    const fenceMatch = /^(`{3,}|~{3,})(.*)$/.exec(trimmed);
     if (fenceMatch !== null) {
-      const char = fenceMatch[1]![0] as "`" | "~";
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2] ?? "";
+      const char = marker[0] as "`" | "~";
       if (!inFence) {
-        inFence = true;
-        fenceChar = char;
-      } else if (fenceChar === char) {
+        if (char !== "`" || !rest.includes("`")) {
+          inFence = true;
+          fenceChar = char;
+          fenceLength = marker.length;
+        }
+      } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
         inFence = false;
         fenceChar = null;
+        fenceLength = 0;
       }
       if (sectionLevel !== null) {
         collected.push(line);
