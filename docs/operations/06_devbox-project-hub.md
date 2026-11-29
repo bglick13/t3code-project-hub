@@ -1,6 +1,6 @@
 # Devbox-hosted Project Hub daemon and migration
 
-Run Project Hub (Coordinator thread, Event Inbox, Timers, Outbox, Memory, Board, and Artifacts) persistently on a remote Linux devbox so iPhone (TestFlight/mobile) and Mac clients stay connected and in control even when the laptop is closed.
+Run Project Hub (Coordinator thread, Event Inbox, Timers, Outbox, Memory, Board, and Artifacts) persistently on a remote Linux devbox so the Mac browser and the iPhone (TestFlight) stay connected and in control even when the laptop is closed.
 
 The devbox server hosts the Coordinator and every Hub on it, including the agents that may be running this runbook. Never stop or restart it casually. The only restart path is the detached `upgrade` in [Section 3](#3-upgrade-and-roll-back), and it needs the owner's go-ahead.
 
@@ -89,10 +89,10 @@ Do not use `t3 service install` or `t3 up` for a fork build. They install and pi
 
 ### Client paths
 
-Keep both paths configured. Upgrades keep the server on `127.0.0.1:3773`, so neither needs re-pairing.
+Keep both paths configured. The unit listens on `:3773` in LAN mode, which includes loopback, and upgrades keep it there, so neither path needs re-pairing.
 
-- **T3 Connect** (used by the Mac): authorize once with `"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs connect link --base-dir ~/.t3`. Inspect with `connect status --base-dir ~/.t3`.
-- **Tailscale Serve** (used by the personal iOS TestFlight build, which has cloud config off, and by browsers): a permanent, tailnet-only mapping `https://<devbox>.<tailnet>.ts.net/` → `http://127.0.0.1:3773`. Allow your user to manage Serve once with `sudo tailscale set --operator="$USER"`. The first `pair --tailscale` (see [Section 5](#5-clients)) then creates the mapping, and it persists across restarts. Leave it in place. Remove it only when retiring the devbox: `tailscale serve --https=443 --set-path=/ off`.
+- **Tailscale Serve** carries Project Hub work today: the Mac's browser and the personal iOS TestFlight build (cloud config off). It is a permanent, tailnet-only mapping `https://<devbox>.<tailnet>.ts.net/` → `http://127.0.0.1:3773`. Allow your user to manage Serve once with `sudo tailscale set --operator="$USER"`. The first `pair --tailscale` (see [Section 5](#5-clients)) then creates the mapping, and it persists across restarts. Leave it in place. Remove it only when retiring the devbox: `tailscale serve --https=443 --set-path=/ off`.
+- **T3 Connect** stays enabled and reachable. The future B3 desktop app connects through it. The Nightly desktop app can reach the devbox this way too, but it renders its own upstream bundle, which has no Project Hub UI. Authorize once with `"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs connect link --base-dir ~/.t3`. Inspect with `connect status --base-dir ~/.t3`.
 
 ## 2. Stage a release
 
@@ -106,7 +106,7 @@ Keep both paths configured. Upgrades keep the server on `127.0.0.1:3773`, so nei
 
 ## 3. Upgrade and roll back
 
-Upgrade only when no Coordinator turn or worker is in flight, and only with the owner's go-ahead. The restart kills every process the server spawned, so the upgrade has to run detached in its own systemd unit:
+Upgrade only when no Coordinator turn or worker is in flight, and only with the owner's go-ahead. The restart kills every process the server spawned, including agent shells, so the upgrade has to run in its own transient systemd unit:
 
 ```sh
 R=~/.t3/fork-releases/<sha12>-<timestamp>
@@ -118,14 +118,52 @@ tail -f ~/.t3/fork-releases/last-upgrade.status
 
 The detached upgrade:
 
-1. Refuses unless the new release is complete and `current` resolves to a complete release, which is the rollback target.
-2. Takes an online backup through a read-only connection (`sqlite3 -readonly … ".backup …"`), plus a copy of `projects/`. Both go to `~/.t3/fork-releases/backups/project-hub-<timestamp>/`.
-3. Flips `current` and restarts the unit.
-4. Waits until the `:3773` listener PID equals the unit's `MainPID` and HTTP returns 200. A different listener is logged and left running (see [Known hazards](#known-hazards)).
-5. Checks the Tailscale Serve URL and T3 Connect reachability, and logs a `WARN` if either fails.
-6. On failure, points `current` back at the old release, restarts, and logs `ROLLED BACK ok` or `ROLLBACK UNHEALTHY`.
+1. Refuses unless its own cgroup is a `hub-upgrade-*.service` unit. An inherited `INVOCATION_ID` is not enough, because agent shells have one too.
+2. Takes `~/.t3/fork-releases/.lock`, the same lock `prune` uses, and holds it until it finishes. It refuses if an earlier upgrade left a `pending-upgrade` marker (see [Interrupted upgrade](#interrupted-upgrade)).
+3. Refuses unless the new release is complete and `current` resolves to a complete release, which is the rollback target.
+4. Backs up to `~/.t3/fork-releases/backups/project-hub-<timestamp>/`. The SQLite file is an online backup through a read-only connection (`sqlite3 -readonly … ".backup …"`), so it is a consistent snapshot. `projects/` (memory files and artifact blobs) is a plain `cp -a` of live files taken afterwards, so it is best-effort: a write during the copy can leave it torn or newer than the snapshot.
+5. Writes `last-known-good` (the old release) and `pending-upgrade` (old, new, phase), then flips `current`.
+6. Runs `systemctl --user reset-failed` and restarts the unit. It accepts the new release only if the restart succeeded, the unit is active in a new invocation (a different `MainPID` or start time), the `:3773` listener is that `MainPID`, and HTTP returns 200. A different listener is logged with its PID and command line whatever state the unit is in, and is never signalled (see [Known hazards](#known-hazards)). If the unit fails, for example a crash loop hitting its start limit, the wait ends early.
+7. Removes `pending-upgrade`, then checks the Tailscale Serve URL and T3 Connect reachability. It logs a `WARN` if either fails.
+8. On any failure after the flip, including `TERM`, `INT`, or a failed command, it points `current` back at the old release, runs `reset-failed`, restarts, and logs `ROLLED BACK ok`. If the old release does not come back healthy, it logs `ROLLBACK UNHEALTHY` and leaves `pending-upgrade` in place.
 
-To roll back by hand later, run the same `upgrade` against an earlier release. A release built before the live Hub DB's current schema version is not a safe target. Rolling back across a schema bump means restoring that upgrade's backup into `~/.t3/userdata/project-hub/` while the service is stopped.
+### Interrupted upgrade
+
+`SIGKILL`, `systemctl --user stop hub-upgrade-*` past its timeout, or losing the host can stop the upgrade before it rolls back. After a reboot the unit starts whatever `current` points to. The next `upgrade` or `prune` finds `pending-upgrade`, refuses, and prints these steps with the real paths filled in. Run them from an SSH shell, not from a T3 Code agent, because the restart kills the agent:
+
+```sh
+cat ~/.t3/fork-releases/pending-upgrade             # old=, new=, phase=
+ln -sfn <old> ~/.t3/fork-releases/current
+systemctl --user reset-failed t3code-project-hub.service
+systemctl --user restart t3code-project-hub.service
+ss -H -ltnp 'sport = :3773'                          # pid must equal:
+systemctl --user show -p MainPID --value t3code-project-hub.service
+rm ~/.t3/fork-releases/pending-upgrade
+```
+
+If `current` already points at `<old>` and the service is healthy, only the last line is needed.
+
+### Rolling back later, and schema changes
+
+To roll back by hand later, run the same `upgrade` against an earlier release. This only works while that release understands the live Hub DB schema. A release built before a Hub DB schema bump is not a safe target: it opens the newer DB without complaint but does not know its newer tables and columns.
+
+To cross a schema bump, restore the backup taken by the upgrade that introduced it. Writes made since that backup are lost. From an SSH shell:
+
+```sh
+B=~/.t3/fork-releases/backups/project-hub-<timestamp>
+D=~/.t3/userdata/project-hub
+OUT="$D.replaced-$(date +%Y%m%d%H%M%S)"
+systemctl --user stop t3code-project-hub.service
+ln -sfn <release from before the bump> ~/.t3/fork-releases/current
+mkdir "$OUT" && mv "$D"/project-hub.sqlite* "$OUT"/   # the DB with its -wal/-shm
+cp -a "$D/projects" "$OUT/projects"
+cp "$B/project-hub.sqlite" "$D/project-hub.sqlite"
+rsync -a --delete "$B/projects/" "$D/projects/"   # best-effort copy, see step 4 above
+systemctl --user reset-failed t3code-project-hub.service
+systemctl --user start t3code-project-hub.service
+```
+
+Then check that memory files and artifacts match the restored DB. `project-hub export` (read-only) fails loudly on any mismatch: `"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs project-hub export <projectId> /tmp/hub-check.json --base-dir ~/.t3`. Fix any file it names from the backup or from the replaced directory, then delete `/tmp/hub-check.json`.
 
 ## 4. Prune old releases
 
@@ -133,15 +171,15 @@ To roll back by hand later, run the same `upgrade` against an earlier release. A
 ~/.t3/fork-releases/current/devbox-release.sh prune --keep 2
 ```
 
-`prune` never deletes the release `current` points to and keeps the `--keep` newest other releases (default 2, minimum 1). Never delete release directories by hand. The running server lazy-loads modules from its release, so deleting the live release breaks it on the next import and makes a crash unrecoverable. Backups under `backups/` are not pruned.
+`prune` always keeps the release `current` points to and the one named in `last-known-good`, plus the `--keep` newest others by mtime (default 2, minimum 1). It takes the same lock as `upgrade`, and refuses while a `pending-upgrade` marker exists, so it never races an upgrade or removes either side of one. Never delete release directories by hand. The running server lazy-loads modules from its release, so deleting the live release breaks it on the next import and makes a crash unrecoverable. Backups under `backups/` are not pruned.
 
 ## 5. Clients
 
-The happy path:
+The happy path, matching [Client paths](#client-paths):
 
-- **Mac:** a browser at `https://<devbox>.<tailnet>.ts.net/`. This serves the fork's web UI, which includes Project Hub.
-- **iPhone:** the personal TestFlight build over Tailscale.
-- **Nightly desktop:** bundles the upstream UI with no Project Hub. Use it only for non-Hub work.
+- **Mac, Project Hub work:** a browser at `https://<devbox>.<tailnet>.ts.net/` over Tailscale Serve. This serves the fork's web UI, which includes Project Hub.
+- **iPhone:** the personal TestFlight build over Tailscale Serve.
+- **Mac, desktop app:** T3 Connect. The Nightly desktop app renders its own upstream bundle with no Project Hub UI, so use it only for non-Hub work. The future B3 desktop app will use this path for Hub work.
 - **Avoid** adding the devbox to Nightly as an SSH environment (see [Known hazards](#known-hazards)).
 
 Pair a new browser or device with a short-lived link through the tailnet URL:
@@ -152,9 +190,9 @@ Pair a new browser or device with a short-lived link through the tailnet URL:
 
 ## Known hazards
 
-The real fix for both of these is tracked in Board #45 (adopt upstream's `t3 service` launcher from a fork release). Don't add workarounds in the meantime.
+Board #45 owns the real fix for both (adopt upstream's `t3 service` launcher from a fork release). Don't add workarounds in the meantime.
 
-- **SSH-relaunch lock race.** If the fork server is down, for example mid-restart, a Nightly desktop with an SSH environment for the devbox launches an upstream server over SSH. That server takes the `~/.t3/userdata/server-owner.sqlite` lock and `:3773`. The upgrade reports this as a listener PID that differs from `MainPID` and never kills it. Stop that process by its PID once you have confirmed what it is, then restart the unit.
+- **SSH-relaunch lock race.** If the fork server is down, for example mid-restart, a Nightly desktop with an SSH environment for the devbox launches an upstream server over SSH. That server takes the `~/.t3/userdata/server-owner.sqlite` lock and `:3773`, and the fork unit cannot start. The upgrade only reports this: the status log names the listener's PID and command line and the upgrade rolls back. It never signals that process.
 - **Global upstream `t3` CLI.** `t3` on the devbox's `PATH` is upstream. `t3 up`, `t3 update`, and `t3 service install` reinstate upstream's `t3code.service`. Run fork commands through `"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs`.
 
 ## 6. One-time migration from a Mac (single-active cutover)
