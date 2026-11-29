@@ -14134,5 +14134,9 @@
   "28dc6c374e072782": "Release",
   "054bd62f4d3b33c5": "Arkitektur- och uppgifts-DAG-utforskare",
   "32ac1f9171d4010a": "Utforska taveluppgifter grupperade i topologiska beroendevågor med uppströms-/nedströmsinspektion och worker-länkar.",
-  "bae8862cc18de109": "Tavel-DAG"
+  "bae8862cc18de109": "Tavel-DAG",
+  "fbf6c3ade6a107e0": "Slug för tillhörande datamängd används redan",
+  "a1a4455b32cb76cb": "Artefakten {slug} finns redan som {kind}. Byt namn på eller ta bort den innan du skapar en JSON-exempeldatamängd.",
+  "14189b4150a4bafa": "Det gick inte att kontrollera tillhörande datamängd",
+  "adea2e124cbffe29": "används av {kind}"
 }

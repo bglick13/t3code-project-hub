@@ -11,19 +11,27 @@ import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
 
 const ARTIFACT_STUDIO_SCHEMA_VERSION = 1 as const;
+export const ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE = "t3:artifact-handshake" as const;
 export const ARTIFACT_STUDIO_DATA_MESSAGE_TYPE = "t3:artifact-data" as const;
 export const ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE = "t3:artifact-intent" as const;
 export const ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE = "t3:artifact-intent-result" as const;
 export const ARTIFACT_STUDIO_THEME_MESSAGE_TYPE = "t3:artifact-theme" as const;
 
 export const ARTIFACT_STUDIO_CSP =
-  "default-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
+  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
 
 export const MAX_STUDIO_JSON_SOURCES = 8;
-const MAX_STUDIO_JSON_ARTIFACT_BYTES = 128 * 1024;
-const MAX_STUDIO_TOTAL_JSON_BYTES = 256 * 1024;
+export const MAX_STUDIO_JSON_ARTIFACT_BYTES = 128 * 1024;
+export const MAX_STUDIO_TOTAL_JSON_BYTES = 256 * 1024;
+export const MAX_STUDIO_BOARD_BYTES = 64 * 1024;
 const MAX_STUDIO_TASKS = 200;
+const MAX_STUDIO_GOAL_CHARS = 500;
+const MAX_STUDIO_TASK_TITLE_CHARS = 200;
 const MAX_STUDIO_TASK_DESCRIPTION_CHARS = 500;
+const MAX_STUDIO_TASK_LABELS = 16;
+const MAX_STUDIO_TASK_LABEL_CHARS = 64;
+const MAX_STUDIO_TASK_DEPENDS_ON = 32;
+const MAX_STUDIO_TASK_LINK_CHARS = 256;
 export const STUDIO_REFRESH_COOLDOWN_MS = 1_500;
 const MAX_JSON_CACHE_ENTRIES = 64;
 
@@ -33,9 +41,30 @@ export const ARTIFACT_STUDIO_INTENT_ERRORS = {
   permissionDenied: "Permission denied",
   refreshRateLimited: "Refresh rate limited",
   canceledByUser: "Canceled by user",
+  createTaskPending: "Task creation confirmation already pending",
 } as const;
 
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
+const BridgeToken = TrimmedNonEmptyString.check(Schema.isMaxLength(128));
+
+export function createArtifactStudioBridgeToken(): string {
+  const bytes = new Uint8Array(24);
+  globalThis.crypto.getRandomValues(bytes);
+  return Array.from(bytes, (byte) => byte.toString(16).padStart(2, "0")).join("");
+}
+
+export const ArtifactStudioHandshakeMessage = Schema.Struct({
+  type: Schema.Literal(ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE),
+  bridgeToken: BridgeToken,
+});
+export type ArtifactStudioHandshakeMessage = typeof ArtifactStudioHandshakeMessage.Type;
+
+const decodeArtifactStudioHandshake = Schema.decodeUnknownOption(ArtifactStudioHandshakeMessage);
+
+export function parseArtifactStudioHandshake(raw: unknown): ArtifactStudioHandshakeMessage | null {
+  const decoded = decodeArtifactStudioHandshake(raw);
+  return Option.isSome(decoded) ? decoded.value : null;
+}
 
 export const ArtifactStudioOpenThreadPayload = Schema.Struct({
   threadId: ThreadId,
@@ -65,18 +94,21 @@ export type ArtifactStudioTriggerRefreshPayload = typeof ArtifactStudioTriggerRe
 export const ArtifactStudioIntentMessage = Schema.Union([
   Schema.Struct({
     type: Schema.Literal(ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE),
+    bridgeToken: BridgeToken,
     requestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
     action: Schema.Literal("open_thread"),
     payload: ArtifactStudioOpenThreadPayload,
   }),
   Schema.Struct({
     type: Schema.Literal(ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE),
+    bridgeToken: BridgeToken,
     requestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
     action: Schema.Literal("create_task"),
     payload: ArtifactStudioCreateTaskPayload,
   }),
   Schema.Struct({
     type: Schema.Literal(ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE),
+    bridgeToken: BridgeToken,
     requestId: Schema.optional(TrimmedNonEmptyString.check(Schema.isMaxLength(64))),
     action: Schema.Literal("trigger_refresh"),
     payload: Schema.optional(ArtifactStudioTriggerRefreshPayload),
@@ -173,17 +205,20 @@ export interface ArtifactStudioDataPayload {
 
 export interface ArtifactStudioDataMessage {
   readonly type: typeof ARTIFACT_STUDIO_DATA_MESSAGE_TYPE;
+  readonly bridgeToken: string;
   readonly revision: number;
   readonly data: ArtifactStudioDataPayload;
 }
 
 export interface ArtifactStudioThemeMessage {
   readonly type: typeof ARTIFACT_STUDIO_THEME_MESSAGE_TYPE;
+  readonly bridgeToken: string;
   readonly theme: ArtifactStudioTheme;
 }
 
 export interface ArtifactStudioIntentResultMessage {
   readonly type: typeof ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE;
+  readonly bridgeToken?: string;
   readonly requestId?: string;
   readonly action: ArtifactStudioIntentMessage["action"];
   readonly ok: boolean;
@@ -350,27 +385,39 @@ export function summarizeStudioBoardTasks(
 }
 
 export function artifactStudioJsonCacheKey(
+  environmentId: string,
   projectId: string,
   artifactId: string,
   version: number,
 ): string {
-  return `${projectId}:${artifactId}:v${version}`;
+  return `${environmentId}:${projectId}:${artifactId}:v${version}`;
 }
 
 const utf8Encoder = new TextEncoder();
+
+function utf8ByteLength(value: string): number {
+  return utf8Encoder.encode(value).byteLength;
+}
+
+export function createOverBudgetStudioJsonEntry(
+  byteSize: number,
+  maxBytes: number = MAX_STUDIO_JSON_ARTIFACT_BYTES,
+): ArtifactStudioCachedJsonEntry {
+  return {
+    byteSize,
+    data: null,
+    parseError: `JSON artifact exceeds ${Math.round(maxBytes / 1024)} KB live-binding limit`,
+    truncated: true,
+  };
+}
 
 export function parseBoundedStudioJsonContent(
   rawContent: string,
   maxBytes: number = MAX_STUDIO_JSON_ARTIFACT_BYTES,
 ): ArtifactStudioCachedJsonEntry {
-  const byteSize = utf8Encoder.encode(rawContent).byteLength;
+  const byteSize = utf8ByteLength(rawContent);
   if (byteSize > maxBytes) {
-    return {
-      byteSize,
-      data: null,
-      parseError: `JSON artifact exceeds ${Math.round(maxBytes / 1024)} KB live-binding limit`,
-      truncated: true,
-    };
+    return createOverBudgetStudioJsonEntry(byteSize, maxBytes);
   }
   try {
     return {
@@ -422,8 +469,8 @@ export class ArtifactStudioJsonCache {
     this.entries.delete(key);
   }
 
-  invalidateArtifact(projectId: string, artifactId: string): void {
-    const prefix = `${projectId}:${artifactId}:v`;
+  invalidateArtifact(environmentId: string, projectId: string, artifactId: string): void {
+    const prefix = `${environmentId}:${projectId}:${artifactId}:v`;
     for (const key of this.entries.keys()) {
       if (key.startsWith(prefix)) {
         this.entries.delete(key);
@@ -440,13 +487,19 @@ export class ArtifactStudioJsonCache {
   }
 }
 
-function capDescription(description: string): string {
-  const trimmed = description.trim();
-  if (trimmed.length <= MAX_STUDIO_TASK_DESCRIPTION_CHARS) return trimmed;
-  return `${trimmed.slice(0, MAX_STUDIO_TASK_DESCRIPTION_CHARS - 1).trimEnd()}…`;
+function capString(value: string, maxChars: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxChars) return trimmed;
+  return `${trimmed.slice(0, maxChars - 1).trimEnd()}…`;
+}
+
+function capNullableString(value: string | null, maxChars: number): string | null {
+  if (value === null) return null;
+  return capString(value, maxChars);
 }
 
 export function buildArtifactStudioPayload(input: {
+  readonly environmentId: string;
   readonly snapshot: ProjectHubSnapshot;
   readonly artifact: {
     readonly id: string;
@@ -459,32 +512,59 @@ export function buildArtifactStudioPayload(input: {
   readonly missingSlugs: ReadonlyArray<string>;
   readonly jsonEntriesByKey: ReadonlyMap<string, ArtifactStudioCachedJsonEntry>;
   readonly nowIso?: string;
+  readonly maxBoardBytes?: number;
 }): ArtifactStudioDataPayload {
-  const { snapshot, artifact, declaredSlugs, selectedJsonArtifacts, missingSlugs } = input;
-  const tasksTruncated = snapshot.tasks.length > MAX_STUDIO_TASKS;
-  const tasks: ArtifactStudioTaskSummary[] = snapshot.tasks
-    .slice(0, MAX_STUDIO_TASKS)
-    .map((task) => ({
+  const { environmentId, snapshot, artifact, declaredSlugs, selectedJsonArtifacts, missingSlugs } =
+    input;
+  const maxBoardBytes = input.maxBoardBytes ?? MAX_STUDIO_BOARD_BYTES;
+  const boardSummary = summarizeStudioBoardTasks(snapshot.tasks);
+  let tasksTruncated = snapshot.tasks.length > MAX_STUDIO_TASKS;
+  const tasks: ArtifactStudioTaskSummary[] = [];
+  let boardBytes = utf8ByteLength(
+    JSON.stringify({
+      summary: boardSummary,
+      tasks: [],
+      truncated: true,
+    }),
+  );
+
+  for (const task of snapshot.tasks.slice(0, MAX_STUDIO_TASKS)) {
+    const summaryTask: ArtifactStudioTaskSummary = {
       id: task.id,
       seq: task.seq,
-      title: task.title,
-      description: capDescription(task.description),
+      title: capString(task.title, MAX_STUDIO_TASK_TITLE_CHARS),
+      description: capString(task.description, MAX_STUDIO_TASK_DESCRIPTION_CHARS),
       status: task.status,
       priority: task.priority,
-      labels: task.labels,
-      dependsOn: task.dependsOn,
+      labels: task.labels
+        .slice(0, MAX_STUDIO_TASK_LABELS)
+        .map((label) => capString(label, MAX_STUDIO_TASK_LABEL_CHARS)),
+      dependsOn: task.dependsOn.slice(0, MAX_STUDIO_TASK_DEPENDS_ON),
       claimedByThreadId: task.claimedByThreadId,
-      linkedBranch: task.linkedBranch,
-      linkedPrUrl: task.linkedPrUrl,
+      linkedBranch: capNullableString(task.linkedBranch, MAX_STUDIO_TASK_LINK_CHARS),
+      linkedPrUrl: capNullableString(task.linkedPrUrl, MAX_STUDIO_TASK_LINK_CHARS),
       updatedAt: task.updatedAt,
-    }));
+    };
+    const taskBytes = utf8ByteLength(JSON.stringify(summaryTask)) + (tasks.length > 0 ? 1 : 0);
+    if (boardBytes + taskBytes > maxBoardBytes) {
+      tasksTruncated = true;
+      break;
+    }
+    boardBytes += taskBytes;
+    tasks.push(summaryTask);
+  }
 
   const datasets: Record<string, unknown> = {};
   const bound: ArtifactStudioJsonDatasetEntry[] = [];
   let cumulativeJsonBytes = 0;
 
   for (const meta of selectedJsonArtifacts) {
-    const key = artifactStudioJsonCacheKey(snapshot.projectId, meta.id, meta.currentVersion);
+    const key = artifactStudioJsonCacheKey(
+      environmentId,
+      snapshot.projectId,
+      meta.id,
+      meta.currentVersion,
+    );
     const cached = input.jsonEntriesByKey.get(key);
     if (cached === undefined) {
       bound.push({
@@ -548,13 +628,13 @@ export function buildArtifactStudioPayload(input: {
     updatedAt: input.nowIso ?? DateTime.formatIso(DateTime.nowUnsafe()),
     project: {
       projectId: snapshot.projectId,
-      goal: snapshot.config?.goal ?? "",
+      goal: capString(snapshot.config?.goal ?? "", MAX_STUDIO_GOAL_CHARS),
       coordinatorThreadId: snapshot.config?.coordinatorThreadId ?? null,
       revision: snapshot.revision,
     },
     artifact,
     board: {
-      summary: summarizeStudioBoardTasks(snapshot.tasks),
+      summary: boardSummary,
       tasks,
       truncated: tasksTruncated,
     },
@@ -593,50 +673,61 @@ function buildArtifactStudioThemeCss(theme: ArtifactStudioTheme): string {
   return `:root:root{${declarations.join("")}}`;
 }
 
-function buildStudioBootstrapScript(initialData: ArtifactStudioDataPayload): string {
+function buildStudioBootstrapScript(
+  initialData: ArtifactStudioDataPayload,
+  bridgeToken: string,
+): string {
   const initialJson = escapeJsonForInlineScript(initialData);
+  const tokenJson = escapeJsonForInlineScript(bridgeToken);
+  const handshakeType = escapeJsonForInlineScript(ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE);
   const dataType = escapeJsonForInlineScript(ARTIFACT_STUDIO_DATA_MESSAGE_TYPE);
   const themeType = escapeJsonForInlineScript(ARTIFACT_STUDIO_THEME_MESSAGE_TYPE);
   const intentType = escapeJsonForInlineScript(ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE);
+  const intentResultType = escapeJsonForInlineScript(ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE);
 
-  return `(function(){var D=${initialJson};var L=[];function applyTheme(t){var s=document.getElementById("t3-studio-theme");if(!s||!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root:root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}";}window.__T3_ARTIFACT_DATA__=D;window.__T3_ARTIFACT_STUDIO__=Object.freeze({getData:function(){return window.__T3_ARTIFACT_DATA__;},onData:function(fn){if(typeof fn!=="function")return function(){};L.push(fn);return function(){var i=L.indexOf(fn);if(i>=0)L.splice(i,1);};},sendIntent:function(action,payload,requestId){if(window.parent&&window.parent!==window){var msg={type:${intentType},action:action};if(payload!==undefined)msg.payload=payload;if(requestId!==undefined)msg.requestId=requestId;window.parent.postMessage(msg,"*");}}});window.addEventListener("message",function(e){if(e.source!==window.parent||!e.data||typeof e.data!=="object")return;if(e.data.type===${dataType}&&e.data.data&&typeof e.data.data==="object"){window.__T3_ARTIFACT_DATA__=e.data.data;for(var i=0;i<L.length;i++){try{L[i](e.data.data,e.data.revision);}catch(err){}}}else if(e.data.type===${themeType}&&e.data.theme){applyTheme(e.data.theme);}});})();`;
+  return `(function(){var D=${initialJson};var T=${tokenJson};var L=[];var P=window.parent;var post=P&&P!==window?P.postMessage.bind(P):null;var port=null;function applyTheme(t){var s=document.getElementById("t3-studio-theme");if(!s||!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root:root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}";}function handleHostMessage(m){if(!m||typeof m!=="object"||m.bridgeToken!==T)return;if(m.type===${dataType}&&m.data&&typeof m.data==="object"){D=m.data;window.__T3_ARTIFACT_DATA__=D;for(var i=0;i<L.length;i++){try{L[i](D,m.revision);}catch(err){}}}else if(m.type===${themeType}&&m.theme){applyTheme(m.theme);}else if(m.type===${intentResultType}){var r={type:m.type,action:m.action,ok:m.ok};if(m.requestId!==undefined)r.requestId=m.requestId;if(m.error!==undefined)r.error=m.error;if(m.task!==undefined)r.task=m.task;window.postMessage(r,"*");}}if(post&&typeof MessageChannel==="function"){var ch=new MessageChannel();port=ch.port1;port.onmessage=function(e){handleHostMessage(e.data);};post({type:${handshakeType},bridgeToken:T},"*",[ch.port2]);}window.__T3_ARTIFACT_DATA__=D;var api=Object.freeze({getData:function(){return D;},onData:function(fn){if(typeof fn!=="function")return function(){};L.push(fn);return function(){var i=L.indexOf(fn);if(i>=0)L.splice(i,1);};},sendIntent:function(action,payload,requestId){if(!port)return;var msg={type:${intentType},bridgeToken:T,action:action};if(payload!==undefined)msg.payload=payload;if(requestId!==undefined)msg.requestId=requestId;port.postMessage(msg);}});try{Object.defineProperty(window,"__T3_ARTIFACT_STUDIO__",{value:api,writable:false,configurable:false});}catch(err){window.__T3_ARTIFACT_STUDIO__=api;}})();`;
+}
+
+// Only strip standard opening document tags at byte 0 so untrusted markup can never precede CSP.
+function stripLeadingDocumentPreamble(html: string): string {
+  let rest = html.replace(/^\uFEFF/, "");
+  const doctypeMatch = /^\s*<!doctype\b[^>]*>/i.exec(rest);
+  if (doctypeMatch) {
+    rest = rest.slice(doctypeMatch[0].length);
+  }
+  const htmlOpenMatch = /^\s*<html(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(rest);
+  if (htmlOpenMatch) {
+    rest = rest.slice(htmlOpenMatch[0].length);
+  }
+  const headOpenMatch = /^\s*<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?\/?>/i.exec(rest);
+  if (headOpenMatch) {
+    rest = rest.slice(headOpenMatch[0].length);
+  }
+  return rest;
 }
 
 /**
- * Wraps an HTML artifact document with a strict Content-Security-Policy meta tag,
- * live theme variables, and the `window.__T3_ARTIFACT_DATA__` / `postMessage` bootstrap script.
+ * Wraps an HTML artifact document with a strict Content-Security-Policy meta tag at byte 0,
+ * live theme variables, and the `window.__T3_ARTIFACT_DATA__` / MessageChannel bootstrap script.
  */
 export function buildArtifactStudioSrcDoc(input: {
   readonly html: string;
   readonly initialData: ArtifactStudioDataPayload;
   readonly theme?: ArtifactStudioTheme;
+  readonly bridgeToken?: string;
 }): string {
   const { html, initialData, theme } = input;
-  const scan = blankNonMarkup(html);
-  const hasCharset = /<meta\s[^<>]*charset/i.test(scan.slice(0, 4096));
+  const bridgeToken = input.bridgeToken ?? createArtifactStudioBridgeToken();
   const themeCss = theme ? buildArtifactStudioThemeCss(theme) : "";
 
-  const headPrefix = [
-    hasCharset ? "" : '<meta charset="utf-8">',
+  const trustedPrefix = [
+    "<!DOCTYPE html><html><head>",
+    '<meta charset="utf-8">',
     `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}">`,
+    '<meta name="referrer" content="no-referrer">',
     `<style id="t3-studio-theme">${themeCss}</style>`,
-    `<script>${buildStudioBootstrapScript(initialData)}</script>`,
+    `<script>${buildStudioBootstrapScript(initialData, bridgeToken)}</script>`,
   ].join("");
 
-  const headOpen = /<head(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
-  if (headOpen) {
-    const at = headOpen.index + headOpen[0].length;
-    return html.slice(0, at) + headPrefix + html.slice(at);
-  }
-  const htmlOpen = /<html(?:\s(?:[^"'<>]|"[^"]*"|'[^']*')*)?>/i.exec(scan);
-  if (htmlOpen) {
-    const at = htmlOpen.index + htmlOpen[0].length;
-    return `${html.slice(0, at)}<head>${headPrefix}</head>${html.slice(at)}`;
-  }
-  const doctype = /^\s*<!doctype[^>]*>/i.exec(html);
-  if (doctype) {
-    const at = doctype[0].length;
-    return `${html.slice(0, at)}<head>${headPrefix}</head>${html.slice(at)}`;
-  }
-  return `<!doctype html><html><head>${headPrefix}</head><body>${html}</body></html>`;
+  return `${trustedPrefix}${stripLeadingDocumentPreamble(html)}`;
 }

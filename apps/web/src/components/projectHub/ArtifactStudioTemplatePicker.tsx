@@ -1,13 +1,15 @@
-import { useAtomValue } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
   ProjectArtifactContent,
   ProjectArtifactMeta,
   ProjectId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { T, useGT, useMessages, Var } from "gt-react";
-import { CheckIcon, DatabaseIcon, LayoutTemplateIcon } from "lucide-react";
-import { useState } from "react";
+import { AlertTriangleIcon, CheckIcon, DatabaseIcon, LayoutTemplateIcon } from "lucide-react";
+import { useContext, useState } from "react";
 
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -29,6 +31,21 @@ import {
 import { toastManager } from "../ui/toast";
 import { ARTIFACT_STUDIO_TEMPLATES, type ArtifactStudioTemplate } from "./artifactStudioTemplates";
 
+function isProjectHubNotFoundCause(cause: unknown): boolean {
+  const squashed = Cause.isCause(cause) ? Cause.squash(cause) : cause;
+  if (typeof squashed !== "object" || squashed === null) return false;
+  if ("code" in squashed && (squashed as { readonly code?: unknown }).code === "not_found") {
+    return true;
+  }
+  if (
+    "_tag" in squashed &&
+    (squashed as { readonly _tag?: unknown })._tag === "ProjectHubNotFoundError"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 export function ArtifactStudioTemplatePicker({
   environmentId,
   projectId,
@@ -42,6 +59,7 @@ export function ArtifactStudioTemplatePicker({
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const registry = useContext(RegistryContext);
   const canPublish = useAtomValue(
     serverEnvironment.projectHubArtifactPublish.permissionAtom(environmentId),
   );
@@ -57,39 +75,81 @@ export function ArtifactStudioTemplatePicker({
     return null;
   }
 
-  const activeSlugs = new Set(
-    existingArtifacts
-      .filter((artifact) => artifact.archivedAt === null)
-      .map((artifact) => artifact.slug.toLowerCase()),
-  );
+  const activeArtifactsBySlug = new Map<string, ProjectArtifactMeta>();
+  for (const artifact of existingArtifacts) {
+    if (artifact.archivedAt === null) {
+      activeArtifactsBySlug.set(artifact.slug.toLowerCase(), artifact);
+    }
+  }
 
   const handleCreateFromTemplate = async (template: ArtifactStudioTemplate) => {
     if (creatingTemplateId !== null) return;
     setCreatingTemplateId(template.id);
 
-    const sampleSlugLower = template.sampleDataset.slug.toLowerCase();
-    const shouldSeedJson = includeSampleJson && !activeSlugs.has(sampleSlugLower);
+    let seededJson = false;
 
-    if (shouldSeedJson) {
-      const sampleResult = await publishArtifact({
-        environmentId,
-        input: {
-          projectId,
-          slug: template.sampleDataset.slug,
-          title: template.sampleDataset.title,
-          kind: "json",
-          summary: template.sampleDataset.summary,
-          tags: [...template.sampleDataset.tags],
-          content: template.sampleDataset.content,
-          changeNote: "Seeded sample JSON dataset from Artifact Studio template",
+    if (includeSampleJson) {
+      // Live check against server state so stale snapshots, concurrent publishes, or partial-success retries never clobber existing datasets.
+      const existingCheck = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactRead,
+        {
+          environmentId,
+          input: {
+            projectId,
+            artifactIdOrSlug: template.sampleDataset.slug,
+          },
         },
-      });
-      if (sampleResult._tag !== "Success") {
+        { reportFailure: false },
+      );
+
+      if (existingCheck._tag === "Success") {
+        const existing = existingCheck.value.artifact;
+        if (existing.kind !== "json") {
+          setCreatingTemplateId(null);
+          toastManager.add({
+            type: "error",
+            title: gt("Companion dataset slug is already in use"),
+            description: gt(
+              "Artifact {slug} already exists as {kind}. Rename or remove it before seeding a sample JSON dataset.",
+              {
+                slug: template.sampleDataset.slug,
+                kind: existing.kind,
+              },
+            ),
+          });
+          return;
+        }
+      } else if (isProjectHubNotFoundCause(existingCheck.cause)) {
+        const sampleResult = await publishArtifact({
+          environmentId,
+          input: {
+            projectId,
+            slug: template.sampleDataset.slug,
+            title: template.sampleDataset.title,
+            kind: "json",
+            summary: template.sampleDataset.summary,
+            tags: [...template.sampleDataset.tags],
+            content: template.sampleDataset.content,
+            changeNote: "Seeded sample JSON dataset from Artifact Studio template",
+          },
+        });
+        if (sampleResult._tag !== "Success") {
+          setCreatingTemplateId(null);
+          toastManager.add({
+            type: "error",
+            title: gt("Failed to seed sample dataset"),
+            description: formatEnvironmentQueryError(sampleResult.cause, resolveMessage),
+          });
+          return;
+        }
+        seededJson = true;
+      } else {
         setCreatingTemplateId(null);
         toastManager.add({
           type: "error",
-          title: gt("Failed to seed sample dataset"),
-          description: formatEnvironmentQueryError(sampleResult.cause, resolveMessage),
+          title: gt("Failed to check companion dataset"),
+          description: formatEnvironmentQueryError(existingCheck.cause, resolveMessage),
         });
         return;
       }
@@ -113,7 +173,7 @@ export function ArtifactStudioTemplatePicker({
     if (dashboardResult._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: shouldSeedJson
+        title: seededJson
           ? gt("Created {title} with sample dataset", {
               title: dashboardResult.value.artifact.title,
             })
@@ -166,8 +226,14 @@ export function ArtifactStudioTemplatePicker({
             <div className="flex flex-col gap-2.5">
               {ARTIFACT_STUDIO_TEMPLATES.map((template) => {
                 const isBusy = creatingTemplateId === template.id;
-                const dashboardExists = activeSlugs.has(template.slug.toLowerCase());
-                const datasetExists = activeSlugs.has(template.sampleDataset.slug.toLowerCase());
+                const existingDashboard = activeArtifactsBySlug.get(template.slug.toLowerCase());
+                const dashboardExists = existingDashboard?.kind === "html";
+                const existingDataset = activeArtifactsBySlug.get(
+                  template.sampleDataset.slug.toLowerCase(),
+                );
+                const datasetExistsJson = existingDataset?.kind === "json";
+                const datasetKindConflict =
+                  existingDataset !== undefined && existingDataset.kind !== "json";
                 return (
                   <div
                     key={template.id}
@@ -209,9 +275,14 @@ export function ArtifactStudioTemplatePicker({
                       <span className="inline-flex items-center gap-1">
                         <DatabaseIcon className="size-3" />
                         <span className="font-mono">{template.sampleDataset.slug}</span>
-                        {datasetExists ? (
+                        {datasetExistsJson ? (
                           <span>
                             (<T>existing</T>)
+                          </span>
+                        ) : datasetKindConflict ? (
+                          <span className="inline-flex items-center gap-1 text-warning-foreground">
+                            <AlertTriangleIcon className="size-3" />
+                            {gt("used by {kind}", { kind: existingDataset.kind })}
                           </span>
                         ) : (
                           <span>

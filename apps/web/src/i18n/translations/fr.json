@@ -14127,5 +14127,9 @@
   "28dc6c374e072782": "Version",
   "054bd62f4d3b33c5": "Explorateur d'architecture et DAG des tâches",
   "32ac1f9171d4010a": "Explorez les tâches du tableau groupées en vagues de dépendances topologiques avec inspection amont/aval et liens vers les workers.",
-  "bae8862cc18de109": "DAG du tableau"
+  "bae8862cc18de109": "DAG du tableau",
+  "fbf6c3ade6a107e0": "Le slug du jeu de données associé est déjà utilisé",
+  "a1a4455b32cb76cb": "L'artefact {slug} existe déjà en tant que {kind}. Renommez-le ou supprimez-le avant de créer un jeu de données JSON d'exemple.",
+  "14189b4150a4bafa": "Échec de la vérification du jeu de données associé",
+  "adea2e124cbffe29": "utilisé par {kind}"
 }
