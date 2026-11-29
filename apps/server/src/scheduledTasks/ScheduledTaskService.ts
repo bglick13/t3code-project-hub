@@ -544,8 +544,8 @@ export const layer = Layer.effect(
           );
     const feedHubWebhook = (input: ProjectHubEventFeeders.WebhookDeliveryFeedInput) =>
       feedHubNonBlocking(input.projectId, (feeders) => feeders.onWebhookDelivery(input));
-    // Runs before acknowledging so a crash after the delivery's dedupe commits cannot lose a
-    // DevOps failure signal; a redelivery that dedupes resumes any intake still pending.
+    // Runs before admission commits so a crash after it cannot lose a DevOps failure signal; a
+    // redelivery that dedupes resumes any intake still pending.
     const persistHubDevOpsIntake = (
       input: ProjectHubEventFeeders.WebhookDeliveryFeedInput,
     ): Effect.Effect<"none" | "pending" | "processed" | "error"> =>
@@ -2540,12 +2540,6 @@ export const layer = Layer.effect(
             ...(signature === null ? {} : { signatureHeaderName: signature.header }),
             request,
           };
-          // A redelivery that dedupes may follow a crash that lost the first one's intake.
-          const resumeIntakeForDuplicate = Effect.gen(function* () {
-            if ((yield* persistHubDevOpsIntake(hubFeedInput)) === "pending") {
-              yield* resumeHubDevOpsIntake(task.projectId);
-            }
-          });
           const deduped =
             schedule.dedupe === undefined
               ? "run"
@@ -2599,7 +2593,7 @@ export const layer = Layer.effect(
                   : deduped;
             yield* observe(outcome);
             if (deduped === "duplicate") {
-              yield* resumeIntakeForDuplicate;
+              yield* resumeHubDevOpsIntake(task.projectId);
               return yield* releaseClaim({ _tag: "accepted", deliveryId, outcome } as const);
             }
             claimAcquired = false;
@@ -2651,6 +2645,13 @@ export const layer = Layer.effect(
             );
             queueReserved = true;
           });
+          // Durable before admission commits, so an acknowledged delivery never loses its DevOps
+          // signal; a failed write leaves the delivery unacknowledged for the sender to retry.
+          if ((yield* persistHubDevOpsIntake(hubFeedInput)) === "error") {
+            return yield* taskError("Could not record the Project Hub intake.", {
+              taskId: task.id,
+            });
+          }
           const admitted = yield* admit(
             Effect.gen(function* () {
               const outcome = yield* acceptImmediateWebhookDedupe(
@@ -2684,7 +2685,7 @@ export const layer = Layer.effect(
           if (admitted === "duplicate") {
             yield* release;
             yield* observe("duplicate");
-            yield* resumeIntakeForDuplicate;
+            yield* resumeHubDevOpsIntake(task.projectId);
             return yield* releaseClaim({
               _tag: "accepted",
               deliveryId,
@@ -2692,7 +2693,6 @@ export const layer = Layer.effect(
             } as const);
           }
           yield* observe("accepted");
-          yield* persistHubDevOpsIntake(hubFeedInput);
           yield* feedHubWebhook(hubFeedInput);
           const permit = yield* webhookPermit(task.id);
           yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(

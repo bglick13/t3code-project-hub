@@ -5146,35 +5146,18 @@ const make = Effect.gen(function* () {
                 }
                 return;
               }
-              if (status !== "completed" && status !== "failed") return;
-              // A DevOps stage worker that settles without completing its task fails it, so the
-              // loop reports instead of waiting. A usage-limit failure or a queued follow-up run
-              // may still complete the task.
+              // A DevOps stage worker that settles without completing its task (cancellations
+              // included) fails it, so the loop reports instead of waiting.
               if (Option.isSome(devOpsLoopsOpt)) {
                 yield* devOpsLoopsOpt.value
                   .reconcileStageWorkerOutcome({
                     projectId: shell.projectId,
                     threadId: event.threadId,
-                    runStatus: status,
-                    workerSettled:
-                      shell.lastErrorClass === "usage_limit"
-                        ? Effect.succeed(false)
-                        : Effect.suspend(() =>
-                            projectionStore.getThreadRecords(event.threadId, ["runs"]),
-                          ).pipe(
-                            Effect.map(
-                              (records) =>
-                                !records.runs.some(
-                                  (run) =>
-                                    run.id !== event.payload.id &&
-                                    !ThreadManagementService.isTerminalRunStatus(run.status),
-                                ),
-                            ),
-                            Effect.orElseSucceed(() => false),
-                          ),
+                    settledRunId: event.payload.id,
                   })
                   .pipe(Effect.ignore);
               }
+              if (status !== "completed" && status !== "failed") return;
               // Peer-only alerts should not wake the Coordinator when the triggered worker turn
               // finishes or fails (explicit @coordinator mentions or task updates still wake it).
               const isPeerOnlyRun = yield* Effect.gen(function* () {

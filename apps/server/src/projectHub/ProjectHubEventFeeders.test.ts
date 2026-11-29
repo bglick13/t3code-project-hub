@@ -1093,7 +1093,8 @@ it.effect(
       const hostileFeedersLayer = Layer.succeed(ProjectHubEventFeeders.ProjectHubEventFeeders, {
         setDevOpsIntakeHandler: () => Effect.void,
         drainPendingDevOpsIntake: () => Effect.succeed(0),
-        persistWebhookDevOpsIntake: () => Effect.die(new Error("intake persist defect")),
+        // No failure signal to persist: a failed intake write rejects the delivery by design.
+        persistWebhookDevOpsIntake: () => Effect.succeed("none" as const),
         isEnabledFast: () => {
           callCount += 1;
           if (callCount === 3) throw new Error("sync defect in isEnabledFast");
@@ -1153,11 +1154,12 @@ it.effect(
 );
 
 it.effect(
-  "webhook ingress persists DevOps intake before acknowledging, and a deduplicated redelivery resumes intake still pending",
+  "webhook ingress persists DevOps intake before acknowledging, refuses to acknowledge when that write fails, and a deduplicated redelivery resumes intake still pending",
   () =>
     Effect.gen(function* () {
       const launches = yield* Queue.unbounded<ThreadLaunchService.ThreadLaunchInput>();
       const calls: Array<string> = [];
+      let persistResult: "pending" | "error" = "error";
       const drained = yield* Queue.unbounded<ProjectId | undefined>();
       const recordingFeedersLayer = Layer.succeed(ProjectHubEventFeeders.ProjectHubEventFeeders, {
         setDevOpsIntakeHandler: () => Effect.void,
@@ -1165,7 +1167,7 @@ it.effect(
         persistWebhookDevOpsIntake: (input) =>
           Effect.sync(() => {
             calls.push(`persist:${input.deliveryId}`);
-            return "pending" as const;
+            return persistResult;
           }),
         isEnabledFast: () => true,
         onPullRequestWatchTransition: () => Effect.succeed({ enqueued: false, reason: "error" }),
@@ -1212,13 +1214,20 @@ it.effect(
           bodyText,
         };
 
+        // R3: a failed intake write is not acknowledged, runs nothing, and keeps the replay key
+        // free so the sender's retry is admitted.
+        const refused = yield* Effect.exit(scheduledTasks.triggerWebhook(request));
+        expect(refused._tag).toBe("Failure");
+        expect(yield* Queue.size(launches)).toBe(0);
+
+        persistResult = "pending";
         const first = yield* scheduledTasks.triggerWebhook(request);
         expect(first._tag === "accepted" && first.outcome).toBe("accepted");
         // Intake was durable by the time the delivery was acknowledged.
-        expect(calls).toHaveLength(1);
+        expect(calls).toHaveLength(2);
         yield* Queue.take(launches);
 
-        // A redelivery after a crash dedupes, yet still persists and resumes the pending intake.
+        // A redelivery after a crash dedupes on its replay key and resumes the pending intake.
         const replay = yield* scheduledTasks.triggerWebhook(request);
         expect(replay._tag === "accepted" && replay.outcome).toBe("duplicate");
         expect(calls).toHaveLength(2);

@@ -10,6 +10,7 @@ import {
   ProjectId,
   ProjectOutboxLevel,
   ProjectOutboxMessage,
+  type RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -29,7 +30,9 @@ import { ChildProcessSpawner } from "effect/process";
 import { Activity, Workflow, WorkflowEngine } from "effect/workflow";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
+import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -71,6 +74,8 @@ const PROTECTED_PREFIX_LOWER = PROTECTED_UPSTREAM_PREFIX_PATHS.map((entry) => en
 
 const DEVOPS_LOOP_LABEL = "devops-loop";
 export const DEVOPS_OUTBOX_PRODUCER = "devops-loops";
+// Rows in the bridge's project_hub_workflow_idempotency table, so the loops add no schema.
+const DEVOPS_TRIGGER_OPERATION = "devops_execution_trigger";
 const WATCHDOG_OUTBOX_PRODUCER = "upstream-sync-watchdog";
 const MAX_WATCHDOG_RUN_ATTEMPTS = 3;
 const DEVOPS_POLICY_FILENAME = "devops-policy.json";
@@ -227,7 +232,8 @@ export interface DevOpsStageDispatchInput {
   readonly loopKey: string;
   readonly dedupeKey: string;
   readonly task: ProjectBoardTask;
-  readonly baseRef: string;
+  /** The base pinned at loop start; null when pinning failed, which fails the stage. */
+  readonly baseRef: string | null;
   readonly targetEnvironmentId: EnvironmentId | null;
   readonly idempotencyKey: string;
 }
@@ -256,7 +262,6 @@ export type CandidateFixVerificationResult = typeof CandidateFixVerificationResu
 export interface CandidateFixVerificationInput {
   readonly projectId: ProjectId;
   readonly repoRoot: string | null;
-  readonly baseBranch: string | null;
   readonly baseCommitSha: string | null;
   readonly fixTask: ProjectBoardTask;
   readonly verificationArtifacts: ReadonlyArray<ProjectArtifactContent>;
@@ -388,7 +393,6 @@ interface DevOpsExecutionRow {
   readonly execution_id: string | null;
   readonly status: string;
   readonly result_json: string | null;
-  readonly trigger_json: string | null;
   readonly created_at: string;
   readonly updated_at: string;
   readonly completed_at: string | null;
@@ -703,31 +707,21 @@ function parseDiagnosticReport(
   };
 }
 
-const MIN_BOUND_COMMIT_PREFIX_CHARS = 12;
+const isFullCommitSha = (value: string) => /^(?:[0-9a-f]{40}|[0-9a-f]{64})$/u.test(value);
 const COMMIT_BINDING_LINE = /^(?:COMMIT|VERIFIED[ _-]?COMMIT)\s*:\s*`?([0-9a-fA-F]{7,64})`?\s*$/u;
+const COMMIT_BINDING_KEYS = ["commit", "commitSha", "headSha", "sha"] as const;
 
-function readCommitBinding(record: Record<string, unknown>): string | null {
-  for (const key of ["commit", "commitSha", "headSha", "sha"] as const) {
+function readCommitMarkers(record: Record<string, unknown>): Array<string> {
+  return COMMIT_BINDING_KEYS.flatMap((key) => {
     const value = record[key];
-    if (typeof value === "string" && /^[0-9a-fA-F]{7,64}$/u.test(value.trim())) {
-      return value.trim().toLowerCase();
-    }
-  }
-  return null;
-}
-
-function commitBindingMatches(binding: string | null, candidateHeadSha: string | null): boolean {
-  if (binding === null || candidateHeadSha === null) return false;
-  const head = candidateHeadSha.trim().toLowerCase();
-  return (
-    binding === head ||
-    (binding.length >= MIN_BOUND_COMMIT_PREFIX_CHARS && head.startsWith(binding))
-  );
+    return typeof value === "string" ? [value.trim().toLowerCase()] : [];
+  });
 }
 
 /**
- * Passing checks count only from a source that names the verified candidate commit; failing
- * checks count from every source so stale or unbound evidence can only block approval.
+ * Passing checks count only from a source with exactly one commit marker naming the full
+ * verified candidate SHA; failing checks count from every source, so stale, conflicting, or
+ * unbound evidence can only block approval.
  */
 function extractStructuredVerificationEvidence(
   verificationArtifacts: ReadonlyArray<ProjectArtifactContent>,
@@ -760,7 +754,10 @@ function extractStructuredVerificationEvidence(
       !Array.isArray(record.verification)
         ? (record.verification as Record<string, unknown>)
         : record;
-    const binding = readCommitBinding(nested) ?? readCommitBinding(record);
+    const markers =
+      nested === record
+        ? readCommitMarkers(record)
+        : [...readCommitMarkers(record), ...readCommitMarkers(nested)];
     const passed: Array<string> = [];
     const failed: Array<string> = [];
 
@@ -794,18 +791,18 @@ function extractStructuredVerificationEvidence(
     } else if (nested.passed === false || nested.testsPassed === false) {
       failed.push(typeof nested.command === "string" ? nested.command : "verification");
     }
-    return { binding, passed, failed };
+    return { markers, passed, failed };
   };
 
   const collectLines = (text: string) => {
-    let binding: string | null = null;
+    const markers: Array<string> = [];
     const passed: Array<string> = [];
     const failed: Array<string> = [];
     for (const rawLine of text.split(/\r?\n/u)) {
       const line = rawLine.trim();
       const commitLine = COMMIT_BINDING_LINE.exec(line);
       if (commitLine?.[1]) {
-        binding = commitLine[1].toLowerCase();
+        markers.push(commitLine[1].toLowerCase());
         continue;
       }
       const passCheckbox = /^[-*]\s+\[[xX]\]\s+(.+)$/u.exec(line);
@@ -828,13 +825,17 @@ function extractStructuredVerificationEvidence(
         failed.push(failPrefix[1]);
       }
     }
-    return { binding, passed, failed };
+    return { markers, passed, failed };
   };
 
+  const head = candidateHeadSha?.trim().toLowerCase() ?? null;
   const inspect = (text: string) => {
+    const lines = collectLines(text);
     const jsonRecord = extractJsonRecordFromText(text);
-    const source = jsonRecord !== null ? collectRecord(jsonRecord) : collectLines(text);
-    const bound = commitBindingMatches(source.binding, candidateHeadSha);
+    const source = jsonRecord !== null ? collectRecord(jsonRecord) : lines;
+    // Markers from both encodings count, so a JSON block cannot hide a second commit in prose.
+    const markers = jsonRecord !== null ? [...source.markers, ...lines.markers] : lines.markers;
+    const bound = head !== null && markers.length === 1 && markers[0] === head;
     for (const label of source.passed) {
       if (bound) addTo(passedChecks, seenPassed, label);
       else addTo(unboundPassedChecks, seenUnbound, label);
@@ -1063,14 +1064,18 @@ const makeDefaultDevOpsStageDispatcher = Effect.gen(function* () {
       ? ("approval-required" as const)
       : ("auto-accept-edits" as const);
     const interactionMode = isDiagnose ? ("plan" as const) : ("default" as const);
-    const safeBaseRef = UpstreamSyncDryRun.isSafeGitRefSegment(input.baseRef)
-      ? input.baseRef.trim()
-      : "HEAD";
+    const pinnedBase = input.baseRef?.trim() ?? "";
+    if (!isFullCommitSha(pinnedBase)) {
+      return yield* new ProjectHubStorageError({
+        operation: `devopsLoops.dispatchStage.${input.stage}.unpinnedBase`,
+        cause: "The loop's trusted base commit could not be pinned; refusing to launch.",
+      });
+    }
     const workspaceStrategy: ThreadLaunchService.ThreadLaunchWorkspaceStrategy = isDiagnose
       ? { type: "root" }
       : {
           type: "worktree",
-          baseRef: safeBaseRef,
+          baseRef: pinnedBase,
           branch: `t3/devops-fix-${input.loopKey}`,
         };
 
@@ -1148,7 +1153,7 @@ const makeDefaultDevOpsStageDispatcher = Effect.gen(function* () {
           runtimeMode,
           interactionMode,
           workspaceStrategyType: workspaceStrategy.type,
-          baseRef: safeBaseRef,
+          baseRef: pinnedBase,
           targetEnvironmentId: input.targetEnvironmentId,
           routeReason: localTarget ? "no_local_worker" : "remote_target_environment",
         },
@@ -1196,7 +1201,7 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
       repoRoot,
     )(["rev-parse", "--verify", "HEAD^{commit}"]);
     const sha = res.stdout.trim();
-    return !res.timedOut && res.exitCode === 0 && /^[0-9a-f]{40,64}$/u.test(sha) ? sha : null;
+    return !res.timedOut && res.exitCode === 0 && isFullCommitSha(sha) ? sha : null;
   });
 
   const verifyCandidateFix: CandidateFixVerifier["Service"]["verifyCandidateFix"] = Effect.fn(
@@ -1232,32 +1237,19 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
       } else {
         branchHeadSha = headRes.stdout.trim();
 
-        const baseCandidates: Array<string> = [];
-        if (
-          input.baseCommitSha !== null &&
-          UpstreamSyncDryRun.isSafeGitRefSegment(input.baseCommitSha)
-        ) {
-          baseCandidates.push(input.baseCommitSha.trim());
-        }
-        if (input.baseBranch !== null && UpstreamSyncDryRun.isSafeGitRefSegment(input.baseBranch)) {
-          baseCandidates.push(`refs/heads/${input.baseBranch.trim()}`);
-        }
-        baseCandidates.push("HEAD");
-
-        for (const candidate of baseCandidates) {
-          const checkBase = yield* runGit(["rev-parse", "--verify", `${candidate}^{commit}`]);
-          if (
-            !checkBase.timedOut &&
-            checkBase.exitCode === 0 &&
-            checkBase.stdout.trim().length > 0
-          ) {
+        // Only the base pinned at loop start is trusted; mutable refs like HEAD never stand in.
+        const pinnedBase = input.baseCommitSha?.trim() ?? "";
+        if (isFullCommitSha(pinnedBase)) {
+          const checkBase = yield* runGit(["rev-parse", "--verify", `${pinnedBase}^{commit}`]);
+          if (!checkBase.timedOut && checkBase.exitCode === 0) {
             resolvedBaseRef = checkBase.stdout.trim();
-            break;
           }
         }
 
         if (resolvedBaseRef === null) {
-          failureReasons.push("Unable to resolve base commit for candidate diff inspection.");
+          failureReasons.push(
+            "The loop's pinned base commit is missing or no longer resolves; cannot inspect the candidate diff.",
+          );
         } else {
           // Without rename detection a rename lists both its source and destination, and NUL
           // delimiting keeps paths unquoted, so every touched path reaches the protected check.
@@ -1350,7 +1342,6 @@ const ensureDevOpsExecutionSchema = (db: ProjectHubDb.ProjectHubDb["Service"]) =
         execution_id TEXT,
         status TEXT NOT NULL,
         result_json TEXT,
-        trigger_json TEXT,
         created_at TEXT NOT NULL,
         updated_at TEXT NOT NULL,
         completed_at TEXT,
@@ -1358,25 +1349,6 @@ const ensureDevOpsExecutionSchema = (db: ProjectHubDb.ProjectHubDb["Service"]) =
       )
     `,
   ).pipe(
-    Effect.andThen(
-      withHubSql(
-        db.sql`
-          CREATE TABLE IF NOT EXISTS project_hub_devops_stage_workers (
-            thread_id TEXT PRIMARY KEY,
-            project_id TEXT NOT NULL,
-            task_id TEXT NOT NULL,
-            stage TEXT NOT NULL,
-            created_at TEXT NOT NULL
-          )
-        `,
-      ),
-    ),
-    // Tables created before trigger_json existed gain it here; the column is already present otherwise.
-    Effect.andThen(
-      withHubSql(
-        db.sql`ALTER TABLE project_hub_devops_executions ADD COLUMN trigger_json TEXT`,
-      ).pipe(Effect.ignore),
-    ),
     Effect.mapError(
       (cause) => new ProjectHubStorageError({ operation: "devopsLoops.initTables", cause }),
     ),
@@ -1445,6 +1417,49 @@ const publishOutboxActivity = Effect.fn("ProjectHubDevOpsLoops.activity.publishO
 );
 
 const decodeStageDispatchResult = Schema.decodeUnknownOption(DevOpsStageDispatchResult);
+
+const stageIdempotencyKey = (loopKey: string, stage: DevOpsStageKind, taskId: string) =>
+  `${loopKey}:${stage}:${taskId}`;
+const stageTaskIdFromIdempotencyKey = (key: string) => key.split(":").slice(2).join(":");
+
+/**
+ * Fails a stage task whose worker thread can no longer complete it: every run is terminal
+ * (cancellations included) and no usage-limit continuation is pending. `settledRunId` is the
+ * run whose terminal event prompted the check, which the projection may not reflect yet.
+ */
+const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(function* (input: {
+  readonly board: ProjectBoardService.ProjectBoardService["Service"];
+  readonly store: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>;
+  readonly projectId: ProjectId;
+  readonly taskId: string;
+  readonly threadId: ThreadId;
+  readonly settledRunId?: RunId | undefined;
+}) {
+  if (Option.isNone(input.store)) return false;
+  const store = input.store.value;
+  const shell = yield* store.getThreadShell(input.threadId).pipe(Effect.orElseSucceed(() => null));
+  if (shell === null || shell.lastErrorClass === "usage_limit") return false;
+  const records = yield* store
+    .getThreadRecords(input.threadId, ["runs"])
+    .pipe(Effect.orElseSucceed(() => null));
+  const settled =
+    shell.deletedAt !== null ||
+    (records !== null &&
+      records.runs.length > 0 &&
+      records.runs.every(
+        (run) =>
+          run.id === input.settledRunId || ThreadManagementService.isTerminalRunStatus(run.status),
+      ));
+  if (!settled) return false;
+  return yield* withHubSql(
+    failStageTaskIfOpen(
+      input.board,
+      input.projectId,
+      input.taskId,
+      "Stage worker thread settled without completing this task.",
+    ),
+  );
+});
 const decodeDevOpsFailureTrigger = Schema.decodeUnknownOption(DevOpsFailureTrigger);
 const decodeDevOpsRemediationResult = Schema.decodeUnknownOption(DevOpsRemediationResult);
 
@@ -1453,6 +1468,8 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
 ) {
   const dispatcher = yield* DevOpsStageDispatcher;
   const db = yield* ProjectHubDb.ProjectHubDb;
+  const board = yield* ProjectBoardService.ProjectBoardService;
+  const store = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const activityName = `project-hub/devops-dispatch-stage/${input.stage}`;
 
   return yield* Activity.make({
@@ -1476,41 +1493,13 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
               }),
           ),
         );
-        // Lets the runtime map a settled worker thread back to its stage task.
-        const recordStageWorker = (dispatched: DevOpsStageDispatchResult) =>
-          dispatched.threadId === null
-            ? Effect.void
-            : Effect.flatMap(nowIso, (createdAt) =>
-                db.sql`
-                  INSERT OR IGNORE INTO project_hub_devops_stage_workers (
-                    thread_id, project_id, task_id, stage, created_at
-                  ) VALUES (
-                    ${dispatched.threadId}, ${input.projectId}, ${input.task.id}, ${input.stage},
-                    ${createdAt}
-                  )
-                `.pipe(
-                  Effect.asVoid,
-                  Effect.mapError(
-                    (cause) =>
-                      new ProjectHubStorageError({
-                        operation: "devopsLoops.dispatchStage.recordStageWorker",
-                        cause,
-                      }),
-                  ),
-                ),
-              );
-
         if (existing[0] !== undefined) {
           const parsed = parseJsonObjectCandidate(existing[0].metadata_json);
           const decoded = parsed === null ? Option.none() : decodeStageDispatchResult(parsed);
-          if (Option.isSome(decoded)) {
-            yield* recordStageWorker(decoded.value);
-            return decoded.value;
-          }
+          if (Option.isSome(decoded)) return decoded.value;
         }
 
         const dispatched = yield* dispatcher.dispatchStage(input);
-        yield* recordStageWorker(dispatched);
         const createdAt = yield* nowIso;
         yield* db.sql`
             INSERT OR IGNORE INTO project_hub_workflow_idempotency (
@@ -1537,6 +1526,16 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
               }),
           ),
         );
+        // The worker may have settled before this row let its terminal event find the task.
+        if (dispatched.threadId !== null) {
+          yield* settleStageWorker({
+            board,
+            store,
+            projectId: input.projectId,
+            taskId: input.task.id,
+            threadId: dispatched.threadId,
+          });
+        }
         return dispatched;
       }),
     ),
@@ -1695,7 +1694,6 @@ const verifyCandidateFixActivity = Effect.fn("ProjectHubDevOpsLoops.activity.ver
           return yield* verifier.verifyCandidateFix({
             projectId: input.projectId,
             repoRoot,
-            baseBranch: null,
             baseCommitSha: input.baseCommitSha,
             fixTask: input.fixTask,
             verificationArtifacts,
@@ -1731,8 +1729,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
     const expectedVerifySlug = `devops-verify-${loopKey}`;
     const targetEnvironmentId = payload.targetEnvironmentId ?? null;
     // Webhook refs are attacker-influenced; the worktree and diff gate use the live checkout's HEAD.
-    const trustedBaseSha = yield* resolveTrustedBaseActivity({ projectId: payload.projectId });
-    const baseRef = trustedBaseSha ?? "HEAD";
+    const baseRef = yield* resolveTrustedBaseActivity({ projectId: payload.projectId });
 
     // A stage that could not be handed to a worker fails its task, so the await below settles.
     const dispatchOrFailStage = (input: DevOpsStageDispatchInput) =>
@@ -1769,7 +1766,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
       task: diagnoseCreated.task,
       baseRef,
       targetEnvironmentId,
-      idempotencyKey: `${loopKey}:diagnose:${diagnoseCreated.task.id}`,
+      idempotencyKey: stageIdempotencyKey(loopKey, "diagnose", diagnoseCreated.task.id),
     });
 
     const diagnoseOutcome = yield* ProjectHubWorkflowBridge.awaitBoardTask({
@@ -1949,7 +1946,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
         diagnosticArtifactId,
         report,
         expectedVerifySlug,
-        trustedBaseRef: baseRef,
+        trustedBaseRef: baseRef ?? "(unpinned)",
       }),
       priority: 15,
       dependsOn: [diagnoseOutcome.task.id],
@@ -1967,7 +1964,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
       task: fixCreated.task,
       baseRef,
       targetEnvironmentId,
-      idempotencyKey: `${loopKey}:fix:${fixCreated.task.id}`,
+      idempotencyKey: stageIdempotencyKey(loopKey, "fix", fixCreated.task.id),
     });
 
     const fixOutcome = yield* ProjectHubWorkflowBridge.awaitBoardTask({
@@ -2028,7 +2025,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
     // Stage 3: Programmatically verify branch, protected paths, and concrete verification evidence
     const verification = yield* verifyCandidateFixActivity({
       projectId: payload.projectId,
-      baseCommitSha: trustedBaseSha,
+      baseCommitSha: baseRef,
       fixTask: fixOutcome.task,
       fallbackVerifySlug: expectedVerifySlug,
     });
@@ -2319,9 +2316,7 @@ export class ProjectHubDevOpsLoops extends Context.Service<
     readonly reconcileStageWorkerOutcome: (input: {
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
-      readonly runStatus: "completed" | "failed";
-      /** Asked only for a stage worker: whether no later run can still complete the task. */
-      readonly workerSettled: Effect.Effect<boolean>;
+      readonly settledRunId?: RunId | undefined;
     }) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly getRemediationStatus: (
       executionId: string,
@@ -2359,6 +2354,7 @@ const make = Effect.gen(function* () {
     ProjectHubEventFeeders.ProjectHubEventFeeders,
   );
   const workflowEngineOpt = yield* Effect.serviceOption(WorkflowEngine.WorkflowEngine);
+  const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const sha256 = yield* makeSha256Hasher;
   const nextUuid = yield* makeUuidGenerator;
@@ -2625,16 +2621,19 @@ const make = Effect.gen(function* () {
     function* (projectId: ProjectId | undefined) {
       if (Option.isNone(workflowEngineOpt)) return;
       const engine = workflowEngineOpt.value;
+      type ActiveExecutionRow = DevOpsExecutionRow & { readonly trigger_json: string | null };
       const rows = yield* withHubSql(
-        projectId === undefined
-          ? db.sql<DevOpsExecutionRow>`
-              SELECT * FROM project_hub_devops_executions WHERE status = 'active'
-            `
-          : db.sql<DevOpsExecutionRow>`
-              SELECT * FROM project_hub_devops_executions
-              WHERE status = 'active' AND project_id = ${projectId}
-            `,
-      ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DevOpsExecutionRow>));
+        db.sql<ActiveExecutionRow>`
+          SELECT e.*, i.metadata_json AS trigger_json
+          FROM project_hub_devops_executions e
+          LEFT JOIN project_hub_workflow_idempotency i
+            ON i.project_id = e.project_id
+            AND i.operation = ${DEVOPS_TRIGGER_OPERATION}
+            AND i.idempotency_key = e.loop_key
+          WHERE e.status = 'active'
+            AND (${projectId ?? null} IS NULL OR e.project_id = ${projectId ?? null})
+        `,
+      ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ActiveExecutionRow>));
       for (const row of rows) {
         const parsed =
           row.trigger_json === null ? null : parseJsonObjectCandidate(row.trigger_json);
@@ -2659,6 +2658,38 @@ const make = Effect.gen(function* () {
       }
     },
   );
+
+  // Startup: a worker that settled while the server was down never delivers its terminal event.
+  const reconcileActiveStageWorkers = Effect.fn(
+    "ProjectHubDevOpsLoops.reconcileActiveStageWorkers",
+  )(function* (projectId: ProjectId | undefined) {
+    const rows = yield* withHubSql(
+      db.sql<{
+        readonly project_id: string;
+        readonly idempotency_key: string;
+        readonly entity_id: string;
+      }>`
+        SELECT i.project_id, i.idempotency_key, i.entity_id
+        FROM project_hub_workflow_idempotency i
+        JOIN project_hub_devops_executions e
+          ON e.project_id = i.project_id
+          AND substr(i.idempotency_key, 1, length(e.loop_key) + 1) = e.loop_key || ':'
+        WHERE i.operation = 'devops_dispatch_stage'
+          AND e.status = 'active'
+          AND json_extract(i.metadata_json, '$.mode') = 'worker_thread'
+          AND (${projectId ?? null} IS NULL OR i.project_id = ${projectId ?? null})
+      `,
+    ).pipe(Effect.orElseSucceed(() => []));
+    for (const row of rows) {
+      yield* settleStageWorker({
+        board,
+        store: projectionStoreOpt,
+        projectId: ProjectId.make(row.project_id),
+        taskId: stageTaskIdFromIdempotencyKey(row.idempotency_key),
+        threadId: ThreadId.make(row.entity_id),
+      }).pipe(Effect.ignore);
+    }
+  });
 
   const triggerFailureRemediation: ProjectHubDevOpsLoops["Service"]["triggerFailureRemediation"] =
     Effect.fn("ProjectHubDevOpsLoops.triggerFailureRemediation")(function* (input) {
@@ -2765,30 +2796,42 @@ const make = Effect.gen(function* () {
           }
 
           const createdAt = yield* nowIso;
+          // The trigger lands first so a reservation always has what restart needs to resume it.
           yield* withHubSql(
-            db.sql`
-              INSERT INTO project_hub_devops_executions (
-                project_id,
-                loop_key,
-                dedupe_key,
-                execution_id,
-                status,
-                trigger_json,
-                created_at,
-                updated_at,
-                completed_at
-              ) VALUES (
-                ${input.projectId},
-                ${loopKey},
-                ${trigger.dedupeKey},
-                ${executionId},
-                'active',
-                ${encodeJson(trigger)},
-                ${createdAt},
-                ${createdAt},
-                NULL
-              )
-            `,
+            db.sql.withTransaction(
+              db.sql`
+                INSERT OR REPLACE INTO project_hub_workflow_idempotency (
+                  project_id, operation, idempotency_key, entity_id, metadata_json, created_at
+                ) VALUES (
+                  ${input.projectId}, ${DEVOPS_TRIGGER_OPERATION}, ${loopKey}, ${executionId},
+                  ${encodeJson(trigger)}, ${createdAt}
+                )
+              `.pipe(
+                Effect.andThen(
+                  db.sql`
+                    INSERT INTO project_hub_devops_executions (
+                      project_id,
+                      loop_key,
+                      dedupe_key,
+                      execution_id,
+                      status,
+                      created_at,
+                      updated_at,
+                      completed_at
+                    ) VALUES (
+                      ${input.projectId},
+                      ${loopKey},
+                      ${trigger.dedupeKey},
+                      ${executionId},
+                      'active',
+                      ${createdAt},
+                      ${createdAt},
+                      NULL
+                    )
+                  `,
+                ),
+              ),
+            ),
           ).pipe(
             Effect.mapError(
               (cause) =>
@@ -2952,15 +2995,19 @@ const make = Effect.gen(function* () {
         ? 0
         : yield* eventFeedersOpt.value.drainPendingDevOpsIntake(projectId);
       yield* reconcileActiveExecutions(projectId);
+      yield* reconcileActiveStageWorkers(projectId);
       return drained;
     });
 
   const reconcileStageWorkerOutcome: ProjectHubDevOpsLoops["Service"]["reconcileStageWorkerOutcome"] =
     Effect.fn("ProjectHubDevOpsLoops.reconcileStageWorkerOutcome")(function* (input) {
       const rows = yield* withHubSql(
-        db.sql<{ readonly task_id: string }>`
-          SELECT task_id FROM project_hub_devops_stage_workers
-          WHERE thread_id = ${input.threadId} AND project_id = ${input.projectId}
+        db.sql<{ readonly idempotency_key: string }>`
+          SELECT idempotency_key FROM project_hub_workflow_idempotency
+          WHERE project_id = ${input.projectId}
+            AND operation = 'devops_dispatch_stage'
+            AND entity_id = ${input.threadId}
+          LIMIT 1
         `,
       ).pipe(
         Effect.mapError(
@@ -2968,16 +3015,15 @@ const make = Effect.gen(function* () {
             new ProjectHubStorageError({ operation: "devopsLoops.lookupStageWorker", cause }),
         ),
       );
-      const taskId = rows[0]?.task_id;
-      if (taskId === undefined || !(yield* input.workerSettled)) return false;
-      return yield* withHubSql(
-        failStageTaskIfOpen(
-          board,
-          input.projectId,
-          taskId,
-          `Stage worker thread run ${input.runStatus} without completing this task.`,
-        ),
-      );
+      if (rows[0] === undefined) return false;
+      return yield* settleStageWorker({
+        board,
+        store: projectionStoreOpt,
+        projectId: input.projectId,
+        taskId: stageTaskIdFromIdempotencyKey(rows[0].idempotency_key),
+        threadId: input.threadId,
+        settledRunId: input.settledRunId,
+      });
     });
 
   const getRemediationStatus: ProjectHubDevOpsLoops["Service"]["getRemediationStatus"] = Effect.fn(
