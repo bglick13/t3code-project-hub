@@ -642,6 +642,51 @@ export function createEnvironmentThreadShellAtoms(input: {
     }).pipe(Atom.withLabel(`environment-thread-shells-for-projects:${key}`));
   });
 
+  const threadTitlesEqual = (
+    previous: ReadonlyMap<ThreadId, string>,
+    next: ReadonlyMap<ThreadId, string>,
+  ): boolean => {
+    if (previous.size !== next.size) {
+      return false;
+    }
+    for (const [threadId, title] of next) {
+      if (previous.get(threadId) !== title) {
+        return false;
+      }
+    }
+    return true;
+  };
+
+  const threadTitlesForProjectRefsAtomFamily = Atom.family((key: string) => {
+    const projectRefs = parseProjectRefCollectionKey(key);
+    let previous: ReadonlyMap<ThreadId, string> = new Map();
+    return Atom.make((get) => {
+      const next = new Map<ThreadId, string>();
+      for (const projectRef of projectRefs) {
+        const refs =
+          get(environmentThreadRefsByProjectAtom(projectRef.environmentId)).get(
+            projectRef.projectId,
+          ) ?? EMPTY_SCOPED_THREAD_REFS;
+        if (refs.length === 0) continue;
+        const threads = get(environmentThreadIndexAtom(projectRef.environmentId));
+        for (const ref of refs) {
+          if (next.has(ref.threadId)) {
+            continue;
+          }
+          const title = threads.get(ref.threadId)?.title.trim();
+          if (title) {
+            next.set(ref.threadId, title);
+          }
+        }
+      }
+      if (threadTitlesEqual(previous, next)) {
+        return previous;
+      }
+      previous = next;
+      return previous;
+    }).pipe(Atom.withLabel(`environment-thread-titles-for-projects:${key}`));
+  });
+
   let previousThreadRefs: ReadonlyArray<ScopedThreadRef> = [];
   const threadRefsAtom = Atom.make((get) => {
     const refs: ScopedThreadRef[] = [];
@@ -807,6 +852,8 @@ export function createEnvironmentThreadShellAtoms(input: {
     pendingSubagentRequestsAtom,
     threadShellsForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
       threadShellsForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
+    threadTitlesForProjectRefsAtom: (refs: ReadonlyArray<ScopedProjectRef>) =>
+      threadTitlesForProjectRefsAtomFamily(projectRefCollectionKey(refs)),
     threadShellAtom: (ref: ScopedThreadRef) => threadShellAtomFamily(threadKey(ref)),
     quietThreadShellAtom: (ref: ScopedThreadRef) => quietThreadShellAtomFamily(threadKey(ref)),
     childThreadInputsAtom: (ref: ScopedThreadRef) => childThreadInputsAtomFamily(threadKey(ref)),

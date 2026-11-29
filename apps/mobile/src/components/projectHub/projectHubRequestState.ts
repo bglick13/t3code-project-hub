@@ -1,4 +1,10 @@
+import {
+  mergeScopedBoardPosts,
+  PROJECT_HUB_BOARD_HISTORY_LIMIT,
+} from "@t3tools/client-runtime/project-hub-board-search";
 import type { ProjectBoardPost } from "@t3tools/contracts";
+
+export { PROJECT_HUB_BOARD_HISTORY_LIMIT };
 
 /**
  * Determines whether tapping an artifact version chip should trigger a fresh read RPC.
@@ -94,8 +100,6 @@ export function reduceMemorySearchClear<THit>(): MemorySearchState<THit> {
     error: null,
   };
 }
-
-export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
 
 export type BoardHighlightScrollAction =
   | { readonly action: "reset" }
@@ -294,36 +298,7 @@ export function resolveScopedBoardPosts(input: {
   readonly channelId: string | null;
   readonly taskId: string | null;
 }): ReadonlyArray<ProjectBoardPost> {
-  const matchesScope = (post: ProjectBoardPost) => {
-    if (input.taskId !== null) return post.taskId === input.taskId;
-    if (input.channelId !== null) return post.channelId === input.channelId;
-    return true;
-  };
-
-  const pinned =
-    input.pinnedPost !== undefined && input.pinnedPost !== null && matchesScope(input.pinnedPost)
-      ? input.pinnedPost
-      : null;
-
-  if (input.scopedPosts === null && pinned === null) {
-    return input.snapshotPosts.filter(matchesScope);
-  }
-
-  const byId = new Map<string, ProjectBoardPost>();
-  if (input.scopedPosts !== null) {
-    for (const post of input.scopedPosts) {
-      if (matchesScope(post)) byId.set(post.id, post);
-    }
-  }
-  for (const post of input.snapshotPosts) {
-    if (matchesScope(post) && !byId.has(post.id)) {
-      byId.set(post.id, post);
-    }
-  }
-  if (pinned !== null && !byId.has(pinned.id)) {
-    byId.set(pinned.id, pinned);
-  }
-  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+  return mergeScopedBoardPosts(input);
 }
 
 /**

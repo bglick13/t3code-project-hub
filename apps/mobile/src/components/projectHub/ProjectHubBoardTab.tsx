@@ -19,7 +19,7 @@ import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
-import { useThreadShellsForProjectRefs } from "../../state/entities";
+import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -118,7 +118,9 @@ export function ProjectHubBoardTab(props: {
     readonly highlightNonce: number;
   } | null>(null);
 
-  const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
+  const workerThreadTitles = useThreadTitlesForProjectRefs([
+    scopeProjectRef(environmentId, projectId),
+  ]);
 
   const canOperateTasks = useAtomValue(
     serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
@@ -159,12 +161,6 @@ export function ProjectHubBoardTab(props: {
     taskById.set(task.id, task);
   }
   const channelById = new Map(snapshot.channels.map((channel) => [channel.id, channel]));
-  const workerThreadTitles = new Map<string, string>();
-  for (const thread of projectThreads) {
-    if (thread.title.trim().length > 0) {
-      workerThreadTitles.set(thread.id, thread.title);
-    }
-  }
 
   const channelTasks =
     activeChannel === null

@@ -212,3 +212,46 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
     matchedPostCount: posts.length,
   };
 }
+
+export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
+
+export function mergeScopedBoardPosts(input: {
+  readonly snapshotPosts: ReadonlyArray<ProjectBoardPost>;
+  readonly scopedPosts: ReadonlyArray<ProjectBoardPost> | null;
+  readonly pinnedPost?: ProjectBoardPost | null;
+  readonly channelId: string | null;
+  readonly taskId: string | null;
+}): ReadonlyArray<ProjectBoardPost> {
+  const matchesScope = (post: ProjectBoardPost) => {
+    if (input.taskId !== null) return post.taskId === input.taskId;
+    if (input.channelId !== null) return post.channelId === input.channelId;
+    return true;
+  };
+
+  const pinned =
+    input.pinnedPost !== undefined && input.pinnedPost !== null && matchesScope(input.pinnedPost)
+      ? input.pinnedPost
+      : null;
+
+  if (input.scopedPosts === null && pinned === null) {
+    return input.snapshotPosts.filter(matchesScope);
+  }
+
+  const byId = new Map<string, ProjectBoardPost>();
+  if (input.scopedPosts !== null) {
+    for (const post of input.scopedPosts) {
+      if (matchesScope(post)) {
+        byId.set(post.id, post);
+      }
+    }
+  }
+  for (const post of input.snapshotPosts) {
+    if (matchesScope(post) && !byId.has(post.id)) {
+      byId.set(post.id, post);
+    }
+  }
+  if (pinned !== null && !byId.has(pinned.id)) {
+    byId.set(pinned.id, pinned);
+  }
+  return [...byId.values()].sort((a, b) => b.createdAt.localeCompare(a.createdAt));
+}

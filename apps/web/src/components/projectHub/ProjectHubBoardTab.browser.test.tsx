@@ -9,6 +9,46 @@ const ENV_ID = EnvironmentId.make("env-board");
 const PROJECT_ID = ProjectId.make("proj-board");
 const THREAD_ID = ThreadId.make("worker-thread-42");
 
+const mockScopedBoardListPosts = vi.fn<
+  (input: {
+    readonly projectId: string;
+    readonly channelId?: string;
+    readonly taskId?: string;
+    readonly limit?: number;
+  }) => Promise<{ readonly posts: ProjectHubSnapshot["recentPosts"] }>
+>(async () => ({ posts: [] }));
+
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    runAtomCommand: (async (
+      registry: unknown,
+      command: unknown,
+      payload: unknown,
+      options: unknown,
+    ) => {
+      if (
+        payload !== null &&
+        typeof payload === "object" &&
+        "input" in payload &&
+        typeof (payload as { input?: { limit?: number } }).input?.limit === "number"
+      ) {
+        const value = await mockScopedBoardListPosts(
+          (payload as { input: Parameters<typeof mockScopedBoardListPosts>[0] }).input,
+        );
+        return { _tag: "Success" as const, value };
+      }
+      return actual.runAtomCommand(
+        registry as never,
+        command as never,
+        payload as never,
+        options as never,
+      );
+    }) as typeof actual.runAtomCommand,
+  };
+});
+
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
@@ -52,19 +92,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
         } as never)
       : null,
   readThreadShell: () => null,
-  useThreadShellsForProjectRefs: () => [
-    {
-      environmentId: ENV_ID,
-      id: THREAD_ID,
-      title: "Fix markdown worker",
-      projectId: PROJECT_ID,
-      lineage: {
-        rootThreadId: THREAD_ID,
-        parentThreadId: null,
-        relationshipToParent: null,
-      },
-    } as never,
-  ],
+  useThreadTitlesForProjectRefs: () => new Map([[THREAD_ID, "Fix markdown worker"]]),
   useThreadRefs: () => [],
   useProject: () => null,
 }));
@@ -558,4 +586,122 @@ it("filters tasks and posts live, supports / and Escape shortcuts, label pills, 
   expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
   expect(screen.container.querySelector('[data-board-task-id="task-24"]')).not.toBeNull();
   expect(screen.container.textContent).toContain("All (2)");
+});
+
+it("yields / to open dialogs, ignores Escape during IME composition, bounds many labels, and searches scoped channel history", async () => {
+  await page.viewport(420, 640);
+  const base = makeSearchSnapshot();
+  const manyLabels = Array.from({ length: 30 }, (_, index) => `label-${index + 1}`);
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    tasks: [
+      {
+        ...base.tasks[0]!,
+        labels: manyLabels,
+      },
+      ...base.tasks.slice(1),
+    ],
+  };
+
+  mockScopedBoardListPosts.mockReset();
+  mockScopedBoardListPosts.mockResolvedValue({
+    posts: [
+      {
+        id: "post-archived-channel",
+        projectId: PROJECT_ID,
+        channelId: "chan-general",
+        taskId: null,
+        authorKind: "coordinator",
+        authorThreadId: null,
+        authorLabel: "Archive Bot",
+        kind: "decision",
+        body: "ArchivedDecisionToken991 from older channel history.",
+        artifactIds: [],
+        mentions: [],
+        createdAt: "2026-11-20T10:00:00.000Z",
+      },
+    ],
+  });
+
+  const container = document.createElement("div");
+  container.className = "flex h-[600px] w-[390px] flex-col overflow-hidden";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+    { container },
+  );
+
+  const searchInput = screen.getByRole("searchbox", { name: "Search board tasks and posts" });
+
+  // 1. Bounded label picker never crowds out task/post panes even with 30 labels on a narrow viewport.
+  const labelBar = screen.container.querySelector<HTMLElement>("[data-board-label-filter-bar]");
+  expect(labelBar).not.toBeNull();
+  expect(labelBar!.getBoundingClientRect().height).toBeLessThanOrEqual(72);
+  expect(
+    screen.container
+      .querySelector<HTMLElement>('[data-board-task-id="task-23"]')!
+      .getBoundingClientRect().height,
+  ).toBeGreaterThan(0);
+
+  // 2. Pressing '/' while a non-editable control inside an open dialog is focused does NOT steal focus.
+  const dialog = document.createElement("div");
+  dialog.setAttribute("role", "dialog");
+  dialog.setAttribute("aria-modal", "true");
+  const backButton = document.createElement("button");
+  backButton.type = "button";
+  backButton.textContent = "Back";
+  dialog.appendChild(backButton);
+  document.body.appendChild(dialog);
+  try {
+    backButton.focus();
+    const slashEvent = new KeyboardEvent("keydown", {
+      key: "/",
+      bubbles: true,
+      cancelable: true,
+    });
+    backButton.dispatchEvent(slashEvent);
+    expect(slashEvent.defaultPrevented).toBe(false);
+    expect(document.activeElement).toBe(backButton);
+    await expect.element(searchInput).not.toHaveFocus();
+  } finally {
+    dialog.remove();
+  }
+
+  // 3. Pressing Escape during IME composition keeps the search query and focus intact.
+  await userEvent.click(searchInput);
+  await userEvent.type(searchInput, "archive");
+  const searchInputEl = screen.container.querySelector<HTMLInputElement>('input[type="search"]')!;
+  const imeEscape = new KeyboardEvent("keydown", {
+    key: "Escape",
+    bubbles: true,
+    cancelable: true,
+    isComposing: true,
+  });
+  searchInputEl.dispatchEvent(imeEscape);
+  await expect.element(searchInput).toHaveValue("archive");
+  await expect.element(searchInput).toHaveFocus();
+
+  // 4. Selecting #general fetches scoped channel history (limit 500) so older posts outside the global 100 are searchable.
+  await userEvent.click(screen.getByRole("button", { name: "general" }));
+  await vi.waitFor(() => {
+    expect(mockScopedBoardListPosts).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      channelId: "chan-general",
+      limit: 500,
+    });
+    expect(
+      screen.container.querySelector('[data-board-post-id="post-archived-channel"]'),
+    ).not.toBeNull();
+  });
+
+  await userEvent.clear(searchInput);
+  await userEvent.type(searchInput, "ArchivedDecisionToken991");
+  expect(
+    screen.container.querySelector('[data-board-post-id="post-archived-channel"]'),
+  ).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-post-id="post-23"]')).toBeNull();
 });

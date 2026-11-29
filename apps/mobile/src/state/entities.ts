@@ -201,10 +201,10 @@ export function useThreadShells(): ReadonlyArray<EnvironmentThreadShell> {
   return useAtomValue(environmentThreadShells.threadShellsAtom);
 }
 
-export function useThreadShellsForProjectRefs(
+export function useThreadTitlesForProjectRefs(
   refs: ReadonlyArray<ScopedProjectRef>,
-): ReadonlyArray<EnvironmentThreadShell> {
-  return useAtomValue(environmentThreadShells.threadShellsForProjectRefsAtom(refs));
+): ReadonlyMap<ThreadId, string> {
+  return useAtomValue(environmentThreadShells.threadTitlesForProjectRefsAtom(refs));
 }
 
 /** Thread shells minus those the tag filter hides, for lists that show threads to the user. */
