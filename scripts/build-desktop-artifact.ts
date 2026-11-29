@@ -1264,6 +1264,17 @@ function normalizePasskeyRpDomain(value: string): string {
   return parsed.hostname;
 }
 
+/**
+ * Official signed macOS builds always carry passkey entitlements. A personal overlay build signs
+ * without them unless it brings its own profile: clerk.t3.codes only trusts the official Team ID.
+ */
+export function wantsMacPasskeySigning(env: Readonly<Record<string, string | undefined>>): boolean {
+  return (
+    resolvePersonalDesktopBuildOverlay(env) === undefined ||
+    (env.T3CODE_MACOS_PROVISIONING_PROFILE?.trim() ?? "") !== ""
+  );
+}
+
 export function resolveMacPasskeySigningConfiguration(
   env: Readonly<Record<string, string | undefined>>,
 ): MacPasskeySigningConfiguration {
@@ -3929,10 +3940,12 @@ const buildDesktopArtifactUnlocked = Effect.fn("buildDesktopArtifactUnlocked")(f
   const stageProdResourcesDir = path.join(stageAppDir, "apps/desktop/prod-resources");
   yield* fs.copy(stageResourcesDir, stageProdResourcesDir);
 
+  const signingRepoEnv =
+    options.platform === "mac" && options.signed ? loadRepoEnv({ repoRoot }) : undefined;
   const configuredMacPasskeySigning =
-    options.platform === "mac" && options.signed
+    signingRepoEnv && wantsMacPasskeySigning(signingRepoEnv)
       ? yield* Effect.try({
-          try: () => resolveMacPasskeySigningConfiguration(loadRepoEnv({ repoRoot })),
+          try: () => resolveMacPasskeySigningConfiguration(signingRepoEnv),
           catch: MacPasskeySigningConfigurationResolutionError.fromCause,
         })
       : undefined;

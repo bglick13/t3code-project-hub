@@ -1,0 +1,761 @@
+name: Hub Release
+
+# Fork-only release train for B3 Project Hub (bglick13/t3code-project-hub).
+# Upstream's release.yml and release-desktop.yml stay untouched and disabled on
+# the fork; this mirrors their build steps on GitHub-hosted runners. Every build
+# job brands its own checkout with scripts/projectHub/brand-overlay.ts.
+#
+#   nightly  scheduled, builds feat/project-hub HEAD when it is new and not red
+#   stable   a pushed tag v<upstream>-hub.<N>, e.g. v0.1.13-hub.1
+#   dispatch dry run by default: builds and signs everything, publishes nothing
+#
+# Signing secrets live behind the hub-release environment, which admits only
+# trunk and release tags. No pull_request trigger exists, so PR code never runs here.
+
+on:
+  push:
+    tags:
+      - "v*-hub.*"
+      - "!v*-nightly.*"
+  schedule:
+    - cron: "23 8 * * *"
+  workflow_dispatch:
+    inputs:
+      channel:
+        description: Release channel to build
+        type: choice
+        default: nightly
+        options:
+          - nightly
+          - stable
+      publish:
+        description: Publish (GitHub Release + TestFlight upload). Off = dry run.
+        type: boolean
+        default: false
+      targets:
+        description: Build subset (dry runs only)
+        type: choice
+        default: all
+        options:
+          - all
+          - desktop
+          - ios
+          - linux
+
+concurrency:
+  # Dry runs never queue behind (or block) a publishing run.
+  group: hub-release-${{ github.event_name == 'workflow_dispatch' && !inputs.publish && github.run_id || (github.ref_type == 'tag' && 'stable' || 'nightly') }}
+  cancel-in-progress: false
+
+permissions:
+  contents: read
+
+env:
+  TRUNK: feat/project-hub
+  IOS_BUNDLE_ID: com.bglick13.projecthub
+  APPLE_TEAM_ID: 666Z5VANX6
+
+jobs:
+  plan:
+    name: Plan
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
+      statuses: read
+    outputs:
+      run: ${{ steps.plan.outputs.run }}
+      ref: ${{ steps.plan.outputs.ref }}
+      channel: ${{ steps.plan.outputs.channel }}
+      version: ${{ steps.plan.outputs.version }}
+      tag: ${{ steps.plan.outputs.tag }}
+      publish: ${{ steps.plan.outputs.publish }}
+      desktop: ${{ steps.plan.outputs.desktop }}
+      ios: ${{ steps.plan.outputs.ios }}
+      linux: ${{ steps.plan.outputs.linux }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          # Scheduled runs start on the default branch; nightlies always build trunk.
+          ref: ${{ github.event_name == 'schedule' && env.TRUNK || github.sha }}
+          fetch-depth: 0
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - id: plan
+        name: Resolve channel, version and gate
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          DISPATCH_CHANNEL: ${{ inputs.channel }}
+          DISPATCH_PUBLISH: ${{ inputs.publish }}
+          DISPATCH_TARGETS: ${{ inputs.targets }}
+        run: |
+          set -euo pipefail
+          sha="$(git rev-parse HEAD)"
+          base="$(node -p 'require("./apps/desktop/package.json").version')"
+          git fetch --no-tags origin "+refs/heads/$TRUNK:refs/remotes/origin/$TRUNK"
+          targets=all
+          run=true
+
+          case "$GITHUB_EVENT_NAME" in
+            push)
+              channel=stable
+              publish=true
+              tag="$GITHUB_REF_NAME"
+              if [[ ! "$tag" =~ ^v([0-9]+\.[0-9]+\.[0-9]+)-hub\.([1-9][0-9]*)$ ]]; then
+                echo "::error::Stable tags look like v<upstream>-hub.<N> (v${base}-hub.1), got $tag."
+                exit 1
+              fi
+              if [[ "${BASH_REMATCH[1]}" != "$base" ]]; then
+                echo "::error::$tag names upstream ${BASH_REMATCH[1]}, but this commit is upstream $base."
+                exit 1
+              fi
+              ;;
+            schedule)
+              channel=nightly
+              publish=true
+              ;;
+            workflow_dispatch)
+              channel="$DISPATCH_CHANNEL"
+              publish="$DISPATCH_PUBLISH"
+              if [[ "$publish" == "true" ]]; then
+                if [[ "$channel" == "stable" ]]; then
+                  echo "::error::Stable releases publish only from a pushed v<upstream>-hub.<N> tag."
+                  exit 1
+                fi
+                if [[ "$GITHUB_REF" != "refs/heads/$TRUNK" ]]; then
+                  echo "::error::A published nightly must be dispatched from $TRUNK."
+                  exit 1
+                fi
+              else
+                targets="$DISPATCH_TARGETS"
+              fi
+              ;;
+            *)
+              echo "::error::Unexpected event $GITHUB_EVENT_NAME."
+              exit 1
+              ;;
+          esac
+
+          if [[ "$publish" == "true" ]] && ! git merge-base --is-ancestor "$sha" "origin/$TRUNK"; then
+            echo "::error::$sha is not on $TRUNK; only trunk commits are released."
+            exit 1
+          fi
+
+          # N for a stable is in its tag; a nightly previews the next stable N.
+          if [[ "$channel" == "stable" && "$GITHUB_EVENT_NAME" == "push" ]]; then
+            version="${tag#v}"
+          else
+            escaped="${base//./\\.}"
+            last="$(git tag -l "v${base}-hub.*" | sed -nE "s/^v${escaped}-hub\.([0-9]+)$/\1/p" | sort -n | tail -n 1)"
+            next=$(( ${last:-0} + 1 ))
+            if [[ "$channel" == "stable" ]]; then
+              version="${base}-hub.${next}"
+            else
+              # build-desktop-artifact.ts selects the nightly update channel from this suffix.
+              version="${base}-hub.${next}-nightly.$(date -u +%Y%m%d).${GITHUB_RUN_NUMBER}"
+            fi
+            tag="v$version"
+          fi
+
+          if [[ "$GITHUB_EVENT_NAME" == "schedule" ]]; then
+            last_nightly="$(git tag -l 'v*-hub.*-nightly.*' --sort=-creatordate | head -n 1)"
+            if [[ -n "$last_nightly" && "$(git rev-list -n 1 "$last_nightly")" == "$sha" ]]; then
+              echo "::notice::$TRUNK is still at $sha, which $last_nightly already shipped."
+              run=false
+            fi
+            # Green = no other workflow's latest run on this commit failed or is
+            # still running, and no failing commit status.
+            if [[ "$run" == "true" ]]; then
+              not_green="$(gh api "repos/$GITHUB_REPOSITORY/actions/runs?head_sha=$sha&per_page=100" --jq '
+                [.workflow_runs[] | select(.path != ".github/workflows/hub-release.yml")]
+                | group_by(.workflow_id) | map(max_by(.id))
+                | map(select(.status != "completed" or (.conclusion | IN("success", "skipped", "neutral") | not)))
+                | map("\(.name): \(.status)/\(.conclusion)") | join(", ")')"
+              state="$(gh api "repos/$GITHUB_REPOSITORY/commits/$sha/status" --jq '.state')"
+              if [[ -n "$not_green" || "$state" == "failure" || "$state" == "error" ]]; then
+                echo "::notice::Skipping the nightly: $sha is not green (${not_green:-status $state})."
+                run=false
+              fi
+            fi
+          fi
+
+          want() { [[ "$targets" == all || "$targets" == "$1" ]] && echo true || echo false; }
+          {
+            echo "run=$run"
+            echo "ref=$sha"
+            echo "channel=$channel"
+            echo "version=$version"
+            echo "tag=$tag"
+            echo "publish=$publish"
+            echo "desktop=$(want desktop)"
+            echo "ios=$(want ios)"
+            echo "linux=$(want linux)"
+          } | tee -a "$GITHUB_OUTPUT"
+          {
+            echo "### $channel $version"
+            echo "- commit: \`$sha\`"
+            echo "- publish: \`$publish\`, targets: \`$targets\`, run: \`$run\`"
+          } >> "$GITHUB_STEP_SUMMARY"
+
+  # The server bundle, web client and Electron main, built once per flavor from
+  # the branded tree and shared with every packaging job (as upstream's build_bundle).
+  bundle:
+    name: Bundle (${{ matrix.flavor }})
+    needs: [plan]
+    if: needs.plan.outputs.run == 'true'
+    runs-on: ubuntu-24.04
+    timeout-minutes: 40
+    strategy:
+      fail-fast: true
+      matrix:
+        flavor: [personal, public]
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Apply brand overlay
+        run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
+
+      # The overlaid text is the same for both flavors, so only one pays for the typecheck.
+      - name: Verify brand overlay
+        run: node scripts/projectHub/brand-overlay.ts verify --worktree . ${{ matrix.flavor != 'personal' && '--skip-typecheck' || '' }}
+
+      # T3 Connect stays on: the public Clerk and relay identifiers official builds bake in.
+      - name: Load T3 Connect public config
+        run: grep -E '^T3CODE_(CLERK_PUBLISHABLE_KEY|CLERK_JWT_TEMPLATE|CLERK_CLI_OAUTH_CLIENT_ID|RELAY_URL)=' .env.example >> "$GITHUB_ENV"
+
+      - name: Load brand overlay env
+        run: |
+          eval "$(node scripts/projectHub/brand-overlay.ts env --flavor "${{ matrix.flavor }}")"
+          env | grep -E '^T3CODE_(DESKTOP|MOBILE)_' >> "$GITHUB_ENV"
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "${{ needs.plan.outputs.version }}"
+
+      - name: Build JS bundle
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: vp run build:desktop:bundle
+
+      - name: Stage web asset manifest
+        run: |
+          manifest=apps/server/dist/client/.vite/manifest.json
+          if [[ -f "$manifest" ]]; then
+            cp "$manifest" apps/server/dist/client/vite-manifest.release.json
+          fi
+
+      - name: Upload JS bundle
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: js-bundle-${{ matrix.flavor }}
+          path: |
+            apps/server/dist
+            apps/desktop/dist-electron
+          if-no-files-found: error
+          retention-days: 1
+
+  desktop_mac:
+    name: macOS DMG (${{ matrix.flavor }})
+    needs: [plan, bundle]
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.desktop == 'true'
+    runs-on: macos-26
+    timeout-minutes: 60
+    environment: hub-release
+    strategy:
+      fail-fast: false
+      matrix:
+        flavor: [personal, public]
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Apply brand overlay
+        run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
+
+      - name: Load T3 Connect public config
+        run: grep -E '^T3CODE_(CLERK_PUBLISHABLE_KEY|CLERK_JWT_TEMPLATE|CLERK_CLI_OAUTH_CLIENT_ID|RELAY_URL)=' .env.example >> "$GITHUB_ENV"
+
+      # Personal builds follow this repository's releases; public builds stay
+      # feedless until #43 decides their distribution.
+      - name: Load brand overlay env
+        run: |
+          eval "$(node scripts/projectHub/brand-overlay.ts env --flavor "${{ matrix.flavor }}")"
+          if [[ "${{ matrix.flavor }}" == "personal" ]]; then
+            export T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=0
+            export T3CODE_DESKTOP_UPDATE_REPOSITORY="$GITHUB_REPOSITORY"
+          fi
+          env | grep -E '^T3CODE_(DESKTOP|MOBILE)_' | tee -a "$GITHUB_ENV"
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/aarch64-apple-darwin/release/t3-resource-monitor
+          key: resource-monitor-aarch64-apple-darwin-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: aarch64-apple-darwin
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target aarch64-apple-darwin
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: js-bundle-${{ matrix.flavor }}
+          path: apps
+
+      - name: Restore web asset manifest
+        run: |
+          client=apps/server/dist/client
+          if [[ -f "$client/vite-manifest.release.json" ]]; then
+            mkdir -p "$client/.vite"
+            mv "$client/vite-manifest.release.json" "$client/.vite/manifest.json"
+          fi
+
+      - name: Build desktop artifact
+        env:
+          T3CODE_DESKTOP_REUSE_RESOURCE_MONITOR: true
+          CSC_LINK: ${{ secrets.CSC_LINK }}
+          CSC_KEY_PASSWORD: ${{ secrets.CSC_KEY_PASSWORD }}
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+        run: |
+          set -euo pipefail
+          args=(--platform mac --target dmg --arch arm64 --build-version "$VERSION" --skip-build --verbose)
+          if [[ -n "$CSC_LINK" && -n "$CSC_KEY_PASSWORD" && -n "$APPLE_API_KEY" && -n "$APPLE_API_KEY_ID" && -n "$APPLE_API_ISSUER" ]]; then
+            key_dir="$(mktemp -d "$RUNNER_TEMP/notary.XXXXXXXX")"
+            trap 'rm -rf "$key_dir"' EXIT
+            (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8")
+            export APPLE_API_KEY="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+            args+=(--signed)
+            echo "macOS signing and notarization enabled."
+          elif [[ "$PUBLISH" == "true" ]]; then
+            echo "::error::Publishing needs CSC_LINK, CSC_KEY_PASSWORD, APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER."
+            exit 1
+          else
+            echo "::warning::Signing secrets are missing; this dry run builds an unsigned DMG."
+          fi
+          vp run dist:desktop:artifact "${args[@]}"
+
+      - name: Verify signature and notarization
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/verify-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls release/*.dmg)"
+          trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
+          app="$(ls -d "$mount"/*.app)"
+          /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist"
+          if codesign -dv "$app" 2>&1 | grep -q "Authority=Developer ID Application"; then
+            codesign --verify --deep --strict --verbose=2 "$app"
+            xcrun stapler validate "$app"
+            spctl --assess --type execute --verbose=4 "$app"
+            echo "- ${{ matrix.flavor }}: Developer ID signed, notarized and stapled" >> "$GITHUB_STEP_SUMMARY"
+          elif [[ "${{ needs.plan.outputs.publish }}" == "true" ]]; then
+            echo "::error::The DMG's app is not Developer ID signed."
+            exit 1
+          else
+            echo "- ${{ matrix.flavor }}: unsigned" >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+      # Opens the packaged app against a seeded database and opens a thread.
+      - name: Launch check
+        run: |
+          set -euo pipefail
+          mount="$RUNNER_TEMP/desktop-launch-dmg"
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$(ls "$GITHUB_WORKSPACE"/release/*.dmg)"
+          trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
+          app=$(ls -d "$mount"/*.app)
+          executable=$(/usr/libexec/PlistBuddy -c "Print :CFBundleExecutable" "$app/Contents/Info.plist")
+          node scripts/smoke-desktop-app.ts --artifacts-dir "$RUNNER_TEMP/desktop-launch-check" --executable "$app/Contents/MacOS/$executable"
+
+      - name: Upload launch check output
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-launch-check-${{ matrix.flavor }}
+          path: ${{ runner.temp }}/desktop-launch-check
+          if-no-files-found: ignore
+
+      - name: Collect release assets
+        run: |
+          set -euo pipefail
+          shopt -s nullglob extglob
+          mkdir -p release-publish
+          # builder-debug.yml is electron-builder's config dump, not a feed.
+          for file in release/*.dmg release/*.zip release/*.blockmap release/!(builder-debug).yml; do
+            cp "$file" release-publish/
+          done
+          ls -la release-publish
+          if [[ "${{ matrix.flavor }}" == "personal" ]] && ! ls release-publish/*-mac.yml >/dev/null 2>&1; then
+            echo "::error::The personal build produced no electron-updater manifest."
+            exit 1
+          fi
+
+      - name: Upload desktop artifacts
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: desktop-mac-arm64-${{ matrix.flavor }}
+          path: release-publish/*
+          if-no-files-found: error
+          compression-level: 0
+
+  # Cloud-managed signing: xcodebuild -allowProvisioningUpdates with the App
+  # Store Connect API key creates or reuses the distribution certificate and
+  # profiles, so no certificate or profile secret is stored here.
+  ios:
+    name: iOS TestFlight
+    needs: [plan]
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.ios == 'true'
+    runs-on: macos-26
+    timeout-minutes: 75
+    environment: hub-release
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Apply brand overlay
+        run: node scripts/projectHub/brand-overlay.ts apply --flavor personal --worktree . --in-place
+
+      # build-ios-testflight.ts refuses to run unless upstream is fetch-only and
+      # the fork remote points at this repository, as on a maintainer's Mac.
+      - name: Configure fork-safety remotes
+        run: |
+          git remote rename origin fork
+          git remote add origin https://github.com/pingdotgg/t3code.git
+          git remote set-url --push origin DISABLED
+
+      - name: Select Xcode
+        run: |
+          set -euo pipefail
+          xcodes=()
+          for candidate in /Applications/Xcode_*.app; do
+            [[ "$candidate" == *[Bb]eta* ]] || xcodes+=("$candidate")
+          done
+          printf '%s\n' "${xcodes[@]}"
+          xcode="$(printf '%s\n' "${xcodes[@]}" | sort -V | tail -n 1)"
+          sudo xcode-select -s "$xcode/Contents/Developer"
+          xcodebuild -version
+          echo "- Xcode: \`$(basename "$xcode")\`" >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Build and upload
+        env:
+          APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
+          APPLE_API_KEY_ID: ${{ secrets.APPLE_API_KEY_ID }}
+          APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
+          PUBLISH: ${{ needs.plan.outputs.publish }}
+        run: |
+          set -euo pipefail
+          if [[ -z "$APPLE_API_KEY" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER" ]]; then
+            echo "::error::iOS signing needs APPLE_API_KEY, APPLE_API_KEY_ID and APPLE_API_ISSUER."
+            exit 1
+          fi
+          eval "$(node scripts/projectHub/brand-overlay.ts env --flavor personal)"
+          key_dir="$(mktemp -d "$RUNNER_TEMP/asc.XXXXXXXX")"
+          trap 'rm -rf "$key_dir"' EXIT
+          key_path="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
+          (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
+          # The marketing version is the app's own; CFBundleVersion only has to increase.
+          marketing_version="$(sed -nE 's/^  version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "([0-9]+\.[0-9]+\.[0-9]+)",$/\1/p' apps/mobile/app.config.ts)"
+          build_number="$(date -u +%Y%m%d%H%M)"
+          echo "- iOS $marketing_version ($build_number)" >> "$GITHUB_STEP_SUMMARY"
+          args=(
+            --mode xcodebuild
+            --bundle-id "$IOS_BUNDLE_ID"
+            --team-id "$APPLE_TEAM_ID"
+            --version "$marketing_version"
+            --build-number "$build_number"
+            --output-dir "$RUNNER_TEMP/ios"
+            --asc-api-key-path "$key_path"
+            --asc-api-key-id "$APPLE_API_KEY_ID"
+            --asc-api-issuer-id "$APPLE_API_ISSUER"
+          )
+          if [[ "$PUBLISH" == "true" ]]; then
+            args+=(--upload)
+          fi
+          node scripts/projectHub/build-ios-testflight.ts "${args[@]}"
+
+      - name: Upload IPA
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-ipa
+          path: ${{ runner.temp }}/ios/export-*/*.ipa
+          if-no-files-found: ${{ needs.plan.outputs.publish == 'true' && 'ignore' || 'error' }}
+          retention-days: 14
+          compression-level: 0
+
+  # Self-contained server runtime archives, as upstream's Linux release jobs
+  # attach them: t3-<version>-linux-<arch>.tar.gz plus SHA256SUMS (#45 installs these).
+  linux_runtime:
+    name: Linux runtime (${{ matrix.arch }})
+    needs: [plan, bundle]
+    if: needs.plan.outputs.run == 'true' && needs.plan.outputs.linux == 'true'
+    runs-on: ${{ matrix.runner }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - arch: x64
+            runner: ubuntu-24.04
+            rust_target: x86_64-unknown-linux-gnu
+            resource_key: linux-x64
+          # node-pty compiles from source, so arm64 builds on arm64 hardware.
+          - arch: arm64
+            runner: ubuntu-24.04-arm
+            rust_target: aarch64-unknown-linux-gnu
+            resource_key: linux-arm64
+    env:
+      VERSION: ${{ needs.plan.outputs.version }}
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+
+      - name: Apply brand overlay
+        run: node scripts/projectHub/brand-overlay.ts apply --flavor personal --worktree . --in-place
+
+      - name: Cache resource monitor
+        id: resource_monitor_cache
+        uses: actions/cache@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+        with:
+          path: native/resource-monitor/target/${{ matrix.rust_target }}/release/t3-resource-monitor
+          key: resource-monitor-${{ matrix.rust_target }}-${{ hashFiles('.cargo/config.toml', 'native/resource-monitor/Cargo.lock', 'native/resource-monitor/Cargo.toml', 'native/resource-monitor/build.rs', 'native/resource-monitor/src/**') }}
+
+      - name: Setup Rust
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master
+        with:
+          toolchain: stable
+          targets: ${{ matrix.rust_target }}
+
+      - name: Build resource monitor
+        if: steps.resource_monitor_cache.outputs.cache-hit != 'true'
+        run: cargo build --locked --release --manifest-path native/resource-monitor/Cargo.toml --target "${{ matrix.rust_target }}"
+
+      - name: Align package versions to release version
+        run: node scripts/update-release-package-versions.ts "$VERSION"
+
+      - name: Download JS bundle
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: js-bundle-personal
+          path: apps
+
+      - name: Restore web asset manifest
+        run: |
+          client=apps/server/dist/client
+          if [[ -f "$client/vite-manifest.release.json" ]]; then
+            mkdir -p "$client/.vite"
+            mv "$client/vite-manifest.release.json" "$client/.vite/manifest.json"
+          fi
+
+      # The overlay already replaced assets/{prod,nightly}, so this copies the fork's icons.
+      - name: Apply web client branding
+        run: |
+          brand=production
+          if [[ "$VERSION" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
+          node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
+
+      - name: Build CLI single-executable
+        env:
+          T3CODE_TELEMETRY_CHANNEL: dev
+        run: node apps/server/scripts/cli.ts build-exe --verbose
+
+      - name: Stage resource monitor
+        run: |
+          target_dir="$RUNNER_TEMP/cli-resource-monitor/${{ matrix.resource_key }}"
+          mkdir -p "$target_dir"
+          cp "native/resource-monitor/target/${{ matrix.rust_target }}/release/t3-resource-monitor" "$target_dir/"
+
+      # The archive ships libatomic.so.1 and points t3's RUNPATH at it.
+      - name: Install patchelf
+        run: command -v patchelf || { sudo apt-get update && sudo apt-get install -y patchelf; }
+
+      - name: Build CLI archive
+        run: |
+          node scripts/build-cli-archive.ts \
+            --platform linux \
+            --arch "${{ matrix.arch }}" \
+            --version "$VERSION" \
+            --resource-monitor-dir "$RUNNER_TEMP/cli-resource-monitor" \
+            --output-dir release-cli
+
+      - name: Smoke-test CLI archive
+        run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
+
+      - name: Upload CLI archive
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: cli-linux-${{ matrix.arch }}
+          path: release-cli/*
+          if-no-files-found: error
+          compression-level: 0
+
+  # Runs on dry runs too, so the asset list and notes are checked; only the
+  # publish steps are skipped. The public flavor is never attached (#43).
+  release:
+    name: ${{ needs.plan.outputs.publish == 'true' && 'Publish' || 'Assemble (dry run)' }}
+    needs: [plan, desktop_mac, ios, linux_runtime]
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && !contains(needs.*.result, 'failure') }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 20
+    environment:
+      name: ${{ needs.plan.outputs.publish == 'true' && 'hub-release' || '' }}
+    permissions:
+      contents: write
+    env:
+      CHANNEL: ${{ needs.plan.outputs.channel }}
+      VERSION: ${{ needs.plan.outputs.version }}
+      TAG: ${{ needs.plan.outputs.tag }}
+      PUBLISH: ${{ needs.plan.outputs.publish }}
+    steps:
+      - name: Refuse a partial publish
+        if: needs.plan.outputs.publish == 'true'
+        run: |
+          for result in "${{ needs.desktop_mac.result }}" "${{ needs.ios.result }}" "${{ needs.linux_runtime.result }}"; do
+            if [[ "$result" != "success" ]]; then
+              echo "::error::Every target must succeed before publishing."
+              exit 1
+            fi
+          done
+
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          ref: ${{ needs.plan.outputs.ref }}
+          persist-credentials: false
+          sparse-checkout: |
+            apps/desktop/package.json
+            brand/
+            packages/shared/src/forkNotice.ts
+            scripts/
+
+      - name: Download personal desktop artifacts
+        if: needs.desktop_mac.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: desktop-mac-arm64-personal
+          path: release-assets
+
+      - name: Download CLI archives
+        if: needs.linux_runtime.result == 'success'
+        uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: cli-linux-*
+          merge-multiple: true
+          path: release-assets
+
+      # Installers verify archives against this file, so it is written from the bytes that get uploaded.
+      - name: Write CLI archive checksums
+        if: needs.linux_runtime.result == 'success'
+        run: |
+          set -euo pipefail
+          cd release-assets
+          sha256sum t3-*.tar.gz > SHA256SUMS
+          cat SHA256SUMS
+
+      - name: Write release notes
+        run: |
+          set -euo pipefail
+          {
+            node scripts/projectHub/brand-overlay.ts release-notes
+            echo
+            echo "Built from \`${{ needs.plan.outputs.ref }}\`, based on upstream $(node -p 'require("./apps/desktop/package.json").version')."
+            if [[ "$CHANNEL" == "nightly" ]]; then
+              echo
+              echo "Nightly prerelease. The TestFlight build from this run is in the Project Hub app's TestFlight feed."
+            fi
+          } > release-notes.md
+          tee -a "$GITHUB_STEP_SUMMARY" < release-notes.md
+          {
+            echo '```'
+            find release-assets -type f -exec ls -l {} + 2>/dev/null || echo "(no assets)"
+            echo '```'
+          } | tee -a "$GITHUB_STEP_SUMMARY"
+
+      # Created as a draft so no updater sees the release until every asset is attached.
+      - name: Publish release
+        if: needs.plan.outputs.publish == 'true'
+        uses: softprops/action-gh-release@8a0cd651e5b2365bd640854a3fa5dfc70e4875f3 # v3.0.4
+        with:
+          tag_name: ${{ needs.plan.outputs.tag }}
+          target_commitish: ${{ needs.plan.outputs.ref }}
+          name: B3 Project Hub ${{ needs.plan.outputs.tag }}
+          body_path: release-notes.md
+          generate_release_notes: true
+          prerelease: ${{ needs.plan.outputs.channel == 'nightly' }}
+          make_latest: ${{ needs.plan.outputs.channel == 'stable' }}
+          draft: true
+          files: |
+            release-assets/*.dmg
+            release-assets/*.zip
+            release-assets/*.blockmap
+            release-assets/*.yml
+            release-assets/*.tar.gz
+            release-assets/SHA256SUMS
+          fail_on_unmatched_files: true
+          token: ${{ github.token }}
+
+      - name: Make the release visible
+        if: needs.plan.outputs.publish == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: gh release edit "$TAG" --draft=false
