@@ -249,6 +249,35 @@ export function ProjectHubBoardTab({
   const activeHistoryRequestKey =
     scopedScopeKey === null ? null : JSON.stringify([scopedScopeKey, scopedHistoryRetryNonce]);
 
+  const [trackedScopeKey, setTrackedScopeKey] = useState<string | null>(scopedScopeKey);
+  if (trackedScopeKey !== scopedScopeKey) {
+    setTrackedScopeKey(scopedScopeKey);
+    if (scopedHistory !== null) {
+      setScopedHistory(null);
+    }
+  } else if (
+    scopedScopeKey !== null &&
+    scopedHistory !== null &&
+    scopedHistory.scopeKey === scopedScopeKey &&
+    scopedHistory.posts !== null
+  ) {
+    const mergedLivePosts = mergeScopedBoardPosts({
+      snapshotPosts: snapshot.recentPosts,
+      scopedPosts: scopedHistory.posts,
+      channelId: scopedChannelId,
+      taskId: scopedTaskId,
+    }).slice(0, PROJECT_HUB_BOARD_HISTORY_LIMIT);
+    const hasNewScopedPost =
+      mergedLivePosts.length !== scopedHistory.posts.length ||
+      mergedLivePosts.some((post, index) => post.id !== scopedHistory.posts![index]?.id);
+    if (hasNewScopedPost) {
+      setScopedHistory({
+        ...scopedHistory,
+        posts: mergedLivePosts,
+      });
+    }
+  }
+
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history once per scope (or manual retry) and aborts superseded reads.
   useEffect(() => {
     if (scopedScopeKey === null || activeHistoryRequestKey === null) return;
