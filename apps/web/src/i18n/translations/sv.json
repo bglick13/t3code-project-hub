@@ -13954,5 +13954,102 @@
   "2533b25d8c3e1b48": "Inga uppgifter matchar din sökning.",
   "32dd81e11594cb17": "Inga uppgifter ännu.",
   "e90a2abceb41dd12": "Inga inlägg matchar din sökning.",
-  "5cd89cfd9ef6a613": "Läser in..."
+  "5cd89cfd9ef6a613": "Läser in...",
+  "c7bbc72e7da31311": "Gräns för kretsbrytare sparad",
+  "41b45e4d4288dadb": "Kunde inte spara gräns för kretsbrytare",
+  "46d4ecb0b88c1e65": "Max antal väckningar per timme",
+  "9c515a6bc4a70118": "Max antal väckningar per timme",
+  "2318c789571868d5": "Loopskydd",
+  "8909311009492cdf": "Fel i följd",
+  "25fef3f6a083f905": "Spara gräns",
+  "693a142ed16df12e": [
+    "Pausad av loopskydd (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " snabba upprepade väckningar). Återupptas automatiskt om ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (kl. ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "e25dc0dc6f6a8a39": [
+    "Pausad av loopskydd (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " snabba upprepade väckningar)."
+  ],
+  "0fddb2fcb60bcd0d": [
+    "Pausad efter ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " väckningsfel i följd. Återupptas automatiskt om ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (kl. ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "723ab18036e86274": [
+    "Pausad efter ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " väckningsfel i följd."
+  ],
+  "7ed7801606624bd4": [
+    "Autonoma väckningar är pausade. Återupptas automatiskt om ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (kl. ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")."
+  ],
+  "57ebaf01c7c5d853": [
+    "Ange ett heltal mellan ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " och ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ]
 }

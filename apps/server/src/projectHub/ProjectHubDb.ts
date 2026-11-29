@@ -531,6 +531,27 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(9)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_projects)
+        `;
+        if (!columns.some((column) => column.name === "max_wakes_per_hour")) {
+          yield* sql`
+            ALTER TABLE hub_projects
+            ADD COLUMN max_wakes_per_hour INTEGER NOT NULL DEFAULT 50
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (9, '009_CircuitBreakerMaxWakesPerHour', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

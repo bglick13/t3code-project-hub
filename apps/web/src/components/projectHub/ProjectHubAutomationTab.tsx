@@ -3,6 +3,8 @@ import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
+  MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   type EnvironmentId,
   type ModelSelection,
   type ProjectDreamRun,
@@ -67,12 +69,14 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
   buildValidatedTimerSchedule,
+  formatCircuitBreakerAutoResumeEta,
   formatCoordinatorModelLabel,
   formatHourLabel,
   formatInboxPayloadPreview,
   isCircuitBreakerActivelyTripped,
   isQuietHoursRangeValid,
   MAX_TIMER_MINUTES,
+  parseMaxWakesPerHourDraft,
   resolveDreamRevisionDiff,
   resolveInboxStatusCounts,
   totalInboxCount,
@@ -278,6 +282,22 @@ export function ProjectHubAutomationTab({
   const [resettingBreaker, setResettingBreaker] = useState(false);
   const [breakerNowMs, setBreakerNowMs] = useState(() => Date.now());
   const breakerTripped = isCircuitBreakerActivelyTripped(breaker, breakerNowMs);
+  const breakerAutoResumeEta = breakerTripped
+    ? formatCircuitBreakerAutoResumeEta(breaker.cooldownUntil, breakerNowMs)
+    : null;
+
+  const serverMaxWakes = config?.maxWakesPerHour ?? breaker.maxWakesPerHour;
+  const [syncedMaxWakes, setSyncedMaxWakes] = useState(serverMaxWakes);
+  const [maxWakesDraft, setMaxWakesDraft] = useState(String(serverMaxWakes));
+  const [savingMaxWakes, setSavingMaxWakes] = useState(false);
+
+  if (syncedMaxWakes !== serverMaxWakes) {
+    setSyncedMaxWakes(serverMaxWakes);
+    setMaxWakesDraft(String(serverMaxWakes));
+  }
+
+  const parsedMaxWakes = parseMaxWakesPerHourDraft(maxWakesDraft);
+  const maxWakesDirty = parsedMaxWakes !== null ? parsedMaxWakes !== serverMaxWakes : true;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout clears paused UI state when cooldownUntil elapses
   useEffect(() => {
@@ -508,6 +528,31 @@ export function ProjectHubAutomationTab({
       toastManager.add({
         type: "error",
         title: gt("Failed to reset circuit breaker"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleSaveMaxWakes = async () => {
+    if (!config || !canUpdateConfig || parsedMaxWakes === null) return;
+    setSavingMaxWakes(true);
+    const result = await updateConfig({
+      environmentId,
+      input: {
+        projectId,
+        maxWakesPerHour: parsedMaxWakes,
+      },
+    });
+    setSavingMaxWakes(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Circuit breaker limit saved"),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to save circuit breaker limit"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -800,9 +845,21 @@ export function ProjectHubAutomationTab({
                     <T>Coordinator Circuit Breaker</T>
                   </h2>
                 </div>
-                <Badge variant={breakerTripped ? "destructive" : "success"} size="sm">
-                  {breakerTripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
-                </Badge>
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <Badge variant={breakerTripped ? "destructive" : "success"} size="sm">
+                    {breakerTripped ? <T>Tripped (Paused)</T> : <T>Healthy</T>}
+                  </Badge>
+                  {breakerTripped && breaker.tripReason === "tight_loop" ? (
+                    <Badge variant="warning" size="sm">
+                      <T>Tight-loop guard</T>
+                    </Badge>
+                  ) : null}
+                  {breakerTripped && breaker.tripReason === "consecutive_failures" ? (
+                    <Badge variant="warning" size="sm">
+                      <T>Consecutive failures</T>
+                    </Badge>
+                  ) : null}
+                </div>
               </div>
 
               <p className="text-xs text-muted-foreground">
@@ -841,10 +898,39 @@ export function ProjectHubAutomationTab({
                 </div>
                 {breakerTripped ? (
                   <p className="pt-1 text-xs text-destructive-foreground">
-                    {breaker.cooldownUntil ? (
+                    {breaker.tripReason === "tight_loop" ? (
+                      breakerAutoResumeEta !== null ? (
+                        <T>
+                          Paused by tight-loop guard (<Var>{breaker.rapidWakesInWindow ?? 5}</Var>{" "}
+                          rapid repeated wakes). Auto-resumes in{" "}
+                          <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+                          <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
+                        </T>
+                      ) : (
+                        <T>
+                          Paused by tight-loop guard (<Var>{breaker.rapidWakesInWindow ?? 5}</Var>{" "}
+                          rapid repeated wakes).
+                        </T>
+                      )
+                    ) : breaker.tripReason === "consecutive_failures" ? (
+                      breakerAutoResumeEta !== null ? (
+                        <T>
+                          Paused after <Var>{breaker.consecutiveFailures ?? 5}</Var> consecutive
+                          wake failures. Auto-resumes in{" "}
+                          <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+                          <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
+                        </T>
+                      ) : (
+                        <T>
+                          Paused after <Var>{breaker.consecutiveFailures ?? 5}</Var> consecutive
+                          wake failures.
+                        </T>
+                      )
+                    ) : breakerAutoResumeEta !== null ? (
                       <T>
-                        Autonomous wakeups are paused. Cooldown ends{" "}
-                        <Var>{formatHubTimestamp(breaker.cooldownUntil, resolveMessage)}</Var>.
+                        Autonomous wakeups are paused. Auto-resumes in{" "}
+                        <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+                        <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
                       </T>
                     ) : (
                       <T>Autonomous wakeups are paused until the hourly window cools down.</T>
@@ -858,6 +944,50 @@ export function ProjectHubAutomationTab({
                     </T>
                   </p>
                 )}
+              </div>
+
+              <div className="flex flex-col gap-1.5">
+                <label
+                  htmlFor="automation-max-wakes-per-hour"
+                  className="text-xs font-medium text-foreground"
+                >
+                  <T>Max wakes per hour</T>
+                </label>
+                <div className="flex items-center gap-2">
+                  <Input
+                    id="automation-max-wakes-per-hour"
+                    size="sm"
+                    type="number"
+                    min={MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR}
+                    max={MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR}
+                    value={maxWakesDraft}
+                    disabled={!canUpdateConfig || config === null}
+                    onChange={(event) => setMaxWakesDraft(event.target.value)}
+                    aria-label={gt("Max wakes per hour")}
+                  />
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={
+                      savingMaxWakes ||
+                      !canUpdateConfig ||
+                      config === null ||
+                      parsedMaxWakes === null ||
+                      !maxWakesDirty
+                    }
+                    onClick={() => void handleSaveMaxWakes()}
+                  >
+                    {savingMaxWakes ? <T>Saving...</T> : <T>Save Limit</T>}
+                  </Button>
+                </div>
+                {parsedMaxWakes === null ? (
+                  <p className="text-xs text-destructive-foreground">
+                    <T>
+                      Enter a whole number between <Var>{MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR}</Var>{" "}
+                      and <Var>{MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR}</Var>.
+                    </T>
+                  </p>
+                ) : null}
               </div>
             </div>
 
@@ -876,7 +1006,10 @@ export function ProjectHubAutomationTab({
                   resettingBreaker ||
                   !canResetBreaker ||
                   config === null ||
-                  (!breakerTripped && breaker.wakesInWindow === 0)
+                  (!breakerTripped &&
+                    breaker.wakesInWindow === 0 &&
+                    (breaker.consecutiveFailures ?? 0) === 0 &&
+                    (breaker.rapidWakesInWindow ?? 0) === 0)
                 }
                 onClick={() => void handleResetBreaker()}
               >

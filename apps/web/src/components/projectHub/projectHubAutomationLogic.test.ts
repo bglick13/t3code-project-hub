@@ -5,12 +5,15 @@ import {
   buildValidatedTimerSchedule,
   computeMemoryLineDiff,
   findRevisionContent,
+  formatCircuitBreakerAutoResumeEta,
+  formatCircuitBreakerRemainingDuration,
   formatCoordinatorModelLabel,
   formatHourLabel,
   formatInboxPayloadPreview,
   isCircuitBreakerActivelyTripped,
   isQuietHoursRangeValid,
   MAX_TIMER_MINUTES,
+  parseMaxWakesPerHourDraft,
   resolveDreamRevisionDiff,
   resolveInboxStatusCounts,
   totalInboxCount,
@@ -376,5 +379,32 @@ describe("projectHubAutomationLogic", () => {
     expect(formatHourLabel(7)).toBe("07:00");
     expect(formatHourLabel(22)).toBe("22:00");
     expect(formatInboxPayloadPreview({ reason: "Manual wake" })).toContain('"Manual wake"');
+  });
+
+  it("formats exact circuit breaker auto-resume ETAs and validates maxWakesPerHour drafts", () => {
+    expect(formatCircuitBreakerRemainingDuration(500)).toBe("1s");
+    expect(formatCircuitBreakerRemainingDuration(45_000)).toBe("45s");
+    expect(formatCircuitBreakerRemainingDuration(5 * 60_000)).toBe("5m");
+    expect(formatCircuitBreakerRemainingDuration(60 * 60_000)).toBe("1h");
+    expect(formatCircuitBreakerRemainingDuration(75 * 60_000)).toBe("1h 15m");
+    expect(formatCircuitBreakerRemainingDuration(26 * 60 * 60_000)).toBe("1d 2h");
+
+    const nowMs = Date.parse("2026-11-28T16:00:00.000Z");
+    const eta = formatCircuitBreakerAutoResumeEta("2026-11-28T16:05:00.000Z", nowMs);
+    expect(eta).not.toBeNull();
+    expect(eta!.remainingLabel).toBe("5m");
+    expect(eta!.exactTimeLabel.length).toBeGreaterThan(0);
+
+    expect(formatCircuitBreakerAutoResumeEta("2026-11-28T15:59:00.000Z", nowMs)).toBeNull();
+    expect(formatCircuitBreakerAutoResumeEta(null, nowMs)).toBeNull();
+
+    expect(parseMaxWakesPerHourDraft("5")).toBe(5);
+    expect(parseMaxWakesPerHourDraft("50")).toBe(50);
+    expect(parseMaxWakesPerHourDraft("200")).toBe(200);
+    expect(parseMaxWakesPerHourDraft("4")).toBeNull();
+    expect(parseMaxWakesPerHourDraft("201")).toBeNull();
+    expect(parseMaxWakesPerHourDraft("")).toBeNull();
+    expect(parseMaxWakesPerHourDraft("12.5")).toBeNull();
+    expect(parseMaxWakesPerHourDraft("-10")).toBeNull();
   });
 });

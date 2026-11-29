@@ -154,6 +154,7 @@ function makeSnapshot(): ProjectHubSnapshot {
         rotationCount: 0,
       },
       allowCrossProjectMessages: true,
+      maxWakesPerHour: 50,
       inboxCoalesceMs: 5000,
       createdAt: now,
       updatedAt: now,
@@ -590,4 +591,107 @@ it("displays Deterministic (no LLM) when neither dream override nor coordinator 
   )!;
   expect(dreamingSection.textContent).toContain("Deterministic (no LLM)");
   expect(dreamingSection.textContent).not.toContain("Inherit Coordinator model");
+});
+
+it("edits maxWakesPerHour with validation and renders tight-loop/consecutive-failure trip reasons with auto-resume ETA", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+
+  const base = makeSnapshot();
+  const tightLoopSnapshot: ProjectHubSnapshot = {
+    ...base,
+    config: {
+      ...base.config!,
+      maxWakesPerHour: 50,
+    },
+    circuitBreaker: {
+      wakesInWindow: 12,
+      maxWakesPerHour: 50,
+      tripped: true,
+      cooldownUntil: "2099-01-01T00:05:00.000Z",
+      tripReason: "tight_loop",
+      consecutiveFailures: 0,
+      rapidWakesInWindow: 5,
+    },
+  };
+
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={tightLoopSnapshot}
+    />,
+    { container },
+  );
+
+  const breakerSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="circuit-breaker"]',
+  )!;
+  expect(breakerSection.textContent).toContain("Tripped (Paused)");
+  expect(breakerSection.textContent).toContain("Tight-loop guard");
+  expect(breakerSection.textContent).toContain("5 rapid repeated wakes");
+  expect(breakerSection.textContent).toContain("Auto-resumes in");
+  expect(breakerSection.textContent).toContain("12 / 50");
+
+  // Out-of-range maxWakesPerHour disables save and displays inline bounds hint.
+  const limitInput = screen.getByLabelText("Max wakes per hour");
+  await userEvent.clear(limitInput);
+  await userEvent.type(limitInput, "3");
+  expect(breakerSection.textContent).toContain("Enter a whole number between 5 and 200.");
+  expect(
+    (screen.getByRole("button", { name: "Save Limit" }).element() as HTMLButtonElement).disabled,
+  ).toBe(true);
+
+  // Valid maxWakesPerHour submits updateConfig.
+  await userEvent.clear(limitInput);
+  await userEvent.type(limitInput, "80");
+  await userEvent.click(screen.getByRole("button", { name: "Save Limit" }));
+  expect(mockState.updateConfig).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      maxWakesPerHour: 80,
+    },
+  });
+});
+
+it("renders consecutive wake failure trip reason and exact auto-resume ETA", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+
+  const base = makeSnapshot();
+  const failuresSnapshot: ProjectHubSnapshot = {
+    ...base,
+    circuitBreaker: {
+      wakesInWindow: 5,
+      maxWakesPerHour: 50,
+      tripped: true,
+      cooldownUntil: "2099-01-01T00:05:00.000Z",
+      tripReason: "consecutive_failures",
+      consecutiveFailures: 5,
+      rapidWakesInWindow: 0,
+    },
+  };
+
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={failuresSnapshot}
+    />,
+    { container },
+  );
+
+  const breakerSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="circuit-breaker"]',
+  )!;
+  expect(breakerSection.textContent).toContain("Consecutive failures");
+  expect(breakerSection.textContent).toContain("5 consecutive wake failures");
+  expect(breakerSection.textContent).toContain("Auto-resumes in");
 });

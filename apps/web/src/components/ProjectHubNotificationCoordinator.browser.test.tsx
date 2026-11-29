@@ -583,6 +583,7 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
         rotationCount: 0,
       },
       allowCrossProjectMessages: true,
+      maxWakesPerHour: 50,
       inboxCoalesceMs: 1000,
       createdAt: now,
       updatedAt: now,

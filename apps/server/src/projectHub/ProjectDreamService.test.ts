@@ -134,6 +134,7 @@ it.effect(
         [6, "006_BoardTaskTargetEnvironment"],
         [7, "007_CrossProjectMessaging"],
         [8, "008_BootstrapReceiptOwnership"],
+        [9, "009_CircuitBreakerMaxWakesPerHour"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`

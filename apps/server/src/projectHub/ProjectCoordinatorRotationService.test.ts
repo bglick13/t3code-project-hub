@@ -148,7 +148,7 @@ it.effect(
         const migrations = yield* db.sql<{ readonly version: number; readonly name: string }>`
         SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
       `;
-        expect(migrations.map((m) => Number(m.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8]);
+        expect(migrations.map((m) => Number(m.version))).toEqual([1, 2, 3, 4, 5, 6, 7, 8, 9]);
 
         const columns = yield* db.sql<{ readonly name: string }>`
         PRAGMA table_info(hub_projects)
@@ -268,6 +268,7 @@ it.effect(
           rotationCount: 1,
         },
         allowCrossProjectMessages: true,
+        maxWakesPerHour: 50,
         inboxCoalesceMs: 5000,
         createdAt: "2026-04-01T00:00:00.000Z",
         updatedAt: "2026-05-01T00:00:00.000Z",

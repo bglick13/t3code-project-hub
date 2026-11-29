@@ -1,4 +1,5 @@
 import {
+  DEFAULT_PROJECT_BOARD_LEASE_MS,
   type EnvironmentId,
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
@@ -43,7 +44,7 @@ import {
 } from "./projectHubUtils.ts";
 
 const CHANNEL_NAME_PATTERN = /^[a-z0-9][a-z0-9_-]{0,47}$/;
-const DEFAULT_LEASE_MS = 10 * 60_000;
+const DEFAULT_LEASE_MS = DEFAULT_PROJECT_BOARD_LEASE_MS;
 const MIN_LEASE_MS = 1;
 const MAX_LEASE_MS = 60 * 60_000;
 
@@ -341,6 +342,17 @@ export class ProjectBoardService extends Context.Service<
       ProjectBoardTask,
       ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
     >;
+    readonly listLeasesExpiringBefore: (
+      cutoffIso: string,
+    ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
+    readonly heartbeatLease: (input: {
+      readonly projectId: ProjectId;
+      readonly taskId: string;
+      readonly expectedThreadId: ThreadId;
+      readonly expectedLeaseExpiresAt: string;
+      readonly nowIso?: string | undefined;
+      readonly leaseMs?: number | undefined;
+    }) => Effect.Effect<ProjectBoardTask | null, ProjectHubStorageError>;
     readonly sweepExpiredLeases: (
       nowIso?: string | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
@@ -1271,7 +1283,7 @@ const make = Effect.gen(function* () {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
     const nowMs = yield* nowEpochMs;
-    if (existing.status === "claimed" && input.force !== true) {
+    if ((existing.status === "claimed" || input.leaseToken !== undefined) && input.force !== true) {
       yield* assertLeaseValid(existing, input.leaseToken, nowMs);
     }
     const currentIso = isoFromEpochMs(nowMs);
@@ -1309,7 +1321,7 @@ const make = Effect.gen(function* () {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
     const nowMs = yield* nowEpochMs;
-    if (existing.status === "claimed" && input.force !== true) {
+    if ((existing.status === "claimed" || input.leaseToken !== undefined) && input.force !== true) {
       yield* assertLeaseValid(existing, input.leaseToken, nowMs);
     }
     const currentIso = isoFromEpochMs(nowMs);
@@ -1407,7 +1419,7 @@ const make = Effect.gen(function* () {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
     const nowMs = yield* nowEpochMs;
-    if (existing.status === "claimed" && input.force !== true) {
+    if ((existing.status === "claimed" || input.leaseToken !== undefined) && input.force !== true) {
       yield* assertLeaseValid(existing, input.leaseToken, nowMs);
     }
     const nextStatus: ProjectBoardTaskStatus = input.blocked === true ? "blocked" : "failed";
@@ -1432,6 +1444,76 @@ const make = Effect.gen(function* () {
       projectId: input.projectId,
       task,
     });
+    yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    return task;
+  });
+
+  const listLeasesExpiringBefore: ProjectBoardService["Service"]["listLeasesExpiringBefore"] =
+    Effect.fn("ProjectBoardService.listLeasesExpiringBefore")(function* (cutoffIso) {
+      const rows = yield* db.sql<TaskRow>`
+        SELECT * FROM hub_tasks
+        WHERE status = 'claimed'
+          AND lease_expires_at IS NOT NULL
+          AND lease_expires_at <= ${cutoffIso}
+        ORDER BY lease_expires_at ASC
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "board.listLeasesExpiringBefore", cause }),
+        ),
+      );
+      const depsMap = yield* loadDepsMap(rows.map((row) => row.id)).pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({
+              operation: "board.listLeasesExpiringBefore.deps",
+              cause,
+            }),
+        ),
+      );
+      return rows.map((row) => decodeTask(row, depsMap.get(row.id) ?? []));
+    });
+
+  const heartbeatLease: ProjectBoardService["Service"]["heartbeatLease"] = Effect.fn(
+    "ProjectBoardService.heartbeatLease",
+  )(function* (input) {
+    const nowMs =
+      input.nowIso !== undefined
+        ? (parseIsoEpochMs(input.nowIso) ?? (yield* nowEpochMs))
+        : yield* nowEpochMs;
+    const currentIso = input.nowIso ?? isoFromEpochMs(nowMs);
+    const nextExpiresMs = nowMs + clampLeaseMs(input.leaseMs);
+    const expectedExpiresMs = parseIsoEpochMs(input.expectedLeaseExpiresAt);
+    if (expectedExpiresMs !== null && nextExpiresMs <= expectedExpiresMs) {
+      return null;
+    }
+    const nextLeaseExpiresAt = isoFromEpochMs(nextExpiresMs);
+
+    // Preserves lease_token so an actively running worker retains ownership mid-turn.
+    const updatedRows = yield* db.sql<TaskRow>`
+      UPDATE hub_tasks SET
+        lease_expires_at = ${nextLeaseExpiresAt},
+        updated_at = ${currentIso}
+      WHERE project_id = ${input.projectId}
+        AND id = ${input.taskId}
+        AND status = 'claimed'
+        AND claimed_by_thread_id = ${input.expectedThreadId}
+        AND lease_expires_at = ${input.expectedLeaseExpiresAt}
+      RETURNING *
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.heartbeatLease.save", cause }),
+      ),
+    );
+    const updatedRow = updatedRows[0];
+    if (updatedRow === undefined) {
+      return null;
+    }
+    const task = yield* hydrateTaskRow(updatedRow).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "board.heartbeatLease.hydrate", cause }),
+      ),
+    );
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
     return task;
   });
@@ -1540,6 +1622,8 @@ const make = Effect.gen(function* () {
     releaseLease,
     completeTask,
     failTask,
+    listLeasesExpiringBefore,
+    heartbeatLease,
     sweepExpiredLeases,
   });
 });

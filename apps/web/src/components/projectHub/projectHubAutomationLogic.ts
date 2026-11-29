@@ -1,12 +1,14 @@
-import type {
-  ModelSelection,
-  ProjectDreamRunRevision,
-  ProjectHubCircuitBreakerState,
-  ProjectHubSnapshot,
-  ProjectHubTimerKind,
-  ProjectHubTimerSchedule,
-  ProjectInboxStatusCounts,
-  ProjectMemoryRevision,
+import {
+  MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  type ModelSelection,
+  type ProjectDreamRunRevision,
+  type ProjectHubCircuitBreakerState,
+  type ProjectHubSnapshot,
+  type ProjectHubTimerKind,
+  type ProjectHubTimerSchedule,
+  type ProjectInboxStatusCounts,
+  type ProjectMemoryRevision,
 } from "@t3tools/contracts";
 
 export interface MemoryDiffLine {
@@ -224,6 +226,73 @@ export function isCircuitBreakerActivelyTripped(
   const cooldownMs = Date.parse(breaker.cooldownUntil);
   if (!Number.isFinite(cooldownMs)) return true;
   return cooldownMs > nowMs;
+}
+
+export interface CircuitBreakerAutoResumeEta {
+  readonly remainingLabel: string;
+  readonly exactTimeLabel: string;
+}
+
+export function formatCircuitBreakerRemainingDuration(remainingMs: number): string {
+  const clampedMs = Math.max(1_000, remainingMs);
+  const totalSeconds = Math.ceil(clampedMs / 1_000);
+  if (totalSeconds < 60) {
+    return `${totalSeconds}s`;
+  }
+  const totalMinutes = Math.ceil(clampedMs / 60_000);
+  if (totalMinutes < 60) {
+    return `${totalMinutes}m`;
+  }
+  const totalHours = Math.floor(totalMinutes / 60);
+  const remMinutes = totalMinutes % 60;
+  if (totalHours < 24) {
+    return remMinutes === 0 ? `${totalHours}h` : `${totalHours}h ${remMinutes}m`;
+  }
+  const days = Math.floor(totalHours / 24);
+  const remHours = totalHours % 24;
+  return remHours === 0 ? `${days}d` : `${days}d ${remHours}h`;
+}
+
+export function formatCircuitBreakerAutoResumeEta(
+  cooldownUntil: string | null,
+  nowMs: number = Date.now(),
+): CircuitBreakerAutoResumeEta | null {
+  if (cooldownUntil === null) return null;
+  const cooldownMs = Date.parse(cooldownUntil);
+  if (!Number.isFinite(cooldownMs) || cooldownMs <= nowMs) return null;
+  const remainingMs = cooldownMs - nowMs;
+  const date = new Date(cooldownMs);
+  const exactTimeLabel =
+    remainingMs < 24 * 60 * 60_000
+      ? date.toLocaleTimeString(undefined, {
+          hour: "2-digit",
+          minute: "2-digit",
+          second: "2-digit",
+        })
+      : date.toLocaleString(undefined, {
+          month: "short",
+          day: "numeric",
+          hour: "2-digit",
+          minute: "2-digit",
+        });
+  return {
+    remainingLabel: formatCircuitBreakerRemainingDuration(remainingMs),
+    exactTimeLabel,
+  };
+}
+
+export function parseMaxWakesPerHourDraft(raw: string): number | null {
+  const trimmed = raw.trim();
+  if (!STRICT_POSITIVE_INT_PATTERN.test(trimmed)) return null;
+  const parsed = Number.parseInt(trimmed, 10);
+  if (
+    !Number.isSafeInteger(parsed) ||
+    parsed < MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR ||
+    parsed > MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR
+  ) {
+    return null;
+  }
+  return parsed;
 }
 
 export function isQuietHoursRangeValid(

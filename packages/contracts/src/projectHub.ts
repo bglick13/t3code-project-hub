@@ -16,6 +16,18 @@ import { ModelSelection } from "./modelSelection.ts";
 export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
 export const MAX_CROSS_PROJECT_HOP_COUNT = 2;
 export const DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES = true;
+export const DEFAULT_PROJECT_BOARD_LEASE_MS = 25 * 60_000;
+export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 50;
+export const MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR = 5;
+export const MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR = 200;
+
+export const ProjectHubMaxWakesPerHour = Schema.Int.check(
+  Schema.isBetween({
+    minimum: MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+    maximum: MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  }),
+);
+export type ProjectHubMaxWakesPerHour = typeof ProjectHubMaxWakesPerHour.Type;
 
 export const ProjectHubAttentionMode = Schema.Literals(["quiet", "balanced", "active"]);
 export type ProjectHubAttentionMode = typeof ProjectHubAttentionMode.Type;
@@ -120,6 +132,10 @@ export const ProjectHubConfig = Schema.Struct({
   // Servers predating T-210 omit allowCrossProjectMessages in snapshots; decode with default true.
   allowCrossProjectMessages: Schema.Boolean.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES)),
+  ),
+  // Servers predating T-305 omit maxWakesPerHour in snapshots; decode with default 50.
+  maxWakesPerHour: ProjectHubMaxWakesPerHour.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR)),
   ),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
@@ -516,8 +532,6 @@ export const ProjectDreamRun = Schema.Struct({
 });
 export type ProjectDreamRun = typeof ProjectDreamRun.Type;
 
-export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 20;
-
 export const ProjectInboxStatusCounts = Schema.Struct({
   pending: NonNegativeInt,
   processing: NonNegativeInt,
@@ -535,11 +549,22 @@ export const DEFAULT_PROJECT_INBOX_STATUS_COUNTS: ProjectInboxStatusCounts = {
   superseded: 0,
 };
 
+export const ProjectHubCircuitBreakerTripReason = Schema.Literals([
+  "hourly_budget",
+  "tight_loop",
+  "consecutive_failures",
+]);
+export type ProjectHubCircuitBreakerTripReason = typeof ProjectHubCircuitBreakerTripReason.Type;
+
 export const ProjectHubCircuitBreakerState = Schema.Struct({
   wakesInWindow: NonNegativeInt,
   maxWakesPerHour: PositiveInt,
   tripped: Schema.Boolean,
   cooldownUntil: Schema.NullOr(IsoDateTime),
+  // Servers predating T-305 omit tight-loop guard fields; keep optional for wire compatibility.
+  tripReason: Schema.optional(Schema.NullOr(ProjectHubCircuitBreakerTripReason)),
+  consecutiveFailures: Schema.optional(NonNegativeInt),
+  rapidWakesInWindow: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubCircuitBreakerState = typeof ProjectHubCircuitBreakerState.Type;
 
@@ -548,6 +573,9 @@ export const DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE: ProjectHubCircuitBreaker
   maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   tripped: false,
   cooldownUntil: null,
+  tripReason: null,
+  consecutiveFailures: 0,
+  rapidWakesInWindow: 0,
 };
 
 export const ProjectHubSnapshot = Schema.Struct({
@@ -595,6 +623,7 @@ export const ProjectHubEnableInput = Schema.Struct({
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+  maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   createCoordinatorThread: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
@@ -610,6 +639,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   dreamConfig: Schema.optional(ProjectHubDreamConfig),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+  maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubUpdateConfigInput = typeof ProjectHubUpdateConfigInput.Type;

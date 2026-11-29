@@ -3383,6 +3383,7 @@ it.effect(
             } as never);
           },
           isEnabledSync: () => false,
+          getMaxWakesPerHourSync: () => 50,
           notifyChange: () => Effect.void,
         });
         const inboxLayer = ProjectInboxService.layer.pipe(

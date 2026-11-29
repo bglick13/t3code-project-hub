@@ -13947,5 +13947,102 @@
   "2533b25d8c3e1b48": "Nenhuma tarefa corresponde à sua pesquisa.",
   "32dd81e11594cb17": "Nenhuma tarefa ainda.",
   "e90a2abceb41dd12": "Nenhuma publicação corresponde à sua pesquisa.",
-  "5cd89cfd9ef6a613": "Carregando..."
+  "5cd89cfd9ef6a613": "Carregando...",
+  "c7bbc72e7da31311": "Limite do disjuntor salvo",
+  "41b45e4d4288dadb": "Falha ao salvar o limite do disjuntor",
+  "46d4ecb0b88c1e65": "Máx. ativações por hora",
+  "9c515a6bc4a70118": "Máx. ativações por hora",
+  "2318c789571868d5": "Proteção contra loop",
+  "8909311009492cdf": "Falhas consecutivas",
+  "25fef3f6a083f905": "Salvar limite",
+  "693a142ed16df12e": [
+    "Pausado pela proteção contra loop (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ativações repetidas rápidas). Retoma automaticamente em ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (às ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "e25dc0dc6f6a8a39": [
+    "Pausado pela proteção contra loop (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ativações repetidas rápidas)."
+  ],
+  "0fddb2fcb60bcd0d": [
+    "Pausado após ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " falhas consecutivas de ativação. Retoma automaticamente em ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (às ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "723ab18036e86274": [
+    "Pausado após ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " falhas consecutivas de ativação."
+  ],
+  "7ed7801606624bd4": [
+    "As ativações autônomas estão pausadas. Retoma automaticamente em ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (às ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")."
+  ],
+  "57ebaf01c7c5d853": [
+    "Informe um número inteiro entre ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " e ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ]
 }
