@@ -811,4 +811,90 @@ it("shows loading and retryable error states for scoped history without refetchi
     />,
   );
   expect(mockScopedBoardListPosts).toHaveBeenCalledTimes(2);
+
+  // A new live post in #general survives even after later posts in other channels evict it from snapshot.recentPosts.
+  const liveChannelPost: ProjectHubSnapshot["recentPosts"][number] = {
+    id: "post-live-general",
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    taskId: null,
+    authorKind: "worker",
+    authorThreadId: null,
+    authorLabel: "Live Worker",
+    kind: "status",
+    body: "LiveEvictedToken555 arrived while channel was open.",
+    artifactIds: [],
+    mentions: [],
+    createdAt: "2026-11-28T13:00:00.000Z",
+  };
+  await screen.rerender(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{
+        ...snapshot,
+        recentPosts: [liveChannelPost, ...snapshot.recentPosts],
+        revision: snapshot.revision + 2,
+      }}
+    />,
+  );
+  // Evict liveChannelPost from snapshot.recentPosts (simulating >100 posts in another channel).
+  await screen.rerender(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{
+        ...snapshot,
+        recentPosts: [
+          {
+            id: "post-other-channel-flood",
+            projectId: PROJECT_ID,
+            channelId: "chan-reviews",
+            taskId: null,
+            authorKind: "worker",
+            authorThreadId: null,
+            authorLabel: "Review Bot",
+            kind: "review",
+            body: "Other channel flood post.",
+            artifactIds: [],
+            mentions: [],
+            createdAt: "2026-11-28T14:00:00.000Z",
+          },
+        ],
+        revision: snapshot.revision + 3,
+      }}
+    />,
+  );
+  await userEvent.clear(searchInput);
+  await userEvent.type(searchInput, "LiveEvictedToken555");
+  expect(screen.container.querySelector('[data-board-post-id="post-live-general"]')).not.toBeNull();
+  expect(mockScopedBoardListPosts).toHaveBeenCalledTimes(2);
+
+  // Re-entering the same channel via All channels clears prior settled state so a pending fetch shows Loading...
+  await userEvent.click(screen.getByRole("button", { name: "All channels" }));
+  let resolveReentry!: (
+    result:
+      | {
+          readonly _tag: "Success";
+          readonly value: { readonly posts: ProjectHubSnapshot["recentPosts"] };
+        }
+      | { readonly _tag: "Failure"; readonly cause: unknown },
+  ) => void;
+  mockScopedBoardListPosts.mockImplementationOnce(
+    () =>
+      new Promise((resolve) => {
+        resolveReentry = resolve;
+      }),
+  );
+  await userEvent.click(screen.getByRole("button", { name: "general" }));
+  expect(screen.container.textContent).toContain("Loading...");
+  expect(screen.container.textContent).not.toContain("No posts match your search.");
+  resolveReentry({ _tag: "Success", value: { posts: [liveChannelPost] } });
+  await vi.waitFor(() => {
+    expect(
+      screen.container.querySelector('[data-board-post-id="post-live-general"]'),
+    ).not.toBeNull();
+  });
 });
