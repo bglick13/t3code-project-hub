@@ -92,17 +92,21 @@ export function codexAuthHandoffUrl(
   return url.toString();
 }
 
+/** `customSchemes` is every scheme the app registers; producers use only the first. */
 export function readCodexAuthHandoff(
   value: string,
   development: boolean,
-  customScheme?: string | undefined,
+  customSchemes?: string | ReadonlyArray<string> | undefined,
 ) {
   try {
-    const expectedScheme = resolveCodexAuthHandoffScheme(development, customScheme);
+    const custom = typeof customSchemes === "string" ? [customSchemes] : (customSchemes ?? []);
+    const accepted = (custom.length > 0 ? custom : [undefined]).map(
+      (scheme) => `${resolveCodexAuthHandoffScheme(development, scheme)}:`,
+    );
     const url = new URL(value);
     if (
       value.length > 32_768 ||
-      url.protocol !== `${expectedScheme}:` ||
+      !accepted.includes(url.protocol) ||
       url.host !== "auth" ||
       url.pathname !== "/codex" ||
       url.username ||

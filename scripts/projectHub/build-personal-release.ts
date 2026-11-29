@@ -11,6 +11,8 @@ import * as Path from "effect/Path";
 import { vitePlusCommand } from "../check-changed-command.ts";
 import { loadRepoEnv } from "../lib/public-config.ts";
 import {
+  brandOverlayBuildProblems,
+  brandOverlayClearedDesktopEnv,
   brandOverlayEnv,
   FLAVORS,
   isBrandOverlayOnlyDirt,
@@ -661,6 +663,13 @@ export function planPersonalReleaseCommands(
     const unsetSet = new Set<string>(
       resolveDesktopUpdaterUnsetEnv(env, options.allowUpstreamUpdater) ?? [],
     );
+    if (options.flavor) {
+      // The preset owns every overlay field: one flavor's sourced env must not leak into another.
+      const cleared = brandOverlayClearedDesktopEnv(
+        brandOverlayEnv(readManifest(BRAND_REPO_ROOT), options.flavor),
+      );
+      for (const key of cleared) if (env[key] !== undefined) unsetSet.add(key);
+    }
     if (disableAutoUpdate) {
       for (const key of DESKTOP_UPDATER_ENV_VARS) {
         if (env[key]?.trim()) {
@@ -1268,6 +1277,8 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
       errors.push(
         `--flavor ${options.flavor} needs a worktree made by \`node scripts/projectHub/brand-overlay.ts apply --flavor ${options.flavor}\`${marker ? ` (this one carries "${marker.flavor}")` : ""}.`,
       );
+    } else {
+      errors.push(...brandOverlayBuildProblems(repoRoot));
     }
     if (options.coexist || options.appId || options.productName || options.urlScheme) {
       errors.push(

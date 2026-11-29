@@ -56,6 +56,14 @@ describe("Codex desktop handoff", () => {
     expect(
       readCodexAuthHandoff(codexAuthHandoffUrl(input, false), false, "t3code-hub"),
     ).toBeUndefined();
+    // A receiver accepts every scheme it registers; producers use only the first.
+    const registered = ["projecthub", "t3code"];
+    expect(readCodexAuthHandoff(codexAuthHandoffUrl(input, false), false, registered)).toEqual(
+      input,
+    );
+    expect(readCodexAuthHandoff(forkLink, false, registered)).toEqual(input);
+    expect(readCodexAuthHandoff(coexistLink, false, registered)).toBeUndefined();
+    expect(readCodexAuthHandoff(coexistLink, false, [])).toBeUndefined();
     // Invalid custom schemes fail closed in both producer and receiver.
     expect(() => codexAuthHandoffUrl(input, false, "javascript")).toThrow();
     expect(readCodexAuthHandoff(coexistLink, false, "javascript")).toBeUndefined();

@@ -23,6 +23,8 @@ import {
   validateReleaseOutputDir,
   validateStagingBaseDir,
 } from "./build-personal-release.ts";
+import { brandOverlayEnv, readManifest, type BrandFlavor } from "./brand-overlay.ts";
+import { resolvePersonalDesktopBuildOverlay } from "./desktop-packaging-overlay.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
 
 it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
@@ -898,6 +900,32 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         T3CODE_DESKTOP_EXTRA_URL_SCHEMES: "t3code",
       });
       assert.equal(parseBuildPersonalReleaseArgs(["--flavor", "nightly"]).kind, "error");
+    }),
+  );
+
+  it.effect("--flavor clears overlay env another flavor left in the shell, in both orders", () =>
+    Effect.sync(() => {
+      const manifest = readManifest(`${import.meta.dirname}/../..`);
+      for (const [sourced, flavor, mode] of [
+        ["personal", "public", "coexist"],
+        ["public", "personal", "replace"],
+      ] as const satisfies ReadonlyArray<readonly [BrandFlavor, BrandFlavor, string]>) {
+        const parsed = parseBuildPersonalReleaseArgs([
+          "--target",
+          "desktop-dmg",
+          "--flavor",
+          flavor,
+          "--arch",
+          "arm64",
+        ]);
+        assert.equal(parsed.kind, "options");
+        if (parsed.kind !== "options") return;
+        const shellEnv = { HOME: "/Users/ben", ...brandOverlayEnv(manifest, sourced).desktop };
+        const [build] = planPersonalReleaseCommands(parsed.options, shellEnv);
+        const childEnv: Record<string, string | undefined> = { ...shellEnv, ...build?.setEnv };
+        for (const key of build?.unsetEnv ?? []) delete childEnv[key];
+        assert.equal(resolvePersonalDesktopBuildOverlay(childEnv)?.mode, mode, sourced);
+      }
     }),
   );
 });

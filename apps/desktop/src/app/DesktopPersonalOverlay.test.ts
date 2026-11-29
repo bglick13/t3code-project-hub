@@ -111,6 +111,7 @@ describe("DesktopPersonalOverlay", () => {
                 mode: "replace",
                 productName: "B3 Project Hub",
                 urlScheme: "projecthub",
+                extraUrlSchemes: ["t3code"],
                 disableAutoUpdate: true,
               },
             }),
@@ -121,6 +122,7 @@ describe("DesktopPersonalOverlay", () => {
               mode: "replace",
               productName: "B3 Project Hub",
               urlScheme: "projecthub",
+              extraUrlSchemes: ["t3code"],
               disableAutoUpdate: true,
             },
           },
@@ -234,6 +236,20 @@ describe("DesktopPersonalOverlay", () => {
               defaultBaseDir: "~/.t3-project-hub",
               urlScheme: "t3code",
             },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: {
+              mode: "coexist",
+              userDataDir: "t3code-project-hub",
+              defaultBaseDir: "~/.t3-project-hub",
+              urlScheme: "projecthub",
+              extraUrlSchemes: ["t3code"],
+            },
+          }),
+          JSON.stringify({
+            name: "t3code",
+            t3codePersonalOverlay: { mode: "replace", extraUrlSchemes: ["t3code"] },
           }),
           JSON.stringify({
             name: "t3code",

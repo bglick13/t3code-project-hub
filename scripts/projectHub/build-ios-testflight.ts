@@ -38,7 +38,12 @@ import {
   shellQuote,
   type PlannedCommand,
 } from "./fork-safety.ts";
-import { isBrandOverlayOnlyDirt, parsePorcelainPaths, readBrandMarker } from "./brand-overlay.ts";
+import {
+  brandOverlayBuildProblems,
+  isBrandOverlayOnlyDirt,
+  parsePorcelainPaths,
+  readBrandMarker,
+} from "./brand-overlay.ts";
 
 export type IosTestFlightBuildMode = "xcodebuild" | "prebuild-only" | "eas-local" | "eas-cloud";
 export type IosTestFlightUploadMethod = "xcodebuild" | "altool";
@@ -1778,6 +1783,7 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
   ) {
     // The personal defaults (app name, projecthub scheme, hub icon path) already match the overlay.
     warnings.push(`Working tree carries the ${readBrandMarker(repoRoot)?.flavor} brand overlay.`);
+    errors.push(...brandOverlayBuildProblems(repoRoot));
   } else if (statusResult.stdout.trim().length > 0) {
     if (options.allowDirty || options.dryRun) {
       warnings.push("Working tree has uncommitted changes.");

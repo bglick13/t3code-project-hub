@@ -236,8 +236,12 @@ export const make = DesktopLifecycle.of({
         `${ElectronProtocol.getDesktopScheme(environment.isDevelopment)}:`,
         ...(environment.personalOverlayUrlScheme &&
         Option.isSome(environment.personalOverlayUrlScheme)
-          ? [`${environment.personalOverlayUrlScheme.value}:`]
-          : []),
+          ? [
+              environment.personalOverlayUrlScheme.value,
+              ...environment.personalOverlayExtraUrlSchemes,
+            ]
+          : []
+        ).map((scheme) => `${scheme}:`),
       ];
       const args = yield* HostProcess.Arguments;
       yield* electronApp.relaunch({

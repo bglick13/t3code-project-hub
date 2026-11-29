@@ -4,7 +4,7 @@
 // Rebrands a disposable build worktree from brand/brand.json. Trunk keeps upstream's "T3 Code"
 // source; only the overlaid copy says the fork's name. See the Hub artifact `rebrand-overlay-design`.
 //
-//   node scripts/projectHub/brand-overlay.ts apply --flavor personal|public [--worktree <dir>]
+//   node scripts/projectHub/brand-overlay.ts apply --flavor personal|public [--worktree <dir>] [--in-place]
 //   node scripts/projectHub/brand-overlay.ts verify --worktree <dir> [--skip-typecheck]
 //   node scripts/projectHub/brand-overlay.ts env --flavor personal|public
 //   node scripts/projectHub/brand-overlay.ts preview --out <dir>
@@ -15,7 +15,10 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import { FORK_PRODUCT_NAME, FORK_UPSTREAM_NAME, forkNoticeText } from "@t3tools/shared/forkNotice";
+
 import { encodePngIco, WINDOWS_ICON_SIZES } from "../lib/icon-export.ts";
+import { PERSONAL_DESKTOP_OVERLAY_ENV_VARS } from "./desktop-packaging-overlay.ts";
 
 export const MARKER_FILE = ".brand-overlay.json";
 export const FLAVORS = ["personal", "public"] as const;
@@ -42,11 +45,11 @@ export interface BrandDesktopFlavor {
 }
 
 export interface BrandManifest {
+  /** These three come from packages/shared/src/forkNotice.ts, the one place the name and copy live. */
   readonly displayName: string;
-  readonly shortName: string;
   readonly upstreamName: string;
   readonly notice: string;
-  readonly connectLabel: string;
+  readonly shortName: string;
   readonly urls: Readonly<Record<string, string>>;
   readonly localeVariants: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>>;
   readonly scopes: ReadonlyArray<string>;
@@ -68,6 +71,8 @@ export interface BrandMarker {
   readonly manifestSha256: string;
   readonly baseCommit: string;
   readonly touched: ReadonlyArray<string>;
+  /** What apply wrote to each touched file, so verify catches a later edit or a restored upstream asset. */
+  readonly contentSha256: Readonly<Record<string, string>>;
   readonly counts: Readonly<Record<string, number>>;
   readonly identifierShaped: ReadonlyArray<string>;
 }
@@ -77,20 +82,20 @@ const writeJson = (file: string, value: unknown) =>
   NodeFS.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
 export function readManifest(repoRoot: string): BrandManifest {
-  const manifest = readJson(NodePath.join(repoRoot, "brand/brand.json")) as BrandManifest;
-  for (const key of [
-    "displayName",
-    "shortName",
-    "upstreamName",
-    "notice",
-    "connectLabel",
-  ] as const) {
-    if (typeof manifest[key] !== "string" || manifest[key].trim() === "") {
-      throw new Error(`brand/brand.json: ${key} must be a non-empty string.`);
-    }
+  const manifest: BrandManifest = {
+    ...(readJson(NodePath.join(repoRoot, "brand/brand.json")) as Omit<
+      BrandManifest,
+      "displayName" | "upstreamName" | "notice"
+    >),
+    displayName: FORK_PRODUCT_NAME,
+    upstreamName: FORK_UPSTREAM_NAME,
+    notice: forkNoticeText(),
+  };
+  if (typeof manifest.shortName !== "string" || manifest.shortName.trim() === "") {
+    throw new Error("brand/brand.json: shortName must be a non-empty string.");
   }
   if (manifest.displayName.includes(manifest.upstreamName)) {
-    throw new Error("brand/brand.json: displayName must not contain upstreamName.");
+    throw new Error("FORK_PRODUCT_NAME must not contain FORK_UPSTREAM_NAME.");
   }
   for (const flavor of FLAVORS) {
     if (!manifest.flavors?.[flavor]?.desktop) {
@@ -286,7 +291,7 @@ export interface BrandEnv {
   readonly mobile: Readonly<Record<string, string>>;
 }
 
-/** The T-207/T-208 identity overlay env for a flavor. */
+/** The T-207/T-208 identity overlay env for a flavor. Desktop overlay keys it omits must be unset. */
 export function brandOverlayEnv(manifest: BrandManifest, flavor: BrandFlavor): BrandEnv {
   const { desktop, mobile } = manifest.flavors[flavor];
   const [primaryScheme, ...extraSchemes] = desktop.urlSchemes;
@@ -308,6 +313,17 @@ export function brandOverlayEnv(manifest: BrandManifest, flavor: BrandFlavor): B
       }
     : {};
   return { desktop: desktopEnv, mobile: mobileEnv };
+}
+
+const MOBILE_OVERLAY_ENV_VARS = [
+  "T3CODE_MOBILE_PERSONAL_OVERLAY",
+  "T3CODE_MOBILE_APP_NAME",
+  "T3CODE_MOBILE_URL_SCHEME",
+] as const;
+
+/** Desktop overlay env keys a flavor leaves unset; callers clear them so one flavor cannot leak into another. */
+export function brandOverlayClearedDesktopEnv(env: BrandEnv): ReadonlyArray<string> {
+  return PERSONAL_DESKTOP_OVERLAY_ENV_VARS.filter((key) => !Object.hasOwn(env.desktop, key));
 }
 
 /** The block every fork GitHub Release body starts with (#44's release workflow prints it). */
@@ -507,19 +523,52 @@ function run(
 
 const git = (cwd: string, ...args: string[]) => run("git", args, cwd).stdout.trim();
 
-const sha256 = (text: string) => NodeCrypto.createHash("sha256").update(text).digest("hex");
+const sha256 = (data: string | Buffer) =>
+  NodeCrypto.createHash("sha256").update(data).digest("hex");
 
-/** Refuses anything but a clean, unbranded, linked worktree that is not the checkout running this script. */
-export function assertDisposableWorktree(target: string, scriptRepoRoot: string): void {
-  const resolved = NodeFS.realpathSync(target);
-  const gitDir = NodePath.resolve(resolved, git(resolved, "rev-parse", "--git-dir"));
-  const commonDir = NodePath.resolve(resolved, git(resolved, "rev-parse", "--git-common-dir"));
-  const inPlace = process.env.CI === "true";
-  if (gitDir === commonDir && !inPlace) {
-    throw new Error(`${resolved} is a main checkout. Apply the overlay only to a linked worktree.`);
+export const hashFiles = (root: string, files: ReadonlyArray<string>) =>
+  Object.fromEntries(
+    files.map((file) => [file, sha256(NodeFS.readFileSync(NodePath.join(root, file)))]),
+  );
+
+export const manifestSha256 = (manifest: BrandManifest) => sha256(JSON.stringify(manifest));
+
+const gitPath = (cwd: string, flag: string) =>
+  NodeFS.realpathSync(NodePath.resolve(cwd, git(cwd, "rev-parse", flag)));
+
+/**
+ * Refuses anything but a clean, unbranded, linked worktree. `inPlace` (CI only) also accepts a
+ * standalone clone; the checkout running this script and a developer's main checkout never pass.
+ */
+export function assertDisposableWorktree(
+  target: string,
+  scriptRepoRoot: string,
+  options: { readonly inPlace?: boolean } = {},
+): void {
+  if (options.inPlace && process.env.CI !== "true") {
+    throw new Error("--in-place is only for disposable CI checkouts; it needs CI=true.");
   }
-  if (resolved === NodeFS.realpathSync(scriptRepoRoot) && !inPlace) {
+  const resolved = NodeFS.realpathSync(target);
+  const scriptRoot = NodeFS.realpathSync(scriptRepoRoot);
+  if (resolved === scriptRoot) {
     throw new Error(`${resolved} is the checkout running this script; pass a separate worktree.`);
+  }
+  const gitDir = gitPath(resolved, "--git-dir");
+  const commonDir = gitPath(resolved, "--git-common-dir");
+  if (gitDir === commonDir) {
+    const hasLinkedWorktrees =
+      git(resolved, "worktree", "list", "--porcelain")
+        .split("\n")
+        .filter((line) => line.startsWith("worktree ")).length > 1;
+    if (
+      !options.inPlace ||
+      hasLinkedWorktrees ||
+      commonDir === gitPath(scriptRoot, "--git-common-dir")
+    ) {
+      throw new Error(
+        `${resolved} is a main checkout. Apply the overlay only to a linked worktree (or, in CI, a standalone clone with --in-place).`,
+      );
+    }
   }
   if (NodeFS.existsSync(NodePath.join(resolved, MARKER_FILE))) {
     throw new Error(`${resolved} already has ${MARKER_FILE}; make a fresh worktree.`);
@@ -577,12 +626,12 @@ export async function applyOverlay(input: {
   readonly worktree: string;
   readonly flavor: BrandFlavor;
   readonly scriptRepoRoot: string;
+  readonly inPlace?: boolean;
   readonly log?: (line: string) => void;
 }): Promise<BrandMarker> {
   const log = input.log ?? console.log;
   const root = NodeFS.realpathSync(input.worktree);
-  assertDisposableWorktree(root, input.scriptRepoRoot);
-  const manifestText = NodeFS.readFileSync(NodePath.join(root, "brand/brand.json"), "utf8");
+  assertDisposableWorktree(root, input.scriptRepoRoot, { inPlace: input.inPlace === true });
   const manifest = readManifest(root);
   if (!NodeFS.existsSync(NodePath.join(root, "node_modules"))) {
     log("Installing dependencies (vp i) so the GT catalogs can be regenerated…");
@@ -660,11 +709,13 @@ export async function applyOverlay(input: {
     counts[`${app}:rekeyed`] = moved;
   }
 
+  const sortedTouched = [...touched].toSorted();
   const marker: BrandMarker = {
     flavor: input.flavor,
-    manifestSha256: sha256(manifestText),
+    manifestSha256: manifestSha256(manifest),
     baseCommit: git(root, "rev-parse", "HEAD"),
-    touched: [...touched].toSorted(),
+    touched: sortedTouched,
+    contentSha256: hashFiles(root, sortedTouched),
     counts,
     identifierShaped,
   };
@@ -681,12 +732,37 @@ export interface VerifyReport {
   readonly residual: Readonly<Record<string, number>>;
 }
 
-/** Text checks only (no child builds): residual phrase, sentinels, model-facing bytes, touched set. */
+/** The marker matches this HEAD and manifest, and every file still holds what apply wrote. */
+export function overlayFreshnessProblems(
+  root: string,
+  marker: BrandMarker,
+  manifest: BrandManifest,
+): string[] {
+  const problems: string[] = [];
+  const head = git(root, "rev-parse", "HEAD");
+  if (marker.baseCommit !== head) {
+    problems.push(`${MARKER_FILE} was applied on ${marker.baseCommit}, but HEAD is ${head}.`);
+  }
+  if (marker.manifestSha256 !== manifestSha256(manifest)) {
+    problems.push(`${MARKER_FILE} was applied from a different brand manifest; re-apply.`);
+  }
+  const hashes = marker.contentSha256 ?? {};
+  for (const file of marker.touched) {
+    const absolute = NodePath.join(root, file);
+    const actual = NodeFS.existsSync(absolute) ? sha256(NodeFS.readFileSync(absolute)) : "missing";
+    if (hashes[file] !== actual) problems.push(`${file}: differs from what apply wrote`);
+  }
+  return problems;
+}
+
+/** Text checks only (no child builds): freshness, applied bytes, residual phrase, sentinels, model-facing bytes, touched set. */
 export function verifyOverlayText(root: string): VerifyReport {
   const manifest = readManifest(root);
   const marker = readBrandMarker(root);
   const problems: string[] = [];
   if (!marker) return { problems: [`${MARKER_FILE} is missing; run apply first.`], residual: {} };
+
+  problems.push(...overlayFreshnessProblems(root, marker, manifest));
 
   const tracked = run("git", ["ls-files"], root).stdout.split("\n").filter(Boolean);
   const residual: Record<string, number> = { protected: 0 };
@@ -741,6 +817,11 @@ export function verifyOverlayText(root: string): VerifyReport {
   return { problems, residual };
 }
 
+/** For build scripts: the overlay problems that must stop a build, or none. */
+export function brandOverlayBuildProblems(root: string): ReadonlyArray<string> {
+  return verifyOverlayText(root).problems.map((problem) => `Brand overlay: ${problem}`);
+}
+
 export function verifyOverlay(
   root: string,
   options: { readonly typecheck: boolean },
@@ -783,6 +864,11 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
   const [command, ...rest] = argv;
   if (command === "env") {
     const env = brandOverlayEnv(readManifest(scriptRepoRoot), readFlavor(rest));
+    const cleared = [
+      ...brandOverlayClearedDesktopEnv(env),
+      ...MOBILE_OVERLAY_ENV_VARS.filter((key) => !Object.hasOwn(env.mobile, key)),
+    ];
+    for (const key of cleared) console.log(`unset ${key}`);
     for (const [key, value] of Object.entries({ ...env.desktop, ...env.mobile })) {
       console.log(`export ${key}=${shellQuote(value)}`);
     }
@@ -802,14 +888,16 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
   }
   if (command === "apply") {
     const flavor = readFlavor(rest);
+    const inPlace = rest.includes("--in-place");
     let worktree = readFlag(rest, "--worktree");
+    if (inPlace && !worktree) throw new Error("--in-place needs --worktree <clone>.");
     if (!worktree) {
       const head = git(scriptRepoRoot, "rev-parse", "--short=12", "HEAD");
       worktree = NodePath.resolve(scriptRepoRoot, "..", `t3code-brand-${flavor}-${head}`);
       git(scriptRepoRoot, "worktree", "add", "--detach", worktree, "HEAD");
       console.log(`Created ${worktree}. Remove it with: git worktree remove --force ${worktree}`);
     }
-    await applyOverlay({ worktree, flavor, scriptRepoRoot });
+    await applyOverlay({ worktree, flavor, scriptRepoRoot, inPlace });
     return 0;
   }
   if (command === "verify") {
@@ -827,7 +915,7 @@ async function main(argv: ReadonlyArray<string>): Promise<number> {
     return 0;
   }
   console.error(
-    "Usage: brand-overlay.ts apply --flavor <f> [--worktree <dir>] | verify --worktree <dir> [--skip-typecheck] | env --flavor <f> | preview --out <dir> | release-notes",
+    "Usage: brand-overlay.ts apply --flavor <f> [--worktree <dir>] [--in-place] | verify --worktree <dir> [--skip-typecheck] | env --flavor <f> | preview --out <dir> | release-notes",
   );
   return 2;
 }

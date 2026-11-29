@@ -3,11 +3,12 @@
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
-/** Must equal `displayName` in brand/brand.json (a script test checks). */
+/** The fork's name and notice live only here; the brand overlay (brand/brand.json) reads them. */
 export const FORK_PRODUCT_NAME = "B3 Project Hub";
 export const FORK_UPSTREAM_NAME = "T3 Code";
-export const FORK_UPSTREAM_COMPANY = "T3 Tools, Inc.";
-export const FORK_CONNECT_RELAY_COMPANY = "T3 Tools";
+// No trailing period: the notices end their sentences after it.
+export const FORK_UPSTREAM_COMPANY = "T3 Tools, Inc";
+const FORK_CONNECT_RELAY_COMPANY = "T3 Tools";
 
 const FORK_NOTICE = msg(
   "An unofficial fork based on the {upstream} source code. Not affiliated with {company}.",

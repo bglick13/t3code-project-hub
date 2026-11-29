@@ -58,6 +58,8 @@ export class DesktopEnvironment extends Context.Service<
     readonly personalOverlayUserDataDir: Option.Option<string>;
     readonly personalOverlayDefaultBaseDir: Option.Option<string>;
     readonly personalOverlayUrlScheme: Option.Option<string>;
+    /** Other schemes the package registers; links on them are accepted, never produced. */
+    readonly personalOverlayExtraUrlSchemes: ReadonlyArray<string>;
     readonly personalOverlayError: Option.Option<string>;
     readonly personalOverlayBaseDirError: Option.Option<PersonalBaseDirErrorDetails>;
     readonly disableAutoUpdateByBuild: boolean;
@@ -241,6 +243,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
   });
   const personalOverlayUserDataDir = Option.fromUndefinedOr(personalOverlay?.userDataDir);
   const personalOverlayUrlScheme = Option.fromUndefinedOr(personalOverlay?.urlScheme);
+  const personalOverlayExtraUrlSchemes = personalOverlay?.extraUrlSchemes ?? [];
   const userDataDirOverride = Option.orElse(
     config.userDataDirOverride,
     () => personalOverlayUserDataDir,
@@ -268,6 +271,7 @@ const make = Effect.fn("desktop.environment.make")(function* (
     personalOverlayUserDataDir,
     personalOverlayDefaultBaseDir,
     personalOverlayUrlScheme,
+    personalOverlayExtraUrlSchemes,
     personalOverlayError,
     personalOverlayBaseDirError,
     disableAutoUpdateByBuild,
