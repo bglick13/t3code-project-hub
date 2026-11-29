@@ -15,11 +15,14 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   ARTIFACT_STUDIO_CSP,
   ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
+  ARTIFACT_STUDIO_HOST_CSP,
   ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+  ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE,
   ArtifactStudioJsonCache,
   MAX_STUDIO_BOARD_BYTES,
   MAX_STUDIO_JSON_SOURCES,
   artifactStudioJsonCacheKey,
+  buildArtifactStudioHostSrcDoc,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
   collectAllowedProjectThreadIds,
@@ -29,6 +32,7 @@ import {
   isTrustedStudioMessageEvent,
   parseArtifactStudioHandshake,
   parseArtifactStudioIntent,
+  parseArtifactStudioSever,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
   selectStudioJsonArtifacts,
@@ -614,5 +618,107 @@ describe("artifactStudioBridge", () => {
       expect(template.html).not.toMatch(viewportHeightUnit);
       expect(template.html).not.toMatch(/@keyframes/i);
     }
+  });
+
+  it("wraps the inner Studio document inside a trusted outer host wrapper with byte-0 frame-src 'none' CSP", () => {
+    const bridgeToken = createArtifactStudioBridgeToken();
+    const innerSrcDoc = buildArtifactStudioSrcDoc({
+      html: "<!doctype html><html><body></script><script>alert(1)</script></body></html>",
+      initialData: buildArtifactStudioPayload({
+        environmentId: ENV_ID,
+        snapshot: makeSnapshot(),
+        artifact: { id: "art-1", slug: "dash", title: "Dash", version: 1 },
+        declaredSlugs: [],
+        selectedJsonArtifacts: [],
+        missingSlugs: [],
+        jsonEntriesByKey: new Map(),
+        nowIso: NOW,
+      }),
+      bridgeToken,
+    });
+
+    const hostSrcDoc = buildArtifactStudioHostSrcDoc({
+      innerSrcDoc,
+      bridgeToken,
+      title: 'Dash </script><script>alert("x")</script>',
+    });
+
+    const expectedPrefix = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_HOST_CSP}"><meta name="referrer" content="no-referrer">`;
+    expect(hostSrcDoc.startsWith(expectedPrefix)).toBe(true);
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("default-src 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("frame-src 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("child-src 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("connect-src 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("base-uri 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("form-action 'none'");
+    expect(ARTIFACT_STUDIO_HOST_CSP).toContain("object-src 'none'");
+    // Only the outer wrapper's single inline script closing tag may exist.
+    expect(hostSrcDoc.match(/<\/script>/gi)?.length).toBe(1);
+
+    expect(
+      parseArtifactStudioSever({
+        type: ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE,
+        bridgeToken,
+      }),
+    ).toEqual({
+      type: ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE,
+      bridgeToken,
+    });
+    expect(parseArtifactStudioSever({ type: ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE })).toBeNull();
+  });
+
+  it("computes 256 KB cumulative JSON budget exclusions per dashboard selection without poisoning shared cache", () => {
+    const cache = new ArtifactStudioJsonCache(16);
+    const ds1 = makeArtifact({ id: "ds-1", slug: "dataset-1", currentVersion: 1 });
+    const ds2 = makeArtifact({ id: "ds-2", slug: "dataset-2", currentVersion: 1 });
+    const ds3 = makeArtifact({ id: "ds-3", slug: "dataset-3", currentVersion: 1 });
+
+    // Three 100 KB datasets: each individually fits under 128 KB, but 3 * 100 KB > 256 KB cumulative budget.
+    const hundredKbText = "a".repeat(100 * 1024);
+    const k1 = artifactStudioJsonCacheKey(ENV_ID, PROJECT_ID, ds1.id, 1);
+    const k2 = artifactStudioJsonCacheKey(ENV_ID, PROJECT_ID, ds2.id, 1);
+    const k3 = artifactStudioJsonCacheKey(ENV_ID, PROJECT_ID, ds3.id, 1);
+
+    cache.set(k1, parseBoundedStudioJsonContent(JSON.stringify({ id: 1, pad: hundredKbText })));
+    cache.set(k2, parseBoundedStudioJsonContent(JSON.stringify({ id: 2, pad: hundredKbText })));
+    cache.set(k3, parseBoundedStudioJsonContent(JSON.stringify({ id: 3, pad: hundredKbText })));
+
+    const entries = new Map([
+      [k1, cache.peek(k1)!],
+      [k2, cache.peek(k2)!],
+      [k3, cache.peek(k3)!],
+    ]);
+    const snapshot = makeSnapshot({ artifacts: [ds1, ds2, ds3] });
+
+    // Dashboard A binds [ds1, ds2, ds3]: ds1 + ds2 fit (200 KB); ds3 is dynamically excluded (> 256 KB).
+    const payloadA = buildArtifactStudioPayload({
+      environmentId: ENV_ID,
+      snapshot,
+      artifact: { id: "dash-a", slug: "dash-a", title: "Dash A", version: 1 },
+      declaredSlugs: ["dataset-1", "dataset-2", "dataset-3"],
+      selectedJsonArtifacts: [ds1, ds2, ds3],
+      missingSlugs: [],
+      jsonEntriesByKey: entries,
+      nowIso: NOW,
+    });
+    expect(payloadA.datasets["dataset-1"]).toBeDefined();
+    expect(payloadA.datasets["dataset-2"]).toBeDefined();
+    expect(payloadA.datasets["dataset-3"]).toBeUndefined();
+    expect(payloadA.sources.bound.find((e) => e.slug === "dataset-3")?.truncated).toBe(true);
+
+    // Dashboard B binds ONLY [ds3]: ds3 fits cleanly (100 KB <= 256 KB) from the same cache!
+    const payloadB = buildArtifactStudioPayload({
+      environmentId: ENV_ID,
+      snapshot,
+      artifact: { id: "dash-b", slug: "dash-b", title: "Dash B", version: 1 },
+      declaredSlugs: ["dataset-3"],
+      selectedJsonArtifacts: [ds3],
+      missingSlugs: [],
+      jsonEntriesByKey: new Map([[k3, cache.peek(k3)!]]),
+      nowIso: NOW,
+    });
+    expect((payloadB.datasets["dataset-3"] as { id: number }).id).toBe(3);
+    expect(payloadB.sources.bound.find((e) => e.slug === "dataset-3")?.truncated).toBe(false);
+    expect(payloadB.sources.bound.find((e) => e.slug === "dataset-3")?.parseError).toBeNull();
   });
 });

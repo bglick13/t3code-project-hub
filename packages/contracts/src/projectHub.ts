@@ -1276,6 +1276,7 @@ export const ProjectHubArtifactReadInput = Schema.Struct({
   projectId: ProjectId,
   artifactIdOrSlug: TrimmedNonEmptyString,
   version: Schema.optional(PositiveInt),
+  maxBytes: Schema.optional(PositiveInt),
 });
 export type ProjectHubArtifactReadInput = typeof ProjectHubArtifactReadInput.Type;
 
@@ -1291,6 +1292,7 @@ export const ProjectHubArtifactPublishInput = Schema.Struct({
   content: Schema.String,
   changeNote: Schema.optional(Schema.String),
   sourcePath: Schema.optional(Schema.NullOr(Schema.String)),
+  createIfAbsent: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubArtifactPublishInput = typeof ProjectHubArtifactPublishInput.Type;
 

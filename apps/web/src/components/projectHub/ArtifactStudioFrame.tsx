@@ -9,6 +9,7 @@ import type {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, DatabaseIcon, LayoutDashboardIcon, RefreshCwIcon } from "lucide-react";
 import { type ContextType, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
@@ -41,15 +42,18 @@ import {
   MAX_STUDIO_JSON_SOURCES,
   MAX_STUDIO_TOTAL_JSON_BYTES,
   artifactStudioJsonCacheKey,
+  buildArtifactStudioHostSrcDoc,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
   collectAllowedProjectThreadIds,
   createArtifactStudioBridgeToken,
+  createCumulativeBudgetExcludedStudioJsonEntry,
   createOverBudgetStudioJsonEntry,
   createStudioRefreshGate,
   isTrustedStudioMessageEvent,
   parseArtifactStudioHandshake,
   parseArtifactStudioIntent,
+  parseArtifactStudioSever,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
   selectStudioJsonArtifacts,
@@ -91,70 +95,71 @@ function severStudioBridge(bridge: ActiveStudioBridge): void {
   }
 }
 
+function parseMaxBytesExceededCause(cause: unknown): { readonly byteSize: number | null } | null {
+  const squashed = Cause.isCause(cause) ? Cause.squash(cause) : cause;
+  if (typeof squashed !== "object" || squashed === null) return null;
+  const record = squashed as {
+    readonly _tag?: unknown;
+    readonly code?: unknown;
+    readonly field?: unknown;
+    readonly message?: unknown;
+  };
+  const message = typeof record.message === "string" ? record.message : "";
+  const isMaxBytesError =
+    (record._tag === "ProjectHubValidationError" && record.field === "maxBytes") ||
+    (record._tag === "ProjectHubRequestError" &&
+      record.code === "invalid_request" &&
+      /maxBytes/i.test(message));
+  if (!isMaxBytesError) return null;
+  const bytesMatch = /\((\d+)\s+bytes\)\s+exceeds\s+maxBytes\s+limit/i.exec(message);
+  const parsed = bytesMatch?.[1] ? Number(bytesMatch[1]) : null;
+  return {
+    byteSize: parsed !== null && Number.isFinite(parsed) ? parsed : null,
+  };
+}
+
 async function fetchUncachedStudioJsonArtifacts(input: {
   readonly registry: ContextType<typeof RegistryContext>;
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly selection: ReadonlyArray<ProjectArtifactMeta>;
-  readonly uncached: ReadonlyArray<ProjectArtifactMeta>;
   readonly signal: AbortSignal;
-}): Promise<void> {
-  const { registry, environmentId, projectId, selection, uncached, signal } = input;
+}): Promise<ReadonlyMap<string, ArtifactStudioCachedJsonEntry> | null> {
+  const { registry, environmentId, projectId, selection, signal } = input;
+  const batchExclusions = new Map<string, ArtifactStudioCachedJsonEntry>();
   let cumulativeBytes = 0;
-  for (const artifact of selection) {
-    const cached = sharedArtifactStudioJsonCache.get(
-      artifactStudioJsonCacheKey(environmentId, projectId, artifact.id, artifact.currentVersion),
-    );
-    if (cached !== undefined && !cached.truncated && cached.parseError === null) {
-      cumulativeBytes += cached.byteSize;
-    }
-  }
 
-  for (const artifact of uncached) {
-    if (signal.aborted) return;
+  for (const artifact of selection) {
+    if (signal.aborted) return null;
     const key = artifactStudioJsonCacheKey(
       environmentId,
       projectId,
       artifact.id,
       artifact.currentVersion,
     );
-
-    // Pre-check version metadata byte size before downloading full JSON blob over RPC.
-    const historyResult = await runAtomCommand(
-      registry,
-      serverEnvironment.projectHubArtifactHistory,
-      {
-        environmentId,
-        input: { projectId, artifactId: artifact.id },
-      },
-      { reportFailure: false, signal },
-    );
-    if (signal.aborted || isAtomCommandInterrupted(historyResult)) return;
-
-    if (historyResult._tag === "Success") {
-      const versionMeta = historyResult.value.versions.find(
-        (entry) => entry.version === artifact.currentVersion,
-      );
-      if (versionMeta !== undefined) {
-        if (versionMeta.byteSize > MAX_STUDIO_JSON_ARTIFACT_BYTES) {
-          sharedArtifactStudioJsonCache.set(
-            key,
-            createOverBudgetStudioJsonEntry(versionMeta.byteSize, MAX_STUDIO_JSON_ARTIFACT_BYTES),
-          );
-          continue;
-        }
-        if (cumulativeBytes + versionMeta.byteSize > MAX_STUDIO_TOTAL_JSON_BYTES) {
-          sharedArtifactStudioJsonCache.set(key, {
-            byteSize: versionMeta.byteSize,
-            data: null,
-            parseError: `Cumulative live JSON payload exceeds ${Math.round(MAX_STUDIO_TOTAL_JSON_BYTES / 1024)} KB budget`,
-            truncated: true,
-          });
-          continue;
-        }
+    const cached = sharedArtifactStudioJsonCache.get(key);
+    if (cached !== undefined) {
+      if (
+        !cached.truncated &&
+        cached.parseError === null &&
+        cumulativeBytes + cached.byteSize <= MAX_STUDIO_TOTAL_JSON_BYTES
+      ) {
+        cumulativeBytes += cached.byteSize;
       }
+      continue;
     }
 
+    const remainingBudget = MAX_STUDIO_TOTAL_JSON_BYTES - cumulativeBytes;
+    if (remainingBudget <= 0) {
+      // Keep cumulative batch-budget exclusions scoped to this dashboard selection only.
+      batchExclusions.set(
+        key,
+        createCumulativeBudgetExcludedStudioJsonEntry(0, MAX_STUDIO_TOTAL_JSON_BYTES),
+      );
+      continue;
+    }
+
+    const requestMaxBytes = Math.min(MAX_STUDIO_JSON_ARTIFACT_BYTES, remainingBudget);
     const result = await runAtomCommand(
       registry,
       serverEnvironment.projectHubArtifactRead,
@@ -164,33 +169,72 @@ async function fetchUncachedStudioJsonArtifacts(input: {
           projectId,
           artifactIdOrSlug: artifact.id,
           version: artifact.currentVersion,
+          maxBytes: requestMaxBytes,
         },
       },
       { reportFailure: false, signal },
     );
-    if (signal.aborted || isAtomCommandInterrupted(result)) return;
+    if (signal.aborted || isAtomCommandInterrupted(result)) return null;
 
     if (result._tag === "Success") {
-      const parsed = parseBoundedStudioJsonContent(result.value.content);
+      const parsed = parseBoundedStudioJsonContent(
+        result.value.content,
+        MAX_STUDIO_JSON_ARTIFACT_BYTES,
+      );
       sharedArtifactStudioJsonCache.set(key, parsed);
-      if (!parsed.truncated && parsed.parseError === null) {
+      if (
+        !parsed.truncated &&
+        parsed.parseError === null &&
+        cumulativeBytes + parsed.byteSize <= MAX_STUDIO_TOTAL_JSON_BYTES
+      ) {
         cumulativeBytes += parsed.byteSize;
       }
     } else {
-      sharedArtifactStudioJsonCache.set(key, {
-        byteSize: 0,
-        data: null,
-        parseError: formatEnvironmentQueryError(result.cause),
-        truncated: false,
-      });
+      const maxBytesError = parseMaxBytesExceededCause(result.cause);
+      if (maxBytesError !== null) {
+        const exceedsSingleArtifactLimit =
+          (maxBytesError.byteSize !== null &&
+            maxBytesError.byteSize > MAX_STUDIO_JSON_ARTIFACT_BYTES) ||
+          (maxBytesError.byteSize === null && requestMaxBytes === MAX_STUDIO_JSON_ARTIFACT_BYTES);
+        if (exceedsSingleArtifactLimit) {
+          sharedArtifactStudioJsonCache.set(
+            key,
+            createOverBudgetStudioJsonEntry(
+              maxBytesError.byteSize ?? MAX_STUDIO_JSON_ARTIFACT_BYTES + 1,
+              MAX_STUDIO_JSON_ARTIFACT_BYTES,
+            ),
+          );
+        } else {
+          batchExclusions.set(
+            key,
+            createCumulativeBudgetExcludedStudioJsonEntry(
+              maxBytesError.byteSize ?? 0,
+              MAX_STUDIO_TOTAL_JSON_BYTES,
+            ),
+          );
+        }
+      } else {
+        sharedArtifactStudioJsonCache.set(key, {
+          byteSize: 0,
+          data: null,
+          parseError: formatEnvironmentQueryError(result.cause),
+          truncated: false,
+        });
+      }
     }
   }
+
+  return batchExclusions;
 }
 
 function readCachedEntriesForSelection(
   environmentId: EnvironmentId,
   projectId: ProjectId,
   selected: ReadonlyArray<ProjectArtifactMeta>,
+  options?: {
+    readonly peekOnly?: boolean;
+    readonly batchExclusions?: ReadonlyMap<string, ArtifactStudioCachedJsonEntry> | undefined;
+  },
 ): ReadonlyMap<string, ArtifactStudioCachedJsonEntry> {
   const entries = new Map<string, ArtifactStudioCachedJsonEntry>();
   for (const artifact of selected) {
@@ -200,9 +244,16 @@ function readCachedEntriesForSelection(
       artifact.id,
       artifact.currentVersion,
     );
-    const cached = sharedArtifactStudioJsonCache.get(key);
+    const cached = options?.peekOnly
+      ? sharedArtifactStudioJsonCache.peek(key)
+      : sharedArtifactStudioJsonCache.get(key);
     if (cached !== undefined) {
       entries.set(key, cached);
+    } else {
+      const excluded = options?.batchExclusions?.get(key);
+      if (excluded !== undefined) {
+        entries.set(key, excluded);
+      }
     }
   }
   return entries;
@@ -256,12 +307,19 @@ export function ArtifactStudioFrame({
     )
     .join("|");
   const fetchScopeKey = `${environmentId}:${projectId}:${loaded.artifact.id}`;
+  const activeSelectionScope = `${fetchScopeKey}::${jsonSelectionSignature}`;
 
   const [refreshNonce, setRefreshNonce] = useState(0);
   const [refreshingJson, setRefreshingJson] = useState(false);
-  const [jsonEntries, setJsonEntries] = useState<
-    ReadonlyMap<string, ArtifactStudioCachedJsonEntry>
-  >(() => readCachedEntriesForSelection(environmentId, projectId, selectedJsonArtifacts));
+  const [jsonEntriesState, setJsonEntriesState] = useState<{
+    readonly scope: string;
+    readonly entries: ReadonlyMap<string, ArtifactStudioCachedJsonEntry>;
+  }>(() => ({
+    scope: activeSelectionScope,
+    entries: readCachedEntriesForSelection(environmentId, projectId, selectedJsonArtifacts, {
+      peekOnly: true,
+    }),
+  }));
 
   const [pendingCreateTask, setPendingCreateTask] = useState<PendingCreateTaskIntent | null>(null);
   const pendingCreateTaskRef = useRef<PendingCreateTaskIntent | null>(null);
@@ -269,6 +327,7 @@ export function ArtifactStudioFrame({
   const creatingTaskRef = useRef(false);
 
   const getSelectedJsonArtifacts = useStableCallback(() => selectedJsonArtifacts);
+  const getActiveSelectionScope = useStableCallback(() => activeSelectionScope);
 
   const invalidateSelectionInCache = useStableCallback(
     (targetSlugs: ReadonlySet<string> | null) => {
@@ -331,8 +390,12 @@ export function ArtifactStudioFrame({
         return nonce < 0 || sharedArtifactStudioJsonCache.get(key) === undefined;
       });
 
+      const batchSelectionScope = `${activeScopeKey}::${selectionSignature}`;
       if (uncached.length === 0) {
-        setJsonEntries(readCachedEntriesForSelection(environmentId, projectId, selection));
+        setJsonEntriesState({
+          scope: batchSelectionScope,
+          entries: readCachedEntriesForSelection(environmentId, projectId, selection),
+        });
         setRefreshingJson(false);
         return;
       }
@@ -340,6 +403,7 @@ export function ArtifactStudioFrame({
       const controller = new AbortController();
       const batch = { scopeKey: activeScopeKey, controller };
       inFlightBatchRef.current = batch;
+      let batchExclusions: ReadonlyMap<string, ArtifactStudioCachedJsonEntry> | undefined;
 
       const finishBatch = () => {
         if (inFlightBatchRef.current === batch) {
@@ -348,7 +412,13 @@ export function ArtifactStudioFrame({
         if (controller.signal.aborted) return;
 
         const latestSelection = getSelectedJsonArtifacts();
-        setJsonEntries(readCachedEntriesForSelection(environmentId, projectId, latestSelection));
+        const latestScope = getActiveSelectionScope();
+        setJsonEntriesState({
+          scope: latestScope,
+          entries: readCachedEntriesForSelection(environmentId, projectId, latestSelection, {
+            batchExclusions: latestScope === batchSelectionScope ? batchExclusions : undefined,
+          }),
+        });
 
         const queued = pendingRefreshRef.current;
         pendingRefreshRef.current = { requested: false, slugs: undefined };
@@ -381,14 +451,16 @@ export function ArtifactStudioFrame({
         .then(async () => {
           if (controller.signal.aborted) return;
           setRefreshingJson(true);
-          await fetchUncachedStudioJsonArtifacts({
+          const exclusions = await fetchUncachedStudioJsonArtifacts({
             registry,
             environmentId,
             projectId,
             selection,
-            uncached,
             signal: controller.signal,
           });
+          if (exclusions !== null) {
+            batchExclusions = exclusions;
+          }
         })
         .then(finishBatch, finishBatch);
     },
@@ -398,6 +470,13 @@ export function ArtifactStudioFrame({
   useEffect(() => {
     startOrCoalesceJsonFetch(fetchScopeKey, jsonSelectionSignature, refreshNonce);
   }, [fetchScopeKey, jsonSelectionSignature, refreshNonce, startOrCoalesceJsonFetch]);
+
+  const jsonEntries =
+    jsonEntriesState.scope === activeSelectionScope
+      ? jsonEntriesState.entries
+      : readCachedEntriesForSelection(environmentId, projectId, selectedJsonArtifacts, {
+          peekOnly: true,
+        });
 
   const payload = buildArtifactStudioPayload({
     environmentId,
@@ -419,32 +498,42 @@ export function ArtifactStudioFrame({
   const [compiledDoc, setCompiledDoc] = useState<{
     readonly key: string;
     readonly bridgeToken: string;
-    readonly srcDoc: string;
+    readonly hostSrcDoc: string;
   }>(() => {
     const bridgeToken = createArtifactStudioBridgeToken();
+    const innerSrcDoc = buildArtifactStudioSrcDoc({
+      html: loaded.content,
+      initialData: payload,
+      theme,
+      bridgeToken,
+    });
     return {
       key: docKey,
       bridgeToken,
-      srcDoc: buildArtifactStudioSrcDoc({
-        html: loaded.content,
-        initialData: payload,
-        theme,
+      hostSrcDoc: buildArtifactStudioHostSrcDoc({
+        innerSrcDoc,
         bridgeToken,
+        title: loaded.artifact.title,
       }),
     };
   });
 
   if (compiledDoc.key !== docKey) {
     const bridgeToken = createArtifactStudioBridgeToken();
+    const innerSrcDoc = buildArtifactStudioSrcDoc({
+      html: loaded.content,
+      initialData: payload,
+      theme,
+      bridgeToken,
+    });
     setPendingCreateTask(null);
     setCompiledDoc({
       key: docKey,
       bridgeToken,
-      srcDoc: buildArtifactStudioSrcDoc({
-        html: loaded.content,
-        initialData: payload,
-        theme,
+      hostSrcDoc: buildArtifactStudioHostSrcDoc({
+        innerSrcDoc,
         bridgeToken,
+        title: loaded.artifact.title,
       }),
     });
   }
@@ -631,9 +720,15 @@ export function ArtifactStudioFrame({
     };
     bridgeRef.current = bridge;
 
-    const handleHandshakeMessage = (event: MessageEvent) => {
-      if (bridgeRef.current !== bridge || bridge.severed || bridge.handshakeCompleted) return;
+    const handleHostWindowMessage = (event: MessageEvent) => {
+      if (bridgeRef.current !== bridge || bridge.severed) return;
       if (!isTrustedStudioMessageEvent(event, iframeRef.current)) return;
+      const sever = parseArtifactStudioSever(event.data);
+      if (sever !== null && sever.bridgeToken === bridge.bridgeToken) {
+        severStudioBridge(bridge);
+        return;
+      }
+      if (bridge.handshakeCompleted) return;
       const handshake = parseArtifactStudioHandshake(event.data);
       if (handshake === null || handshake.bridgeToken !== bridge.bridgeToken) return;
       const transferredPort = event.ports[0];
@@ -648,9 +743,9 @@ export function ArtifactStudioFrame({
       postToBridge(bridge, getLatestPayload(), getLatestTheme());
     };
 
-    window.addEventListener("message", handleHandshakeMessage);
+    window.addEventListener("message", handleHostWindowMessage);
     return () => {
-      window.removeEventListener("message", handleHandshakeMessage);
+      window.removeEventListener("message", handleHostWindowMessage);
       severStudioBridge(bridge);
       if (bridgeRef.current === bridge) {
         bridgeRef.current = null;
@@ -819,7 +914,7 @@ export function ArtifactStudioFrame({
         ref={iframeRef}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        srcDoc={compiledDoc.srcDoc}
+        srcDoc={compiledDoc.hostSrcDoc}
         title={loaded.artifact.title}
         onLoad={handleIframeLoad}
         className="h-[560px] w-full rounded-md border border-border bg-background"

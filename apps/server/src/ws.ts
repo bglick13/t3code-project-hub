@@ -2504,7 +2504,12 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectHubArtifactRead]: (input) =>
           projectHub
-            .readArtifact(input.projectId, input.artifactIdOrSlug, input.version)
+            .readArtifact(
+              input.projectId,
+              input.artifactIdOrSlug,
+              input.version,
+              input.maxBytes === undefined ? undefined : { maxBytes: input.maxBytes },
+            )
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactPublish]: (input) =>
           projectHub.publishArtifact(input).pipe(Effect.mapError(toProjectHubRequestError)),

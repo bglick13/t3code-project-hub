@@ -24,6 +24,7 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
@@ -62,7 +63,7 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
-import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import { ProjectHubStorageError, ProjectHubValidationError } from "./ProjectHubErrors.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
@@ -223,6 +224,138 @@ it.effect("artifact service: publish, versioning, pin, archive, and HTML viewpor
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("mem-1"))),
+);
+
+it.effect(
+  "artifact service: atomic createIfAbsent preserves existing active artifacts under sequential and concurrent races",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const projectId = ProjectId.make("proj-art-create-if-absent");
+
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      // 1. Concurrent createIfAbsent race: exactly one v1 is created and both callers see identical v1 state.
+      const [first, second] = yield* Effect.all(
+        [
+          artifacts.publish({
+            projectId,
+            slug: "race-dataset",
+            title: "Race Dataset A",
+            kind: "json",
+            content: JSON.stringify({ winner: "A" }),
+            createIfAbsent: true,
+          }),
+          artifacts.publish({
+            projectId,
+            slug: "race-dataset",
+            title: "Race Dataset B",
+            kind: "json",
+            content: JSON.stringify({ winner: "B" }),
+            createIfAbsent: true,
+          }),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      expect(first.artifact.id).toBe(second.artifact.id);
+      expect(first.artifact.currentVersion).toBe(1);
+      expect(second.artifact.currentVersion).toBe(1);
+      expect(first.version.id).toBe(second.version.id);
+      expect(first.content).toBe(second.content);
+      expect(yield* artifacts.history(projectId, first.artifact.id)).toHaveLength(1);
+
+      // 2. Non-JSON collision: createIfAbsent must NOT overwrite kind or add v2; returns existing markdown unchanged.
+      const md = yield* artifacts.publish({
+        projectId,
+        slug: "collision-slug",
+        title: "Existing Markdown",
+        kind: "markdown",
+        content: "# Keep me",
+      });
+      const attempt = yield* artifacts.publish({
+        projectId,
+        slug: "collision-slug",
+        title: "Sample JSON",
+        kind: "json",
+        content: JSON.stringify({ sample: true }),
+        createIfAbsent: true,
+      });
+      expect(attempt.artifact.id).toBe(md.artifact.id);
+      expect(attempt.artifact.kind).toBe("markdown");
+      expect(attempt.artifact.currentVersion).toBe(1);
+      expect(attempt.version.id).toBe(md.version.id);
+      expect(attempt.content).toBe("# Keep me");
+      expect(yield* artifacts.history(projectId, md.artifact.id)).toHaveLength(1);
+
+      // 3. Archived artifact is treated as absent: createIfAbsent unarchives & creates v2 cleanly.
+      yield* artifacts.archive(projectId, md.artifact.id, true);
+      const recreated = yield* artifacts.publish({
+        projectId,
+        slug: "collision-slug",
+        title: "Seeded JSON After Archive",
+        kind: "json",
+        content: JSON.stringify({ seeded: true }),
+        createIfAbsent: true,
+      });
+      expect(recreated.artifact.kind).toBe("json");
+      expect(recreated.artifact.archivedAt).toBeNull();
+      expect(recreated.artifact.currentVersion).toBe(2);
+      expect(recreated.content).toBe(JSON.stringify({ seeded: true }));
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("art-create-if-absent"))),
+);
+
+it.effect(
+  "artifact service: read enforces maxBytes server-side before reading blob from disk",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+      const projectId = ProjectId.make("proj-art-max-bytes");
+
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const payload = JSON.stringify({ data: "x".repeat(4096) });
+      const published = yield* artifacts.publish({
+        projectId,
+        slug: "large-json",
+        title: "Large JSON",
+        kind: "json",
+        content: payload,
+      });
+      const exactBytes = published.version.byteSize;
+      expect(exactBytes).toBeGreaterThan(4096);
+
+      // Exact boundary succeeds.
+      const withinLimit = yield* artifacts.read(projectId, "large-json", 1, {
+        maxBytes: exactBytes,
+      });
+      expect(withinLimit.content).toBe(payload);
+
+      // Remove the blob directory to prove oversized reads fail from SQLite metadata BEFORE touching disk.
+      yield* fs.remove(db.artifactsDir(projectId), { recursive: true, force: true });
+
+      const overLimitExit = yield* Effect.exit(
+        artifacts.read(projectId, "large-json", 1, { maxBytes: exactBytes - 1 }),
+      );
+      expect(Exit.isFailure(overLimitExit)).toBe(true);
+      if (Exit.isFailure(overLimitExit)) {
+        const error = Cause.squash(overLimitExit.cause);
+        expect(error).toBeInstanceOf(ProjectHubValidationError);
+        const validation = error as ProjectHubValidationError;
+        expect(validation.field).toBe("maxBytes");
+        expect(validation.reason).toContain(`(${exactBytes} bytes) exceeds maxBytes limit`);
+      }
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("art-max-bytes"))),
 );
 
 it.effect("board service: task DAG auto-unblock, atomic claim race, lease expiry, claim_lost", () =>

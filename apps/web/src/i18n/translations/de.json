@@ -14130,6 +14130,5 @@
   "bae8862cc18de109": "Board-DAG",
   "fbf6c3ade6a107e0": "Slug für Begleitdatensatz wird bereits verwendet",
   "a1a4455b32cb76cb": "Artefakt {slug} existiert bereits als {kind}. Benenne es um oder entferne es, bevor du einen Beispiel-JSON-Datensatz anlegst.",
-  "14189b4150a4bafa": "Begleitdatensatz konnte nicht geprüft werden",
   "adea2e124cbffe29": "verwendet von {kind}"
 }

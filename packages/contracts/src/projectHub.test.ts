@@ -15,6 +15,8 @@ import {
   ProjectBoardTask,
   ProjectDreamRun,
   ProjectDreamRunRevision,
+  ProjectHubArtifactPublishInput,
+  ProjectHubArtifactReadInput,
   ProjectHubAttentionPolicy,
   ProjectHubCatchUpBrief,
   ProjectHubCircuitBreakerState,
@@ -652,5 +654,63 @@ describe("ProjectHubConfig wire compatibility", () => {
     });
     expect(decodedLegacyBrief.mergedPullRequests).toEqual([]);
     expect(decodedLegacyBrief.mergedPullRequestsTotal).toBe(0);
+  });
+
+  it("decodes legacy and upgraded ProjectHubArtifactReadInput (maxBytes) and ProjectHubArtifactPublishInput (createIfAbsent)", () => {
+    const decodeRead = Schema.decodeUnknownSync(ProjectHubArtifactReadInput);
+    const decodePublish = Schema.decodeUnknownSync(ProjectHubArtifactPublishInput);
+
+    expect(
+      decodeRead({
+        projectId: "proj-1",
+        artifactIdOrSlug: "metrics-json",
+      }),
+    ).toEqual({
+      projectId: "proj-1",
+      artifactIdOrSlug: "metrics-json",
+    });
+
+    expect(
+      decodeRead({
+        projectId: "proj-1",
+        artifactIdOrSlug: "metrics-json",
+        version: 2,
+        maxBytes: 131_072,
+      }),
+    ).toEqual({
+      projectId: "proj-1",
+      artifactIdOrSlug: "metrics-json",
+      version: 2,
+      maxBytes: 131_072,
+    });
+
+    expect(() =>
+      decodeRead({
+        projectId: "proj-1",
+        artifactIdOrSlug: "metrics-json",
+        maxBytes: 0,
+      }),
+    ).toThrow();
+
+    expect(
+      decodePublish({
+        projectId: "proj-1",
+        slug: "metrics-json",
+        title: "Metrics",
+        kind: "json",
+        content: "{}",
+      }).createIfAbsent,
+    ).toBeUndefined();
+
+    expect(
+      decodePublish({
+        projectId: "proj-1",
+        slug: "metrics-json",
+        title: "Metrics",
+        kind: "json",
+        content: "{}",
+        createIfAbsent: true,
+      }).createIfAbsent,
+    ).toBe(true);
   });
 });
