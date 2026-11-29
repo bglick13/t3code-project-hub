@@ -13993,5 +13993,9 @@
       "v": "v"
     },
     " 个已合并"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, other {{count} 个失效路径}}",
+  "bcfbe60621b1b5f4": "{count, plural, other {{count} 份每周汇总}}",
+  "f0f60bcd2b706d32": "{count, plural, other {{count} 个建议任务}}",
+  "c76c9b97d57b0961": "失效路径："
 }

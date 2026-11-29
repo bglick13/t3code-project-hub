@@ -13910,5 +13910,9 @@
       "v": "v"
     },
     "件のマージ済みPR"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, other {古いパス {count} 件}}",
+  "bcfbe60621b1b5f4": "{count, plural, other {週次ロールアップ {count} 件}}",
+  "f0f60bcd2b706d32": "{count, plural, other {提案タスク {count} 件}}",
+  "c76c9b97d57b0961": "古いパス:"
 }

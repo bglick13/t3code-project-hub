@@ -13,6 +13,7 @@ import {
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ProjectBoardTask,
+  ProjectDreamRun,
   ProjectDreamRunRevision,
   ProjectHubAttentionPolicy,
   ProjectHubCatchUpBrief,
@@ -268,6 +269,50 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(withNullBeforeFields.beforeSha256).toBeNull();
     expect(withNullBeforeFields.beforeSummary).toBeNull();
     expect(withNullBeforeFields.beforePinned).toBeNull();
+  });
+
+  it("decodes ProjectDreamRun with and without T-306 diagnostics for wire compatibility", () => {
+    const decodeDreamRun = Schema.decodeUnknownSync(ProjectDreamRun);
+    const baseRun = {
+      id: "dream-run-wire-1",
+      projectId: "proj-legacy-109",
+      trigger: "scheduled",
+      status: "completed",
+      modelSelection: null,
+      summary: "Consolidated memory",
+      changedPaths: ["MEMORY.md"],
+      revisionIds: ["rev-1"],
+      revisions: [],
+      errorMessage: null,
+      startedAt: "2026-11-28T03:00:00.000Z",
+      completedAt: "2026-11-28T03:00:05.000Z",
+      revertedAt: null,
+    };
+    const withoutDiagnostics = decodeDreamRun(baseRun);
+    expect(withoutDiagnostics.diagnostics).toBeUndefined();
+
+    const withDiagnostics = decodeDreamRun({
+      ...baseRun,
+      status: "failed",
+      errorMessage: "dream.executor.llm: 401 Unauthorized",
+      diagnostics: {
+        codeDriftCount: 2,
+        codeDriftPaths: ["apps/server/src/deleted.ts", "docs/old.md"],
+        weeklyRollupPaths: ["episodic/weekly/2026-W46.md"],
+        proposedTaskCount: 1,
+        preservedOpenUserRequests: true,
+        briefOutboxMessageId: "outbox-brief-1",
+        error: {
+          provider: "codex",
+          model: "gpt-5.3-codex",
+          stage: "llm_generation",
+          category: "auth",
+          hint: "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.",
+        },
+      },
+    });
+    expect(withDiagnostics.diagnostics?.codeDriftCount).toBe(2);
+    expect(withDiagnostics.diagnostics?.error?.category).toBe("auth");
   });
 
   it("supports legacy and upgraded ProjectHubSubscribeInput shapes for cross-project snapshot compatibility", () => {

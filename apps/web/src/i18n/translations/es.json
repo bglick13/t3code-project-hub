@@ -13978,5 +13978,9 @@
     },
     " ",
     "más fusionados"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, one {{count} ruta obsoleta} other {{count} rutas obsoletas}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} resumen semanal} other {{count} resúmenes semanales}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} tarea propuesta} other {{count} tareas propuestas}}",
+  "c76c9b97d57b0961": "Rutas obsoletas:"
 }

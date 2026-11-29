@@ -5,7 +5,11 @@ import {
   PositiveInt,
   type ProjectArtifactMeta,
   type ProjectBoardTask,
+  type ProjectDreamCodeDriftFinding,
+  type ProjectDreamErrorCategory,
+  type ProjectDreamErrorDiagnostic,
   type ProjectDreamRun,
+  ProjectDreamRunDiagnostics,
   ProjectDreamRunRevision,
   ProjectDreamRunStatus,
   ProjectDreamTrigger,
@@ -18,10 +22,13 @@ import {
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -30,6 +37,7 @@ import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
+import * as ProjectDreamCodeDrift from "./ProjectDreamCodeDrift.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
@@ -42,6 +50,7 @@ import {
 } from "./ProjectHubErrors.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import {
   encodeJson,
   makeSha256Hasher,
@@ -52,6 +61,15 @@ import {
 } from "./projectHubUtils.ts";
 
 export const MEMORY_INDEX_BUDGET_CHARS = 1_200;
+const MAX_PROPOSED_TASKS_PER_RUN = 3;
+export const DREAM_PROPOSED_TASK_LABEL = "proposed-by=dream";
+export const DREAM_PROPOSED_TASK_PRIORITY = 900;
+const WEEKLY_ROLLUP_MIN_AGE_MS = 7 * 86_400_000;
+const MAX_WEEKLY_ROLLUPS_PER_RUN = 4;
+const MAX_WEEKLY_DAY_EXCERPT_CHARS = 500;
+const MAX_DREAM_BRIEF_BODY_CHARS = 900;
+const MAX_PROPOSED_TASK_TITLE_CHARS = 160;
+const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const MAX_EPISODIC_FILES = 20;
 const MAX_RECENT_ARTIFACTS = 15;
 const MAX_ARTIFACT_PREVIEW_CHARS = 1_000;
@@ -65,6 +83,12 @@ export interface ProjectDreamMemoryUpdate {
   readonly summary?: string | undefined;
   readonly pinned?: boolean | undefined;
   readonly reason?: string | undefined;
+}
+
+export interface ProjectDreamProposedTask {
+  readonly title: string;
+  readonly description?: string | undefined;
+  readonly labels?: ReadonlyArray<string> | undefined;
 }
 
 export interface ProjectDreamInput {
@@ -82,12 +106,14 @@ export interface ProjectDreamInput {
     readonly meta: ProjectArtifactMeta;
     readonly contentPreview: string;
   }>;
+  readonly codeDriftFindings?: ReadonlyArray<ProjectDreamCodeDriftFinding> | undefined;
   readonly reason?: string | undefined;
 }
 
 export interface ProjectDreamOutput {
   readonly summary: string;
   readonly updates: ReadonlyArray<ProjectDreamMemoryUpdate>;
+  readonly proposedTasks?: ReadonlyArray<ProjectDreamProposedTask> | undefined;
 }
 
 export interface ProjectDreamExecutorPort {
@@ -143,6 +169,15 @@ export const DreamConsolidationOutputSchema = Schema.Struct({
       reason: Schema.NullOr(Schema.String),
     }),
   ),
+  proposedTasks: Schema.NullOr(
+    Schema.Array(
+      Schema.Struct({
+        title: Schema.String,
+        description: Schema.String,
+        labels: Schema.NullOr(Schema.Array(Schema.String)),
+      }),
+    ),
+  ),
 });
 
 const normalizeDreamConsolidationUpdates = (
@@ -155,6 +190,19 @@ const normalizeDreamConsolidationUpdates = (
     ...(typeof update.reason === "string" ? { reason: update.reason } : {}),
   }));
 
+const normalizeDreamConsolidationProposedTasks = (
+  proposedTasks:
+    | Schema.Schema.Type<typeof DreamConsolidationOutputSchema>["proposedTasks"]
+    | undefined,
+): ReadonlyArray<ProjectDreamProposedTask> =>
+  Array.isArray(proposedTasks)
+    ? proposedTasks.map((task) => ({
+        title: task.title,
+        description: task.description,
+        ...(Array.isArray(task.labels) ? { labels: task.labels } : {}),
+      }))
+    : [];
+
 const LegacyDreamRunRevisionSchema = Schema.Struct({
   relPath: TrimmedNonEmptyString,
   fromRevision: Schema.NullOr(NonNegativeInt),
@@ -163,6 +211,7 @@ const LegacyDreamRunRevisionSchema = Schema.Struct({
 
 const decodeDreamTriggerOption = Schema.decodeUnknownOption(ProjectDreamTrigger);
 const decodeDreamRunStatusOption = Schema.decodeUnknownOption(ProjectDreamRunStatus);
+const decodeDreamRunDiagnosticsOption = Schema.decodeUnknownOption(ProjectDreamRunDiagnostics);
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 const decodeTrimmedNonEmptyStringOption = Schema.decodeUnknownOption(TrimmedNonEmptyString);
 const decodeDreamRunRevisionOption = Schema.decodeUnknownOption(ProjectDreamRunRevision);
@@ -297,6 +346,414 @@ export const enforceMemoryIndexBudget = (content: string, maxChars: number): str
   return result.length <= maxChars ? result : result.slice(0, maxChars);
 };
 
+export interface OpenUserRequestsBlock {
+  readonly headingLine: string;
+  readonly body: string;
+  readonly fullSection: string;
+  readonly startLine: number;
+  readonly endLine: number;
+  readonly hasUnclosedFence: boolean;
+}
+
+const OPEN_USER_REQUESTS_HEADING_PATTERN =
+  /^open\s+user\s+requests(?:\s*\(pinned\s+across\s+rotations\))?$/i;
+const TRUNCATION_MARKER_PATTERN =
+  /\.\.\.\[capped to index budget\]|\.\.\.\[truncated\]|^\s*(?:\.\.\.|…)\s*$/im;
+
+export const extractOpenUserRequestsBlock = (
+  markdown: string | null | undefined,
+): OpenUserRequestsBlock | null => {
+  if (markdown == null || markdown.trim().length === 0) return null;
+  const lines = markdown.split(/\r?\n/);
+  let inFence = false;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+  let sectionLevel: number | null = null;
+  let startLine = -1;
+  let endLine = lines.length;
+  let headingLine = "";
+  const bodyLines: Array<string> = [];
+
+  for (let idx = 0; idx < lines.length; idx += 1) {
+    const line = lines[idx]!;
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch !== null) {
+      const marker = fenceMatch[1]!;
+      const rest = fenceMatch[2] ?? "";
+      const char = marker[0] as "`" | "~";
+      if (!inFence) {
+        if (char !== "`" || !rest.includes("`")) {
+          inFence = true;
+          fenceChar = char;
+          fenceLength = marker.length;
+        }
+      } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
+        inFence = false;
+        fenceChar = null;
+        fenceLength = 0;
+      }
+      if (sectionLevel !== null) {
+        bodyLines.push(line);
+      }
+      continue;
+    }
+
+    if (!inFence) {
+      const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+      if (headingMatch !== null) {
+        const level = headingMatch[1]!.length;
+        const headingText = headingMatch[2]!.trim();
+        if (sectionLevel === null) {
+          if (OPEN_USER_REQUESTS_HEADING_PATTERN.test(headingText)) {
+            sectionLevel = level;
+            startLine = idx;
+            headingLine = line;
+          }
+          continue;
+        }
+        if (level <= sectionLevel) {
+          endLine = idx;
+          break;
+        }
+      }
+    }
+
+    if (sectionLevel !== null) {
+      bodyLines.push(line);
+    }
+  }
+
+  if (sectionLevel === null || startLine < 0) return null;
+
+  let trimmedEnd = endLine;
+  while (trimmedEnd > startLine + 1 && lines[trimmedEnd - 1]?.trim().length === 0) {
+    trimmedEnd -= 1;
+  }
+  const body = bodyLines.join("\n").trim();
+  const fullSection = lines.slice(startLine, trimmedEnd).join("\n").trimEnd();
+  return {
+    headingLine,
+    body,
+    fullSection,
+    startLine,
+    endLine: trimmedEnd,
+    hasUnclosedFence: inFence,
+  };
+};
+
+const isOpenUserRequestsTruncated = (
+  previous: OpenUserRequestsBlock,
+  next: OpenUserRequestsBlock,
+): boolean => {
+  if (next.body.length === 0) return true;
+  if (next.hasUnclosedFence && !previous.hasUnclosedFence) return true;
+  if (TRUNCATION_MARKER_PATTERN.test(next.body) && !TRUNCATION_MARKER_PATTERN.test(previous.body)) {
+    return true;
+  }
+  if (next.body.length < previous.body.length && previous.body.startsWith(next.body)) {
+    return true;
+  }
+  return false;
+};
+
+export const preserveOpenUserRequestsInMemory = (
+  previousMemory: string | null | undefined,
+  nextMemory: string,
+): { readonly content: string; readonly preserved: boolean } => {
+  const previousBlock = extractOpenUserRequestsBlock(previousMemory);
+  if (previousBlock === null || previousBlock.body.length === 0) {
+    return { content: nextMemory, preserved: false };
+  }
+
+  const nextBlock = extractOpenUserRequestsBlock(nextMemory);
+  if (nextBlock === null) {
+    const trimmedNext = nextMemory.trimEnd();
+    const merged =
+      trimmedNext.length === 0
+        ? `${previousBlock.fullSection}\n`
+        : `${trimmedNext}\n\n${previousBlock.fullSection}\n`;
+    return { content: merged, preserved: true };
+  }
+
+  if (isOpenUserRequestsTruncated(previousBlock, nextBlock)) {
+    const lines = nextMemory.split(/\r?\n/);
+    const before = lines.slice(0, nextBlock.startLine);
+    const after = lines.slice(nextBlock.endLine);
+    const rebuilt = [...before, ...previousBlock.fullSection.split("\n"), ...after]
+      .join("\n")
+      .trimEnd();
+    return { content: `${rebuilt}\n`, preserved: true };
+  }
+
+  return { content: nextMemory, preserved: false };
+};
+
+export const enforceMemoryIndexBudgetPreservingOpenRequests = (
+  previousMemory: string | null | undefined,
+  nextMemory: string,
+  maxChars: number,
+): { readonly content: string; readonly preserved: boolean } => {
+  const { content: protectedContent, preserved: restoredSection } =
+    preserveOpenUserRequestsInMemory(previousMemory, nextMemory);
+  const trimmed = protectedContent.trim();
+  if (trimmed.length === 0) {
+    return { content: "", preserved: restoredSection };
+  }
+  if (trimmed.length + 1 <= maxChars) {
+    return { content: `${trimmed}\n`, preserved: restoredSection };
+  }
+
+  const activeBlock = extractOpenUserRequestsBlock(protectedContent);
+  if (activeBlock === null || activeBlock.body.length === 0) {
+    return {
+      content: enforceMemoryIndexBudget(protectedContent, maxChars),
+      preserved: restoredSection,
+    };
+  }
+
+  const lines = protectedContent.split(/\r?\n/);
+  const otherLines = [
+    ...lines.slice(0, activeBlock.startLine),
+    ...lines.slice(activeBlock.endLine),
+  ];
+  const otherContent = otherLines.join("\n").trim();
+  const pinnedSection = activeBlock.fullSection;
+  const remainingForOther = maxChars - pinnedSection.length - 3;
+
+  if (remainingForOther <= 0 || otherContent.length === 0) {
+    return {
+      content: `${pinnedSection}\n`,
+      preserved: true,
+    };
+  }
+
+  const cappedOther = enforceMemoryIndexBudget(otherContent, remainingForOther).trimEnd();
+  if (cappedOther.length === 0) {
+    return {
+      content: `${pinnedSection}\n`,
+      preserved: true,
+    };
+  }
+  return {
+    content: `${cappedOther}\n\n${pinnedSection}\n`,
+    preserved: true,
+  };
+};
+
+const DAILY_EPISODIC_PATH_PATTERN = /^episodic\/(\d{4})-(\d{2})-(\d{2})\.md$/i;
+
+const isoWeekKeyFromUtc = (utc: DateTime.Utc): string => {
+  const parts = DateTime.toPartsUtc(utc);
+  const dayNum = parts.weekDay === 0 ? 7 : parts.weekDay;
+  const thursday = DateTime.add(utc, { days: 4 - dayNum });
+  const isoYear = DateTime.toPartsUtc(thursday).year;
+  const yearStart = DateTime.makeUnsafe({ year: isoYear, month: 1, day: 1 });
+  const diffDays = Math.floor(
+    (DateTime.toEpochMillis(thursday) - DateTime.toEpochMillis(yearStart)) / 86_400_000,
+  );
+  const weekNo = Math.floor(diffDays / 7) + 1;
+  return `${isoYear}-W${String(weekNo).padStart(2, "0")}`;
+};
+
+const parseDailyEpisodicDate = (
+  relPath: string,
+): { readonly dateStr: string; readonly epochMs: number; readonly weekKey: string } | null => {
+  const match = DAILY_EPISODIC_PATH_PATTERN.exec(relPath.trim());
+  if (match === null) return null;
+  const year = Number.parseInt(match[1]!, 10);
+  const month = Number.parseInt(match[2]!, 10);
+  const day = Number.parseInt(match[3]!, 10);
+  const dtOpt = DateTime.make({ year, month, day });
+  if (Option.isNone(dtOpt)) return null;
+  const parts = DateTime.toPartsUtc(dtOpt.value);
+  if (parts.year !== year || parts.month !== month || parts.day !== day) {
+    return null;
+  }
+  return {
+    dateStr: `${match[1]}-${match[2]}-${match[3]}`,
+    epochMs: DateTime.toEpochMillis(dtOpt.value),
+    weekKey: isoWeekKeyFromUtc(dtOpt.value),
+  };
+};
+
+const condenseDailyEpisodicBody = (content: string): string => {
+  const lines = content
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0 && !line.startsWith("# "));
+  const picked: Array<string> = [];
+  let chars = 0;
+  for (const line of lines) {
+    if (picked.length >= 6) break;
+    const bullet = /^[-*]\s+/.test(line) ? line : `- ${line}`;
+    const addition = picked.length === 0 ? bullet.length : bullet.length + 1;
+    if (chars + addition > MAX_WEEKLY_DAY_EXCERPT_CHARS) {
+      if (picked.length === 0) {
+        picked.push(
+          `${bullet.slice(0, Math.max(1, MAX_WEEKLY_DAY_EXCERPT_CHARS - 3)).trimEnd()}...`,
+        );
+      }
+      break;
+    }
+    picked.push(bullet);
+    chars += addition;
+  }
+  return picked.length > 0 ? picked.join("\n") : "- (no summary lines)";
+};
+
+const buildWeeklyEpisodicRollupUpdates = (input: {
+  readonly currentMemoryFiles: ReadonlyArray<ProjectMemoryFile>;
+  readonly watermarkAt: string;
+  readonly existingUpdateFoldedPaths?: ReadonlySet<string> | undefined;
+}): ReadonlyArray<ProjectDreamMemoryUpdate> => {
+  const watermarkMs = parseIsoEpochMs(input.watermarkAt);
+  if (watermarkMs === null) return [];
+
+  const existingByFolded = new Map(
+    input.currentMemoryFiles.map((file) => [
+      ProjectMemoryService.foldMemoryRelPath(file.relPath),
+      file,
+    ]),
+  );
+
+  const groupedByWeek = new Map<
+    string,
+    Array<{ readonly dateStr: string; readonly file: ProjectMemoryFile }>
+  >();
+
+  for (const file of input.currentMemoryFiles) {
+    const parsed = parseDailyEpisodicDate(file.relPath);
+    if (parsed === null) continue;
+    if (watermarkMs - parsed.epochMs < WEEKLY_ROLLUP_MIN_AGE_MS) continue;
+    const entries = groupedByWeek.get(parsed.weekKey) ?? [];
+    entries.push({ dateStr: parsed.dateStr, file });
+    groupedByWeek.set(parsed.weekKey, entries);
+  }
+
+  if (groupedByWeek.size === 0) return [];
+
+  const sortedWeeks = Array.from(groupedByWeek.keys()).toSorted().reverse();
+  const updates: Array<ProjectDreamMemoryUpdate> = [];
+
+  for (const weekKey of sortedWeeks) {
+    if (updates.length >= MAX_WEEKLY_ROLLUPS_PER_RUN) break;
+    const targetRelPath = `episodic/weekly/${weekKey}.md`;
+    const foldedTarget = ProjectMemoryService.foldMemoryRelPath(targetRelPath);
+    if (input.existingUpdateFoldedPaths?.has(foldedTarget)) {
+      continue;
+    }
+
+    const entries = (groupedByWeek.get(weekKey) ?? []).toSorted((a, b) =>
+      a.dateStr.localeCompare(b.dateStr),
+    );
+    const sections: Array<string> = [
+      `# Weekly Episodic Rollup (${weekKey})`,
+      "",
+      "Condensed from daily episodic logs older than 7 days. Raw daily history remains preserved in `episodic/`.",
+    ];
+    for (const entry of entries) {
+      sections.push(
+        "",
+        `## ${entry.dateStr} (\`${entry.file.relPath}\`, r${entry.file.revision})`,
+        condenseDailyEpisodicBody(entry.file.content),
+      );
+    }
+    const content = `${sections.join("\n").trimEnd()}\n`;
+    const existing = existingByFolded.get(foldedTarget);
+    if (existing !== undefined && existing.content === content) {
+      continue;
+    }
+
+    updates.push({
+      relPath: existing?.relPath ?? targetRelPath,
+      content,
+      summary: `Weekly episodic rollup for ${weekKey} (${entries.length} daily log${entries.length === 1 ? "" : "s"})`,
+      reason: `Weekly episodic rollup (${weekKey})`,
+    });
+  }
+
+  return updates;
+};
+
+const normalizeProposedTaskSlug = (title: string): string =>
+  title
+    .trim()
+    .toLowerCase()
+    .replace(/[^a-z0-9]+/g, "-")
+    .replace(/^-+|-+$/g, "");
+
+const buildCodeDriftProposedTask = (
+  driftFindings: ReadonlyArray<ProjectDreamCodeDriftFinding>,
+): ProjectDreamProposedTask | null => {
+  if (driftFindings.length === 0) return null;
+  const lines = driftFindings
+    .slice(0, 8)
+    .map(
+      (finding) =>
+        `- \`${finding.citedPath}\` (cited in ${finding.memoryRelPaths.map((p) => `\`${p}\``).join(", ")})`,
+    );
+  const overflow = driftFindings.length - Math.min(driftFindings.length, 8);
+  if (overflow > 0) {
+    lines.push(`- (+${overflow} more stale path(s))`);
+  }
+  return {
+    title: "Update stale code paths in project memory",
+    description: [
+      "Read-only Dream code-drift check found memory citations whose paths no longer exist in the workspace:",
+      ...lines,
+      "",
+      "Review and update or prune these references in Project Memory.",
+    ].join("\n"),
+    labels: [DREAM_PROPOSED_TASK_LABEL, "area=memory", "code-drift"],
+  };
+};
+
+const formatDreamBriefOutbox = (input: {
+  readonly trigger: ProjectDreamTrigger;
+  readonly summary: string;
+  readonly changedPaths: ReadonlyArray<string>;
+  readonly weeklyRollupPaths: ReadonlyArray<string>;
+  readonly preDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  readonly postDrift: ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  readonly proposedTasks: ReadonlyArray<ProjectBoardTask>;
+}): { readonly title: string; readonly body: string } => {
+  const title = input.trigger === "scheduled" ? "Nightly Dream Brief" : "Dream Brief";
+  const lines: Array<string> = [input.summary.trim()];
+
+  if (input.changedPaths.length > 0) {
+    const shown = input.changedPaths.slice(0, 6).join(", ");
+    const extra = input.changedPaths.length > 6 ? ` (+${input.changedPaths.length - 6} more)` : "";
+    lines.push(`Memory updated (${input.changedPaths.length}): ${shown}${extra}`);
+  }
+  if (input.weeklyRollupPaths.length > 0) {
+    lines.push(`Weekly rollups: ${input.weeklyRollupPaths.slice(0, 4).join(", ")}`);
+  }
+  if (input.postDrift.length > 0) {
+    const shown = input.postDrift
+      .slice(0, 5)
+      .map((f) => f.citedPath)
+      .join(", ");
+    const extra = input.postDrift.length > 5 ? ` (+${input.postDrift.length - 5} more)` : "";
+    lines.push(`Code drift (${input.postDrift.length} stale): ${shown}${extra}`);
+  } else if (input.preDrift.length > 0) {
+    lines.push(`Code drift resolved: ${input.preDrift.length} stale path(s) cleaned up.`);
+  }
+  if (input.proposedTasks.length > 0) {
+    const shown = input.proposedTasks
+      .slice(0, MAX_PROPOSED_TASKS_PER_RUN)
+      .map((task) => `#${task.seq} ${task.title}`)
+      .join("; ");
+    lines.push(`Proposed follow-up tasks (waiting): ${shown}`);
+  }
+
+  const rawBody = lines.filter((line) => line.length > 0).join("\n");
+  const body =
+    rawBody.length <= MAX_DREAM_BRIEF_BODY_CHARS
+      ? rawBody
+      : `${rawBody.slice(0, MAX_DREAM_BRIEF_BODY_CHARS - 3).trimEnd()}...`;
+  return { title, body };
+};
+
 const isInstructionsRelPath = (rawPath: string): boolean => {
   const cleaned = rawPath
     .trim()
@@ -350,9 +807,12 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
     "Strict rules:",
     `- Keep \`MEMORY.md\` strictly under ${input.memoryIndexBudgetChars} characters. It is a lean pointer index linking to \`decisions.md\` and \`topics/*.md\`.`,
     "- NEVER modify `INSTRUCTIONS.md`.",
+    "- NEVER drop or truncate any existing `## Open User Requests` (or `## Open User Requests (Pinned Across Rotations)`) section in `MEMORY.md`.",
     "- Record durable architectural/product decisions in `decisions.md` and deeper subject notes in `topics/*.md`.",
+    "- If stale workspace paths are listed under Detected Code Drift, update or prune those pointers cleanly.",
     "- Only emit updates for files that actually need changes. Return an empty `updates` array if nothing meaningful changed.",
-    '- Reply ONLY with valid JSON matching: {"summary": string, "updates": [{"relPath": string, "content": string, "summary": string | null, "reason": string | null}]}. Use `null` for `summary` or `reason` when unchanged or omitted.',
+    `- Optionally propose up to ${MAX_PROPOSED_TASKS_PER_RUN} concrete follow-up Board tasks in \`proposedTasks\` (or \`null\` when none are needed).`,
+    '- Reply ONLY with valid JSON matching: {"summary": string, "updates": [{"relPath": string, "content": string, "summary": string | null, "reason": string | null}], "proposedTasks": [{"title": string, "description": string, "labels": string[] | null}] | null}. Use `null` for optional fields when unchanged or omitted.',
     "",
     `Project Goal: ${input.goal || "(not set)"}`,
     `Last Dream At: ${input.lastDreamAt ?? "never"}`,
@@ -360,6 +820,17 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
 
   if (input.reason) {
     sections.push(`Trigger Reason: ${input.reason}`);
+  }
+
+  if (input.codeDriftFindings && input.codeDriftFindings.length > 0) {
+    sections.push(
+      "",
+      "## Detected Code Drift (Missing Workspace Paths)",
+      ...input.codeDriftFindings.map(
+        (finding) =>
+          `- \`${finding.citedPath}\` (cited in ${finding.memoryRelPaths.map((p) => `\`${p}\``).join(", ")})`,
+      ),
+    );
   }
 
   sections.push(
@@ -422,8 +893,17 @@ const deterministicConsolidate = (input: ProjectDreamInput): ProjectDreamOutput 
   const hasEpisodic = input.episodicMemoryFiles.length > 0;
   const hasTasks = input.completedTasks.length > 0;
   const hasArtifacts = input.recentArtifacts.length > 0;
+  const driftFindings = input.codeDriftFindings ?? [];
+  const driftProposal = buildCodeDriftProposedTask(driftFindings);
 
   if (!hasEpisodic && !hasTasks && !hasArtifacts) {
+    if (driftFindings.length > 0) {
+      return {
+        summary: `Checked project memory and detected ${driftFindings.length} stale workspace path(s).`,
+        updates: [],
+        ...(driftProposal !== null ? { proposedTasks: [driftProposal] } : {}),
+      };
+    }
     return {
       summary: "No new episodic notes, completed tasks, or artifacts to consolidate.",
       updates: [],
@@ -504,11 +984,12 @@ const deterministicConsolidate = (input: ProjectDreamInput): ProjectDreamOutput 
       .map((task) => `- Done #${task.seq}: ${task.title.slice(0, 100)}`),
   );
 
-  const nextMemoryIndex = enforceMemoryIndexBudget(
+  const currentMemory = existingByPath.get("MEMORY.md")?.content;
+  const { content: nextMemoryIndex } = enforceMemoryIndexBudgetPreservingOpenRequests(
+    currentMemory,
     memoryLines.join("\n"),
     input.memoryIndexBudgetChars,
   );
-  const currentMemory = existingByPath.get("MEMORY.md")?.content;
   if (currentMemory !== nextMemoryIndex) {
     updates.push({
       relPath: "MEMORY.md",
@@ -527,6 +1008,7 @@ const deterministicConsolidate = (input: ProjectDreamInput): ProjectDreamOutput 
   return {
     summary: `Consolidated ${parts.join(", ")} into ${updates.length} memory file update(s).`,
     updates,
+    ...(driftProposal !== null ? { proposedTasks: [driftProposal] } : {}),
   };
 };
 
@@ -575,9 +1057,11 @@ export const layerDefaultDreamExecutor = Layer.effect(
                 (cause) => new ProjectHubStorageError({ operation: "dream.executor.llm", cause }),
               ),
             );
+            const proposedTasks = normalizeDreamConsolidationProposedTasks(generated.proposedTasks);
             return {
               summary: generated.summary.trim() || "Consolidated project memory.",
               updates: normalizeDreamConsolidationUpdates(generated.updates),
+              ...(proposedTasks.length > 0 ? { proposedTasks } : {}),
             };
           }
         }
@@ -625,9 +1109,13 @@ export const layerDefaultDreamExecutor = Layer.effect(
             ),
           );
           if (outcome.ok) {
+            const proposedTasks = normalizeDreamConsolidationProposedTasks(
+              outcome.generated.proposedTasks,
+            );
             return {
               summary: outcome.generated.summary.trim() || "Consolidated project memory.",
               updates: normalizeDreamConsolidationUpdates(outcome.generated.updates),
+              ...(proposedTasks.length > 0 ? { proposedTasks } : {}),
             };
           }
         }
@@ -656,8 +1144,23 @@ const MAX_ERROR_MESSAGE_CHARS = 500;
 const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
+const BEARER_SECRET_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const API_KEY_PREFIX_RE = /\b(?:sk|pk)-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
+const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{12,}\b/g;
+const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g;
+const KEY_VALUE_SECRET_RE =
+  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|password|authorization)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;})]+)/gi;
+
+const redactSecretsFromErrorText = (raw: string): string =>
+  raw
+    .replace(BEARER_SECRET_RE, "Bearer [REDACTED]")
+    .replace(API_KEY_PREFIX_RE, "[REDACTED]")
+    .replace(GITHUB_TOKEN_RE, "[REDACTED]")
+    .replace(SLACK_TOKEN_RE, "[REDACTED]")
+    .replace(KEY_VALUE_SECRET_RE, "$1$2[REDACTED]");
+
 const sanitizeErrorText = (raw: string): string =>
-  raw.replace(ANSI_ESCAPE_RE, "").replace(/\s+/g, " ").trim();
+  redactSecretsFromErrorText(raw.replace(ANSI_ESCAPE_RE, "")).replace(/\s+/g, " ").trim();
 
 const truncateErrorMessage = (message: string, maxChars = MAX_ERROR_MESSAGE_CHARS): string => {
   const sanitized = sanitizeErrorText(message);
@@ -667,6 +1170,100 @@ const truncateErrorMessage = (message: string, maxChars = MAX_ERROR_MESSAGE_CHAR
   const suffix = "...";
   const end = Math.max(0, maxChars - suffix.length);
   return `${sanitized.slice(0, end).trimEnd()}${suffix}`;
+};
+
+const inferDreamErrorStage = (message: string): string => {
+  const lower = message.toLowerCase();
+  if (lower.startsWith("dream.executor.")) return "llm_generation";
+  if (lower.startsWith("dream.recordpartialrevision") || lower.startsWith("memory.")) {
+    return "memory_write";
+  }
+  if (lower.includes("relpath") || lower.includes("relative path")) return "path_validation";
+  if (lower.includes("interrupted") || lower.includes("server restart")) return "interrupted";
+  return "consolidation";
+};
+
+export const classifyDreamErrorDiagnostic = (
+  errorMessage: string | null | undefined,
+  modelSelection: ModelSelection | null,
+): ProjectDreamErrorDiagnostic | null => {
+  if (errorMessage == null || errorMessage.trim().length === 0) return null;
+  const sanitized = sanitizeErrorText(errorMessage);
+  const lower = sanitized.toLowerCase();
+  const stage = inferDreamErrorStage(sanitized);
+
+  let category: ProjectDreamErrorCategory = "unknown";
+  let hint =
+    "Consolidation failed before committing. Inspect the error detail or switch to Deterministic mode.";
+
+  if (
+    /\b401\b|\b403\b|unauthoriz|forbidden|invalid.{0,20}api.?key|authentication|not logged in|login required|expired.{0,20}token|invalid.{0,20}credentials/.test(
+      lower,
+    )
+  ) {
+    category = "auth";
+    hint =
+      "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.";
+  } else if (
+    /invalid schema|response_format|json_schema|structured output|json reply|failed to decode|expected json|additionalproperties|must include every key in properties/.test(
+      lower,
+    )
+  ) {
+    category = "schema";
+    hint =
+      "Model output failed the strict consolidation JSON schema. Try a model with structured output support or switch to Deterministic mode.";
+  } else if (
+    /timed?\s*out|etimedout|deadline exceeded|abort(?:ed|error)|request timeout/.test(lower)
+  ) {
+    category = "timeout";
+    hint = "Provider request timed out. Retry manually or choose a faster consolidation model.";
+  } else if (/\b429\b|rate.?limit|quota|too many requests|usage.?limit|exhausted/.test(lower)) {
+    category = "rate_limit";
+    hint =
+      "Provider rate limit or quota reached. Wait for the window to reset or pick another model.";
+  } else if (
+    /model.{0,25}(?:not found|does not exist|unavailable|unsupported|deprecated|invalid)|unknown model|\b404\b/.test(
+      lower,
+    )
+  ) {
+    category = "model_unavailable";
+    hint =
+      "Selected model is unavailable for this provider. Pick an active model in Dreaming settings.";
+  } else if (
+    /no provider instance|provider.{0,20}(?:disabled|off|unavailable|not installed)|is off\. turn it on|cli.{0,20}not found|enoent/.test(
+      lower,
+    )
+  ) {
+    category = "provider_unavailable";
+    hint =
+      "Configured provider is unavailable or turned off. Enable it in Settings -> Providers or clear the Dream model override.";
+  } else if (
+    /econnrefused|econnreset|enotfound|fetch failed|network|socket hang up|\b502\b|\b503\b|\b504\b/.test(
+      lower,
+    )
+  ) {
+    category = "network";
+    hint = "Network or upstream provider outage. Retry when connectivity recovers.";
+  } else if (/expected revision|conflict|already in progress|claim/.test(lower)) {
+    category = "write_conflict";
+    hint =
+      "Memory changed concurrently during consolidation. Retry Dream Now to apply against the latest revision.";
+  } else if (/relpath|validation|must be a clean relative path|dot segments/.test(lower)) {
+    category = "validation";
+    hint = "Dream proposed an invalid memory path and rolled back safely.";
+  } else if (/interrupted|server restart/.test(lower)) {
+    category = "interrupted";
+    hint =
+      "Run was interrupted before completion and partial writes were rolled back. Trigger Dream Now to rerun.";
+  }
+
+  return {
+    provider: modelSelection?.instanceId ?? null,
+    model: modelSelection?.model ?? null,
+    stage,
+    category,
+    hint,
+  };
 };
 
 const extractCauseDetail = (
@@ -795,12 +1392,70 @@ const make = Effect.gen(function* () {
   const boardService = yield* ProjectBoardService.ProjectBoardService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const executor = yield* ProjectDreamExecutor;
+  const outboxServiceOpt = yield* Effect.serviceOption(ProjectOutboxService.ProjectOutboxService);
+  const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
+  const pathOpt = yield* Effect.serviceOption(Path.Path);
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 
+  const resolveProjectWorkspaceRoot = Effect.fn("ProjectDreamService.resolveProjectWorkspaceRoot")(
+    function* (projectId: ProjectId) {
+      if (Option.isSome(projectServiceOpt)) {
+        const projectOpt = yield* projectServiceOpt.value
+          .getById(projectId)
+          .pipe(Effect.orElseSucceed(() => Option.none()));
+        const project = Option.getOrNull(projectOpt);
+        if (project?.workspaceRoot && project.workspaceRoot.trim().length > 0) {
+          return project.workspaceRoot.trim();
+        }
+      }
+      return null;
+    },
+  );
+
+  const detectCodeDriftSafe = Effect.fn("ProjectDreamService.detectCodeDriftSafe")(function* (
+    workspaceRoot: string | null,
+    memoryFiles: ReadonlyArray<Pick<ProjectMemoryFile, "relPath" | "content">>,
+  ) {
+    if (workspaceRoot === null || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
+      return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+    }
+    return yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
+      workspaceRoot,
+      memoryFiles,
+    }).pipe(
+      Effect.provideService(FileSystem.FileSystem, fsOpt.value),
+      Effect.provideService(Path.Path, pathOpt.value),
+      Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectDreamCodeDriftFinding>),
+    );
+  });
+
+  const parseAuditDiagnostics = (payloadJson: string): ProjectDreamRunDiagnostics | null => {
+    const parsedOpt = parseJsonUnknownSafe(payloadJson);
+    if (
+      Option.isNone(parsedOpt) ||
+      typeof parsedOpt.value !== "object" ||
+      parsedOpt.value === null
+    ) {
+      return null;
+    }
+    const record = parsedOpt.value as Record<string, unknown>;
+    if (
+      !("diagnostics" in record) ||
+      record.diagnostics === null ||
+      record.diagnostics === undefined
+    ) {
+      return null;
+    }
+    const decoded = decodeDreamRunDiagnosticsOption(record.diagnostics);
+    return Option.isSome(decoded) ? decoded.value : null;
+  };
+
   const decodeDreamRunRow = Effect.fn("ProjectDreamService.decodeDreamRunRow")(function* (
     row: DreamRunRow,
+    persistedDiagnostics?: ProjectDreamRunDiagnostics | null,
   ) {
     const projectId = row.project_id as ProjectId;
     const parsed = parseDreamRevisions(row.revisions_json);
@@ -901,17 +1556,34 @@ const make = Effect.gen(function* () {
 
     const triggerOpt = decodeDreamTriggerOption(row.trigger);
     const statusOpt = decodeDreamRunStatusOption(row.status);
+    const status = Option.isSome(statusOpt) ? statusOpt.value : "failed";
+    const modelSelection = parseDreamModelSelection(row.model_selection_json);
+    const derivedDiagnostics: ProjectDreamRunDiagnostics | undefined =
+      persistedDiagnostics != null
+        ? persistedDiagnostics
+        : status === "failed" && row.error_message !== null
+          ? {
+              codeDriftCount: 0,
+              codeDriftPaths: [],
+              weeklyRollupPaths: [],
+              proposedTaskCount: 0,
+              preservedOpenUserRequests: false,
+              briefOutboxMessageId: null,
+              error: classifyDreamErrorDiagnostic(row.error_message, modelSelection),
+            }
+          : undefined;
     const run: ProjectDreamRun = {
       id: row.id,
       projectId,
       trigger: Option.isSome(triggerOpt) ? triggerOpt.value : "manual",
-      status: Option.isSome(statusOpt) ? statusOpt.value : "failed",
-      modelSelection: parseDreamModelSelection(row.model_selection_json),
+      status,
+      modelSelection,
       summary: row.summary,
       changedPaths: parseDreamChangedPaths(row.changed_paths_json),
       revisionIds: revisions.map((entry) => entry.revisionId),
       revisions,
       errorMessage: row.error_message,
+      ...(derivedDiagnostics !== undefined ? { diagnostics: derivedDiagnostics } : {}),
       startedAt: row.started_at,
       completedAt: row.completed_at,
       revertedAt: row.reverted_at,
@@ -1482,6 +2154,7 @@ const make = Effect.gen(function* () {
       yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
 
       const appliedRevisions: ProjectDreamRunRevision[] = [];
+      let preDreamCodeDrift: ReadonlyArray<ProjectDreamCodeDriftFinding> = [];
       let finalized = false;
 
       const persistFailure = (errorMessage: string) =>
@@ -1531,6 +2204,15 @@ const make = Effect.gen(function* () {
             );
             const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
             const failedAt = input.nowIso ?? (yield* nowIso);
+            const failureDiagnostics: ProjectDreamRunDiagnostics = {
+              codeDriftCount: preDreamCodeDrift.length,
+              codeDriftPaths: preDreamCodeDrift.map((finding) => finding.citedPath),
+              weeklyRollupPaths: [],
+              proposedTaskCount: 0,
+              preservedOpenUserRequests: false,
+              briefOutboxMessageId: null,
+              error: classifyDreamErrorDiagnostic(errorMessage, modelSelection),
+            };
             yield* db.sql`
               UPDATE hub_dream_runs
               SET
@@ -1559,6 +2241,7 @@ const make = Effect.gen(function* () {
               revisionIds: remainingRevisions.map((entry) => entry.revisionId),
               revisions: remainingRevisions,
               errorMessage,
+              diagnostics: failureDiagnostics,
               startedAt,
               completedAt: failedAt,
               revertedAt: null,
@@ -1568,10 +2251,11 @@ const make = Effect.gen(function* () {
 
       return yield* Effect.gen(function* () {
         const lastDreamAt = config.dreamConfig.lastDreamAt;
-        const [memoryMetas, allCompletedTasks, allArtifacts] = yield* Effect.all([
+        const [memoryMetas, allCompletedTasks, allArtifacts, workspaceRoot] = yield* Effect.all([
           memoryService.list(input.projectId),
           boardService.listTasks(input.projectId, { status: "completed" }),
           artifactService.list(input.projectId),
+          resolveProjectWorkspaceRoot(input.projectId),
         ]);
 
         const beforeStateByPath = new Map<
@@ -1602,10 +2286,13 @@ const make = Effect.gen(function* () {
           }
         }
 
+        preDreamCodeDrift = yield* detectCodeDriftSafe(workspaceRoot, currentMemoryFiles);
+
         const episodicMemoryFiles = currentMemoryFiles
           .filter(
             (file) =>
               file.relPath.startsWith("episodic/") &&
+              !file.relPath.startsWith("episodic/weekly/") &&
               file.updatedAt <= watermarkAt &&
               (lastDreamAt === null || file.updatedAt > lastDreamAt),
           )
@@ -1656,6 +2343,7 @@ const make = Effect.gen(function* () {
             episodicMemoryFiles,
             completedTasks,
             recentArtifacts,
+            ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
             ...(input.reason === undefined ? {} : { reason: input.reason }),
           })
           .pipe(
@@ -1695,16 +2383,48 @@ const make = Effect.gen(function* () {
           });
         }
 
+        const weeklyRollupUpdates = buildWeeklyEpisodicRollupUpdates({
+          currentMemoryFiles,
+          watermarkAt,
+          existingUpdateFoldedPaths: new Set(dedupedUpdates.keys()),
+        });
+        const plannedWeeklyFoldedPaths = new Set<string>();
+        for (const rollupUpdate of weeklyRollupUpdates) {
+          const folded = ProjectMemoryService.foldMemoryRelPath(rollupUpdate.relPath);
+          const canonicalRelPath = existingPathByFolded.get(folded) ?? rollupUpdate.relPath;
+          plannedWeeklyFoldedPaths.add(folded);
+          dedupedUpdates.set(folded, {
+            relPath: canonicalRelPath,
+            update: rollupUpdate,
+          });
+        }
+
         const currentContentByPath = new Map(
           currentMemoryFiles.map((file) => [file.relPath, file.content]),
         );
+        const updatedContentByPath = new Map(currentContentByPath);
         const changedPaths: string[] = [];
+        const weeklyRollupPaths: string[] = [];
+        let preservedOpenUserRequests = false;
 
         for (const { relPath, update } of dedupedUpdates.values()) {
-          const finalContent =
-            relPath === "MEMORY.md"
-              ? enforceMemoryIndexBudget(update.content, MEMORY_INDEX_BUDGET_CHARS)
-              : update.content;
+          let finalContent = update.content;
+          if (relPath === "MEMORY.md") {
+            const previousMemory = currentContentByPath.get("MEMORY.md");
+            const protectedMemory = enforceMemoryIndexBudgetPreservingOpenRequests(
+              previousMemory,
+              update.content,
+              MEMORY_INDEX_BUDGET_CHARS,
+            );
+            finalContent = protectedMemory.content;
+            if (
+              protectedMemory.preserved ||
+              (extractOpenUserRequestsBlock(previousMemory) !== null &&
+                extractOpenUserRequestsBlock(finalContent) !== null)
+            ) {
+              preservedOpenUserRequests = true;
+            }
+          }
 
           if (currentContentByPath.get(relPath) === finalContent) {
             continue;
@@ -1786,6 +2506,13 @@ const make = Effect.gen(function* () {
 
           const { written } = writeOutcome;
           changedPaths.push(written.relPath);
+          updatedContentByPath.set(written.relPath, finalContent);
+          if (
+            plannedWeeklyFoldedPaths.has(ProjectMemoryService.foldMemoryRelPath(written.relPath)) ||
+            ProjectMemoryService.foldMemoryRelPath(written.relPath).startsWith("episodic/weekly/")
+          ) {
+            weeklyRollupPaths.push(written.relPath);
+          }
           appliedRevisions.push(
             committedEntry ?? {
               relPath: written.relPath,
@@ -1804,8 +2531,130 @@ const make = Effect.gen(function* () {
           );
         }
 
+        const postDreamMemoryFiles = Array.from(updatedContentByPath.entries()).map(
+          ([relPath, content]) => ({ relPath, content }),
+        );
+        const postDreamCodeDrift =
+          changedPaths.length > 0
+            ? yield* detectCodeDriftSafe(workspaceRoot, postDreamMemoryFiles)
+            : preDreamCodeDrift;
+
+        // Create bounded, strictly deduplicated zero-nag proposed tasks in `waiting` status
+        // so workers never auto-claim them and Coordinator is never woken.
+        const candidateProposals: Array<ProjectDreamProposedTask> = [
+          ...(executionResult.output.proposedTasks ?? []),
+        ];
+        if (postDreamCodeDrift.length > 0) {
+          const alreadyHasDriftProposal = candidateProposals.some((candidate) => {
+            const slug = normalizeProposedTaskSlug(candidate.title);
+            const hasDriftLabel = (candidate.labels ?? []).some(
+              (label) => label.trim().toLowerCase() === "code-drift",
+            );
+            return hasDriftLabel || slug.includes("stale") || slug.includes("drift");
+          });
+          if (!alreadyHasDriftProposal) {
+            const driftTask = buildCodeDriftProposedTask(postDreamCodeDrift);
+            if (driftTask !== null) {
+              candidateProposals.push(driftTask);
+            }
+          }
+        }
+
+        const createdProposedTasks: Array<ProjectBoardTask> = [];
+        if (candidateProposals.length > 0) {
+          const existingTasks = yield* boardService
+            .listTasks(input.projectId)
+            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>));
+          const blockedSlugs = new Set<string>();
+          for (const task of existingTasks) {
+            const isOpen =
+              task.status === "waiting" ||
+              task.status === "ready" ||
+              task.status === "claimed" ||
+              task.status === "blocked";
+            const isDreamProposed = task.labels.includes(DREAM_PROPOSED_TASK_LABEL);
+            if (isOpen || isDreamProposed) {
+              const slug = normalizeProposedTaskSlug(task.title);
+              if (slug.length > 0) {
+                blockedSlugs.add(slug);
+              }
+            }
+          }
+
+          for (const proposal of candidateProposals) {
+            if (createdProposedTasks.length >= MAX_PROPOSED_TASKS_PER_RUN) break;
+            const title = proposal.title.trim().slice(0, MAX_PROPOSED_TASK_TITLE_CHARS);
+            const slug = normalizeProposedTaskSlug(title);
+            if (title.length === 0 || slug.length === 0 || blockedSlugs.has(slug)) {
+              continue;
+            }
+            blockedSlugs.add(slug);
+            const labels = Array.from(
+              new Set([
+                DREAM_PROPOSED_TASK_LABEL,
+                ...(proposal.labels ?? [])
+                  .map((label) => label.trim())
+                  .filter((label) => label.length > 0 && label.length <= 48),
+              ]),
+            ).slice(0, 6);
+            const description = (proposal.description ?? "")
+              .trim()
+              .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS);
+
+            const created = yield* boardService
+              .createTask({
+                projectId: input.projectId,
+                title,
+                description,
+                priority: DREAM_PROPOSED_TASK_PRIORITY,
+                labels,
+                initialStatus: "waiting",
+              })
+              .pipe(
+                Effect.asSome,
+                Effect.catch((error) =>
+                  Effect.logWarning("ProjectDreamService skipped proposed task creation", {
+                    projectId: input.projectId,
+                    dreamRunId,
+                    title,
+                    error: error.message,
+                  }).pipe(Effect.as(Option.none<ProjectBoardTask>())),
+                ),
+              );
+            if (Option.isSome(created)) {
+              createdProposedTasks.push(created.value);
+            }
+          }
+        }
+
         const completedAt = input.nowIso ?? (yield* nowIso);
-        const summary = executionResult.output.summary.trim() || "Memory consolidation completed.";
+        const summaryParts: Array<string> = [
+          executionResult.output.summary.trim() || "Memory consolidation completed.",
+        ];
+        if (weeklyRollupPaths.length > 0 && !summaryParts[0]!.toLowerCase().includes("rollup")) {
+          summaryParts.push(
+            `Rolled up ${weeklyRollupPaths.length} weekly episodic log(s): ${weeklyRollupPaths.slice(0, 4).join(", ")}.`,
+          );
+        }
+        if (postDreamCodeDrift.length > 0) {
+          const driftPreview = postDreamCodeDrift
+            .slice(0, 5)
+            .map((finding) => finding.citedPath)
+            .join(", ");
+          const driftExtra =
+            postDreamCodeDrift.length > 5 ? ` (+${postDreamCodeDrift.length - 5} more)` : "";
+          if (!summaryParts[0]!.includes(postDreamCodeDrift[0]!.citedPath)) {
+            summaryParts.push(
+              `Code drift (${postDreamCodeDrift.length} stale path(s)): ${driftPreview}${driftExtra}.`,
+            );
+          }
+        }
+        if (createdProposedTasks.length > 0) {
+          summaryParts.push(
+            `Proposed ${createdProposedTasks.length} follow-up task(s) (${createdProposedTasks.map((t) => `#${t.seq}`).join(", ")}).`,
+          );
+        }
+        const summary = summaryParts.join(" ");
         const revisionIds = appliedRevisions.map((entry) => entry.revisionId);
 
         yield* Effect.uninterruptible(
@@ -1833,6 +2682,60 @@ const make = Effect.gen(function* () {
         // Advance lastDreamAt to the input-gather watermark atomically so concurrent config edits stick.
         yield* configService.setDreamLastRunAt(input.projectId, watermarkAt);
 
+        // Emit a bounded `digest` Morning/Nightly Brief only when meaningful findings occurred.
+        // Quiet runs stay completely silent; Quiet Hours / DND suppression is enforced by ProjectOutboxService.
+        let briefOutboxMessageId: string | null = null;
+        const hasMeaningfulFindings =
+          changedPaths.length > 0 ||
+          postDreamCodeDrift.length > 0 ||
+          preDreamCodeDrift.length > 0 ||
+          weeklyRollupPaths.length > 0 ||
+          createdProposedTasks.length > 0;
+        if (hasMeaningfulFindings && Option.isSome(outboxServiceOpt)) {
+          const brief = formatDreamBriefOutbox({
+            trigger: input.trigger,
+            summary,
+            changedPaths,
+            weeklyRollupPaths,
+            preDrift: preDreamCodeDrift,
+            postDrift: postDreamCodeDrift,
+            proposedTasks: createdProposedTasks,
+          });
+          const dayKey = completedAt.slice(0, 10);
+          const publishedOpt = yield* outboxServiceOpt.value
+            .publish({
+              projectId: input.projectId,
+              level: "digest",
+              title: brief.title,
+              body: brief.body,
+              dedupeKey: `dream:brief:${dayKey}`,
+              nowIso: completedAt,
+            })
+            .pipe(
+              Effect.asSome,
+              Effect.catch((error) =>
+                Effect.logWarning("ProjectDreamService failed to publish dream digest brief", {
+                  projectId: input.projectId,
+                  dreamRunId,
+                  error: error.message,
+                }).pipe(Effect.as(Option.none())),
+              ),
+            );
+          if (Option.isSome(publishedOpt) && publishedOpt.value.status !== "suppressed") {
+            briefOutboxMessageId = publishedOpt.value.id;
+          }
+        }
+
+        const diagnostics: ProjectDreamRunDiagnostics = {
+          codeDriftCount: postDreamCodeDrift.length,
+          codeDriftPaths: postDreamCodeDrift.map((finding) => finding.citedPath),
+          weeklyRollupPaths,
+          proposedTaskCount: createdProposedTasks.length,
+          preservedOpenUserRequests,
+          briefOutboxMessageId,
+          error: null,
+        };
+
         // Audit record only: does not wake the Coordinator, preventing an infinite wake loop.
         yield* inboxService.recordAuditEvent({
           projectId: input.projectId,
@@ -1847,6 +2750,7 @@ const make = Effect.gen(function* () {
             summary,
             changedPaths,
             revisionIds,
+            diagnostics,
           },
         });
 
@@ -1863,6 +2767,7 @@ const make = Effect.gen(function* () {
           revisionIds,
           revisions: appliedRevisions,
           errorMessage: null,
+          diagnostics,
           startedAt,
           completedAt,
           revertedAt: null,
@@ -1998,9 +2903,42 @@ const make = Effect.gen(function* () {
         (cause) => new ProjectHubStorageError({ operation: "dream.listRuns", cause }),
       ),
     );
+    const diagnosticsByRunId = new Map<string, ProjectDreamRunDiagnostics>();
+    if (rows.length > 0) {
+      const runIdSet = new Set(rows.map((row) => row.id));
+      const auditLimit = Math.max(safeLimit * 2, 100);
+      const auditRows = yield* db.sql<{
+        readonly source_id: string | null;
+        readonly payload_json: string;
+      }>`
+        SELECT source_id, payload_json
+        FROM hub_inbox_events
+        WHERE project_id = ${projectId}
+          AND kind = 'dream_completed'
+          AND source_id IS NOT NULL
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ${auditLimit}
+      `.pipe(Effect.orElseSucceed(() => []));
+      for (const auditRow of auditRows) {
+        if (
+          auditRow.source_id === null ||
+          !runIdSet.has(auditRow.source_id) ||
+          diagnosticsByRunId.has(auditRow.source_id)
+        ) {
+          continue;
+        }
+        const parsed = parseAuditDiagnostics(auditRow.payload_json);
+        if (parsed !== null) {
+          diagnosticsByRunId.set(auditRow.source_id, parsed);
+        }
+      }
+    }
     const decodedRuns: Array<ProjectDreamRun> = [];
     for (const row of rows) {
-      const { run, invalidRevisionReasons } = yield* decodeDreamRunRow(row);
+      const { run, invalidRevisionReasons } = yield* decodeDreamRunRow(
+        row,
+        diagnosticsByRunId.get(row.id) ?? null,
+      );
       if (invalidRevisionReasons.length > 0) {
         yield* Effect.logWarning("ProjectDreamService filtered invalid dream run revisions", {
           projectId,

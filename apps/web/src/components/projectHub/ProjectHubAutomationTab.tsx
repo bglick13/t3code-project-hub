@@ -1562,16 +1562,32 @@ export function ProjectHubAutomationTab({
             </div>
 
             <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
-              <span className="text-xs text-muted-foreground">
-                {serverDream.lastDreamAt ? (
-                  <T>
-                    Last dream run:{" "}
-                    <Var>{formatHubTimestamp(serverDream.lastDreamAt, resolveMessage)}</Var>
-                  </T>
-                ) : (
-                  <T>No dream runs recorded yet.</T>
-                )}
-              </span>
+              <div className="flex flex-wrap items-center gap-2">
+                <span className="text-xs text-muted-foreground">
+                  {serverDream.lastDreamAt ? (
+                    <T>
+                      Last dream run:{" "}
+                      <Var>{formatHubTimestamp(serverDream.lastDreamAt, resolveMessage)}</Var>
+                    </T>
+                  ) : (
+                    <T>No dream runs recorded yet.</T>
+                  )}
+                </span>
+                {snapshot.recentDreamRuns[0]?.diagnostics &&
+                snapshot.recentDreamRuns[0].diagnostics.codeDriftCount > 0 ? (
+                  <Badge variant="warning" size="sm">
+                    {gt("{count, plural, one {{count} stale path} other {{count} stale paths}}", {
+                      count: snapshot.recentDreamRuns[0].diagnostics.codeDriftCount,
+                    })}
+                  </Badge>
+                ) : null}
+                {snapshot.recentDreamRuns[0]?.status === "failed" &&
+                snapshot.recentDreamRuns[0].diagnostics?.error ? (
+                  <Badge variant="error" size="sm">
+                    {snapshot.recentDreamRuns[0].diagnostics.error.category}
+                  </Badge>
+                ) : null}
+              </div>
               <Button
                 size="sm"
                 disabled={
@@ -1608,6 +1624,7 @@ export function ProjectHubAutomationTab({
                 {snapshot.recentDreamRuns.map((run) => {
                   const isExpanded = expandedDreamIds.has(run.id);
                   const diffState = dreamDiffsById.get(run.id);
+                  const diagnostics = run.diagnostics;
                   const canRevertRun =
                     run.status === "completed" &&
                     (run.revisions.length > 0 || run.changedPaths.length > 0);
@@ -1631,6 +1648,36 @@ export function ProjectHubAutomationTab({
                                 {run.modelSelection.model}
                               </Badge>
                             ) : null}
+                            {diagnostics && diagnostics.codeDriftCount > 0 ? (
+                              <Badge variant="warning" size="sm">
+                                {gt(
+                                  "{count, plural, one {{count} stale path} other {{count} stale paths}}",
+                                  {
+                                    count: diagnostics.codeDriftCount,
+                                  },
+                                )}
+                              </Badge>
+                            ) : null}
+                            {diagnostics && diagnostics.weeklyRollupPaths.length > 0 ? (
+                              <Badge variant="outline" size="sm">
+                                {gt(
+                                  "{count, plural, one {{count} weekly rollup} other {{count} weekly rollups}}",
+                                  {
+                                    count: diagnostics.weeklyRollupPaths.length,
+                                  },
+                                )}
+                              </Badge>
+                            ) : null}
+                            {diagnostics && diagnostics.proposedTaskCount > 0 ? (
+                              <Badge variant="secondary" size="sm">
+                                {gt(
+                                  "{count, plural, one {{count} proposed task} other {{count} proposed tasks}}",
+                                  {
+                                    count: diagnostics.proposedTaskCount,
+                                  },
+                                )}
+                              </Badge>
+                            ) : null}
                             <span className="text-xs text-muted-foreground">
                               {formatHubTimestamp(run.startedAt, resolveMessage)}
                             </span>
@@ -1651,11 +1698,46 @@ export function ProjectHubAutomationTab({
                               {run.errorMessage}
                             </p>
                           ) : null}
+                          {diagnostics?.error ? (
+                            <div
+                              data-dream-error-diagnostic={diagnostics.error.category}
+                              className="flex flex-col gap-1 rounded border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs"
+                            >
+                              <div className="flex flex-wrap items-center gap-1.5">
+                                <Badge variant="error" size="sm">
+                                  {diagnostics.error.category}
+                                </Badge>
+                                <Badge variant="outline" size="sm">
+                                  {diagnostics.error.stage}
+                                </Badge>
+                                {diagnostics.error.provider ? (
+                                  <span className="font-mono text-2xs text-muted-foreground">
+                                    {diagnostics.error.model
+                                      ? `${diagnostics.error.provider}/${diagnostics.error.model}`
+                                      : diagnostics.error.provider}
+                                  </span>
+                                ) : null}
+                              </div>
+                              <p className="text-xs text-foreground">{diagnostics.error.hint}</p>
+                            </div>
+                          ) : null}
                           {run.changedPaths.length > 0 ? (
                             <div className="flex flex-wrap items-center gap-1 pt-0.5">
                               {run.changedPaths.map((relPath) => (
                                 <Badge key={relPath} variant="outline" size="sm">
                                   {relPath}
+                                </Badge>
+                              ))}
+                            </div>
+                          ) : null}
+                          {diagnostics && diagnostics.codeDriftPaths.length > 0 ? (
+                            <div className="flex flex-wrap items-center gap-1 pt-0.5">
+                              <span className="text-xs font-medium text-warning-foreground">
+                                <T>Stale paths:</T>
+                              </span>
+                              {diagnostics.codeDriftPaths.map((stalePath) => (
+                                <Badge key={stalePath} variant="warning" size="sm">
+                                  {stalePath}
                                 </Badge>
                               ))}
                             </div>

@@ -13999,5 +13999,9 @@
     },
     " ",
     "more merged"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, one {{count} stale path} other {{count} stale paths}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} weekly rollup} other {{count} weekly rollups}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} proposed task} other {{count} proposed tasks}}",
+  "c76c9b97d57b0961": "Stale paths:"
 }

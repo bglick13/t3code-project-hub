@@ -13906,5 +13906,9 @@
       "v": "v"
     },
     "건 더 병합됨"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, other {오래된 경로 {count}개}}",
+  "bcfbe60621b1b5f4": "{count, plural, other {주간 요약 {count}개}}",
+  "f0f60bcd2b706d32": "{count, plural, other {제안된 작업 {count}개}}",
+  "c76c9b97d57b0961": "오래된 경로:"
 }

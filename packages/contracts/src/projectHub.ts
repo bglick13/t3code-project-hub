@@ -937,6 +937,47 @@ export const ProjectDreamRunRevision = Schema.Struct({
 });
 export type ProjectDreamRunRevision = typeof ProjectDreamRunRevision.Type;
 
+export const ProjectDreamErrorCategory = Schema.Literals([
+  "auth",
+  "schema",
+  "timeout",
+  "rate_limit",
+  "model_unavailable",
+  "provider_unavailable",
+  "network",
+  "write_conflict",
+  "validation",
+  "interrupted",
+  "unknown",
+]);
+export type ProjectDreamErrorCategory = typeof ProjectDreamErrorCategory.Type;
+
+export const ProjectDreamErrorDiagnostic = Schema.Struct({
+  provider: Schema.NullOr(Schema.String),
+  model: Schema.NullOr(Schema.String),
+  stage: TrimmedNonEmptyString,
+  category: ProjectDreamErrorCategory,
+  hint: TrimmedNonEmptyString,
+});
+export type ProjectDreamErrorDiagnostic = typeof ProjectDreamErrorDiagnostic.Type;
+
+export const ProjectDreamCodeDriftFinding = Schema.Struct({
+  citedPath: TrimmedNonEmptyString,
+  memoryRelPaths: Schema.Array(TrimmedNonEmptyString),
+});
+export type ProjectDreamCodeDriftFinding = typeof ProjectDreamCodeDriftFinding.Type;
+
+export const ProjectDreamRunDiagnostics = Schema.Struct({
+  codeDriftCount: NonNegativeInt,
+  codeDriftPaths: Schema.Array(TrimmedNonEmptyString),
+  weeklyRollupPaths: Schema.Array(TrimmedNonEmptyString),
+  proposedTaskCount: NonNegativeInt,
+  preservedOpenUserRequests: Schema.Boolean,
+  briefOutboxMessageId: Schema.NullOr(TrimmedNonEmptyString),
+  error: Schema.NullOr(ProjectDreamErrorDiagnostic),
+});
+export type ProjectDreamRunDiagnostics = typeof ProjectDreamRunDiagnostics.Type;
+
 export const ProjectDreamRun = Schema.Struct({
   id: TrimmedNonEmptyString,
   projectId: ProjectId,
@@ -948,6 +989,8 @@ export const ProjectDreamRun = Schema.Struct({
   revisionIds: Schema.Array(TrimmedNonEmptyString),
   revisions: Schema.Array(ProjectDreamRunRevision),
   errorMessage: Schema.NullOr(Schema.String),
+  // Servers predating T-306 omit diagnostics; keep optional for wire compatibility.
+  diagnostics: Schema.optional(ProjectDreamRunDiagnostics),
   startedAt: IsoDateTime,
   completedAt: Schema.NullOr(IsoDateTime),
   revertedAt: Schema.NullOr(IsoDateTime),

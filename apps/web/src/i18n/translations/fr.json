@@ -13983,5 +13983,9 @@
     },
     " ",
     "autres fusionnées"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, one {{count} chemin obsolète} other {{count} chemins obsolètes}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} résumé hebdomadaire} other {{count} résumés hebdomadaires}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} tâche proposée} other {{count} tâches proposées}}",
+  "c76c9b97d57b0961": "Chemins obsolètes :"
 }

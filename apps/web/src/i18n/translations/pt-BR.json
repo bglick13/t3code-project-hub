@@ -13983,5 +13983,9 @@
     },
     " ",
     "mais mesclados"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, one {{count} caminho desatualizado} other {{count} caminhos desatualizados}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} resumo semanal} other {{count} resumos semanais}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} tarefa proposta} other {{count} tarefas propostas}}",
+  "c76c9b97d57b0961": "Caminhos desatualizados:"
 }

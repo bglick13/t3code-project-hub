@@ -13990,5 +13990,9 @@
     },
     " ",
     "fler sammanslagna"
-  ]
+  ],
+  "8e4820f07760d57d": "{count, plural, one {{count} inaktuell sökväg} other {{count} inaktuella sökvägar}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} veckosammanfattning} other {{count} veckosammanfattningar}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} föreslagen uppgift} other {{count} föreslagna uppgifter}}",
+  "c76c9b97d57b0961": "Inaktuella sökvägar:"
 }
