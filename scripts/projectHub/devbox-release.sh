@@ -2,13 +2,21 @@
 # Build, upgrade, and prune devbox fork releases for t3code-project-hub.service.
 # Runbook: docs/operations/06_devbox-project-hub.md
 #
+# Always run the installed copy, ~/.t3/fork-releases/bin/devbox-release.sh, never one inside a
+# release directory: `stage` and `install-tool` keep it at the newest script.
+#
 #   devbox-release.sh stage [--checkout DIR] [--ref REF]
+#   devbox-release.sh install-tool                  # installs this copy at the stable path
 #   devbox-release.sh upgrade <release>             # validates, prints the detached command
 #   devbox-release.sh upgrade --detached <release>  # what systemd-run executes
+#   devbox-release.sh recover                       # detached only; finishes a dead upgrade
 #   devbox-release.sh prune [--keep N]
 #
 # Everything derives from $HOME; HUB_* variables exist for tests and unusual hosts.
 set -euo pipefail
+
+# Bump when pending-upgrade or last-known-good change meaning; older copies refuse newer state.
+STATE_FORMAT=2
 
 RELEASE_ROOT="$HOME/.t3/fork-releases"
 T3_HOME="$HOME/.t3"
@@ -23,10 +31,12 @@ HEALTH_TRIES="${HUB_HEALTH_TRIES:-60}"
 HEALTH_INTERVAL="${HUB_HEALTH_INTERVAL:-1}"
 KILL_AFTER="${HUB_KILL_AFTER:-10}"
 CGROUP_FILE="${HUB_CGROUP_FILE:-/proc/self/cgroup}"
+PROC="${HUB_PROC:-/proc}"
 STATUS="$RELEASE_ROOT/last-upgrade.status"
 LOCK="$RELEASE_ROOT/.lock"
 PENDING="$RELEASE_ROOT/pending-upgrade"
 LAST_GOOD="$RELEASE_ROOT/last-known-good"
+TOOL="$RELEASE_ROOT/bin/devbox-release.sh"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 RELEASE_NAME_RE='^[0-9a-f]{12}-[0-9]{14}$'
 
@@ -124,9 +134,38 @@ smoke_test() {
   echo "smoke test ok (port $SMOKE_PORT)"
 }
 
+script_format() {
+  local f
+  f="$(sed -n 's/^STATE_FORMAT=//p' "$1" 2>/dev/null | head -1)"
+  [[ "$f" =~ ^[0-9]+$ ]] && echo "$f" || echo 0
+}
+
+# Atomic (temp file + mv), so a running copy keeps its inode. Never replaces a newer format.
+install_tool() {
+  local src="$1" want have tmp
+  want="$(script_format "$src")"
+  have="$(script_format "$TOOL")"
+  if [ "$have" -gt "$want" ]; then
+    echo "devbox-release: not replacing $TOOL (state format $have) with $src (format $want)" >&2
+    return 1
+  fi
+  mkdir -p "$(dirname "$TOOL")"
+  tmp="$(mktemp "$TOOL.XXXXXX")"
+  if cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$TOOL"; then
+    echo "installed $TOOL"
+  else
+    rm -f "$tmp"
+    return 1
+  fi
+}
+
+detached_command() {
+  quote systemd-run --user --collect "--unit=hub-upgrade-$(date +%s)" --on-active=30s /bin/bash "$TOOL" "$@"
+}
+
 print_upgrade_command() {
   echo "When nothing is in flight and Ben has OK'd the restart, run:"
-  echo "  $(quote systemd-run --user --collect "--unit=hub-upgrade-$(date +%s)" --on-active=30s /bin/bash "$1" upgrade --detached "$2")"
+  echo "  $(detached_command upgrade --detached "$1")"
   echo "Then follow: $(quote tail -f "$STATUS")"
 }
 
@@ -170,13 +209,13 @@ cmd_stage() {
   STAGE_DIR="$RELEASE_ROOT/.stage-$release_id"
   (cd "$checkout" && pnpm --filter t3 deploy --prod "$STAGE_DIR")
   release_complete "$STAGE_DIR" || die "deploy output incomplete in $STAGE_DIR"
-  # The upgrade runs from the release's own copy so later checkouts can't change it mid-flight.
-  cp "$SELF" "$STAGE_DIR/devbox-release.sh"
   smoke_test "$STAGE_DIR"
   mv "$STAGE_DIR" "$release_dir"
   STAGE_DIR=""
   echo "staged $release_dir"
-  print_upgrade_command "$release_dir/devbox-release.sh" "$release_dir"
+  # The checked-out copy, not $SELF: it matches the ref just built.
+  install_tool "$checkout/scripts/projectHub/devbox-release.sh" || echo "warning: $TOOL was not updated" >&2
+  print_upgrade_command "$release_dir"
 }
 
 # Logging must never abort an upgrade or skip its rollback.
@@ -191,16 +230,24 @@ unit_prop() {
   systemctl --user show -p "$1" --value "$UNIT" 2>/dev/null || true
 }
 
+# The resolved dist/bin.mjs that pid $1 was started with ("" if unknown).
+serving_bin() {
+  local arg
+  arg="$(tr '\0' '\n' 2>/dev/null <"$PROC/$1/cmdline" | grep -m1 '/dist/bin\.mjs$' || true)"
+  if [ -n "$arg" ]; then readlink -f "$arg" || true; fi
+}
+
 # Identifies one run of the unit's main process: "<MainPID> <ExecMainStartTimestampMonotonic>".
 invocation() {
   echo "$(unit_prop MainPID) $(unit_prop ExecMainStartTimestampMonotonic)"
 }
 
 # Healthy means: unit active in a new invocation (MainPID or start time differs from $1),
-# the :PORT listener is that MainPID, and HTTP 200. A different listener is reported and
-# left alone, whatever state the unit is in (see the SSH-relaunch hazard in the runbook).
+# the :PORT listener is that MainPID, HTTP 200, and that process runs release $2. A different
+# listener is reported and left alone, whatever state the unit is in (see the SSH-relaunch
+# hazard in the runbook).
 health() {
-  local before="$1" i active main started listener warned=""
+  local before="$1" expect="$2" i active main started listener bin warned=""
   for ((i = 1; i <= HEALTH_TRIES; i++)); do
     sleep "$HEALTH_INTERVAL"
     active="$(unit_prop ActiveState)"
@@ -208,7 +255,7 @@ health() {
     started="$(unit_prop ExecMainStartTimestampMonotonic)"
     listener="$(listener_pid "$PORT")"
     if [ -n "$listener" ] && [ "$listener" != "$main" ] && [ "$warned" != "$listener" ]; then
-      log "WARN port $PORT is held by pid $listener ($(tr '\0' ' ' 2>/dev/null <"/proc/$listener/cmdline" || echo '?')), not $UNIT MainPID ${main:-?} (unit $active); not killing it"
+      log "WARN port $PORT is held by pid $listener ($(tr '\0' ' ' 2>/dev/null <"$PROC/$listener/cmdline" || echo '?')), not $UNIT MainPID ${main:-?} (unit $active); not killing it"
       warned="$listener"
     fi
     if [ "$active" = failed ]; then
@@ -219,7 +266,12 @@ health() {
     [ "$main $started" != "$before" ] || continue
     [ -n "$listener" ] && [ "$listener" = "$main" ] || continue
     http_ok "http://127.0.0.1:$PORT/" || continue
-    log "healthy MainPID=$main after $i checks"
+    bin="$(serving_bin "$main")"
+    if [ "$bin" != "$expect/dist/bin.mjs" ]; then
+      log "MainPID=$main runs ${bin:-an unknown entry point}, not $expect"
+      return 1
+    fi
+    log "healthy MainPID=$main on $expect after $i checks"
     return 0
   done
   log "not healthy after $HEALTH_TRIES checks"
@@ -227,6 +279,7 @@ health() {
 }
 
 # reset-failed first: it clears the start limit a crash-looping release may have used up.
+# $1 is the release the restarted process must run.
 restart_and_check() {
   local before
   before="$(invocation)"
@@ -235,7 +288,7 @@ restart_and_check() {
     log "restart of $UNIT failed"
     return 1
   fi
-  health "$before"
+  health "$before" "$1"
 }
 
 tailscale_url() {
@@ -282,59 +335,81 @@ pending_field() {
   sed -n "s/^$1=//p" "$PENDING" 2>/dev/null | head -1
 }
 
+# With the lock held: refuse state written by a newer copy of this script (no format = 1).
+require_known_state() {
+  local file f
+  for file in "$PENDING" "$LAST_GOOD"; do
+    [ -e "$file" ] || continue
+    f="$(sed -n 's/^format=//p' "$file" 2>/dev/null | head -1)"
+    f="${f:-1}"
+    [[ "$f" =~ ^[0-9]+$ ]] && [ "$f" -le "$STATE_FORMAT" ] ||
+      die "$file has state format $f, newer than this script's $STATE_FORMAT; use $TOOL (refreshed by stage and install-tool)"
+  done
+}
+
+recovery_hint() {
+  echo "Once the owner OKs a restart, run this. It restores old, restarts, verifies, and only then clears the marker. Never remove the marker by hand:"
+  echo "  $(detached_command recover)"
+}
+
 # With the lock held, a pending file means an earlier upgrade died before it finished.
 refuse_if_pending() {
   [ -e "$PENDING" ] || return 0
-  local old new phase
-  old="$(pending_field old)"
-  new="$(pending_field new)"
-  phase="$(pending_field phase)"
-  cat >&2 <<EOF
-devbox-release: an earlier upgrade did not finish (phase=$phase, old=$old, new=$new).
-Its log is $STATUS. From an SSH shell (not a T3 Code agent), put the old release back:
-  $(quote ln -sfn "$old" "$RELEASE_ROOT/current")
-  $(quote systemctl --user reset-failed "$UNIT")
-  $(quote systemctl --user restart "$UNIT")
-Confirm the :$PORT listener is the unit's MainPID and HTTP answers, then clear the marker:
-  $(quote rm "$PENDING")
-EOF
+  {
+    echo "devbox-release: an earlier upgrade did not finish (phase=$(pending_field phase), old=$(pending_field old), new=$(pending_field new))."
+    echo "Its log is $STATUS."
+    recovery_hint
+  } >&2
   exit 1
 }
 
 write_pending() {
-  printf 'old=%s\nnew=%s\nphase=%s\n' "$OLD" "$NEW" "$1" >"$PENDING.tmp" && mv -f "$PENDING.tmp" "$PENDING"
+  printf 'old=%s\nnew=%s\nphase=%s\nformat=%s\n' "$OLD" "$NEW" "$1" "$STATE_FORMAT" >"$PENDING.tmp" &&
+    mv -f "$PENDING.tmp" "$PENDING"
+}
+
+# Logs why the marker stays and how to finish; never restarts anything itself.
+manual_recovery() {
+  local line
+  log "$1: manual recovery (backup at ${BACKUP:-?}, marker $PENDING kept)"
+  while IFS= read -r line; do log "$line"; done < <(recovery_hint)
 }
 
 OLD=""
 NEW=""
 RESTARTED=0
+BEFORE_FLIP=""
 # Puts the old release back. Runs once, from failure or from a TERM/INT/ERR trap after the flip.
+# The marker is cleared only once the old release is verifiably the one serving.
 rollback() {
   trap - TERM INT ERR
   set +e
   log "FAIL $1; rolling back to $OLD"
   write_pending rollback
-  ln -sfn "$OLD" "$RELEASE_ROOT/current"
-  if [ "$RESTARTED" -eq 0 ]; then
+  if ! ln -sfn "$OLD" "$RELEASE_ROOT/current"; then
+    manual_recovery "ROLLBACK FAILED: could not point current back at $OLD, so nothing was restarted"
+  elif [ "$RESTARTED" -eq 0 ] && [ "$(invocation)" = "$BEFORE_FLIP" ]; then
     rm -f "$PENDING"
-    log "ROLLED BACK ok (before any restart)"
-  elif restart_and_check; then
+    log "ROLLED BACK before any restart (service untouched)"
+  elif [ "$RESTARTED" -eq 0 ]; then
+    manual_recovery "ROLLBACK FAILED: the unit restarted by itself mid-flip"
+  elif restart_and_check "$OLD"; then
     rm -f "$PENDING"
     log "ROLLED BACK ok (Hub DB may be at a newer schema; backup at $BACKUP)"
   else
-    log "ROLLBACK UNHEALTHY: manual attention needed (backup at $BACKUP, marker $PENDING)"
+    manual_recovery "ROLLBACK UNHEALTHY"
   fi
   exit 1
 }
 
 # The restart kills every process the server spawned, including agent shells that inherit
-# INVOCATION_ID, so require the dedicated transient unit that print_upgrade_command names.
+# INVOCATION_ID, so require the dedicated transient unit that detached_command names.
 require_upgrade_unit() {
   local cgroup unit
   cgroup="$(cat "$CGROUP_FILE" 2>/dev/null || true)"
   unit="${cgroup##*/}"
   [[ "$unit" == hub-upgrade-*.service && "$cgroup" != *"/$UNIT"* ]] ||
-    die "--detached must run in a systemd-run --unit=hub-upgrade-* service (this process is in ${unit:-an unknown cgroup})"
+    die "$1 must run in a systemd-run --unit=hub-upgrade-* service (this process is in ${unit:-an unknown cgroup})"
 }
 
 BACKUP=""
@@ -345,8 +420,9 @@ cmd_upgrade() {
     shift
   fi
   [ $# -eq 1 ] || die "usage: upgrade [--detached] <release>"
-  [ "$detached" -eq 0 ] || require_upgrade_unit
+  [ "$detached" -eq 0 ] || require_upgrade_unit "upgrade --detached"
   take_lock
+  require_known_state
   refuse_if_pending
   case "$1" in
     /*) NEW="$1" ;;
@@ -360,12 +436,9 @@ cmd_upgrade() {
   [ "$OLD" != "$NEW" ] || die "$NEW is already current"
 
   if [ "$detached" -eq 0 ]; then
+    [ -f "$TOOL" ] || die "$TOOL is missing; install it with: $(quote "$SELF") install-tool"
     echo "preflight ok: $OLD -> $NEW"
-    if [ -f "$NEW/devbox-release.sh" ]; then
-      print_upgrade_command "$NEW/devbox-release.sh" "$NEW"
-    else
-      print_upgrade_command "$SELF" "$NEW"
-    fi
+    print_upgrade_command "$NEW"
     return 0
   fi
 
@@ -387,15 +460,17 @@ cmd_upgrade() {
   fi
   log "backup ok $BACKUP"
 
-  printf '%s\n' "$OLD" >"$LAST_GOOD"
+  # Line 1 stays the bare path, which is all older prune copies read.
+  printf '%s\nformat=%s\n' "$OLD" "$STATE_FORMAT" >"$LAST_GOOD"
   write_pending flip
+  BEFORE_FLIP="$(invocation)"
   set -o errtrace
   trap 'rollback "interrupted"' TERM INT
   trap 'rollback "error at line $LINENO"' ERR
   ln -sfn "$NEW" "$RELEASE_ROOT/current"
   write_pending restart
   RESTARTED=1
-  if ! restart_and_check; then rollback "new release unhealthy"; fi
+  if ! restart_and_check "$NEW"; then rollback "new release unhealthy"; fi
 
   trap - TERM INT ERR
   rm -f "$PENDING"
@@ -403,6 +478,31 @@ cmd_upgrade() {
   check_client_paths
   log "DONE current=$(readlink -f "$RELEASE_ROOT/current")"
   exit 0
+}
+
+# Finishes an upgrade that died: relink old, reset-failed, restart, verify, then clear the marker.
+cmd_recover() {
+  [ $# -eq 0 ] || die "usage: recover"
+  require_upgrade_unit recover
+  take_lock
+  require_known_state
+  [ -e "$PENDING" ] || die "no $PENDING; nothing to recover"
+  OLD="$(readlink -f "$(pending_field old)" || true)"
+  NEW="$(pending_field new)"
+  [ -n "$OLD" ] && release_complete "$OLD" || die "recorded old release is missing or incomplete: $(pending_field old)"
+  log "recover: restoring $OLD (phase=$(pending_field phase), new=$NEW)"
+  write_pending recover
+  if ! ln -sfn "$OLD" "$RELEASE_ROOT/current"; then
+    manual_recovery "RECOVER FAILED: could not point current at $OLD, so nothing was restarted"
+    exit 1
+  fi
+  if ! restart_and_check "$OLD"; then
+    manual_recovery "RECOVER FAILED: $OLD is not verifiably serving"
+    exit 1
+  fi
+  rm -f "$PENDING"
+  log "RECOVERED ok current=$OLD"
+  check_client_paths
 }
 
 cmd_prune() {
@@ -415,6 +515,7 @@ cmd_prune() {
   done
   [[ "$keep" =~ ^[1-9][0-9]*$ ]] || die "--keep must be at least 1"
   take_lock
+  require_known_state
   refuse_if_pending
   local root current
   root="$(readlink -f "$RELEASE_ROOT")"
@@ -443,9 +544,11 @@ cmd_prune() {
 main() {
   case "${1:-}" in
     stage) shift; cmd_stage "$@" ;;
+    install-tool) install_tool "$SELF" ;;
     upgrade) shift; cmd_upgrade "$@" ;;
+    recover) shift; cmd_recover "$@" ;;
     prune) shift; cmd_prune "$@" ;;
-    *) die "usage: $(basename "$0") stage [--checkout DIR] [--ref REF] | upgrade [--detached] <release> | prune [--keep N]" ;;
+    *) die "usage: $(basename "$0") stage [--checkout DIR] [--ref REF] | install-tool | upgrade [--detached] <release> | recover | prune [--keep N]" ;;
   esac
 }
 
