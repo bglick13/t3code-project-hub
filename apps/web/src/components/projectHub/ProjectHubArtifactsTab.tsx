@@ -131,7 +131,7 @@ export function ProjectHubArtifactsTab({
 
   // Keyed by the selection that loaded them so late responses for another artifact are dropped.
   const [comments, setComments] = useState<ArtifactCommentsState>(() => ({
-    artifactId: null,
+    artifactId: selectedArtifactId,
     threads: NO_COMMENT_THREADS,
     activeAnchorId: null,
   }));
@@ -197,9 +197,8 @@ export function ProjectHubArtifactsTab({
       ? null
       : (activeArtifacts.find((a) => a.id === selectedArtifactId) ?? null);
   const selectedIsMarkdown = (selectedMeta?.kind ?? loaded?.artifact.kind) === "markdown";
-  const commentsForSelection = comments.artifactId === selectedArtifactId ? comments : null;
-  const commentThreads = commentsForSelection?.threads ?? NO_COMMENT_THREADS;
-  const activeCommentId = commentsForSelection?.activeAnchorId ?? null;
+  const commentThreads = comments.threads;
+  const activeCommentId = comments.activeAnchorId;
   const setActiveCommentId = (anchorId: string | null) => {
     setComments((prev) =>
       prev.activeAnchorId === anchorId ? prev : { ...prev, activeAnchorId: anchorId },
@@ -377,7 +376,6 @@ export function ProjectHubArtifactsTab({
       return false;
     }
     const draft = pendingDraft;
-    const scopeArtifactId = commentsForSelection?.artifactId ?? null;
     setSubmittingDraft(true);
     const result = await createArtifactComment({
       environmentId,
@@ -395,7 +393,7 @@ export function ProjectHubArtifactsTab({
     });
     setSubmittingDraft(false);
     if (result._tag === "Success") {
-      mergeCommentThread(scopeArtifactId, result.value, { activate: true });
+      mergeCommentThread(draft.artifactId, result.value, { activate: true });
       setPendingDraft((prev) => (prev === draft ? null : prev));
       return true;
     }
@@ -408,7 +406,7 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleSubmitReply = async (anchorId: string, body: string): Promise<boolean> => {
-    const scopeArtifactId = commentsForSelection?.artifactId ?? null;
+    const scopeArtifactId = selectedArtifactId;
     setSubmittingReplyAnchorId(anchorId);
     const result = await replyArtifactComment({
       environmentId,
@@ -432,7 +430,7 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleToggleResolve = async (anchorId: string, resolved: boolean): Promise<void> => {
-    const scopeArtifactId = commentsForSelection?.artifactId ?? null;
+    const scopeArtifactId = selectedArtifactId;
     setResolvingAnchorId(anchorId);
     const result = await resolveArtifactComment({
       environmentId,
@@ -524,8 +522,14 @@ export function ProjectHubArtifactsTab({
           version: result.value.version.version,
         }),
       });
+      const publishedId = result.value.artifact.id;
       setLoaded(result.value);
-      setSelectedArtifactId(result.value.artifact.id);
+      setSelectedArtifactId(publishedId);
+      setComments((prev) =>
+        prev.artifactId === publishedId
+          ? prev
+          : { artifactId: publishedId, threads: NO_COMMENT_THREADS, activeAnchorId: null },
+      );
       setSelectedVersion(null);
       setPendingDraft(null);
       setShowPublishForm(false);
@@ -907,6 +911,7 @@ export function ProjectHubArtifactsTab({
 
                               <ArtifactMarkdownAnnotator
                                 artifactKey={`${loaded.artifact.id}:${loaded.version.version}`}
+                                artifactVersion={loaded.version.version}
                                 markdown={loaded.content}
                                 cwd={workspaceRoot}
                                 environmentId={environmentId}
@@ -1005,6 +1010,7 @@ export function ProjectHubArtifactsTab({
                         ) : loaded.artifact.kind === "markdown" && !rawView ? (
                           <ArtifactMarkdownAnnotator
                             artifactKey={`${loaded.artifact.id}:${loaded.version.version}`}
+                            artifactVersion={loaded.version.version}
                             markdown={loaded.content}
                             cwd={workspaceRoot}
                             environmentId={environmentId}

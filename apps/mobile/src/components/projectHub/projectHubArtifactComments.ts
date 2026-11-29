@@ -8,13 +8,20 @@ import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText
 
 export function resolveMobileArtifactCommentAnchor(
   markdown: string,
+  artifactVersion: number,
   anchor: ProjectArtifactCommentAnchor,
 ): ResolvedArtifactCommentAnchor {
-  const projectedMatch = reanchorArtifactComment(projectMarkdownToAnchorText(markdown), anchor);
+  const options = { onRecordedVersion: anchor.artifactVersion === artifactVersion };
+  const projectedMatch = reanchorArtifactComment(
+    projectMarkdownToAnchorText(markdown),
+    anchor,
+    options,
+  );
   if (projectedMatch.status === "anchored") {
     return projectedMatch;
   }
-  return reanchorArtifactComment(markdown, anchor);
+  // Raw Markdown offsets never line up with the recorded rendered-text offsets.
+  return reanchorArtifactComment(markdown, anchor, { onRecordedVersion: false });
 }
 
 export interface MobileArtifactCommentEntry {
@@ -26,6 +33,7 @@ export interface MobileArtifactCommentEntry {
 export function partitionAndSortMobileArtifactComments(
   threads: ReadonlyArray<ProjectArtifactCommentThread>,
   markdown: string,
+  artifactVersion: number,
   showResolved: boolean,
 ): {
   readonly openCount: number;
@@ -48,7 +56,7 @@ export function partitionAndSortMobileArtifactComments(
     }
     entries.push({
       thread,
-      resolvedAnchor: resolveMobileArtifactCommentAnchor(markdown, thread.anchor),
+      resolvedAnchor: resolveMobileArtifactCommentAnchor(markdown, artifactVersion, thread.anchor),
       isResolved,
     });
   }

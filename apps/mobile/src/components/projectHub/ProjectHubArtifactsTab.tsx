@@ -480,6 +480,7 @@ export function ProjectHubArtifactsTab(props: {
                       partitionAndSortMobileArtifactComments(
                         commentThreads,
                         loaded.content,
+                        loaded.version.version,
                         showResolvedComments,
                       );
                     const viewingVersion = loaded.version.version;

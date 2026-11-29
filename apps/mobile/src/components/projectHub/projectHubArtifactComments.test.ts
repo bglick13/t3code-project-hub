@@ -59,7 +59,7 @@ describe("projectHubArtifactComments (mobile)", () => {
       quote: "worker pool uses SQLite WAL",
       startOffset: 10,
     });
-    const resolved = resolveMobileArtifactCommentAnchor(markdown, thread.anchor);
+    const resolved = resolveMobileArtifactCommentAnchor(markdown, 1, thread.anchor);
     expect(resolved.status).toBe("anchored");
   });
 
@@ -71,7 +71,7 @@ describe("projectHubArtifactComments (mobile)", () => {
       quote: `R&D team checks a < b && c > d, "strict", it's 'verified'`,
       startOffset: 14,
     });
-    const resolved = resolveMobileArtifactCommentAnchor(markdown, thread.anchor);
+    const resolved = resolveMobileArtifactCommentAnchor(markdown, 1, thread.anchor);
     expect(resolved.status).toBe("anchored");
   });
 
@@ -83,7 +83,7 @@ describe("projectHubArtifactComments (mobile)", () => {
     const quote = "Café charges 4 € for crème brûlée 🍮";
     const start = rendered.indexOf(quote);
     const thread = makeThread({ id: "a-unicode", quote, startOffset: start });
-    const resolved = resolveMobileArtifactCommentAnchor(markdown, {
+    const resolved = resolveMobileArtifactCommentAnchor(markdown, 1, {
       ...thread.anchor,
       prefixContext: rendered.slice(0, start),
       suffixContext: rendered.slice(start + quote.length),
@@ -105,7 +105,7 @@ describe("projectHubArtifactComments (mobile)", () => {
       makeThread({ id: "resolved", quote: "First paragraph", startOffset: 0, resolvedAt: NOW }),
     ];
 
-    const openOnly = partitionAndSortMobileArtifactComments(threads, markdown, false);
+    const openOnly = partitionAndSortMobileArtifactComments(threads, markdown, 1, false);
     expect(openOnly.openCount).toBe(3);
     expect(openOnly.resolvedCount).toBe(1);
     expect(openOnly.visible.map((e) => e.thread.anchor.id)).toEqual([
@@ -115,7 +115,7 @@ describe("projectHubArtifactComments (mobile)", () => {
     ]);
     expect(openOnly.visible[2]?.resolvedAnchor.status).toBe("detached");
 
-    const withResolved = partitionAndSortMobileArtifactComments(threads, markdown, true);
+    const withResolved = partitionAndSortMobileArtifactComments(threads, markdown, 1, true);
     expect(withResolved.visible).toHaveLength(4);
     expect(withResolved.visible.map((e) => e.thread.anchor.id)).toEqual([
       "resolved",
