@@ -31,6 +31,17 @@ git -C ~/t3code worktree add --detach ~/t3code-release fork/feat/project-hub
 
 `devbox-release.sh stage` refuses a main checkout and any checkout with local changes. It copies `.env` from the main checkout so T3 Connect relay identifiers are embedded.
 
+### Release tool
+
+Every upgrade, recovery, and prune runs one stable copy of the script, `~/.t3/fork-releases/bin/devbox-release.sh`, whichever release is serving. Install it once. After that, each `stage` refreshes it with the copy it just built:
+
+```sh
+~/t3code-release/scripts/projectHub/devbox-release.sh install-tool
+T=~/.t3/fork-releases/bin/devbox-release.sh   # used below
+```
+
+The tool is replaced atomically, so a run in progress keeps its own copy. It is never replaced by a script with an older state format, and it refuses `pending-upgrade` or `last-known-good` written by a newer format. Never run a `devbox-release.sh` from inside a release directory, or the prototype `hub-upgrade.sh`. Older copies ignore the lock and the marker.
+
 ### systemd unit
 
 Enable lingering once so the user manager keeps running with no SSH session open:
@@ -102,7 +113,7 @@ Keep both paths configured. The unit listens on `:3773` in LAN mode, which inclu
 ~/t3code-release/scripts/projectHub/devbox-release.sh stage
 ```
 
-`stage` fetches `fork`, detaches `~/t3code-release` at `fork/feat/project-hub` (`--ref` to override), runs `vp i` and `vp run --filter t3 build`, and deploys with `pnpm --filter t3 deploy --prod` into `~/.t3/fork-releases/.stage-*`. It then checks for `dist/bin.mjs`, `dist/client/index.html`, and `node_modules/`, copies itself into the release, and smoke-tests the release on a throwaway `HOME` and loopback port 3799 (`HUB_SMOKE_PORT`). Only then does it move the release into place. It ends by printing the upgrade command.
+`stage` fetches `fork`, detaches `~/t3code-release` at `fork/feat/project-hub` (`--ref` to override), runs `vp i` and `vp run --filter t3 build`, and deploys with `pnpm --filter t3 deploy --prod` into `~/.t3/fork-releases/.stage-*`. It then checks for `dist/bin.mjs`, `dist/client/index.html`, and `node_modules/`, and smoke-tests the release on a throwaway `HOME` and loopback port 3799 (`HUB_SMOKE_PORT`). Only then does it move the release into place. It ends by installing the checked-out script as the [release tool](#release-tool) and printing the upgrade command.
 
 ## 3. Upgrade and roll back
 
@@ -110,9 +121,9 @@ Upgrade only when no Coordinator turn or worker is in flight, and only with the 
 
 ```sh
 R=~/.t3/fork-releases/<sha12>-<timestamp>
-"$R/devbox-release.sh" upgrade "$R"   # preflight only; prints the exact command below
+"$T" upgrade "$R"   # preflight only; prints the exact command below
 systemd-run --user --collect --unit=hub-upgrade-$(date +%s) --on-active=30s \
-  /bin/bash "$R/devbox-release.sh" upgrade --detached "$R"
+  /bin/bash "$T" upgrade --detached "$R"
 tail -f ~/.t3/fork-releases/last-upgrade.status
 ```
 
@@ -123,29 +134,24 @@ The detached upgrade:
 3. Refuses unless the new release is complete and `current` resolves to a complete release, which is the rollback target.
 4. Backs up to `~/.t3/fork-releases/backups/project-hub-<timestamp>/`. The SQLite file is an online backup through a read-only connection (`sqlite3 -readonly … ".backup …"`), so it is a consistent snapshot. `projects/` (memory files and artifact blobs) is a plain `cp -a` of live files taken afterwards, so it is best-effort: a write during the copy can leave it torn or newer than the snapshot.
 5. Writes `last-known-good` (the old release) and `pending-upgrade` (old, new, phase), then flips `current`.
-6. Runs `systemctl --user reset-failed` and restarts the unit. It accepts the new release only if the restart succeeded, the unit is active in a new invocation (a different `MainPID` or start time), the `:3773` listener is that `MainPID`, and HTTP returns 200. A different listener is logged with its PID and command line whatever state the unit is in, and is never signalled (see [Known hazards](#known-hazards)). If the unit fails, for example a crash loop hitting its start limit, the wait ends early.
+6. Runs `systemctl --user reset-failed` and restarts the unit. It accepts the new release only if all of these hold: the restart succeeded; the unit is active in a new invocation (a different `MainPID` or start time); the `:3773` listener is that `MainPID`; HTTP returns 200; and that process's `dist/bin.mjs` argument resolves into the new release. A different listener is logged with its PID and command line whatever state the unit is in, and is never signalled (see [Known hazards](#known-hazards)). If the unit fails, for example a crash loop hitting its start limit, the wait ends early.
 7. Removes `pending-upgrade`, then checks the Tailscale Serve URL and T3 Connect reachability. It logs a `WARN` if either fails.
-8. On any failure after the flip, including `TERM`, `INT`, or a failed command, it points `current` back at the old release, runs `reset-failed`, restarts, and logs `ROLLED BACK ok`. If the old release does not come back healthy, it logs `ROLLBACK UNHEALTHY` and leaves `pending-upgrade` in place.
+8. On any failure after the flip, including `TERM`, `INT`, or a failed command, it points `current` back at the old release, then runs `reset-failed` and restarts. It logs `ROLLED BACK ok` only after the same checks pass against the old release. If relinking `current` fails, it restarts nothing and logs `ROLLBACK FAILED`. If the old release does not pass the checks, it logs `ROLLBACK UNHEALTHY`. Either way it keeps `pending-upgrade` and logs the `recover` command.
 
 ### Interrupted upgrade
 
-`SIGKILL`, `systemctl --user stop hub-upgrade-*` past its timeout, or losing the host can stop the upgrade before it rolls back. After a reboot the unit starts whatever `current` points to. The next `upgrade` or `prune` finds `pending-upgrade`, refuses, and prints these steps with the real paths filled in. Run them from an SSH shell, not from a T3 Code agent, because the restart kills the agent:
+`SIGKILL`, `systemctl --user stop hub-upgrade-*` past its timeout, or losing the host can stop the upgrade before it rolls back. So can a rollback that logged `ROLLBACK FAILED` or `ROLLBACK UNHEALTHY`. After a reboot the unit starts whatever `current` points to, which may not match the release that is serving. The next `upgrade` or `prune` finds `pending-upgrade`, refuses, and prints the `recover` command. With the owner's go-ahead, run it detached like an upgrade:
 
 ```sh
-cat ~/.t3/fork-releases/pending-upgrade             # old=, new=, phase=
-ln -sfn <old> ~/.t3/fork-releases/current
-systemctl --user reset-failed t3code-project-hub.service
-systemctl --user restart t3code-project-hub.service
-ss -H -ltnp 'sport = :3773'                          # pid must equal:
-systemctl --user show -p MainPID --value t3code-project-hub.service
-rm ~/.t3/fork-releases/pending-upgrade
+systemd-run --user --collect --unit=hub-upgrade-$(date +%s) --on-active=30s /bin/bash "$T" recover
+tail -f ~/.t3/fork-releases/last-upgrade.status
 ```
 
-If `current` already points at `<old>` and the service is healthy, only the last line is needed.
+`recover` refuses outside a `hub-upgrade-*` unit. It points `current` at the marker's `old`, then runs `reset-failed` and restarts. It clears the marker only after the checks in step 6 pass against `old`, and logs `RECOVERED ok`. If it fails, the marker stays. Fix the cause it logs, then run it again. Never delete `pending-upgrade` by hand: while it exists, `prune` keeps both sides of the upgrade, whichever one is serving.
 
 ### Rolling back later, and schema changes
 
-To roll back by hand later, run the same `upgrade` against an earlier release. This only works while that release understands the live Hub DB schema. A release built before a Hub DB schema bump is not a safe target: it opens the newer DB without complaint but does not know its newer tables and columns.
+To roll back by hand later, run the same `"$T" upgrade` against an earlier release. This only works while that release understands the live Hub DB schema. A release built before a Hub DB schema bump is not a safe target: it opens the newer DB without complaint but does not know its newer tables and columns.
 
 To cross a schema bump, restore the backup taken by the upgrade that introduced it. Writes made since that backup are lost. From an SSH shell:
 
@@ -168,7 +174,7 @@ Then check that memory files and artifacts match the restored DB. `project-hub e
 ## 4. Prune old releases
 
 ```sh
-~/.t3/fork-releases/current/devbox-release.sh prune --keep 2
+"$T" prune --keep 2
 ```
 
 `prune` always keeps the release `current` points to and the one named in `last-known-good`, plus the `--keep` newest others by mtime (default 2, minimum 1). It takes the same lock as `upgrade`, and refuses while a `pending-upgrade` marker exists, so it never races an upgrade or removes either side of one. Never delete release directories by hand. The running server lazy-loads modules from its release, so deleting the live release breaks it on the next import and makes a crash unrecoverable. Backups under `backups/` are not pruned.
