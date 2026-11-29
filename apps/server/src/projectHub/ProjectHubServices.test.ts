@@ -22,6 +22,7 @@ import {
   ProviderDriverKind,
   ProviderInstanceId,
   RunId,
+  type ServerSettingsError,
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
@@ -358,6 +359,73 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("art-max-bytes"))),
+);
+
+const readStudioDatasetExit = (
+  suffix: string,
+  settingsLayer?: Layer.Layer<ServerSettings.ServerSettingsService, ServerSettingsError>,
+) =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const projectId = ProjectId.make(`proj-${suffix}`);
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* hub.publishArtifact({
+      projectId,
+      slug: "metrics",
+      title: "Metrics",
+      kind: "json",
+      content: JSON.stringify({ score: 1 }),
+    });
+    const bounded = yield* Effect.exit(
+      hub.readArtifact(projectId, "metrics", 1, { maxBytes: 4096 }),
+    );
+    const unbounded = yield* hub.readArtifact(projectId, "metrics", 1);
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    return { bounded, unbounded };
+  }).pipe(
+    Effect.provide(
+      settingsLayer === undefined
+        ? makeTestEnv(suffix)
+        : makeTestEnv(suffix).pipe(Layer.provide(settingsLayer)),
+    ),
+  );
+
+const expectLiveDataRefused = (exit: Exit.Exit<unknown, unknown>) => {
+  expect(Exit.isFailure(exit)).toBe(true);
+  if (Exit.isFailure(exit)) {
+    const error = Cause.squash(exit.cause);
+    expect(error).toBeInstanceOf(ProjectHubValidationError);
+    expect((error as ProjectHubValidationError).field).toBe("artifactLiveDataEnabled");
+  }
+};
+
+it.effect(
+  "hub facade: Artifact Studio dataset reads (maxBytes) are refused while live data is off",
+  () =>
+    Effect.gen(function* () {
+      // Default settings: off.
+      const byDefault = yield* readStudioDatasetExit(
+        "art-live-data-default",
+        ServerSettings.ServerSettingsService.layerTest(),
+      );
+      expectLiveDataRefused(byDefault.bounded);
+      expect(byDefault.unbounded.content).toBe(JSON.stringify({ score: 1 }));
+
+      // No settings service at all fails closed.
+      const withoutSettings = yield* readStudioDatasetExit("art-live-data-missing");
+      expectLiveDataRefused(withoutSettings.bounded);
+
+      const enabled = yield* readStudioDatasetExit(
+        "art-live-data-on",
+        ServerSettings.ServerSettingsService.layerTest({ artifactLiveDataEnabled: true }),
+      );
+      expect(Exit.isSuccess(enabled.bounded)).toBe(true);
+      if (Exit.isSuccess(enabled.bounded)) {
+        expect(enabled.bounded.value.content).toBe(JSON.stringify({ score: 1 }));
+      }
+    }),
 );
 
 it.effect("board service: task DAG auto-unblock, atomic claim race, lease expiry, claim_lost", () =>

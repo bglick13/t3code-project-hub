@@ -33,6 +33,7 @@ import {
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { toastManager } from "../ui/toast";
+import { Tooltip, TooltipPopup, TooltipTrigger } from "../ui/tooltip";
 import {
   ARTIFACT_STUDIO_DATA_MESSAGE_TYPE,
   ARTIFACT_STUDIO_INTENT_ERRORS,
@@ -66,6 +67,7 @@ import {
   type ArtifactStudioTheme,
   type ArtifactStudioThemeMessage,
 } from "./artifactStudioBridge";
+import { artifactLiveDataEnabledAtom } from "./artifactStudioLiveData";
 
 interface PendingCreateTaskIntent {
   readonly requestId?: string | undefined;
@@ -288,6 +290,7 @@ export function ArtifactStudioFrame({
     slugs: undefined,
   });
 
+  const liveDataEnabled = useAtomValue(artifactLiveDataEnabledAtom(environmentId));
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
   const canCreateTask = useAtomValue(
     serverEnvironment.projectHubBoardCreateTask.permissionAtom(environmentId),
@@ -468,8 +471,15 @@ export function ArtifactStudioFrame({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches uncached bound JSON artifacts via RPC with in-flight batch coalescing and AbortController cleanup.
   useEffect(() => {
+    if (!liveDataEnabled) return;
     startOrCoalesceJsonFetch(fetchScopeKey, jsonSelectionSignature, refreshNonce);
-  }, [fetchScopeKey, jsonSelectionSignature, refreshNonce, startOrCoalesceJsonFetch]);
+  }, [
+    liveDataEnabled,
+    fetchScopeKey,
+    jsonSelectionSignature,
+    refreshNonce,
+    startOrCoalesceJsonFetch,
+  ]);
 
   const jsonEntries =
     jsonEntriesState.scope === activeSelectionScope
@@ -494,7 +504,8 @@ export function ArtifactStudioFrame({
     nowIso: loaded.version.createdAt,
   });
 
-  const docKey = `${environmentId}:${projectId}:${loaded.artifact.id}:v${loaded.version.version}:${loaded.version.sha256}`;
+  // Toggling live data remounts the frame so a frame that already received data cannot keep it.
+  const docKey = `${environmentId}:${projectId}:${loaded.artifact.id}:v${loaded.version.version}:${loaded.version.sha256}:${liveDataEnabled ? "live" : "static"}`;
   const [compiledDoc, setCompiledDoc] = useState<{
     readonly key: string;
     readonly bridgeToken: string;
@@ -709,6 +720,11 @@ export function ArtifactStudioFrame({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Binds a one-time MessageChannel handshake keyed by the per-render bridgeToken before the iframe srcDoc executes.
   useLayoutEffect(() => {
+    // Off: no handshake listener, so no port, data, theme updates or intents ever reach the frame.
+    if (!liveDataEnabled) {
+      bridgeRef.current = null;
+      return;
+    }
     const bridge: ActiveStudioBridge = {
       bridgeToken: compiledDoc.bridgeToken,
       port: null,
@@ -751,6 +767,7 @@ export function ArtifactStudioFrame({
       pendingCreateTaskRef.current = null;
     };
   }, [
+    liveDataEnabled,
     compiledDoc.bridgeToken,
     getLatestPayload,
     getLatestTheme,
@@ -857,54 +874,72 @@ export function ArtifactStudioFrame({
             <LayoutDashboardIcon className="size-3" />
             <T>Artifact Studio</T>
           </Badge>
-          <Badge variant="outline" size="sm">
-            {`r${snapshot.revision}`}
-          </Badge>
-          <span className="inline-flex items-center gap-1 text-muted-foreground">
-            <DatabaseIcon className="size-3" />
-            {selectedJsonArtifacts.length > 0 ? (
-              gt(
-                "{count, plural, one {{count} JSON source} other {{count} JSON sources}} · {tasks} tasks",
-                {
-                  count: selectedJsonArtifacts.length,
-                  tasks: snapshot.tasks.length,
-                },
-              )
-            ) : (
-              <T>
-                Live Board (<Var>{snapshot.tasks.length}</Var> tasks)
-              </T>
-            )}
-          </span>
-          {missingSlugs.length > 0 ? (
-            <Badge variant="warning" size="sm">
-              <AlertTriangleIcon className="size-3" />
-              {gt("Missing: {slugs}", { slugs: missingSlugs.join(", ") })}
-            </Badge>
-          ) : null}
-          {jsonErrorCount > 0 ? (
-            <Badge variant="warning" size="sm">
-              <AlertTriangleIcon className="size-3" />
-              {gt(
-                "{count, plural, one {{count} dataset warning} other {{count} dataset warnings}}",
-                {
-                  count: jsonErrorCount,
-                },
-              )}
-            </Badge>
+          {liveDataEnabled ? (
+            <>
+              <Badge variant="outline" size="sm">
+                {`r${snapshot.revision}`}
+              </Badge>
+              <span className="inline-flex items-center gap-1 text-muted-foreground">
+                <DatabaseIcon className="size-3" />
+                {selectedJsonArtifacts.length > 0 ? (
+                  gt(
+                    "{count, plural, one {{count} JSON source} other {{count} JSON sources}} · {tasks} tasks",
+                    {
+                      count: selectedJsonArtifacts.length,
+                      tasks: snapshot.tasks.length,
+                    },
+                  )
+                ) : (
+                  <T>
+                    Live Board (<Var>{snapshot.tasks.length}</Var> tasks)
+                  </T>
+                )}
+              </span>
+              {missingSlugs.length > 0 ? (
+                <Badge variant="warning" size="sm">
+                  <AlertTriangleIcon className="size-3" />
+                  {gt("Missing: {slugs}", { slugs: missingSlugs.join(", ") })}
+                </Badge>
+              ) : null}
+              {jsonErrorCount > 0 ? (
+                <Badge variant="warning" size="sm">
+                  <AlertTriangleIcon className="size-3" />
+                  {gt(
+                    "{count, plural, one {{count} dataset warning} other {{count} dataset warnings}}",
+                    {
+                      count: jsonErrorCount,
+                    },
+                  )}
+                </Badge>
+              ) : null}
+            </>
+          ) : declaredSlugs.length > 0 ? (
+            <Tooltip>
+              <TooltipTrigger
+                render={<span className="inline-flex items-center gap-1 text-muted-foreground" />}
+              >
+                <DatabaseIcon className="size-3" />
+                <T>Live data is off</T>
+              </TooltipTrigger>
+              <TooltipPopup>
+                {gt("Turn on Live data in artifacts in Settings > Labs.")}
+              </TooltipPopup>
+            </Tooltip>
           ) : null}
         </div>
 
-        <Button
-          size="xs"
-          variant="ghost"
-          disabled={refreshingJson}
-          onClick={handleManualRefresh}
-          aria-label={gt("Refresh dashboard data")}
-        >
-          <RefreshCwIcon />
-          {refreshingJson ? <T>Refreshing...</T> : <T>Refresh Data</T>}
-        </Button>
+        {liveDataEnabled ? (
+          <Button
+            size="xs"
+            variant="ghost"
+            disabled={refreshingJson}
+            onClick={handleManualRefresh}
+            aria-label={gt("Refresh dashboard data")}
+          >
+            <RefreshCwIcon />
+            {refreshingJson ? <T>Refreshing...</T> : <T>Refresh Data</T>}
+          </Button>
+        ) : null}
       </div>
 
       <iframe

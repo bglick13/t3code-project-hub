@@ -14120,5 +14120,10 @@
   "fbf6c3ade6a107e0": "El slug del conjunto de datos complementario ya está en uso",
   "a1a4455b32cb76cb": "El artefacto {slug} ya existe como {kind}. Cámbiale el nombre o elimínalo antes de crear un conjunto de datos JSON de ejemplo.",
   "e6ecded1467aa2b7": "El artefacto {slug} está archivado. Restáuralo o cámbiale el nombre antes de crear un conjunto de datos JSON de ejemplo.",
-  "adea2e124cbffe29": "usado por {kind}"
+  "adea2e124cbffe29": "usado por {kind}",
+  "b31cc535367e397c": "Activa «Datos en vivo en artefactos» en Ajustes > Labs.",
+  "91ace52ae45ffc63": "Los datos en vivo están desactivados",
+  "d6540a8ac0185199": "Permite que los paneles de artefactos reciban datos del proyecto. Los scripts de los artefactos podrían enviar esos datos por la red mediante WebRTC; actívalo solo para artefactos de confianza.",
+  "bc1fd1b1b583679a": "Datos en vivo en artefactos",
+  "1405d6b1627576b9": "project hub artefacto studio panel datos en vivo tablero json webrtc confianza"
 }

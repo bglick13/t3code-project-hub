@@ -82,6 +82,7 @@ import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
@@ -578,6 +579,7 @@ const make = Effect.gen(function* () {
   const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
+  const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 
@@ -2484,6 +2486,28 @@ const make = Effect.gen(function* () {
     };
   });
 
+  // Bounded `maxBytes` reads are Artifact Studio's live-dataset path. Unreadable settings count as off.
+  const artifactLiveDataEnabled = Option.match(serverSettingsOpt, {
+    onNone: () => Effect.succeed(false),
+    onSome: (serverSettings) =>
+      serverSettings.getSettings.pipe(
+        Effect.map((settings) => settings.artifactLiveDataEnabled),
+        Effect.orElseSucceed(() => false),
+      ),
+  });
+
+  const readArtifact: ProjectHubService["Service"]["readArtifact"] = Effect.fn(
+    "ProjectHubService.readArtifact",
+  )(function* (projectId, artifactIdOrSlug, version, options) {
+    if (options?.maxBytes !== undefined && !(yield* artifactLiveDataEnabled)) {
+      return yield* new ProjectHubValidationError({
+        field: "artifactLiveDataEnabled",
+        reason: "Live data in artifacts is off on this server",
+      });
+    }
+    return yield* artifacts.read(projectId, artifactIdOrSlug, version, options);
+  });
+
   const watchSnapshot: ProjectHubService["Service"]["watchSnapshot"] = (projectId, options) =>
     Stream.concat(
       Stream.fromEffect(getSnapshot(projectId, options)),
@@ -2572,7 +2596,7 @@ const make = Effect.gen(function* () {
     readMemory: memory.read,
     memoryHistory: memory.history,
     memorySearch: memory.search,
-    readArtifact: artifacts.read,
+    readArtifact,
     publishArtifact: artifacts.publish,
     pinArtifact: artifacts.pin,
     artifactHistory: artifacts.history,

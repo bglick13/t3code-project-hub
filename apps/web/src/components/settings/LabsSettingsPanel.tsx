@@ -44,6 +44,7 @@ export function LabsSettingsPanel() {
         <LinkedEnvironmentsRow />
         <WorkflowsRow />
         <WorkflowSkippedRunsRow />
+        <ArtifactLiveDataRow />
         <PromptSuggestionsRow />
         <SimlockHostsRow />
         <FastWorktreeCheckoutRow />
@@ -228,6 +229,33 @@ function WorkflowsRow() {
           checked={settings.workflowsEnabled}
           onCheckedChange={(checked) => updateSettings({ workflowsEnabled: Boolean(checked) })}
           aria-label={gt("Workflows")}
+        />
+      }
+    />
+  );
+}
+
+function ArtifactLiveDataRow() {
+  const searchableSetting = useSearchableSetting();
+  const settings = useScopedSettings();
+  const updateSettings = useUpdateScopedSettings();
+  const gt = useGT();
+  return (
+    <SettingsRow
+      serverScoped
+      {...searchableSetting("artifact-live-data")}
+      settingKeys={["artifactLiveDataEnabled"]}
+      description={gt(
+        "Lets artifact dashboards receive project data. Artifact scripts may be able to send that data over the network via WebRTC; only enable for artifacts you trust.",
+      )}
+      control={
+        <ScopedSwitch
+          settingKeys={["artifactLiveDataEnabled"]}
+          checked={settings.artifactLiveDataEnabled}
+          onCheckedChange={(checked) =>
+            updateSettings({ artifactLiveDataEnabled: Boolean(checked) })
+          }
+          aria-label={gt("Live data in artifacts")}
         />
       }
     />

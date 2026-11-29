@@ -14125,5 +14125,10 @@
   "fbf6c3ade6a107e0": "Le slug du jeu de données associé est déjà utilisé",
   "a1a4455b32cb76cb": "L'artefact {slug} existe déjà en tant que {kind}. Renommez-le ou supprimez-le avant de créer un jeu de données JSON d'exemple.",
   "e6ecded1467aa2b7": "L'artefact {slug} est archivé. Restaurez-le ou renommez-le avant de créer un jeu de données JSON d'exemple.",
-  "adea2e124cbffe29": "utilisé par {kind}"
+  "adea2e124cbffe29": "utilisé par {kind}",
+  "b31cc535367e397c": "Activez « Données en direct dans les artefacts » dans Réglages > Labs.",
+  "91ace52ae45ffc63": "Les données en direct sont désactivées",
+  "d6540a8ac0185199": "Permet aux tableaux de bord d’artefacts de recevoir les données du projet. Les scripts d’artefacts pourraient envoyer ces données sur le réseau via WebRTC ; activez-le uniquement pour des artefacts de confiance.",
+  "bc1fd1b1b583679a": "Données en direct dans les artefacts",
+  "1405d6b1627576b9": "project hub artefact studio tableau de bord données en direct board json webrtc confiance"
 }
