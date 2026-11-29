@@ -582,6 +582,7 @@ it("routes urgent notifications through the real TanStack Router, closes inspect
         lastRotatedAt: null,
         rotationCount: 0,
       },
+      reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
       allowCrossProjectMessages: true,
       maxWakesPerHour: 50,
       inboxCoalesceMs: 1000,

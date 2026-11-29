@@ -137,7 +137,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
 
 const ProjectBoardTool = Tool.make("project_board", {
   description:
-    'Project Hub coordination board (channels, posts, task DAGs, claims, leases & direct peer worker messaging). Actions: channels, create_channel, post (supports peer mentions like ["task:#12", "<workerThreadId>"]), read_channel, list_peers, notify_peer (direct Board-backed peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.',
+    'Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -175,6 +175,7 @@ const ProjectBoardTool = Tool.make("project_board", {
     linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
     linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
     targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+    reviewRound: Schema.optional(NonNegativeInt),
     blocked: Schema.optional(Schema.Boolean),
     body: Schema.optional(TrimmedNonEmptyString),
     kind: Schema.optional(ProjectBoardPostKind),

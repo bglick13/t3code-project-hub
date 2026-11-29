@@ -27,6 +27,7 @@ import {
   type ProjectHubCrossProjectMessageResult,
   type ProjectHubDirectoryEntry,
   type ProjectHubResetCircuitBreakerResult,
+  type ProjectHubReviewPolicyPatch,
   type ProjectHubRotateCoordinatorResult,
   type ProjectHubSnapshot,
   type ProjectHubSummary,
@@ -168,6 +169,7 @@ export class ProjectHubService extends Context.Service<
       readonly attentionPolicy?: ProjectHubConfig["attentionPolicy"] | undefined;
       readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
       readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
+      readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
@@ -368,6 +370,7 @@ export class ProjectHubService extends Context.Service<
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
+      readonly reviewRound?: number | undefined;
       readonly force?: boolean | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
     readonly claimTask: (input: {
@@ -1091,6 +1094,7 @@ const make = Effect.gen(function* () {
               linkedPrUrl: null,
               linkedBranch: null,
               targetEnvironmentId: null,
+              reviewRound: 0,
               createdByThreadId: sourceThreadId,
               createdAt: now,
               updatedAt: now,
@@ -1154,6 +1158,7 @@ const make = Effect.gen(function* () {
           attentionPolicy: ProjectHubConfigService.DEFAULT_ATTENTION_POLICY,
           dreamConfig: ProjectHubConfigService.DEFAULT_DREAM_CONFIG,
           rotationConfig: ProjectHubConfigService.DEFAULT_ROTATION_CONFIG,
+          reviewPolicy: ProjectHubConfigService.DEFAULT_REVIEW_POLICY,
           allowCrossProjectMessages,
           maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
           inboxCoalesceMs: ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS,
@@ -1302,6 +1307,7 @@ const make = Effect.gen(function* () {
                     attention_policy_json,
                     dream_config_json,
                     rotation_config_json,
+                    review_policy_json,
                     allow_cross_project_messages,
                     max_wakes_per_hour,
                     inbox_coalesce_ms,
@@ -1317,6 +1323,7 @@ const make = Effect.gen(function* () {
                     ${encodeJson(ProjectHubConfigService.DEFAULT_ATTENTION_POLICY)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_DREAM_CONFIG)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_ROTATION_CONFIG)},
+                    ${encodeJson(ProjectHubConfigService.DEFAULT_REVIEW_POLICY)},
                     ${allowCrossProjectMessages ? 1 : 0},
                     ${DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR},
                     ${ProjectHubConfigService.DEFAULT_INBOX_COALESCE_MS},

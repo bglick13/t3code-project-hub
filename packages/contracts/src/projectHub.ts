@@ -116,6 +116,147 @@ export const DEFAULT_PROJECT_HUB_ROTATION_CONFIG: ProjectHubRotationConfig = {
   rotationCount: 0,
 };
 
+const DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS = 4;
+export const MAX_PROJECT_HUB_REVIEW_ROUNDS = 20;
+
+export const ProjectHubReviewMaxRounds = PositiveInt.check(
+  Schema.isBetween({ minimum: 1, maximum: MAX_PROJECT_HUB_REVIEW_ROUNDS }),
+);
+export type ProjectHubReviewMaxRounds = typeof ProjectHubReviewMaxRounds.Type;
+
+export const ProjectHubReviewPolicy = Schema.Struct({
+  maxRounds: ProjectHubReviewMaxRounds,
+  escalateUnresolvedP1: Schema.Boolean,
+});
+export type ProjectHubReviewPolicy = typeof ProjectHubReviewPolicy.Type;
+
+export const ProjectHubReviewPolicyPatch = Schema.Struct({
+  maxRounds: Schema.optional(ProjectHubReviewMaxRounds),
+  escalateUnresolvedP1: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubReviewPolicyPatch = typeof ProjectHubReviewPolicyPatch.Type;
+
+export const DEFAULT_PROJECT_HUB_REVIEW_POLICY: ProjectHubReviewPolicy = {
+  maxRounds: DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS,
+  escalateUnresolvedP1: true,
+};
+
+export type ReviewRoundStage =
+  | "not_started"
+  | "full_review"
+  | "p1_and_regressions"
+  | "blocker_verification"
+  | "escalate_or_close";
+
+export interface ResolvedReviewRoundPolicy {
+  readonly round: number;
+  readonly maxRounds: number;
+  readonly stage: ReviewRoundStage;
+  readonly allowedSeverities: ReadonlyArray<"P1" | "P2">;
+  readonly allowRegressions: boolean;
+  readonly allowDeclineNonBlockers: boolean;
+  readonly shouldEscalateUnresolvedP1: boolean;
+  readonly outboxLevel: "attention" | null;
+  readonly summary: string;
+}
+
+export function resolveReviewRoundPolicy(
+  round: number,
+  maxRounds: number = DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS,
+  options?: { readonly escalateUnresolvedP1?: boolean | undefined },
+): ResolvedReviewRoundPolicy {
+  const normalizedMaxRounds = Number.isFinite(maxRounds)
+    ? Math.max(1, Math.min(MAX_PROJECT_HUB_REVIEW_ROUNDS, Math.floor(maxRounds)))
+    : DEFAULT_PROJECT_HUB_REVIEW_MAX_ROUNDS;
+  const normalizedRound = Number.isFinite(round) ? Math.max(0, Math.floor(round)) : 0;
+  const escalateUnresolvedP1 = options?.escalateUnresolvedP1 ?? true;
+
+  if (normalizedRound === 0) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "not_started",
+      allowedSeverities: ["P1", "P2"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: false,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: "Review has not started (round 0); R1 begins full P1/P2 review.",
+    };
+  }
+
+  if (normalizedRound > normalizedMaxRounds) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "escalate_or_close",
+      allowedSeverities: ["P1"],
+      allowRegressions: false,
+      allowDeclineNonBlockers: true,
+      shouldEscalateUnresolvedP1: escalateUnresolvedP1,
+      outboxLevel: escalateUnresolvedP1 ? "attention" : null,
+      summary: escalateUnresolvedP1
+        ? `Exceeded max review rounds (${normalizedMaxRounds}); escalate unresolved P1 to user via attention Outbox and decline non-blocking nits/extreme edge cases with written rationale in #reviews.`
+        : `Exceeded max review rounds (${normalizedMaxRounds}); decline non-blocking nits/extreme edge cases with written rationale in #reviews and record unresolved P1 status in #reviews.`,
+    };
+  }
+
+  if (normalizedMaxRounds === 1) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "full_review",
+      allowedSeverities: ["P1", "P2"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: false,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: "Round 1/1: full P1/P2 review.",
+    };
+  }
+
+  if (normalizedRound === normalizedMaxRounds) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "blocker_verification",
+      allowedSeverities: ["P1"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: true,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: `Round ${normalizedRound}/${normalizedMaxRounds}: blocker verification only; decline non-blocking nits/extreme edge cases with written rationale in #reviews.`,
+    };
+  }
+
+  const fullReviewEnd = normalizedMaxRounds >= 4 ? 2 : 1;
+  if (normalizedRound <= fullReviewEnd) {
+    return {
+      round: normalizedRound,
+      maxRounds: normalizedMaxRounds,
+      stage: "full_review",
+      allowedSeverities: ["P1", "P2"],
+      allowRegressions: true,
+      allowDeclineNonBlockers: false,
+      shouldEscalateUnresolvedP1: false,
+      outboxLevel: null,
+      summary: `Round ${normalizedRound}/${normalizedMaxRounds}: full P1/P2 review.`,
+    };
+  }
+
+  return {
+    round: normalizedRound,
+    maxRounds: normalizedMaxRounds,
+    stage: "p1_and_regressions",
+    allowedSeverities: ["P1"],
+    allowRegressions: true,
+    allowDeclineNonBlockers: true,
+    shouldEscalateUnresolvedP1: false,
+    outboxLevel: null,
+    summary: `Round ${normalizedRound}/${normalizedMaxRounds}: P1 + regressions only; decline non-blocking nits/extreme edge cases with written rationale in #reviews.`,
+  };
+}
+
 export const ProjectHubConfig = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
@@ -128,6 +269,10 @@ export const ProjectHubConfig = Schema.Struct({
   // Servers predating T-102 omit rotationConfig in snapshots; decode with defaults.
   rotationConfig: ProjectHubRotationConfig.pipe(
     Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_ROTATION_CONFIG)),
+  ),
+  // Servers predating T-301 omit reviewPolicy in snapshots; decode with defaults.
+  reviewPolicy: ProjectHubReviewPolicy.pipe(
+    Schema.withDecodingDefault(Effect.succeed(DEFAULT_PROJECT_HUB_REVIEW_POLICY)),
   ),
   // Servers predating T-210 omit allowCrossProjectMessages in snapshots; decode with default true.
   allowCrossProjectMessages: Schema.Boolean.pipe(
@@ -306,6 +451,8 @@ export const ProjectBoardTask = Schema.Struct({
   linkedPrUrl: Schema.NullOr(Schema.String),
   linkedBranch: Schema.NullOr(Schema.String),
   targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+  // Servers predating T-301 omit reviewRound in snapshots; decode with default 0.
+  reviewRound: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -638,6 +785,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   attentionPolicy: Schema.optional(ProjectHubAttentionPolicy),
   dreamConfig: Schema.optional(ProjectHubDreamConfig),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
+  reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),
@@ -875,6 +1023,7 @@ export const ProjectHubBoardUpdateTaskInput = Schema.Struct({
   linkedPrUrl: Schema.optional(Schema.NullOr(Schema.String)),
   linkedBranch: Schema.optional(Schema.NullOr(Schema.String)),
   targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+  reviewRound: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubBoardUpdateTaskInput = typeof ProjectHubBoardUpdateTaskInput.Type;
 

@@ -1466,15 +1466,16 @@ it.effect(
           action: "update_task",
           taskId: taskA.id,
           linkedBranch: "feat/worker-a-branch",
+          reviewRound: 2,
           leaseToken: claimA!.leaseToken,
         });
         expect(
           updateWithMatchingToken.isError,
           JSON.stringify(updateWithMatchingToken.content),
         ).toBe(false);
-        expect((yield* fx.macHub.board.getTask(fx.macProjectId, taskA.id)).linkedBranch).toBe(
-          "feat/worker-a-branch",
-        );
+        const updatedTaskA = yield* fx.macHub.board.getTask(fx.macProjectId, taskA.id);
+        expect(updatedTaskA.linkedBranch).toBe("feat/worker-a-branch");
+        expect(updatedTaskA.reviewRound).toBe(2);
 
         // 4. Local threads: same-project enforcement, Coordinator-only controls, and Coordinator lease override.
         const fs = yield* FileSystem.FileSystem;

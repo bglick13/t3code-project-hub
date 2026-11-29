@@ -1126,6 +1126,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.targetEnvironmentId === undefined
                     ? {}
                     : { targetEnvironmentId: input.targetEnvironmentId }),
+                  ...(input.reviewRound === undefined ? {} : { reviewRound: input.reviewRound }),
                   ...(input.leaseToken === undefined ? {} : { leaseToken: input.leaseToken }),
                   force: isCoordinator && input.leaseToken === undefined,
                 })

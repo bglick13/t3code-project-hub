@@ -402,7 +402,28 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(ctx).toContain("<t3_project_context>");
       expect(ctx).toContain("Project Coordinator");
       expect(ctx).toContain("Autonomous self-hosting loop");
+      expect(ctx).toContain("### Review Policy (max 4 rounds)");
+      expect(ctx).toContain(
+        "R1–2 full P1/P2; R3 P1+regressions only; R4 blocker verification only",
+      );
       expect(ctx).not.toContain("Preferred Worker Models");
+
+      // Configuring custom reviewPolicy updates Coordinator guidance; workers do not receive it.
+      yield* config.updateExisting({
+        projectId,
+        reviewPolicy: { maxRounds: 3, escalateUnresolvedP1: false },
+      });
+      const customReviewCtx = yield* contextBuilder.buildTurnContext({
+        projectId,
+        threadId: coordinatorThreadId,
+      });
+      expect(customReviewCtx).toContain("### Review Policy (max 3 rounds)");
+      expect(customReviewCtx).toContain("record unresolved P1 in `#reviews`");
+      expect(customReviewCtx.length).toBeLessThanOrEqual(3_800);
+      yield* config.updateExisting({
+        projectId,
+        reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
+      });
 
       // Configuring per-role worker model preferences surfaces them for the Coordinator only.
       yield* config.updateExisting({
@@ -439,6 +460,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
         threadId: ThreadId.make("thread-worker-other"),
       });
       expect(workerCtx).not.toContain("### Preferred Worker Models");
+      expect(workerCtx).not.toContain("### Review Policy");
 
       // Remote-targeted Board tasks surface targetEnvironmentId in Coordinator context.
       const board = yield* ProjectBoardService.ProjectBoardService;
@@ -469,8 +491,10 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
         projectId,
         taskId: remoteTask.id,
         targetEnvironmentId: null,
+        reviewRound: 3,
       });
       expect(clearedTask.targetEnvironmentId).toBeNull();
+      expect(clearedTask.reviewRound).toBe(3);
 
       // A huge project goal or oversized option must never drop or truncate target JSON.
       yield* config.updateExisting({

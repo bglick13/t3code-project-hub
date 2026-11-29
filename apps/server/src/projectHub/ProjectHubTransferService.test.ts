@@ -138,6 +138,10 @@ const seedRichSourceHub = (projectId: ProjectId) =>
         lastRotatedAt: "2026-11-26T00:00:00.000Z",
         rotationCount: 3,
       },
+      reviewPolicy: {
+        maxRounds: 3,
+        escalateUnresolvedP1: false,
+      },
       inboxCoalesceMs: 7_500,
     });
 
@@ -258,11 +262,17 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       targetEnvironmentId: EnvironmentId.make("env-devbox-linux-1"),
       createdByThreadId: macCoordinatorThreadId,
     });
-    yield* board.claimTask({
+    const claim2 = yield* board.claimTask({
       projectId,
       taskId: task2.id,
       claimedByThreadId: ThreadId.make("thread:mac:worker-206"),
       leaseMs: 600_000,
+    });
+    yield* board.updateTask({
+      projectId,
+      taskId: task2.id,
+      leaseToken: claim2!.leaseToken,
+      reviewRound: 3,
     });
 
     const task3 = yield* board.createTask({
@@ -454,6 +464,10 @@ it.effect(
             lastRotatedAt: "2026-11-26T00:00:00.000Z",
             rotationCount: 3,
           });
+          expect(destConfig?.reviewPolicy).toEqual({
+            maxRounds: 3,
+            escalateUnresolvedP1: false,
+          });
           expect(destConfig?.inboxCoalesceMs).toBe(7_500);
 
           // Memory files, revision history, disk files, AND FTS5 search work on destination.
@@ -497,6 +511,7 @@ it.effect(
           expect(task2.claimedByThreadId).toBeNull();
           expect(task2.leaseExpiresAt).toBeNull();
           expect(task2.targetEnvironmentId).toBe("env-devbox-linux-1");
+          expect(task2.reviewRound).toBe(3);
           const rawTask2 = yield* db.sql<{ readonly lease_token: string | null }>`
             SELECT lease_token FROM hub_tasks WHERE id = ${task2.id}
           `;
@@ -1104,7 +1119,9 @@ it.effect(
           yield* db.sql`ALTER TABLE hub_memory_revisions DROP COLUMN summary`;
           yield* db.sql`ALTER TABLE hub_memory_revisions DROP COLUMN pinned`;
           yield* db.sql`ALTER TABLE hub_projects DROP COLUMN rotation_config_json`;
+          yield* db.sql`ALTER TABLE hub_projects DROP COLUMN review_policy_json`;
           yield* db.sql`ALTER TABLE hub_tasks DROP COLUMN target_environment_id`;
+          yield* db.sql`ALTER TABLE hub_tasks DROP COLUMN review_round`;
 
           const defaultExit = yield* Effect.exit(
             transfer.importProjectHubBundle(destV4ProjectId, exportedBundle),
@@ -1118,9 +1135,11 @@ it.effect(
           expect(err.field).toBe("schema");
           expect(err.message).toContain("hub_dream_runs");
           expect(err.message).toContain("hub_projects.rotation_config_json");
+          expect(err.message).toContain("hub_projects.review_policy_json");
           expect(err.message).toContain("hub_memory_revisions.summary");
           expect(err.message).toContain("hub_memory_revisions.pinned");
           expect(err.message).toContain("hub_tasks.target_environment_id");
+          expect(err.message).toContain("hub_tasks.review_round");
           expect(yield* fs.exists(db.projectDir(destV4ProjectId))).toBe(false);
 
           // 2b. Explicit allowLossyDowngrade: true succeeds cleanly!

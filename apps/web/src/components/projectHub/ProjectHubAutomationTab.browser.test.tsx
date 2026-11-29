@@ -153,6 +153,7 @@ function makeSnapshot(): ProjectHubSnapshot {
         lastRotatedAt: null,
         rotationCount: 0,
       },
+      reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
       allowCrossProjectMessages: true,
       maxWakesPerHour: 50,
       inboxCoalesceMs: 5000,

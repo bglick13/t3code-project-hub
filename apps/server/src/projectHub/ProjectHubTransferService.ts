@@ -18,6 +18,7 @@ import {
   ProjectHubAttentionPolicy,
   ProjectHubDreamConfig,
   ProjectHubMaxWakesPerHour,
+  ProjectHubReviewPolicy,
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
   ProjectHubWorkerModelPreferences,
@@ -91,6 +92,7 @@ const ProjectHubBundleConfig = Schema.Struct({
   attentionPolicy: ProjectHubAttentionPolicy,
   dreamConfig: ProjectHubDreamConfig,
   rotationConfig: Schema.optional(Schema.NullOr(Schema.Json)),
+  reviewPolicy: Schema.optional(Schema.NullOr(ProjectHubReviewPolicy)),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   inboxCoalesceMs: NonNegativeInt,
@@ -184,6 +186,7 @@ const ProjectHubBundleTask = Schema.Struct({
   linkedPrUrl: Schema.NullOr(Schema.String),
   linkedBranch: Schema.NullOr(Schema.String),
   targetEnvironmentId: Schema.optional(Schema.NullOr(Schema.String)),
+  reviewRound: Schema.optional(NonNegativeInt),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -353,6 +356,7 @@ interface HubProjectRow {
   readonly attention_policy_json: string;
   readonly dream_config_json: string;
   readonly rotation_config_json?: string | null;
+  readonly review_policy_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
   readonly max_wakes_per_hour?: number | null;
   readonly inbox_coalesce_ms: number;
@@ -439,6 +443,7 @@ interface TaskRow {
   readonly linked_pr_url: string | null;
   readonly linked_branch: string | null;
   readonly target_environment_id?: string | null;
+  readonly review_round?: number | null;
   readonly created_by_thread_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -528,11 +533,13 @@ interface DreamRunRow {
 interface HubSchemaCapabilities {
   readonly projectHasWorkerPrefs: boolean;
   readonly projectHasRotationConfig: boolean;
+  readonly projectHasReviewPolicy: boolean;
   readonly projectHasAllowCrossProjectMessages: boolean;
   readonly projectHasMaxWakesPerHour: boolean;
   readonly memoryRevisionHasSummary: boolean;
   readonly memoryRevisionHasPinned: boolean;
   readonly taskHasTargetEnvironmentId: boolean;
+  readonly taskHasReviewRound: boolean;
   readonly outboxHasDeliverAfter: boolean;
   readonly outboxHasDigestBatchId: boolean;
   readonly hasDreamRunsTable: boolean;
@@ -586,6 +593,7 @@ const encodeBundlePrettyJson = Schema.encodeEffect(
 const decodeUnknownJsonString = Schema.decodeUnknownEffect(Schema.fromJsonString(Schema.Unknown));
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 const decodeAttentionPolicyOption = Schema.decodeUnknownOption(ProjectHubAttentionPolicy);
+const decodeReviewPolicyOption = Schema.decodeUnknownOption(ProjectHubReviewPolicy);
 const decodeDreamTriggerOption = Schema.decodeUnknownOption(ProjectDreamTrigger);
 const decodeDreamRunStatusOption = Schema.decodeUnknownOption(ProjectDreamRunStatus);
 const decodeDreamRunRevisionOption = Schema.decodeUnknownOption(ProjectDreamRunRevision);
@@ -1347,11 +1355,13 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
   return {
     projectHasWorkerPrefs: projectCols.has("worker_model_preferences_json"),
     projectHasRotationConfig: projectCols.has("rotation_config_json"),
+    projectHasReviewPolicy: projectCols.has("review_policy_json"),
     projectHasAllowCrossProjectMessages: projectCols.has("allow_cross_project_messages"),
     projectHasMaxWakesPerHour: projectCols.has("max_wakes_per_hour"),
     memoryRevisionHasSummary: memoryRevCols.has("summary"),
     memoryRevisionHasPinned: memoryRevCols.has("pinned"),
     taskHasTargetEnvironmentId: taskCols.has("target_environment_id"),
+    taskHasReviewRound: taskCols.has("review_round"),
     outboxHasDeliverAfter: outboxCols.has("deliver_after"),
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
@@ -1377,6 +1387,13 @@ const findMissingDestinationSchemaFeatures = (
     payload.config.rotationConfig !== null
   ) {
     missing.push("hub_projects.rotation_config_json");
+  }
+  if (
+    !destSchema.projectHasReviewPolicy &&
+    payload.config.reviewPolicy !== undefined &&
+    payload.config.reviewPolicy !== null
+  ) {
+    missing.push("hub_projects.review_policy_json");
   }
   if (
     !destSchema.memoryRevisionHasSummary &&
@@ -1405,6 +1422,12 @@ const findMissingDestinationSchemaFeatures = (
     )
   ) {
     missing.push("hub_tasks.target_environment_id");
+  }
+  if (
+    !destSchema.taskHasReviewRound &&
+    payload.tasks.some((task) => task.reviewRound !== undefined && task.reviewRound > 0)
+  ) {
+    missing.push("hub_tasks.review_round");
   }
   if (
     !destSchema.outboxHasDeliverAfter &&
@@ -2440,6 +2463,22 @@ const make = Effect.gen(function* () {
             ? null
             : decodeJson<Schema.Json>(projectRow.rotation_config_json)
           : undefined;
+      const decodedReviewPolicy = (() => {
+        if (!schema.projectHasReviewPolicy || projectRow.review_policy_json === undefined) {
+          return undefined;
+        }
+        if (projectRow.review_policy_json === null) {
+          return null;
+        }
+        try {
+          const decoded = decodeReviewPolicyOption(
+            decodeJson<unknown>(projectRow.review_policy_json),
+          );
+          return Option.isSome(decoded) ? decoded.value : null;
+        } catch {
+          return null;
+        }
+      })();
 
       const payload: ProjectHubBundlePayload = {
         config: {
@@ -2456,6 +2495,7 @@ const make = Effect.gen(function* () {
           attentionPolicy: decodeAttentionPolicy(projectRow.attention_policy_json),
           dreamConfig: decodeJson<ProjectHubDreamConfig>(projectRow.dream_config_json),
           ...(decodedRotationConfig === undefined ? {} : { rotationConfig: decodedRotationConfig }),
+          ...(decodedReviewPolicy === undefined ? {} : { reviewPolicy: decodedReviewPolicy }),
           ...(schema.projectHasAllowCrossProjectMessages &&
           projectRow.allow_cross_project_messages !== undefined &&
           projectRow.allow_cross_project_messages !== null
@@ -2515,6 +2555,14 @@ const make = Effect.gen(function* () {
           linkedBranch: row.linked_branch,
           ...(schema.taskHasTargetEnvironmentId
             ? { targetEnvironmentId: row.target_environment_id ?? null }
+            : {}),
+          ...(schema.taskHasReviewRound
+            ? {
+                reviewRound:
+                  typeof row.review_round === "number" && Number.isFinite(row.review_round)
+                    ? Math.max(0, Math.trunc(row.review_round))
+                    : 0,
+              }
             : {}),
           createdByThreadId: row.created_by_thread_id as ThreadId | null,
           createdAt: row.created_at,
@@ -3001,6 +3049,14 @@ const make = Effect.gen(function* () {
                       : encodeJson(payload.config.rotationConfig);
                   projectColumns.push(["rotation_config_json", rotationJson]);
                 }
+                if (destSchema.projectHasReviewPolicy) {
+                  const reviewPolicyJson =
+                    payload.config.reviewPolicy === undefined ||
+                    payload.config.reviewPolicy === null
+                      ? null
+                      : encodeJson(payload.config.reviewPolicy);
+                  projectColumns.push(["review_policy_json", reviewPolicyJson]);
+                }
                 if (destSchema.projectHasAllowCrossProjectMessages) {
                   projectColumns.push([
                     "allow_cross_project_messages",
@@ -3196,6 +3252,9 @@ const make = Effect.gen(function* () {
                   ];
                   if (destSchema.taskHasTargetEnvironmentId) {
                     taskColumns.push(["target_environment_id", task.targetEnvironmentId ?? null]);
+                  }
+                  if (destSchema.taskHasReviewRound) {
+                    taskColumns.push(["review_round", task.reviewRound ?? 0]);
                   }
                   yield* insertDynamicRow(db.sql, "hub_tasks", taskColumns);
                 }

@@ -119,6 +119,7 @@ interface TaskRow {
   readonly linked_pr_url: string | null;
   readonly linked_branch: string | null;
   readonly target_environment_id: string | null;
+  readonly review_round?: number | null;
   readonly created_by_thread_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -148,6 +149,11 @@ const decodeChannel = (row: ChannelRow): ProjectBoardChannel => ({
   createdAt: row.created_at,
 });
 
+const normalizeReviewRound = (value: number | null | undefined): number => {
+  if (typeof value !== "number" || !Number.isFinite(value)) return 0;
+  return Math.max(0, Math.trunc(value));
+};
+
 const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoardTask => ({
   id: row.id,
   projectId: row.project_id as ProjectId,
@@ -166,6 +172,7 @@ const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoar
   linkedPrUrl: row.linked_pr_url,
   linkedBranch: row.linked_branch,
   targetEnvironmentId: (row.target_environment_id ?? null) as EnvironmentId | null,
+  reviewRound: normalizeReviewRound(row.review_round),
   createdByThreadId: row.created_by_thread_id as ThreadId | null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -279,6 +286,7 @@ export class ProjectBoardService extends Context.Service<
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
+      readonly reviewRound?: number | undefined;
       readonly leaseToken?: string | undefined;
       readonly force?: boolean | undefined;
     }) => Effect.Effect<
@@ -873,6 +881,7 @@ const make = Effect.gen(function* () {
             linkedPrUrl: null,
             linkedBranch: null,
             targetEnvironmentId,
+            reviewRound: 0,
             createdByThreadId,
             createdAt: now,
             updatedAt: now,
@@ -989,6 +998,10 @@ const make = Effect.gen(function* () {
             input.targetEnvironmentId !== undefined
               ? input.targetEnvironmentId
               : existing.target_environment_id;
+          const nextReviewRound =
+            input.reviewRound !== undefined
+              ? normalizeReviewRound(input.reviewRound)
+              : normalizeReviewRound(existing.review_round);
           const clearLease = nextStatus !== "claimed";
           if (
             !clearLease &&
@@ -1014,6 +1027,7 @@ const make = Effect.gen(function* () {
                   linked_pr_url = ${nextLinkedPrUrl},
                   linked_branch = ${nextLinkedBranch},
                   target_environment_id = ${nextTargetEnvironmentId},
+                  review_round = ${nextReviewRound},
                   claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
                   lease_token = ${clearLease ? null : existing.lease_token},
                   lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
@@ -1032,6 +1046,7 @@ const make = Effect.gen(function* () {
                     linked_pr_url = ${nextLinkedPrUrl},
                     linked_branch = ${nextLinkedBranch},
                     target_environment_id = ${nextTargetEnvironmentId},
+                    review_round = ${nextReviewRound},
                     claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
                     lease_token = ${clearLease ? null : existing.lease_token},
                     lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
@@ -1052,6 +1067,7 @@ const make = Effect.gen(function* () {
                     linked_pr_url = ${nextLinkedPrUrl},
                     linked_branch = ${nextLinkedBranch},
                     target_environment_id = ${nextTargetEnvironmentId},
+                    review_round = ${nextReviewRound},
                     claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
                     lease_token = ${clearLease ? null : existing.lease_token},
                     lease_expires_at = ${clearLease ? null : existing.lease_expires_at},

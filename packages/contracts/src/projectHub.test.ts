@@ -5,9 +5,11 @@ import {
   DEFAULT_PROJECT_BOARD_LEASE_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  ProjectBoardTask,
   ProjectDreamRunRevision,
   ProjectHubCircuitBreakerState,
   ProjectHubConfig,
@@ -15,11 +17,13 @@ import {
   ProjectHubSubscribeInput,
   ProjectHubUpdateConfigInput,
   ProjectInboxEvent,
+  resolveReviewRoundPolicy,
 } from "./projectHub.ts";
 
 const decodeProjectHubConfig = Schema.decodeUnknownSync(ProjectHubConfig);
 const decodeProjectHubSnapshot = Schema.decodeUnknownSync(ProjectHubSnapshot);
 const decodeProjectDreamRunRevision = Schema.decodeUnknownSync(ProjectDreamRunRevision);
+const decodeProjectBoardTask = Schema.decodeUnknownSync(ProjectBoardTask);
 
 const LEGACY_CONFIG_WITHOUT_ROTATION = {
   projectId: "proj-legacy-109",
@@ -51,6 +55,7 @@ describe("ProjectHubConfig wire compatibility", () => {
   it("decodes a legacy ProjectHubConfig payload without rotationConfig using defaults", () => {
     const decoded = decodeProjectHubConfig(LEGACY_CONFIG_WITHOUT_ROTATION);
     expect(decoded.rotationConfig).toEqual(DEFAULT_PROJECT_HUB_ROTATION_CONFIG);
+    expect(decoded.reviewPolicy).toEqual(DEFAULT_PROJECT_HUB_REVIEW_POLICY);
     expect(decoded.allowCrossProjectMessages).toBe(true);
     expect(decoded.maxWakesPerHour).toBe(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR);
     expect(DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR).toBe(50);
@@ -320,5 +325,98 @@ describe("ProjectHubConfig wire compatibility", () => {
         kind: "manual_wake",
       }).payload,
     ).toEqual(baseEvent.payload);
+  });
+
+  it("decodes legacy and upgraded reviewPolicy on ProjectHubConfig and reviewRound on ProjectBoardTask", () => {
+    const withCustomPolicy = decodeProjectHubConfig({
+      ...LEGACY_CONFIG_WITHOUT_ROTATION,
+      reviewPolicy: { maxRounds: 3, escalateUnresolvedP1: false },
+    });
+    expect(withCustomPolicy.reviewPolicy).toEqual({
+      maxRounds: 3,
+      escalateUnresolvedP1: false,
+    });
+
+    expect(() =>
+      decodeProjectHubConfig({
+        ...LEGACY_CONFIG_WITHOUT_ROTATION,
+        reviewPolicy: { maxRounds: 0, escalateUnresolvedP1: true },
+      }),
+    ).toThrow();
+
+    const legacyTask = {
+      id: "task-legacy-1",
+      projectId: "proj-legacy-109",
+      channelId: "chan-tasks",
+      seq: 1,
+      title: "Legacy task without reviewRound",
+      description: "",
+      status: "ready",
+      priority: 50,
+      labels: [],
+      dependsOn: [],
+      claimedByThreadId: null,
+      leaseExpiresAt: null,
+      resultSummary: null,
+      resultArtifactIds: [],
+      linkedPrUrl: null,
+      linkedBranch: null,
+      createdByThreadId: null,
+      createdAt: "2026-09-20T00:00:00.000Z",
+      updatedAt: "2026-09-20T00:00:00.000Z",
+      completedAt: null,
+    } as const;
+
+    expect(decodeProjectBoardTask(legacyTask).reviewRound).toBe(0);
+    expect(decodeProjectBoardTask({ ...legacyTask, reviewRound: 3 }).reviewRound).toBe(3);
+    expect(() => decodeProjectBoardTask({ ...legacyTask, reviewRound: -1 })).toThrow();
+  });
+
+  it("resolves severity-gated review-convergence stages across default and custom maxRounds", () => {
+    const r0 = resolveReviewRoundPolicy(0, 4);
+    expect(r0.stage).toBe("not_started");
+    expect(r0.allowDeclineNonBlockers).toBe(false);
+    expect(r0.outboxLevel).toBeNull();
+
+    const r1 = resolveReviewRoundPolicy(1, 4);
+    expect(r1.stage).toBe("full_review");
+    expect(r1.allowedSeverities).toEqual(["P1", "P2"]);
+    expect(r1.allowDeclineNonBlockers).toBe(false);
+
+    const r2 = resolveReviewRoundPolicy(2, 4);
+    expect(r2.stage).toBe("full_review");
+    expect(r2.allowedSeverities).toEqual(["P1", "P2"]);
+
+    const r3 = resolveReviewRoundPolicy(3, 4);
+    expect(r3.stage).toBe("p1_and_regressions");
+    expect(r3.allowedSeverities).toEqual(["P1"]);
+    expect(r3.allowRegressions).toBe(true);
+    expect(r3.allowDeclineNonBlockers).toBe(true);
+
+    const r4 = resolveReviewRoundPolicy(4, 4);
+    expect(r4.stage).toBe("blocker_verification");
+    expect(r4.allowedSeverities).toEqual(["P1"]);
+    expect(r4.allowDeclineNonBlockers).toBe(true);
+    expect(r4.shouldEscalateUnresolvedP1).toBe(false);
+
+    const r5 = resolveReviewRoundPolicy(5, 4);
+    expect(r5.stage).toBe("escalate_or_close");
+    expect(r5.shouldEscalateUnresolvedP1).toBe(true);
+    expect(r5.outboxLevel).toBe("attention");
+    expect(r5.allowDeclineNonBlockers).toBe(true);
+
+    const r5NoEscalate = resolveReviewRoundPolicy(5, 4, { escalateUnresolvedP1: false });
+    expect(r5NoEscalate.stage).toBe("escalate_or_close");
+    expect(r5NoEscalate.shouldEscalateUnresolvedP1).toBe(false);
+    expect(r5NoEscalate.outboxLevel).toBeNull();
+
+    expect(resolveReviewRoundPolicy(1, 1).stage).toBe("full_review");
+    expect(resolveReviewRoundPolicy(2, 1).stage).toBe("escalate_or_close");
+    expect(resolveReviewRoundPolicy(1, 2).stage).toBe("full_review");
+    expect(resolveReviewRoundPolicy(2, 2).stage).toBe("blocker_verification");
+    expect(resolveReviewRoundPolicy(2, 3).stage).toBe("p1_and_regressions");
+    expect(resolveReviewRoundPolicy(3, 3).stage).toBe("blocker_verification");
+    expect(resolveReviewRoundPolicy(5, 6).stage).toBe("p1_and_regressions");
+    expect(resolveReviewRoundPolicy(6, 6).stage).toBe("blocker_verification");
   });
 });
