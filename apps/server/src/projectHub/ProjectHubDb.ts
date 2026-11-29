@@ -674,6 +674,34 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(13)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_outbox_messages)
+        `;
+        const has = (name: string) => columns.some((column) => column.name === name);
+        // An empty table_info means the table is absent (partial legacy fixtures); nothing to alter.
+        if (columns.length > 0) {
+          if (!has("options_json")) {
+            yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN options_json TEXT`;
+          }
+          if (!has("answer_option_id")) {
+            yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN answer_option_id TEXT`;
+          }
+          if (!has("answered_at")) {
+            yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN answered_at TEXT`;
+          }
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (13, '013_OutboxQuestionOptions', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

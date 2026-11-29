@@ -16,6 +16,7 @@ import * as PeerMcpClient from "../../../peer/PeerMcpClient.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
 import { type ProjectHubDomainError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
+import { outboxOptionsProblem } from "../../../projectHub/ProjectOutboxService.ts";
 import {
   extractBoardMentions,
   hasPotentialPeerMentions,
@@ -1581,6 +1582,16 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
             const level = input.level ?? "attention";
             const title = yield* required(input.title, "title");
             const body = yield* required(input.body, "body");
+            const options = input.options ?? [];
+            if (options.length > 0) {
+              const problem = outboxOptionsProblem(options);
+              if (problem !== null) return yield* invalid(`\`options\`: ${problem}.`);
+              if (level !== "attention" && level !== "urgent") {
+                return yield* invalid(
+                  "`options` need level `attention` or `urgent`; digest and silent messages are not shown as questions.",
+                );
+              }
+            }
             return {
               outboxMessage: yield* hub.outbox
                 .publish({
@@ -1595,6 +1606,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.relatedArtifactId === undefined
                     ? {}
                     : { relatedArtifactId: input.relatedArtifactId }),
+                  ...(options.length > 0 ? { options } : {}),
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };

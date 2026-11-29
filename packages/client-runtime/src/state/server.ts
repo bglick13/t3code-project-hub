@@ -2258,6 +2258,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:outbox-dismiss",
       tag: WS_METHODS.projectHubOutboxDismiss,
     }),
+    projectHubOutboxAnswer: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-answer",
+      tag: WS_METHODS.projectHubOutboxAnswer,
+    }),
     projectHubDreamTrigger: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:dream-trigger",
       tag: WS_METHODS.projectHubDreamTrigger,

@@ -2615,6 +2615,8 @@ export const layerWsRpc = (
           projectHub
             .dismissOutbox(input.projectId, input.messageId)
             .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxAnswer]: (input) =>
+          projectHub.answerOutbox(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubDreamTrigger]: (input) =>
           projectHub.triggerDream(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubDreamList]: (input) =>

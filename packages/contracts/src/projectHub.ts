@@ -919,6 +919,23 @@ export const ProjectOutboxStatus = Schema.Literals([
 ]);
 export type ProjectOutboxStatus = typeof ProjectOutboxStatus.Type;
 
+export const MIN_PROJECT_OUTBOX_OPTIONS = 2;
+export const MAX_PROJECT_OUTBOX_OPTIONS = 6;
+
+export const ProjectOutboxOption = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+  recommended: Schema.optional(Schema.Boolean),
+});
+export type ProjectOutboxOption = typeof ProjectOutboxOption.Type;
+
+export const ProjectOutboxAnswer = Schema.Struct({
+  optionId: TrimmedNonEmptyString,
+  label: TrimmedNonEmptyString,
+  answeredAt: IsoDateTime,
+});
+export type ProjectOutboxAnswer = typeof ProjectOutboxAnswer.Type;
+
 export const ProjectOutboxMessage = Schema.Struct({
   id: TrimmedNonEmptyString,
   projectId: ProjectId,
@@ -932,6 +949,9 @@ export const ProjectOutboxMessage = Schema.Struct({
   status: ProjectOutboxStatus,
   deliverAfter: Schema.optional(Schema.NullOr(IsoDateTime)),
   digestBatchId: Schema.optional(Schema.NullOr(Schema.String)),
+  /** One-tap choices for a question; absent on plain notifications. */
+  options: Schema.optional(Schema.Array(ProjectOutboxOption)),
+  answer: Schema.optional(Schema.NullOr(ProjectOutboxAnswer)),
   createdAt: IsoDateTime,
   deliveredAt: Schema.NullOr(IsoDateTime),
   readAt: Schema.NullOr(IsoDateTime),
@@ -1446,6 +1466,13 @@ export const ProjectHubOutboxActionInput = Schema.Struct({
   messageId: TrimmedNonEmptyString,
 });
 export type ProjectHubOutboxActionInput = typeof ProjectHubOutboxActionInput.Type;
+
+export const ProjectHubOutboxAnswerInput = Schema.Struct({
+  projectId: ProjectId,
+  messageId: TrimmedNonEmptyString,
+  optionId: TrimmedNonEmptyString,
+});
+export type ProjectHubOutboxAnswerInput = typeof ProjectHubOutboxAnswerInput.Type;
 
 export const ProjectHubDreamTriggerInput = Schema.Struct({
   projectId: ProjectId,

@@ -2024,3 +2024,108 @@ it.effect("ordinary publishes never occupy or replace a system producer's durabl
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("system-identity"))),
 );
+
+it.effect("a question's answer is stored, wakes the Coordinator once, and can be changed", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+    const projectId = ProjectId.make("proj-outbox-question");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ship the migration now or after the freeze?",
+      body: "",
+      options: [
+        { id: "now", label: "Ship now", recommended: true },
+        { id: "later", label: "After the freeze" },
+      ],
+    });
+    expect(question.options?.map((option) => option.id)).toEqual(["now", "later"]);
+    expect(question.answer).toBeNull();
+
+    const answerEvents = Effect.map(inbox.listRecent(projectId, 50), (events) =>
+      events.filter(
+        (event) =>
+          event.kind === "user_message" &&
+          (event.payload as { readonly outboxAnswer?: unknown }).outboxAnswer !== undefined,
+      ),
+    );
+
+    const answered = yield* outbox.answer({ projectId, messageId: question.id, optionId: "now" });
+    expect(answered.answer).toMatchObject({ optionId: "now", label: "Ship now" });
+    expect(answered.status).toBe("read");
+    expect((yield* outbox.list(projectId, 10))[0]?.answer?.optionId).toBe("now");
+    const [first] = yield* answerEvents;
+    expect(first).toMatchObject({
+      sourceType: "user",
+      payload: {
+        outboxAnswer: { messageId: question.id, optionId: "now", label: "Ship now" },
+      },
+    });
+
+    yield* outbox.answer({ projectId, messageId: question.id, optionId: "now" });
+    expect(yield* answerEvents).toHaveLength(1);
+
+    const changed = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "later",
+    });
+    expect(changed.answer?.optionId).toBe("later");
+    const events = yield* answerEvents;
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => event.payload)).toContainEqual({
+      outboxAnswer: {
+        messageId: question.id,
+        question: question.title,
+        optionId: "later",
+        label: "After the freeze",
+        previousOptionId: "now",
+        previousLabel: "Ship now",
+      },
+    });
+
+    const unknown = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: question.id, optionId: "maybe" }),
+    );
+    expect(unknown._tag).toBe("ProjectHubValidationError");
+
+    const plain = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "FYI",
+      body: "No choice here",
+    });
+    expect(plain.options).toBeUndefined();
+    const noOptions = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: plain.id, optionId: "now" }),
+    );
+    expect(noOptions._tag).toBe("ProjectHubValidationError");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("question-answer"))),
+);
+
+it.effect("outboxOptionsProblem rejects option sets the UI cannot offer as one tap", () =>
+  Effect.sync(() => {
+    const a = { id: "a", label: "A" };
+    const b = { id: "b", label: "B" };
+    expect(ProjectOutboxService.outboxOptionsProblem([a, b])).toBeNull();
+    expect(ProjectOutboxService.outboxOptionsProblem([a])).toMatch(/between 2 and 6/);
+    expect(ProjectOutboxService.outboxOptionsProblem([a, { ...a, label: "again" }])).toMatch(
+      /unique/,
+    );
+    expect(
+      ProjectOutboxService.outboxOptionsProblem([
+        { ...a, recommended: true },
+        { ...b, recommended: true },
+      ]),
+    ).toMatch(/at most one/);
+  }),
+);

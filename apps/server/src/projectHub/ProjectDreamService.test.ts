@@ -144,6 +144,7 @@ it.effect(
         [10, "010_ReviewConvergencePolicy"],
         [11, "011_UserVisitTracking"],
         [12, "012_ArtifactCommentAnchors"],
+        [13, "013_OutboxQuestionOptions"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`
@@ -2503,7 +2504,7 @@ it.effect(
           const artifactLayer = ProjectArtifactService.layer.pipe(Layer.provideMerge(configLayer));
           const boardLayer = ProjectBoardService.layer.pipe(Layer.provideMerge(configLayer));
           const inboxLayer = ProjectInboxService.layer.pipe(Layer.provideMerge(configLayer));
-          const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(configLayer));
+          const outboxLayer = ProjectOutboxService.layer.pipe(Layer.provideMerge(inboxLayer));
 
           const execLayer = Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
             consolidate: (input) =>

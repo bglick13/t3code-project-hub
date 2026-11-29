@@ -5,7 +5,10 @@ import {
   MAX_ATTENTION_WINDOW_MINUTES,
   type ProjectId,
   type ProjectOutboxLevel,
+  MAX_PROJECT_OUTBOX_OPTIONS,
+  MIN_PROJECT_OUTBOX_OPTIONS,
   type ProjectOutboxMessage,
+  ProjectOutboxOption,
   type ProjectOutboxStatus,
   type RunId,
 } from "@t3tools/contracts";
@@ -17,8 +20,15 @@ import * as Semaphore from "effect/Semaphore";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
-import { ProjectHubNotFoundError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import {
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+  ProjectHubValidationError,
+} from "./ProjectHubErrors.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
+import {
+  decodeJson,
+  encodeJson,
   isoFromEpochMs,
   makeUuidGenerator,
   nowEpochMs,
@@ -53,13 +63,57 @@ interface OutboxRow {
   readonly created_at: string;
   readonly delivered_at: string | null;
   readonly read_at: string | null;
+  readonly options_json?: string | null;
+  readonly answer_option_id?: string | null;
+  readonly answered_at?: string | null;
 }
+
+const isOutboxOptions = Schema.is(Schema.Array(ProjectOutboxOption));
+
+const decodeOptions = (raw: string | null | undefined): ReadonlyArray<ProjectOutboxOption> => {
+  if (raw == null) return [];
+  try {
+    const parsed: unknown = decodeJson(raw);
+    return isOutboxOptions(parsed) ? parsed : [];
+  } catch {
+    return [];
+  }
+};
+
+/** Why `options` cannot be offered as one-tap choices, or null when they can. */
+export const outboxOptionsProblem = (
+  options: ReadonlyArray<ProjectOutboxOption>,
+): string | null => {
+  if (options.length < MIN_PROJECT_OUTBOX_OPTIONS || options.length > MAX_PROJECT_OUTBOX_OPTIONS) {
+    return `give between ${MIN_PROJECT_OUTBOX_OPTIONS} and ${MAX_PROJECT_OUTBOX_OPTIONS} options`;
+  }
+  if (new Set(options.map((option) => option.id)).size !== options.length) {
+    return "option ids must be unique";
+  }
+  if (options.filter((option) => option.recommended === true).length > 1) {
+    return "mark at most one option as recommended";
+  }
+  return null;
+};
 
 // A system producer's row id is derived from its identity. Every other row, legacy ones
 // included, has a server-generated UUID id, so no ordinary publish can occupy or match it.
 const SYSTEM_PRODUCER_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
 const systemMessageId = (producer: string, projectId: ProjectId, key: string): string =>
   `system:${producer}:${projectId}:${key}`;
+
+const decodeQuestion = (row: OutboxRow): Pick<ProjectOutboxMessage, "options" | "answer"> => {
+  const options = decodeOptions(row.options_json);
+  if (options.length === 0) return {};
+  const chosen = options.find((option) => option.id === row.answer_option_id);
+  return {
+    options,
+    answer:
+      chosen !== undefined && row.answered_at != null
+        ? { optionId: chosen.id, label: chosen.label, answeredAt: row.answered_at }
+        : null,
+  };
+};
 
 const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   id: row.id,
@@ -74,6 +128,7 @@ const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   status: row.status,
   deliverAfter: row.deliver_after ?? null,
   digestBatchId: row.digest_batch_id ?? null,
+  ...decodeQuestion(row),
   createdAt: row.created_at,
   deliveredAt: row.delivered_at,
   readAt: row.read_at,
@@ -161,6 +216,8 @@ export class ProjectOutboxService extends Context.Service<
       readonly sourceRunId?: RunId | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
+      /** One-tap choices; callers validate them with `outboxOptionsProblem` first. */
+      readonly options?: ReadonlyArray<ProjectOutboxOption> | undefined;
       readonly nowIso?: string | undefined;
     }) => Effect.Effect<ProjectOutboxMessage, ProjectHubStorageError>;
     readonly flushPendingDigests: (
@@ -185,6 +242,18 @@ export class ProjectOutboxService extends Context.Service<
       projectId: ProjectId,
       messageId: string,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubNotFoundError | ProjectHubStorageError>;
+    /**
+     * Records the user's choice, marks the message read, and wakes the Coordinator with a
+     * `user_message` inbox event. Choosing the current answer again changes nothing.
+     */
+    readonly answer: (input: {
+      readonly projectId: ProjectId;
+      readonly messageId: string;
+      readonly optionId: string;
+    }) => Effect.Effect<
+      ProjectOutboxMessage,
+      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+    >;
     readonly unreadCount: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
     readonly urgentUnreadCount: (
       projectId: ProjectId,
@@ -195,6 +264,7 @@ export class ProjectOutboxService extends Context.Service<
 const make = Effect.gen(function* () {
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+  const inbox = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
   const writeMutex = Semaphore.makeUnsafe(1);
 
@@ -242,6 +312,9 @@ const make = Effect.gen(function* () {
         const sourceRunId = input.sourceRunId ?? null;
         const relatedTaskId = input.relatedTaskId ?? null;
         const relatedArtifactId = input.relatedArtifactId ?? null;
+        const options =
+          input.options !== undefined && input.options.length > 0 ? input.options : [];
+        const optionsJson = options.length > 0 ? encodeJson(options) : null;
 
         return yield* db.sql
           .withTransaction(
@@ -347,6 +420,7 @@ const make = Effect.gen(function* () {
                   status,
                   deliver_after,
                   digest_batch_id,
+                  options_json,
                   created_at,
                   delivered_at,
                   read_at
@@ -363,6 +437,7 @@ const make = Effect.gen(function* () {
                   ${status},
                   ${deliverAfter},
                   NULL,
+                  ${optionsJson},
                   ${now},
                   ${deliveredAt},
                   NULL
@@ -383,6 +458,7 @@ const make = Effect.gen(function* () {
                   status,
                   deliverAfter,
                   digestBatchId: null,
+                  ...(options.length > 0 ? { options, answer: null } : {}),
                   createdAt: now,
                   deliveredAt,
                   readAt: null,
@@ -760,6 +836,96 @@ const make = Effect.gen(function* () {
     return decodeRow(row);
   });
 
+  const answer: ProjectOutboxService["Service"]["answer"] = Effect.fn(
+    "ProjectOutboxService.answer",
+  )(function* (input) {
+    const result = yield* writeMutex.withPermits(1)(
+      Effect.gen(function* () {
+        const rows = yield* db.sql<OutboxRow>`
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${input.projectId} AND id = ${input.messageId}
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "outbox.answer.read", cause }),
+          ),
+        );
+        const row = rows[0];
+        if (row === undefined) {
+          return yield* new ProjectHubNotFoundError({
+            entity: "OutboxMessage",
+            id: input.messageId,
+          });
+        }
+        const options = decodeOptions(row.options_json);
+        const chosen = options.find((option) => option.id === input.optionId);
+        if (chosen === undefined) {
+          return yield* new ProjectHubValidationError({
+            field: "optionId",
+            reason:
+              options.length === 0
+                ? "this message has no options to choose from"
+                : `'${input.optionId}' is not one of this message's options`,
+          });
+        }
+        if (row.answer_option_id === chosen.id) {
+          return { row, changed: false };
+        }
+        const previous = options.find((option) => option.id === row.answer_option_id);
+        const now = yield* nowIso;
+        let updated: OutboxRow | undefined;
+        yield* inbox.enqueueIfUnseen({
+          projectId: input.projectId,
+          kind: "user_message",
+          sourceType: "user",
+          sourceId: row.id,
+          dedupeKey: `outbox-answer:${row.id}:${chosen.id}:${now}`,
+          priority: 0,
+          payload: {
+            outboxAnswer: {
+              messageId: row.id,
+              question: row.title,
+              optionId: chosen.id,
+              label: chosen.label,
+              ...(previous === undefined
+                ? {}
+                : { previousOptionId: previous.id, previousLabel: previous.label }),
+            },
+          },
+          onInTransaction: () =>
+            db.sql<OutboxRow>`
+              UPDATE hub_outbox_messages
+              SET
+                answer_option_id = ${chosen.id},
+                answered_at = ${now},
+                status = CASE WHEN status IN ('pending', 'delivered') THEN 'read' ELSE status END,
+                read_at = COALESCE(read_at, ${now})
+              WHERE project_id = ${input.projectId} AND id = ${row.id}
+              RETURNING *
+            `.pipe(
+              Effect.map((updatedRows) => {
+                updated = updatedRows[0];
+              }),
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "outbox.answer", cause }),
+              ),
+            ),
+        });
+        if (updated === undefined) {
+          return yield* new ProjectHubStorageError({
+            operation: "outbox.answer",
+            cause: "the answer was not recorded",
+          });
+        }
+        return { row: updated, changed: true };
+      }),
+    );
+    if (result.changed) {
+      yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
+    }
+    return decodeRow(result.row);
+  });
+
   const unreadCount: ProjectOutboxService["Service"]["unreadCount"] = Effect.fn(
     "ProjectOutboxService.unreadCount",
   )(function* (projectId) {
@@ -799,6 +965,7 @@ const make = Effect.gen(function* () {
     listForSnapshot,
     markRead,
     dismiss,
+    answer,
     unreadCount,
     urgentUnreadCount,
   });

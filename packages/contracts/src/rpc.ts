@@ -44,6 +44,7 @@ import {
   ProjectHubMemorySearchResult,
   ProjectHubMemoryWriteInput,
   ProjectHubOutboxActionInput,
+  ProjectHubOutboxAnswerInput,
   ProjectHubRequestError,
   ProjectHubResetCircuitBreakerInput,
   ProjectHubResetCircuitBreakerResult,
@@ -754,6 +755,7 @@ export const WS_METHODS = {
   projectHubTimerCancel: "projectHub.timerCancel",
   projectHubOutboxMarkRead: "projectHub.outboxMarkRead",
   projectHubOutboxDismiss: "projectHub.outboxDismiss",
+  projectHubOutboxAnswer: "projectHub.outboxAnswer",
   projectHubDreamTrigger: "projectHub.dreamTrigger",
   projectHubDreamList: "projectHub.dreamList",
   projectHubDreamRevert: "projectHub.dreamRevert",
@@ -2725,6 +2727,12 @@ const WsProjectHubOutboxDismissRpc = Rpc.make(WS_METHODS.projectHubOutboxDismiss
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubOutboxAnswerRpc = Rpc.make(WS_METHODS.projectHubOutboxAnswer, {
+  payload: ProjectHubOutboxAnswerInput,
+  success: ProjectOutboxMessage,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubDreamTriggerRpc = Rpc.make(WS_METHODS.projectHubDreamTrigger, {
   payload: ProjectHubDreamTriggerInput,
   success: ProjectDreamRun,
@@ -3153,6 +3161,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubTimerCancelRpc,
   WsProjectHubOutboxMarkReadRpc,
   WsProjectHubOutboxDismissRpc,
+  WsProjectHubOutboxAnswerRpc,
   WsProjectHubDreamTriggerRpc,
   WsProjectHubDreamListRpc,
   WsProjectHubDreamRevertRpc,

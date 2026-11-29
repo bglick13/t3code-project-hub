@@ -534,6 +534,11 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       messageId: string,
     ) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
+    readonly answerOutbox: (input: {
+      readonly projectId: ProjectId;
+      readonly messageId: string;
+      readonly optionId: string;
+    }) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
     readonly triggerDream: (input: {
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
@@ -2787,6 +2792,7 @@ const make = Effect.gen(function* () {
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
     dismissOutbox: outbox.dismiss,
+    answerOutbox: outbox.answer,
     triggerDream: Effect.fn("ProjectHubService.triggerDream")(function* (input) {
       return yield* dreams.triggerDream({
         projectId: input.projectId,
@@ -2915,6 +2921,7 @@ export const layerDisabled = Layer.succeed(
     publishOutbox: disabledFail,
     markOutboxRead: disabledFail,
     dismissOutbox: disabledFail,
+    answerOutbox: disabledFail,
     triggerDream: disabledFail,
     listDreamRuns: Effect.fn("ProjectHubService.disabled.listDreamRuns")(function* () {
       return yield* Effect.succeed([]);

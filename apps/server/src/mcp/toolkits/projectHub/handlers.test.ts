@@ -207,6 +207,50 @@ it.effect(
           .pipe(Stream.unwrap, Stream.runCollect);
         expect(notified?.isFailure).toBe(false);
 
+        const [asked] = yield* toolkit
+          .handle("project_hub", {
+            action: "notify_user",
+            level: "attention",
+            title: "Ship now or after the freeze?",
+            body: "",
+            options: [
+              { id: "now", label: "Ship now", recommended: true },
+              { id: "later", label: "After the freeze" },
+            ],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(asked?.isFailure).toBe(false);
+        if (asked && !asked.isFailure) {
+          const { outboxMessage } = asked.result as {
+            readonly outboxMessage?: { readonly options?: ReadonlyArray<{ readonly id: string }> };
+          };
+          expect(outboxMessage?.options?.map((option) => option.id)).toEqual(["now", "later"]);
+        }
+
+        const [digestQuestion] = yield* toolkit
+          .handle("project_hub", {
+            action: "notify_user",
+            level: "digest",
+            title: "Pick one",
+            body: "",
+            options: [
+              { id: "a", label: "A" },
+              { id: "b", label: "B" },
+            ],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(digestQuestion?.isFailure).toBe(true);
+
+        const [singleOption] = yield* toolkit
+          .handle("project_hub", {
+            action: "notify_user",
+            title: "Pick one",
+            body: "",
+            options: [{ id: "a", label: "A" }],
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(singleOption?.isFailure).toBe(true);
+
         yield* hub.updateConfig({
           projectId,
           workerModelPreferences: {
