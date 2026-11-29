@@ -3,9 +3,16 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+
 export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
 export const PERSONAL_FORK_DEFAULT_REPO = "bglick13/t3code-project-hub";
 export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
+/** Every host under this domain counts as T3's, so a sibling relay host is rejected too. */
+export const OFFICIAL_T3_DOMAIN = "t3.codes";
+/** T3 Connect's production Clerk Frontend API and CLI OAuth client, as .env.example ships them. */
+export const OFFICIAL_T3_CLERK_FRONTEND_API = "clerk.t3.codes";
+export const OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID = "hzxSgY2cH10sDU2r";
 export const OFFICIAL_T3_APPLE_TEAM_ID = "ARK85ZXQ4Z";
 export const REQUIRED_DISABLED_REMOTE = "origin";
 
@@ -21,6 +28,76 @@ export const T3_CONNECT_ENV_VARS = [
   "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
   "T3CODE_RELAY_URL",
 ] as const;
+
+const canonicalHost = (host: string) => host.toLowerCase().replace(/\.+$/u, "");
+
+function urlHost(value: string): string | undefined {
+  try {
+    return canonicalHost(new URL(value.trim()).hostname);
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * True when `value` names a T3 relay host however it is spelled (case, trailing dot, port,
+ * path, credentials). `extraRelayUrls` adds T3 hosts from elsewhere, such as .env.example.
+ */
+export function isT3RelayUrl(
+  value: string,
+  extraRelayUrls: ReadonlyArray<string | undefined> = [],
+): boolean {
+  const host = urlHost(value);
+  if (host === undefined) return false;
+  if (host === OFFICIAL_T3_DOMAIN || host.endsWith(`.${OFFICIAL_T3_DOMAIN}`)) return true;
+  return extraRelayUrls.some((url) => url !== undefined && urlHost(url) === host);
+}
+
+/** The Clerk Frontend API host a publishable key encodes (`pk_<env>_<base64(host + "$")>`). */
+export function clerkPublishableKeyHost(key: string): string | undefined {
+  const match = /^pk_(?:live|test)_([A-Za-z0-9+/]+={0,2})$/u.exec(key.trim());
+  if (!match) return undefined;
+  let decoded: string;
+  try {
+    decoded = atob(match[1]!);
+  } catch {
+    return undefined;
+  }
+  if (!decoded.endsWith("$")) return undefined;
+  const host = canonicalHost(decoded.slice(0, -1));
+  return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(host) ? host : undefined;
+}
+
+export function isT3ClerkPublishableKey(
+  key: string,
+  extraKeys: ReadonlyArray<string | undefined> = [],
+): boolean {
+  const host = clerkPublishableKeyHost(key);
+  if (host === undefined) return false;
+  if (host === OFFICIAL_T3_CLERK_FRONTEND_API) return true;
+  return extraKeys.some((other) => other !== undefined && clerkPublishableKeyHost(other) === host);
+}
+
+/** A self-hosted relay must be an https origin the clients accept, and not T3's relay. */
+export function validateSelfHostedRelayUrl(
+  value: string,
+  extraT3RelayUrls: ReadonlyArray<string | undefined> = [],
+): { readonly ok: true; readonly origin: string } | { readonly ok: false; readonly error: string } {
+  if (isT3RelayUrl(value, extraT3RelayUrls)) {
+    return {
+      ok: false,
+      error: `"${value}" is T3's relay (${OFFICIAL_T3_RELAY_URL}), not a self-hosted one.`,
+    };
+  }
+  const origin = normalizeSecureRelayUrl(value);
+  if (origin === null) {
+    return {
+      ok: false,
+      error: `"${value}" is not an https origin. Use https://host[:port] with no path, query, fragment or credentials.`,
+    };
+  }
+  return { ok: true, origin };
+}
 
 const GITHUB_HOSTS: ReadonlySet<string> = new Set(["github.com", "ssh.github.com"]);
 const APPROVED_GITHUB_SCHEMES: ReadonlySet<string> = new Set(["https:", "http:", "ssh:", "git:"]);

@@ -27,6 +27,7 @@ import {
   parseBuildIosTestFlightArgs,
   parseEasBuildIdFromJson,
   planIosTestFlightCommands,
+  keepCloudConfigProblems,
   pushEntitlementProblems,
   runBuildIosTestFlight,
   sanitizeXcodeName,
@@ -35,7 +36,7 @@ import {
   validateIosOutputDir,
   validatePersonalAscAppId,
   validatePersonalIconPath,
-  verifyArchivedPushEntitlements,
+  verifyExportedIpaPushEntitlements,
   verifySingleExportedIpa,
 } from "./build-ios-testflight.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
@@ -389,6 +390,48 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.equal(exitCode, 0);
         assert.equal(yield* fs.exists(dryRunOut), false);
 
+        // Export re-signs the archive, so a push-checked upload exports locally, checks the
+        // IPA, then uploads it with altool; xcodebuild's upload destination would skip the check.
+        const keyDir = path.join(tmp, "keys");
+        yield* fs.makeDirectory(keyDir, { recursive: true });
+        yield* fs.writeFileString(path.join(keyDir, "AuthKey_ABCD1234EF.p8"), "key");
+        const pushUploadArgs = [
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--version",
+          "2.5.0",
+          "--build-number",
+          "10",
+          "--output-dir",
+          dryRunOut,
+          "--asc-api-key-path",
+          path.join(keyDir, "AuthKey_ABCD1234EF.p8"),
+          "--asc-api-key-id",
+          "ABCD1234EF",
+          "--asc-api-issuer-id",
+          "11111111-2222-3333-4444-555555555555",
+          "--upload",
+          "--require-push-entitlements",
+          "--dry-run",
+        ];
+        for (const [extra, expected] of [
+          [[], 1],
+          [["--upload-method", "xcodebuild"], 1],
+          [["--upload-method", "altool"], 0],
+        ] as const) {
+          const parsed = parseBuildIosTestFlightArgs([...pushUploadArgs, ...extra]);
+          assert.equal(parsed.kind, "options");
+          if (parsed.kind !== "options") return;
+          assert.equal(
+            yield* runBuildIosTestFlight(parsed.options, repoRoot, { homeDir: fakeHome }),
+            expected,
+            extra.join(" ") || "default upload method",
+          );
+        }
+        assert.equal(yield* fs.exists(dryRunOut), false);
+
         // Fail closed when official Team ID or upstream EAS project is used
         const badTeamParsed = parseBuildIosTestFlightArgs([
           "--mode",
@@ -466,7 +509,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           1,
         );
 
-        // --require-push-entitlements checks the xcodebuild archive, so other modes reject it.
+        // --require-push-entitlements checks the xcodebuild export, so other modes reject it.
         const prebuildArgs = [
           "--mode",
           "prebuild-only",
@@ -1243,7 +1286,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
       }),
   );
 
-  it.effect("requires aps-environment and the App Group in the archived entitlements", () =>
+  it.effect("requires production aps-environment and the App Group in the exported app", () =>
     Effect.gen(function* () {
       const group = "group.com.bglick13.projecthub";
       assert.deepEqual(
@@ -1262,11 +1305,19 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         group,
       );
       assert.equal(missingPush.length, 1);
-      assert.include(missingPush[0], "aps-environment");
+      assert.include(missingPush[0], "aps-environment missing");
+
+      // A development-signed app passes an archive check but cannot get TestFlight push.
+      const development = pushEntitlementProblems(
+        { "aps-environment": "development", "com.apple.security.application-groups": [group] },
+        group,
+      );
+      assert.equal(development.length, 1);
+      assert.include(development[0], '"development", not "production"');
 
       const wrongGroup = pushEntitlementProblems(
         {
-          "aps-environment": "development",
+          "aps-environment": "production",
           "com.apple.security.application-groups": ["group.com.t3tools.t3code"],
         },
         group,
@@ -1280,13 +1331,44 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-entitlements-test-" });
-      const archivePath = path.join(tmp, "Project Hub.xcarchive");
-      yield* fs.makeDirectory(path.join(archivePath, "Products", "Applications"), {
-        recursive: true,
+      const notZip = path.join(tmp, "Project Hub.ipa");
+      yield* fs.writeFileString(notZip, "not a zip");
+      const unreadable = yield* verifyExportedIpaPushEntitlements({
+        ipaPath: notZip,
+        appGroupId: group,
       });
-      const empty = yield* verifyArchivedPushEntitlements({ archivePath, appGroupId: group });
-      assert.equal(empty.length, 1);
-      assert.include(empty[0], "Expected exactly one .app");
+      assert.equal(unreadable.length, 1);
+      assert.include(unreadable[0], "unzip could not read");
+    }),
+  );
+
+  it.effect("--keep-cloud-config accepts only a self-hosted relay and Clerk", () =>
+    Effect.sync(() => {
+      const ours = {
+        T3CODE_RELAY_URL: "https://relay.example.dev",
+        T3CODE_CLERK_PUBLISHABLE_KEY: `pk_live_${btoa("clerk.relay.example.dev$")}`,
+      };
+      assert.deepEqual(keepCloudConfigProblems(ours), []);
+      for (const relay of [
+        "https://relay.t3.codes",
+        "https://RELAY.T3.CODES",
+        "https://relay.t3.codes.",
+        "https://relay.t3.codes:443/",
+        "https://user@relay.t3.codes",
+        "https://relay.example.dev/v1",
+        "http://relay.example.dev",
+        "",
+      ]) {
+        const problems = keepCloudConfigProblems({ ...ours, T3CODE_RELAY_URL: relay });
+        assert.equal(problems.length, 1, relay);
+        assert.include(problems[0], "needs T3CODE_RELAY_URL to be a self-hosted relay");
+      }
+      const t3Clerk = keepCloudConfigProblems({
+        ...ours,
+        T3CODE_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsudDMuY29kZXMk",
+      });
+      assert.equal(t3Clerk.length, 1);
+      assert.include(t3Clerk[0], "T3's Clerk key");
     }),
   );
 });

@@ -32,13 +32,14 @@ import {
   evaluateRemoteSafety,
   formatPlannedCommand,
   inspectGitRemotes,
-  OFFICIAL_T3_RELAY_URL,
+  isT3ClerkPublishableKey,
   resolveRepoRoot,
   runCommandCapture,
   runGitCapture,
   SENSITIVE_CHECK_ENV_VARS,
   shellQuote,
   type PlannedCommand,
+  validateSelfHostedRelayUrl,
 } from "./fork-safety.ts";
 import {
   brandOverlayBuildProblems,
@@ -231,7 +232,7 @@ export function formatBuildIosTestFlightHelp(): string {
     "  --asc-api-key-id <id>      App Store Connect API Key ID (or ASC_API_KEY_ID).",
     "  --asc-api-issuer-id <uuid> App Store Connect API Issuer UUID (or ASC_API_ISSUER_ID).",
     "  --keep-cloud-config        Keep custom (non-official) relay/Clerk env vars instead of Tailscale-only mode.",
-    "  --require-push-entitlements Fail before export/upload unless the archived app is signed with aps-environment and its App Group (xcodebuild mode).",
+    "  --require-push-entitlements Fail before upload unless the exported IPA's app is signed with production aps-environment and its App Group (xcodebuild mode; uploads need --upload-method altool).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
     "  --dry-run                  Validate everything and print exact commands with zero side effects.",
@@ -1366,6 +1367,26 @@ export const verifySingleExportedIpa = Effect.fn("projectHub.verifySingleExporte
 
 const decodeEntitlementsJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
 
+/** --keep-cloud-config bakes the relay and Clerk config in, so both must be ours, not T3's. */
+export function keepCloudConfigProblems(
+  env: Readonly<Record<string, string | undefined>>,
+): ReadonlyArray<string> {
+  const problems: Array<string> = [];
+  const relay = validateSelfHostedRelayUrl(env.T3CODE_RELAY_URL?.trim() ?? "");
+  if (!relay.ok) {
+    problems.push(
+      `--keep-cloud-config needs T3CODE_RELAY_URL to be a self-hosted relay: ${relay.error} Ping's relay only signs APNs push for Ping's Apple Team ID (${DEFAULT_APPLE_TEAM_ID}). Omit --keep-cloud-config for Tailscale direct pairing.`,
+    );
+  }
+  const clerkKey = env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim();
+  if (clerkKey && isT3ClerkPublishableKey(clerkKey)) {
+    problems.push(
+      "--keep-cloud-config cannot use T3's Clerk key (T3CODE_CLERK_PUBLISHABLE_KEY) with a self-hosted relay. Use your relay's Clerk application.",
+    );
+  }
+  return problems;
+}
+
 export function pushEntitlementProblems(
   entitlements: unknown,
   appGroupId: string,
@@ -1376,50 +1397,62 @@ export function pushEntitlementProblems(
       : {};
   const problems: Array<string> = [];
   const apsEnvironment = record["aps-environment"];
-  if (typeof apsEnvironment !== "string" || apsEnvironment.length === 0) {
+  if (apsEnvironment !== "production") {
     problems.push(
-      "The archived app is not signed with aps-environment, so it cannot receive push or Live Activity updates. Enable Push Notifications on the App ID.",
+      `The exported app is signed with aps-environment ${typeof apsEnvironment === "string" && apsEnvironment.length > 0 ? `"${apsEnvironment}"` : "missing"}, not "production", so TestFlight installs cannot receive push or Live Activity updates. Enable Push Notifications on the App ID and export with an App Store profile.`,
     );
   }
   const groups = record["com.apple.security.application-groups"];
   if (!Array.isArray(groups) || !groups.includes(appGroupId)) {
     problems.push(
-      `The archived app's App Groups (${Array.isArray(groups) && groups.length > 0 ? groups.join(", ") : "none"}) do not include ${appGroupId}. Register the group and assign it to the App ID.`,
+      `The exported app's App Groups (${Array.isArray(groups) && groups.length > 0 ? groups.join(", ") : "none"}) do not include ${appGroupId}. Register the group and assign it to the App ID.`,
     );
   }
   return problems;
 }
 
-/** The archive is signed before export or upload, so a missing capability fails before TestFlight. */
-export const verifyArchivedPushEntitlements = Effect.fn(
-  "projectHub.verifyArchivedPushEntitlements",
-)(function* (input: { readonly archivePath: string; readonly appGroupId: string }) {
+/**
+ * Reads the signed entitlements of the app inside an exported IPA. Export re-signs the archive
+ * with its own distribution profile, so this IPA, not the archive, is what TestFlight receives.
+ */
+export const verifyExportedIpaPushEntitlements = Effect.fn(
+  "projectHub.verifyExportedIpaPushEntitlements",
+)(function* (input: { readonly ipaPath: string; readonly appGroupId: string }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const applicationsDir = path.join(input.archivePath, "Products", "Applications");
-  const apps = (yield* fs
-    .readDirectory(applicationsDir)
-    .pipe(Effect.orElseSucceed(() => [] as string[]))).filter((entry) => entry.endsWith(".app"));
-  if (apps.length !== 1) {
-    return [
-      `Expected exactly one .app in "${applicationsDir}", found ${apps.length}.`,
-    ] as ReadonlyArray<string>;
-  }
-  const appPath = path.join(applicationsDir, apps[0]!);
-
-  const codesign = yield* runCommandCapture({
-    command: "codesign",
-    args: ["-d", "--entitlements", "-", "--xml", appPath],
-    cwd: input.archivePath,
-  });
-  if (codesign.exitCode !== 0 || codesign.stdout.trim().length === 0) {
-    return [
-      `codesign could not read the entitlements of "${appPath}" (exit ${codesign.exitCode}): ${codesign.stderr.trim() || "no output"}`,
-    ] as ReadonlyArray<string>;
-  }
-
   const scratch = yield* fs.makeTempDirectory({ prefix: "t3-ios-entitlements-" });
   return yield* Effect.gen(function* () {
+    const unzip = yield* runCommandCapture({
+      command: "unzip",
+      args: ["-q", input.ipaPath, "Payload/*", "-d", scratch],
+      cwd: scratch,
+    });
+    if (unzip.exitCode !== 0) {
+      return [
+        `unzip could not read "${input.ipaPath}" (exit ${unzip.exitCode}): ${unzip.stderr.trim() || "no output"}`,
+      ] as ReadonlyArray<string>;
+    }
+    const payloadDir = path.join(scratch, "Payload");
+    const apps = (yield* fs
+      .readDirectory(payloadDir)
+      .pipe(Effect.orElseSucceed(() => [] as string[]))).filter((entry) => entry.endsWith(".app"));
+    if (apps.length !== 1) {
+      return [
+        `Expected exactly one .app in the Payload of "${input.ipaPath}", found ${apps.length}.`,
+      ] as ReadonlyArray<string>;
+    }
+    const appPath = path.join(payloadDir, apps[0]!);
+
+    const codesign = yield* runCommandCapture({
+      command: "codesign",
+      args: ["-d", "--entitlements", "-", "--xml", appPath],
+      cwd: scratch,
+    });
+    if (codesign.exitCode !== 0 || codesign.stdout.trim().length === 0) {
+      return [
+        `codesign could not read the entitlements of "${appPath}" (exit ${codesign.exitCode}): ${codesign.stderr.trim() || "no output"}`,
+      ] as ReadonlyArray<string>;
+    }
     const plistPath = path.join(scratch, "entitlements.plist");
     yield* fs.writeFileString(plistPath, codesign.stdout);
     const plutil = yield* runCommandCapture({
@@ -1859,6 +1892,11 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
   if (options.requirePushEntitlements && options.mode !== "xcodebuild") {
     errors.push("--require-push-entitlements is only supported with --mode xcodebuild.");
   }
+  if (options.requirePushEntitlements && options.upload && options.uploadMethod !== "altool") {
+    errors.push(
+      "--require-push-entitlements checks the exported IPA before it is uploaded, so it needs --upload-method altool. Exporting with xcodebuild's upload destination re-signs and uploads in one step, leaving nothing to check.",
+    );
+  }
 
   const statusResult = yield* runGitCapture(repoRoot, [
     "--no-optional-locks",
@@ -1921,12 +1959,7 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
 
   const mergedRepoEnv = loadRepoEnv({ baseEnv, repoRoot });
   if (options.keepCloudConfig) {
-    const relayUrl = mergedRepoEnv.T3CODE_RELAY_URL?.trim().replace(/\/+$/u, "");
-    if (relayUrl === OFFICIAL_T3_RELAY_URL) {
-      errors.push(
-        `--keep-cloud-config cannot be used with official ${OFFICIAL_T3_RELAY_URL} because Ping's relay only signs APNs push for Ping's Apple Team ID (${DEFAULT_APPLE_TEAM_ID}). Omit --keep-cloud-config for Tailscale direct pairing, or point T3CODE_RELAY_URL at your self-hosted relay.`,
-      );
-    }
+    errors.push(...keepCloudConfigProblems(mergedRepoEnv));
   } else if (mergedRepoEnv.T3CODE_RELAY_URL?.trim()) {
     warnings.push(
       "Official/repo cloud config detected in .env; stripping cloud vars and setting T3CODE_MOBILE_DISABLE_CLOUD_CONFIG=1 for Tailscale-direct personal TestFlight build (pass --keep-cloud-config only with a self-hosted relay).",
@@ -2264,11 +2297,19 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       if (
         options.requirePushEntitlements &&
         step.command === "xcodebuild" &&
-        step.args.at(-1) === "archive"
+        step.args[0] === "-exportArchive"
       ) {
-        yield* Console.log("\n==> Verify archived push entitlements");
-        const problems = yield* verifyArchivedPushEntitlements({
-          archivePath: step.args[step.args.indexOf("-archivePath") + 1]!,
+        yield* Console.log("\n==> Verify exported IPA push entitlements");
+        const exported = yield* verifySingleExportedIpa({
+          exportDir: freshExportDir,
+          outputDir,
+        });
+        if (!exported.ok) {
+          yield* Console.error(exported.error);
+          return 1;
+        }
+        const problems = yield* verifyExportedIpaPushEntitlements({
+          ipaPath: exported.ipaPath,
           appGroupId: identity.sharingAppGroupId,
         });
         if (problems.length > 0) {
@@ -2276,7 +2317,7 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
           return 1;
         }
         yield* Console.log(
-          `Archived app is signed with aps-environment and ${identity.sharingAppGroupId}.`,
+          `Exported IPA is signed with aps-environment production and ${identity.sharingAppGroupId}.`,
         );
       }
     }

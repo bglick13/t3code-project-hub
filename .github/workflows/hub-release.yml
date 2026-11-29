@@ -62,7 +62,7 @@ jobs:
   plan:
     name: Plan
     runs-on: ubuntu-24.04
-    timeout-minutes: 5
+    timeout-minutes: 15
     permissions:
       contents: read
       actions: read
@@ -79,6 +79,7 @@ jobs:
       desktop: ${{ steps.plan.outputs.desktop }}
       ios: ${{ steps.plan.outputs.ios }}
       linux: ${{ steps.plan.outputs.linux }}
+      relay_config: ${{ steps.relay.outputs.config }}
     steps:
       # github.sha is fixed for the whole run, so every attempt builds the same commit.
       # Credentials stay persisted in every checkout here: removing them walks the
@@ -257,6 +258,55 @@ jobs:
             echo "- personal desktop auto-update: \`$update_feed\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
+      # The relay config is pinned below, but re-running all jobs re-runs this job and re-reads
+      # the variables. An earlier attempt's TestFlight build may be reused as VALID, so a changed
+      # config would split this release across two relays.
+      - name: Refuse to re-plan a publish after iOS ran
+        if: steps.plan.outputs.run == 'true' && steps.plan.outputs.publish == 'true' && github.run_attempt != '1'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          for (( attempt = 1; attempt < GITHUB_RUN_ATTEMPT; attempt++ )); do
+            ran="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
+              --jq '.jobs[] | select(.name == "iOS TestFlight" and .conclusion != null and .conclusion != "skipped") | .conclusion')"
+            if [[ -n "$ran" ]]; then
+              echo "::error::Attempt $attempt already ran iOS TestFlight, and re-running every job would re-resolve the relay config it used. Re-run only the failed jobs, which reuse this run's pinned config, or start a new run."
+              exit 1
+            fi
+          done
+
+      - name: Setup dependencies
+        if: steps.plan.outputs.run == 'true'
+        uses: ./.github/actions/setup-ci-deps
+
+      # Resolved once and pinned in this job's outputs, so a rerun of failed jobs rebuilds
+      # against the same relay as the jobs it keeps. See scripts/projectHub/relay-build-config.ts.
+      - id: relay
+        name: Resolve relay config
+        if: steps.plan.outputs.run == 'true'
+        env:
+          DESKTOP: ${{ steps.plan.outputs.desktop }}
+          LINUX: ${{ steps.plan.outputs.linux }}
+          IOS: ${{ steps.plan.outputs.ios }}
+          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+          PUBLIC_RELAY: ${{ vars.PUBLIC_RELAY }}
+          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
+          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
+          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
+          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+        run: |
+          set -euo pipefail
+          entries=()
+          # bundle builds both flavors for desktop or Linux, as before.
+          if [[ "$DESKTOP" == "true" || "$LINUX" == "true" ]]; then entries+=(personal-desktop public-desktop); fi
+          if [[ "$IOS" == "true" ]]; then entries+=(personal-ios); fi
+          if [[ "${#entries[@]}" -eq 0 ]]; then
+            echo "config={}" >> "$GITHUB_OUTPUT"
+            exit 0
+          fi
+          node scripts/projectHub/relay-build-config.ts resolve --entries "$(IFS=,; echo "${entries[*]}")" --github-output "$GITHUB_OUTPUT"
+
   # The server bundle, web client and Electron main, built once per flavor from
   # the branded tree and shared with every packaging job (as upstream's build_bundle).
   bundle:
@@ -289,17 +339,11 @@ jobs:
       - name: Verify brand overlay
         run: node scripts/projectHub/brand-overlay.ts verify --worktree .
 
-      # Public: T3 Connect, with T3's Clerk key from CLERK_PUBLISHABLE_KEY (no .env.example
-      # fallback). Personal: our relay when every HUB_* var is set, else T3 Connect as before.
-      # Partial HUB_* config fails. See scripts/projectHub/relay-build-config.ts.
+      # The relay config the Plan job pinned for this flavor.
       - name: Load relay config
         env:
-          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
-          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
-          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
-          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
-        run: node scripts/projectHub/relay-build-config.ts --flavor "${{ matrix.flavor }}" --target desktop --github-env "$GITHUB_ENV"
+          RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
+        run: node scripts/projectHub/relay-build-config.ts apply --entry "${{ matrix.flavor }}-desktop" --github-env "$GITHUB_ENV"
 
       - name: Load brand overlay env
         run: |
@@ -360,17 +404,11 @@ jobs:
       - name: Apply brand overlay
         run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
 
-      # Public: T3 Connect, with T3's Clerk key from CLERK_PUBLISHABLE_KEY (no .env.example
-      # fallback). Personal: our relay when every HUB_* var is set, else T3 Connect as before.
-      # Partial HUB_* config fails. See scripts/projectHub/relay-build-config.ts.
+      # The relay config the Plan job pinned for this flavor.
       - name: Load relay config
         env:
-          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
-          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
-          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
-          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
-        run: node scripts/projectHub/relay-build-config.ts --flavor "${{ matrix.flavor }}" --target desktop --github-env "$GITHUB_ENV"
+          RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
+        run: node scripts/projectHub/relay-build-config.ts apply --entry "${{ matrix.flavor }}-desktop" --github-env "$GITHUB_ENV"
 
       # Personal builds follow this repository's releases once the repo is public
       # (plan's update_feed); until then they ship with updates off, like public
@@ -621,18 +659,13 @@ jobs:
           echo "IOS_SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           echo "- signing: imported distribution certificate" >> "$GITHUB_STEP_SUMMARY"
 
-      # Our relay when every HUB_* var is set: the build keeps its cloud config and must be
-      # signed for push. Otherwise cloud config is stripped (Tailscale-direct, no push), as
-      # before; T3's relay cannot push to this bundle ID. Partial HUB_* config fails.
+      # Our relay (hub mode): the build keeps its cloud config and must be signed for push.
+      # Otherwise cloud config is stripped (Tailscale-direct, no push), as before; T3's relay
+      # cannot push to this bundle ID.
       - name: Load relay config
         env:
-          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
-          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
-          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
-          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
-          # Only to reject T3's key in HUB_CLERK_PUBLISHABLE_KEY; never baked into iOS.
-          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-        run: node scripts/projectHub/relay-build-config.ts --flavor personal --target ios --github-env "$GITHUB_ENV"
+          RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
+        run: node scripts/projectHub/relay-build-config.ts apply --entry personal-ios --github-env "$GITHUB_ENV"
 
       - name: Build and upload
         env:
@@ -712,8 +745,10 @@ jobs:
             args+=(--upload)
           fi
           if [[ "${HUB_RELAY_MODE:-}" == "hub" ]]; then
-            args+=(--keep-cloud-config --require-push-entitlements)
-            echo "- iOS relay: \`$T3CODE_RELAY_URL\` (push entitlements required)" >> "$GITHUB_STEP_SUMMARY"
+            # Export re-signs the archive, so the helper exports locally, checks the IPA's
+            # push entitlements, and only then uploads that IPA with altool.
+            args+=(--keep-cloud-config --require-push-entitlements --upload-method altool)
+            echo "- iOS relay: \`$T3CODE_RELAY_URL\` (exported IPA must carry push entitlements)" >> "$GITHUB_STEP_SUMMARY"
           else
             echo "- iOS relay: none (cloud config stripped)" >> "$GITHUB_STEP_SUMMARY"
           fi
@@ -721,7 +756,7 @@ jobs:
           log="$RUNNER_TEMP/ios-build.log"
           status=0
           node scripts/projectHub/build-ios-testflight.ts "${args[@]}" > "$log" 2>&1 || status=$?
-          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^Archived app is signed|^  (mode|bundleId|version/build|cloudConfig|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
+          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^Exported IPA is signed|^  (mode|bundleId|version/build|cloudConfig|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
           if [[ "$status" -ne 0 ]]; then
             echo "::group::Last 200 lines"
             tail -n 200 "$log"
@@ -832,6 +867,13 @@ jobs:
           if [[ "$VERSION" =~ -nightly\.[0-9]{8}\.[0-9]+$ ]]; then brand=nightly; fi
           node scripts/apply-web-brand-assets.ts "$brand" apps/server/dist/client
 
+      # The web client above came from js-bundle-personal, so the executable bakes in the same
+      # pinned personal config; a devbox can then `t3 connect link` to the relay its UI shows.
+      - name: Load relay config
+        env:
+          RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
+        run: node scripts/projectHub/relay-build-config.ts apply --entry personal-desktop --github-env "$GITHUB_ENV"
+
       - name: Build CLI single-executable
         env:
           T3CODE_TELEMETRY_CHANNEL: dev
@@ -858,6 +900,37 @@ jobs:
 
       - name: Smoke-test CLI archive
         run: node scripts/smoke-cli-archive.ts --archive release-cli/* --expect-version "$VERSION"
+
+      # Both halves of the archive must carry the pinned relay and Clerk config.
+      - name: Check the archive's relay config
+        run: |
+          set -euo pipefail
+          shopt -s nullglob
+          archives=(release-cli/*.tar.gz)
+          if [[ "${#archives[@]}" -ne 1 ]]; then
+            echo "::error::Expected one CLI archive, found ${#archives[@]}."
+            exit 1
+          fi
+          scratch="$(mktemp -d "$RUNNER_TEMP/cli-relay.XXXXXXXX")"
+          trap 'rm -rf "$scratch"' EXIT
+          tar -xzf "${archives[0]}" -C "$scratch"
+          roots=("$scratch"/*/)
+          root="${roots[0]%/}"
+          check() {
+            local label="$1" value="$2"
+            shift 2
+            if [[ -z "$value" ]] || ! grep -rqaF -- "$value" "$@"; then
+              echo "::error::The archive's $label does not embed the pinned ${HUB_RELAY_MODE} relay config ($value)."
+              exit 1
+            fi
+          }
+          for value in "$T3CODE_RELAY_URL" "$T3CODE_CLERK_PUBLISHABLE_KEY" "$T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"; do
+            check "t3 executable" "$value" "$root/t3"
+          done
+          for value in "$T3CODE_RELAY_URL" "$T3CODE_CLERK_PUBLISHABLE_KEY"; do
+            check "web client" "$value" "$root/client"
+          done
+          echo "- Linux ${{ matrix.arch }} relay: \`$T3CODE_RELAY_URL\` (${HUB_RELAY_MODE}) in the executable and web client" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload CLI archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
