@@ -17,6 +17,7 @@ import {
   assertDisposableWorktree,
   brandOverlayClearedDesktopEnv,
   brandOverlayEnv,
+  FLAVORS,
   FORK_NOTICE_SOURCE,
   globToRegExp,
   hashFiles,
@@ -24,6 +25,7 @@ import {
   manifestSha256,
   MARKER_FILE,
   overlayFreshnessProblems,
+  overlayPatches,
   parsePorcelainPaths,
   readManifest,
   rekeyCatalogs,
@@ -31,6 +33,7 @@ import {
   selectModelFacingFiles,
   selectSubstitutionFiles,
   substituteText,
+  type BrandFlavor,
   type BrandManifest,
 } from "./brand-overlay.ts";
 import { resolvePersonalDesktopBuildOverlay } from "./desktop-packaging-overlay.ts";
@@ -214,9 +217,11 @@ describe("brand/brand.json", () => {
         entry.file,
       ).toContain(entry.text);
     }
-    for (const patch of manifest.patches) {
-      const text = NodeFS.readFileSync(NodePath.join(repoRoot, patch.file), "utf8");
-      expect(() => applyPatch(text, patch, manifest), patch.file).not.toThrow();
+    for (const flavor of FLAVORS) {
+      for (const patch of overlayPatches(manifest, flavor)) {
+        const text = NodeFS.readFileSync(NodePath.join(repoRoot, patch.file), "utf8");
+        expect(() => applyPatch(text, patch, manifest), `${flavor}: ${patch.file}`).not.toThrow();
+      }
     }
     for (const file of tracked.filter((path) => path.startsWith("brand/files/"))) {
       const target = file.slice("brand/files/".length);
@@ -224,6 +229,41 @@ describe("brand/brand.json", () => {
       expect(() =>
         renderTemplate(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"), manifest),
       ).not.toThrow();
+    }
+  });
+
+  it("rebrands the stack-rebase author, and limits sign-in to email code and turns analytics and feedback off only in the public flavor", () => {
+    const patched = (flavor: BrandFlavor, file: string) =>
+      overlayPatches(manifest, flavor)
+        .filter((patch) => patch.file === file)
+        .reduce(
+          (text, patch) => applyPatch(text, patch, manifest),
+          NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
+        );
+    const clerk = "apps/web/src/components/clerk/clerkAppearance.ts";
+    for (const element of ["socialButtonsRoot", "footerAction__usePasskey"]) {
+      expect(patched("public", clerk)).toContain(`${element}: "hidden"`);
+      expect(patched("personal", clerk)).not.toContain(element);
+    }
+    const doNotTrack = "packages/shared/src/otelEnvironment.ts";
+    expect(patched("public", doNotTrack)).toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
+    expect(patched("personal", doNotTrack)).not.toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
+    const capabilities = "apps/server/src/environment/ServerEnvironment.ts";
+    expect(patched("public", capabilities)).toContain("agentFeedback: false,");
+    expect(patched("personal", capabilities)).toContain("agentFeedback: true,");
+
+    const stackRebase = "packages/source-control-github/src/server/githubStackRebase.ts";
+    for (const flavor of FLAVORS) {
+      expect(patched(flavor, stackRebase)).toContain(
+        `GIT_CONFIG_VALUE_1: "${manifest.displayName}",`,
+      );
+      expect(patched(flavor, stackRebase)).not.toContain("t3.codes");
+    }
+
+    const modelFacing = new Set(selectModelFacingFiles(tracked, manifest));
+    for (const flavor of FLAVORS) {
+      const files = overlayPatches(manifest, flavor).map((patch) => patch.file);
+      expect(files.filter((file) => modelFacing.has(file))).toEqual([]);
     }
   });
 
@@ -338,7 +378,7 @@ describe("brandOverlayEnv", () => {
     const personal = brandOverlayEnv(manifest, "personal");
     const personalOverlay = resolvePersonalDesktopBuildOverlay({
       ...personal.desktop,
-      HOME: "/Users/ben",
+      HOME: "/Users/dev",
     });
     expect(personalOverlay).toMatchObject({
       mode: "replace",
@@ -359,7 +399,7 @@ describe("brandOverlayEnv", () => {
 
     const publicOverlay = resolvePersonalDesktopBuildOverlay({
       ...brandOverlayEnv(manifest, "public").desktop,
-      HOME: "/Users/ben",
+      HOME: "/Users/dev",
     });
     expect(publicOverlay).toMatchObject({
       mode: "coexist",

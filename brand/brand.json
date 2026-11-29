@@ -222,6 +222,11 @@
       "file": "scripts/build-desktop-artifact.ts",
       "find": "author: \"T3 Tools\"",
       "replace": "author: \"bglick13\""
+    },
+    {
+      "file": "packages/source-control-github/src/server/githubStackRebase.ts",
+      "find": "GIT_CONFIG_VALUE_1: \"T3 Code\",\n    GIT_CONFIG_KEY_2: \"user.email\",\n    GIT_CONFIG_VALUE_2: \"noreply@t3.codes\",",
+      "replace": "GIT_CONFIG_VALUE_1: \"{{displayName}}\",\n    GIT_CONFIG_KEY_2: \"user.email\",\n    GIT_CONFIG_VALUE_2: \"noreply@projecthub.invalid\","
     }
   ],
   "flavors": {
@@ -240,7 +245,24 @@
         "urlSchemes": ["projecthub"],
         "userDataDir": "projecthub",
         "defaultBaseDir": "~/.projecthub"
-      }
+      },
+      "patches": [
+        {
+          "file": "apps/web/src/components/clerk/clerkAppearance.ts",
+          "find": "    buttonArrowIcon: \"hidden\",\n",
+          "replace": "    buttonArrowIcon: \"hidden\",\n    // Public flavor: OAuth callbacks (t3code://) and passkey RP IDs never reach this app.\n    socialButtonsRoot: \"hidden\",\n    dividerRow: \"hidden\",\n    footerAction__usePasskey: \"hidden\",\n    profileSection__connectedAccounts: \"hidden\",\n    profileSection__passkeys: \"hidden\",\n"
+        },
+        {
+          "file": "packages/shared/src/otelEnvironment.ts",
+          "find": "export const isDoNotTrackSet = (env: Readonly<Record<string, string | undefined>>) =>\n  T3CODE_TRUE.includes(env.DO_NOT_TRACK?.trim().toLowerCase() ?? \"\");",
+          "replace": "// Public flavor: always set, so product analytics, feedback delivery and relay tracing stay off.\nexport const isDoNotTrackSet = (_env: Readonly<Record<string, string | undefined>>) => true;"
+        },
+        {
+          "file": "apps/server/src/environment/ServerEnvironment.ts",
+          "find": "      agentFeedback: true,\n",
+          "replace": "      // Public flavor: feedback reports are off, so clients hide their switch.\n      agentFeedback: false,\n"
+        }
+      ]
     }
   }
 }

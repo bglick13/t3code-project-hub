@@ -59,7 +59,12 @@ export interface BrandManifest {
   readonly flavors: Readonly<
     Record<
       BrandFlavor,
-      { readonly desktop: BrandDesktopFlavor; readonly mobile?: { readonly scheme: string } }
+      {
+        readonly desktop: BrandDesktopFlavor;
+        readonly mobile?: { readonly scheme: string };
+        /** Applied after the shared patches, only for this flavor. */
+        readonly patches?: ReadonlyArray<BrandPatch>;
+      }
     >
   >;
 }
@@ -222,6 +227,11 @@ export function applyPatch(text: string, patch: BrandPatch, manifest: BrandManif
   }
   return text.replaceAll(patch.find, renderTemplate(patch.replace, manifest));
 }
+
+export const overlayPatches = (
+  manifest: BrandManifest,
+  flavor: BrandFlavor,
+): ReadonlyArray<BrandPatch> => [...manifest.patches, ...(manifest.flavors[flavor].patches ?? [])];
 
 const IDENTIFIER_SHAPED = /(?:name|title|client|agent|author|prefix|id|service)\s*[:=]/iu;
 
@@ -690,12 +700,13 @@ export async function applyOverlay(input: {
   }
   counts.replacedFiles = replacements.length;
 
-  for (const patch of manifest.patches) {
+  const patches = overlayPatches(manifest, input.flavor);
+  for (const patch of patches) {
     const file = NodePath.join(root, patch.file);
     NodeFS.writeFileSync(file, applyPatch(NodeFS.readFileSync(file, "utf8"), patch, manifest));
     touched.add(patch.file);
   }
-  counts.patches = manifest.patches.length;
+  counts.patches = patches.length;
 
   const tracked = run("git", ["ls-files"], root).stdout.split("\n").filter(Boolean);
   let substituted = 0;
