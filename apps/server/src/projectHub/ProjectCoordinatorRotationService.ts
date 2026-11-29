@@ -1,6 +1,7 @@
 import {
   CommandId,
   MessageId,
+  type OrchestrationV2Actor,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
   type ProjectBoardTask,
@@ -39,6 +40,20 @@ const ROTATION_PROMPT_TAG = "<project_coordinator_session_rotation>";
 const INBOX_BATCH_PROMPT_TAG = "<project_inbox_batch>";
 const ROTATION_COMMAND_ID_PREFIX = "project-hub-rotation:";
 const ROTATION_MESSAGE_ID_PREFIX = "project-hub-rotation-msg:";
+const SYNTHETIC_PROMPT_TAGS = [
+  ROTATION_PROMPT_TAG,
+  INBOX_BATCH_PROMPT_TAG,
+  "<project_board_comment>",
+  "<project_peer_notice>",
+] as const;
+const SYNTHETIC_MESSAGE_ID_PREFIXES = [
+  ROTATION_MESSAGE_ID_PREFIX,
+  "message:project-hub:inbox:",
+  "project-hub:worker-comment-msg:",
+  "project-hub:peer-msg:",
+] as const;
+const AUTOMATED_PROMPT_PREFIX_PATTERN =
+  /^(?:\[T3 Code:[^\]]*\]|Delegated task(?:s)?\b[^\n]*(?:finished|completed|failed|settled|cancelled|interrupted))/i;
 const ACTIVE_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "queued",
   "preparing",
@@ -56,6 +71,7 @@ const MAX_DIRECTIVE_ITEM_CHARS = 220;
 const MAX_DECISION_ITEM_CHARS = 260;
 const MAX_FOLLOWUP_ITEM_CHARS = 220;
 const MAX_CONVERSATION_SUMMARY_CHARS = 2_400;
+const MAX_OPEN_USER_REQUESTS_CHARS = 2_400;
 
 const BULLET_PREFIX_PATTERN = /^(?:[-•]|\*(?!\*)|\d+[.)])\s+/;
 const DECISION_HEADING_PATTERN =
@@ -80,6 +96,7 @@ export interface CoordinatorConversationTurn {
   readonly role: "user" | "assistant";
   readonly text: string;
   readonly createdAt?: string | null;
+  readonly createdBy?: OrchestrationV2Actor;
 }
 
 export interface CoordinatorSessionStats {
@@ -127,12 +144,102 @@ const isRotationBootRun = (
 };
 
 const isSyntheticCoordinatorPrompt = (text: string, messageId?: string): boolean => {
-  if (messageId !== undefined && messageId.startsWith(ROTATION_MESSAGE_ID_PREFIX)) {
+  if (
+    messageId !== undefined &&
+    SYNTHETIC_MESSAGE_ID_PREFIXES.some((prefix) => messageId.startsWith(prefix))
+  ) {
     return true;
   }
   const trimmed = text.trimStart();
-  return trimmed.startsWith(ROTATION_PROMPT_TAG) || trimmed.startsWith(INBOX_BATCH_PROMPT_TAG);
+  return (
+    SYNTHETIC_PROMPT_TAGS.some((tag) => trimmed.startsWith(tag)) ||
+    AUTOMATED_PROMPT_PREFIX_PATTERN.test(trimmed)
+  );
 };
+
+const isGenuineHumanUserMessage = (input: {
+  readonly createdBy?: OrchestrationV2Actor | undefined;
+  readonly text: string;
+  readonly messageId?: string | undefined;
+  readonly delegatedCompletion?: unknown;
+  readonly notification?: unknown;
+  readonly scheduledTaskId?: unknown;
+  readonly senderThreadId?: unknown;
+  readonly linkedSender?: unknown;
+  readonly idleCompaction?: unknown;
+  readonly workflowScript?: boolean | undefined;
+}): boolean => {
+  if (input.createdBy !== "user") return false;
+  if (
+    input.delegatedCompletion !== undefined ||
+    input.notification !== undefined ||
+    input.scheduledTaskId !== undefined ||
+    input.senderThreadId !== undefined ||
+    input.linkedSender !== undefined ||
+    input.idleCompaction !== undefined ||
+    input.workflowScript === true
+  ) {
+    return false;
+  }
+  return !isSyntheticCoordinatorPrompt(input.text, input.messageId);
+};
+
+export function extractOpenUserRequestsSection(
+  memoryMarkdown: string | null | undefined,
+): string | null {
+  if (memoryMarkdown == null || memoryMarkdown.trim().length === 0) return null;
+  const lines = memoryMarkdown.split(/\r?\n/);
+  let inFence = false;
+  let fenceChar: "`" | "~" | null = null;
+  let sectionLevel: number | null = null;
+  const collected: Array<string> = [];
+
+  for (const line of lines) {
+    const trimmed = line.trimStart();
+    const fenceMatch = /^(`{3,}|~{3,})/.exec(trimmed);
+    if (fenceMatch !== null) {
+      const char = fenceMatch[1]![0] as "`" | "~";
+      if (!inFence) {
+        inFence = true;
+        fenceChar = char;
+      } else if (fenceChar === char) {
+        inFence = false;
+        fenceChar = null;
+      }
+      if (sectionLevel !== null) {
+        collected.push(line);
+      }
+      continue;
+    }
+
+    if (!inFence) {
+      const headingMatch = /^(#{1,6})\s+(.+?)\s*#*$/.exec(trimmed);
+      if (headingMatch !== null) {
+        const level = headingMatch[1]!.length;
+        const headingText = headingMatch[2]!.trim();
+        if (sectionLevel === null) {
+          if (/^open\s+user\s+requests$/i.test(headingText)) {
+            sectionLevel = level;
+          }
+          continue;
+        }
+        if (level <= sectionLevel) {
+          break;
+        }
+      }
+    }
+
+    if (sectionLevel !== null) {
+      collected.push(line);
+    }
+  }
+
+  if (sectionLevel === null) return null;
+  const body = collected.join("\n").trim();
+  if (body.length === 0) return null;
+  if (body.length <= MAX_OPEN_USER_REQUESTS_CHARS) return body;
+  return `${body.slice(0, MAX_OPEN_USER_REQUESTS_CHARS - 14).trimEnd()}\n...[truncated]`;
+}
 
 const extractOutgoingConversationTurns = (
   projection: OrchestrationV2ThreadProjection,
@@ -158,11 +265,27 @@ const extractOutgoingConversationTurns = (
         : item.text;
     const trimmed = resolvedText.trim();
     if (trimmed.length === 0) continue;
-    if (item.type === "user_message" && isSyntheticCoordinatorPrompt(trimmed, item.messageId)) {
-      continue;
-    }
 
     seenMessageIds.add(item.messageId);
+    if (item.type === "user_message") {
+      if (
+        !isGenuineHumanUserMessage({
+          createdBy: linkedMessage?.createdBy ?? item.createdBy,
+          text: trimmed,
+          messageId: item.messageId,
+          delegatedCompletion: linkedMessage?.delegatedCompletion,
+          notification: linkedMessage?.notification,
+          scheduledTaskId: linkedMessage?.scheduledTaskId ?? item.scheduledTaskId,
+          senderThreadId: linkedMessage?.senderThreadId ?? item.senderThreadId,
+          linkedSender: linkedMessage?.linkedSender ?? item.linkedSender,
+          idleCompaction: linkedMessage?.idleCompaction ?? item.idleCompaction,
+          workflowScript: linkedMessage?.workflowScript ?? item.workflowScript,
+        })
+      ) {
+        continue;
+      }
+    }
+
     orderedFromTurnItems.push({
       ordinal: item.ordinal,
       turn: {
@@ -172,6 +295,7 @@ const extractOutgoingConversationTurns = (
           linkedMessage?.createdAt !== undefined
             ? DateTime.formatIso(linkedMessage.createdAt)
             : null,
+        ...(item.type === "user_message" ? { createdBy: "user" as const } : {}),
       },
     });
   }
@@ -190,16 +314,49 @@ const extractOutgoingConversationTurns = (
 
     const trimmed = message.text.trim();
     if (trimmed.length === 0) continue;
-    if (message.role === "user" && isSyntheticCoordinatorPrompt(trimmed, message.id)) continue;
+    if (
+      message.role === "user" &&
+      !isGenuineHumanUserMessage({
+        createdBy: message.createdBy,
+        text: trimmed,
+        messageId: message.id,
+        delegatedCompletion: message.delegatedCompletion,
+        notification: message.notification,
+        scheduledTaskId: message.scheduledTaskId,
+        senderThreadId: message.senderThreadId,
+        linkedSender: message.linkedSender,
+        idleCompaction: message.idleCompaction,
+        workflowScript: message.workflowScript,
+      })
+    ) {
+      continue;
+    }
 
     collected.push({
       role: message.role,
       text: trimmed.slice(0, MAX_RAW_MESSAGE_CHARS),
       createdAt: message.createdAt !== undefined ? DateTime.formatIso(message.createdAt) : null,
+      ...(message.role === "user" ? { createdBy: "user" as const } : {}),
     });
   }
 
-  return collected.slice(-MAX_EXTRACTED_MESSAGES);
+  if (collected.length <= MAX_EXTRACTED_MESSAGES) {
+    return collected;
+  }
+  const tailStart = collected.length - MAX_EXTRACTED_MESSAGES;
+  const tail = collected.slice(tailStart);
+  const tailUserCount = tail.filter((turn) => turn.role === "user").length;
+  if (tailUserCount >= MAX_USER_DIRECTIVES) {
+    return tail;
+  }
+  const earlierUsers = collected
+    .slice(0, tailStart)
+    .filter((turn) => turn.role === "user")
+    .slice(-(MAX_USER_DIRECTIVES - tailUserCount));
+  if (earlierUsers.length === 0) {
+    return tail;
+  }
+  return [...earlierUsers, ...tail.slice(earlierUsers.length)];
 };
 
 export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
@@ -610,6 +767,24 @@ function collectNewestUnique(
   return collected;
 }
 
+function isHumanConversationTurn(turn: CoordinatorConversationTurn): boolean {
+  if (turn.role !== "user") return false;
+  if (turn.createdBy !== undefined && turn.createdBy !== "user") return false;
+  return !isSyntheticCoordinatorPrompt(turn.text);
+}
+
+function collectHumanUserDirectives(
+  recentMessages: ReadonlyArray<CoordinatorConversationTurn>,
+): ReadonlyArray<string> {
+  const userCandidates: Array<string> = [];
+  for (const turn of recentMessages) {
+    if (isHumanConversationTurn(turn)) {
+      userCandidates.push(turn.text);
+    }
+  }
+  return collectNewestUnique(userCandidates, MAX_DIRECTIVE_ITEM_CHARS, MAX_USER_DIRECTIVES);
+}
+
 function formatOutgoingConversationSummary(
   recentMessages: ReadonlyArray<CoordinatorConversationTurn>,
 ): ReadonlyArray<string> {
@@ -621,6 +796,9 @@ function formatOutgoingConversationSummary(
 
   for (const turn of recentMessages) {
     if (turn.role === "user") {
+      if (!isHumanConversationTurn(turn)) {
+        continue;
+      }
       userCandidates.push(turn.text);
     } else {
       const explicitDecisionLines = extractConversationSectionItems(
@@ -769,16 +947,42 @@ function formatHandoffPrompt(input: {
   readonly claimedCount: number;
   readonly blockedCount: number;
   readonly pendingInboxCount: number;
+  readonly pinnedOpenUserRequests?: string | null;
+  readonly recentHumanDirectives?: ReadonlyArray<string>;
 }): string {
   const inboxNote =
     input.pendingInboxCount > 0
       ? `${input.pendingInboxCount} pending inbox event${input.pendingInboxCount === 1 ? "" : "s"} remain queued and will be delivered into this fresh session next.`
       : "No pending inbox events are queued right now; acknowledge briefly and remain idle until the next event.";
+  const pinnedSection = input.pinnedOpenUserRequests?.trim() ?? "";
+  const humanDirectives = input.recentHumanDirectives ?? [];
+  const openUserRequestsLines: Array<string> = [];
+  if (pinnedSection.length > 0) {
+    openUserRequestsLines.push("", "## Open User Requests", pinnedSection);
+    const normalizedPinned = pinnedSection.toLowerCase();
+    const unsavedDirectives = humanDirectives.filter(
+      (directive) => !normalizedPinned.includes(directive.toLowerCase()),
+    );
+    if (unsavedDirectives.length > 0) {
+      openUserRequestsLines.push(
+        "",
+        "### Recent Human Directives (not yet recorded in MEMORY.md)",
+        ...unsavedDirectives.map((directive) => `- ${directive}`),
+      );
+    }
+  } else if (humanDirectives.length > 0) {
+    openUserRequestsLines.push(
+      "",
+      "## Open User Requests",
+      ...humanDirectives.map((directive) => `- ${directive}`),
+    );
+  }
   return [
     ROTATION_PROMPT_TAG,
     `Your Coordinator session has rotated to a fresh context boundary (rotation #${input.rotationNumber}, trigger: ${input.trigger}, reason: ${input.reason}).`,
     `Pre-rotation checkpoint saved to \`${input.checkpointRelPath}\`.`,
     `Re-anchor from \`<t3_project_context>\`, \`MEMORY.md\`, and the active Project Board (${input.readyCount} ready, ${input.claimedCount} claimed, ${input.blockedCount} blocked).`,
+    ...openUserRequestsLines,
     inboxNote,
     "</project_coordinator_session_rotation>",
   ].join("\n");
@@ -904,10 +1108,17 @@ const make = Effect.gen(function* () {
       inboxService.listRecent(input.projectId, 12),
       inboxService.countPending(input.projectId),
     ]);
+    const memoryIndexFile = yield* memoryService.read(input.projectId, "MEMORY.md").pipe(
+      Effect.catchTags({
+        ProjectHubNotFoundError: () => Effect.succeed(null),
+      }),
+    );
 
     const readyTasks = tasks.filter((task) => task.status === "ready");
     const claimedTasks = tasks.filter((task) => task.status === "claimed");
     const blockedTasks = tasks.filter((task) => task.status === "blocked");
+    const pinnedOpenUserRequests = extractOpenUserRequestsSection(memoryIndexFile?.content);
+    const recentHumanDirectives = collectHumanUserDirectives(input.stats.recentMessages ?? []);
 
     const dateStamp = input.timestampIso.slice(0, 10);
     const checkpointRelPath = `episodic/${dateStamp}.md`;
@@ -933,6 +1144,8 @@ const make = Effect.gen(function* () {
       claimedCount: claimedTasks.length,
       blockedCount: blockedTasks.length,
       pendingInboxCount,
+      pinnedOpenUserRequests,
+      recentHumanDirectives,
     });
 
     return { checkpointRelPath, checkpointText, handoffPrompt };

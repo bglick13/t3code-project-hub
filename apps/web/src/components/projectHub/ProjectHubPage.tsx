@@ -12,11 +12,14 @@ import {
   ArrowLeftIcon,
   BookOpenIcon,
   BotIcon,
+  CheckIcon,
+  ChevronDownIcon,
   KanbanIcon,
   LayersIcon,
   Maximize2Icon,
   OrbitIcon,
   PlusIcon,
+  ServerIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
@@ -25,18 +28,25 @@ import { useState } from "react";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
+import {
+  resolveProjectHubEnvironmentOptions,
+  type ProjectHubEnvironmentOption,
+} from "../../sidebarProjectGrouping";
 import {
   useProject,
   useQuietThreadShell,
   useServerConfigs,
   useThreadShellsForProjectRefs,
 } from "../../state/entities";
+import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
+import { Menu, MenuItem, MenuItemLabel, MenuPopup, MenuTrigger } from "../ui/menu";
 import { ScrollArea } from "../ui/scroll-area";
 import { SidebarInset } from "../ui/sidebar";
 import { Spinner } from "../ui/spinner";
@@ -63,6 +73,8 @@ import {
 } from "./projectHubAutomationLogic";
 import {
   PROJECT_HUB_TABS,
+  projectHubSummariesAcrossAtom,
+  projectHubSummaryKey,
   projectHubTabFocusRequestAtom,
   type ProjectHubTab,
   type ProjectHubTabFocusRequest,
@@ -267,6 +279,71 @@ function InspectedWorkerHeader({
   );
 }
 
+function ProjectHubEnvironmentSwitcher({
+  currentEnvironmentId,
+  currentProjectId,
+  options,
+  onSelect,
+}: {
+  readonly currentEnvironmentId: EnvironmentId;
+  readonly currentProjectId: ProjectId;
+  readonly options: ReadonlyArray<ProjectHubEnvironmentOption>;
+  readonly onSelect: (option: ProjectHubEnvironmentOption) => void;
+}) {
+  const gt = useGT();
+  if (options.length <= 1) return null;
+  const activeOption =
+    options.find(
+      (option) =>
+        option.environmentId === currentEnvironmentId && option.projectId === currentProjectId,
+    ) ??
+    options.find((option) => option.environmentId === currentEnvironmentId) ??
+    options[0]!;
+
+  return (
+    <Menu>
+      <MenuTrigger
+        aria-label={gt("Switch Project Hub environment ({environment})", {
+          environment: activeOption.environmentLabel,
+        })}
+        render={<Button size="xs" variant="outline" />}
+      >
+        <ServerIcon aria-hidden="true" />
+        <span className="max-w-32 truncate">{activeOption.environmentLabel}</span>
+        <ChevronDownIcon aria-hidden="true" />
+      </MenuTrigger>
+      <MenuPopup align="start">
+        {options.map((option) => {
+          const isCurrent =
+            option.environmentId === currentEnvironmentId && option.projectId === currentProjectId;
+          return (
+            <MenuItem
+              key={`${option.environmentId}:${option.projectId}`}
+              onClick={() => {
+                if (!isCurrent) onSelect(option);
+              }}
+            >
+              <CheckIcon aria-hidden="true" className={isCurrent ? "opacity-100" : "opacity-0"} />
+              <MenuItemLabel>{option.environmentLabel}</MenuItemLabel>
+              <span className="ms-auto flex shrink-0 items-center ps-2">
+                {option.hubEnabled ? (
+                  <Badge variant="success" size="sm">
+                    <T context="Project Hub environment status">Enabled</T>
+                  </Badge>
+                ) : (
+                  <Badge variant="outline" size="sm">
+                    <T context="Project Hub environment status">Not enabled</T>
+                  </Badge>
+                )}
+              </span>
+            </MenuItem>
+          );
+        })}
+      </MenuPopup>
+    </Menu>
+  );
+}
+
 function ProjectHubSplitWorkspace({
   environmentId,
   projectId,
@@ -276,6 +353,8 @@ function ProjectHubSplitWorkspace({
   requestedTab,
   navigationKey,
   focusRequest,
+  environmentOptions,
+  onSelectEnvironment,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
@@ -285,6 +364,8 @@ function ProjectHubSplitWorkspace({
   readonly requestedTab?: ProjectHubTab | undefined;
   readonly navigationKey: string;
   readonly focusRequest: ProjectHubTabFocusRequest | null;
+  readonly environmentOptions: ReadonlyArray<ProjectHubEnvironmentOption>;
+  readonly onSelectEnvironment: (option: ProjectHubEnvironmentOption) => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -460,6 +541,13 @@ function ProjectHubSplitWorkspace({
               </h1>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
+
+          <ProjectHubEnvironmentSwitcher
+            currentEnvironmentId={environmentId}
+            currentProjectId={projectId}
+            options={environmentOptions}
+            onSelect={onSelectEnvironment}
+          />
 
           <div className="flex shrink-0 items-center gap-1">
             <Button
@@ -664,6 +752,7 @@ function ProjectHubSplitWorkspace({
 
 export function ProjectHubPage() {
   const gt = useGT();
+  const navigate = useNavigate();
   const params = useParams({ from: "/_chat/project-hub/$environmentId/$projectId" });
   const search = useSearch({ from: "/_chat/project-hub/$environmentId/$projectId" });
   const navigationKey = useLocation({
@@ -680,9 +769,19 @@ export function ProjectHubPage() {
       : null;
   const project = useProject({ environmentId, projectId });
   const projectName = project?.title ?? projectId;
-  const serverConfig = useServerConfigs().get(environmentId);
+  const serverConfigs = useServerConfigs();
+  const serverConfig = serverConfigs.get(environmentId);
   const serverConfigUnsupported =
     serverConfig !== undefined && serverConfig.environment?.capabilities?.projectHub !== true;
+  const projectGroups = useSidebarProjectGroups();
+  const environments = useEnvironmentIdentities();
+  const connectedEnvironmentIds = useConnectedEnvironmentIds();
+  const projectHubEnvironmentIds = connectedEnvironmentIds.filter(
+    (candidateId) => serverConfigs.get(candidateId)?.environment?.capabilities?.projectHub === true,
+  );
+  const projectHubSummaries = useAtomValue(
+    projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
+  );
 
   const live = useEnvironmentQuery(
     serverConfigUnsupported
@@ -697,6 +796,46 @@ export function ProjectHubPage() {
   const snapshot = live.data?.status === "supported" ? live.data.snapshot : null;
   const isEnabled = snapshot?.config !== null && snapshot?.config.enabled === true;
 
+  const currentGroup =
+    projectGroups.find(
+      (group) =>
+        (group.environmentId === environmentId && group.id === projectId) ||
+        group.memberProjectRefs.some(
+          (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
+        ),
+    ) ?? null;
+  const environmentLabelById = new Map(
+    environments.map((environment) => [environment.environmentId, environment.label] as const),
+  );
+  const environmentOptions = resolveProjectHubEnvironmentOptions({
+    group: currentGroup,
+    currentEnvironmentId: environmentId,
+    currentProjectId: projectId,
+    hasProjectHubCapability: (candidateId) =>
+      serverConfigs.get(candidateId)?.environment?.capabilities?.projectHub === true,
+    hasEnabledProjectHub: (ref) => {
+      if (ref.environmentId === environmentId && ref.projectId === projectId && snapshot !== null) {
+        return isEnabled;
+      }
+      return (
+        projectHubSummaries.get(projectHubSummaryKey(ref.environmentId, ref.projectId))?.enabled ===
+        true
+      );
+    },
+    resolveEnvironmentLabel: (candidateId) => environmentLabelById.get(candidateId) ?? null,
+  });
+
+  const handleSelectEnvironment = (option: ProjectHubEnvironmentOption) => {
+    void navigate({
+      to: "/project-hub/$environmentId/$projectId",
+      params: {
+        environmentId: option.environmentId,
+        projectId: option.projectId,
+      },
+      ...(search.tab !== undefined ? { search: { tab: search.tab } } : {}),
+    });
+  };
+
   if (isEnabled && snapshot) {
     return (
       <SidebarInset className="h-dvh min-h-0 overflow-hidden overscroll-y-none">
@@ -710,6 +849,8 @@ export function ProjectHubPage() {
           requestedTab={search.tab}
           navigationKey={navigationKey}
           focusRequest={matchingFocusRequest}
+          environmentOptions={environmentOptions}
+          onSelectEnvironment={handleSelectEnvironment}
         />
       </SidebarInset>
     );
@@ -733,6 +874,12 @@ export function ProjectHubPage() {
               </h1>
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
+          <ProjectHubEnvironmentSwitcher
+            currentEnvironmentId={environmentId}
+            currentProjectId={projectId}
+            options={environmentOptions}
+            onSelect={handleSelectEnvironment}
+          />
         </WorkspacePageHeader>
 
         {projectHubUnsupported ? (

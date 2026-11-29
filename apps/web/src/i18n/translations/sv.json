@@ -13728,5 +13728,8 @@
   "8e3b26d205dccfef": "från {source}",
   "f5599ce6a21cf157": "Tillåt projektöverskridande meddelanden",
   "808bb8e79e3049b3": "Låt koordinatorer från andra projekt publicera uppdateringar och väcka detta projekts koordinator.",
-  "a135af0f1efda8de": "Projektöverskridande"
+  "a135af0f1efda8de": "Projektöverskridande",
+  "77173c8dde70b639": "Byt Project Hub-miljö ({environment})",
+  "49da2792f2b53c7f": "Aktiverad",
+  "9d4a7760af6b1cc1": "Inte aktiverad"
 }

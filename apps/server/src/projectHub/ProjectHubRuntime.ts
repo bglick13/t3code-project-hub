@@ -97,6 +97,9 @@ const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
 const DREAM_IDLE_SWEEP_INTERVAL = Duration.minutes(1);
+const HUMAN_COORDINATOR_MENTION_PRIORITY = 2;
+const HUMAN_BOARD_COMMENT_PRIORITY = 4;
+const WORKER_COORDINATOR_MENTION_PRIORITY = 35;
 
 const COORDINATOR_BATCH_COMMAND_PREFIX = "command:project-hub:inbox:";
 const COORDINATOR_BATCH_MESSAGE_PREFIX = "message:project-hub:inbox:";
@@ -876,17 +879,54 @@ function formatWorkerPeerNotice(input: {
   ].join("\n");
 }
 
+function isHumanPriorityInboxEvent(event: ProjectInboxEvent): boolean {
+  if (event.sourceType === "user" || event.kind === "manual_wake") {
+    return true;
+  }
+  if (
+    (event.kind === "board_mention" || event.kind === "board_comment") &&
+    event.payload !== null &&
+    typeof event.payload === "object" &&
+    !Array.isArray(event.payload) &&
+    (event.payload as { readonly authorKind?: unknown }).authorKind === "user"
+  ) {
+    return true;
+  }
+  return false;
+}
+
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   readonly prompt: string;
   readonly includedEventIds: ReadonlyArray<string>;
   readonly omittedEventIds: ReadonlyArray<string>;
 } {
+  const humanEvents: Array<ProjectInboxEvent> = [];
+  const backgroundEvents: Array<ProjectInboxEvent> = [];
+  for (const event of events) {
+    if (isHumanPriorityInboxEvent(event)) {
+      humanEvents.push(event);
+    } else {
+      backgroundEvents.push(event);
+    }
+  }
+  const orderedEvents =
+    humanEvents.length > 0 && backgroundEvents.length > 0
+      ? [...humanEvents, ...backgroundEvents]
+      : events;
+
   const headerLines = [
     "<project_inbox_batch>",
-    `You have ${events.length} coalesced project event${events.length === 1 ? "" : "s"} to process:`,
+    `You have ${orderedEvents.length} coalesced project event${orderedEvents.length === 1 ? "" : "s"} to process:`,
+    ...(humanEvents.length > 0 && backgroundEvents.length > 0
+      ? [
+          "Priority: handle direct human messages and `@coordinator` user posts listed first before background updates.",
+        ]
+      : []),
     "",
   ];
-  const hasCrossProjectMessage = events.some((event) => event.kind === "cross_project_message");
+  const hasCrossProjectMessage = orderedEvents.some(
+    (event) => event.kind === "cross_project_message",
+  );
   const footerLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
@@ -910,8 +950,8 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   const omittedEventIds: Array<string> = [];
   let usedChars = 0;
 
-  for (let i = 0; i < events.length; i += 1) {
-    const event = events[i]!;
+  for (let i = 0; i < orderedEvents.length; i += 1) {
+    const event = orderedEvents[i]!;
     const line =
       event.kind === "cross_project_message"
         ? formatCrossProjectEventLine(event, maxBodyChars)
@@ -943,12 +983,12 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
           : `${line.slice(0, maxBodyChars - 14)}...[truncated]`;
       eventLines.push(clipped);
       includedEventIds.push(event.id);
-      for (let j = i + 1; j < events.length; j += 1) {
-        omittedEventIds.push(events[j]!.id);
+      for (let j = i + 1; j < orderedEvents.length; j += 1) {
+        omittedEventIds.push(orderedEvents[j]!.id);
       }
     } else {
-      for (let j = i; j < events.length; j += 1) {
-        omittedEventIds.push(events[j]!.id);
+      for (let j = i; j < orderedEvents.length; j += 1) {
+        omittedEventIds.push(orderedEvents[j]!.id);
       }
     }
     break;
@@ -1712,7 +1752,9 @@ const make = Effect.gen(function* () {
     };
     readonly peerDeliveryContext?: ProjectBoardService.ProjectBoardPostPeerDeliveryContext;
   }) => {
-    const priority = input.mentionsCoordinator ? 10 : 15;
+    const priority = input.mentionsCoordinator
+      ? HUMAN_COORDINATOR_MENTION_PRIORITY
+      : HUMAN_BOARD_COMMENT_PRIORITY;
     const dispatchModeLimit: DispatchModeLimit | undefined =
       input.peerDeliveryContext?.callerLimits != null
         ? {
@@ -1737,6 +1779,7 @@ const make = Effect.gen(function* () {
         taskSeq: input.task?.seq ?? null,
         taskTitle: input.task?.title ?? null,
         taskStatus: input.task?.status ?? null,
+        authorKind: input.post.authorKind,
         authorLabel: input.post.authorLabel,
         kind: input.post.kind,
         body: input.post.body.slice(0, 800),
@@ -2356,7 +2399,10 @@ const make = Effect.gen(function* () {
       readonly enforceCallerLimits?: boolean | undefined;
     },
   ) {
-    const priority = post.authorKind === "user" ? 10 : 35;
+    const priority =
+      post.authorKind === "user"
+        ? HUMAN_COORDINATOR_MENTION_PRIORITY
+        : WORKER_COORDINATOR_MENTION_PRIORITY;
     const dispatchModeLimit: DispatchModeLimit | undefined =
       callerAuth?.callerLimits != null
         ? {
@@ -2378,6 +2424,7 @@ const make = Effect.gen(function* () {
           postId: post.id,
           channelId: post.channelId,
           taskId: post.taskId,
+          authorKind: post.authorKind,
           authorLabel: post.authorLabel,
           body: post.body.slice(0, 800),
           ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
@@ -3264,7 +3311,11 @@ const make = Effect.gen(function* () {
           transfer.type === "subagent_result" &&
           transfer.sourceThreadId === input.shell.id &&
           transfer.targetThreadId === input.coordinatorThreadId &&
-          transfer.sourcePoint.runId === input.run.id,
+          (transfer.sourcePoint.runId === input.run.id ||
+            (input.shell.forkedFrom?.type === "node" &&
+              delegatedTaskId === input.shell.forkedFrom.nodeId &&
+              transfer.sourcePoint.runId === undefined &&
+              input.run.ordinal === 1)),
       ) ?? false;
     if (hasResultTransfer) {
       return true;
@@ -3281,10 +3332,14 @@ const make = Effect.gen(function* () {
     }
     // Still open: suppress only when this exact run is the final result run that
     // Orchestrator V2's finalizeAppOwnedSubagent is about to deliver natively.
+    const rawRuns = child.runs ?? [];
+    const syncedRuns = rawRuns.some((candidate) => candidate.id === input.run.id)
+      ? rawRuns.map((candidate) => (candidate.id === input.run.id ? input.run : candidate))
+      : [...rawRuns, input.run];
     const candidateRuns =
       input.run.delegatedTaskId === task.id
-        ? (child.runs ?? []).filter((candidate) => candidate.delegatedTaskId === task.id)
-        : (child.runs ?? []);
+        ? syncedRuns.filter((candidate) => candidate.delegatedTaskId === task.id)
+        : syncedRuns;
     const progress = delegatedTaskProgress(
       {
         runs: candidateRuns,
@@ -4114,9 +4169,9 @@ const make = Effect.gen(function* () {
               if (isPeerOnlyRun) {
                 return;
               }
-              // Skip only the delegated run whose completion Orchestrator V2 delivers natively.
+              // Skip delegated runs (completed or failed) whose result Orchestrator V2 delivers
+              // natively to the Coordinator so direct children never cause duplicate inbox wakes.
               if (
-                status === "completed" &&
                 config.coordinatorThreadId !== null &&
                 (yield* isNativelyDeliveredDelegatedCompletion({
                   projectionStore,

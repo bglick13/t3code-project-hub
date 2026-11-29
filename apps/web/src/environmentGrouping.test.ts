@@ -8,6 +8,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   buildSidebarProjectSnapshots,
+  resolveProjectHubEnvironmentOptions,
   resolveSidebarProjectHubTarget,
   resolveSidebarProjectScopeKey,
   getSidebarProjectSettingsKey,
@@ -469,5 +470,142 @@ describe("environment grouping", () => {
         hasProjectHubCapability: (environmentId) => environmentId === remoteEnvironmentId,
       }),
     ).toBeNull();
+  });
+
+  it("prefers an already-enabled Project Hub over an uninitialized local copy while honoring an enabled preferredProjectRef", () => {
+    const localProject = makeProject({
+      id: ProjectId.make("project-local"),
+      environmentId: primaryEnvironmentId,
+      workspaceRoot: "/local/shared-repo",
+      repositoryIdentity,
+    });
+    const remoteProject = makeProject({
+      id: ProjectId.make("project-remote"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo",
+      repositoryIdentity,
+    });
+    const [group] = buildSidebarProjectSnapshots({
+      projects: [localProject, remoteProject],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: (environmentId) =>
+        environmentId === remoteEnvironmentId ? "Devbox" : "MacBook",
+    });
+
+    // Local is uninitialized and remote has an enabled Hub -> route to remote even if preferredProjectRef is local.
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: group!,
+        preferredProjectRef: {
+          environmentId: primaryEnvironmentId,
+          projectId: localProject.id,
+        },
+        hasProjectHubCapability: () => true,
+        hasEnabledProjectHub: (ref) =>
+          ref.environmentId === remoteEnvironmentId && ref.projectId === remoteProject.id,
+      }),
+    ).toEqual({
+      environmentId: remoteEnvironmentId,
+      projectId: remoteProject.id,
+    });
+
+    // Both environments have enabled Hubs -> honor explicit preferredProjectRef (local).
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: group!,
+        preferredProjectRef: {
+          environmentId: primaryEnvironmentId,
+          projectId: localProject.id,
+        },
+        hasProjectHubCapability: () => true,
+        hasEnabledProjectHub: () => true,
+      }),
+    ).toEqual({
+      environmentId: primaryEnvironmentId,
+      projectId: localProject.id,
+    });
+
+    // Neither environment has an enabled Hub yet -> honor explicit preferredProjectRef (local).
+    expect(
+      resolveSidebarProjectHubTarget({
+        group: group!,
+        preferredProjectRef: {
+          environmentId: primaryEnvironmentId,
+          projectId: localProject.id,
+        },
+        hasProjectHubCapability: () => true,
+        hasEnabledProjectHub: () => false,
+      }),
+    ).toEqual({
+      environmentId: primaryEnvironmentId,
+      projectId: localProject.id,
+    });
+  });
+
+  it("builds multi-environment Project Hub switcher options only when multiple hub-capable environments exist", () => {
+    const localProject = makeProject({
+      id: ProjectId.make("project-local"),
+      environmentId: primaryEnvironmentId,
+      workspaceRoot: "/local/shared-repo",
+      repositoryIdentity,
+    });
+    const remoteRoot = makeProject({
+      id: ProjectId.make("project-remote-root"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo",
+      repositoryIdentity: { ...repositoryIdentity, rootPath: "/remote/shared-repo" },
+    });
+    const remoteSub = makeProject({
+      id: ProjectId.make("project-remote-sub"),
+      environmentId: remoteEnvironmentId,
+      workspaceRoot: "/remote/shared-repo/apps/web",
+      repositoryIdentity: { ...repositoryIdentity, rootPath: "/remote/shared-repo" },
+    });
+    const [group] = buildSidebarProjectSnapshots({
+      projects: [localProject, remoteSub, remoteRoot],
+      settings: defaultGroupingSettings,
+      primaryEnvironmentId,
+      resolveEnvironmentLabel: (environmentId) =>
+        environmentId === remoteEnvironmentId ? "Devbox" : "MacBook",
+    });
+
+    // Only one environment supports Project Hub -> switcher stays hidden (empty).
+    expect(
+      resolveProjectHubEnvironmentOptions({
+        group: group!,
+        currentEnvironmentId: primaryEnvironmentId,
+        currentProjectId: localProject.id,
+        hasProjectHubCapability: (envId) => envId === primaryEnvironmentId,
+        hasEnabledProjectHub: () => false,
+        resolveEnvironmentLabel: (envId) => (envId === remoteEnvironmentId ? "Devbox" : "MacBook"),
+      }),
+    ).toEqual([]);
+
+    // Both environments support Project Hub -> returns one option per environment, preferring enabled/root copy.
+    expect(
+      resolveProjectHubEnvironmentOptions({
+        group: group!,
+        currentEnvironmentId: primaryEnvironmentId,
+        currentProjectId: localProject.id,
+        hasProjectHubCapability: () => true,
+        hasEnabledProjectHub: (ref) =>
+          ref.environmentId === remoteEnvironmentId && ref.projectId === remoteRoot.id,
+        resolveEnvironmentLabel: (envId) => (envId === remoteEnvironmentId ? "Devbox" : "MacBook"),
+      }),
+    ).toEqual([
+      {
+        environmentId: primaryEnvironmentId,
+        projectId: localProject.id,
+        environmentLabel: "MacBook",
+        hubEnabled: false,
+      },
+      {
+        environmentId: remoteEnvironmentId,
+        projectId: remoteRoot.id,
+        environmentLabel: "Devbox",
+        hubEnabled: true,
+      },
+    ]);
   });
 });

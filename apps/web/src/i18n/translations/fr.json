@@ -13721,5 +13721,8 @@
   "8e3b26d205dccfef": "de {source}",
   "f5599ce6a21cf157": "Autoriser les messages inter-projets",
   "808bb8e79e3049b3": "Autorise les coordinateurs d'autres projets à publier des mises à jour et à réveiller le coordinateur de ce projet.",
-  "a135af0f1efda8de": "Inter-projets"
+  "a135af0f1efda8de": "Inter-projets",
+  "77173c8dde70b639": "Changer d’environnement Project Hub ({environment})",
+  "49da2792f2b53c7f": "Activé",
+  "9d4a7760af6b1cc1": "Non activé"
 }

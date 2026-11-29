@@ -1313,6 +1313,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
       }),
       hasProjectHubCapability: (environmentId) =>
         serverConfigs.get(environmentId)?.environment?.capabilities?.projectHub === true,
+      hasEnabledProjectHub: (projectRef) =>
+        projectHubSummaries.get(
+          projectHubSummaryKey(projectRef.environmentId, projectRef.projectId),
+        )?.enabled === true,
     });
   const openProjectHub = useStableCallback((group: SidebarProjectSnapshot) => {
     const target = resolveProjectHubTarget(group);
