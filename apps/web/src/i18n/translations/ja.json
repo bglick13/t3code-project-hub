@@ -14242,5 +14242,11 @@
   "bc1fd1b1b583679a": "アーティファクトのライブデータ",
   "1405d6b1627576b9": "project hub アーティファクト studio ダッシュボード ライブデータ ボード json webrtc 信頼",
   "009e9fbd67152248": "{upstream} のソースコードをもとにした非公式フォークです。{company} とは関係ありません。",
-  "b916f97f0ee9024f": "{company} が運営する {relay} リレーを使用します。{product} は {shortCompany} とは関係ありません。"
+  "b916f97f0ee9024f": "{company} が運営する {relay} リレーを使用します。{product} は {shortCompany} とは関係ありません。",
+  "0a8563d76a34e5ec": "「{label}」を Coordinator に送信しました",
+  "092316789e3b8e0f": "回答の選択肢",
+  "e02fee2f0f3bec5a": "Coordinator からの質問",
+  "25f457f910ba96b7": "推奨",
+  "12f84ff993cc2d54": "回答済み。別の選択肢を選ぶと回答を変更できます。",
+  "a9360bc756c73c16": "Coordinator からの質問"
 }

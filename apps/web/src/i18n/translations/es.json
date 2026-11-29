@@ -14309,5 +14309,11 @@
   "bc1fd1b1b583679a": "Datos en vivo en artefactos",
   "1405d6b1627576b9": "project hub artefacto studio panel datos en vivo tablero json webrtc confianza",
   "009e9fbd67152248": "Un fork no oficial basado en el código fuente de {upstream}. Sin afiliación con {company}.",
-  "b916f97f0ee9024f": "Usa el relay de {relay} operado por {company}. {product} no está afiliado a {shortCompany}."
+  "b916f97f0ee9024f": "Usa el relay de {relay} operado por {company}. {product} no está afiliado a {shortCompany}.",
+  "0a8563d76a34e5ec": "Se envió «{label}» al Coordinator",
+  "092316789e3b8e0f": "Opciones de respuesta",
+  "e02fee2f0f3bec5a": "Preguntas del Coordinator",
+  "25f457f910ba96b7": "Recomendado",
+  "12f84ff993cc2d54": "Respondida. Elige otra opción para cambiar tu respuesta.",
+  "a9360bc756c73c16": "El Coordinator pregunta"
 }

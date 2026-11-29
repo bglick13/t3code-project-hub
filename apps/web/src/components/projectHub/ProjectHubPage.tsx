@@ -71,6 +71,7 @@ import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
+import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
 import { ProjectHubEmbeddedThread } from "./ProjectHubEmbeddedThread";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 import { ProjectHubOverviewTab } from "./ProjectHubOverviewTab";
@@ -679,11 +680,14 @@ export function ProjectHubSplitWorkspace({
         </WorkspacePageHeader>
 
         {coordinatorThreadId ? (
-          <ProjectHubEmbeddedThread
-            key={`${environmentId}:${coordinatorThreadId}`}
-            environmentId={environmentId}
-            threadId={coordinatorThreadId}
-          />
+          <>
+            <CoordinatorOutboxQuestions environmentId={environmentId} outbox={snapshot.outbox} />
+            <ProjectHubEmbeddedThread
+              key={`${environmentId}:${coordinatorThreadId}`}
+              environmentId={environmentId}
+              threadId={coordinatorThreadId}
+            />
+          </>
         ) : (
           <div className="flex min-h-0 flex-1 items-center justify-center p-6">
             <Empty>

@@ -103,6 +103,10 @@
       "types": "./src/projectHubCatchUp.ts",
       "default": "./src/projectHubCatchUp.ts"
     },
+    "./project-hub-outbox-questions": {
+      "types": "./src/projectHubOutboxQuestions.ts",
+      "default": "./src/projectHubOutboxQuestions.ts"
+    },
     "./user-message": {
       "types": "./src/userMessage.ts",
       "default": "./src/userMessage.ts"

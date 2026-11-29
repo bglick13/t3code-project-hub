@@ -26,6 +26,7 @@ import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+import { OutboxQuestionChoices } from "./OutboxQuestion";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import {
   buildMobileQuietHoursPatch,
@@ -987,6 +988,8 @@ export function ProjectHubOverviewTab(props: {
                       onOpenThreadLink={props.onOpenThread}
                     />
                   ) : null}
+
+                  <OutboxQuestionChoices environmentId={environmentId} message={item} />
 
                   <View className="flex-row flex-wrap items-center gap-2 pt-1">
                     {item.relatedArtifactId ? (

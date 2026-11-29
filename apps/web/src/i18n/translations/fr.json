@@ -14314,5 +14314,11 @@
   "bc1fd1b1b583679a": "Données en direct dans les artefacts",
   "1405d6b1627576b9": "project hub artefact studio tableau de bord données en direct board json webrtc confiance",
   "009e9fbd67152248": "Un fork non officiel basé sur le code source de {upstream}. Non affilié à {company}.",
-  "b916f97f0ee9024f": "Utilise le relais {relay} exploité par {company}. {product} n’est pas affilié à {shortCompany}."
+  "b916f97f0ee9024f": "Utilise le relais {relay} exploité par {company}. {product} n’est pas affilié à {shortCompany}.",
+  "0a8563d76a34e5ec": "« {label} » envoyé au Coordinator",
+  "092316789e3b8e0f": "Options de réponse",
+  "e02fee2f0f3bec5a": "Questions du Coordinator",
+  "25f457f910ba96b7": "Recommandé",
+  "12f84ff993cc2d54": "Répondu. Choisissez une autre option pour modifier votre réponse.",
+  "a9360bc756c73c16": "Le Coordinator demande"
 }

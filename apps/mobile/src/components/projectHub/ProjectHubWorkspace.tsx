@@ -34,6 +34,7 @@ import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { EmptyState } from "../ui/EmptyState";
 import { SegmentedControl } from "../ui/SegmentedControl";
+import { CoordinatorOutboxQuestions } from "./OutboxQuestion";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
@@ -416,6 +417,12 @@ export function ProjectHubWorkspace(props: {
         onReturnToCoordinator={handleJumpToCoordinator}
         onOpenFullscreenThread={props.onOpenFullscreenThread}
       />
+      {activeThreadId !== null && activeThreadId === coordinatorThreadId ? (
+        <CoordinatorOutboxQuestions
+          environmentId={props.environmentId}
+          outbox={props.snapshot.outbox}
+        />
+      ) : null}
       {activeThreadId ? (
         <View className="flex-1">{props.renderThreadPane(activeThreadId)}</View>
       ) : (

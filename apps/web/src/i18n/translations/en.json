@@ -14330,5 +14330,11 @@
   "bc1fd1b1b583679a": "Live data in artifacts",
   "1405d6b1627576b9": "project hub artifact studio dashboard live data board json webrtc trust",
   "009e9fbd67152248": "An unofficial fork based on the {upstream} source code. Not affiliated with {company}.",
-  "b916f97f0ee9024f": "Uses the {relay} relay run by {company}. {product} is not affiliated with {shortCompany}."
+  "b916f97f0ee9024f": "Uses the {relay} relay run by {company}. {product} is not affiliated with {shortCompany}.",
+  "0a8563d76a34e5ec": "Sent “{label}” to the Coordinator",
+  "092316789e3b8e0f": "Answer options",
+  "e02fee2f0f3bec5a": "Coordinator questions",
+  "25f457f910ba96b7": "Recommended",
+  "12f84ff993cc2d54": "Answered. Pick another option to change your answer.",
+  "a9360bc756c73c16": "The Coordinator is asking"
 }

@@ -6227,5 +6227,9 @@
     "bloqueadas"
   ],
   "009e9fbd67152248": "Um fork não oficial baseado no código-fonte do {upstream}. Sem afiliação com a {company}.",
-  "b916f97f0ee9024f": "Usa o relay do {relay} operado pela {company}. O {product} não tem afiliação com a {shortCompany}."
+  "b916f97f0ee9024f": "Usa o relay do {relay} operado pela {company}. O {product} não tem afiliação com a {shortCompany}.",
+  "d46f66beab1f3429": "Não foi possível enviar sua resposta",
+  "c6249f63eb54b775": "{label}, recomendado",
+  "12f84ff993cc2d54": "Respondida. Escolha outra opção para mudar sua resposta.",
+  "a9360bc756c73c16": "O Coordinator está perguntando"
 }

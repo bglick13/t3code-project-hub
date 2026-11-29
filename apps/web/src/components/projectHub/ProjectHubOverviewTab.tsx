@@ -85,6 +85,7 @@ import {
   inboxStatusBadgeVariant,
   outboxLevelBadgeVariant,
 } from "./projectHubUtils";
+import { OutboxQuestionChoices } from "./OutboxQuestion";
 
 const ATTENTION_MODES: ReadonlyArray<{
   readonly value: ProjectHubAttentionMode;
@@ -1632,6 +1633,7 @@ export function ProjectHubOverviewTab({
                           {message.body}
                         </p>
                       ) : null}
+                      <OutboxQuestionChoices environmentId={environmentId} message={message} />
                     </div>
                     <div className="flex shrink-0 items-center gap-1.5">
                       {isUnread ? (

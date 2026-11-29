@@ -6234,5 +6234,9 @@
     "blockiert"
   ],
   "009e9fbd67152248": "Ein inoffizieller Fork auf Basis des Quellcodes von {upstream}. Nicht mit {company} verbunden.",
-  "b916f97f0ee9024f": "Verwendet das {relay}-Relay, betrieben von {company}. {product} ist nicht mit {shortCompany} verbunden."
+  "b916f97f0ee9024f": "Verwendet das {relay}-Relay, betrieben von {company}. {product} ist nicht mit {shortCompany} verbunden.",
+  "d46f66beab1f3429": "Deine Antwort konnte nicht gesendet werden",
+  "c6249f63eb54b775": "{label}, empfohlen",
+  "12f84ff993cc2d54": "Beantwortet. Wähle eine andere Option, um deine Antwort zu ändern.",
+  "a9360bc756c73c16": "Der Coordinator fragt"
 }

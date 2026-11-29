@@ -14238,5 +14238,11 @@
   "bc1fd1b1b583679a": "아티팩트의 실시간 데이터",
   "1405d6b1627576b9": "project hub 아티팩트 studio 대시보드 실시간 데이터 보드 json webrtc 신뢰",
   "009e9fbd67152248": "{upstream} 소스 코드를 기반으로 한 비공식 포크입니다. {company}와(과) 관련이 없습니다.",
-  "b916f97f0ee9024f": "{company}에서 운영하는 {relay} 릴레이를 사용합니다. {product}은(는) {shortCompany}와(과) 관련이 없습니다."
+  "b916f97f0ee9024f": "{company}에서 운영하는 {relay} 릴레이를 사용합니다. {product}은(는) {shortCompany}와(과) 관련이 없습니다.",
+  "0a8563d76a34e5ec": "Coordinator에게 “{label}”을(를) 보냈습니다",
+  "092316789e3b8e0f": "답변 선택지",
+  "e02fee2f0f3bec5a": "Coordinator의 질문",
+  "25f457f910ba96b7": "추천",
+  "12f84ff993cc2d54": "답변했습니다. 다른 선택지를 고르면 답변이 바뀝니다.",
+  "a9360bc756c73c16": "Coordinator가 묻고 있습니다"
 }
