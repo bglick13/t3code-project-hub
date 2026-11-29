@@ -97,7 +97,7 @@ jobs:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
           DISPATCH_TARGETS: ${{ inputs.targets }}
-          TEMP_PUSH_TARGETS: all
+          TEMP_PUSH_TARGETS: ios
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -215,7 +215,7 @@ jobs:
   bundle:
     name: Bundle (${{ matrix.flavor }})
     needs: [plan]
-    if: needs.plan.outputs.run == 'true'
+    if: needs.plan.outputs.run == 'true' && (needs.plan.outputs.desktop == 'true' || needs.plan.outputs.linux == 'true')
     runs-on: ubuntu-24.04
     timeout-minutes: 40
     strategy:
@@ -525,7 +525,26 @@ jobs:
           if [[ "$PUBLISH" == "true" ]]; then
             args+=(--upload)
           fi
-          node scripts/projectHub/build-ios-testflight.ts "${args[@]}"
+          # xcodebuild's output is far past what a step log keeps, so keep it in a file.
+          log="$RUNNER_TEMP/ios-build.log"
+          status=0
+          node scripts/projectHub/build-ios-testflight.ts "${args[@]}" > "$log" 2>&1 || status=$?
+          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^  (mode|bundleId|version/build|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
+          if [[ "$status" -ne 0 ]]; then
+            echo "::group::Last 200 lines"
+            tail -n 200 "$log"
+            echo "::endgroup::"
+          fi
+          exit "$status"
+
+      - name: Upload iOS build log
+        if: failure()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: ios-build-log
+          path: ${{ runner.temp }}/ios-build.log
+          if-no-files-found: ignore
+          retention-days: 7
 
       - name: Upload IPA
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
