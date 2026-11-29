@@ -1889,3 +1889,57 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "publish with permanentDedupe atomically returns the exact existing row regardless of dedupeWindowMinutes or age",
+  () =>
+    Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+
+      const projectId = ProjectId.make("proj-outbox-permanent-dedupe");
+      yield* config.upsert({
+        projectId,
+        enabled: true,
+        goal: "Permanent dedupe atomicity",
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          dedupeWindowMinutes: 5,
+        },
+      });
+
+      const first = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Approval needed: fix #1",
+        body: "First urgent alert",
+        dedupeKey: "devops-loop:abc123:urgent:approval",
+        permanentDedupe: true,
+        nowIso: "2026-11-01T00:00:00.000Z",
+      });
+      expect(first.status).toBe("delivered");
+
+      // Replay 14 days later (far beyond dedupeWindowMinutes=5) returns exact existing row with zero duplicate rows.
+      const replay = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Approval needed: fix #1 (replayed)",
+        body: "Should not insert a second urgent alert",
+        dedupeKey: "devops-loop:abc123:urgent:approval",
+        permanentDedupe: true,
+        nowIso: "2026-11-15T00:00:00.000Z",
+      });
+      expect(replay.id).toBe(first.id);
+      expect(replay.createdAt).toBe(first.createdAt);
+      expect(replay.title).toBe(first.title);
+
+      const all = yield* outbox.list(projectId, 20);
+      expect(all.length).toBe(1);
+      expect(yield* outbox.urgentUnreadCount(projectId)).toBe(1);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("permanent-dedupe"))),
+);

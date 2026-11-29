@@ -32,8 +32,14 @@ const TIME_OF_DAY_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 
 export const UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX = "[devops:upstream-sync-watchdog]";
 
-export const isUpstreamSyncWatchdogTimer = (timer: Pick<ProjectHubTimer, "promptHint">): boolean =>
+export const isUpstreamSyncWatchdogTimer = (
+  timer: Pick<ProjectHubTimer, "promptHint" | "createdByThreadId">,
+): boolean =>
+  timer.createdByThreadId === null &&
   timer.promptHint.trim().startsWith(UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX);
+
+const watchdogRunPeriodKey = (projectId: ProjectId, firedAt: string): string =>
+  `watchdog:${projectId}:${firedAt}`;
 
 interface TimerRow {
   readonly id: string;
@@ -156,6 +162,7 @@ export class ProjectTimerService extends Context.Service<
       readonly schedule: ProjectHubTimerSchedule;
       readonly cancelOnEventKey?: string | null | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
+      readonly allowSystemWatchdog?: boolean | undefined;
     }) => Effect.Effect<ProjectHubTimer, ProjectHubValidationError | ProjectHubStorageError>;
     readonly list: (
       projectId: ProjectId,
@@ -180,8 +187,35 @@ const make = Effect.gen(function* () {
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
 
+  // Non-`hub_` durable handoff table keeps ProjectHubDb schema migrations untouched.
+  yield* db.sql`
+    CREATE TABLE IF NOT EXISTS project_hub_watchdog_runs (
+      period_key TEXT PRIMARY KEY,
+      project_id TEXT NOT NULL,
+      timer_id TEXT NOT NULL,
+      fired_at TEXT NOT NULL,
+      status TEXT NOT NULL,
+      created_at TEXT NOT NULL,
+      completed_at TEXT
+    )
+  `.pipe(
+    Effect.mapError(
+      (cause) => new ProjectHubStorageError({ operation: "timer.initWatchdogRunsSchema", cause }),
+    ),
+  );
+
   const create: ProjectTimerService["Service"]["create"] = Effect.fn("ProjectTimerService.create")(
     function* (input) {
+      if (
+        input.promptHint.trim().startsWith(UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX) &&
+        (input.allowSystemWatchdog !== true || (input.createdByThreadId ?? null) !== null)
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "promptHint",
+          reason:
+            "Reserved upstream sync watchdog prefix cannot be created via generic timer creation.",
+        });
+      }
       const nowMs = yield* nowEpochMs;
       const nextFireAt = yield* computeNextFireAt(input.schedule, nowMs);
       const id = yield* nextUuid();
@@ -321,8 +355,12 @@ const make = Effect.gen(function* () {
 
       const queuedDreamId = timer.kind === "dream" ? yield* nextUuid() : null;
       const dreamReason = timer.promptHint.trim() || timer.title;
+      const isWatchdog = isUpstreamSyncWatchdogTimer(timer);
+      const watchdogPeriodKey = isWatchdog
+        ? watchdogRunPeriodKey(timer.projectId, timer.nextFireAt ?? currentIso)
+        : null;
 
-      // Advance the timer and (for dream timers) persist a durable 'queued' dream run atomically.
+      // Advance the timer and (for dream/watchdog timers) persist a durable 'queued' run atomically.
       yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
@@ -366,6 +404,27 @@ const make = Effect.gen(function* () {
                 )
               `;
             }
+            if (watchdogPeriodKey !== null) {
+              yield* db.sql`
+                INSERT OR IGNORE INTO project_hub_watchdog_runs (
+                  period_key,
+                  project_id,
+                  timer_id,
+                  fired_at,
+                  status,
+                  created_at,
+                  completed_at
+                ) VALUES (
+                  ${watchdogPeriodKey},
+                  ${timer.projectId},
+                  ${timer.id},
+                  ${currentIso},
+                  'queued',
+                  ${currentIso},
+                  NULL
+                )
+              `;
+            }
           }),
         )
         .pipe(
@@ -376,7 +435,7 @@ const make = Effect.gen(function* () {
 
       if (timer.kind === "dream") {
         yield* configService.notifyChange({ projectId: timer.projectId, area: "dreams" });
-      } else if (!isUpstreamSyncWatchdogTimer(timer)) {
+      } else if (!isWatchdog) {
         yield* inboxService.enqueue({
           projectId: timer.projectId,
           kind: "timer_fired",

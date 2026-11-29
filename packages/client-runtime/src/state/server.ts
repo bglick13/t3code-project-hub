@@ -2231,5 +2231,17 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:dream-revert",
       tag: WS_METHODS.projectHubDreamRevert,
     }),
+    projectHubGetDevOpsPolicy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:get-devops-policy",
+      tag: WS_METHODS.projectHubGetDevOpsPolicy,
+    }),
+    projectHubUpdateDevOpsPolicy: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:update-devops-policy",
+      tag: WS_METHODS.projectHubUpdateDevOpsPolicy,
+    }),
+    projectHubScheduleUpstreamWatchdog: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:schedule-upstream-watchdog",
+      tag: WS_METHODS.projectHubScheduleUpstreamWatchdog,
+    }),
   };
 }

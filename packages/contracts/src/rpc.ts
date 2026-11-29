@@ -50,7 +50,11 @@ import {
   ProjectHubRotateCoordinatorInput,
   ProjectHubAcknowledgeVisitInput,
   ProjectHubAcknowledgeVisitResult,
+  ProjectHubDevOpsPolicy,
+  ProjectHubGetDevOpsPolicyInput,
   ProjectHubRotateCoordinatorResult,
+  ProjectHubScheduleUpstreamWatchdogInput,
+  ProjectHubScheduleUpstreamWatchdogResult,
   ProjectHubSnapshot,
   ProjectHubSubscribeInput,
   ProjectHubSummariesSnapshot,
@@ -59,6 +63,7 @@ import {
   ProjectHubTimerCancelInput,
   ProjectHubTimerCreateInput,
   ProjectHubUpdateConfigInput,
+  ProjectHubUpdateDevOpsPolicyInput,
   ProjectHubWakeInput,
   ProjectInboxEvent,
   ProjectMemoryFile,
@@ -750,6 +755,9 @@ export const WS_METHODS = {
   projectHubDreamTrigger: "projectHub.dreamTrigger",
   projectHubDreamList: "projectHub.dreamList",
   projectHubDreamRevert: "projectHub.dreamRevert",
+  projectHubGetDevOpsPolicy: "projectHub.getDevOpsPolicy",
+  projectHubUpdateDevOpsPolicy: "projectHub.updateDevOpsPolicy",
+  projectHubScheduleUpstreamWatchdog: "projectHub.scheduleUpstreamWatchdog",
 
   scheduledTasksSubscribe: "scheduledTasks.subscribe",
   scheduledTasksUpsert: "scheduledTasks.upsert",
@@ -2720,6 +2728,27 @@ const WsProjectHubDreamRevertRpc = Rpc.make(WS_METHODS.projectHubDreamRevert, {
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubGetDevOpsPolicyRpc = Rpc.make(WS_METHODS.projectHubGetDevOpsPolicy, {
+  payload: ProjectHubGetDevOpsPolicyInput,
+  success: ProjectHubDevOpsPolicy,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubUpdateDevOpsPolicyRpc = Rpc.make(WS_METHODS.projectHubUpdateDevOpsPolicy, {
+  payload: ProjectHubUpdateDevOpsPolicyInput,
+  success: ProjectHubDevOpsPolicy,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubScheduleUpstreamWatchdogRpc = Rpc.make(
+  WS_METHODS.projectHubScheduleUpstreamWatchdog,
+  {
+    payload: ProjectHubScheduleUpstreamWatchdogInput,
+    success: ProjectHubScheduleUpstreamWatchdogResult,
+    error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+  },
+);
+
 const WsScheduledTasksSubscribeRpc = Rpc.make(WS_METHODS.scheduledTasksSubscribe, {
   payload: ScheduledTaskListInput,
   success: ScheduledTaskListResult,
@@ -3111,4 +3140,7 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubDreamTriggerRpc,
   WsProjectHubDreamListRpc,
   WsProjectHubDreamRevertRpc,
+  WsProjectHubGetDevOpsPolicyRpc,
+  WsProjectHubUpdateDevOpsPolicyRpc,
+  WsProjectHubScheduleUpstreamWatchdogRpc,
 ).middleware(RpcScopeAuthorization);

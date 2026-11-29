@@ -131,6 +131,8 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubOutboxDismiss]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubDreamTrigger]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubDreamRevert]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubUpdateDevOpsPolicy]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubScheduleUpstreamWatchdog]: AuthOrchestrationOperateScope,
 } as const;
 export type ClientGuardedRpcTag = keyof typeof CLIENT_GUARDED_RPC_SCOPES;
 

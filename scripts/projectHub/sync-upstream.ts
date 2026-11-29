@@ -65,7 +65,10 @@ export interface RehearsalOutcome {
   readonly detail?: string;
 }
 
+export type SyncUpstreamDryRunStatus = "clean" | "conflicts" | "error";
+
 export interface SyncUpstreamDryRunJsonReport {
+  readonly status: SyncUpstreamDryRunStatus;
   readonly ok: boolean;
   readonly branch: string;
   readonly upstream: string;
@@ -966,6 +969,361 @@ const runVpStep = Effect.fn("projectHub.syncUpstream.runVpStep")(function* (
   });
 });
 
+const rehearseIsolatedReadOnlyDryRun = Effect.fn("projectHub.rehearseIsolatedReadOnlyDryRun")(
+  function* (options: {
+    readonly repoRoot: string;
+    readonly branch: string;
+    readonly upstreamRemote: string;
+    readonly upstreamBranch: string;
+    readonly fetchUpstream: boolean;
+  }) {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const startedMs = yield* Clock.currentTimeMillis;
+
+    const hardenedGit = (cwd: string, args: ReadonlyArray<string>) =>
+      runGitCapture(cwd, [
+        "-c",
+        "core.hooksPath=/dev/null",
+        "-c",
+        "core.fsmonitor=false",
+        "-c",
+        "core.untrackedCache=false",
+        "-c",
+        "protocol.ext.allow=never",
+        "-c",
+        "http.followRedirects=false",
+        ...args,
+      ]);
+
+    const commonDirRes = yield* hardenedGit(options.repoRoot, ["rev-parse", "--git-common-dir"]);
+    if (commonDirRes.exitCode !== 0 || commonDirRes.stdout.trim().length === 0) {
+      return {
+        status: "error" as const,
+        ok: false,
+        behind: 0,
+        ahead: 0,
+        conflicts: [] as ReadonlyArray<string>,
+        elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+        detail: commonDirRes.stderr.trim() || `Not a git repository: ${options.repoRoot}`,
+      };
+    }
+    const gitCommonDir = path.resolve(options.repoRoot, commonDirRes.stdout.trim());
+
+    const branchFullRef = `refs/heads/${options.branch}`;
+    const branchOidRes = yield* hardenedGit(options.repoRoot, [
+      "rev-parse",
+      "--verify",
+      `${branchFullRef}^{commit}`,
+    ]);
+    if (branchOidRes.exitCode !== 0 || branchOidRes.stdout.trim().length === 0) {
+      return {
+        status: "error" as const,
+        ok: false,
+        behind: 0,
+        ahead: 0,
+        conflicts: [] as ReadonlyArray<string>,
+        elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+        detail: branchOidRes.stderr.trim() || `Branch "${options.branch}" does not exist.`,
+      };
+    }
+    const branchOid = branchOidRes.stdout.trim();
+
+    let remoteFetchTarget: string | null = null;
+    let localUpstreamOid: string | null = null;
+    if (options.fetchUpstream) {
+      const remoteUrlRes = yield* hardenedGit(options.repoRoot, [
+        "config",
+        "--get",
+        `remote.${options.upstreamRemote}.url`,
+      ]);
+      if (remoteUrlRes.exitCode !== 0 || remoteUrlRes.stdout.trim().length === 0) {
+        return {
+          status: "error" as const,
+          ok: false,
+          behind: 0,
+          ahead: 0,
+          conflicts: [] as ReadonlyArray<string>,
+          elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+          detail: `Remote "${options.upstreamRemote}" is not configured.`,
+        };
+      }
+      const rawUrl = remoteUrlRes.stdout.trim();
+      if (rawUrl.startsWith("-") || rawUrl.toLowerCase().includes("ext::")) {
+        return {
+          status: "error" as const,
+          ok: false,
+          behind: 0,
+          ahead: 0,
+          conflicts: [] as ReadonlyArray<string>,
+          elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+          detail: `Remote "${options.upstreamRemote}" has an unsafe fetch URL.`,
+        };
+      }
+      remoteFetchTarget =
+        rawUrl.includes("://") || /^[^/\\]+:/u.test(rawUrl)
+          ? rawUrl
+          : path.resolve(options.repoRoot, rawUrl);
+    } else {
+      const upstreamFullRef = `refs/remotes/${options.upstreamRemote}/${options.upstreamBranch}`;
+      const upstreamOidRes = yield* hardenedGit(options.repoRoot, [
+        "rev-parse",
+        "--verify",
+        `${upstreamFullRef}^{commit}`,
+      ]);
+      if (upstreamOidRes.exitCode !== 0 || upstreamOidRes.stdout.trim().length === 0) {
+        return {
+          status: "error" as const,
+          ok: false,
+          behind: 0,
+          ahead: 0,
+          conflicts: [] as ReadonlyArray<string>,
+          elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+          detail:
+            upstreamOidRes.stderr.trim() ||
+            `Upstream ref "${options.upstreamRemote}/${options.upstreamBranch}" does not exist.`,
+        };
+      }
+      localUpstreamOid = upstreamOidRes.stdout.trim();
+    }
+
+    let cleanedUp = false;
+    const cleanupDir = (tempDir: string) =>
+      Effect.uninterruptible(
+        Effect.gen(function* () {
+          if (cleanedUp) return null as string | null;
+          cleanedUp = true;
+          return yield* fs.remove(tempDir, { recursive: true, force: true }).pipe(
+            Effect.as<string | null>(null),
+            Effect.catch((cause) =>
+              Effect.succeed(
+                `Failed to remove dry-run temp directory ${tempDir}: ${String(cause)}`,
+              ),
+            ),
+          );
+        }),
+      );
+
+    return yield* Effect.acquireUseRelease(
+      fs.makeTempDirectory({ prefix: "t3-sync-dry-run-" }),
+      (tempDir) =>
+        Effect.gen(function* () {
+          const rehearsalDir = path.join(tempDir, "rehearsal");
+          const initRes = yield* hardenedGit(tempDir, ["init", "--quiet", rehearsalDir]);
+          if (initRes.exitCode !== 0) {
+            return {
+              status: "error" as const,
+              ok: false,
+              behind: 0,
+              ahead: 0,
+              conflicts: [] as ReadonlyArray<string>,
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              detail: initRes.stderr.trim() || "Failed to initialize temp rehearsal repo.",
+            };
+          }
+
+          const alternatesDir = path.join(rehearsalDir, ".git", "objects", "info");
+          yield* fs.makeDirectory(alternatesDir, { recursive: true });
+          yield* fs.writeFileString(
+            path.join(alternatesDir, "alternates"),
+            `${path.join(gitCommonDir, "objects")}\n`,
+          );
+
+          const rehearsalBranchRef = "refs/heads/rehearsal-branch";
+          const rehearsalUpstreamRef = `refs/remotes/rehearsal-upstream/${options.upstreamBranch}`;
+          yield* hardenedGit(rehearsalDir, ["update-ref", rehearsalBranchRef, branchOid]);
+
+          if (options.fetchUpstream && remoteFetchTarget !== null) {
+            const fetchRes = yield* hardenedGit(rehearsalDir, [
+              "fetch",
+              "--no-tags",
+              "--no-write-fetch-head",
+              "--",
+              remoteFetchTarget,
+              `+refs/heads/${options.upstreamBranch}:${rehearsalUpstreamRef}`,
+            ]);
+            if (fetchRes.exitCode !== 0) {
+              return {
+                status: "error" as const,
+                ok: false,
+                behind: 0,
+                ahead: 0,
+                conflicts: [] as ReadonlyArray<string>,
+                elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+                detail: fetchRes.stderr.trim() || "git fetch failed.",
+              };
+            }
+          } else if (localUpstreamOid !== null) {
+            yield* hardenedGit(rehearsalDir, [
+              "update-ref",
+              rehearsalUpstreamRef,
+              localUpstreamOid,
+            ]);
+          }
+
+          const [countRes, branchShaRes, upstreamShaRes, upstreamLogRes] = yield* Effect.all(
+            [
+              hardenedGit(rehearsalDir, [
+                "rev-list",
+                "--left-right",
+                "--count",
+                `${rehearsalUpstreamRef}...${rehearsalBranchRef}`,
+              ]),
+              hardenedGit(rehearsalDir, ["rev-parse", "--short=12", rehearsalBranchRef]),
+              hardenedGit(rehearsalDir, ["rev-parse", "--short=12", rehearsalUpstreamRef]),
+              hardenedGit(rehearsalDir, [
+                "log",
+                "--oneline",
+                "-n",
+                "20",
+                `${rehearsalBranchRef}..${rehearsalUpstreamRef}`,
+              ]),
+            ],
+            { concurrency: 4 },
+          );
+          if (countRes.exitCode !== 0) {
+            return {
+              status: "error" as const,
+              ok: false,
+              behind: 0,
+              ahead: 0,
+              conflicts: [] as ReadonlyArray<string>,
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              detail: countRes.stderr.trim() || "Failed to inspect divergence counts.",
+            };
+          }
+
+          const counts = parseBehindAheadCounts(countRes.stdout) ?? { behind: 0, ahead: 0 };
+          const branchHeadSha =
+            branchShaRes.exitCode === 0 && branchShaRes.stdout.trim().length > 0
+              ? branchShaRes.stdout.trim()
+              : undefined;
+          const upstreamHeadSha =
+            upstreamShaRes.exitCode === 0 && upstreamShaRes.stdout.trim().length > 0
+              ? upstreamShaRes.stdout.trim()
+              : undefined;
+          const upstreamCommits =
+            upstreamLogRes.exitCode === 0
+              ? upstreamLogRes.stdout
+                  .split(/\r?\n/u)
+                  .map((line) => line.trim())
+                  .filter(Boolean)
+              : [];
+          const metadataFields = {
+            ...(branchHeadSha !== undefined ? { branchHeadSha } : {}),
+            ...(upstreamHeadSha !== undefined ? { upstreamHeadSha } : {}),
+            ...(upstreamCommits.length > 0 ? { upstreamCommits } : {}),
+          };
+
+          const checkoutRes = yield* hardenedGit(rehearsalDir, [
+            "checkout",
+            "--quiet",
+            "--detach",
+            rehearsalBranchRef,
+          ]);
+          if (checkoutRes.exitCode !== 0) {
+            return {
+              status: "error" as const,
+              ok: false,
+              behind: counts.behind,
+              ahead: counts.ahead,
+              conflicts: [] as ReadonlyArray<string>,
+              ...metadataFields,
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              detail: checkoutRes.stderr.trim() || "Failed to checkout rehearsal branch.",
+            };
+          }
+
+          const rebaseRes = yield* hardenedGit(rehearsalDir, [
+            "-c",
+            "user.name=T3 Sync Watchdog",
+            "-c",
+            "user.email=watchdog@t3.local",
+            "-c",
+            "commit.gpgsign=false",
+            "rebase",
+            "--no-update-refs",
+            rehearsalUpstreamRef,
+          ]);
+
+          let outcome: RehearsalOutcome & { readonly status: SyncUpstreamDryRunStatus };
+          if (rebaseRes.exitCode === 0) {
+            outcome = {
+              status: "clean",
+              ok: true,
+              behind: counts.behind,
+              ahead: counts.ahead,
+              conflicts: [],
+              ...metadataFields,
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+            };
+          } else {
+            const conflictRes = yield* hardenedGit(rehearsalDir, [
+              "diff",
+              "--name-only",
+              "--diff-filter=U",
+            ]);
+            const conflicts =
+              conflictRes.exitCode === 0
+                ? conflictRes.stdout
+                    .split(/\r?\n/u)
+                    .map((line) => line.trim())
+                    .filter(Boolean)
+                : [];
+            if (conflicts.length > 0) {
+              const conflictingCommitRes = yield* hardenedGit(rehearsalDir, [
+                "log",
+                "-1",
+                "--oneline",
+                "REBASE_HEAD",
+              ]);
+              const conflictingCommit =
+                conflictingCommitRes.exitCode === 0 && conflictingCommitRes.stdout.trim().length > 0
+                  ? conflictingCommitRes.stdout.trim()
+                  : undefined;
+              outcome = {
+                status: "conflicts",
+                ok: false,
+                behind: counts.behind,
+                ahead: counts.ahead,
+                conflicts,
+                ...metadataFields,
+                ...(conflictingCommit !== undefined ? { conflictingCommit } : {}),
+                elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+                detail: rebaseRes.stderr.trim() || rebaseRes.stdout.trim(),
+              };
+            } else {
+              outcome = {
+                status: "error",
+                ok: false,
+                behind: counts.behind,
+                ahead: counts.ahead,
+                conflicts: [],
+                ...metadataFields,
+                elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+                detail: rebaseRes.stderr.trim() || rebaseRes.stdout.trim() || "git rebase failed.",
+              };
+            }
+          }
+
+          const cleanupErr = yield* cleanupDir(tempDir);
+          if (cleanupErr !== null) {
+            return {
+              ...outcome,
+              status: "error" as const,
+              ok: false,
+              conflicts: [] as ReadonlyArray<string>,
+              elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
+              detail: [outcome.detail, cleanupErr].filter(Boolean).join(" | "),
+            };
+          }
+          return outcome;
+        }),
+      (tempDir) => cleanupDir(tempDir).pipe(Effect.asVoid),
+    );
+  },
+);
+
 export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function* (
   options: SyncUpstreamOptions,
   repoRootOverride?: string,
@@ -1022,50 +1380,21 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     }
   }
 
-  if (options.fetchUpstream) {
-    if (!jsonMode) {
-      yield* Console.log(`> git fetch ${shellQuote(options.upstreamRemote)}`);
-    }
-    const fetchResult = yield* runGitCapture(repoRoot, ["fetch", options.upstreamRemote]);
-    if (fetchResult.exitCode !== 0) {
-      const detail = fetchResult.stderr.trim() || "git fetch failed.";
-      if (jsonMode) {
-        const report: SyncUpstreamDryRunJsonReport = {
-          ok: false,
-          branch: options.branch,
-          upstream: upstreamDisplayRef,
-          branchHeadSha: null,
-          upstreamHeadSha: null,
-          behind: 0,
-          ahead: 0,
-          conflicts: [],
-          conflictingCommit: null,
-          upstreamCommits: [],
-          remoteSafetyOk: remoteSafety.ok,
-          remoteSafetyWarnings: remoteSafety.warnings,
-          remoteSafetyErrors: remoteSafety.errors,
-          elapsedMs: 0,
-          detail,
-        };
-        yield* Console.log(encodeUnknownJson(report));
-      } else {
-        yield* Console.error(detail);
-      }
-      return false;
-    }
-  }
-
   const branchResult = yield* runGitCapture(repoRoot, ["rev-parse", "--abbrev-ref", "HEAD"]);
   const currentBranch = branchResult.exitCode === 0 ? branchResult.stdout.trim() : "";
 
   if (options.dryRun) {
-    const rehearsal = yield* rehearseRebaseInTempWorktree({
+    // Dry-run never runs `git fetch` or `git worktree add` against the live repository.
+    const rehearsal = yield* rehearseIsolatedReadOnlyDryRun({
       repoRoot,
-      branch: branchFullRef,
-      upstreamRef: upstreamFullRef,
+      branch: options.branch,
+      upstreamRemote: options.upstreamRemote,
+      upstreamBranch: options.upstreamBranch,
+      fetchUpstream: options.fetchUpstream,
     });
     if (jsonMode) {
       const report: SyncUpstreamDryRunJsonReport = {
+        status: rehearsal.status,
         ok: rehearsal.ok,
         branch: options.branch,
         upstream: upstreamDisplayRef,
@@ -1093,7 +1422,7 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     yield* Console.log(`  behind/ahead:  ${rehearsal.behind} behind, ${rehearsal.ahead} ahead`);
     yield* Console.log(`  remote safety: ${remoteSafety.ok ? "PASS" : "WARN (fix before --push)"}`);
     yield* Console.log(
-      `  rebase check:  ${rehearsal.ok ? "CLEAN" : "CONFLICTS / FAILED"} (${elapsedSeconds}s)`,
+      `  rebase check:  ${rehearsal.status === "clean" ? "CLEAN" : rehearsal.status === "conflicts" ? "CONFLICTS" : "ERROR"} (${elapsedSeconds}s)`,
     );
     if (rehearsal.conflicts.length > 0) {
       yield* Console.log("  conflicts:");
@@ -1117,6 +1446,15 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
       yield* Console.log(`    $ ${formatPlannedCommand(step)}`);
     }
     return rehearsal.ok;
+  }
+
+  if (options.fetchUpstream) {
+    yield* Console.log(`> git fetch ${shellQuote(options.upstreamRemote)}`);
+    const fetchResult = yield* runGitCapture(repoRoot, ["fetch", options.upstreamRemote]);
+    if (fetchResult.exitCode !== 0) {
+      yield* Console.error(fetchResult.stderr.trim() || "git fetch failed.");
+      return false;
+    }
   }
 
   const statusResult = yield* runGitCapture(repoRoot, ["status", "--porcelain"]);

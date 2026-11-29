@@ -147,6 +147,7 @@ export class ProjectOutboxService extends Context.Service<
       readonly dedupeWindowMinutes?: number | undefined;
       readonly coalescePending?: boolean | undefined;
       readonly coalesceBodyMaxChars?: number | undefined;
+      readonly permanentDedupe?: boolean | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
@@ -224,6 +225,20 @@ const make = Effect.gen(function* () {
         return yield* db.sql
           .withTransaction(
             Effect.gen(function* () {
+              // Atomic permanent dedupe returns the exact prior row regardless of age or dedupe window.
+              if (input.permanentDedupe === true && dedupeKey !== null) {
+                const existingRows = yield* db.sql<OutboxRow>`
+                  SELECT * FROM hub_outbox_messages
+                  WHERE project_id = ${input.projectId}
+                    AND dedupe_key = ${dedupeKey}
+                  ORDER BY created_at ASC
+                  LIMIT 1
+                `;
+                if (existingRows[0] !== undefined) {
+                  return { message: decodeRow(existingRows[0]), inserted: false as const };
+                }
+              }
+
               let suppressed =
                 input.level === "silent" || (attentionMode === "quiet" && input.level === "digest");
 
@@ -256,7 +271,7 @@ const make = Effect.gen(function* () {
                       RETURNING *
                     `;
                     if (updatedRows[0] !== undefined) {
-                      return decodeRow(updatedRows[0]);
+                      return { message: decodeRow(updatedRows[0]), inserted: true as const };
                     }
                   }
                 }
@@ -337,22 +352,25 @@ const make = Effect.gen(function* () {
               `;
 
               return {
-                id,
-                projectId: input.projectId,
-                level: input.level,
-                title: input.title,
-                body: input.body,
-                dedupeKey,
-                sourceRunId,
-                relatedTaskId,
-                relatedArtifactId,
-                status,
-                deliverAfter,
-                digestBatchId: null,
-                createdAt: now,
-                deliveredAt,
-                readAt: null,
-              } satisfies ProjectOutboxMessage;
+                message: {
+                  id,
+                  projectId: input.projectId,
+                  level: input.level,
+                  title: input.title,
+                  body: input.body,
+                  dedupeKey,
+                  sourceRunId,
+                  relatedTaskId,
+                  relatedArtifactId,
+                  status,
+                  deliverAfter,
+                  digestBatchId: null,
+                  createdAt: now,
+                  deliveredAt,
+                  readAt: null,
+                } satisfies ProjectOutboxMessage,
+                inserted: true as const,
+              };
             }),
           )
           .pipe(
@@ -365,8 +383,10 @@ const make = Effect.gen(function* () {
       }),
     );
 
-    yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
-    return published;
+    if (published.inserted) {
+      yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
+    }
+    return published.message;
   });
 
   const flushPendingDigests: ProjectOutboxService["Service"]["flushPendingDigests"] = Effect.fn(

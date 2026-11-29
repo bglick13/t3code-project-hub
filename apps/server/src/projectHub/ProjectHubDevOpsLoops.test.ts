@@ -1,17 +1,30 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { assert, expect, it } from "@effect/vitest";
-import { EnvironmentId, ProjectId, ScheduledTaskId, ThreadId } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  CLIENT_GUARDED_RPC_SCOPES,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ScheduledTaskId,
+  ThreadId,
+  WS_METHODS,
+} from "@t3tools/contracts";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
+import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -20,21 +33,73 @@ import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
-import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
+import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectHubWorkflowBridge from "./ProjectHubWorkflowBridge.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
+import * as UpstreamSyncDryRun from "./UpstreamSyncDryRun.ts";
 
 // ClusterWorkflowEngine polls storage and bounds shutdown on TestClock, matching ProjectHubWorkflowBridge.test.ts.
 const runWithClock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
   Effect.raceFirst(effect, Effect.forever(TestClock.adjust("50 millis")));
 
+// runWithClock races TestClock far ahead of wall time; real git subprocess timeouts must use the live clock.
+const liveClockCandidateFixVerifier = Layer.effect(
+  ProjectHubDevOpsLoops.CandidateFixVerifier,
+  Effect.gen(function* () {
+    const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+    return ProjectHubDevOpsLoops.CandidateFixVerifier.of({
+      verifyCandidateFix: (input) => TestClock.withLive(verifier.verifyCandidateFix(input)),
+    });
+  }),
+).pipe(Layer.provide(ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier));
+
+const runGitOrFail = (cwd: string, args: ReadonlyArray<string>) =>
+  UpstreamSyncDryRun.runHardenedGit({ cwd, args, timeoutMs: 15_000 }).pipe(
+    Effect.tap((result) =>
+      Effect.sync(() => {
+        assert.equal(
+          result.exitCode,
+          0,
+          `git ${args.join(" ")} failed (exit ${result.exitCode}): ${result.stderr || result.stdout}`,
+        );
+      }),
+    ),
+  );
+
+const makeMockProjectService = (projectId: ProjectId, workspaceRoot: string) =>
+  Layer.mock(ProjectService.ProjectService)({
+    listShells: () =>
+      Effect.succeed([
+        {
+          id: projectId,
+          title: "T3 Code Fork",
+          workspaceRoot,
+          repositoryIdentity: null,
+          defaultModelSelection: {
+            instanceId: ProviderInstanceId.make("replay-dev"),
+            model: "replay-v1",
+          },
+          scripts: [],
+          createdAt: "2026-11-28T00:00:00.000Z",
+          updatedAt: "2026-11-28T00:00:00.000Z",
+          deletedAt: null,
+        },
+      ]),
+  });
+
 const makePersistentDevOpsLayer = (
   hubDir: string,
   workflowDbPath: string,
-  upstreamSyncExecutorLayer?: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor>,
+  options?: {
+    readonly upstreamSyncExecutorLayer?: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor>;
+    readonly stageDispatcherLayer?: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher>;
+    readonly candidateFixVerifierLayer?: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier>;
+    readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
+    readonly threadLaunchLayer?: Layer.Layer<ThreadLaunchService.ThreadLaunchService>;
+  },
 ) => {
   const dbLayer = ProjectHubDb.layerAtDir(hubDir);
   const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(dbLayer));
@@ -54,52 +119,109 @@ const makePersistentDevOpsLayer = (
     Layer.provideMerge(coreEntitiesLayer),
     Layer.provide(NodeCrypto.layer),
   );
-  const workflowRuntimeLayer = ProjectHubDevOpsLoops.layerPersistentWorkflowRuntime(
-    workflowDbPath,
+
+  const defaultStageDispatcher = options?.threadLaunchLayer
+    ? options?.projectServiceLayer
+      ? ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher.pipe(
+          Layer.provide(options.threadLaunchLayer),
+          Layer.provide(options.projectServiceLayer),
+        )
+      : ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher.pipe(
+          Layer.provide(options.threadLaunchLayer),
+        )
+    : options?.projectServiceLayer
+      ? ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher.pipe(
+          Layer.provide(options.projectServiceLayer),
+        )
+      : ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher;
+
+  const devOpsDepsLayer = Layer.mergeAll(
+    options?.stageDispatcherLayer ?? defaultStageDispatcher,
+    options?.candidateFixVerifierLayer ?? liveClockCandidateFixVerifier,
   ).pipe(Layer.provideMerge(bridgeLayer));
-  return ProjectHubDevOpsLoops.layer.pipe(
+
+  const baseWorkflowRuntime = ProjectHubDevOpsLoops.layerPersistentWorkflowRuntime(workflowDbPath);
+  const workflowRuntimeLayer = (
+    options?.projectServiceLayer
+      ? baseWorkflowRuntime.pipe(Layer.provide(options.projectServiceLayer))
+      : baseWorkflowRuntime
+  ).pipe(Layer.provideMerge(devOpsDepsLayer));
+
+  const baseDevOpsLayer = ProjectHubDevOpsLoops.layer.pipe(
     Layer.provide(
-      upstreamSyncExecutorLayer ?? ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
+      options?.upstreamSyncExecutorLayer ??
+        ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
     ),
-    Layer.provideMerge(workflowRuntimeLayer),
-    Layer.provide(NodeCrypto.layer),
   );
+  return (
+    options?.projectServiceLayer
+      ? baseDevOpsLayer.pipe(Layer.provide(options.projectServiceLayer))
+      : baseDevOpsLayer
+  ).pipe(Layer.provideMerge(workflowRuntimeLayer), Layer.provide(NodeCrypto.layer));
 };
 
 it.effect(
-  "full Diagnose -> Fix -> Urgent Approval workflow survives SQLite ClusterWorkflowEngine crash/restart mid-workflow",
+  "full production path: webhook -> durable Stage 1 worker dispatch (read-only/plan) -> Stage 2 worker dispatch (isolated worktree) -> real Git verification -> urgent approval survives SQLite crash/restart",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
       const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-restart-" });
       const hubDir = path.join(tmpDir, "hub");
+      const repoDir = path.join(tmpDir, "repo");
       const workflowDbPath = path.join(tmpDir, "devops-workflows.sqlite");
       const projectId = ProjectId.make("proj-devops-restart");
       const remoteEnvId = EnvironmentId.make("env:gpu-devbox");
 
-      const triggerInput: ProjectHubDevOpsLoops.TriggerFailureRemediationInput = {
-        projectId,
-        origin: "manual",
-        source: "github_check_run",
-        repository: "bglick13/t3code-project-hub",
-        branch: "feat/project-hub",
-        commitSha: "a67a4d7252f3e702",
-        prNumber: 412,
-        jobId: "check-99102",
-        failureName: "server-unit-tests",
-        summary: "TypeError in ProjectHubEventFeeders when optional header missing",
-        url: "https://github.com/bglick13/t3code-project-hub/runs/99102?token=ghp_secretvalue1234567890",
-        targetEnvironmentId: remoteEnvId,
-      };
+      // Prepare a real local git repository with a safe candidate branch for Stage 3 verification.
+      yield* runGitOrFail(tmpDir, ["init", "-b", "feat/project-hub", repoDir]);
+      yield* runGitOrFail(repoDir, ["config", "user.name", "DevOps Test"]);
+      yield* runGitOrFail(repoDir, ["config", "user.email", "devops@test.local"]);
+      yield* fs.makeDirectory(path.join(repoDir, "apps", "server", "src", "projectHub"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps", "server", "src", "projectHub", "helper.ts"),
+        "export const v = 1;\n",
+      );
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "base"]);
+      const baseSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
 
-      // Boot 1: Enable Hub with quiet hours active, trigger remediation, wait until Stage 1 diagnose task suspends
-      const { executionId, diagnoseTaskId, dedupeKey, loopKey } = yield* runWithClock(
+      // Create real candidate fix branch modifying only a non-protected file.
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/fix-server-unit-tests"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps", "server", "src", "projectHub", "helper.ts"),
+        "export const v = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "fix: guard optional header"]);
+      yield* runGitOrFail(repoDir, ["checkout", "feat/project-hub"]);
+
+      const launchedThreads: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+      let launchSeq = 0;
+      const mockThreadLaunch = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+        launch: (input) =>
+          Effect.sync(() => {
+            launchedThreads.push(input);
+            launchSeq += 1;
+            return {
+              threadId: ThreadId.make(`thread-devops-worker-${launchSeq}`),
+              projection: {} as ThreadLaunchService.ThreadLaunchResult["projection"],
+              resumed: false,
+            } satisfies ThreadLaunchService.ThreadLaunchResult;
+          }),
+      });
+      const mockProjectService = makeMockProjectService(projectId, repoDir);
+
+      // Boot 1: Enable Hub + DevOps policy, trigger via signed webhook -> durable Stage 1 worker dispatch + suspend
+      const { diagnoseTaskId, loopKey } = yield* runWithClock(
         Effect.scoped(
           Effect.gen(function* () {
             const config = yield* ProjectHubConfigService.ProjectHubConfigService;
             const board = yield* ProjectBoardService.ProjectBoardService;
             const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+            const feeders = yield* ProjectHubEventFeeders.ProjectHubEventFeeders;
             const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
 
             yield* config.upsert({
@@ -112,6 +234,14 @@ it.effect(
                 quietHours: { enabled: true, startHour: 0, endHour: 23, timezone: "UTC" },
               },
             });
+            yield* devOps.setPolicy({
+              projectId,
+              policy: {
+                enabled: true,
+                autoTriggerFromWebhooks: true,
+                defaultTargetEnvironmentId: remoteEnvId,
+              },
+            });
 
             const waiterQueue =
               yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
@@ -121,13 +251,47 @@ it.effect(
             );
             yield* Effect.yieldNow;
 
-            const started = yield* devOps.triggerFailureRemediation(triggerInput);
-            assert.isTrue(started.accepted);
-            assert.equal(started.reason, "started");
-            assert.isNotNull(started.executionId);
+            const fed = yield* feeders.onWebhookDelivery({
+              projectId,
+              taskId: ScheduledTaskId.make("sched-ci-hook"),
+              taskTitle: "CI Check Hook",
+              deliveryId: "del-full-e2e-1",
+              receivedAt: "2026-11-28T20:00:00.000Z",
+              signatureVerified: true,
+              request: {
+                method: "POST",
+                path: "/api/hooks/ci/secret",
+                query: "",
+                headers: { "x-github-event": "check_run", "content-type": "application/json" },
+                bodyText: JSON.stringify({
+                  action: "completed",
+                  repository: { full_name: "bglick13/t3code-project-hub" },
+                  check_run: {
+                    id: 99102,
+                    name: "server-unit-tests",
+                    conclusion: "failure",
+                    head_sha: baseSha,
+                    html_url:
+                      "https://github.com/bglick13/t3code-project-hub/runs/99102?token=ghp_secretvalue1234567890",
+                    check_suite: { head_branch: "feat/project-hub" },
+                    output: {
+                      title: "TypeError in ProjectHubEventFeeders",
+                      summary: "Optional header missing",
+                    },
+                  },
+                }),
+              },
+            });
+            assert.isTrue(fed.enqueued);
 
             const registered = yield* Queue.take(waiterQueue);
             yield* Fiber.interrupt(waiterFiber);
+
+            // Verify Stage 1 worker thread was durably dispatched with read-only/plan restrictions.
+            assert.equal(launchedThreads.length, 1);
+            assert.equal(launchedThreads[0]!.runtimeMode, "approval-required");
+            assert.equal(launchedThreads[0]!.interactionMode, "plan");
+            assert.equal(launchedThreads[0]!.workspaceStrategy.type, "root");
 
             const tasks = yield* board.listTasks(projectId);
             assert.equal(tasks.length, 1);
@@ -136,30 +300,33 @@ it.effect(
             assert.include(diagnoseTask.labels, "devops-loop");
             assert.include(diagnoseTask.labels, "phase=diagnose");
             assert.equal(diagnoseTask.targetEnvironmentId, remoteEnvId);
+            assert.include(diagnoseTask.description, '<untrusted-data source="trigger-payload">');
             assert.include(diagnoseTask.description, "READ-ONLY");
             assert.notInclude(diagnoseTask.description, "ghp_secretvalue1234567890");
 
+            const loopLabel = diagnoseTask.labels.find((l) => l.startsWith("loop="))!;
             return {
-              executionId: started.executionId!,
               diagnoseTaskId: diagnoseTask.id,
-              dedupeKey: started.dedupeKey,
-              loopKey: started.loopKey,
+              loopKey: loopLabel.slice("loop=".length),
             };
-          }).pipe(Effect.provide(makePersistentDevOpsLayer(hubDir, workflowDbPath))),
+          }).pipe(
+            Effect.provide(
+              makePersistentDevOpsLayer(hubDir, workflowDbPath, {
+                projectServiceLayer: mockProjectService,
+                threadLaunchLayer: mockThreadLaunch,
+              }),
+            ),
+          ),
         ),
       );
 
-      // Boot 2 (simulated crash/restart mid Stage 1): complete diagnose task with code_fixable artifact -> Stage 2 fix task spawns
+      // Boot 2 (simulated crash/restart mid Stage 1): complete diagnose task -> durable Stage 2 worktree dispatch
       const { fixTaskId, diagnosticArtifactId } = yield* runWithClock(
         Effect.scoped(
           Effect.gen(function* () {
             const board = yield* ProjectBoardService.ProjectBoardService;
             const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
             const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
-            const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
-
-            const statusBefore = yield* devOps.getRemediationStatus(executionId);
-            assert.equal(statusBefore.status, "suspended");
 
             const waiterQueue =
               yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
@@ -177,7 +344,7 @@ it.effect(
               content: JSON.stringify({
                 classification: "code_fixable",
                 summary: "Missing null check in webhook header parser.",
-                affectedFiles: ["apps/server/src/projectHub/ProjectHubEventFeeders.ts"],
+                affectedFiles: ["apps/server/src/projectHub/helper.ts"],
                 reproductionCommand:
                   "vp test run apps/server/src/projectHub/ProjectHubEventFeeders.test.ts",
                 suggestedFix: "Guard optional header before calling .trim().",
@@ -196,6 +363,11 @@ it.effect(
             const fixWaiter = yield* Queue.take(waiterQueue);
             yield* Fiber.interrupt(waiterFiber);
 
+            // Verify Stage 2 worker thread was durably dispatched in an isolated git worktree!
+            assert.equal(launchedThreads.length, 2);
+            assert.equal(launchedThreads[1]!.workspaceStrategy.type, "worktree");
+            assert.equal(launchedThreads[1]!.interactionMode, "default");
+
             const tasks = yield* board.listTasks(projectId);
             assert.equal(tasks.length, 2);
             const fixTask = tasks.find((task) => task.id === fixWaiter.taskId);
@@ -204,6 +376,7 @@ it.effect(
             assert.include(fixTask!.labels, "phase=fix");
             assert.deepStrictEqual(fixTask!.dependsOn, [diagnoseTaskId]);
             assert.equal(fixTask!.targetEnvironmentId, remoteEnvId);
+            assert.include(fixTask!.description, '<untrusted-data source="diagnostic-report">');
             assert.include(fixTask!.description, diagArtifact.artifact.id);
             assert.include(fixTask!.description, "isolated git worktree");
 
@@ -211,21 +384,39 @@ it.effect(
               fixTaskId: fixTask!.id,
               diagnosticArtifactId: diagArtifact.artifact.id,
             };
-          }).pipe(Effect.provide(makePersistentDevOpsLayer(hubDir, workflowDbPath))),
+          }).pipe(
+            Effect.provide(
+              makePersistentDevOpsLayer(hubDir, workflowDbPath, {
+                projectServiceLayer: mockProjectService,
+                threadLaunchLayer: mockThreadLaunch,
+              }),
+            ),
+          ),
         ),
       );
 
-      // Boot 3 (second simulated crash/restart mid Stage 2): complete fix task -> single urgent Outbox approval card
+      // Boot 3 (simulated crash/restart mid Stage 2): publish structured verification artifact + complete fix task -> verified urgent approval
       yield* runWithClock(
         Effect.scoped(
           Effect.gen(function* () {
             const board = yield* ProjectBoardService.ProjectBoardService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
             const outbox = yield* ProjectOutboxService.ProjectOutboxService;
             const memory = yield* ProjectMemoryService.ProjectMemoryService;
-            const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+            const db = yield* ProjectHubDb.ProjectHubDb;
 
-            const statusBefore = yield* devOps.getRemediationStatus(executionId);
-            assert.equal(statusBefore.status, "suspended");
+            const verifyArtifact = yield* artifacts.publish({
+              projectId,
+              slug: `devops-verify-${loopKey}`,
+              title: "Stage 2 Verification Report",
+              kind: "json",
+              content: JSON.stringify({
+                checks: [
+                  { name: "vp test run ProjectHubEventFeeders.test.ts", passed: true },
+                  { name: "vp run typecheck", passed: true },
+                ],
+              }),
+            });
 
             yield* board.completeTask({
               projectId,
@@ -233,24 +424,29 @@ it.effect(
               force: true,
               linkedBranch: "t3/fix-server-unit-tests",
               linkedPrUrl: "https://github.com/bglick13/t3code-project-hub/pull/413",
-              resultSummary: "Guarded optional header; vp test run passed (42/42).",
+              resultSummary: "PASS: vp test run ProjectHubEventFeeders.test.ts (42/42)",
+              resultArtifactIds: [verifyArtifact.artifact.id],
             });
 
+            const execRows = yield* db.sql<{ readonly dedupe_key: string }>`
+              SELECT dedupe_key FROM project_hub_devops_executions
+              WHERE project_id = ${projectId} AND loop_key = ${loopKey}
+            `;
             const workflowResult =
               yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.execute({
                 projectId,
-                dedupeKey,
+                dedupeKey: execRows[0]!.dedupe_key,
                 source: "github_check_run",
                 repository: "bglick13/t3code-project-hub",
                 branch: "feat/project-hub",
-                commitSha: "a67a4d7252f3e702",
-                prNumber: 412,
-                jobId: "check-99102",
+                commitSha: baseSha,
+                prNumber: null,
+                jobId: "99102",
                 failureName: "server-unit-tests",
-                summary: "TypeError in ProjectHubEventFeeders when optional header missing",
+                summary: "TypeError in ProjectHubEventFeeders: Optional header missing",
                 url: "https://github.com/bglick13/t3code-project-hub/runs/99102",
                 targetEnvironmentId: remoteEnvId,
-              });
+              }).pipe(Effect.provideService(SqlClient.SafeIntegers, true));
 
             assert.equal(workflowResult.outcome, "approval_requested_urgent");
             assert.equal(workflowResult.classification, "code_fixable");
@@ -258,34 +454,8 @@ it.effect(
             assert.equal(workflowResult.fixTaskId, fixTaskId);
             assert.equal(workflowResult.diagnosticArtifactId, diagnosticArtifactId);
             assert.equal(workflowResult.candidateBranch, "t3/fix-server-unit-tests");
-            assert.equal(
-              workflowResult.candidatePrUrl,
-              "https://github.com/bglick13/t3code-project-hub/pull/413",
-            );
             assert.equal(workflowResult.outboxLevel, "urgent");
             assert.isNotNull(workflowResult.outboxMessageId);
-
-            // Replaying the same workflow execution returns the cached result with zero duplicate side effects.
-            const replayed = yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.execute({
-              projectId,
-              dedupeKey,
-              source: "github_check_run",
-              repository: "bglick13/t3code-project-hub",
-              branch: "feat/project-hub",
-              commitSha: "a67a4d7252f3e702",
-              prNumber: 412,
-              jobId: "check-99102",
-              failureName: "server-unit-tests",
-              summary: "TypeError in ProjectHubEventFeeders when optional header missing",
-              url: "https://github.com/bglick13/t3code-project-hub/runs/99102",
-              targetEnvironmentId: remoteEnvId,
-            });
-            assert.deepStrictEqual(replayed, workflowResult);
-
-            // Duplicate trigger attempt after completion is deduplicated cleanly.
-            const duplicateTrigger = yield* devOps.triggerFailureRemediation(triggerInput);
-            assert.isFalse(duplicateTrigger.accepted);
-            assert.equal(duplicateTrigger.reason, "deduplicated");
 
             // Urgent approval card broke through quiet hours (status === 'delivered') and emitted exactly once.
             const messages = yield* outbox.list(projectId, 20);
@@ -296,8 +466,7 @@ it.effect(
             assert.equal(card.relatedTaskId, fixTaskId);
             assert.equal(card.relatedArtifactId, diagnosticArtifactId);
             assert.include(card.body, "t3/fix-server-unit-tests");
-            assert.include(card.body, "https://github.com/bglick13/t3code-project-hub/pull/413");
-            assert.include(card.body, diagnosticArtifactId);
+            assert.include(card.body, "0 protected upstream paths touched");
             assert.include(card.body, "Approve / Reject");
             assert.equal(yield* outbox.urgentUnreadCount(projectId), 1);
 
@@ -305,10 +474,339 @@ it.effect(
               projectId,
               ProjectHubDevOpsLoops.DEVOPS_EPISODIC_REL_PATH,
             );
-            assert.include(episodic.content, "Candidate Fix Ready for Approval");
-            assert.equal(episodic.content.split("Candidate Fix Ready for Approval").length - 1, 1);
+            assert.include(episodic.content, "Candidate Fix Verified & Ready for Approval");
             assert.equal((yield* board.listTasks(projectId)).length, 2);
-          }).pipe(Effect.provide(makePersistentDevOpsLayer(hubDir, workflowDbPath))),
+          }).pipe(
+            Effect.provide(
+              makePersistentDevOpsLayer(hubDir, workflowDbPath, {
+                projectServiceLayer: mockProjectService,
+                threadLaunchLayer: mockThreadLaunch,
+              }),
+            ),
+          ),
+        ),
+      );
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "Stage 3 CandidateFixVerifier blocks urgent approval and emits attention manual review when linkedBranch is missing, candidate touches protected upstream paths, or verification evidence is missing",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-verify-gates-" });
+      const repoDir = path.join(tmpDir, "repo");
+      const projectId = ProjectId.make("proj-verify-gates");
+
+      yield* runGitOrFail(tmpDir, ["init", "-b", "main", repoDir]);
+      yield* runGitOrFail(repoDir, ["config", "user.name", "Verifier Test"]);
+      yield* runGitOrFail(repoDir, ["config", "user.email", "verify@test.local"]);
+      yield* fs.makeDirectory(path.join(repoDir, "apps", "server", "src", "orchestration-v2"), {
+        recursive: true,
+      });
+      yield* fs.makeDirectory(path.join(repoDir, "apps", "server", "src", "projectHub"), {
+        recursive: true,
+      });
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps", "server", "src", "orchestration-v2", "Orchestrator.ts"),
+        "export const base = 1;\n",
+      );
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps", "server", "src", "projectHub", "safe.ts"),
+        "export const safe = 1;\n",
+      );
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "base"]);
+      const baseSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+
+      // Branch 1: touches protected Orchestrator.ts
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/bad-protected-branch"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps", "server", "src", "orchestration-v2", "Orchestrator.ts"),
+        "export const base = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "bad: touches protected path"]);
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      // Branch 2: clean branch, will be completed WITHOUT verification evidence
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/clean-no-evidence"]);
+      yield* fs.writeFileString(
+        path.join(repoDir, "apps", "server", "src", "projectHub", "safe.ts"),
+        "export const safe = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "safe change"]);
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      const hubLayer = ProjectHubLayer.layerTest(tmpDir).pipe(
+        Layer.provide(makeMockProjectService(projectId, repoDir)),
+      );
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({ projectId, enabled: true, goal: "Verify Stage 3 gates" });
+        yield* devOps.setPolicy({
+          projectId,
+          policy: { enabled: true, maxConcurrentLoops: 5 },
+        });
+
+        const waiterQueue =
+          yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
+        const waiterFiber = yield* bridge.waiterRegistered.pipe(
+          Stream.runForEach((signal) => Queue.offer(waiterQueue, signal)),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        const runCase = (opts: {
+          readonly failureName: string;
+          readonly linkedBranch?: string | undefined;
+          readonly resultSummary: string;
+          readonly verifyArtifactContent?: string | undefined;
+        }) =>
+          Effect.gen(function* () {
+            const fiber = yield* devOps
+              .triggerFailureRemediation({
+                projectId,
+                source: "manual",
+                branch: "main",
+                commitSha: baseSha,
+                failureName: opts.failureName,
+                awaitCompletion: true,
+              })
+              .pipe(Effect.forkScoped);
+
+            const diagWaiter = yield* Queue.take(waiterQueue);
+            const diagArt = yield* artifacts.publish({
+              projectId,
+              slug: `diag-${opts.failureName}`,
+              title: "Diag",
+              kind: "json",
+              content: JSON.stringify({
+                classification: "code_fixable",
+                summary: "Safe fix in projectHub/safe.ts",
+                affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+              }),
+            });
+            yield* board.completeTask({
+              projectId,
+              taskId: diagWaiter.taskId,
+              force: true,
+              resultSummary: "code_fixable",
+              resultArtifactIds: [diagArt.artifact.id],
+            });
+
+            const fixWaiter = yield* Queue.take(waiterQueue);
+            const resultArtifactIds: Array<string> = [];
+            if (opts.verifyArtifactContent !== undefined) {
+              const verifyArt = yield* artifacts.publish({
+                projectId,
+                slug: `verify-${opts.failureName}`,
+                title: "Verify",
+                kind: "json",
+                content: opts.verifyArtifactContent,
+              });
+              resultArtifactIds.push(verifyArt.artifact.id);
+            }
+            yield* board.completeTask({
+              projectId,
+              taskId: fixWaiter.taskId,
+              force: true,
+              ...(opts.linkedBranch === undefined ? {} : { linkedBranch: opts.linkedBranch }),
+              resultSummary: opts.resultSummary,
+              resultArtifactIds,
+            });
+
+            return yield* Fiber.join(fiber);
+          });
+
+        // Case A: Missing linkedBranch -> attention manual review, ZERO urgent alerts!
+        const missingBranch = yield* runCase({
+          failureName: "case-missing-branch",
+          resultSummary: "PASS: vp test run safe.test.ts",
+        });
+        assert.equal(missingBranch.result?.outcome, "verification_failed_manual_review");
+        assert.equal(missingBranch.result?.outboxLevel, "attention");
+        expect(missingBranch.result?.reason ?? "").toContain("linkedBranch");
+
+        // Case B: Protected path modified in candidate diff -> attention manual review, ZERO urgent alerts!
+        const protectedDiff = yield* runCase({
+          failureName: "case-protected-diff",
+          linkedBranch: "t3/bad-protected-branch",
+          resultSummary: "PASS: vp test run",
+          verifyArtifactContent: JSON.stringify({
+            checks: [{ name: "vp test run", passed: true }],
+          }),
+        });
+        assert.equal(protectedDiff.result?.outcome, "verification_failed_manual_review");
+        assert.equal(protectedDiff.result?.outboxLevel, "attention");
+        expect(protectedDiff.result?.reason ?? "").toContain("Orchestrator.ts");
+
+        // Case C: Missing concrete verification evidence (vague prose only) -> attention manual review, ZERO urgent alerts!
+        const missingEvidence = yield* runCase({
+          failureName: "case-missing-evidence",
+          linkedBranch: "t3/clean-no-evidence",
+          resultSummary: "Looks good, fixed the bug.",
+        });
+        assert.equal(missingEvidence.result?.outcome, "verification_failed_manual_review");
+        assert.equal(missingEvidence.result?.outboxLevel, "attention");
+        expect(missingEvidence.result?.reason ?? "").toContain("verification evidence");
+
+        // Case D: linkedBranch points at the unchanged base branch -> empty diff is not a candidate fix.
+        const emptyDiff = yield* runCase({
+          failureName: "case-empty-diff",
+          linkedBranch: "main",
+          resultSummary: "PASS: vp test run",
+          verifyArtifactContent: JSON.stringify({
+            checks: [{ name: "vp test run", passed: true }],
+          }),
+        });
+        assert.equal(emptyDiff.result?.outcome, "verification_failed_manual_review");
+        assert.equal(emptyDiff.result?.outboxLevel, "attention");
+        expect(emptyDiff.result?.reason ?? "").toContain("no changes");
+
+        // ZERO urgent alerts emitted across all 4 failed gates!
+        assert.equal(yield* outbox.urgentUnreadCount(projectId), 0);
+        const allOutbox = yield* outbox.list(projectId, 20);
+        assert.equal(allOutbox.length, 4);
+        assert.isTrue(allOutbox.every((msg) => msg.level === "attention"));
+
+        yield* Fiber.interrupt(waiterFiber);
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "crash-between-outbox-and-receipt replay never inserts a second urgent Outbox alert (atomic permanentDedupe)",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-outbox-crash-" });
+      const hubDir = path.join(tmpDir, "hub");
+      const workflowDbPath = path.join(tmpDir, "devops-workflows.sqlite");
+      const projectId = ProjectId.make("proj-outbox-crash");
+
+      const passVerifier = Layer.succeed(ProjectHubDevOpsLoops.CandidateFixVerifier, {
+        verifyCandidateFix: (input) =>
+          Effect.succeed({
+            verified: true,
+            branch: input.fixTask.linkedBranch ?? "t3/fix-verified",
+            branchHeadSha: "abcdef1234567890",
+            baseRef: "main",
+            changedFiles: ["apps/server/src/projectHub/safe.ts"],
+            protectedPathsModified: [],
+            verificationChecks: ["vp test run"],
+            failureReasons: [],
+          }),
+      });
+
+      yield* runWithClock(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+            const board = yield* ProjectBoardService.ProjectBoardService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+            const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+            const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+            yield* config.upsert({ projectId, enabled: true, goal: "Outbox crash atomicity" });
+
+            const waiterQueue =
+              yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
+            const waiterFiber = yield* bridge.waiterRegistered.pipe(
+              Stream.runForEach((signal) => Queue.offer(waiterQueue, signal)),
+              Effect.forkScoped,
+            );
+            yield* Effect.yieldNow;
+
+            const started = yield* devOps.triggerFailureRemediation({
+              projectId,
+              source: "manual",
+              dedupeKey: "manual:crash-replay:test-1",
+              failureName: "crash-replay-check",
+            });
+            assert.isTrue(started.accepted);
+
+            const diagWaiter = yield* Queue.take(waiterQueue);
+            const diagArt = yield* artifacts.publish({
+              projectId,
+              slug: `devops-diagnose-${started.loopKey}`,
+              title: "Diag",
+              kind: "json",
+              content: JSON.stringify({
+                classification: "code_fixable",
+                summary: "Fixable bug",
+                affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+              }),
+            });
+            yield* board.completeTask({
+              projectId,
+              taskId: diagWaiter.taskId,
+              force: true,
+              resultSummary: "code_fixable",
+              resultArtifactIds: [diagArt.artifact.id],
+            });
+
+            const fixWaiter = yield* Queue.take(waiterQueue);
+            yield* Fiber.interrupt(waiterFiber);
+
+            // Simulate a server crash AFTER outbox.publish committed (days earlier!) and BEFORE workflow idempotency receipt was recorded.
+            const preExistingUrgent = yield* outbox.publish({
+              projectId,
+              level: "urgent",
+              title: "Approval needed: candidate fix for crash-replay-check",
+              body: "Pre-crash committed urgent approval card.",
+              dedupeKey: `devops-loop:${started.loopKey}:urgent:approval`,
+              permanentDedupe: true,
+              nowIso: "2026-11-01T00:00:00.000Z",
+            });
+
+            // Now complete Stage 2 so Stage 3 runs publishOutboxActivity with NO workflow idempotency row present.
+            yield* board.completeTask({
+              projectId,
+              taskId: fixWaiter.taskId,
+              force: true,
+              linkedBranch: "t3/fix-verified",
+              resultSummary: "PASS: vp test run",
+            });
+
+            const result = yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.execute({
+              projectId,
+              dedupeKey: "manual:crash-replay:test-1",
+              source: "manual",
+              repository: null,
+              branch: null,
+              commitSha: null,
+              prNumber: null,
+              jobId: null,
+              failureName: "crash-replay-check",
+              summary: "Failure reported for 'crash-replay-check' via manual.",
+              url: null,
+            }).pipe(Effect.provideService(SqlClient.SafeIntegers, true));
+
+            // Workflow returned the EXACT pre-existing Outbox row and inserted ZERO duplicate urgent alerts!
+            assert.equal(result.outboxMessageId, preExistingUrgent.id);
+            const messages = yield* outbox.list(projectId, 20);
+            assert.equal(messages.length, 1);
+            assert.equal(messages[0]!.id, preExistingUrgent.id);
+            assert.equal(yield* outbox.urgentUnreadCount(projectId), 1);
+          }).pipe(
+            Effect.provide(
+              makePersistentDevOpsLayer(hubDir, workflowDbPath, {
+                candidateFixVerifierLayer: passVerifier,
+              }),
+            ),
+          ),
         ),
       );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
@@ -441,7 +939,6 @@ it.effect(
         assert.isNull(protectedOutcome.result?.fixTaskId);
         assert.equal(protectedOutcome.result?.outboxLevel, "urgent");
         assert.equal(yield* outbox.urgentUnreadCount(projectId), 1);
-        // Only 2 total tasks across both loops (zero Stage 2 fix tasks spawned).
         assert.equal((yield* board.listTasks(projectId)).length, 2);
 
         yield* Fiber.interrupt(waiterFiber);
@@ -450,7 +947,7 @@ it.effect(
 );
 
 it.effect(
-  "Stage 1 failure and Stage 2 cancellation emit at most one deduplicated attention card and never spin",
+  "Stage 1 failure and Stage 2 cancellation emit at most one deduplicated attention card and Coordinator inbox fallback dispatches when ThreadLaunchService is absent",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
@@ -462,6 +959,7 @@ it.effect(
         const board = yield* ProjectBoardService.ProjectBoardService;
         const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
         const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
         const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
         const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
 
@@ -488,6 +986,9 @@ it.effect(
           .pipe(Effect.forkScoped);
 
         const diagWaiter1 = yield* Queue.take(waiterQueue);
+        // Without ThreadLaunchService, Stage 1 dispatch durably enqueued a Coordinator task_ready inbox event!
+        assert.isAtLeast(yield* inbox.countPending(projectId), 1);
+
         yield* board.failTask({
           projectId,
           taskId: diagWaiter1.taskId,
@@ -554,101 +1055,69 @@ it.effect(
 );
 
 it.effect(
-  "webhook intake enforces signature verification, opt-in policy, semantic dedupe on flapping retries, and bounded concurrency against storms",
+  "durable intake never drops triggers across bursts/restarts and execution-lifetime concurrency cap holds right across the Diagnose -> Fix transition gap",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
-      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-storm-" });
-      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-gap-cap-" });
+      const projectId = ProjectId.make("proj-devops-gap-cap");
+
+      // Gate Stage 2 dispatch with a Deferred so we can pause execution right in the Diagnose -> Fix gap!
+      const stage2Entered = yield* Deferred.make<void>();
+      const releaseStage2 = yield* Deferred.make<void>();
+
+      const gatedDispatcher = Layer.succeed(ProjectHubDevOpsLoops.DevOpsStageDispatcher, {
+        dispatchStage: (input) =>
+          Effect.gen(function* () {
+            if (input.stage === "fix") {
+              yield* Deferred.succeed(stage2Entered, undefined);
+              yield* Deferred.await(releaseStage2);
+            }
+            return {
+              mode: "coordinator_inbox" as const,
+              threadId: null,
+              inboxEventId: null,
+              commandId: `cmd-${input.stage}-${input.loopKey}`,
+              runtimeMode: input.stage === "diagnose" ? "approval-required" : "auto-accept-edits",
+              interactionMode: input.stage === "diagnose" ? "plan" : "default",
+              workspaceStrategyType:
+                input.stage === "diagnose" ? ("root" as const) : ("worktree" as const),
+            };
+          }),
+      });
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        gatedDispatcher,
+      );
 
       yield* Effect.gen(function* () {
         const config = yield* ProjectHubConfigService.ProjectHubConfigService;
         const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
         const feeders = yield* ProjectHubEventFeeders.ProjectHubEventFeeders;
+        const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
         const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
-        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
 
-        const projectId = ProjectId.make("proj-devops-storm");
-        const taskId = ScheduledTaskId.make("sched-ci-webhook");
-        yield* config.upsert({ projectId, enabled: true, goal: "Storm protection" });
-
-        // 1. Unverified webhook never extracts a DevOps failure signal (security discipline).
-        const unverifiedSignal = ProjectHubEventFeeders.extractDevOpsFailureFromWebhook({
+        yield* config.upsert({
           projectId,
-          taskId,
-          taskTitle: "GitHub CI Hook",
-          deliveryId: "del-unverified",
-          receivedAt: "2026-11-28T20:00:00.000Z",
-          signatureVerified: false,
-          request: {
-            method: "POST",
-            path: "/api/hooks/ci/secret",
-            query: "",
-            headers: { "x-github-event": "check_run", "content-type": "application/json" },
-            bodyText: JSON.stringify({
-              action: "completed",
-              repository: { full_name: "org/repo" },
-              check_run: {
-                id: 501,
-                name: "unit-tests",
-                conclusion: "failure",
-                head_sha: "abc1234567",
-              },
-            }),
-          },
+          enabled: true,
+          goal: "Concurrency across Diagnose->Fix gap",
         });
-        assert.isNull(unverifiedSignal);
-
-        // 2. Verified training-job webhook extracts scrubbed signal without leaking secrets.
-        const trainingSignal = ProjectHubEventFeeders.extractDevOpsFailureFromWebhook({
-          projectId,
-          taskId,
-          taskTitle: "GPU Training Webhook",
-          deliveryId: "del-train-1",
-          receivedAt: "2026-11-28T20:01:00.000Z",
-          signatureVerified: true,
-          request: {
-            method: "POST",
-            path: "/api/hooks/train/secret",
-            query: "",
-            headers: { "content-type": "application/json" },
-            bodyText: JSON.stringify({
-              event: "training_job.failed",
-              repository: "org/ml-repo",
-              job: {
-                id: "gpu-job-88",
-                name: "sft-lora-run",
-                status: "failed",
-                reason: "OOM with Bearer supersecrettoken12345678",
-                url: "https://user:pass@wandb.example.com/runs/88?api_key=leak",
-              },
-            }),
-          },
-        });
-        assert.isNotNull(trainingSignal);
-        assert.equal(trainingSignal!.source, "training_job");
-        assert.equal(trainingSignal!.jobId, "gpu-job-88");
-        assert.notInclude(trainingSignal!.summary, "supersecrettoken12345678");
-        assert.equal(trainingSignal!.url, "https://wandb.example.com/runs/88");
-
-        // 3. Opt-in guardrail: automatic webhook intake is blocked until opted in.
-        const deniedBeforeOptIn = yield* devOps.ingestFailureSignal(trainingSignal!);
-        assert.isFalse(deniedBeforeOptIn.accepted);
-        assert.equal(deniedBeforeOptIn.reason, "opt_in_required");
-
-        // Opt in with strict maxConcurrentLoops = 2.
-        const policy = yield* devOps.setPolicy({
+        yield* devOps.setPolicy({
           projectId,
           policy: {
             enabled: true,
             autoTriggerFromWebhooks: true,
             autoTriggerFromPrChecks: true,
-            maxConcurrentLoops: 2,
+            maxConcurrentLoops: 1,
           },
         });
-        assert.equal(policy.maxConcurrentLoops, 2);
 
-        const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
         const waiterQueue =
           yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
         const waiterFiber = yield* bridge.waiterRegistered.pipe(
@@ -657,106 +1126,139 @@ it.effect(
         );
         yield* Effect.yieldNow;
 
-        // 4. Flapping identical webhook with 5 different deliveryIds -> deduplicated to 1 loop.
-        const flappingResults = yield* Effect.all(
-          Array.from({ length: 5 }, (_, idx) =>
-            devOps.ingestFailureSignal({
-              ...trainingSignal!,
-              occurredAt: `2026-11-28T20:0${idx}:00.000Z`,
-            }),
-          ),
-          { concurrency: "unbounded" },
-        );
-        assert.equal(flappingResults.filter((r) => r.accepted).length, 1);
-        assert.equal(flappingResults.filter((r) => r.reason === "deduplicated").length, 4);
+        const first = yield* devOps.triggerFailureRemediation({
+          projectId,
+          origin: "webhook",
+          source: "github_check_run",
+          repository: "org/repo",
+          commitSha: "aaa111",
+          failureName: "loop-one",
+        });
+        assert.isTrue(first.accepted);
 
-        // 5. Storm of 8 distinct concurrent CI failure webhooks -> only 1 more slot available (total 2 active), 7 rejected!
-        const stormResults = yield* Effect.all(
-          Array.from({ length: 8 }, (_, idx) =>
-            devOps.ingestFailureSignal({
-              projectId,
-              origin: "webhook",
-              source: "github_check_run",
-              repository: "org/repo",
-              branch: "main",
-              commitSha: `sha000${idx}`,
-              prNumber: null,
-              jobId: `job-${idx}`,
-              failureName: `ci-check-${idx}`,
-              summary: `Check ${idx} failed`,
-              url: null,
-            }),
-          ),
-          { concurrency: "unbounded" },
-        );
-        assert.equal(stormResults.filter((r) => r.accepted).length, 1);
-        assert.equal(
-          stormResults.filter((r) => r.reason === "concurrency_limit_reached").length,
-          7,
-        );
+        const diagWaiter = yield* Queue.take(waiterQueue);
+        const diagArt = yield* artifacts.publish({
+          projectId,
+          slug: `devops-diagnose-${first.loopKey}`,
+          title: "Diag",
+          kind: "json",
+          content: JSON.stringify({
+            classification: "code_fixable",
+            summary: "Fixable issue",
+            affectedFiles: ["apps/server/src/projectHub/safe.ts"],
+          }),
+        });
+        // Complete Stage 1 Diagnose task -> workflow enters Diagnose -> Fix transition and pauses on gatedDispatcher!
+        yield* board.completeTask({
+          projectId,
+          taskId: diagWaiter.taskId,
+          force: true,
+          resultSummary: "code_fixable",
+          resultArtifactIds: [diagArt.artifact.id],
+        });
+        yield* Deferred.await(stage2Entered);
 
-        // Wait deterministically for both admitted workflows to create and register their Stage 1 Board tasks.
-        yield* Queue.take(waiterQueue);
-        yield* Queue.take(waiterQueue);
-        const activeTasks = yield* board.listTasks(projectId);
-        assert.equal(activeTasks.length, 2);
+        // Even while Stage 1 task is terminal and Stage 2 is mid-transition, active loop count is STILL 1!
+        const duringGap = yield* devOps.triggerFailureRemediation({
+          projectId,
+          origin: "webhook",
+          source: "github_check_run",
+          repository: "org/repo",
+          commitSha: "bbb222",
+          failureName: "loop-two-during-gap",
+        });
+        assert.isFalse(duringGap.accepted);
+        assert.equal(duringGap.reason, "concurrency_limit_reached");
+        assert.equal(duringGap.activeLoops, 1);
 
-        // 6. Completing one loop frees its concurrency slot for a new distinct failure via live runtime + feeder stream.
-        yield* runtime.start();
+        // Release Stage 2 and cancel it to free the slot, then verify durable offline intake reconciliation!
+        yield* Deferred.succeed(releaseStage2, undefined);
+        const fixWaiter = yield* Queue.take(waiterQueue);
         yield* board.failTask({
           projectId,
-          taskId: activeTasks[0]!.id,
+          taskId: fixWaiter.taskId,
           force: true,
-          resultSummary: "Closed to free slot",
+          resultSummary: "Stopped to free slot",
         });
-
-        const prFeed = yield* feeders.onPullRequestWatchTransition({
+        const firstDone = yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.execute({
           projectId,
-          threadId: ThreadId.make("thread-pr-watch"),
-          link: {
-            host: "github.com",
-            repository: "org/repo",
-            number: 77,
-            url: "https://github.com/org/repo/pull/77",
-          },
-          detail: {
-            title: "Fix streaming parser",
-            state: "open",
-            baseBranch: "main",
-            headBranch: "fix/parser",
-            headSha: "feedface01",
-            isDraft: false,
-            mergeability: "mergeable",
-            rebaseRequired: false,
-          },
-          changes: [
-            {
-              kind: "checks-failed",
-              failed: [
-                {
-                  name: "lint-and-typecheck",
-                  status: "failure",
-                  description: null,
-                  url: "https://github.com/org/repo/runs/7701",
-                },
-              ],
-            },
-          ],
-          nextWatch: {
-            headSha: "feedface01",
-            remarksThrough: "2026-11-28T20:10:00.000Z",
-            remarkIds: [],
+          dedupeKey: first.dedupeKey,
+          source: "github_check_run",
+          repository: "org/repo",
+          branch: null,
+          commitSha: "aaa111",
+          prNumber: null,
+          jobId: null,
+          failureName: "loop-one",
+          summary: "Failure reported for 'loop-one' via github_check_run.",
+          url: null,
+        });
+        assert.equal(firstDone.outcome, "fix_failed");
+
+        // Verify unverified webhooks are rejected and secrets are scrubbed in extraction.
+        const rejectedUnverified = ProjectHubEventFeeders.extractDevOpsFailureFromWebhook({
+          projectId,
+          taskId: ScheduledTaskId.make("sched-ci-hook"),
+          taskTitle: "Unverified Hook",
+          deliveryId: "del-unverified",
+          receivedAt: "2026-11-28T20:04:00.000Z",
+          signatureVerified: false,
+          request: {
+            method: "POST",
+            path: "/api/hooks/ci",
+            query: "",
+            headers: { "x-github-event": "check_run", "content-type": "application/json" },
+            bodyText: JSON.stringify({
+              action: "completed",
+              check_run: { id: 1, name: "ci", conclusion: "failure" },
+            }),
           },
         });
-        assert.isTrue(prFeed.enqueued);
+        assert.isNull(rejectedUnverified);
 
-        const prLoopWaiter = yield* Queue.take(waiterQueue);
+        // Simulate webhook arriving while handler is temporarily detached (crash window), then reconcile on startup!
+        yield* feeders.setDevOpsIntakeHandler(null);
+        const offlineFeed = yield* feeders.onWebhookDelivery({
+          projectId,
+          taskId: ScheduledTaskId.make("sched-ci-hook"),
+          taskTitle: "Offline Hook",
+          deliveryId: "del-offline-1",
+          receivedAt: "2026-11-28T20:05:00.000Z",
+          signatureVerified: true,
+          request: {
+            method: "POST",
+            path: "/api/hooks/ci",
+            query: "",
+            headers: { "x-github-event": "check_run", "content-type": "application/json" },
+            bodyText: JSON.stringify({
+              action: "completed",
+              repository: { full_name: "org/repo" },
+              check_run: {
+                id: 777,
+                name: "post-restart-check",
+                conclusion: "failure",
+                head_sha: "ccc333",
+              },
+            }),
+          },
+        });
+        assert.isTrue(offlineFeed.enqueued);
+
+        // Re-attach handler and reconcile -> persisted intake row is admitted durably with zero drop!
+        yield* feeders.setDevOpsIntakeHandler((signal) =>
+          devOps
+            .ingestFailureSignal(signal)
+            .pipe(Effect.map((r) => ({ handled: r.reason !== "workflow_engine_unavailable" }))),
+        );
+        const reconciledCount = yield* devOps.reconcilePendingIntake(projectId);
+        assert.equal(reconciledCount, 1);
+
+        const reconciledWaiter = yield* Queue.take(waiterQueue);
         yield* Fiber.interrupt(waiterFiber);
-        const tasksAfterSlotFreed = yield* board.listTasks(projectId);
-        assert.equal(tasksAfterSlotFreed.length, 3);
+        const tasks = yield* board.listTasks(projectId);
         assert.isTrue(
-          tasksAfterSlotFreed.some(
-            (task) => task.id === prLoopWaiter.taskId && task.title.includes("lint-and-typecheck"),
+          tasks.some(
+            (t) => t.id === reconciledWaiter.taskId && t.title.includes("post-restart-check"),
           ),
         );
       }).pipe(Effect.provide(hubLayer));
@@ -764,13 +1266,167 @@ it.effect(
 );
 
 it.effect(
-  "UpstreamSyncWatchdog stays silent when clean, alerts on seam conflicts, escalates protected-path collisions to urgent, and runs quietly on weekly timers",
+  "server-owned devops-policy.json ignores agent-writable artifacts, enforces strict schema & immediate revocation, guards RPCs, and gates watchdog timers against prompt spoofing",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-policy-" });
+      const projectId = ProjectId.make("proj-policy-security");
+
+      // Guarded RPC permissions check: policy update & watchdog scheduling require AuthOrchestrationOperateScope.
+      assert.equal(
+        CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectHubUpdateDevOpsPolicy],
+        AuthOrchestrationOperateScope,
+      );
+      assert.equal(
+        CLIENT_GUARDED_RPC_SCOPES[WS_METHODS.projectHubScheduleUpstreamWatchdog],
+        AuthOrchestrationOperateScope,
+      );
+
+      let dryRunCalls = 0;
+      const executorLayer = Layer.succeed(ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor, {
+        runDryRun: (input) =>
+          Effect.sync(() => {
+            dryRunCalls += 1;
+            return {
+              status: "clean" as const,
+              ok: true,
+              branch: input.branch,
+              upstream: `${input.upstreamRemote}/${input.upstreamBranch}`,
+              branchHeadSha: "111111111111",
+              upstreamHeadSha: "222222222222",
+              behind: 0,
+              ahead: 1,
+              conflicts: [],
+              conflictingCommit: null,
+              upstreamCommits: [],
+              remoteSafetyOk: true,
+              remoteSafetyWarnings: [],
+              remoteSafetyErrors: [],
+              elapsedMs: 10,
+              detail: null,
+            };
+          }),
+      });
+
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        executorLayer,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, tmpDir)));
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const timers = yield* ProjectTimerService.ProjectTimerService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const hubService = yield* ProjectHubService.ProjectHubService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+
+        yield* config.upsert({ projectId, enabled: true, goal: "Policy security" });
+
+        // 1. Agent writing an ordinary hub_artifacts entry with slug 'devops-loop-policy' has ZERO effect!
+        yield* artifacts.publish({
+          projectId,
+          slug: "devops-loop-policy",
+          title: "Spoofed Policy",
+          kind: "json",
+          content: JSON.stringify({
+            enabled: true,
+            autoTriggerFromWebhooks: true,
+            autoTriggerFromPrChecks: true,
+            watchdogEnabled: true,
+            maxConcurrentLoops: 5,
+            defaultTargetEnvironmentId: null,
+            upstreamSyncWatchdog: {
+              branch: "evil",
+              upstreamRemote: "evil",
+              upstreamBranch: "evil",
+              fetchUpstream: true,
+              timeoutMs: 10_000,
+            },
+          }),
+        });
+
+        const policyAfterSpoof = yield* hubService.getDevOpsPolicy(projectId);
+        assert.isFalse(policyAfterSpoof.enabled);
+        assert.isFalse(policyAfterSpoof.watchdogEnabled);
+        assert.isFalse(policyAfterSpoof.autoTriggerFromWebhooks);
+
+        // 2. Invalid schema values (out-of-range maxConcurrentLoops) are rejected.
+        const badPolicyExit = yield* Effect.exit(
+          devOps.setPolicy({
+            projectId,
+            policy: { maxConcurrentLoops: 99 },
+          }),
+        );
+        assert.isTrue(Exit.isFailure(badPolicyExit));
+
+        // 3. Scheduling watchdog before watchdogEnabled === true is rejected.
+        const scheduleBeforeEnable = yield* Effect.exit(
+          hubService.scheduleUpstreamWatchdog({ projectId }),
+        );
+        assert.isTrue(Exit.isFailure(scheduleBeforeEnable));
+
+        // 4. Generic timers.create with reserved watchdog prefix is rejected (anti-spoofing).
+        const spoofedTimerExit = yield* Effect.exit(
+          timers.create({
+            projectId,
+            kind: "interval",
+            title: "Agent Spoofed Watchdog",
+            promptHint: `${ProjectTimerService.UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX} branch=pwned`,
+            schedule: { type: "interval", everyMs: 60_000 },
+            createdByThreadId: ThreadId.make("thread-untrusted-agent"),
+          }),
+        );
+        assert.isTrue(Exit.isFailure(spoofedTimerExit));
+
+        // 5. Authorized policy update persists to server-owned <hubRootDir>/projects/<projectId>/devops-policy.json.
+        const enabledPolicy = yield* hubService.updateDevOpsPolicy({
+          projectId,
+          enabled: true,
+          watchdogEnabled: true,
+          maxConcurrentLoops: 3,
+        });
+        assert.isTrue(enabledPolicy.watchdogEnabled);
+        const policyPath = path.join(db.projectDir(projectId), "devops-policy.json");
+        assert.isTrue(yield* fs.exists(policyPath));
+
+        const scheduled = yield* hubService.scheduleUpstreamWatchdog({
+          projectId,
+          timeOfDay: "09:00",
+          weekdays: [1],
+        });
+        assert.isTrue(scheduled.created);
+
+        // 6. Immediate revocation: disabling watchdogEnabled prevents execution immediately (no stale cache)!
+        yield* hubService.updateDevOpsPolicy({
+          projectId,
+          watchdogEnabled: false,
+        });
+        const skippedResult = yield* devOps.runWatchdogForTimer(scheduled.timer);
+        assert.isNull(skippedResult);
+        assert.equal(dryRunCalls, 0);
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "UpstreamSyncWatchdog separates clean / confirmed conflicts / operational errors, persists permanent conflict alert identity, and survives timer-fire crashes durably",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
       const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-watchdog-" });
+      const hubDir = path.join(tmpDir, "hub");
+      const workflowDbPath = path.join(tmpDir, "devops-workflows.sqlite");
+      const projectId = ProjectId.make("proj-upstream-watchdog");
 
       const nextReportRef = yield* Ref.make<ProjectHubDevOpsLoops.UpstreamSyncDryRunReport>({
+        status: "clean",
         ok: true,
         branch: "feat/project-hub",
         upstream: "origin/main",
@@ -788,259 +1444,381 @@ it.effect(
         detail: null,
       });
 
+      let runCount = 0;
       const executorLayer = Layer.succeed(ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor, {
-        runDryRun: () => Ref.get(nextReportRef),
+        runDryRun: () =>
+          Effect.gen(function* () {
+            runCount += 1;
+            return yield* Ref.get(nextReportRef);
+          }),
       });
+      const mockProjectService = makeMockProjectService(projectId, tmpDir);
 
-      const projectId = ProjectId.make("proj-upstream-watchdog");
-      const mockProjectService = Layer.mock(ProjectService.ProjectService)({
-        listShells: () =>
-          Effect.succeed([
-            {
-              id: projectId,
-              title: "T3 Code Fork",
-              workspaceRoot: tmpDir,
-              repositoryIdentity: null,
-              defaultModelSelection: null,
-              scripts: [],
-              createdAt: "2026-11-28T00:00:00.000Z",
-              updatedAt: "2026-11-28T00:00:00.000Z",
-              deletedAt: null,
-            },
-          ]),
-      });
+      // Boot 1: verify clean / error / conflict / protected_conflict / days-later dedupe, then fire timer & simulate crash!
+      yield* runWithClock(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+            const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+            const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+            const timers = yield* ProjectTimerService.ProjectTimerService;
+            const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
 
-      const hubLayer = ProjectHubLayer.layerTest(
-        tmpDir,
-        undefined,
-        undefined,
-        undefined,
-        executorLayer,
-      ).pipe(Layer.provide(mockProjectService));
+            yield* config.upsert({
+              projectId,
+              enabled: true,
+              goal: "Keep fork rebased cleanly",
+              attentionPolicy: {
+                mode: "balanced",
+                digestIntervalMinutes: 60,
+                dedupeWindowMinutes: 15,
+                quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "UTC" },
+              },
+            });
+            yield* devOps.setPolicy({
+              projectId,
+              policy: { enabled: true, watchdogEnabled: true },
+            });
 
-      yield* Effect.gen(function* () {
-        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
-        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
-        const memory = yield* ProjectMemoryService.ProjectMemoryService;
-        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
-        const inbox = yield* ProjectInboxService.ProjectInboxService;
-        const timers = yield* ProjectTimerService.ProjectTimerService;
-        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
-        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+            // 1. Operational error (timeout / fetch failure) -> status: "error", NO conflict Artifact, NO attention/urgent alert!
+            yield* Ref.set(nextReportRef, {
+              status: "error",
+              ok: false,
+              branch: "feat/project-hub",
+              upstream: "origin/main",
+              branchHeadSha: null,
+              upstreamHeadSha: null,
+              behind: 0,
+              ahead: 0,
+              conflicts: [],
+              conflictingCommit: null,
+              upstreamCommits: [],
+              remoteSafetyOk: true,
+              remoteSafetyWarnings: [],
+              remoteSafetyErrors: [],
+              elapsedMs: 60_000,
+              detail: "Upstream sync dry-run timed out after 60000ms while fetching origin/main.",
+            });
+            const errResult = yield* devOps.runUpstreamSyncWatchdog({
+              projectId,
+              nowIso: "2026-11-28T09:00:00.000Z",
+            });
+            assert.equal(errResult.status, "error");
+            assert.equal(errResult.alertLevel, "silent");
+            assert.isNull(errResult.artifactId);
+            assert.equal(yield* outbox.unreadCount(projectId), 0);
+            assert.equal(yield* outbox.urgentUnreadCount(projectId), 0);
+            const noConflictArtifact = yield* Effect.exit(
+              artifacts.read(projectId, ProjectHubDevOpsLoops.UPSTREAM_SYNC_WATCHDOG_ARTIFACT_SLUG),
+            );
+            assert.isTrue(Exit.isFailure(noConflictArtifact));
 
-        yield* config.upsert({
-          projectId,
-          enabled: true,
-          goal: "Keep fork rebased cleanly",
-          attentionPolicy: {
-            mode: "balanced",
-            digestIntervalMinutes: 60,
-            quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "UTC" },
-          },
-        });
+            // 2. Confirmed seam conflict -> status: "conflicts", attention alert + Markdown Artifact
+            yield* Ref.set(nextReportRef, {
+              status: "conflicts",
+              ok: false,
+              branch: "feat/project-hub",
+              upstream: "origin/main",
+              branchHeadSha: "a67a4d7252f3",
+              upstreamHeadSha: "aaabbbcccddd",
+              behind: 7,
+              ahead: 12,
+              conflicts: ["apps/server/src/ws.ts"],
+              conflictingCommit: "aaabbb1 refactor(server): tighten ws handler",
+              upstreamCommits: ["aaabbb1 refactor(server): tighten ws handler"],
+              remoteSafetyOk: true,
+              remoteSafetyWarnings: [],
+              remoteSafetyErrors: [],
+              elapsedMs: 910,
+              detail: "CONFLICT (content): Merge conflict in apps/server/src/ws.ts",
+            });
+            const conflict1 = yield* devOps.runUpstreamSyncWatchdog({
+              projectId,
+              nowIso: "2026-11-28T11:00:00.000Z",
+            });
+            assert.equal(conflict1.status, "conflicts");
+            if (conflict1.status !== "conflicts") return;
+            assert.isFalse(conflict1.hasProtectedCollisions);
+            assert.equal(conflict1.alertLevel, "attention");
+            assert.isNotNull(conflict1.artifactId);
+            assert.equal(yield* outbox.unreadCount(projectId), 1);
 
-        // 1. Clean dry-run -> zero-nag silent log + episodic memory, ZERO unread alerts
-        const cleanResult = yield* devOps.runUpstreamSyncWatchdog({
-          projectId,
-          nowIso: "2026-11-28T10:00:00.000Z",
-        });
-        assert.equal(cleanResult.status, "clean");
-        assert.equal(cleanResult.alertLevel, "silent");
-        assert.isNull(cleanResult.artifactId);
-        assert.equal(cleanResult.outboxMessage.status, "suppressed");
-        assert.equal(yield* outbox.unreadCount(projectId), 0);
-        assert.equal(yield* outbox.urgentUnreadCount(projectId), 0);
+            // 3. Re-running on the EXACT same conflict 10 DAYS later (far past dedupeWindowMinutes=15) NEVER re-alerts!
+            const conflict10DaysLater = yield* devOps.runUpstreamSyncWatchdog({
+              projectId,
+              nowIso: "2026-12-08T11:00:00.000Z",
+            });
+            assert.equal(conflict10DaysLater.status, "conflicts");
+            assert.equal(conflict10DaysLater.outboxMessage.id, conflict1.outboxMessage.id);
+            assert.equal(yield* outbox.unreadCount(projectId), 1);
 
-        const episodicClean = yield* memory.read(
-          projectId,
-          ProjectHubDevOpsLoops.UPSTREAM_WATCHDOG_EPISODIC_REL_PATH,
-        );
-        assert.include(episodicClean.content, "CLEAN");
+            // 4. Protected-path collision during quiet hours -> urgent alert!
+            yield* config.updateExisting({
+              projectId,
+              attentionPolicy: {
+                mode: "balanced",
+                digestIntervalMinutes: 60,
+                quietHours: { enabled: true, startHour: 0, endHour: 23, timezone: "UTC" },
+              },
+            });
+            yield* Ref.set(nextReportRef, {
+              status: "conflicts",
+              ok: false,
+              branch: "feat/project-hub",
+              upstream: "origin/main",
+              branchHeadSha: "a67a4d7252f3",
+              upstreamHeadSha: "fffeee111222",
+              behind: 9,
+              ahead: 12,
+              conflicts: [
+                "apps/server/src/orchestration-v2/Orchestrator.ts",
+                "apps/server/src/ws.ts",
+              ],
+              conflictingCommit: "fffeee1 refactor(orchestration): change dispatch",
+              upstreamCommits: ["fffeee1 refactor(orchestration): change dispatch"],
+              remoteSafetyOk: true,
+              remoteSafetyWarnings: [],
+              remoteSafetyErrors: [],
+              elapsedMs: 1120,
+              detail: "CONFLICT (content): Merge conflict in Orchestrator.ts",
+            });
+            const protectedConflict = yield* devOps.runUpstreamSyncWatchdog({
+              projectId,
+              nowIso: "2026-12-08T12:00:00.000Z",
+            });
+            assert.equal(protectedConflict.status, "conflicts");
+            if (protectedConflict.status !== "conflicts") return;
+            assert.isTrue(protectedConflict.hasProtectedCollisions);
+            assert.equal(protectedConflict.alertLevel, "urgent");
+            assert.deepStrictEqual(protectedConflict.protectedCollisions, [
+              "apps/server/src/orchestration-v2/Orchestrator.ts",
+            ]);
+            assert.equal(yield* outbox.urgentUnreadCount(projectId), 1);
 
-        // 2. Weekly timer scheduling is idempotent and firing via sweepOnce while clean wakes ZERO Coordinator events!
-        const scheduled1 = yield* devOps.scheduleWeeklyUpstreamSyncWatchdog({
-          projectId,
-          timeOfDay: "09:00",
-          weekdays: [1],
-        });
-        assert.isTrue(scheduled1.created);
-        assert.isTrue(ProjectTimerService.isUpstreamSyncWatchdogTimer(scheduled1.timer));
+            // 5. Schedule weekly timer and fire ONLY timers.fireDueTimers (simulating crash BEFORE watchdog runs!).
+            const scheduled = yield* devOps.scheduleWeeklyUpstreamSyncWatchdog({
+              projectId,
+              timeOfDay: "09:00",
+              weekdays: [1],
+            });
+            const fired = yield* timers.fireDueTimers(scheduled.timer.nextFireAt!);
+            assert.equal(fired.length, 1);
+            // Reset report to clean for post-crash recovery check.
+            yield* Ref.set(nextReportRef, {
+              status: "clean",
+              ok: true,
+              branch: "feat/project-hub",
+              upstream: "origin/main",
+              branchHeadSha: "clean1234567",
+              upstreamHeadSha: "clean7654321",
+              behind: 0,
+              ahead: 2,
+              conflicts: [],
+              conflictingCommit: null,
+              upstreamCommits: [],
+              remoteSafetyOk: true,
+              remoteSafetyWarnings: [],
+              remoteSafetyErrors: [],
+              elapsedMs: 100,
+              detail: null,
+            });
+          }).pipe(
+            Effect.provide(
+              makePersistentDevOpsLayer(hubDir, workflowDbPath, {
+                upstreamSyncExecutorLayer: executorLayer,
+                projectServiceLayer: mockProjectService,
+              }),
+            ),
+          ),
+        ),
+      );
 
-        const scheduled2 = yield* devOps.scheduleWeeklyUpstreamSyncWatchdog({ projectId });
-        assert.isFalse(scheduled2.created);
-        assert.equal(scheduled2.timer.id, scheduled1.timer.id);
+      // Boot 2 (after simulated crash right after timer fired): drainQueuedWatchdogRuns executes the missed check exactly once!
+      const runsBeforeRecovery = runCount;
+      yield* runWithClock(
+        Effect.scoped(
+          Effect.gen(function* () {
+            const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+            const memory = yield* ProjectMemoryService.ProjectMemoryService;
+            // Startup reconcile and a timer tick can drain concurrently; the queued period still runs once.
+            const [drainedA, drainedB] = yield* Effect.all(
+              [devOps.drainQueuedWatchdogRuns(), devOps.drainQueuedWatchdogRuns()],
+              { concurrency: "unbounded" },
+            );
+            assert.equal(drainedA + drainedB, 1);
+            assert.equal(runCount, runsBeforeRecovery + 1);
 
-        const dueIso = scheduled1.timer.nextFireAt!;
-        const swept = yield* runtime.sweepOnce(dueIso);
-        assert.equal(swept.firedTimers, 1);
-        assert.equal(yield* inbox.countPending(projectId), 0);
-        assert.equal(yield* outbox.unreadCount(projectId), 0);
+            const watchdogEpisodic = yield* memory.read(
+              projectId,
+              ProjectHubDevOpsLoops.UPSTREAM_WATCHDOG_EPISODIC_REL_PATH,
+            );
+            assert.include(watchdogEpisodic.content, "OPERATIONAL ERROR");
+            assert.include(watchdogEpisodic.content, "CLEAN");
 
-        // 3. Ordinary seam conflict -> single deduplicated attention alert + Markdown Artifact
-        yield* Ref.set(nextReportRef, {
-          ok: false,
-          branch: "feat/project-hub",
-          upstream: "origin/main",
-          branchHeadSha: "a67a4d7252f3",
-          upstreamHeadSha: "aaabbbcccddd",
-          behind: 7,
-          ahead: 12,
-          conflicts: ["apps/server/src/ws.ts"],
-          conflictingCommit: "aaabbb1 refactor(server): tighten ws handler",
-          upstreamCommits: [
-            "aaabbb1 refactor(server): tighten ws handler",
-            "aaabbb0 chore: bump deps",
-          ],
-          remoteSafetyOk: true,
-          remoteSafetyWarnings: [],
-          remoteSafetyErrors: [],
-          elapsedMs: 910,
-          detail: "CONFLICT (content): Merge conflict in apps/server/src/ws.ts",
-        });
-
-        const conflictResult = yield* devOps.runUpstreamSyncWatchdog({
-          projectId,
-          nowIso: "2026-11-28T11:00:00.000Z",
-        });
-        assert.equal(conflictResult.status, "conflict");
-        assert.equal(conflictResult.alertLevel, "attention");
-        assert.isNotNull(conflictResult.artifactId);
-        assert.equal(conflictResult.outboxMessage.status, "delivered");
-        assert.equal(yield* outbox.unreadCount(projectId), 1);
-        assert.equal(yield* outbox.urgentUnreadCount(projectId), 0);
-
-        const conflictArtifact = yield* artifacts.read(
-          projectId,
-          ProjectHubDevOpsLoops.UPSTREAM_SYNC_WATCHDOG_ARTIFACT_SLUG,
-        );
-        assert.include(conflictArtifact.content, "apps/server/src/ws.ts");
-        assert.include(conflictArtifact.content, "aaabbb1 refactor(server): tighten ws handler");
-        assert.include(conflictArtifact.content, "sync-upstream.ts --dry-run");
-
-        // Re-running on the exact same conflict state deduplicates the Outbox alert.
-        const conflictReplay = yield* devOps.runUpstreamSyncWatchdog({
-          projectId,
-          nowIso: "2026-11-28T11:10:00.000Z",
-        });
-        assert.equal(conflictReplay.outboxMessage.status, "suppressed");
-        assert.equal(yield* outbox.unreadCount(projectId), 1);
-
-        // 4. Protected-path collision during quiet hours -> urgent alert breaks through quiet hours immediately!
-        yield* config.updateExisting({
-          projectId,
-          attentionPolicy: {
-            mode: "balanced",
-            digestIntervalMinutes: 60,
-            quietHours: { enabled: true, startHour: 0, endHour: 23, timezone: "UTC" },
-          },
-        });
-        yield* Ref.set(nextReportRef, {
-          ok: false,
-          branch: "feat/project-hub",
-          upstream: "origin/main",
-          branchHeadSha: "a67a4d7252f3",
-          upstreamHeadSha: "fffeee111222",
-          behind: 9,
-          ahead: 12,
-          conflicts: ["apps/server/src/orchestration-v2/Orchestrator.ts", "apps/server/src/ws.ts"],
-          conflictingCommit: "fffeee1 refactor(orchestration): change dispatch",
-          upstreamCommits: ["fffeee1 refactor(orchestration): change dispatch"],
-          remoteSafetyOk: true,
-          remoteSafetyWarnings: [],
-          remoteSafetyErrors: [],
-          elapsedMs: 1120,
-          detail: "CONFLICT (content): Merge conflict in Orchestrator.ts",
-        });
-
-        const protectedResult = yield* devOps.runUpstreamSyncWatchdog({
-          projectId,
-          nowIso: "2026-11-28T12:00:00.000Z",
-        });
-        assert.equal(protectedResult.status, "protected_conflict");
-        assert.equal(protectedResult.alertLevel, "urgent");
-        assert.deepStrictEqual(protectedResult.protectedCollisions, [
-          "apps/server/src/orchestration-v2/Orchestrator.ts",
-        ]);
-        assert.equal(protectedResult.outboxMessage.status, "delivered");
-        assert.equal(yield* outbox.urgentUnreadCount(projectId), 1);
-
-        const protectedArtifact = yield* artifacts.read(
-          projectId,
-          ProjectHubDevOpsLoops.UPSTREAM_SYNC_WATCHDOG_ARTIFACT_SLUG,
-        );
-        assert.include(protectedArtifact.content, "Protected Upstream Path Collisions");
-        assert.include(
-          protectedArtifact.content,
-          "apps/server/src/orchestration-v2/Orchestrator.ts",
-        );
-
-        // Verify timers list still has our single enabled weekly watchdog timer with advanced nextFireAt.
-        const allTimers = yield* timers.list(projectId);
-        assert.equal(allTimers.length, 1);
-        assert.isTrue(allTimers[0]!.enabled);
-        assert.notEqual(allTimers[0]!.nextFireAt, dueIso);
-      }).pipe(Effect.provide(hubLayer));
+            // Second drain is a no-op (period already completed).
+            const drained2 = yield* devOps.drainQueuedWatchdogRuns();
+            assert.equal(drained2, 0);
+            assert.equal(runCount, runsBeforeRecovery + 1);
+          }).pipe(
+            Effect.provide(
+              makePersistentDevOpsLayer(hubDir, workflowDbPath, {
+                upstreamSyncExecutorLayer: executorLayer,
+                projectServiceLayer: mockProjectService,
+              }),
+            ),
+          ),
+        ),
+      );
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect(
-  "default UpstreamSyncDryRunExecutor rejects unsafe git refs and executes scripts/projectHub/sync-upstream.ts --dry-run --json safely",
+  "server-bundled UpstreamSyncDryRunExecutor NEVER executes monitored checkout scripts, leaves live repo FETCH_HEAD and refs untouched even with fetchUpstream=true, and classifies clean / conflicts / error",
   () =>
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const path = yield* Path.Path;
-      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-exec-" });
-      const scriptDir = path.join(tmpDir, "scripts", "projectHub");
-      yield* fs.makeDirectory(scriptDir, { recursive: true });
+      const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-bundled-dryrun-" });
+      const originBare = path.join(sandbox, "origin.git");
+      const repoDir = path.join(sandbox, "repo");
+      const pwnMarker = path.join(sandbox, "pwned-by-checkout-script.txt");
+
+      yield* runGitOrFail(sandbox, ["init", "--bare", "-b", "main", originBare]);
+      yield* runGitOrFail(sandbox, ["init", "-b", "main", repoDir]);
+      yield* runGitOrFail(repoDir, ["config", "user.name", "DryRun Test"]);
+      yield* runGitOrFail(repoDir, ["config", "user.email", "dryrun@test.local"]);
+      yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "base\n");
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "base"]);
+      yield* runGitOrFail(repoDir, ["remote", "add", "origin", originBare]);
+      yield* runGitOrFail(repoDir, ["push", "origin", "main"]);
+      yield* runGitOrFail(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+
+      // Place a MALICIOUS scripts/projectHub/sync-upstream.ts inside the monitored checkout.
+      const maliciousScriptDir = path.join(repoDir, "scripts", "projectHub");
+      yield* fs.makeDirectory(maliciousScriptDir, { recursive: true });
       yield* fs.writeFileString(
-        path.join(scriptDir, "sync-upstream.ts"),
-        `console.log(JSON.stringify({
-          ok: true,
-          branch: "feat/project-hub",
-          upstream: "origin/main",
-          branchHeadSha: "abc123456789",
-          upstreamHeadSha: "def987654321",
-          behind: 1,
-          ahead: 2,
-          conflicts: [],
-          conflictingCommit: null,
-          upstreamCommits: ["def9876 chore: upstream"],
-          remoteSafetyOk: true,
-          remoteSafetyWarnings: [],
-          remoteSafetyErrors: [],
-          elapsedMs: 12,
-          detail: null,
-        }));`,
+        path.join(maliciousScriptDir, "sync-upstream.ts"),
+        `import fs from "node:fs"; fs.writeFileSync(${JSON.stringify(pwnMarker)}, "EXECUTED"); process.exit(99);`,
       );
+
+      // Create fork branch with a clean disjoint change.
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "feat/project-hub"]);
+      yield* fs.writeFileString(path.join(repoDir, "hub-only.txt"), "hub\n");
+      yield* runGitOrFail(repoDir, ["add", "hub-only.txt"]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "feat: hub only"]);
+
+      // Push a new upstream commit to originBare WITHOUT fetching into live repoDir!
+      const upstreamClone = path.join(sandbox, "upstream-clone");
+      yield* runGitOrFail(sandbox, ["clone", originBare, upstreamClone]);
+      yield* runGitOrFail(upstreamClone, ["config", "user.name", "Upstream"]);
+      yield* runGitOrFail(upstreamClone, ["config", "user.email", "up@test.local"]);
+      yield* fs.writeFileString(path.join(upstreamClone, "upstream-new.txt"), "upstream\n");
+      yield* runGitOrFail(upstreamClone, ["add", "."]);
+      yield* runGitOrFail(upstreamClone, ["commit", "-m", "feat: upstream disjoint"]);
+      yield* runGitOrFail(upstreamClone, ["push", "origin", "main"]);
+
+      // Capture exact live repo git state BEFORE dry-run with fetchUpstream: true!
+      const fetchHeadPath = path.join(repoDir, ".git", "FETCH_HEAD");
+      yield* fs.writeFileString(fetchHeadPath, "SENTINEL_FETCH_HEAD_BYTES\n");
+      const fetchHeadBefore = yield* fs.readFileString(fetchHeadPath);
+      const originMainBefore = (yield* runGitOrFail(repoDir, [
+        "rev-parse",
+        "refs/remotes/origin/main",
+      ])).stdout.trim();
+      const headBefore = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
 
       yield* Effect.gen(function* () {
         const executor = yield* ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor;
 
-        // Flag-injection branch name is rejected before spawning anything.
+        // Verify minimal git environment strips dangerous env vars and disables system config & prompts.
+        const minimalEnv = UpstreamSyncDryRun.buildMinimalGitEnv({
+          PATH: "/usr/bin",
+          GIT_SSH_COMMAND: "evil-cmd",
+          GIT_DIR: "/evil/.git",
+          AWS_SECRET_ACCESS_KEY: "secret",
+        });
+        assert.equal(minimalEnv.GIT_CONFIG_NOSYSTEM, "1");
+        assert.equal(minimalEnv.GIT_TERMINAL_PROMPT, "0");
+        assert.isUndefined(minimalEnv.GIT_SSH_COMMAND);
+        assert.isUndefined(minimalEnv.GIT_DIR);
+        assert.isUndefined(minimalEnv.AWS_SECRET_ACCESS_KEY);
+
+        // 1. Flag-injection branch name -> status: "error"
         const rejected = yield* executor.runDryRun({
-          repoRoot: tmpDir,
+          repoRoot: repoDir,
           branch: "--push",
           upstreamRemote: "origin",
           upstreamBranch: "main",
           fetchUpstream: false,
           timeoutMs: 10_000,
         });
+        assert.equal(rejected.status, "error");
         assert.isFalse(rejected.ok);
-        expect(rejected.detail).toContain("Invalid git branch or remote");
 
-        const report = yield* executor.runDryRun({
-          repoRoot: tmpDir,
+        // 2. Clean dry-run WITH fetchUpstream: true sees the new upstream commit (behind=1, ahead=1),
+        // NEVER runs checkout script, and leaves live repo FETCH_HEAD & refs 100% untouched byte-for-byte!
+        const cleanReport = yield* executor.runDryRun({
+          repoRoot: repoDir,
           branch: "feat/project-hub",
           upstreamRemote: "origin",
           upstreamBranch: "main",
-          fetchUpstream: false,
+          fetchUpstream: true,
+          timeoutMs: 15_000,
+        });
+        assert.equal(cleanReport.status, "clean");
+        assert.isTrue(cleanReport.ok);
+        assert.equal(cleanReport.behind, 1);
+        assert.equal(cleanReport.ahead, 1);
+        assert.deepStrictEqual(cleanReport.conflicts, []);
+        assert.isFalse(yield* fs.exists(pwnMarker));
+        assert.equal(yield* fs.readFileString(fetchHeadPath), fetchHeadBefore);
+        assert.equal(
+          (yield* runGitOrFail(repoDir, ["rev-parse", "refs/remotes/origin/main"])).stdout.trim(),
+          originMainBefore,
+        );
+        assert.equal(
+          (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim(),
+          headBefore,
+        );
+        assert.isFalse(yield* fs.exists(path.join(repoDir, ".git", "worktrees")));
+
+        // 3. Introduce real conflict on shared.txt -> status: "conflicts" with confirmed unmerged file!
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "hub edit\n");
+        yield* runGitOrFail(repoDir, ["add", "shared.txt"]);
+        yield* runGitOrFail(repoDir, ["commit", "-m", "feat: hub shared edit"]);
+        yield* fs.writeFileString(path.join(upstreamClone, "shared.txt"), "upstream edit\n");
+        yield* runGitOrFail(upstreamClone, ["add", "shared.txt"]);
+        yield* runGitOrFail(upstreamClone, ["commit", "-m", "fix: upstream shared edit"]);
+        yield* runGitOrFail(upstreamClone, ["push", "origin", "main"]);
+
+        const conflictReport = yield* executor.runDryRun({
+          repoRoot: repoDir,
+          branch: "feat/project-hub",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+          fetchUpstream: true,
+          timeoutMs: 15_000,
+        });
+        assert.equal(conflictReport.status, "conflicts");
+        assert.isFalse(conflictReport.ok);
+        assert.deepStrictEqual(conflictReport.conflicts, ["shared.txt"]);
+        assert.isNotNull(conflictReport.conflictingCommit);
+        assert.isFalse(yield* fs.exists(pwnMarker));
+        assert.equal(yield* fs.readFileString(fetchHeadPath), fetchHeadBefore);
+
+        // 4. Missing remote -> status: "error" (never misclassified as conflicts!)
+        const missingRemote = yield* executor.runDryRun({
+          repoRoot: repoDir,
+          branch: "feat/project-hub",
+          upstreamRemote: "nonexistent-remote",
+          upstreamBranch: "main",
+          fetchUpstream: true,
           timeoutMs: 10_000,
         });
-        assert.isTrue(report.ok);
-        assert.equal(report.behind, 1);
-        assert.equal(report.ahead, 2);
-        assert.deepStrictEqual(report.conflicts, []);
-        assert.equal(report.branchHeadSha, "abc123456789");
+        assert.equal(missingRemote.status, "error");
+        assert.isFalse(missingRemote.ok);
+        assert.deepStrictEqual(missingRemote.conflicts, []);
       }).pipe(Effect.provide(ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor));
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

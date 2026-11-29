@@ -65,6 +65,10 @@ const makeServicesLayer = <
   UR = never,
   WE = never,
   WR = never,
+  SE = never,
+  SR = never,
+  VE = never,
+  VR = never,
 >(
   bridgeLayer: Layer.Layer<
     | ProjectHubDb.ProjectHubDb
@@ -87,6 +91,8 @@ const makeServicesLayer = <
   dreamExecutorLayer: Layer.Layer<ProjectDreamService.ProjectDreamExecutor, ME, MR>,
   upstreamSyncExecutorLayer: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor, UE, UR>,
   devOpsWorkflowRuntimeLayer: Layer.Layer<WorkflowEngine.WorkflowEngine, WE, WR>,
+  devOpsStageDispatcherLayer: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher, SE, SR>,
+  candidateFixVerifierLayer: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier, VE, VR>,
 ) => {
   const core = Layer.mergeAll(
     ProjectCircuitBreakerService.layer,
@@ -95,7 +101,11 @@ const makeServicesLayer = <
     ProjectHubTransferService.layer,
   ).pipe(Layer.provideMerge(bridgeLayer));
 
-  const devOpsWorkflows = devOpsWorkflowRuntimeLayer.pipe(Layer.provideMerge(core));
+  const devOpsDeps = Layer.mergeAll(devOpsStageDispatcherLayer, candidateFixVerifierLayer).pipe(
+    Layer.provideMerge(core),
+  );
+
+  const devOpsWorkflows = devOpsWorkflowRuntimeLayer.pipe(Layer.provideMerge(devOpsDeps));
   const devOpsLoops = ProjectHubDevOpsLoops.layer.pipe(
     Layer.provide(upstreamSyncExecutorLayer),
     Layer.provideMerge(devOpsWorkflows),
@@ -132,6 +142,8 @@ export const layer = makeServicesLayer(
   ProjectDreamService.layerDefaultDreamExecutor,
   ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
   ProjectHubDevOpsLoops.layerPersistentWorkflowRuntime(),
+  ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
+  ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
 );
 
 export const layerTest = (
@@ -140,6 +152,8 @@ export const layerTest = (
   rotationPortLayer?: Layer.Layer<ProjectCoordinatorRotationService.CoordinatorSessionRotationPort>,
   dreamExecutorLayer?: Layer.Layer<ProjectDreamService.ProjectDreamExecutor>,
   upstreamSyncExecutorLayer?: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor>,
+  devOpsStageDispatcherLayer?: Layer.Layer<ProjectHubDevOpsLoops.DevOpsStageDispatcher>,
+  candidateFixVerifierLayer?: Layer.Layer<ProjectHubDevOpsLoops.CandidateFixVerifier>,
 ) =>
   makeServicesLayer(
     makeBridgeCoreLayer(makeFeedersLayer(ProjectHubDb.layerMemory(rootDir))),
@@ -149,4 +163,6 @@ export const layerTest = (
     dreamExecutorLayer ?? ProjectDreamService.layerDefaultDreamExecutor,
     upstreamSyncExecutorLayer ?? ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
     ProjectHubDevOpsLoops.layerMemoryWorkflowRuntime,
+    devOpsStageDispatcherLayer ?? ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
+    candidateFixVerifierLayer ?? ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
   );
