@@ -3238,7 +3238,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "auf dem Computer, der diese Seite geöffnet hat"]
+      "c": [
+        " ",
+        "auf dem Computer, der diese Seite geöffnet hat"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3250,7 +3253,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· wer es ausführt, erhält diesen Zugriff"]
+      "c": [
+        " ",
+        "· wer es ausführt, erhält diesen Zugriff"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Genehmige nur eine Anmeldung, die du gerade selbst gestartet hast.",
@@ -14031,5 +14037,9 @@
     },
     ")"
   ],
-  "60d0910408f3ff44": "Dokument"
+  "60d0910408f3ff44": "Dokument",
+  "8e4820f07760d57d": "{count, plural, one {{count} veralteter Pfad} other {{count} veraltete Pfade}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} wöchentliche Zusammenfassung} other {{count} wöchentliche Zusammenfassungen}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} vorgeschlagene Aufgabe} other {{count} vorgeschlagene Aufgaben}}",
+  "c76c9b97d57b0961": "Veraltete Pfade:"
 }
