@@ -2101,14 +2101,11 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:update-config",
       tag: WS_METHODS.projectHubUpdateConfig,
     }),
+    // Deduplication and dismiss->visit epoch serialization live in projectHubCatchUp so a
+    // post-dismiss remount never coalesces onto an unsettled pre-dismiss visit RPC.
     projectHubAcknowledgeVisit: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:acknowledge-visit",
       tag: WS_METHODS.projectHubAcknowledgeVisit,
-      concurrency: {
-        mode: "singleFlight",
-        key: ({ environmentId, input }) =>
-          `${environmentId}:${input.projectId}:${input.dismissBrief === true ? "dismiss" : "visit"}`,
-      },
     }),
     projectHubWake: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:wake",
