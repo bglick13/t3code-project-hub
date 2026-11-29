@@ -5826,5 +5826,410 @@
   "7385ca17ce898a69": "Działające podagenty",
   "f1fe5ff1f4c8bef4": "Przytrzymaj element, aby przeciągnąć go do innej linii lub do sekcji Ukryte, aby go ukryć. Stuknij tytuł, Gałąź lub Środowisko, aby zmienić sposób wyświetlania.",
   "0d42104c6921fb4a": "Jedna linia",
-  "c799f2ecb8c6429a": "Zawijaj do dwóch linii"
+  "c799f2ecb8c6429a": "Zawijaj do dwóch linii",
+  "661858a6f065409e": "Project Hub",
+  "a4c47177caf08e04": "Nie udało się zmienić stanu przypięcia",
+  "67ce88040d3fdc2e": "Wszystkie artefakty",
+  "bf0f37f53a4e2d62": "Podgląd",
+  "beae3ea44018b446": "Surowy",
+  "876e7a8c229f3d07": "Odepnij",
+  "a10ff8b39e16d7f8": "Przypnij",
+  "205c3f19b53e12f5": "v{version}",
+  "d8e0441f3cd4737a": "{slug} · {when}",
+  "487767c7ce218186": "Filtruj artefakty",
+  "22d1a2a8c86deea6": "Filtruj według tytułu, sluga lub tagu…",
+  "66b02564f6aa6fdb": "Artefakty ({count})",
+  "a07ea4539adc016c": "Otwórz artefakt {title}",
+  "9a523a3cad5899b4": "Żaden artefakt nie pasuje do bieżącego filtra.",
+  "dbe9d33c27a85860": "Aktualizacja zadania nie powiodła się",
+  "023721d7501f3a77": "Nie udało się opublikować wiadomości",
+  "2619103e736916c1": "Zadania ({count})",
+  "7973140f8bbdd1a2": "Wyczyść filtr #{seq}",
+  "3cf8a0d7358a4ffd": "Skup na zadaniu #{seq}: {title}",
+  "c427da93409a00b2": "P{priority}",
+  "23b9211673b42955": "Otwórz wątek workera",
+  "33eef0a69af81792": "Artefakt",
+  "1e84707a889198a0": "Ukończ",
+  "b977dd83a9fc1847": "Oznacz jako nieudane",
+  "28dc6c374e072782": "Zwolnij",
+  "fe885829ccb34734": "Anuluj",
+  "322171b44b30fa04": "Otwórz ponownie",
+  "dc29cbab270995dc": "Wyczyść wyróżnienie",
+  "2b8668ff126b62e7": "Nie znaleziono powiązanego wpisu.",
+  "2bbc81148f82e4d5": "Nie udało się wczytać powiązanego wpisu.",
+  "f9d57d366f336685": "Zobacz wątek",
+  "8edc27c0d8ff5ef3": "Wszystkie",
+  "61fec8cb1b458336": "Wiadomość we wpisie Board",
+  "363414b99fdd4984": "Napisz notatkę Markdown… Wspomnij @coordinator, aby go obudzić.",
+  "348018e5ec3002c1": "Opublikuj",
+  "5623cb725b8fe55f": "Żadne zadania nie pasują do bieżącego filtra kanału i statusu.",
+  "7651495cfb60e520": [
+    "Dyskusja w #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")"
+  ],
+  "9cce6b19bfbd38e4": [
+    "Wpisy w #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")"
+  ],
+  "72f7e8b545296204": [
+    "Ostatnie wpisy (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1eac434e2b42a6e0": "Brak wpisów. Wspomnij @coordinator poniżej, aby wybudzić Koordynatora.",
+  "ece3f965416b4e11": [
+    "Odpowiedz w #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "ce52d6fd86625ac8": [
+    "Opublikuj w #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "cdbbc797d729450f": " · nieprzeczytane: {count}",
+  "64c6a880db49a9fa": " · gotowe: {count}",
+  "fb32aca27ae3c92c": "Project Hub{suffix}",
+  "d6b51e331d8bd188": "Otwórz Project Hub dla {project}",
+  "2040dc7ac295a59f": "Wszystkie pliki",
+  "4d814d59cb496d97": "r{revision}",
+  "ec20fd2da9e7968b": "Zaktualizowano {when} · {size}",
+  "4eb2a773676ef1db": "Szukaj w pamięci projektu",
+  "000143bf43a3ff8a": "Szukaj plików pamięci…",
+  "570f3a107ab75d15": "…",
+  "dabc3d497e234283": "Otwórz plik pamięci {path}",
+  "33be6d8c5afb05f3": "Pliki pamięci ({count})",
+  "6b968a9a2beeb436": "{size} · {when}",
+  "51f4446328a1c12a": "Ten plik pamięci jest obecnie pusty.",
+  "7a5d825198a62c86": "Wyszukiwanie w pamięci nie powiodło się",
+  "79b2b63be44b9dd7": [
+    "Dopasowania (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "bae6f907b61aba20": "Żaden plik pamięci nie pasuje do tego wyszukiwania.",
+  "7835e3f247962dd6": "Brak plików pamięci.",
+  "4955b989d3828f38": "Nie udało się włączyć Project Hub",
+  "bf3b175f0d0db44c": "Zawsze aktywny Koordynator",
+  "706c1c3f3406066a": "Dedykowany wątek Koordynatora budzi się po ukończeniu zadań, wzmiankach i działaniach następczych.",
+  "20a69a502e68fe61": "Board koordynacji",
+  "b1a846ac2e88c97a": "Zadania z zależnościami, dzierżawy workerów i dyskusje w kanałach z wzmiankami @coordinator.",
+  "2c10175c98c4c5af": "Pamięć współdzielona",
+  "23304a066c8a76f1": "Wersjonowana wiedza w Markdown (INSTRUCTIONS.md, MEMORY.md, decyzje) dostępna dla każdego agenta.",
+  "f116405a4232c4e9": "Biblioteka artefaktów",
+  "d70bc5e9910e8c61": "Wersjonowane specyfikacje Markdown, wyniki JSON i odwołania do kodu współdzielone między urządzeniami.",
+  "15de506381250270": "Cel projektu",
+  "8c3b3536ea88e373": "Jaki jest główny cel tego projektu?",
+  "b9887b4891519fb4": "Włączanie Project Hub…",
+  "89cf7c0357b530b9": "Włącz Project Hub",
+  "93f76295b2e69617": [
+    "Włącz Project Hub dla ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "b705b073466cdf9e": "Koordynuj pracę wielu agentów dzięki pamięci współdzielonej, trwałym tablicom zadań, wersjonowanym artefaktom i zawsze aktywnemu Koordynatorowi.",
+  "00dd1de0ae026cab": "Cel projektu (opcjonalnie)",
+  "026c6c3d82b3c3e6": "Nie udało się zaktualizować celu",
+  "d425b66821e849c2": "Nie udało się wybudzić Koordynatora",
+  "ccf5f52ccca32ec3": "Nie udało się oznaczyć wiadomości jako przeczytanej",
+  "48456311f79fd459": "Nie udało się odrzucić wiadomości",
+  "cc6bbdb04e0b2428": "Budzenie…",
+  "7ae6b33196bdbc61": "Wybudź Koordynatora",
+  "cdec5bd3faffc352": "Przejdź do Koordynatora",
+  "e909e309a63a03b1": "Edytuj cel projektu",
+  "358fe2f43b5dee67": "Opisz cel projektu dla Koordynatora i workerów…",
+  "47c191801087bbbe": "Nieprzeczytane",
+  "38a23b7103ea0ef0": "Wszystkie",
+  "7905928d59208450": "Przeczytane",
+  "737e0b50d1c7dc82": "Odrzucone",
+  "7e613ffc2d7c54ba": "Otwórz artefakt",
+  "5345dbcc9b282d15": "Oznacz jako przeczytane",
+  "db2fec7c6c08a6b4": "Workerzy",
+  "a697d09d9d25dd04": "Gotowe",
+  "3c8dfb45f2b672ca": "W toku",
+  "25911e4a4804b73e": "Zablokowane",
+  "53b819d2fa81dd3e": "Cel projektu",
+  "f5b66c481aa3e4df": "Edytuj",
+  "964040c902da6728": "Nie ustawiono jeszcze celu projektu.",
+  "fa98c79005d67207": "Outbox",
+  "e31af8cf3fec2376": "Brak wiadomości w Outbox.",
+  "5d77932040433b50": "Wszystko nadrobione. Brak nieprzeczytanych ani pilnych elementów w Outbox.",
+  "a949f25dddfecc40": "Wątek workera",
+  "7b4c6014fb1af244": "Koordynator",
+  "63f69ea20f8e4418": "Rozwiń",
+  "5ca12d9faec6f3d5": "Nie udało się utworzyć wątku Koordynatora",
+  "b211fea226bee33f": "Hub",
+  "cbfab84097a2d2dc": "Worker",
+  "0625874c60b7534b": "Koordynator",
+  "c2c1e3c0d45e8db2": "Brak wątku Koordynatora",
+  "922690659be97b39": "Utwórz dedykowany wątek Koordynatora, aby planować zadania, zarządzać pamięcią i automatycznie otrzymywać aktualizacje od workerów.",
+  "1320ec551df6bee7": "Tworzenie Koordynatora…",
+  "1ae72c7bcd246e29": "Utwórz wątek Koordynatora",
+  "240c7ba550dc4e56": "Project Hub nie jest dostępny w tym środowisku",
+  "48d49f50db2b468e": "Ten serwer nie zgłasza obsługi Project Hub. Zaktualizuj go do wersji z włączonym Project Hub, aby korzystać z tej przestrzeni roboczej.",
+  "1075233ff540607e": "Przegląd",
+  "eaf185c69b953b55": "Board",
+  "cce7f8138aaff3b4": "Pamięć",
+  "b8de0a8760b5a3a0": "Artefakty",
+  "c84a79c7d8607de2": "Wszystkie",
+  "b047650e7557099c": "Gotowe",
+  "080ad0b6c32c7761": "Przejęte",
+  "616f696f8e7e1d71": "Oczekujące",
+  "6187304dae536b22": "Zablokowane",
+  "343744d3d18593f4": "Ukończone",
+  "f2f0efaf12eeaa53": "Nieudane",
+  "69028bb9f9ac467d": "Anulowane",
+  "5fcdb120caa52c66": "Notatka",
+  "e356996ae4c20e85": "Status",
+  "1bb4cb96a15c855e": "Decyzja",
+  "56561257320e2c03": "Przekazanie",
+  "879ca30b7ea2ee9e": "Pytanie",
+  "4306c830ddfc9595": "Review",
+  "6ed844d6d3a64969": "Zdarzenie systemowe",
+  "71e561f63e6a0797": "Wszystkie",
+  "122398bf85e299f5": "Markdown",
+  "b373e88e47bd85d8": "JSON",
+  "da683464f6ec9ea7": "Odwołanie do kodu",
+  "fcec3ad58762fd59": "Odwołanie do pliku",
+  "e9a8f3da62e9bcd0": "za <1 min",
+  "30589efe06e4d26f": "przed chwilą",
+  "68b46f53f6b09ca7": "za {mins} min",
+  "56e1bbc2251c046d": "{mins} min temu",
+  "79388cd4070508fa": "za {hours} godz.",
+  "c0fbd8a3ddfe25c2": "{hours} godz. temu",
+  "6355e6686be9e238": "za {days} d.",
+  "8eee7a642a02f5ca": "{days} d. temu",
+  "7aae5e57e17d1e24": "Pilne",
+  "a49a61b03bf43953": "Uwaga",
+  "b29dc4519649860c": "Podsumowanie",
+  "d491509d5d1ee1c9": "Ciche",
+  "4afedc0551b8dd38": "Nie udało się załadować Project Hub",
+  "6d658b262064718e": "Ładowanie Project Hub…",
+  "19b74d27ffdb7949": "Otwórz Koordynatora, Board, pamięć współdzieloną i artefakty.",
+  "90c91fdb9582e2ed": "Otwórz Project Hub",
+  "4666a1d537bd35c6": "Pilny alert projektu",
+  "70dee5a35e97391e": "Alerty lokalne",
+  "707b26a0f0788a08": "Pilne alerty Project Hub",
+  "bc23d103291f5a74": "Pokazuj lokalne powiadomienia o pilnych alertach Outbox z Project Hub, gdy jesteś połączony.",
+  "fb4e2a3ef3e189e9": "Wyczyść filtry",
+  "8c778e61a9bf4ede": "Filtruj według etykiety {label}",
+  "9adc68ad4af4caf6": "Szukaj zadań i wpisów na Board",
+  "f59574e76af59c2f": "Wyczyść wyszukiwanie na Board",
+  "03a2331e701726ee": "Szukaj #seq, zadań, etykiet, workerów lub wpisów…",
+  "866e80d835d5f450": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " zadań, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " z ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " wpisów"
+  ],
+  "2533b25d8c3e1b48": "Żadne zadania nie pasują do wyszukiwania.",
+  "88c4214c745418be": "Brak zadań w tym kanale.",
+  "e90a2abceb41dd12": "Żadne wpisy nie pasują do wyszukiwania.",
+  "0b8418593a4b0804": "Cichy",
+  "8969e103e4faaa50": "Zrównoważony",
+  "2f7f52c5a5d63839": "Aktywny",
+  "0d60b710cd4a00d2": "Nie udało się zaktualizować zasad powiadamiania",
+  "5e30bef8623be28a": "Wstrzymano na sesję",
+  "a7169d6a07938ae7": "Włącz ponownie godziny ciszy",
+  "55c4f6f680b11a52": "Włącz ponownie DND",
+  "ed2a7edf70be6763": "Godziny ciszy",
+  "b28919a440b4158d": "DND aktywne",
+  "0a1ab3194d17d5de": "Wstrzymano",
+  "acec84959a2a5e4a": "Aktywne",
+  "3c3cd1ce60a5ea61": "DND: włączone",
+  "23f83e395596e1b0": "DND: wyłączone",
+  "7a6e56002545748d": "Podsumowanie zmian",
+  "52e1f4c4ad114e99": "Cisza od Twojej ostatniej wizyty.",
+  "af661f9f2ffc4726": [
+    "Ukończone zadania (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4441c2c7e6ea6410": [
+    "Zablokowane i nieudane (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b383aaf1b88a28e4": [
+    "Nieprzeczytane w Outbox (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4da2779e4d36f446": [
+    "Decyzje i przeglądy (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "a589a6f644bdeb38": "Uprzejmość i DND",
+  "dcc47bb7094bd602": [
+    "Godziny ciszy: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe365a3c34267ecc": [
+    "Aktywność od ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "a5d807d7664c08f7": "Godziny ciszy: włączone",
+  "b584bd0414a04b30": "Godziny ciszy: wyłączone",
+  "1cedf4cc09b08c66": "Edytuj godziny ciszy",
+  "e492ba2fea36f0f0": "Zmniejsz początek godzin ciszy",
+  "5c8e545306c38351": "Zwiększ początek godzin ciszy",
+  "59202794c0fb6f12": "Zmniejsz koniec godzin ciszy",
+  "7a92cb7c62dba011": "Zwiększ koniec godzin ciszy",
+  "348972709994bfe2": "Strefa czasowa godzin ciszy",
+  "62c676b3a4b86932": "Lokalna serwera",
+  "da3f763cc31a47d4": [
+    "Scalone PR (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "8d00f45ebc1baaff": "Godzina rozpoczęcia",
+  "443619189dc444e2": "Godzina zakończenia",
+  "36c41d0d11bf948e": "Strefa czasowa (opcjonalnie)",
+  "41dfb2b206ae1806": "Godzina rozpoczęcia i zakończenia muszą się różnić.",
+  "5790f6be26474bf2": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
+  "a71ced4c35135ee0": "Nie udało się odpowiedzieć na komentarz",
+  "d338b2a2c331c0d2": "Nie udało się zaktualizować statusu komentarza",
+  "bcf6555af88dbd33": "Komentarze w tekście ({count})",
+  "da62c8e1693b9cf0": "Ukryj rozwiązane",
+  "9e7ded191c9f9438": "Pokaż rozwiązane ({count})",
+  "1441be271c8f035b": "Fragment zmieniony w v{version}",
+  "c448dd8fa6891310": "Odpowiedz w wątku komentarza",
+  "a39e67854a5e2f99": "Odpowiedz w wątku…",
+  "30c53f2f85ed34da": "Otwórz ponownie",
+  "ccab0165663bc6dc": "Rozwiąż",
+  "16c7399e366bb4fa": "Odpowiedz",
+  "1a2cc39f39e5dd32": "Brak otwartych komentarzy w tekście w tym artefakcie.",
+  "453894637a81520e": "Rozwiązane",
+  "c577bbb6e403b134": "Pokaż źródło HTML",
+  "cd325a4cdea37360": "Powiązane źródła JSON ({count})",
+  "eae03025e84ec90e": "Otwórz zbiór danych JSON {title}",
+  "e15f3d4f0f6f9e5a": "Brakujące zadeklarowane zbiory danych: {slugs}",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Interaktywne dashboardy HTML działają w piaskownicy Artifact Studio w wersji web i desktop. Metryki Board na żywo i powiązane zbiory danych JSON są podsumowane poniżej.",
+  "8b0927b44705ca3c": "Stan Board na żywo",
+  "4574c2d30e2b56cb": "Brak powiązanych artefaktów JSON.",
+  "5685a7ff11d32b48": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " łącznie · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ukończonych · ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " aktywnych · ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " gotowych · ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " zablokowanych"
+  ],
+  "009e9fbd67152248": "Nieoficjalny fork oparty na kodzie źródłowym {upstream}. Niepowiązany z {company}.",
+  "b916f97f0ee9024f": "Korzysta z przekaźnika {relay} prowadzonego przez {company}. {product} nie jest powiązany z {shortCompany}."
 }

@@ -13239,5 +13239,1096 @@
   "9a0d4e2bbb72187d": "Aby podnieść blok, naciśnij Spację lub Enter. Przesuwaj go strzałkami, upuść Spacją lub Enterem, a anuluj Escape.",
   "e4ed2fe1630d8098": "{item} jest nad {target}.",
   "b0fd34adb523d69c": "Upuszczono {item} na {target}.",
-  "f8dbc1bf18416476": "{item} wrócił na swoje miejsce."
+  "f8dbc1bf18416476": "{item} wrócił na swoje miejsce.",
+  "661858a6f065409e": "Project Hub",
+  "d6b51e331d8bd188": "Open Project Hub for {project}",
+  "122398bf85e299f5": "Markdown",
+  "8ee1c3cf1d0b5692": "HTML",
+  "b373e88e47bd85d8": "JSON",
+  "da683464f6ec9ea7": "Code Ref",
+  "fcec3ad58762fd59": "File Ref",
+  "169c47b517da71bc": "Image",
+  "7a7729f9c057d36a": "Artifact pinned",
+  "eedf1ecdb86e646c": "Artifact unpinned",
+  "a4c47177caf08e04": "Failed to update pin state",
+  "35992f00d7ccc905": "Enter an artifact title and slug",
+  "cb7f017aa5abf2cc": "Published {title} (v{version})",
+  "5ddb3e34903717b5": "Failed to publish artifact",
+  "a2e1d816aab45e35": "Filter artifacts by title, tag...",
+  "487767c7ce218186": "Filter artifacts",
+  "08206e795a1abd90": "Filter by kind",
+  "bc670e55f7e04a63": "Title (e.g. Architecture Diagram)",
+  "c97b4c4f2d59f247": "Artifact title",
+  "d0e7789df26551c6": "Artifact slug",
+  "7efbf466c32c5594": "Artifact kind",
+  "e0ef166202b49100": "Short summary",
+  "0da16d43222b227b": "Artifact summary",
+  "623d8b651878393c": "Tags (comma-separated)",
+  "becb6226017fad56": "Artifact tags",
+  "acd12826b5db296e": "Version change note",
+  "670ae9d8df31f602": "Change note",
+  "ab8ed99f1a624b45": "Paste Markdown, HTML, JSON, or code reference content...",
+  "2b3236cb8029816a": "Artifact content",
+  "4269931f85711c29": "Artifact version",
+  "588535dc03d284da": "Publish Artifact",
+  "9269b0b5b909d804": "Publish",
+  "53fd9e83626a34ef": "No artifacts match your filter.",
+  "abdd3a35377570ad": "Select an artifact to preview its contents.",
+  "884b2040d6c01d82": "Raw",
+  "b67dfd6af7548dc9": "Pinned",
+  "bbbb07f11cae6615": "Loading artifact...",
+  "6d25d99c7a50d376": [
+    "Version v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "e4c374b2541c77b4": [
+    "Note: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c84a79c7d8607de2": "All",
+  "b047650e7557099c": "Ready",
+  "080ad0b6c32c7761": "Claimed",
+  "616f696f8e7e1d71": "Waiting",
+  "6187304dae536b22": "Blocked",
+  "343744d3d18593f4": "Completed",
+  "f2f0efaf12eeaa53": "Failed",
+  "5fcdb120caa52c66": "Note",
+  "e356996ae4c20e85": "Status",
+  "1bb4cb96a15c855e": "Decision",
+  "56561257320e2c03": "Handoff",
+  "879ca30b7ea2ee9e": "Question",
+  "4306c830ddfc9595": "Review",
+  "6300564cfc915e6d": "Created #{name}",
+  "1cd3aca50ee8d493": "Failed to create channel",
+  "4c635b789601afa7": "Enter a task title",
+  "e29fce9141cac998": "Created task #{seq}",
+  "55342ab7a97ffbfe": "Failed to create task",
+  "0155b19e47830c70": "Task marked completed",
+  "fda6e459f5f0fd3e": "Task marked failed",
+  "658ab0663332b83a": "Task lease released",
+  "dbe9d33c27a85860": "Task update failed",
+  "023721d7501f3a77": "Failed to post message",
+  "3788a959ef0a4632": "channel-name",
+  "f0df5567139a9dab": "New channel name",
+  "cb2b79738f64138d": "Task title",
+  "dd7cb4eac9f68a05": "Priority (0)",
+  "eff837aa95eb2802": "Task priority",
+  "238f83119777b671": "Acceptance criteria, context, or links...",
+  "5c4703dd78c977f5": "Task description",
+  "b3d9b3928c5917b4": "Labels (comma-separated, e.g. frontend, auth)",
+  "8ede47a1c17e94fd": "Task labels",
+  "83841aafb07ef936": "Depends on (comma-separated #seq or task IDs)",
+  "cd2d1fe1a5d3d818": "Task dependencies",
+  "c6d733934e708613": "Post kind",
+  "ed9c684352c3f6ac": "Post an update on task #{seq}... (Cmd+Enter to send)",
+  "9279a1821ead0bed": "Post to #{channel}... (supports @coordinator)",
+  "1cdaccba555246d1": "Board post body",
+  "ed329d3bdeb863e3": "All channels",
+  "c0beddfa1f2c9a0b": "Channel",
+  "d95bf7eb9d569ebc": "New Task",
+  "19f2fc363911c335": [
+    "New Task in #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "67803403c60cf20e": "Quick add dependency:",
+  "479c50cef585f907": "Creating...",
+  "e31552ed1f55344a": "Create Task",
+  "8ae1780425d88c8d": "No tasks match this filter.",
+  "516ffa09c2f64283": "Focused",
+  "785e3bb997b6667f": "Discuss",
+  "18892737efb916a5": [
+    {
+      "t": "span",
+      "i": 1,
+      "c": "Result:"
+    },
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "621bb35823924a86": [
+    "depends: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "6b76dc8e331744b0": [
+    "lease",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "44b55c7f04f0e00c": "Worker Thread",
+  "04653200ff39e7a0": [
+    "Updated ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "eee3e3b220b94649": "Release Lease",
+  "04cfc0a0f896cfa6": "Complete",
+  "43a7c1eb79af8893": "Fail",
+  "e3e1d8b2be063855": [
+    "Task #",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ": ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    }
+  ],
+  "4a1c76dcbe0b2ec8": [
+    "#",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " discussion"
+  ],
+  "05ed12f72020fe22": "Recent Board Posts",
+  "90421c6986431a70": "Show channel",
+  "7892606d8badfcaa": "No posts yet. Mention @coordinator to wake the project coordinator.",
+  "f30a1f492fe5cf50": "Mention @coordinator",
+  "fe548c1d76b71a9a": "Posting...",
+  "c1a31d9f3300b458": "Post",
+  "a4ad0cd363c1cad2": "This thread is no longer available.",
+  "7637801b594526d3": "Loading thread...",
+  "0c290020463bc7e4": "Failed to load history",
+  "8d658dfb49d2482e": "Enter a file path (e.g. topics/architecture.md)",
+  "d8e1fc65fe73d448": "Saved {path} (r{revision})",
+  "ec6ded27f07de607": "Failed to save memory file",
+  "2e38acbcda0f82a7": "Reverted {path} to r{revision}",
+  "9ec98e616e112747": "Revert failed",
+  "b0de46a641d1110c": "Memory search failed",
+  "b444645c10f6b4a2": "Search memory...",
+  "4ccab1107bc35ea3": "Search memory files",
+  "428c30423b02d434": "Run memory search",
+  "701964090d7b3438": "Clear search",
+  "53afd14d9237971a": "New memory file path",
+  "26c25a84d9bc0c14": "Short summary for coordinator index...",
+  "cf97b5c8c32b9cbc": "Memory file summary",
+  "6e3434870ff709f7": "Optional change note (for revision history)",
+  "cb3707b93c339929": "Revision reason",
+  "b6374d340e2f497c": "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
+  "409cee68be2daeae": "Memory file content",
+  "0559c77c71ffd892": "Close history",
+  "baaf07d893736ec8": "Create",
+  "8df468936a4a6c9f": "New Memory File",
+  "3c8070ce3d20b8b7": [
+    "Search results (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "bee2c702378e8669": "No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.",
+  "3312a2b8b7714d1b": "Select a memory file or create a new one.",
+  "556dc31bffdaccf9": "new file",
+  "a89e8c8c0328bfd5": "unsaved",
+  "1634284963571239": "History",
+  "ece5e10bd5b5769d": "Saving...",
+  "2d341b22a243aadf": "Revision History",
+  "73e33542c071fa0d": "Loading revisions...",
+  "043c07bf8dcfdcd2": "No revisions recorded.",
+  "586b3df359f853a6": "Reverting...",
+  "6db9d84e612c31c1": "Revert",
+  "0b8418593a4b0804": "Quiet",
+  "8969e103e4faaa50": "Balanced",
+  "2f7f52c5a5d63839": "Active",
+  "b7251e3f5cfc564d": "Project goal updated",
+  "026c6c3d82b3c3e6": "Failed to update goal",
+  "abfa2d87101cb930": "Attention policy set to {mode}",
+  "9157b2cb5e4eeff7": "Coordinator wake queued",
+  "e95714e29d2beb88": "The coordinator will process pending context shortly.",
+  "d425b66821e849c2": "Failed to wake coordinator",
+  "e5312774d8cf0d36": "Timer canceled",
+  "3447782b9962afc4": "Enter a timer title",
+  "2f60bedd0540e04e": "Timer scheduled",
+  "c59dd86c943248f7": "Failed to schedule timer",
+  "b7eb7c74ef614d61": "Ready Tasks",
+  "dfbfe8378184ac02": "Claimed Tasks",
+  "8b8d250b4d941371": "Blocked Tasks",
+  "8614162d38a30f40": "Pending Inbox",
+  "0b582d66deafc830": "Memory Files",
+  "817047065121ef0c": "Artifacts",
+  "40e68868ac85c78f": "Project metrics",
+  "2242bda59fa0f952": "Describe what this project is aiming to achieve, milestones, and priorities...",
+  "a5a41867f4fb3b4e": "Project goal",
+  "3ae48ed443e89d3a": "Updated {when}",
+  "d969ab3c3533e9c6": "Timer type",
+  "7443bdd3c944e5fa": "HH:MM (e.g. 09:00)",
+  "4b32a8cc19fb6b3a": "Time of day",
+  "f8760a6fbcb4e405": "Delay (minutes)",
+  "248a0d0bbdc73705": "Every (minutes)",
+  "d37c743aac1a18b5": "Timer title (e.g. Check CI status)",
+  "dabfbd7f5b15f5cf": "Prompt hint for the coordinator when this fires...",
+  "50178f7e8c5f1710": "Optional cancel-on-event key",
+  "239c86e3824b1ab6": "Cancel timer {title}",
+  "e3733a035784913d": "Project Goal & Coordinator",
+  "309abaf09909afd6": "Shared objective guiding the always-on coordinator and worker threads.",
+  "6d866b14deca0151": "Waking...",
+  "22d9004ce8efcf21": "Wake Coordinator",
+  "cab4e945766544f9": "Open Coordinator Thread",
+  "7981f22c62b23205": "Save Goal",
+  "832be8f88d6f744f": "Outbox Notifications",
+  "e16e868d6e18ce23": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " unread"
+  ],
+  "1118e6cf2c95c8b9": "No outbox notifications yet.",
+  "564a99f869d22e05": "All caught up. No unread alerts.",
+  "921bf113f97147b2": "Mark Read",
+  "bf87addebff6f258": "Active Timers & Follow-ups",
+  "51481d423cffd797": "Add Timer",
+  "147625522dd82266": "One-shot Follow-up",
+  "b414bfb5ac3b8bf3": "Interval Timer",
+  "98fd8afa6a35c4f2": "Daily Fixed Time",
+  "87eb6a8014aada39": "Scheduling...",
+  "3ca7107e3cc64515": "Schedule Timer",
+  "6d2fd55e63170b16": "No timers configured. Add a follow-up or recurring interval check.",
+  "028d6d0b70b80610": [
+    "Next:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1c1ddbbd4567f2ab": "Disabled",
+  "85e5789e4c840287": "Recent Event Inbox",
+  "008a1a114ed431a8": "No inbox events recorded yet.",
+  "ce8fea2a92d42cf1": "Project Hub enabled for {project}",
+  "4955b989d3828f38": "Failed to enable Project Hub",
+  "bf3b175f0d0db44c": "Always-on Coordinator",
+  "9101da5fd97f654c": "A dedicated project coordinator thread wakes on task completions, mentions, and scheduled follow-ups.",
+  "2c10175c98c4c5af": "Shared Memory",
+  "bff63c5ca2aba70e": "Versioned Markdown knowledge (INSTRUCTIONS.md, MEMORY.md, decisions, topics) accessible to every agent.",
+  "f116405a4232c4e9": "Artifacts Library",
+  "d319f3734b876c07": "Publish versioned Markdown specs, interactive HTML previews, JSON outputs, and code references.",
+  "20a69a502e68fe61": "Coordination Board",
+  "b1a846ac2e88c97a": "Dependency-aware tasks, worker leases, and channel discussions with @coordinator mentions.",
+  "d77fd3c44bff9ebf": "What is the primary goal for this project? You can update this anytime.",
+  "2dc7d8d8886fa25d": "Back to project threads",
+  "4f6216b4a65a123a": "Open thread full screen",
+  "50939e4d504c11df": "Close thread preview",
+  "5ca12d9faec6f3d5": "Failed to create coordinator thread",
+  "1198c607bd9f370c": "Project Hub pane",
+  "52415284faed48b5": "Project Coordinator",
+  "89c9c83ac095dcb7": "Project Hub breadcrumb",
+  "7ae6b33196bdbc61": "Wake Coordinator",
+  "915aa0a863ea5df2": "Open Coordinator Thread",
+  "ad619c9d634e4531": "Project Workspace",
+  "2cd73cf813b4ce78": "Project Hub sections",
+  "a1182aa8f3dbf506": [
+    "Enable T3 Project Hub for ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "8ad6f4ddee811fa7": "Coordinate long-running multi-agent work with shared memory, durable task boards, versioned artifacts, and an always-on project coordinator.",
+  "00dd1de0ae026cab": "Project Goal (optional)",
+  "4eb6ac0b7365ac63": "Enabling Project Hub...",
+  "36bd12c7c472eba9": "Enable Project Hub",
+  "7de6cc7b1fe0d9e6": "Threads",
+  "6e72b92e66f4b7a5": "Coordinator",
+  "cd326abd78fe92e2": "No coordinator thread yet",
+  "8dcf9c832ad40393": "Create a dedicated Coordinator thread to plan tasks, manage shared memory, and receive automatic worker updates.",
+  "57ff4db0fa9584f0": "Creating Coordinator...",
+  "92befb7e26e7ee22": "Create Coordinator Thread",
+  "a788cad46a38be07": "Project Hub",
+  "efbf7f3564882ec5": "Could not load Project Hub",
+  "9bdbe8e5f5ce9ba7": "Loading Project Hub...",
+  "d2d71552d77d1bdb": "Open {title} full screen",
+  "83919488c0173782": "Checks failed",
+  "cd543ea346a0ac29": "Search threads...",
+  "10fcf49eaac24b88": "Search project threads",
+  "8fb530f35f7911c1": "Waiting on you",
+  "1e4cdbc589d3733c": "Reminder set",
+  "6e67ab167cd02e15": "Settled",
+  "34747f291bdc0d6f": "Artifacts",
+  "9536fee9bb97e243": [
+    "No threads match ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "658f89b33f4f3b8e": "No worker threads yet",
+  "5461fdeef4fc3fcd": "Ask the Coordinator on the left to kick off tasks, or click + above to start a thread in this project.",
+  "a2a0ef69e47e1ab0": "Threads",
+  "eaf185c69b953b55": "Board",
+  "cce7f8138aaff3b4": "Memory",
+  "b8de0a8760b5a3a0": "Artifacts",
+  "1075233ff540607e": "Overview",
+  "e9a8f3da62e9bcd0": "in <1m",
+  "68b46f53f6b09ca7": "in {mins}m",
+  "56e1bbc2251c046d": "{mins}m ago",
+  "c0fbd8a3ddfe25c2": "{hours}h ago",
+  "3d3c45fd58ab5579": "Once ({when})",
+  "9b48ca9c1cb414b0": "Every {mins}m",
+  "7ead643497876b09": "Every {hours}h",
+  "bbb3039f157142f5": [
+    "Project Hub (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " unread)"
+  ],
+  "131c86015e2566af": [
+    "Project Hub for ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "b28e540b7d0148a2": "Inżynieria / Implementacja",
+  "be1f83942b8dd581": "Preferowany model i poziom rozumowania dla delegowanych workerów implementacji.",
+  "474c6a6fe1a10fc2": "Model workera implementacji",
+  "baa00f8d9878b283": "Przywróć domyślny model workera implementacji",
+  "3d2d5bea685ad306": "Code Review",
+  "33dc3e2a5e1894db": "Preferowany model i poziom rozumowania dla delegowanych workerów code review.",
+  "6dc80a8f761788b2": "Model workera code review",
+  "93ee347c9caf56b9": "Przywróć domyślny model workera code review",
+  "4ae0f42d9656dff3": "Przywrócono domyślny model workera implementacji",
+  "92c57c2e8746e78b": "Przywrócono domyślny model workera code review",
+  "253d72f262b2a219": "Zaktualizowano model workera implementacji",
+  "a5a8711a94bd5aa7": "Zaktualizowano model workera code review",
+  "eaba634d9b236683": "Nie udało się zaktualizować preferencji modeli workerów",
+  "e4f57f2f5ac9cb7c": "Odziedzicz domyślny",
+  "41916f1fcc9dcf7d": "Preferencje modeli workerów",
+  "1158c438d5a8dad6": "Wybierz preferowane modele i poziomy rozumowania dla delegowanych workerów implementacji i code review. Pozostaw nieustawione, aby odziedziczyć model domyślny.",
+  "d647f7590225354a": "Wyczyść",
+  "a37e8767f3b979f2": "Project Hub nie jest dostępny w tym środowisku",
+  "e124c8e20c3bf05e": "Ten serwer nie deklaruje obsługi Project Hub. Zaktualizuj go do wersji z włączonym Project Hub, aby korzystać z tej przestrzeni roboczej.",
+  "4666a1d537bd35c6": "Pilny alert projektu",
+  "90c91fdb9582e2ed": "Otwórz Project Hub",
+  "b3e5398e72bd0a51": "Filtruj powiadomienia Outbox",
+  "51509d13588f358b": "Odroczono do {when}",
+  "67bdfce0ccaf3c55": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pilnych"
+  ],
+  "34ef403e58538506": "Nieprzeczytane",
+  "f953128b9ec2b034": "Pilne",
+  "aa3c0b5745366e9d": [
+    "Wszystkie (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "e054b5710c585e5a": "Brak pilnych alertów.",
+  "f5cd77575f32d311": "Wszystkie",
+  "791f444d7ea2877b": "Oczekujące",
+  "db436d7901762280": "Przetwarzane",
+  "cf431bdbe03cda6c": "Ukończone",
+  "79308561bf253c3c": "Nieudane",
+  "1f1e1ca2ad4620f8": "Zastąpione",
+  "bcc75b07acc49add": "Wszystkie",
+  "ba70569f089e4679": "Aktywne",
+  "dc998145b0f82c7d": "Wstrzymane",
+  "8e6cd64938b1cc2e": "Dostarczaj tylko alerty pilne i wymagające uwagi; pomijaj zbiorcze podsumowania.",
+  "d2d14a914c0bc5d0": "Grupuj aktualizacje w podsumowania według harmonogramu, a alerty wymagające uwagi pokazuj od razu.",
+  "98287ebc06155ea8": "Proaktywne aktualizacje z pełnymi podsumowaniami i powiadomieniami wymagającymi uwagi.",
+  "1d5b1d3c60716cd3": "Zresetowano bezpiecznik i wznowiono opróżnianie skrzynki odbiorczej",
+  "031a6e8cfbd45791": "Zresetowano liczniki bezpiecznika",
+  "97100c5534cb9f74": "Nie udało się zresetować bezpiecznika",
+  "ea00eb7ebdf88aa2": "Zapisano zasady uwagi",
+  "c5e6da1618180a50": "Nie udało się zapisać zasad uwagi",
+  "2918df4d8b89f12b": "Zapisano konfigurację dreaming",
+  "255cccf1f6324c32": "Nie udało się zapisać konfiguracji dreaming",
+  "b41f8e63fabfde0f": "Konsolidacja dreaming zakończona",
+  "1ac0ae71539a1078": "Konsolidacja dreaming nie powiodła się",
+  "bc84fb91904d0a7b": "Cofnięto przebieg dreaming",
+  "5d95893cb2884e91": "Nie udało się cofnąć przebiegu dreaming",
+  "46c89dfd02325e07": "Nie udało się anulować licznika czasu",
+  "4d496e63ca93efd5": "Bezpiecznik Koordynatora",
+  "e4d6d1218810d803": "Godzinowe wybudzenia",
+  "271d71d5e863891b": "Zasady uwagi",
+  "543eb7132577b2a2": "Tryb uwagi",
+  "992a997cde77e68a": "Interwał podsumowań (minuty)",
+  "3b4b1a30e498105e": "Okno deduplikacji (minuty)",
+  "62752358c851e048": "Włącz godziny ciszy",
+  "ffb556e74fa7f9d2": "Początek godzin ciszy",
+  "1b53e2e83e2b547e": "Koniec godzin ciszy",
+  "62c676b3a4b86932": "Czas lokalny serwera",
+  "348972709994bfe2": "Strefa czasowa godzin ciszy",
+  "2e2252396e5abd95": "Konsolidacja dreaming",
+  "8b2b14805ed0136a": "Włącz automatyczne dreaming",
+  "5dfcd18a3481ec0f": "Model konsolidacji dreaming",
+  "fd2b696701192287": "Deterministyczna (bez LLM)",
+  "884ede000d5d4e6e": "Wyczyść model konsolidacji dreaming",
+  "19bb8789d76e891d": "Minuty bezczynności dla dreaming",
+  "75a2e9cfc332a54d": "Minimalna liczba zdarzeń dla dreaming",
+  "a8cde649d806b1f2": "Liczniki czasu i działania następcze",
+  "99aac8aca01d3d51": "Rodzaj licznika czasu",
+  "cdb69f323a1a73ff": "Typ harmonogramu dreaming",
+  "e389b0dd8e1f17e2": "GG:MM UTC (np. 09:00)",
+  "d4419ab48cefa2b1": "Godzina licznika czasu",
+  "8f93d9c52b380226": "Minuty licznika czasu",
+  "6e28f48678a6f0e8": "Tytuł licznika czasu",
+  "19258abe46a4478c": "Wskazówka dla Koordynatora po uruchomieniu tego licznika...",
+  "0ed4e00ff5fd2e67": "Wskazówka promptu licznika czasu",
+  "f00ff5b0eb3d16c2": "Klucz anulowania licznika czasu",
+  "7f9d0a0382bd2624": "Inspektor skrzynki zdarzeń",
+  "1c655004699d0451": "Bezpiecznik Koordynatora",
+  "dc58d6d4ae7532d5": "Zadziałał (wstrzymany)",
+  "1032241751c37825": "Sprawny",
+  "15d70f4bfe89fb2c": "Ogranicza liczbę autonomicznych wybudzeń Koordynatora na godzinę, aby zapobiec niekontrolowanym pętlom.",
+  "822001435972ba6d": "Godzinowy limit wybudzeń",
+  "0916dcc7fec0d452": "Autonomiczne wybudzenia są wstrzymane do czasu ochłodzenia okna godzinowego.",
+  "d5c133a053a78d0c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autonomicznych wybudzeń pozostało w bieżącym oknie."
+  ],
+  "dbb4ff03c1d122cd": "Reset zeruje licznik okna i opróżnia oczekujące zdarzenia ze skrzynki.",
+  "678918d30b5f4f5f": "Reset natychmiast zeruje kroczący licznik wybudzeń.",
+  "ea94ae41527b3c14": "Resetowanie...",
+  "9bc85e934bfed63f": "Resetuj i wznów teraz",
+  "05568da37e16dab7": "Zasady uwagi",
+  "1a5cc0dce1b7ba58": "Tryb powiadomień",
+  "1b89c5d2b21994c0": "Interwał podsumowań (minuty)",
+  "c8beba7b35898dab": "Okno deduplikacji (minuty)",
+  "9e4a9b1b6907630f": "Godziny ciszy",
+  "30ea05bfaf51a0a4": "Odkładaj niepilne alerty do końca godzin ciszy.",
+  "8d00f45ebc1baaff": "Godzina początkowa",
+  "443619189dc444e2": "Godzina końcowa",
+  "36c41d0d11bf948e": "Strefa czasowa (opcjonalnie)",
+  "5790f6be26474bf2": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
+  "ad10648d3923e8c1": "Zapisz zasady uwagi",
+  "1f87feb7965deb92": "Konsolidacja dreaming",
+  "76d7b2b49a31ef72": "Tylko ręcznie",
+  "8e3c93527e6c15a0": "W okresach bezczynności przetwarza ostatnie notatki epizodyczne, ukończone zadania i artefakty w zwięzłą pamięć projektu.",
+  "25b4cbe3dded2340": "Dreaming...",
+  "13341d6210633dfb": "Dream teraz",
+  "d129ac83b0e181d0": "Automatyczne dreaming w bezczynności",
+  "34836f70bd614ef7": "Uruchamiaj konsolidację automatycznie, gdy projekt jest bezczynny i zgromadzono wystarczająco dużo zdarzeń.",
+  "e421fe0785bfcdfc": "Model konsolidacji (opcjonalnie)",
+  "cbf9123a97c8f126": "Okno bezczynności (minuty)",
+  "7ce5618b496baf0f": "Minimalna liczba ukończonych zdarzeń",
+  "0c47f73729a4c075": [
+    "Ostatni przebieg dreaming:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "81f1bf8f79eb661e": "Nie zarejestrowano jeszcze przebiegów dreaming.",
+  "a2e459dd3a830301": "Zapisz konfigurację dreaming",
+  "29a9d15b623f5703": "Ostatnie przebiegi dreaming",
+  "f60261c5756afafd": "Brak przebiegów dreaming. Kliknij Dream teraz, aby skonsolidować pamięć projektu.",
+  "13eb87fed5435902": [
+    "Cofnięto",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "f667e6055ffbc395": "Ukryj różnice",
+  "f5cff4c4063b51d9": "Pokaż różnice",
+  "23ee5cf2acb21981": "Wczytywanie różnic rewizji...",
+  "2f8838b84b125ae6": "Migawka rewizji niedostępna dla podglądu różnic.",
+  "53b3e17094324bdc": "Brak zmian tekstowych.",
+  "1c585caf1e525169": "Liczniki czasu i działania następcze",
+  "79963e13b895a284": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " aktywnych"
+  ],
+  "265f280b474567b4": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " wstrzymanych"
+  ],
+  "0c281775b6057b14": "Nowy licznik czasu",
+  "bbf07cdc23e5cee3": "Zaplanowane dreaming",
+  "a8c29b7d1c4f42b3": "Powtarzany interwał",
+  "3ef1c5a9359f6303": "Brak skonfigurowanych liczników czasu. Zaplanuj działanie następcze, sprawdzanie cykliczne lub przebieg dreaming.",
+  "afdc3e82bb3e1de8": "Żaden licznik czasu nie pasuje do tego filtra.",
+  "2543655df54b5176": "Aktywne",
+  "6e1cf7870eb5af9c": "Wstrzymane",
+  "cf892986dbc97604": [
+    "Ostatnio uruchomiono:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "9e4d81431b964194": [
+    "anuluj przy: ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "189f1fc1b2a569f1": "Inspektor skrzynki zdarzeń",
+  "4d5b67d577281a73": "Żadne zdarzenia skrzynki nie pasują do tego filtra statusu.",
+  "e870218ef0950a69": [
+    "ID partii:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "3262af29acba1a41": [
+    "Przebieg Koordynatora:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "1f07bce97b790931": [
+    "Klucz deduplikacji:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "c58ae3a317eaf599": [
+    "Przetworzono:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe8c853b18223d06": "Cofnąć przebieg dreaming?",
+  "25222ceed84dafe9": [
+    "Spowoduje to przywrócenie plików pamięci zmienionych przez ten przebieg dreaming (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ") do rewizji sprzed dreaming."
+  ],
+  "c42833a813c7b094": "Cofnij przebieg dreaming",
+  "33adef44f2ae3008": "Automatyzacja",
+  "1a9ad3248c829caf": "Podaj dodatnią liczbę całkowitą minut",
+  "a89383c121d5b87e": "Podaj wartość od 1 do {max} minut",
+  "e965578ad9c240b4": "Podaj prawidłową godzinę w formacie 24-godzinnym GG:MM (00:00-23:59)",
+  "985dce6dfab1f7a9": "Odziedzicz model Koordynatora ({model})",
+  "744896cd5eef85b6": "Przy włączonych godzinach ciszy godzina początkowa i końcowa muszą się różnić.",
+  "054ea2d45637a5bf": [
+    "Odziedzicz model Koordynatora (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "6184b95b13171ea1": "Różnice niedostępne (rewizja historyczna poza pobranym oknem).",
+  "582f4a638ff1ca67": "Zdarzenia o tym statusie są poza oknem ostatniej migawki.",
+  "d01b2c4aaa04b572": "Deterministyczna (bez LLM)",
+  "f56922d39030031d": "Wiadomości między projektami włączone",
+  "9e3177a49cf28f14": "Wiadomości między projektami wyłączone",
+  "a666215abde79a32": "Nie udało się zaktualizować wiadomości między projektami",
+  "ccdb83d8a478cf67": "Zezwalaj na wiadomości między projektami",
+  "8e3b26d205dccfef": "od {source}",
+  "f5599ce6a21cf157": "Zezwalaj na wiadomości między projektami",
+  "808bb8e79e3049b3": "Pozwól Koordynatorom z innych projektów publikować aktualizacje i budzić Koordynatora tego projektu.",
+  "a135af0f1efda8de": "Między projektami",
+  "77173c8dde70b639": "Przełącz środowisko Project Hub ({environment})",
+  "49da2792f2b53c7f": "Włączone",
+  "9d4a7760af6b1cc1": "Niewłączone",
+  "dcbdb972099f678e": "Szukaj #seq, zadań, etykiet, workerów lub wpisów...",
+  "9adc68ad4af4caf6": "Szukaj zadań i wpisów na Board",
+  "866e80d835d5f450": [
+    "Wyświetlono ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " z",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " zadań,",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " z",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " wpisów"
+  ],
+  "3fe9728594a7340c": "Wyczyść filtry",
+  "2b65ada8e4a977c9": "Labels:",
+  "2533b25d8c3e1b48": "Żadne zadania nie pasują do wyszukiwania.",
+  "32dd81e11594cb17": "Brak zadań.",
+  "e90a2abceb41dd12": "Żadne wpisy nie pasują do wyszukiwania.",
+  "5cd89cfd9ef6a613": "Wczytywanie...",
+  "c7bbc72e7da31311": "Zapisano limit bezpiecznika",
+  "41b45e4d4288dadb": "Nie udało się zapisać limitu bezpiecznika",
+  "46d4ecb0b88c1e65": "Maks. wybudzeń na godzinę",
+  "9c515a6bc4a70118": "Maks. wybudzeń na godzinę",
+  "2318c789571868d5": "Ochrona przed ciasną pętlą",
+  "8909311009492cdf": "Kolejne niepowodzenia",
+  "25fef3f6a083f905": "Zapisz limit",
+  "5f1a932f7ac2a6b8": [
+    "Wstrzymano przez ochronę przed ciasną pętlą (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " szybkich powtórzonych wybudzeń). Automatyczne wznowienie za ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (o",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "c113f2a0e5356b30": [
+    "Wstrzymano przez ochronę przed ciasną pętlą (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " szybkich powtórzonych wybudzeń)."
+  ],
+  "b7a0f5a4e923f8a5": [
+    "Wstrzymano po ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kolejnych nieudanych wybudzeniach. Automatyczne wznowienie za ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " (o",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    ")."
+  ],
+  "723ab18036e86274": [
+    "Wstrzymano po ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " kolejnych nieudanych wybudzeniach."
+  ],
+  "7ed7801606624bd4": [
+    "Autonomiczne wybudzenia są wstrzymane. Automatyczne wznowienie za",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " (o",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    ")."
+  ],
+  "57ebaf01c7c5d853": [
+    "Wpisz liczbę całkowitą od ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "do ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "6095e9230a1491c5": "Godziny ciszy włączone ponownie",
+  "64eedb9781e55aca": "Nie przeszkadzać włączone ponownie",
+  "4eb313361643f2cc": "Nie udało się ponownie włączyć wyciszenia",
+  "06a2c31e2c0d4397": "Nie przeszkadzać",
+  "457d0602e6c66548": "Wstrzymano na sesję",
+  "31517263b0978bc8": "Włącz ponownie godziny ciszy",
+  "097dae17624ee242": "Włącz ponownie DND",
+  "3af79670f0ab5c54": "Godziny ciszy aktywne",
+  "ae1cc6b5fe803612": "DND aktywne",
+  "43a6c71a9278bfeb": "Nie przeszkadzać",
+  "ad53c5aa19621c54": [
+    "Wstrzymano na tę sesję do",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "d5d2b28b18f3854c": "Odkładaj niepilne alerty, dopóki nie zostanie to wyłączone lub wstrzymane przy wizycie.",
+  "0d60b710cd4a00d2": "Nie udało się zaktualizować zasad uwagi",
+  "0d0f3168fb4ca43f": "Nie przeszkadzać włączone",
+  "e99d6110007db51f": "Nie przeszkadzać wyłączone",
+  "e8e5bee0e385d786": "Godziny ciszy włączone",
+  "57fbdfa4015ab5ae": "Godziny ciszy wyłączone",
+  "da90265ba6172d42": "Godziny ciszy zaktualizowane",
+  "d81b6d6a2707f998": "Podsumowanie zaległości",
+  "596a52c6233d5aa5": "Odrzuć podsumowanie zaległości",
+  "9932ac8d3e9b23bf": "Uprzejmość i godziny ciszy",
+  "35087e1719b5f525": "Poziom uprzejmości",
+  "7a6e56002545748d": "Podsumowanie zaległości",
+  "aaae8766bc314852": "Godziny ciszy wstrzymane na tę sesję",
+  "3df7ad8492aed883": "DND i godziny ciszy wstrzymane na tę sesję",
+  "d496ac44f81bfaf2": "DND wstrzymane na tę sesję",
+  "5d88f191c599367c": "Godziny ciszy włączone ponownie",
+  "6eae86891bbd3965": "DND włączone ponownie",
+  "0f8a6a97d109f39d": [
+    "Aktywność od",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · alerty aktywne do",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "d15dc2d82cec5c82": [
+    "Aktywność od",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a0e78823a7cf14e4": "Cicho od Twojej ostatniej wizyty. Brak nowych aktualizacji zadań, Outbox ani Board.",
+  "a8b7273a097cf7c8": "Ukończone zadania",
+  "b8881e5b4c1271e6": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "więcej ukończonych"
+  ],
+  "b6c8c6f78e591969": "Zablokowane i nieudane zadania",
+  "1cad37ef3b932808": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "więcej wymaga uwagi"
+  ],
+  "c99e887b4bfec385": "Nieprzeczytane z Outbox i podsumowania",
+  "159144a641acee95": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "więcej nieprzeczytanych alertów"
+  ],
+  "8534a9c642255177": "Ostatnie decyzje i recenzje",
+  "2ebc61bde416514b": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "więcej wpisów"
+  ],
+  "2862794243ac28ef": "Uprzejmość i godziny ciszy",
+  "9d9917ee64e1eb67": "Dostarczanie alertów",
+  "08af6094d8667646": "Poziom uprzejmości",
+  "a0fb5e3c2a6638da": "Określa częstotliwość podsumowań i powiadomienia proaktywne.",
+  "f2450a37dd95bd3a": [
+    "Wstrzymano do",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " na tę sesję."
+  ],
+  "fbf5276b5fd8b8b2": "Odkładaj niepilne alerty; automatycznie wstrzymuje się z podsumowaniem zaległości przy Twojej wizycie.",
+  "5908f42753cba437": "Odkładaj niepilne alerty poza godzinami pracy i podsumuj je przy następnej wizycie.",
+  "0949d3cef424a831": "Zapisz godziny ciszy",
+  "87d0b7005cf0bc62": "Podsumowanie",
+  "67c05428d1ee14da": "Scalone pull requesty",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "więcej scalonych"
+  ],
+  "7119b2efe161b9f6": "Napisz komentarz... Użyj @coordinator, aby powiadomić Koordynatora",
+  "2fa385af3a691736": "Treść komentarza w tekście",
+  "fa522290be09c3a3": "Odpowiedz w wątku...",
+  "c448dd8fa6891310": "Odpowiedz w wątku komentarzy",
+  "d31dc412ebd02566": "Komentarze",
+  "40ae7fe6500374a5": "Ukryj rozwiązane",
+  "7f49794a51e6a2fd": [
+    "Pokaż rozwiązane (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "dacd2b2ef0cb7b1b": "Nowy komentarz w tekście",
+  "32ad6b9868508897": "Komentarz",
+  "6ee92c130f5751f7": "Ładowanie komentarzy...",
+  "e732fa21c71ce66e": "Zaznacz dowolny tekst w dokumencie Markdown, aby rozpocząć wątek komentarzy w tekście.",
+  "1a2cc39f39e5dd32": "Brak otwartych komentarzy w tekście dla tego artefaktu.",
+  "37483f4819b7b26a": [
+    "Fragment zmieniony w wersji v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "453894637a81520e": "Rozwiązano",
+  "dac3b2d38c7afd2f": "Wysyłanie...",
+  "8dd1af28f77c440a": "Odpowiedz",
+  "182049c015041be2": "Otwórz ponownie",
+  "4d25254b06677a81": "Rozwiąż",
+  "dcd86c90e8474675": "Zobacz komentarz do: {quote}",
+  "47710b6f02bf386d": "Dodaj komentarz w tekście do zaznaczenia",
+  "a96e388da6ce72c5": "Nie udało się dodać komentarza w tekście",
+  "a71ced4c35135ee0": "Nie udało się odpowiedzieć na komentarz",
+  "d338b2a2c331c0d2": "Nie udało się zaktualizować statusu komentarza",
+  "ee9db433d8401da4": [
+    "Komentarze (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "60d0910408f3ff44": "Dokument",
+  "8e4820f07760d57d": "{count, plural, one {{count} nieaktualna ścieżka} few {{count} nieaktualne ścieżki} many {{count} nieaktualnych ścieżek} other {{count} nieaktualnych ścieżek}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} podsumowanie tygodniowe} few {{count} podsumowania tygodniowe} many {{count} podsumowań tygodniowych} other {{count} podsumowań tygodniowych}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} proponowane zadanie} few {{count} proponowane zadania} many {{count} proponowanych zadań} other {{count} proponowanych zadań}}",
+  "c76c9b97d57b0961": "Nieaktualne ścieżki:",
+  "1982301cf1ef8dc4": "Uwierzytelnianie",
+  "23d33c2949025b5b": "Nieprawidłowe dane wyjściowe",
+  "697e9d5d47fceac2": "Przekroczenie czasu",
+  "d5938860465d91dd": "Limit żądań",
+  "6d425d9d5186d3c4": "Model niedostępny",
+  "0db4e60a67cc4c6a": "Dostawca niedostępny",
+  "82c750c0b5043b44": "Błąd sieci",
+  "96367f02fecb2c4c": "Konflikt zapisu",
+  "de5d26e58d62d71f": "Błąd walidacji",
+  "6e5703013fc32c95": "Przerwano",
+  "d7f34a257eb32eb3": "Nieznany błąd",
+  "5cd5c913b1cba69d": "Generowanie modelu",
+  "afc1aac0eae8062d": "Zapis pamięci",
+  "89b6950e448518ab": "Walidacja ścieżki",
+  "e7db4f7c49ce0714": "Przerwano",
+  "e6ab9d992ff3a42e": "Konsolidacja",
+  "1564d048a629a810": "Uwierzytelnianie nie powiodło się. Uwierzytelnij się ponownie lub sprawdź dane uwierzytelniające API w Ustawienia -> Dostawcy.",
+  "6168f9ddfddc038f": "Dane wyjściowe modelu nie spełniły ścisłego schematu JSON konsolidacji. Spróbuj modelu ze wsparciem dla danych strukturalnych lub przełącz na tryb deterministyczny.",
+  "1c5e3cd08f29672a": "Żądanie do dostawcy przekroczyło limit czasu. Spróbuj ponownie ręcznie lub wybierz szybszy model konsolidacji.",
+  "e4359b57527ab9f8": "Osiągnięto limit żądań lub przydział u dostawcy. Poczekaj na reset okna lub wybierz inny model.",
+  "5b41bf0c15805e18": "Wybrany model jest niedostępny u tego dostawcy. Wybierz aktywny model w ustawieniach Dreaming.",
+  "27985222900e32e1": "Skonfigurowany dostawca jest niedostępny lub wyłączony. Włącz go w Ustawienia -> Dostawcy lub wyczyść nadpisanie modelu Dream.",
+  "fd2decddb5c302b0": "Awaria sieci lub dostawcy nadrzędnego. Spróbuj ponownie po przywróceniu łączności.",
+  "d665131e5c883824": "Pamięć zmieniła się równolegle podczas konsolidacji. Ponów Dream Now, aby zastosować zmiany do najnowszej rewizji.",
+  "25a16ffb550b215f": "Dream zaproponował nieprawidłową ścieżkę pamięci i bezpiecznie wycofał zmiany.",
+  "282ebdb8e818cc19": "Uruchomienie przerwano przed zakończeniem, a częściowe zapisy wycofano. Uruchom Dream Now, aby ponowić.",
+  "f1252195d7092e7f": "Konsolidacja nie powiodła się przed zatwierdzeniem. Sprawdź szczegóły błędu lub przełącz na tryb deterministyczny.",
+  "3bae03ae47213925": "Nie można otworzyć wątku spoza tego projektu",
+  "e48d573abd588b06": "Nie masz uprawnień do tworzenia zadań na Board",
+  "1cb135ab45958292": "Utworzono zadanie #{seq}: {title}",
+  "ef6d0d2d9665f1c8": "{count, plural, one {{count} źródło JSON} few {{count} źródła JSON} many {{count} źródeł JSON} other {{count} źródeł JSON}} · {tasks} zadań",
+  "9ecec2571f71906d": "Brakuje: {slugs}",
+  "9458dab870e60e36": "{count, plural, one {{count} ostrzeżenie zbioru danych} few {{count} ostrzeżenia zbioru danych} many {{count} ostrzeżeń zbioru danych} other {{count} ostrzeżeń zbioru danych}}",
+  "c61b2a832ed4cc78": "Odśwież dane pulpitu",
+  "033f47552810b18b": "Priorytet {priority}",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "c3c150be176aa9a8": [
+    "Live Board (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " zadań)"
+  ],
+  "06d0a9ac0d36003b": "Odświeżanie...",
+  "03c5b06df6960e79": "Odśwież dane",
+  "68ecf1c0cddc04d9": "Utworzyć zadanie Board z pulpitu?",
+  "4ba893f5b4c2db8f": [
+    "Interaktywny artefakt ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " poprosił o utworzenie nowego zadania na Board tego Project Hub. Przejrzyj szczegóły poniżej przed potwierdzeniem."
+  ],
+  "af68a75e4c3bf703": "Nie udało się zasilić przykładowego zbioru danych",
+  "a70f936db73ec16e": "Utworzono {title} z przykładowym zbiorem danych",
+  "b35de1927d39beeb": "Utworzono {title}",
+  "10edd7832c3a0adf": "Nie udało się utworzyć pulpitu",
+  "55c41d773cf2bddc": "Zasil przykładowy zbiór danych JSON, jeśli brakuje",
+  "cd086d9d785a300e": "Szablony Studio",
+  "37e595b9273936d3": "Szablony Artifact Studio",
+  "d1cb790d04cae1c6": "Opublikuj działający w piaskownicy pulpit HTML na żywo, powiązany z zadaniami Board i wersjonowanymi artefaktami JSON tego Project Hub.",
+  "4d97a29b44b12c4e": "Zasil towarzyszący przykładowy zbiór danych JSON, jeśli jeszcze nie istnieje",
+  "59e80e9164dbaea1": "Nowa wersja",
+  "b1fd0df3ff2e7dca": "Użyj szablonu",
+  "a6bebd1a466197f0": "istniejący",
+  "a1abb8049934d6ad": [
+    "przykładowy ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "baf877e87cbb22ca": "Śledzenie eksperymentów ML i ablacji",
+  "ee1cec63d22aea4c": "Porównuj różnice poprawy bazowego i kandydata, zadania GPU w klastrze, postęp kroków i szacowany czas, z nawigacją do wątku jednym kliknięciem.",
+  "41a235fe97eee0bd": "ML & Evals",
+  "977cafb6a50f3681": "Pulpit gotowości wydania i testów",
+  "79c60a128bb8c597": "Śledź na żywo ukończenie kamieni milowych Board, listy kontrolne weryfikacji, aktywne blokady i tworzenie zadań następczych potwierdzane przez hosta.",
+  "28dc6c374e072782": "Release",
+  "054bd62f4d3b33c5": "Eksplorator architektury i DAG zadań",
+  "32ac1f9171d4010a": "Przeglądaj zadania Board na żywo, pogrupowane w topologiczne fale zależności, z podglądem zależności nadrzędnych i podrzędnych oraz linkami do workerów.",
+  "bae8862cc18de109": "Board DAG",
+  "fbf6c3ade6a107e0": "Slug zbioru towarzyszącego jest już używany",
+  "a1a4455b32cb76cb": "Artefakt {slug} już istnieje jako {kind}. Zmień jego nazwę lub usuń go przed zasileniem przykładowego zbioru JSON.",
+  "e6ecded1467aa2b7": "Artefakt {slug} jest zarchiwizowany. Przywróć go lub zmień jego nazwę przed zasileniem przykładowego zbioru JSON.",
+  "adea2e124cbffe29": "używany przez {kind}",
+  "b31cc535367e397c": "Włącz Dane na żywo w artefaktach w Ustawienia > Labs.",
+  "91ace52ae45ffc63": "Dane na żywo są wyłączone",
+  "d6540a8ac0185199": "Pozwala pulpitom artefaktów odbierać dane projektu. Skrypty artefaktów mogą wysyłać te dane przez sieć za pomocą WebRTC; włączaj tylko dla artefaktów, którym ufasz.",
+  "bc1fd1b1b583679a": "Dane na żywo w artefaktach",
+  "1405d6b1627576b9": "project hub artifact studio pulpit dane na żywo board json webrtc zaufanie",
+  "009e9fbd67152248": "Nieoficjalny fork oparty na kodzie źródłowym {upstream}. Niepowiązany z {company}.",
+  "b916f97f0ee9024f": "Korzysta z przekaźnika {relay} prowadzonego przez {company}. {product} nie jest powiązany z {shortCompany}."
 }
