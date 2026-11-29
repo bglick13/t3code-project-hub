@@ -19,7 +19,7 @@ export function outboxQuestionChoices(
 export function openOutboxQuestions(
   outbox: ReadonlyArray<ProjectOutboxMessage>,
 ): ReadonlyArray<ProjectOutboxMessage> {
-  return [...outbox]
+  return outbox
     .filter(
       (message) =>
         (message.options?.length ?? 0) > 0 &&

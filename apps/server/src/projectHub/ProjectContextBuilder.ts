@@ -277,6 +277,12 @@ const formatWorkerTarget = (selection: ModelSelection): string | null => {
     : baseJson;
 };
 
+/** The Coordinator's standing role, sent with every Coordinator turn. */
+export const PROJECT_COORDINATOR_ROLE = [
+  "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, and use `project_hub` outbox `notify_user` only when human attention is warranted. When you need the user to decide, pass `options` so they answer in one tap instead of asking them to reply A or B.",
+  'Routing rubric: handle small edits, quick reads, and 1–2 line review fixes inline; delegate multi-file feature work, long builds/tests, and cross-provider Codex reviews via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
+].join("\n");
+
 export class ProjectContextBuilder extends Context.Service<
   ProjectContextBuilder,
   {
@@ -400,10 +406,7 @@ const make = Effect.gen(function* () {
     const blockedCount = tasks.filter((t) => t.status === "blocked").length;
 
     const roleLine = isCoordinator
-      ? [
-          "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, and use `project_hub` outbox `notify_user` only when human attention is warranted. When you need the user to decide, pass `options` so they answer in one tap instead of asking them to reply A or B.",
-          'Routing rubric: handle small edits, quick reads, and 1–2 line review fixes inline; delegate multi-file feature work, long builds/tests, and cross-provider Codex reviews via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
-        ].join("\n")
+      ? PROJECT_COORDINATOR_ROLE
       : claimedByThisThread.length > 0
         ? `Role: Project Worker Thread (claimed ${formatClaimedRoleRefs(claimedByThisThread)}). Complete your claimed task, publish durable outputs to \`project_artifact\`, update \`project_memory\` with reusable findings, and finish via \`project_board\` \`complete_task\`.`
         : "Role: Project Thread. Shared memory, artifacts, and coordination board are available via `project_memory`, `project_artifact`, and `project_board` MCP tools.";
