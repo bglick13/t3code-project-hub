@@ -17,6 +17,7 @@ import {
   assertDisposableWorktree,
   brandOverlayClearedDesktopEnv,
   brandOverlayEnv,
+  FORK_NOTICE_SOURCE,
   globToRegExp,
   hashFiles,
   isBrandOverlayOnlyDirt,
@@ -247,6 +248,39 @@ describe("brand/brand.json", () => {
     expect(manifest.notice).toBe(forkNoticeText());
   });
 
+  it("runs env and release-notes from a fresh checkout before `vp i`", () => {
+    const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-nodeps-"));
+    try {
+      for (const path of [
+        "package.json",
+        "brand",
+        "scripts/lib",
+        "scripts/projectHub",
+        FORK_NOTICE_SOURCE,
+      ]) {
+        NodeFS.cpSync(NodePath.join(repoRoot, path), NodePath.join(base, path), {
+          recursive: true,
+          filter: (source) => !source.includes("node_modules"),
+        });
+      }
+      const cli = (...args: string[]) =>
+        NodeChildProcess.spawnSync(
+          process.execPath,
+          ["scripts/projectHub/brand-overlay.ts", ...args],
+          { cwd: base, encoding: "utf8" },
+        );
+      const env = cli("env", "--flavor", "public");
+      expect(env.stderr).toBe("");
+      expect(env.status).toBe(0);
+      expect(env.stdout).toContain("export T3CODE_DESKTOP_APP_ID=");
+      const notes = cli("release-notes");
+      expect(notes.status).toBe(0);
+      expect(notes.stdout).toContain(forkNoticeText());
+    } finally {
+      NodeFS.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("ends each notice sentence with a single period", () => {
     for (const text of [forkNoticeText(), connectRelayNoticeText()]) {
       expect(text).not.toMatch(/\.\./u);
@@ -377,12 +411,18 @@ describe("worktree guards", () => {
         // CI=true alone no longer opens the guard.
         expect(() => assertDisposableWorktree(clone, repoRoot)).toThrow(/main checkout/);
         expect(() => assertDisposableWorktree(clone, repoRoot, { inPlace: true })).not.toThrow();
-        expect(() => assertDisposableWorktree(clone, clone, { inPlace: true })).toThrow(
-          /running this script/,
-        );
+        // A disposable CI clone brands itself: the script runs from the clone it rewrites.
+        expect(() => assertDisposableWorktree(clone, clone, { inPlace: true })).not.toThrow();
+        expect(() => assertDisposableWorktree(clone, clone)).toThrow(/running this script/);
         // A checkout with linked worktrees is someone's primary checkout, not a CI clone.
         expect(() => assertDisposableWorktree(primary, repoRoot, { inPlace: true })).toThrow(
           /main checkout/,
+        );
+        expect(() => assertDisposableWorktree(primary, primary, { inPlace: true })).toThrow(
+          /main checkout/,
+        );
+        expect(() => assertDisposableWorktree(linked, linked, { inPlace: true })).toThrow(
+          /running this script/,
         );
         // Nor the main checkout of the repository the script runs from.
         expect(() => assertDisposableWorktree(primary, linked, { inPlace: true })).toThrow(
@@ -391,6 +431,9 @@ describe("worktree guards", () => {
       });
       withCi(undefined, () => {
         expect(() => assertDisposableWorktree(clone, repoRoot, { inPlace: true })).toThrow(
+          /needs CI=true/,
+        );
+        expect(() => assertDisposableWorktree(clone, clone, { inPlace: true })).toThrow(
           /needs CI=true/,
         );
       });

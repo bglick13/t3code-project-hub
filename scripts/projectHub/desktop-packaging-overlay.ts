@@ -12,17 +12,6 @@ export const PERSONAL_COEXIST_USER_DATA_DIR = "t3code-project-hub";
 export const PERSONAL_COEXIST_DEFAULT_BASE_DIR = "~/.t3-project-hub";
 export const PERSONAL_COEXIST_URL_SCHEME = "t3code-hub";
 
-export const PERSONAL_DESKTOP_OVERLAY_ENV_VARS = [
-  "T3CODE_DESKTOP_COEXIST",
-  "T3CODE_DESKTOP_APP_ID",
-  "T3CODE_DESKTOP_PRODUCT_NAME",
-  "T3CODE_DESKTOP_USER_DATA_DIR",
-  "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
-  "T3CODE_DESKTOP_URL_SCHEME",
-  "T3CODE_DESKTOP_EXTRA_URL_SCHEMES",
-  "T3CODE_DESKTOP_DISABLE_AUTO_UPDATE",
-] as const;
-
 export type PersonalDesktopOverlayMode = "coexist" | "replace";
 
 export interface PersonalDesktopRuntimeOverlay {
