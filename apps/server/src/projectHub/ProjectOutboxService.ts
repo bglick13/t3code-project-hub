@@ -55,23 +55,11 @@ interface OutboxRow {
   readonly read_at: string | null;
 }
 
-// System producers own their durable identities in a namespace ordinary callers cannot write.
-const SYSTEM_DEDUPE_PREFIX = "t3-system:";
-const ORDINARY_ESCAPE_PREFIX = "ordinary:";
+// A system producer's row id is derived from its identity. Every other row, legacy ones
+// included, has a server-generated UUID id, so no ordinary publish can occupy or match it.
 const SYSTEM_PRODUCER_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
-
-const systemDedupeKey = (producer: string, key: string): string =>
-  `${SYSTEM_DEDUPE_PREFIX}${producer}/${key}`;
-
-const ordinaryDedupeKey = (key: string): string =>
-  key.startsWith(SYSTEM_DEDUPE_PREFIX) ? `${ORDINARY_ESCAPE_PREFIX}${key}` : key;
-
-const logicalDedupeKey = (stored: string | null): string | null => {
-  if (stored === null || !stored.startsWith(SYSTEM_DEDUPE_PREFIX)) return stored;
-  const rest = stored.slice(SYSTEM_DEDUPE_PREFIX.length);
-  const slash = rest.indexOf("/");
-  return slash === -1 ? stored : rest.slice(slash + 1);
-};
+const systemMessageId = (producer: string, projectId: ProjectId, key: string): string =>
+  `system:${producer}:${projectId}:${key}`;
 
 const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   id: row.id,
@@ -79,7 +67,7 @@ const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   level: row.level,
   title: row.title,
   body: row.body,
-  dedupeKey: logicalDedupeKey(row.dedupe_key),
+  dedupeKey: row.dedupe_key,
   sourceRunId: row.source_run_id as RunId | null,
   relatedTaskId: row.related_task_id,
   relatedArtifactId: row.related_artifact_id,
@@ -236,13 +224,11 @@ const make = Effect.gen(function* () {
                 clampAttentionMinutes(input.dedupeWindowMinutes, dedupeWindowMinutes),
               )
             : dedupeWindowMinutes;
-        const logicalKey = input.dedupeKey ?? null;
-        const dedupeKey =
-          logicalKey === null
+        const dedupeKey = input.dedupeKey ?? null;
+        const systemId =
+          permanentProducer === undefined || dedupeKey === null
             ? null
-            : permanentProducer !== undefined
-              ? systemDedupeKey(permanentProducer, logicalKey)
-              : ordinaryDedupeKey(logicalKey);
+            : systemMessageId(permanentProducer, input.projectId, dedupeKey);
 
         const now = input.nowIso ?? (yield* nowIso);
         const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
@@ -252,7 +238,7 @@ const make = Effect.gen(function* () {
           suppressedByPolicy && !suppression.manualDndEnabled
             ? computeQuietHoursEndIso(nowMs, policy.quietHours)
             : null;
-        const id = yield* nextUuid();
+        const id = systemId ?? (yield* nextUuid());
         const sourceRunId = input.sourceRunId ?? null;
         const relatedTaskId = input.relatedTaskId ?? null;
         const relatedArtifactId = input.relatedArtifactId ?? null;
@@ -261,13 +247,9 @@ const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               // Atomic permanent dedupe returns the exact prior row regardless of age or dedupe window.
-              if (permanentProducer !== undefined && dedupeKey !== null) {
+              if (systemId !== null) {
                 const existingRows = yield* db.sql<OutboxRow>`
-                  SELECT * FROM hub_outbox_messages
-                  WHERE project_id = ${input.projectId}
-                    AND dedupe_key = ${dedupeKey}
-                  ORDER BY created_at ASC
-                  LIMIT 1
+                  SELECT * FROM hub_outbox_messages WHERE id = ${systemId} LIMIT 1
                 `;
                 if (existingRows[0] !== undefined) {
                   return { message: decodeRow(existingRows[0]), inserted: false as const };
@@ -277,7 +259,8 @@ const make = Effect.gen(function* () {
               let suppressed =
                 input.level === "silent" || (attentionMode === "quiet" && input.level === "digest");
 
-              if (!suppressed && dedupeKey !== null) {
+              // A system identity is its own dedupe; ordinary rows sharing its key never suppress it.
+              if (!suppressed && dedupeKey !== null && systemId === null) {
                 if (input.coalescePending === true) {
                   const pendingRows = yield* db.sql<OutboxRow>`
                     SELECT * FROM hub_outbox_messages
@@ -393,7 +376,7 @@ const make = Effect.gen(function* () {
                   level: input.level,
                   title: input.title,
                   body: input.body,
-                  dedupeKey: logicalDedupeKey(dedupeKey),
+                  dedupeKey,
                   sourceRunId,
                   relatedTaskId,
                   relatedArtifactId,

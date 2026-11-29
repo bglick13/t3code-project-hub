@@ -7,6 +7,7 @@ import {
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  RunId,
   ScheduledTaskId,
   ThreadId,
   WS_METHODS,
@@ -25,6 +26,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
 import * as TaskFolders from "../workspace/TaskFolders.ts";
@@ -60,6 +62,29 @@ const liveClockCandidateFixVerifier = Layer.effect(
     });
   }),
 ).pipe(Layer.provide(ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier));
+
+// Stages launch only from a pinned base; tests without a Git checkout pin a fixed SHA.
+const PINNED_TEST_BASE = "b".repeat(40);
+const pinnedBaseCandidateFixVerifier = Layer.effect(
+  ProjectHubDevOpsLoops.CandidateFixVerifier,
+  Effect.gen(function* () {
+    const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+    return ProjectHubDevOpsLoops.CandidateFixVerifier.of({
+      resolveTrustedBase: () => Effect.succeed(PINNED_TEST_BASE),
+      verifyCandidateFix: verifier.verifyCandidateFix,
+    });
+  }),
+).pipe(Layer.provide(ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier));
+const layerTestPinned = (rootDir: string) =>
+  ProjectHubLayer.layerTest(
+    rootDir,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    undefined,
+    pinnedBaseCandidateFixVerifier,
+  );
 
 const runGitOrFail = (cwd: string, args: ReadonlyArray<string>) =>
   UpstreamSyncDryRun.runHardenedGit({ cwd, args, timeoutMs: 15_000 }).pipe(
@@ -712,7 +737,7 @@ it.effect(
       const projectId = ProjectId.make("proj-outbox-crash");
 
       const passVerifier = Layer.succeed(ProjectHubDevOpsLoops.CandidateFixVerifier, {
-        resolveTrustedBase: () => Effect.succeed(null),
+        resolveTrustedBase: () => Effect.succeed(PINNED_TEST_BASE),
         verifyCandidateFix: (input) =>
           Effect.succeed({
             verified: true,
@@ -835,7 +860,7 @@ it.effect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-branches-" });
-      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+      const hubLayer = layerTestPinned(tmpDir);
 
       yield* Effect.gen(function* () {
         const config = yield* ProjectHubConfigService.ProjectHubConfigService;
@@ -969,7 +994,7 @@ it.effect(
     Effect.gen(function* () {
       const fs = yield* FileSystem.FileSystem;
       const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-failures-" });
-      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+      const hubLayer = layerTestPinned(tmpDir);
 
       yield* Effect.gen(function* () {
         const config = yield* ProjectHubConfigService.ProjectHubConfigService;
@@ -1847,7 +1872,13 @@ const mockLocalEnvironment = Layer.mock(ServerEnvironment.ServerEnvironment)({
 
 const makeRecordingThreadLaunch = (
   launched: Array<ThreadLaunchService.ThreadLaunchInput>,
-  options?: { readonly failWhen?: (input: ThreadLaunchService.ThreadLaunchInput) => boolean },
+  options?: {
+    readonly failWhen?: (input: ThreadLaunchService.ThreadLaunchInput) => boolean;
+    readonly onLaunched?: (
+      threadId: ThreadId,
+      input: ThreadLaunchService.ThreadLaunchInput,
+    ) => void;
+  },
 ) =>
   Layer.mock(ThreadLaunchService.ThreadLaunchService)({
     launch: (input) =>
@@ -1862,12 +1893,34 @@ const makeRecordingThreadLaunch = (
           )
         : Effect.sync(() => {
             launched.push(input);
+            const threadId = ThreadId.make(`thread-stage-${launched.length}`);
+            options?.onLaunched?.(threadId, input);
             return {
-              threadId: ThreadId.make(`thread-stage-${launched.length}`),
+              threadId,
               projection: {} as ThreadLaunchService.ThreadLaunchResult["projection"],
               resumed: false,
             } satisfies ThreadLaunchService.ThreadLaunchResult;
           }),
+  });
+
+type MockRun = { readonly id: string; readonly status: string };
+// Persisted worker runs per thread; a thread absent from the map has no shell.
+const makeMockProjectionStore = (runs: Map<string, ReadonlyArray<MockRun>>) =>
+  Layer.mock(ProjectionStore.ProjectionStoreV2)({
+    getThreadShell: (threadId) =>
+      Effect.succeed(
+        runs.has(threadId)
+          ? ({ deletedAt: null, lastErrorClass: null } as unknown as NonNullable<
+              Effect.Success<
+                ReturnType<ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"]>
+              >
+            >)
+          : null,
+      ),
+    getThreadRecords: ((threadId: ThreadId) =>
+      Effect.succeed({
+        runs: runs.get(threadId) ?? [],
+      })) as unknown as ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"],
   });
 
 const initRepoWithBase = Effect.fn("test.initRepoWithBase")(function* (
@@ -2045,12 +2098,15 @@ it.effect(
         const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
         assert.equal(yield* verifier.resolveTrustedBase({ repoRoot: repoDir }), baseSha);
 
-        const verify = (linkedBranch: string, evidence: string) =>
+        const verify = (
+          linkedBranch: string,
+          evidence: string,
+          baseCommitSha: string | null = baseSha,
+        ) =>
           verifier.verifyCandidateFix({
             projectId,
             repoRoot: repoDir,
-            baseBranch: null,
-            baseCommitSha: baseSha,
+            baseCommitSha,
             fixTask: {
               linkedBranch,
               resultSummary: null,
@@ -2093,6 +2149,38 @@ it.effect(
         assert.isTrue(bound.verified);
         assert.deepStrictEqual(bound.verificationChecks, ["vp test run"]);
 
+        // R3: passes listed under an earlier commit cannot be re-bound by a later marker.
+        const combined = yield* verify(
+          "t3/safe-fix",
+          `COMMIT: ${baseSha}\nPASS: vp test run\n\nCOMMIT: ${safeSha}\nChecks pending.`,
+        );
+        assert.isFalse(combined.verified);
+        expect(combined.failureReasons.join(" ")).toContain("not bound to candidate commit");
+        const proseAroundJson = yield* verify(
+          "t3/safe-fix",
+          `COMMIT: ${baseSha}\n${JSON.stringify({ commit: safeSha, checks: [{ name: "vp test run", passed: true }] })}`,
+        );
+        assert.isFalse(proseAroundJson.verified);
+        const prefixOnly = yield* verify(
+          "t3/safe-fix",
+          `COMMIT: ${safeSha.slice(0, 12)}\nPASS: vp test run`,
+        );
+        assert.isFalse(prefixOnly.verified);
+        assert.isTrue(
+          (yield* verify("t3/safe-fix", `COMMIT: ${safeSha}\nPASS: vp test run`)).verified,
+        );
+
+        // R3: without the pinned base the gate fails closed instead of diffing against HEAD.
+        for (const pinned of [null, "f".repeat(40)]) {
+          const unpinned = yield* verify(
+            "t3/safe-fix",
+            JSON.stringify({ commit: safeSha, checks: [{ name: "vp test run", passed: true }] }),
+            pinned,
+          );
+          assert.isFalse(unpinned.verified);
+          expect(unpinned.failureReasons.join(" ")).toContain("pinned base commit");
+        }
+
         // A bound failing check from any source still blocks approval.
         const boundFailing = yield* verify(
           "t3/safe-fix",
@@ -2122,14 +2210,23 @@ it.effect(
       const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-routing-" });
       const projectId = ProjectId.make("proj-devops-routing");
       const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
-      const hubLayer = ProjectHubLayer.layerTest(tmpDir).pipe(
+      const workerRuns = new Map<string, ReadonlyArray<MockRun>>();
+      const hubLayer = layerTestPinned(tmpDir).pipe(
         Layer.provide(makeMockProjectService(projectId, tmpDir)),
         Layer.provide(
           makeRecordingThreadLaunch(launched, {
             failWhen: (input) => input.title.includes("launch-fails"),
+            onLaunched: (threadId, input) =>
+              workerRuns.set(threadId, [
+                {
+                  id: `run-${threadId}`,
+                  status: input.title.includes("prep-fails") ? "failed" : "running",
+                },
+              ]),
           }),
         ),
         Layer.provide(mockLocalEnvironment),
+        Layer.provide(makeMockProjectionStore(workerRuns)),
       );
 
       yield* Effect.gen(function* () {
@@ -2178,43 +2275,72 @@ it.effect(
         assert.equal(launched.length, 1);
 
         // 3. A worker with a follow-up run still pending keeps its task open.
+        const worker = ThreadId.make("thread-stage-1");
+        workerRuns.set(worker, [
+          { id: "run-1", status: "failed" },
+          { id: "run-2", status: "running" },
+        ]);
         assert.isFalse(
           yield* devOps.reconcileStageWorkerOutcome({
             projectId,
-            threadId: ThreadId.make("thread-stage-1"),
-            runStatus: "failed",
-            workerSettled: Effect.succeed(false),
+            threadId: worker,
+            settledRunId: RunId.make("run-1"),
           }),
         );
-        // Once its runs settle without completing the task, the stage fails and the loop ends.
-        const reconciled = yield* devOps.reconcileStageWorkerOutcome({
-          projectId,
-          threadId: ThreadId.make("thread-stage-1"),
-          runStatus: "completed",
-          workerSettled: Effect.succeed(true),
-        });
-        assert.isTrue(reconciled);
+        // R3: a cancelled follow-up settles the worker too, so the stage fails and the loop ends.
+        workerRuns.set(worker, [
+          { id: "run-1", status: "failed" },
+          { id: "run-2", status: "cancelled" },
+        ]);
+        assert.isTrue(
+          yield* devOps.reconcileStageWorkerOutcome({
+            projectId,
+            threadId: worker,
+            settledRunId: RunId.make("run-2"),
+          }),
+        );
         const settled = yield* Fiber.join(localFiber);
         assert.equal(settled.result?.outcome, "diagnose_failed");
         expect(settled.result?.reason ?? "").toContain("without completing");
         assert.equal((yield* board.getTask(projectId, localDiag.taskId)).status, "failed");
         // Reconciling again, or for an unrelated thread, changes nothing.
-        assert.isFalse(
-          yield* devOps.reconcileStageWorkerOutcome({
-            projectId,
-            threadId: ThreadId.make("thread-stage-1"),
-            runStatus: "failed",
-            workerSettled: Effect.succeed(true),
-          }),
-        );
+        assert.isFalse(yield* devOps.reconcileStageWorkerOutcome({ projectId, threadId: worker }));
         assert.isFalse(
           yield* devOps.reconcileStageWorkerOutcome({
             projectId,
             threadId: ThreadId.make("thread-unrelated"),
-            runStatus: "failed",
-            workerSettled: Effect.die("not a stage worker: never asked"),
           }),
         );
+
+        // R3: preparation that fails before the thread-to-task mapping exists still settles,
+        // because registering the mapping checks the worker's persisted runs.
+        const prepFailed = yield* devOps.triggerFailureRemediation({
+          projectId,
+          source: "manual",
+          failureName: "prep-fails",
+          awaitCompletion: true,
+        });
+        assert.equal(prepFailed.result?.outcome, "diagnose_failed");
+        expect(prepFailed.result?.reason ?? "").toContain("without completing");
+
+        // R3: a worker that settled while the server was down is reconciled at startup.
+        const downFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            failureName: "settled-while-down",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+        // Waiters register after dispatch records the mapping; skip the earlier loops' signals.
+        let downSignal = yield* Queue.take(waiters);
+        while (!(yield* board.getTask(projectId, downSignal.taskId)).title.includes("while-down")) {
+          downSignal = yield* Queue.take(waiters);
+        }
+        const downWorker = ThreadId.make(`thread-stage-${launched.length}`);
+        workerRuns.set(downWorker, [{ id: "run-down", status: "interrupted" }]);
+        yield* devOps.reconcilePendingIntake(projectId);
+        assert.equal((yield* Fiber.join(downFiber)).result?.outcome, "diagnose_failed");
 
         // 4. A launch that fails before the worker exists fails the stage task immediately.
         const failedLaunch = yield* devOps.triggerFailureRemediation({
@@ -2236,7 +2362,7 @@ it.effect(
       const fs = yield* FileSystem.FileSystem;
       const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-orphan-" });
       const projectId = ProjectId.make("proj-devops-orphan");
-      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+      const hubLayer = layerTestPinned(tmpDir);
 
       yield* Effect.gen(function* () {
         const config = yield* ProjectHubConfigService.ProjectHubConfigService;
@@ -2265,16 +2391,26 @@ it.effect(
           yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.executionId(trigger);
         const sha256 = yield* makeSha256Hasher.pipe(Effect.provide(NodeCrypto.layer));
         const loopKey = (yield* sha256(trigger.dedupeKey)).slice(0, 16);
+        // The reservation's trigger lives in the bridge's existing idempotency table.
         yield* db.sql`
-          INSERT INTO project_hub_devops_executions (
-            project_id, loop_key, dedupe_key, execution_id, status, trigger_json,
-            created_at, updated_at, completed_at
+          INSERT INTO project_hub_workflow_idempotency (
+            project_id, operation, idempotency_key, entity_id, metadata_json, created_at
           ) VALUES (
-            ${projectId}, ${loopKey}, ${trigger.dedupeKey}, ${executionId},
-            'active', ${JSON.stringify(trigger)},
-            '2026-11-28T00:00:00.000Z', '2026-11-28T00:00:00.000Z', NULL
+            ${projectId}, 'devops_execution_trigger', ${loopKey}, ${executionId},
+            ${JSON.stringify(trigger)}, '2026-11-28T00:00:00.000Z'
           )
-        `.pipe(Effect.provideService(SqlClient.SafeIntegers, false));
+        `.pipe(
+          Effect.andThen(db.sql`
+            INSERT INTO project_hub_devops_executions (
+              project_id, loop_key, dedupe_key, execution_id, status,
+              created_at, updated_at, completed_at
+            ) VALUES (
+              ${projectId}, ${loopKey}, ${trigger.dedupeKey}, ${executionId}, 'active',
+              '2026-11-28T00:00:00.000Z', '2026-11-28T00:00:00.000Z', NULL
+            )
+          `),
+          Effect.provideService(SqlClient.SafeIntegers, false),
+        );
 
         // Startup replay starts the recorded workflow: a Diagnose task appears for the orphan.
         yield* devOps.reconcilePendingIntake(projectId);

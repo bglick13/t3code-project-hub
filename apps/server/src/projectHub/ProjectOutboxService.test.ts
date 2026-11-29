@@ -1964,6 +1964,26 @@ it.effect("ordinary publishes never occupy or replace a system producer's durabl
       dedupeKey: key,
     });
     yield* outbox.dismiss(projectId, squatter.id);
+    // A recent delivered ordinary row with the same key does not suppress the system alert.
+    yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ordinary attention",
+      body: "Same key, inside the dedupe window",
+      dedupeKey: key,
+    });
+    // R3: rows from before the upgrade stored any caller key verbatim, including the reserved
+    // namespace an earlier build used; none of them can stand in for the system identity.
+    for (const legacyKey of [key, `t3-system:devops-loops/${key}`]) {
+      yield* db.sql`
+        INSERT INTO hub_outbox_messages (
+          id, project_id, level, title, body, dedupe_key, status, created_at
+        ) VALUES (
+          ${`legacy-${legacyKey.length}`}, ${projectId}, 'silent', 'Legacy', 'Legacy',
+          ${legacyKey}, 'dismissed', '2026-01-01T00:00:00.000Z'
+        )
+      `;
+    }
 
     const urgent = yield* outbox.publish({
       projectId,
@@ -1974,19 +1994,10 @@ it.effect("ordinary publishes never occupy or replace a system producer's durabl
       permanentDedupe: { producer: "devops-loops" },
     });
     expect(urgent.id).not.toBe(squatter.id);
+    expect(urgent.id.startsWith("legacy-")).toBe(false);
     expect(urgent.level).toBe("urgent");
     expect(urgent.status).toBe("delivered");
     expect(urgent.dedupeKey).toBe(key);
-
-    // A caller spelling out the reserved namespace is escaped, not matched.
-    const spoof = yield* outbox.publish({
-      projectId,
-      level: "silent",
-      title: "Spoof",
-      body: "Tries the stored system key",
-      dedupeKey: `t3-system:devops-loops/${key}`,
-    });
-    expect(spoof.id).not.toBe(urgent.id);
 
     const replay = yield* outbox.publish({
       projectId,
