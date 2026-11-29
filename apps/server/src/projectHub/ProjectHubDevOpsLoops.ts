@@ -718,10 +718,15 @@ function readCommitMarkers(record: Record<string, unknown>): Array<string> {
   });
 }
 
+const JSON_FENCE = /```json\s*([\s\S]*?)```/giu;
+const SHA_LIKE_COMMIT_MARKER =
+  /\b(?:commit|commitSha|headSha|sha|verified[ _-]?commit)\b["'`]?\s*[:=]\s*["'`]?([0-9a-f]{7,64})\b/giu;
+
 /**
- * Passing checks count only from a source with exactly one commit marker naming the full
- * verified candidate SHA; failing checks count from every source, so stale, conflicting, or
- * unbound evidence can only block approval.
+ * A report's passing checks count only when it holds exactly one record whose commit markers,
+ * and every SHA-like commit marker anywhere in the report, name the full candidate SHA. Any other
+ * report with a marker or several records is ambiguous and fails the stage. Failing checks count
+ * from every record, so stale, conflicting, or unbound evidence can only block approval.
  */
 function extractStructuredVerificationEvidence(
   verificationArtifacts: ReadonlyArray<ProjectArtifactContent>,
@@ -731,6 +736,7 @@ function extractStructuredVerificationEvidence(
   readonly passedChecks: ReadonlyArray<string>;
   readonly failedChecks: ReadonlyArray<string>;
   readonly unboundPassedChecks: ReadonlyArray<string>;
+  readonly ambiguousReports: number;
 } {
   const passedChecks: Array<string> = [];
   const failedChecks: Array<string> = [];
@@ -829,24 +835,49 @@ function extractStructuredVerificationEvidence(
   };
 
   const head = candidateHeadSha?.trim().toLowerCase() ?? null;
+  let ambiguousReports = 0;
   const inspect = (text: string) => {
-    const lines = collectLines(text);
-    const jsonRecord = extractJsonRecordFromText(text);
-    const source = jsonRecord !== null ? collectRecord(jsonRecord) : lines;
-    // Markers from both encodings count, so a JSON block cannot hide a second commit in prose.
-    const markers = jsonRecord !== null ? [...source.markers, ...lines.markers] : lines.markers;
-    const bound = head !== null && markers.length === 1 && markers[0] === head;
-    for (const label of source.passed) {
-      if (bound) addTo(passedChecks, seenPassed, label);
-      else addTo(unboundPassedChecks, seenUnbound, label);
+    const trimmed = text.trim();
+    const direct = trimmed.startsWith("{") ? parseJsonObjectCandidate(trimmed) : null;
+    const records: Array<ReturnType<typeof collectLines>> = [];
+    if (direct !== null) {
+      records.push(collectRecord(direct));
+    } else {
+      // Every fence is a record (an unparseable one included), and prose outside fences is one more.
+      for (const fence of trimmed.matchAll(JSON_FENCE)) {
+        const parsed = parseJsonObjectCandidate((fence[1] ?? "").trim());
+        records.push(
+          parsed === null ? { markers: [], passed: [], failed: [] } : collectRecord(parsed),
+        );
+      }
+      const prose = collectLines(trimmed.replaceAll(JSON_FENCE, ""));
+      if (prose.markers.length + prose.passed.length + prose.failed.length > 0) records.push(prose);
     }
-    for (const label of source.failed) addTo(failedChecks, seenFailed, label);
+    const reportMarkers = [...trimmed.matchAll(SHA_LIKE_COMMIT_MARKER)].map((match) =>
+      (match[1] ?? "").toLowerCase(),
+    );
+    const only = records.length === 1 ? records[0]! : null;
+    const bound =
+      head !== null &&
+      only !== null &&
+      only.markers.length > 0 &&
+      only.markers.every((marker) => marker === head) &&
+      reportMarkers.every((marker) => marker === head);
+    const unbound = only !== null && only.markers.length === 0 && reportMarkers.length === 0;
+    if (!bound && !unbound && records.length > 0) ambiguousReports += 1;
+    for (const record of records) {
+      for (const label of record.passed) {
+        if (bound) addTo(passedChecks, seenPassed, label);
+        else addTo(unboundPassedChecks, seenUnbound, label);
+      }
+      for (const label of record.failed) addTo(failedChecks, seenFailed, label);
+    }
   };
 
   for (const artifact of verificationArtifacts) inspect(artifact.content);
   if (resultSummary !== null && resultSummary.trim().length > 0) inspect(resultSummary);
 
-  return { passedChecks, failedChecks, unboundPassedChecks };
+  return { passedChecks, failedChecks, unboundPassedChecks, ambiguousReports };
 }
 
 // ClusterWorkflowEngine runs with SafeIntegers=true; Project Hub SQLite tables use plain JS numbers.
@@ -1303,7 +1334,11 @@ const makeDefaultCandidateFixVerifier = Effect.gen(function* () {
         `Candidate verification reported failing check(s): ${evidence.failedChecks.join(", ")}.`,
       );
     }
-    if (evidence.passedChecks.length === 0) {
+    if (evidence.ambiguousReports > 0) {
+      failureReasons.push(
+        `Verification report is ambiguous or not bound to candidate commit ${branchHeadSha ?? "(unresolved)"}: each report must hold exactly one check record whose only commit marker is that full SHA.`,
+      );
+    } else if (evidence.passedChecks.length === 0) {
       failureReasons.push(
         evidence.unboundPassedChecks.length > 0
           ? `Passing verification evidence is not bound to candidate commit ${branchHeadSha ?? "(unresolved)"}; include its full SHA as \`commit\`.`

@@ -2203,6 +2203,62 @@ it.effect(
 );
 
 it.effect(
+  "R4 P1: a check report with several fenced records is rejected even when one passes for the candidate HEAD",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-gate-r4-" });
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/safe-fix"]);
+      yield* fs.writeFileString(
+        `${repoDir}/apps/server/src/projectHub/safe.ts`,
+        "export const safe = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "safe fix"]);
+      const headSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      yield* Effect.gen(function* () {
+        const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+        const verify = (evidence: string) =>
+          verifier.verifyCandidateFix({
+            projectId: ProjectId.make("proj-devops-gate-r4"),
+            repoRoot: repoDir,
+            baseCommitSha: baseSha,
+            fixTask: {
+              linkedBranch: "t3/safe-fix",
+              resultSummary: null,
+              resultArtifactIds: [],
+            } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+            verificationArtifacts: [
+              { artifact: { id: "a1" }, content: evidence } as unknown as Parameters<
+                typeof verifier.verifyCandidateFix
+              >[0]["verificationArtifacts"][number],
+            ],
+          });
+        const fence = (record: unknown) => `\`\`\`json\n${JSON.stringify(record)}\n\`\`\``;
+        const passing = { commit: headSha, checks: [{ name: "vp test run", passed: true }] };
+
+        const twoRecords = yield* verify(
+          `${fence(passing)}\n\n${fence({ commit: baseSha, checks: [{ name: "vp run typecheck", passed: false }] })}`,
+        );
+        assert.isFalse(twoRecords.verified);
+        assert.deepStrictEqual(twoRecords.verificationChecks, []);
+        expect(twoRecords.failureReasons.join(" ")).toContain("ambiguous");
+
+        // A second record for the same HEAD, or another SHA anywhere in prose, is ambiguous too.
+        assert.isFalse((yield* verify(`${fence(passing)}\n${fence(passing)}`)).verified);
+        assert.isFalse(
+          (yield* verify(`${fence(passing)}\nEarlier run used sha=${baseSha}.`)).verified,
+        );
+        assert.isTrue((yield* verify(`Report:\n${fence(passing)}`)).verified);
+      }).pipe(Effect.provide(liveClockCandidateFixVerifier));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
   "R2 P2: remote targets route to the Coordinator, and failed launches or settled workers fail the stage instead of stalling",
   () =>
     Effect.gen(function* () {

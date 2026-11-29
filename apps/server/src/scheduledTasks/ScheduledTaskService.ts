@@ -2636,13 +2636,6 @@ export const layer = Layer.effect(
             );
             queueReserved = true;
           });
-          // Durable before admission commits, so an acknowledged delivery never loses its DevOps
-          // signal; a failed write leaves the delivery unacknowledged for the sender to retry.
-          if ((yield* persistHubDevOpsIntake(hubFeedInput)) === "error") {
-            return yield* taskError("Could not record the Project Hub intake.", {
-              taskId: task.id,
-            });
-          }
           const admitted = yield* admit(
             Effect.gen(function* () {
               const outcome = yield* acceptImmediateWebhookDedupe(
@@ -2655,12 +2648,21 @@ export const layer = Layer.effect(
               if (outcome === "duplicate") {
                 if (yield* takeDedupeLogSlot(task.id, DateTime.toEpochMillis(now)))
                   yield* log("duplicate", { signatureVerified: signature !== null });
-              } else
-                yield* log("accepted", {
-                  signatureVerified: signature !== null,
-                  missing: rendered.missing,
-                  renderedPrompt: rendered.prompt,
+                return outcome;
+              }
+              // Written only once capacity and rate admit the delivery, and before admission
+              // commits: a rejection never reaches Hub remediation, an acknowledged delivery never
+              // loses its signal, and a failed write rolls admission back for the sender to retry.
+              if ((yield* persistHubDevOpsIntake(hubFeedInput)) === "error") {
+                return yield* taskError("Could not record the Project Hub intake.", {
+                  taskId: task.id,
                 });
+              }
+              yield* log("accepted", {
+                signatureVerified: signature !== null,
+                missing: rendered.missing,
+                renderedPrompt: rendered.prompt,
+              });
               return outcome;
             }),
           ).pipe(Effect.onError(() => release));

@@ -72,7 +72,10 @@ const makeTestEnv = (
     }),
   ).pipe(Layer.provideMerge(NodeServices.layer));
 
-const makeScheduledTaskDeps = (launches: Queue.Queue<ThreadLaunchService.ThreadLaunchInput>) =>
+const makeScheduledTaskDeps = (
+  launches: Queue.Queue<ThreadLaunchService.ThreadLaunchInput>,
+  holdLaunch: Effect.Effect<void> = Effect.void,
+) =>
   Layer.mergeAll(
     SqlitePersistence.layerMemory,
     NodePlatformCrypto.layer,
@@ -82,6 +85,7 @@ const makeScheduledTaskDeps = (launches: Queue.Queue<ThreadLaunchService.ThreadL
     Layer.mock(ThreadLaunchService.ThreadLaunchService)({
       launch: (input) =>
         Queue.offer(launches, input).pipe(
+          Effect.andThen(holdLaunch),
           Effect.as({ threadId: ThreadId.make("thread-hook-1"), resumed: false } as never),
         ),
     }),
@@ -1233,6 +1237,99 @@ it.effect(
         expect(calls).toHaveLength(2);
         expect(yield* Queue.take(drained)).toBe(projectId);
       }).pipe(Effect.provide(scheduledTaskLayer));
+    }),
+);
+
+it.effect(
+  "R4 P2: a signed failure webhook rejected as queue_full never becomes a drainable Hub intake",
+  () =>
+    Effect.gen(function* () {
+      const launches = yield* Queue.unbounded<ThreadLaunchService.ThreadLaunchInput>();
+      const gate = yield* Deferred.make<void>();
+      const fullLayer = Layer.fresh(
+        ScheduledTaskService.layer.pipe(
+          Layer.provide(makeScheduledTaskDeps(launches, Deferred.await(gate))),
+          Layer.provideMerge(makeTestEnv("queue-full-intake")),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const feeders = yield* ProjectHubEventFeeders.ProjectHubEventFeeders;
+        const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+        const handled: Array<ProjectHubEventFeeders.DevOpsFailureSignal> = [];
+        yield* feeders.setDevOpsIntakeHandler((signal) =>
+          Effect.sync(() => {
+            handled.push(signal);
+            return { handled: true };
+          }),
+        );
+
+        const projectId = ProjectId.make("proj-queue-full-intake");
+        yield* hub.enable({ projectId, goal: "Remediate CI", createCoordinatorThread: false });
+        const secret = "queue-full-intake-signing-secret";
+        const { task } = yield* scheduledTasks.upsert(
+          yield* decodeUpsertInput({
+            id: "scheduled-task:queue-full-intake",
+            title: "CI failure hook",
+            prompt: "Handle {{body.action}}",
+            enabled: true,
+            schedule: {
+              type: "webhook",
+              signature: {
+                header: "x-hub-signature-256",
+                encoding: "hex",
+                prefix: "sha256=",
+                secret,
+              },
+            },
+            projectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+        const token = task.webhook!.path.split("/").at(-1)!;
+        const signed = (payload: unknown) => {
+          const bodyText = JSON.stringify(payload);
+          const body = new TextEncoder().encode(bodyText);
+          return scheduledTasks.triggerWebhook({
+            hookId: task.id,
+            token,
+            method: "POST",
+            path: `/api/hooks/${task.id}`,
+            query: "",
+            headers: {
+              "content-type": "application/json",
+              "x-github-event": "check_run",
+              "x-hub-signature-256": `sha256=${NodeCrypto.createHmac("sha256", secret).update(body).digest("hex")}`,
+            },
+            body,
+            bodyText,
+          });
+        };
+
+        // Twenty runs held open fill the task's queue; none of them is a failure signal.
+        for (let i = 0; i < 20; i += 1) {
+          const held = yield* signed({ action: "created", check_run: { name: `ci-${i}` } });
+          expect(held._tag === "accepted" && held.outcome).toBe("accepted");
+        }
+        yield* Queue.take(launches);
+
+        const rejected = yield* signed({
+          action: "completed",
+          check_run: { name: "unit-tests", conclusion: "failure", head_sha: "a".repeat(40) },
+        });
+        expect(rejected).toEqual({ _tag: "rate_limited", outcome: "queue_full" });
+        expect(yield* feeders.drainPendingDevOpsIntake(projectId)).toBe(0);
+        expect(handled).toHaveLength(0);
+
+        yield* Deferred.succeed(gate, undefined);
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(fullLayer));
     }),
 );
 
