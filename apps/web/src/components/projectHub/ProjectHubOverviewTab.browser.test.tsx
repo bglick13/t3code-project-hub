@@ -273,7 +273,7 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
     }),
   );
 
-  // Enable Quiet Hours and edit timezone using minimal partial patch.
+  // Enable Quiet Hours sends ONLY { quietHours: { enabled: true } } without overwriting sibling fields.
   const quietSwitch = page.getByRole("switch", { name: "Enable quiet hours" });
   await userEvent.click(quietSwitch);
   expect(updateConfigSpy).toHaveBeenLastCalledWith(
@@ -285,14 +285,13 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
         attentionPolicy: {
           quietHours: {
             enabled: true,
-            startHour: 22,
-            endHour: 7,
           },
         },
       },
     }),
   );
 
+  // Editing only timezone sends ONLY { quietHours: { timezone: "America/New_York" } }.
   const tzInput = page.getByLabelText("Quiet hours timezone");
   await userEvent.type(tzInput, "America/New_York");
   await userEvent.click(page.getByRole("button", { name: "Save quiet hours" }));
@@ -304,10 +303,42 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
         projectId: PROJECT_ID,
         attentionPolicy: {
           quietHours: {
-            enabled: true,
-            startHour: 22,
-            endHour: 7,
             timezone: "America/New_York",
+          },
+        },
+      },
+    }),
+  );
+
+  // Clearing the previously set timezone sends ONLY { quietHours: { timezone: null } }.
+  await userEvent.clear(tzInput);
+  await userEvent.click(page.getByRole("button", { name: "Save quiet hours" }));
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: {
+          quietHours: {
+            timezone: null,
+          },
+        },
+      },
+    }),
+  );
+
+  // Toggling Quiet Hours off sends ONLY { quietHours: { enabled: false } }.
+  await userEvent.click(quietSwitch);
+  expect(updateConfigSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        attentionPolicy: {
+          quietHours: {
+            enabled: false,
           },
         },
       },

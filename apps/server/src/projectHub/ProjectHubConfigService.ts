@@ -1,4 +1,5 @@
 import {
+  computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
@@ -13,9 +14,11 @@ import {
   ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
   ProjectHubReviewPolicy,
+  resolveSystemIanaTimezone,
   type ProjectHubAcknowledgeVisitResult,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicyPatch,
+  type ProjectHubCatchUpBrief,
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
   type ProjectHubQuietHours,
@@ -716,7 +719,7 @@ export class ProjectHubConfigService extends Context.Service<
     readonly commitUserVisitPause: (input: {
       readonly projectId: ProjectId;
       readonly visitAt: string;
-      readonly pausedUntil: string;
+      readonly serverTimeZone?: string | undefined;
       readonly receipt: ProjectHubActiveCatchUpBriefReceipt;
     }) => Effect.Effect<
       ProjectHubAcknowledgeVisitResult,
@@ -725,12 +728,14 @@ export class ProjectHubConfigService extends Context.Service<
     readonly recordNonSuppressedUserVisit: (
       projectId: ProjectId,
       visitAt: string,
+      serverTimeZone?: string | undefined,
     ) => Effect.Effect<
       ProjectHubAcknowledgeVisitResult,
       ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
     >;
     readonly dismissActiveCatchUpBrief: (
       projectId: ProjectId,
+      serverTimeZone?: string | undefined,
     ) => Effect.Effect<
       ProjectHubAcknowledgeVisitResult,
       ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
@@ -1316,11 +1321,16 @@ const make = Effect.gen(function* () {
               }
 
               const visitMs = parseIsoEpochMs(input.visitAt) ?? (yield* nowEpochMs);
+              const fallbackTimeZone = input.serverTimeZone ?? resolveSystemIanaTimezone();
               const existingLastVisit = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
               const existingReceipt = decodeActiveCatchUpBriefReceipt(
                 row.active_catch_up_brief_json,
               );
-              const suppression = evaluateAttentionSuppression(visitMs, existing.attentionPolicy);
+              const suppression = evaluateAttentionSuppression(
+                visitMs,
+                existing.attentionPolicy,
+                fallbackTimeZone,
+              );
 
               if (suppression.paused) {
                 if (existingReceipt !== null) {
@@ -1351,7 +1361,7 @@ const make = Effect.gen(function* () {
                 };
               }
 
-              if (!suppression.suppressed) {
+              if (!suppression.suppressed || suppression.activeReason === null) {
                 if (row.active_catch_up_brief_json != null) {
                   yield* sql`
                     UPDATE hub_projects
@@ -1380,11 +1390,34 @@ const make = Effect.gen(function* () {
                 };
               }
 
+              const resolvedPausedUntil = computeDndPauseUntilIso(
+                visitMs,
+                existing.attentionPolicy,
+                undefined,
+                fallbackTimeZone,
+              );
+              const resolvedBrief: ProjectHubCatchUpBrief =
+                input.receipt.brief.triggeredBy === suppression.activeReason &&
+                input.receipt.brief.pausedUntil === resolvedPausedUntil
+                  ? input.receipt.brief
+                  : {
+                      ...input.receipt.brief,
+                      triggeredBy: suppression.activeReason,
+                      pausedUntil: resolvedPausedUntil,
+                    };
+              const resolvedReceipt: ProjectHubActiveCatchUpBriefReceipt =
+                resolvedBrief === input.receipt.brief
+                  ? input.receipt
+                  : {
+                      ...input.receipt,
+                      brief: resolvedBrief,
+                    };
+
               const nextPolicy: ProjectHubAttentionPolicy = {
                 ...existing.attentionPolicy,
-                dndPausedUntil: input.pausedUntil,
+                dndPausedUntil: resolvedPausedUntil,
               };
-              const receiptJson = encodeJson(input.receipt);
+              const receiptJson = encodeJson(resolvedReceipt);
               yield* sql`
                 UPDATE hub_projects
                 SET attention_policy_json = ${encodeJson(nextPolicy)},
@@ -1403,10 +1436,10 @@ const make = Effect.gen(function* () {
                 result: {
                   wasSuppressed: true,
                   dndPaused: true,
-                  pausedUntil: input.pausedUntil,
+                  pausedUntil: resolvedPausedUntil,
                   lastUserVisitAt: input.visitAt,
-                  previousVisitAt: input.receipt.previousVisitAt,
-                  brief: input.receipt.brief,
+                  previousVisitAt: resolvedReceipt.previousVisitAt,
+                  brief: resolvedBrief,
                   config: updatedConfig,
                 } satisfies ProjectHubAcknowledgeVisitResult,
               };
@@ -1434,7 +1467,7 @@ const make = Effect.gen(function* () {
 
   const recordNonSuppressedUserVisit: ProjectHubConfigService["Service"]["recordNonSuppressedUserVisit"] =
     Effect.fn("ProjectHubConfigService.recordNonSuppressedUserVisit")(
-      function* (projectId, visitAt) {
+      function* (projectId, visitAt, serverTimeZone) {
         return yield* writeMutex.withPermits(1)(
           sql
             .withTransaction(
@@ -1452,13 +1485,18 @@ const make = Effect.gen(function* () {
                 }
 
                 const nowMs = parseIsoEpochMs(visitAt) ?? (yield* nowEpochMs);
+                const fallbackTimeZone = serverTimeZone ?? resolveSystemIanaTimezone();
                 const previousVisitAt = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
                 const previousVisitMs =
                   previousVisitAt === null ? null : parseIsoEpochMs(previousVisitAt);
                 const existingReceipt = decodeActiveCatchUpBriefReceipt(
                   row.active_catch_up_brief_json,
                 );
-                const suppression = evaluateAttentionSuppression(nowMs, existing.attentionPolicy);
+                const suppression = evaluateAttentionSuppression(
+                  nowMs,
+                  existing.attentionPolicy,
+                  fallbackTimeZone,
+                );
 
                 if (suppression.paused && existingReceipt !== null) {
                   return {
@@ -1530,61 +1568,68 @@ const make = Effect.gen(function* () {
     );
 
   const dismissActiveCatchUpBrief: ProjectHubConfigService["Service"]["dismissActiveCatchUpBrief"] =
-    Effect.fn("ProjectHubConfigService.dismissActiveCatchUpBrief")(function* (projectId) {
-      return yield* writeMutex.withPermits(1)(
-        sql
-          .withTransaction(
-            Effect.gen(function* () {
-              const row = yield* getRow(projectId);
-              if (row === null) {
-                return yield* new ProjectHubNotFoundError({
-                  entity: "ProjectHubConfig",
-                  id: projectId,
-                });
-              }
-              const existing = decodeRow(row);
-              if (!existing.enabled) {
-                return yield* new ProjectHubNotEnabledError({ projectId });
-              }
+    Effect.fn("ProjectHubConfigService.dismissActiveCatchUpBrief")(
+      function* (projectId, serverTimeZone) {
+        return yield* writeMutex.withPermits(1)(
+          sql
+            .withTransaction(
+              Effect.gen(function* () {
+                const row = yield* getRow(projectId);
+                if (row === null) {
+                  return yield* new ProjectHubNotFoundError({
+                    entity: "ProjectHubConfig",
+                    id: projectId,
+                  });
+                }
+                const existing = decodeRow(row);
+                if (!existing.enabled) {
+                  return yield* new ProjectHubNotEnabledError({ projectId });
+                }
 
-              if (row.active_catch_up_brief_json != null) {
-                yield* sql`
-                  UPDATE hub_projects
-                  SET active_catch_up_brief_json = NULL
-                  WHERE project_id = ${projectId}
-                `;
-              }
+                if (row.active_catch_up_brief_json != null) {
+                  yield* sql`
+                    UPDATE hub_projects
+                    SET active_catch_up_brief_json = NULL
+                    WHERE project_id = ${projectId}
+                  `;
+                }
 
-              const now = yield* nowIso;
-              const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
-              const existingLastVisit = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
-              const suppression = evaluateAttentionSuppression(nowMs, existing.attentionPolicy);
+                const now = yield* nowIso;
+                const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
+                const fallbackTimeZone = serverTimeZone ?? resolveSystemIanaTimezone();
+                const existingLastVisit = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
+                const suppression = evaluateAttentionSuppression(
+                  nowMs,
+                  existing.attentionPolicy,
+                  fallbackTimeZone,
+                );
 
-              return {
-                wasSuppressed: false,
-                dndPaused: suppression.paused,
-                pausedUntil: suppression.paused ? suppression.pausedUntil : null,
-                lastUserVisitAt: existingLastVisit ?? now,
-                previousVisitAt: existingLastVisit,
-                brief: null,
-                config: existing,
-              } satisfies ProjectHubAcknowledgeVisitResult;
-            }),
-          )
-          .pipe(
-            Effect.mapError((cause) =>
-              isProjectHubNotFoundError(cause) ||
-              isProjectHubNotEnabledError(cause) ||
-              isProjectHubStorageError(cause)
-                ? cause
-                : new ProjectHubStorageError({
-                    operation: "config.dismissActiveCatchUpBrief",
-                    cause,
-                  }),
+                return {
+                  wasSuppressed: false,
+                  dndPaused: suppression.paused,
+                  pausedUntil: suppression.paused ? suppression.pausedUntil : null,
+                  lastUserVisitAt: existingLastVisit ?? now,
+                  previousVisitAt: existingLastVisit,
+                  brief: null,
+                  config: existing,
+                } satisfies ProjectHubAcknowledgeVisitResult;
+              }),
+            )
+            .pipe(
+              Effect.mapError((cause) =>
+                isProjectHubNotFoundError(cause) ||
+                isProjectHubNotEnabledError(cause) ||
+                isProjectHubStorageError(cause)
+                  ? cause
+                  : new ProjectHubStorageError({
+                      operation: "config.dismissActiveCatchUpBrief",
+                      cause,
+                    }),
+              ),
             ),
-          ),
-      );
-    });
+        );
+      },
+    );
 
   const resumeAttentionSuppression: ProjectHubConfigService["Service"]["resumeAttentionSuppression"] =
     Effect.fn("ProjectHubConfigService.resumeAttentionSuppression")(function* (projectId) {

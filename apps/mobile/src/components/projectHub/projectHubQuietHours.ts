@@ -1,5 +1,5 @@
 import {
-  isValidIanaTimezone,
+  buildQuietHoursPatch,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubQuietHours,
 } from "@t3tools/contracts";
@@ -22,29 +22,23 @@ export function serializeQuietHours(quietHours: ProjectHubQuietHours | null | un
 }
 
 export function buildMobileQuietHoursPatch(input: {
+  readonly baseline?: ProjectHubQuietHours | null | undefined;
   readonly enabled: boolean;
   readonly startHour: number;
   readonly endHour: number;
   readonly timezoneDraft: string;
-  readonly previousTimezone?: string | undefined;
 }): ProjectHubAttentionPolicyPatch | null {
-  const trimmedTimezone = input.timezoneDraft.trim();
-  if (trimmedTimezone.length > 0 && !isValidIanaTimezone(trimmedTimezone)) {
-    return null;
-  }
-  if (input.enabled && input.startHour === input.endHour) {
+  const quietHoursPatch = buildQuietHoursPatch({
+    baseline: input.baseline,
+    enabled: input.enabled,
+    startHour: input.startHour,
+    endHour: input.endHour,
+    timezoneDraft: input.timezoneDraft,
+  });
+  if (quietHoursPatch === null || Object.keys(quietHoursPatch).length === 0) {
     return null;
   }
   return {
-    quietHours: {
-      enabled: input.enabled,
-      startHour: input.startHour,
-      endHour: input.endHour,
-      ...(trimmedTimezone.length > 0
-        ? { timezone: trimmedTimezone }
-        : input.previousTimezone !== undefined
-          ? { timezone: null }
-          : {}),
-    },
+    quietHours: quietHoursPatch,
   };
 }

@@ -308,12 +308,18 @@ export function ProjectHubWorkspace(props: {
   }, [catchUpBrief, catchUpState.autoFocusedGeneratedAt, visitKey]);
 
   const handleDismissCatchUpBrief = () => {
-    dismissProjectHubCatchUpBrief(visitKey);
-    if (!canAcknowledgeVisit) return;
-    void acknowledgeVisit({
-      environmentId: props.environmentId,
-      input: { projectId: props.projectId, dismissBrief: true },
-    });
+    void dismissProjectHubCatchUpBrief(
+      visitKey,
+      canAcknowledgeVisit
+        ? async () => {
+            const result = await acknowledgeVisit({
+              environmentId: props.environmentId,
+              input: { projectId: props.projectId, dismissBrief: true },
+            });
+            return { ok: result._tag === "Success" };
+          }
+        : undefined,
+    );
   };
 
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;

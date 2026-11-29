@@ -2106,7 +2106,8 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.projectHubAcknowledgeVisit,
       concurrency: {
         mode: "singleFlight",
-        key: ({ environmentId, input }) => `${environmentId}:${input.projectId}`,
+        key: ({ environmentId, input }) =>
+          `${environmentId}:${input.projectId}:${input.dismissBrief === true ? "dismiss" : "visit"}`,
       },
     }),
     projectHubWake: createEnvironmentRpcCommand(runtime, {

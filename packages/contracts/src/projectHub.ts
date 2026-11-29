@@ -102,6 +102,53 @@ export const ProjectHubQuietHoursPatch = Schema.Struct({
 });
 export type ProjectHubQuietHoursPatch = typeof ProjectHubQuietHoursPatch.Type;
 
+export function buildQuietHoursPatch(input: {
+  readonly baseline: ProjectHubQuietHours | null | undefined;
+  readonly enabled: boolean;
+  readonly startHour: number;
+  readonly endHour: number;
+  readonly timezoneDraft: string;
+}): ProjectHubQuietHoursPatch | null {
+  const trimmedTimezone = input.timezoneDraft.trim();
+  if (trimmedTimezone.length > 0 && !isValidIanaTimezone(trimmedTimezone)) {
+    return null;
+  }
+  if (input.enabled && input.startHour === input.endHour) {
+    return null;
+  }
+
+  const baselineEnabled = input.baseline?.enabled ?? false;
+  const baselineStartHour = input.baseline?.startHour ?? 22;
+  const baselineEndHour = input.baseline?.endHour ?? 7;
+  const baselineTimezone = input.baseline?.timezone ?? "";
+
+  const patch: {
+    enabled?: boolean;
+    startHour?: number;
+    endHour?: number;
+    timezone?: string | null;
+  } = {};
+
+  if (input.enabled !== baselineEnabled) {
+    patch.enabled = input.enabled;
+  }
+  if (input.startHour !== baselineStartHour) {
+    patch.startHour = input.startHour;
+  }
+  if (input.endHour !== baselineEndHour) {
+    patch.endHour = input.endHour;
+  }
+  if (trimmedTimezone !== baselineTimezone) {
+    if (trimmedTimezone.length > 0) {
+      patch.timezone = trimmedTimezone;
+    } else if (input.baseline?.timezone !== undefined) {
+      patch.timezone = null;
+    }
+  }
+
+  return patch;
+}
+
 export const ProjectHubSuppressionReason = Schema.Literals(["dnd", "quiet_hours", "both"]);
 export type ProjectHubSuppressionReason = typeof ProjectHubSuppressionReason.Type;
 

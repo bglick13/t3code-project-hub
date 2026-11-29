@@ -1544,3 +1544,127 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "acknowledgeUserVisit recomputes pause deadline and brief reason atomically when attentionPolicy changes during flush",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-visit-concurrent-policy-",
+        });
+        let flushStep = 0;
+
+        const baseEnv = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const realOutbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const projectId = ProjectId.make("proj-visit-concurrent-policy");
+
+          const interceptingOutbox = ProjectOutboxService.ProjectOutboxService.of({
+            ...realOutbox,
+            flushPendingDigests: (overrideNowIso, filterProjectId, options) =>
+              Effect.gen(function* () {
+                if (filterProjectId === projectId) {
+                  flushStep += 1;
+                  if (flushStep === 1) {
+                    // Concurrent edit extends Quiet Hours from 03:00 -> 05:00 UTC mid-flush.
+                    yield* config
+                      .updateExisting({
+                        projectId,
+                        attentionPolicy: {
+                          quietHours: { endHour: 5 },
+                        },
+                      })
+                      .pipe(Effect.orDie);
+                  } else if (flushStep === 2) {
+                    // Concurrent edit enables manual DND mid-flush (changing reason quiet_hours -> both
+                    // and extending pause deadline to 4h fallback = 05:30 UTC).
+                    yield* config
+                      .updateExisting({
+                        projectId,
+                        attentionPolicy: {
+                          dndEnabled: true,
+                        },
+                      })
+                      .pipe(Effect.orDie);
+                  }
+                }
+                return yield* realOutbox.flushPendingDigests(
+                  overrideNowIso,
+                  filterProjectId,
+                  options,
+                );
+              }),
+          });
+          const hubCtx = yield* Layer.build(
+            Layer.fresh(ProjectHubService.layer).pipe(
+              Layer.provide(
+                Layer.succeed(ProjectOutboxService.ProjectOutboxService, interceptingOutbox),
+              ),
+            ),
+          );
+          const hub = Context.get(hubCtx, ProjectHubService.ProjectHubService);
+
+          // 01:00 UTC is inside Quiet Hours 22:00 -> 03:00 UTC.
+          yield* TestClock.setTime(Date.parse("2026-11-28T01:00:00.000Z"));
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            attentionPolicy: {
+              quietHours: {
+                enabled: true,
+                startHour: 22,
+                endHour: 3,
+                timezone: "UTC",
+              },
+            },
+          });
+
+          const task = yield* hub.createTask({
+            projectId,
+            title: "Overnight task before concurrent schedule edit",
+          });
+          yield* hub.completeTask({ projectId, taskId: task.id });
+
+          const visit = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(visit.wasSuppressed).toBe(true);
+          expect(visit.dndPaused).toBe(true);
+          // Reconciled against freshly reread 22:00 -> 05:00 schedule, NOT stale 03:00!
+          expect(visit.pausedUntil).toBe("2026-11-28T05:00:00.000Z");
+          expect(visit.config.attentionPolicy.quietHours?.endHour).toBe(5);
+          expect(visit.config.attentionPolicy.dndPausedUntil).toBe("2026-11-28T05:00:00.000Z");
+          expect(visit.brief?.pausedUntil).toBe("2026-11-28T05:00:00.000Z");
+          expect(visit.brief?.triggeredBy).toBe("quiet_hours");
+
+          // Persisted config & replayable brief both reflect 05:00 UTC.
+          const persisted = yield* config.get(projectId);
+          expect(persisted?.attentionPolicy.dndPausedUntil).toBe("2026-11-28T05:00:00.000Z");
+          const replayed = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(replayed.pausedUntil).toBe("2026-11-28T05:00:00.000Z");
+          expect(replayed.brief?.pausedUntil).toBe("2026-11-28T05:00:00.000Z");
+          expect(replayed.brief).toEqual(visit.brief);
+
+          // Re-enable suppression and advance to 01:30 UTC; concurrent manual DND edit mid-flush
+          // reconciles both triggeredBy ("quiet_hours" -> "both") and pausedUntil (05:00 -> 05:30).
+          yield* hub.resumeAttentionSuppression({ projectId });
+          yield* TestClock.setTime(Date.parse("2026-11-28T01:30:00.000Z"));
+          const secondVisit = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(secondVisit.wasSuppressed).toBe(true);
+          expect(secondVisit.pausedUntil).toBe("2026-11-28T05:30:00.000Z");
+          expect(secondVisit.config.attentionPolicy.dndPausedUntil).toBe(
+            "2026-11-28T05:30:00.000Z",
+          );
+          expect(secondVisit.brief?.triggeredBy).toBe("both");
+          expect(secondVisit.brief?.pausedUntil).toBe("2026-11-28T05:30:00.000Z");
+
+          const secondReplay = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(secondReplay.brief).toEqual(secondVisit.brief);
+        }).pipe(Effect.provide(baseEnv));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
