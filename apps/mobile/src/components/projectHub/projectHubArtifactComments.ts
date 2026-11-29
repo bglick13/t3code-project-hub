@@ -17,7 +17,7 @@ export function resolveMobileArtifactCommentAnchor(
     anchor,
     options,
   );
-  if (projectedMatch.status === "anchored") {
+  if (projectedMatch.status === "anchored" || projectedMatch.detachedReason === "ambiguous") {
     return projectedMatch;
   }
   // Raw Markdown offsets never line up with the recorded rendered-text offsets.
