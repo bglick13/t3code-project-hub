@@ -848,29 +848,51 @@ it.effect("Outbox answers reach the Coordinator intact, with the latest choice e
         options: [
           { id: "ship", label: "Ship" },
           { id: "hold", label: "Hold" },
+          { id: "rollback", label: "Roll back" },
         ],
       });
 
       // Two devices answer before the next drain: only the later pick is actionable.
       yield* outbox.answer({ projectId, messageId: question.id, optionId: "ship" });
       yield* outbox.answer({ projectId, messageId: question.id, optionId: "hold" });
+      // An import can claim same-tick revisions in either order; only the revision decides.
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET created_at = '2000-01-01T00:00:00.000Z'
+        WHERE project_id = ${projectId}
+          AND json_extract(payload_json, '$.outboxAnswer.optionId') = 'hold'
+      `;
       expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
       const pending = dispatched.at(-1)?.prompt ?? "";
       expect(pending).toContain(
-        'the user picked "Ship" (optionId=ship), then changed it later in this batch. Do not act on this pick.',
+        'the user picked "Ship" (optionId=ship), then changed it in this batch. Do not act on this pick.',
       );
-      expect(pending).toContain('the user chose "Hold" (optionId=hold).');
+      expect(pending).toContain(
+        'the user chose "Hold" (optionId=hold). Act only on this latest answer.',
+      );
+      expect(pending).not.toContain("You last received");
       expect(pending).toContain("prod-eu");
 
-      // A change after the Coordinator already acted says the new answer replaces the old one.
+      // A change after the Coordinator already acted names the answer it acted on.
       yield* outbox.answer({ projectId, messageId: question.id, optionId: "ship" });
       expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
       const acted = dispatched.at(-1)?.prompt ?? "";
-      expect(acted).toContain('the user chose "Ship" (optionId=ship).');
       expect(acted).toContain(
-        'This replaces their earlier answer "Hold" (optionId=hold); act on the new answer, and if you already acted on the earlier one, reconcile or undo that work.',
+        'the user chose "Ship" (optionId=ship). You last received "Hold" (optionId=hold) for this question; if you acted on it and this differs, reconcile or undo that work. Act only on this latest answer.',
       );
       expect(acted).not.toContain("Do not act on this pick");
+
+      // Two corrections after the Coordinator acted on Ship still name Ship, not the middle pick.
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "hold" });
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "rollback" });
+      expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+      const corrected = dispatched.at(-1)?.prompt ?? "";
+      expect(corrected).toContain(
+        'the user picked "Hold" (optionId=hold), then changed it in this batch. Do not act on this pick.',
+      );
+      expect(corrected).toContain(
+        'the user chose "Roll back" (optionId=rollback). You last received "Ship" (optionId=ship) for this question; if you acted on it and this differs, reconcile or undo that work. Act only on this latest answer.',
+      );
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("outbox-answer-wake", dispatched)));

@@ -939,22 +939,62 @@ function formatWorkerPeerNotice(input: {
   ].join("\n");
 }
 
+interface OutboxAnswerGroup {
+  readonly latestEventId: string;
+  readonly latest: ProjectOutboxService.OutboxAnswerPayload;
+  /** The lowest revision in the batch; its previous pick is the answer delivered before it. */
+  readonly earliest: ProjectOutboxService.OutboxAnswerPayload;
+  readonly count: number;
+}
+
+/** Groups a batch's Outbox answers per question. Only the revision number orders them. */
+function groupOutboxAnswers(
+  events: ReadonlyArray<ProjectInboxEvent>,
+): ReadonlyMap<string, OutboxAnswerGroup> {
+  const groups = new Map<string, OutboxAnswerGroup>();
+  for (const event of events) {
+    const answer = ProjectOutboxService.readOutboxAnswer(event.payload);
+    if (answer === null) continue;
+    const group = groups.get(answer.messageId);
+    if (group === undefined) {
+      groups.set(answer.messageId, {
+        latestEventId: event.id,
+        latest: answer,
+        earliest: answer,
+        count: 1,
+      });
+      continue;
+    }
+    const isLatest = answer.revision > group.latest.revision;
+    groups.set(answer.messageId, {
+      latestEventId: isLatest ? event.id : group.latestEventId,
+      latest: isLatest ? answer : group.latest,
+      earliest: answer.revision < group.earliest.revision ? answer : group.earliest,
+      count: group.count + 1,
+    });
+  }
+  return groups;
+}
+
 function formatOutboxAnswerLine(
   event: ProjectInboxEvent,
   answer: ProjectOutboxService.OutboxAnswerPayload,
-  superseded: boolean,
+  group: OutboxAnswerGroup,
 ): string {
   const prefix = `- [user_message] (source=user, at=${event.createdAt}): Outbox answer for messageId=${answer.messageId}: `;
   const choice = `${JSON.stringify(answer.label)} (optionId=${answer.optionId})`;
-  if (superseded) {
-    return `${prefix}the user picked ${choice}, then changed it later in this batch. Do not act on this pick.`;
+  if (group.latestEventId !== event.id) {
+    return `${prefix}the user picked ${choice}, then changed it in this batch. Do not act on this pick.`;
   }
-  const change =
-    answer.previousOptionId === undefined
+  const { earliest } = group;
+  const actedOn =
+    earliest.previousOptionId === undefined
       ? ""
-      : ` This replaces their earlier answer ${JSON.stringify(answer.previousLabel ?? answer.previousOptionId)} (optionId=${answer.previousOptionId}); act on the new answer, and if you already acted on the earlier one, reconcile or undo that work.`;
+      : ` You last received ${JSON.stringify(earliest.previousLabel ?? earliest.previousOptionId)} (optionId=${earliest.previousOptionId}) for this question; if you acted on it and this differs, reconcile or undo that work.`;
+  const onlyLatest =
+    actedOn.length > 0 || group.count > 1 ? " Act only on this latest answer." : "";
   const detail = answer.detail === undefined ? "" : ` Details: ${JSON.stringify(answer.detail)}`;
-  return `${prefix}the user chose ${choice}.${change} Question: ${JSON.stringify(answer.question)}${detail}`;
+  return `${prefix}the user chose ${choice}.${actedOn}${onlyLatest} Question: ${JSON.stringify(answer.question)}${detail}`;
 }
 
 function isHumanPriorityInboxEvent(event: ProjectInboxEvent): boolean {
@@ -1035,12 +1075,7 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
     MAX_BATCH_PROMPT_CHARS - header.length - footer.length - 2 - omissionReserveChars,
   );
 
-  // Events arrive oldest first, so the last answer per question is the one that stands.
-  const latestAnswerEventIds = new Map<string, string>();
-  for (const event of events) {
-    const answer = ProjectOutboxService.readOutboxAnswer(event.payload);
-    if (answer !== null) latestAnswerEventIds.set(answer.messageId, event.id);
-  }
+  const outboxAnswerGroups = groupOutboxAnswers(events);
 
   const eventLines: Array<string> = [];
   const includedEventIds: Array<string> = [];
@@ -1057,7 +1092,7 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
           ? formatOutboxAnswerLine(
               event,
               outboxAnswer,
-              latestAnswerEventIds.get(outboxAnswer.messageId) !== event.id,
+              outboxAnswerGroups.get(outboxAnswer.messageId)!,
             )
           : (() => {
               const safeSourceId =

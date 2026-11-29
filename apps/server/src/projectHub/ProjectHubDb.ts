@@ -693,6 +693,9 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
           if (!has("answered_at")) {
             yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN answered_at TEXT`;
           }
+          if (!has("answer_revision")) {
+            yield* sql`ALTER TABLE hub_outbox_messages ADD COLUMN answer_revision INTEGER`;
+          }
         }
         const appliedAt = yield* nowIso;
         yield* sql`

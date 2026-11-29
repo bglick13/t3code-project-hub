@@ -60,6 +60,7 @@ import {
   decodeOutboxOptions,
   outboxAnswerProblem,
   outboxOptionsProblem,
+  readOutboxAnswer,
 } from "./ProjectOutboxService.ts";
 import {
   ProjectHubConflictError,
@@ -274,6 +275,7 @@ const ProjectHubBundleOutboxMessage = Schema.Struct({
   options: Schema.optional(Schema.Array(ProjectOutboxOption)),
   answerOptionId: Schema.optional(Schema.NullOr(Schema.String)),
   answeredAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  answerRevision: Schema.optional(Schema.NullOr(PositiveInt)),
   createdAt: IsoDateTime,
   deliveredAt: Schema.NullOr(IsoDateTime),
   readAt: Schema.NullOr(IsoDateTime),
@@ -570,6 +572,7 @@ interface OutboxRow {
   readonly options_json?: string | null;
   readonly answer_option_id?: string | null;
   readonly answered_at?: string | null;
+  readonly answer_revision?: number | null;
   readonly created_at: string;
   readonly delivered_at: string | null;
   readonly read_at: string | null;
@@ -1470,7 +1473,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     taskHasReviewRound: taskCols.has("review_round"),
     outboxHasDeliverAfter: outboxCols.has("deliver_after"),
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
-    outboxHasOptions: outboxCols.has("options_json"),
+    outboxHasOptions: outboxCols.has("options_json") && outboxCols.has("answer_revision"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
     hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
     hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
@@ -1953,17 +1956,20 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
         });
       }
       seenOutboxIds.add(msg.id);
-      if (msg.options !== undefined) {
-        const problem =
-          outboxOptionsProblem(msg.options) ?? outboxAnswerProblem(msg.options, msg.answerOptionId);
-        if (problem !== null) {
-          return yield* new ProjectHubValidationError({
-            field: `outboxMessages[${msg.id}].options`,
-            reason: problem,
-          });
-        }
+      const problem =
+        (msg.options === undefined ? null : outboxOptionsProblem(msg.options)) ??
+        outboxAnswerProblem(msg.options, msg);
+      if (problem !== null) {
+        return yield* new ProjectHubValidationError({
+          field: `outboxMessages[${msg.id}].options`,
+          reason: problem,
+        });
       }
     }
+    const answerRevisionByMessageId = new Map(
+      outboxMessages.map((msg) => [msg.id, msg.answerRevision ?? 0]),
+    );
+    const seenAnswerRevisions = new Set<string>();
 
     const rawInboxEvents = payload.inboxEvents ?? [];
     const seenInboxIds = new Set<string>();
@@ -1978,6 +1984,29 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       seenInboxIds.add(event.id);
       if (ProjectInboxService.isWorkerDeliveryMarkerInboxRow(event)) {
         continue;
+      }
+      if (
+        event.payload !== null &&
+        typeof event.payload === "object" &&
+        !Array.isArray(event.payload) &&
+        "outboxAnswer" in event.payload
+      ) {
+        // The Coordinator acts on the highest revision, so every answer needs a unique one.
+        const answer = readOutboxAnswer(event.payload);
+        const revisionKey = answer === null ? "" : `${answer.messageId}\0${answer.revision}`;
+        const stored =
+          answer === null ? undefined : answerRevisionByMessageId.get(answer.messageId);
+        if (
+          answer === null ||
+          seenAnswerRevisions.has(revisionKey) ||
+          (stored !== undefined && answer.revision > stored)
+        ) {
+          return yield* new ProjectHubValidationError({
+            field: `inboxEvents[${event.id}].payload.outboxAnswer`,
+            reason: "invalid, duplicate or newer than the stored answer revision",
+          });
+        }
+        seenAnswerRevisions.add(revisionKey);
       }
       inboxEvents.push(event);
     }
@@ -2936,6 +2965,7 @@ const make = Effect.gen(function* () {
                 options: decodeOutboxOptions(row.options_json),
                 answerOptionId: row.answer_option_id ?? null,
                 answeredAt: row.answered_at ?? null,
+                answerRevision: row.answer_revision ?? null,
               }),
           createdAt: row.created_at,
           deliveredAt: row.delivered_at,
@@ -3754,6 +3784,7 @@ const make = Effect.gen(function* () {
                       ["options_json", encodeJson(msg.options)],
                       ["answer_option_id", msg.answerOptionId ?? null],
                       ["answered_at", msg.answeredAt ?? null],
+                      ["answer_revision", msg.answerRevision ?? null],
                     );
                   }
                   yield* insertDynamicRow(db.sql, "hub_outbox_messages", outboxColumns);

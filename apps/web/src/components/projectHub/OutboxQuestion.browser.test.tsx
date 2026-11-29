@@ -125,6 +125,7 @@ it("keeps every choice disabled on a client that cannot answer", async () => {
 
 it("wraps a long choice inside a narrow pane", async () => {
   const label = `Roll back the release and ${"re-run every migration ".repeat(6)}`.trim();
+  const unbroken = `release_${"candidate_".repeat(8)}2026_11_29`;
   await using screen = await render(
     <div style={{ width: 240 }}>
       <OutboxQuestionChoices
@@ -132,6 +133,7 @@ it("wraps a long choice inside a narrow pane", async () => {
         message={question({
           options: [
             { id: "long", label },
+            { id: "unbroken", label: unbroken },
             { id: "short", label: "Keep" },
           ],
         })}
@@ -143,4 +145,6 @@ it("wraps a long choice inside a narrow pane", async () => {
   const group = screen.container.querySelector<HTMLElement>('[role="group"]')!;
   expect(group.scrollWidth).toBeLessThanOrEqual(group.clientWidth);
   expect(choice.element().getBoundingClientRect().width).toBeLessThanOrEqual(240);
+  const unbrokenChoice = page.getByRole("button", { name: unbroken }).element();
+  expect(unbrokenChoice.scrollWidth).toBeLessThanOrEqual(unbrokenChoice.clientWidth);
 });

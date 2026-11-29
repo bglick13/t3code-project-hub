@@ -339,7 +339,7 @@ const seedRichSourceHub = (projectId: ProjectId) =>
     });
     yield* db.sql`
       UPDATE hub_outbox_messages
-      SET answer_option_id = 'wait', answered_at = '2026-11-28T06:00:00.000Z'
+      SET answer_option_id = 'wait', answered_at = '2026-11-28T06:00:00.000Z', answer_revision = 1
       WHERE id = ${urgentAlert.id}
     `;
     const deferredDigest = yield* outbox.publish({
@@ -577,9 +577,22 @@ it.effect(
       Effect.gen(function* () {
         const fs = yield* FileSystem.FileSystem;
         const root = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-transfer-questions-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-transfer-questions-dest-",
+        });
         const sourceProjectId = ProjectId.make("proj-questions-source");
+        const answerRevisions = (projectId: ProjectId) =>
+          Effect.gen(function* () {
+            const inbox = yield* ProjectInboxService.ProjectInboxService;
+            const events = yield* inbox.listRecent(projectId, 50);
+            return events
+              .map((event) => ProjectOutboxService.readOutboxAnswer(event.payload))
+              .filter((answer) => answer !== null)
+              .map((answer) => `${answer.revision}:${answer.optionId}`)
+              .toSorted();
+          });
 
-        yield* Effect.gen(function* () {
+        const reversed = yield* Effect.gen(function* () {
           const seeded = yield* seedRichSourceHub(sourceProjectId);
           const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
           const envelope = (bundle: ProjectHubTransferService.ProjectHubTransferBundle) => ({
@@ -596,6 +609,7 @@ it.effect(
               delete message.options;
               delete message.answerOptionId;
               delete message.answeredAt;
+              delete message.answerRevision;
             }
             return computeCanonicalEnvelopeSha256({ ...envelope(bundle), payload });
           };
@@ -653,7 +667,80 @@ it.effect(
             ),
           );
           expect(duplicateIds.message).toContain("option ids must be unique");
+          const undatedAnswer = yield* Effect.flip(
+            transfer.importProjectHubBundle(
+              ProjectId.make("proj-questions-undated"),
+              yield* resign(withUrgent({ answeredAt: null })),
+            ),
+          );
+          expect(undatedAnswer.message).toContain("answerOptionId, answeredAt and answerRevision");
+          const answerWithoutOptions = yield* Effect.flip(
+            transfer.importProjectHubBundle(
+              ProjectId.make("proj-questions-optionless"),
+              yield* resign(withUrgent({ options: undefined })),
+            ),
+          );
+          expect(answerWithoutOptions.message).toContain("is not one of the options");
+
+          // Two revisions pending on one clock tick keep their order through a round-trip.
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          yield* outbox.answer({
+            projectId: sourceProjectId,
+            messageId: seeded.urgentAlert.id,
+            optionId: "go",
+          });
+          yield* outbox.answer({
+            projectId: sourceProjectId,
+            messageId: seeded.urgentAlert.id,
+            optionId: "wait",
+          });
+          expect(yield* answerRevisions(sourceProjectId)).toEqual(["2:go", "3:wait"]);
+          const pendingBundle = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          const reversedPayload = {
+            ...pendingBundle.payload,
+            inboxEvents: (pendingBundle.payload.inboxEvents ?? []).toReversed(),
+          };
+
+          const reusedRevision = yield* Effect.flip(
+            transfer.importProjectHubBundle(
+              ProjectId.make("proj-questions-reused-revision"),
+              yield* resign({
+                ...pendingBundle.payload,
+                outboxMessages: full.payload.outboxMessages,
+              }),
+            ),
+          );
+          expect(reusedRevision.message).toContain("newer than the stored answer revision");
+          return {
+            messageId: seeded.urgentAlert.id,
+            bundle: {
+              ...pendingBundle,
+              payload: reversedPayload,
+              bundleSha256: yield* computeCanonicalEnvelopeSha256({
+                ...envelope(pendingBundle),
+                payload: reversedPayload,
+              }),
+            },
+          };
         }).pipe(Effect.provide(makeIsolatedEnv(root)));
+
+        yield* Effect.gen(function* () {
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const destProjectId = ProjectId.make("proj-questions-roundtrip");
+          yield* transfer.importProjectHubBundle(destProjectId, reversed.bundle);
+          expect(yield* answerRevisions(destProjectId)).toEqual(["2:go", "3:wait"]);
+          const [imported] = yield* outbox
+            .list(destProjectId, 10)
+            .pipe(Effect.map((messages) => messages.filter((m) => m.id === reversed.messageId)));
+          expect(imported?.answer?.optionId).toBe("wait");
+          yield* outbox.answer({
+            projectId: destProjectId,
+            messageId: reversed.messageId,
+            optionId: "go",
+          });
+          expect(yield* answerRevisions(destProjectId)).toEqual(["2:go", "3:wait", "4:go"]);
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

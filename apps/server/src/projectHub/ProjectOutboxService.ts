@@ -7,6 +7,7 @@ import {
   type ProjectOutboxLevel,
   MAX_PROJECT_OUTBOX_OPTIONS,
   MIN_PROJECT_OUTBOX_OPTIONS,
+  PositiveInt,
   type ProjectOutboxMessage,
   ProjectOutboxOption,
   type ProjectOutboxStatus,
@@ -66,6 +67,7 @@ interface OutboxRow {
   readonly options_json?: string | null;
   readonly answer_option_id?: string | null;
   readonly answered_at?: string | null;
+  readonly answer_revision?: number | null;
 }
 
 const isOutboxOptions = Schema.is(Schema.Array(ProjectOutboxOption));
@@ -98,20 +100,32 @@ export const outboxOptionsProblem = (
   return null;
 };
 
-/** Why a stored answer cannot belong to these options, or null when it can. */
+/** Why a stored answer is incomplete or cannot belong to these options, or null when it can. */
 export const outboxAnswerProblem = (
-  options: ReadonlyArray<ProjectOutboxOption>,
-  answerOptionId: string | null | undefined,
-): string | null =>
-  answerOptionId == null || options.some((option) => option.id === answerOptionId)
+  options: ReadonlyArray<ProjectOutboxOption> | undefined,
+  stored: {
+    readonly answerOptionId?: string | null | undefined;
+    readonly answeredAt?: string | null | undefined;
+    readonly answerRevision?: number | null | undefined;
+  },
+): string | null => {
+  const parts = [stored.answerOptionId, stored.answeredAt, stored.answerRevision];
+  if (parts.every((part) => part == null)) return null;
+  if (parts.some((part) => part == null)) {
+    return "an answer needs answerOptionId, answeredAt and answerRevision together";
+  }
+  return options?.some((option) => option.id === stored.answerOptionId) === true
     ? null
-    : `answer '${answerOptionId}' is not one of the options`;
+    : `answer '${stored.answerOptionId}' is not one of the options`;
+};
 
 const OUTBOX_ANSWER_QUESTION_CHARS = 300;
 const OUTBOX_ANSWER_DETAIL_CHARS = 500;
 
 const OutboxAnswerPayload = Schema.Struct({
   messageId: Schema.String,
+  /** Per-message answer order, 1 for the first answer; the highest revision is the one that stands. */
+  revision: PositiveInt,
   optionId: Schema.String,
   label: Schema.String,
   previousOptionId: Schema.optional(Schema.String),
@@ -809,6 +823,16 @@ const make = Effect.gen(function* () {
           ORDER BY created_at DESC
           LIMIT ${safeLimit}
         )
+        UNION
+        SELECT * FROM (
+          -- Questions stay revisable under All after answering moves them out of the windows above.
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND options_json IS NOT NULL
+            AND status != 'dismissed'
+          ORDER BY COALESCE(answered_at, created_at) DESC
+          LIMIT ${safeLimit}
+        )
       )
       ORDER BY created_at DESC
     `.pipe(
@@ -908,11 +932,14 @@ const make = Effect.gen(function* () {
           return row;
         }
         const previous = options.find((option) => option.id === row.answer_option_id);
+        const previousRevision = row.answer_revision ?? 0;
+        const revision = previousRevision + 1;
         const now = yield* nowIso;
         const detail = row.body.trim();
         // The choice leads and the question text is bounded, so the batch prompt never clips it.
         const outboxAnswer = {
           messageId: row.id,
+          revision,
           optionId: chosen.id,
           label: chosen.label,
           ...(previous === undefined
@@ -937,16 +964,29 @@ const make = Effect.gen(function* () {
               SET
                 answer_option_id = ${chosen.id},
                 answered_at = ${now},
+                answer_revision = ${revision},
                 status = CASE WHEN status IN ('pending', 'delivered') THEN 'read' ELSE status END,
                 read_at = COALESCE(read_at, ${now})
-              WHERE project_id = ${input.projectId} AND id = ${row.id}
+              WHERE project_id = ${input.projectId}
+                AND id = ${row.id}
+                AND COALESCE(answer_revision, 0) = ${previousRevision}
               RETURNING *
             `.pipe(
-              Effect.map((updatedRows) => {
-                updated = updatedRows[0];
-              }),
               Effect.mapError(
                 (cause) => new ProjectHubStorageError({ operation: "outbox.answer", cause }),
+              ),
+              // A concurrent revision would reuse this number; fail so the event rolls back too.
+              Effect.flatMap((updatedRows) =>
+                updatedRows[0] === undefined
+                  ? Effect.fail(
+                      new ProjectHubStorageError({
+                        operation: "outbox.answer",
+                        cause: "the answer changed concurrently",
+                      }),
+                    )
+                  : Effect.sync(() => {
+                      updated = updatedRows[0];
+                    }),
               ),
             ),
         });

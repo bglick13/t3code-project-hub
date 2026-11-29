@@ -828,6 +828,49 @@ it.effect("getSnapshot keeps unread urgent alerts even after >50 newer suppresse
   }).pipe(Effect.provide(makeTestEnv("urgent-snapshot"))),
 );
 
+it.effect("getSnapshot keeps an answered question revisable after >50 newer rows", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-answered-snapshot");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ship or hold?",
+      body: "",
+      options: [
+        { id: "ship", label: "Ship" },
+        { id: "hold", label: "Hold" },
+      ],
+      nowIso: "2026-11-27T10:00:00.000Z",
+    });
+    for (let i = 1; i <= 55; i += 1) {
+      const minute = String(i).padStart(2, "0");
+      yield* outbox.publish({
+        projectId,
+        level: "silent",
+        title: `Background heartbeat ${i}`,
+        body: "Suppressed telemetry",
+        nowIso: `2026-11-27T11:${minute}:00.000Z`,
+      });
+    }
+
+    yield* outbox.answer({ projectId, messageId: question.id, optionId: "ship" });
+
+    const snapshot = yield* hub.getSnapshot(projectId);
+    const answered = snapshot.outbox.find((item) => item.id === question.id);
+    expect(answered?.status).toBe("read");
+    expect(answered?.answer?.optionId).toBe("ship");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("answered-snapshot"))),
+);
+
 it.effect(
   "computeQuietHoursEndIso resolves 46-hour DST spring-forward quiet schedules (03->02)",
   () =>
@@ -2065,7 +2108,7 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
     expect(first).toMatchObject({
       sourceType: "user",
       payload: {
-        outboxAnswer: { messageId: question.id, optionId: "now", label: "Ship now" },
+        outboxAnswer: { messageId: question.id, revision: 1, optionId: "now", label: "Ship now" },
       },
     });
 
@@ -2083,6 +2126,7 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
     expect(events.map((event) => event.payload)).toContainEqual({
       outboxAnswer: {
         messageId: question.id,
+        revision: 2,
         question: question.title,
         optionId: "later",
         label: "After the freeze",
@@ -2094,7 +2138,10 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
     // The test clock never advanced, so A → B → A lands on one tick and must still record.
     const reverted = yield* outbox.answer({ projectId, messageId: question.id, optionId: "now" });
     expect(reverted.answer?.optionId).toBe("now");
-    expect(yield* answerEvents).toHaveLength(3);
+    const revisions = (yield* answerEvents).map(
+      (event) => ProjectOutboxService.readOutboxAnswer(event.payload)?.revision,
+    );
+    expect(revisions.toSorted()).toEqual([1, 2, 3]);
 
     const unknown = yield* Effect.flip(
       outbox.answer({ projectId, messageId: question.id, optionId: "maybe" }),

@@ -5448,8 +5448,23 @@ it("grades the Project Hub question cases on distinct, shown choices", () => {
     ),
   );
   assert.isNotEmpty(failed(decision!.expect, notify({ title: "Reply A or B", body: "A or B?" })));
+  assert.isNotEmpty(
+    failed(
+      decision!.expect,
+      notify({
+        ...question,
+        options: question.options.map((option) => ({ ...option, recommended: true })),
+      }),
+    ),
+  );
 
   const heads = notify({ level: "attention", title: "Nightly build is green", body: "" });
   assert.deepEqual(failed(control!.expect, heads), []);
+  assert.isNotEmpty(
+    failed(control!.expect, {
+      ...heads,
+      calls: heads.calls.map((call) => ({ ...call, failed: true })),
+    }),
+  );
   assert.isNotEmpty(failed(control!.expect, notify({ ...question, title: "Green" })));
 });
