@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
+  computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
@@ -11,6 +12,7 @@ import {
   type ProjectDreamRun,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
+  type ProjectHubAttentionPolicyPatch,
   type ProjectHubCircuitBreakerState,
   type ProjectHubDreamConfig,
   type ProjectHubSnapshot,
@@ -374,15 +376,44 @@ export function ProjectHubAutomationTab({
     setQuietTimezoneDraft(serverAttention.quietHours?.timezone ?? "");
   }
 
-  const attentionSuppression = evaluateAttentionSuppression(policyNowMs, serverAttention);
+  const attentionSuppression = evaluateAttentionSuppression(
+    policyNowMs,
+    serverAttention,
+    snapshot.serverTimeZone,
+  );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes paused DND status when dndPausedUntil elapses
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes live DND / Quiet Hours status at the next quiet-hours boundary or pause expiry
   useEffect(() => {
-    const pausedUntil = serverAttention.dndPausedUntil;
-    if (!pausedUntil) return;
-    const pausedMs = Date.parse(pausedUntil);
-    if (!Number.isFinite(pausedMs)) return;
-    const remainingMs = pausedMs - Date.now();
+    const nowMs = Date.now();
+    const stateStatus = evaluateAttentionSuppression(
+      policyNowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    const liveStatus = evaluateAttentionSuppression(
+      nowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    if (
+      stateStatus.suppressed !== liveStatus.suppressed ||
+      stateStatus.activeReason !== liveStatus.activeReason ||
+      stateStatus.paused !== liveStatus.paused ||
+      stateStatus.pausedReason !== liveStatus.pausedReason ||
+      stateStatus.inQuietHoursWindow !== liveStatus.inQuietHoursWindow
+    ) {
+      const immediateId = window.setTimeout(() => {
+        setPolicyNowMs(Date.now());
+      }, 0);
+      return () => window.clearTimeout(immediateId);
+    }
+    const nextTransitionMs = computeNextAttentionTransitionMs(
+      nowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    if (nextTransitionMs === null) return;
+    const remainingMs = nextTransitionMs - nowMs;
     if (remainingMs > 2_147_483_647) return;
     const timeoutId = window.setTimeout(
       () => {
@@ -391,7 +422,7 @@ export function ProjectHubAutomationTab({
       Math.max(0, remainingMs) + 50,
     );
     return () => window.clearTimeout(timeoutId);
-  }, [serverAttention.dndPausedUntil]);
+  }, [policyNowMs, serverAttention, snapshot.serverTimeZone]);
 
   const serverDream = config?.dreamConfig ?? DEFAULT_DREAM_CONFIG;
   const serverDreamKey = serializeDreamConfig(serverDream);
@@ -459,40 +490,50 @@ export function ProjectHubAutomationTab({
     quietHoursRangeValid;
 
   const serverDndEnabled = serverAttention.dndEnabled === true;
-  const includeDndEnabled = dndEnabled || serverDndEnabled;
-  const clearPausedOnSave =
-    (dndEnabled && !serverDndEnabled) || (!dndEnabled && !quietHoursEnabled);
+  const serverDedupeWindow = serverAttention.dedupeWindowMinutes ?? 60;
+  const serverQuietHours = serverAttention.quietHours ?? null;
+  const quietHoursDirty =
+    quietHoursEnabled !== (serverQuietHours?.enabled ?? false) ||
+    quietStartHour !== (serverQuietHours?.startHour ?? 22) ||
+    quietEndHour !== (serverQuietHours?.endHour ?? 7) ||
+    trimmedTimezone !== (serverQuietHours?.timezone ?? "");
 
-  const attentionDraftPolicy: ProjectHubAttentionPolicy | null =
+  const attentionPatch: ProjectHubAttentionPolicyPatch | null =
     parsedDigestInterval !== null &&
     parsedDedupeWindow !== null &&
     timezoneValid &&
     quietHoursRangeValid
       ? {
-          mode: attentionMode,
-          digestIntervalMinutes: parsedDigestInterval,
-          dedupeWindowMinutes: parsedDedupeWindow,
-          ...(includeDndEnabled ? { dndEnabled } : {}),
-          ...(clearPausedOnSave
-            ? serverAttention.dndPausedUntil
-              ? { dndPausedUntil: null }
-              : {}
-            : serverAttention.dndPausedUntil
-              ? { dndPausedUntil: serverAttention.dndPausedUntil }
-              : {}),
-          quietHours: {
-            enabled: quietHoursEnabled,
-            startHour: quietStartHour,
-            endHour: quietEndHour,
-            ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
-          },
+          ...(attentionMode !== serverAttention.mode ? { mode: attentionMode } : {}),
+          ...(parsedDigestInterval !== serverAttention.digestIntervalMinutes
+            ? { digestIntervalMinutes: parsedDigestInterval }
+            : {}),
+          ...(parsedDedupeWindow !== serverDedupeWindow
+            ? { dedupeWindowMinutes: parsedDedupeWindow }
+            : {}),
+          ...(dndEnabled !== serverDndEnabled
+            ? dndEnabled
+              ? { dndEnabled: true, dndPausedUntil: null }
+              : { dndEnabled: false }
+            : {}),
+          ...(quietHoursDirty
+            ? {
+                quietHours: {
+                  enabled: quietHoursEnabled,
+                  startHour: quietStartHour,
+                  endHour: quietEndHour,
+                  ...(trimmedTimezone.length > 0
+                    ? { timezone: trimmedTimezone }
+                    : serverQuietHours?.timezone !== undefined
+                      ? { timezone: null }
+                      : {}),
+                },
+              }
+            : {}),
         }
       : null;
 
-  const attentionDirty =
-    attentionDraftPolicy !== null
-      ? serializeAttentionPolicy(attentionDraftPolicy) !== serverAttentionKey
-      : true;
+  const attentionDirty = attentionPatch !== null ? Object.keys(attentionPatch).length > 0 : true;
 
   const parsedDreamIdle = parseBoundedInt(dreamIdleDraft, 1, MAX_ATTENTION_WINDOW_MINUTES);
   const parsedDreamMinEvents = parseBoundedInt(dreamMinEventsDraft, 1, 10_000);
@@ -626,7 +667,6 @@ export function ProjectHubAutomationTab({
       input: {
         projectId,
         attentionPolicy: {
-          ...config.attentionPolicy,
           dndPausedUntil: null,
         },
       },
@@ -650,13 +690,20 @@ export function ProjectHubAutomationTab({
   };
 
   const handleSaveAttentionPolicy = async () => {
-    if (!config || !canUpdateConfig || attentionDraftPolicy === null) return;
+    if (
+      !config ||
+      !canUpdateConfig ||
+      attentionPatch === null ||
+      Object.keys(attentionPatch).length === 0
+    ) {
+      return;
+    }
     setSavingAttention(true);
     const result = await updateConfig({
       environmentId,
       input: {
         projectId,
-        attentionPolicy: attentionDraftPolicy,
+        attentionPolicy: attentionPatch,
       },
     });
     setSavingAttention(false);
@@ -1294,7 +1341,7 @@ export function ProjectHubAutomationTab({
                         value={quietTimezoneDraft}
                         disabled={!canUpdateConfig || config === null}
                         onChange={(event) => setQuietTimezoneDraft(event.target.value)}
-                        placeholder={gt("Server local")}
+                        placeholder={snapshot.serverTimeZone ?? gt("Server local")}
                         aria-label={gt("Quiet hours timezone")}
                       />
                     </div>

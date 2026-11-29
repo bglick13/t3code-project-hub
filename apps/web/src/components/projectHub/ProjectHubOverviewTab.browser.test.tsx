@@ -1,3 +1,4 @@
+import { resetProjectHubCatchUpStoreForTests } from "@t3tools/client-runtime/project-hub-catch-up";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
@@ -105,6 +106,7 @@ function makeSnapshot(
     digestIntervalMinutes: 60,
     quietHours: null,
   },
+  serverTimeZone?: string,
 ): ProjectHubSnapshot {
   const now = "2026-11-28T15:00:00.000Z";
   return {
@@ -170,6 +172,7 @@ function makeSnapshot(
     recentDreamRuns: [],
     inboxCounts: { ...DEFAULT_PROJECT_INBOX_STATUS_COUNTS, pending: 1 },
     circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+    ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
     revision: 1,
   };
 }
@@ -237,7 +240,7 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
     />,
   );
 
-  // Switch politeness level from Balanced -> Quiet.
+  // Switch politeness level from Balanced -> Quiet using minimal partial patch.
   await userEvent.click(page.getByRole("button", { name: "Quiet" }));
   expect(updateConfigSpy).toHaveBeenLastCalledWith(
     expect.anything(),
@@ -245,14 +248,14 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
       environmentId: ENV_ID,
       input: {
         projectId: PROJECT_ID,
-        attentionPolicy: expect.objectContaining({
+        attentionPolicy: {
           mode: "quiet",
-        }),
+        },
       },
     }),
   );
 
-  // Enable Do Not Disturb.
+  // Enable Do Not Disturb using minimal partial patch.
   const dndSwitch = page.getByRole("switch", { name: "Do Not Disturb" });
   await expect.element(dndSwitch).not.toBeChecked();
   await userEvent.click(dndSwitch);
@@ -262,15 +265,15 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
       environmentId: ENV_ID,
       input: {
         projectId: PROJECT_ID,
-        attentionPolicy: expect.objectContaining({
+        attentionPolicy: {
           dndEnabled: true,
           dndPausedUntil: null,
-        }),
+        },
       },
     }),
   );
 
-  // Enable Quiet Hours and edit timezone.
+  // Enable Quiet Hours and edit timezone using minimal partial patch.
   const quietSwitch = page.getByRole("switch", { name: "Enable quiet hours" });
   await userEvent.click(quietSwitch);
   expect(updateConfigSpy).toHaveBeenLastCalledWith(
@@ -279,13 +282,13 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
       environmentId: ENV_ID,
       input: {
         projectId: PROJECT_ID,
-        attentionPolicy: expect.objectContaining({
+        attentionPolicy: {
           quietHours: {
             enabled: true,
             startHour: 22,
             endHour: 7,
           },
-        }),
+        },
       },
     }),
   );
@@ -299,20 +302,21 @@ it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overvi
       environmentId: ENV_ID,
       input: {
         projectId: PROJECT_ID,
-        attentionPolicy: expect.objectContaining({
+        attentionPolicy: {
           quietHours: {
             enabled: true,
             startHour: 22,
             endHour: 7,
             timezone: "America/New_York",
           },
-        }),
+        },
       },
     }),
   );
 });
 
-it("renders out-of-hours Catch-Up Brief with one-click Re-enable DND and Dismiss actions", async () => {
+it("renders out-of-hours Catch-Up Brief with linked PRs, merged PRs, one-click Re-enable DND, and server-backed Dismiss", async () => {
+  resetProjectHubCatchUpStoreForTests();
   updateConfigSpy.mockClear();
   acknowledgeVisitSpy.mockClear();
   const futurePause = "2099-11-28T16:00:00.000Z";
@@ -328,7 +332,7 @@ it("renders out-of-hours Catch-Up Brief with one-click Re-enable DND and Dismiss
         title: "Merge outbox engine",
         status: "completed",
         resultSummary: "All tests green",
-        linkedPrUrl: null,
+        linkedPrUrl: "https://github.com/t3code/t3code/pull/412",
         updatedAt: "2026-11-28T10:00:00.000Z",
       },
     ],
@@ -367,6 +371,20 @@ it("renders out-of-hours Catch-Up Brief with one-click Re-enable DND and Dismiss
       },
     ],
     recentDecisionsAndReviewsTotal: 1,
+    mergedPullRequests: [
+      {
+        id: "ev-pr-412",
+        prKey: "github:t3code/t3code#412",
+        number: 412,
+        repository: "t3code/t3code",
+        title: "Fix catch-up brief merges",
+        url: "https://github.com/t3code/t3code/pull/412",
+        baseBranch: "main",
+        mergedBy: "octocat",
+        mergedAt: "2026-11-28T10:05:00.000Z",
+      },
+    ],
+    mergedPullRequestsTotal: 1,
   };
   mockAcknowledgeVisitResponse = {
     wasSuppressed: true,
@@ -382,25 +400,37 @@ it("renders out-of-hours Catch-Up Brief with one-click Re-enable DND and Dismiss
     <ProjectHubOverviewTab
       environmentId={ENV_ID}
       projectId={PROJECT_ID}
-      snapshot={makeSnapshot(true, {
-        mode: "balanced",
-        digestIntervalMinutes: 60,
-        dndEnabled: true,
-        dndPausedUntil: futurePause,
-        quietHours: { enabled: false, startHour: 22, endHour: 7 },
-      })}
+      snapshot={makeSnapshot(
+        true,
+        {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          dndEnabled: true,
+          dndPausedUntil: futurePause,
+          quietHours: { enabled: true, startHour: 22, endHour: 7 },
+        },
+        "Europe/London",
+      )}
     />,
   );
 
   await expect.element(page.getByText("Catch-Up Brief")).toBeVisible();
   await expect.element(page.getByText("DND paused for this session")).toBeVisible();
   await expect.element(page.getByText("#12 Merge outbox engine")).toBeVisible();
+  await expect.element(page.getByRole("link", { name: "PR #412" })).toBeVisible();
   await expect.element(page.getByText("#13 Fix flaky CI step")).toBeVisible();
   await expect.element(page.getByText("Nightly build digest")).toBeVisible();
   await expect.element(page.getByText("Keep DND pause bounded to 4 hours.")).toBeVisible();
+  await expect.element(page.getByText("Merged Pull Requests")).toBeVisible();
+  await expect
+    .element(page.getByRole("link", { name: "#412 Fix catch-up brief merges" }))
+    .toBeVisible();
+  await expect
+    .element(page.getByLabelText("Quiet hours timezone"))
+    .toHaveAttribute("placeholder", "Europe/London");
   expect(acknowledgeVisitSpy).toHaveBeenCalledTimes(1);
 
-  // One-click Re-enable DND clears dndPausedUntil.
+  // One-click Re-enable DND sends minimal partial patch clearing only dndPausedUntil.
   await userEvent.click(page.getByRole("button", { name: "Re-enable DND" }).first());
   expect(updateConfigSpy).toHaveBeenLastCalledWith(
     expect.anything(),
@@ -408,15 +438,24 @@ it("renders out-of-hours Catch-Up Brief with one-click Re-enable DND and Dismiss
       environmentId: ENV_ID,
       input: {
         projectId: PROJECT_ID,
-        attentionPolicy: expect.objectContaining({
-          dndEnabled: true,
+        attentionPolicy: {
           dndPausedUntil: null,
-        }),
+        },
       },
     }),
   );
 
-  // Dismiss removes the Catch-Up Brief card.
+  // Dismiss removes the Catch-Up Brief card and notifies server to clear persisted brief.
   await userEvent.click(page.getByRole("button", { name: "Dismiss catch-up brief" }));
   await expect.element(page.getByText("Catch-Up Brief")).not.toBeInTheDocument();
+  expect(acknowledgeVisitSpy).toHaveBeenLastCalledWith(
+    expect.anything(),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        dismissBrief: true,
+      },
+    }),
+  );
 });

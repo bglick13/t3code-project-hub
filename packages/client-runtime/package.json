@@ -95,6 +95,10 @@
       "types": "./src/projectFaviconCache.ts",
       "default": "./src/projectFaviconCache.ts"
     },
+    "./project-hub-catch-up": {
+      "types": "./src/projectHubCatchUp.ts",
+      "default": "./src/projectHubCatchUp.ts"
+    },
     "./user-message": {
       "types": "./src/userMessage.ts",
       "default": "./src/userMessage.ts"

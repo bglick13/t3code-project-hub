@@ -105,6 +105,7 @@ export class ProjectOutboxService extends Context.Service<
     readonly flushPendingDigests: (
       nowIso?: string | undefined,
       projectId?: ProjectId | undefined,
+      options?: { readonly ignoreSuppression?: boolean | undefined } | undefined,
     ) => Effect.Effect<OutboxFlushResult, ProjectHubStorageError>;
     readonly list: (
       projectId: ProjectId,
@@ -278,7 +279,8 @@ const make = Effect.gen(function* () {
 
   const flushPendingDigests: ProjectOutboxService["Service"]["flushPendingDigests"] = Effect.fn(
     "ProjectOutboxService.flushPendingDigests",
-  )(function* (overrideNowIso, filterProjectId) {
+  )(function* (overrideNowIso, filterProjectId, options) {
+    const ignoreSuppression = options?.ignoreSuppression === true;
     const { result, changedProjectIds } = yield* writeMutex.withPermits(1)(
       Effect.gen(function* () {
         const currentIso = overrideNowIso ?? (yield* nowIso);
@@ -309,7 +311,8 @@ const make = Effect.gen(function* () {
           if (config !== null && !config.enabled) continue;
           const policy =
             config?.attentionPolicy ?? ProjectHubConfigService.DEFAULT_ATTENTION_POLICY;
-          if (evaluateAttentionSuppression(nowMs, policy).suppressed) continue;
+          if (!ignoreSuppression && evaluateAttentionSuppression(nowMs, policy).suppressed)
+            continue;
 
           const intervalMs =
             clampAttentionMinutes(

@@ -1,12 +1,15 @@
 import {
   CommandId,
+  computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_CATCHUP_WINDOW_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
+  evaluateAttentionSuppression,
   MAX_CROSS_PROJECT_HOP_COUNT,
+  resolveSystemIanaTimezone,
   type ModelSelection,
   type ProjectArtifactContent,
   type ProjectArtifactKind,
@@ -22,10 +25,12 @@ import {
   type ProjectBoardTaskStatus,
   type ProjectDreamRun,
   type ProjectHubAcknowledgeVisitResult,
+  type ProjectHubAttentionPolicyPatch,
   type ProjectHubBootstrapArtifactInput,
   type ProjectHubBootstrapResult,
   type ProjectHubBootstrapTaskInput,
   type ProjectHubCatchUpBrief,
+  type ProjectHubCatchUpMergedPrItem,
   type ProjectHubConfig,
   type ProjectHubCrossProjectMessageResult,
   type ProjectHubDirectoryEntry,
@@ -61,6 +66,7 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -111,6 +117,18 @@ const truncateCatchUpPreview = (raw: string): string => {
   const trimmed = raw.trim();
   if (trimmed.length <= CATCHUP_PREVIEW_MAX_CHARS) return trimmed;
   return `${trimmed.slice(0, CATCHUP_PREVIEW_MAX_CHARS - 1).trimEnd()}…`;
+};
+
+const parseMergedPrInboxPayload = (payloadJson: string): Record<string, unknown> | null => {
+  try {
+    const candidate = decodeJson<unknown>(payloadJson);
+    if (candidate !== null && typeof candidate === "object" && !Array.isArray(candidate)) {
+      return candidate as Record<string, unknown>;
+    }
+  } catch {
+    return null;
+  }
+  return null;
 };
 
 const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
@@ -180,7 +198,7 @@ export class ProjectHubService extends Context.Service<
       readonly coordinatorThreadId?: ThreadId | null | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
-      readonly attentionPolicy?: ProjectHubConfig["attentionPolicy"] | undefined;
+      readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
       readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
@@ -190,6 +208,7 @@ export class ProjectHubService extends Context.Service<
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly acknowledgeUserVisit: (input: {
       readonly projectId: ProjectId;
+      readonly dismissBrief?: boolean | undefined;
     }) => Effect.Effect<ProjectHubAcknowledgeVisitResult, ProjectHubDomainError>;
     readonly resumeAttentionSuppression: (input: {
       readonly projectId: ProjectId;
@@ -499,6 +518,35 @@ const make = Effect.gen(function* () {
   const sha256Hex = yield* makeSha256Hasher;
 
   const snapshotRevisionRef = yield* Ref.make(0);
+  const visitLocks = new Map<
+    string,
+    { readonly semaphore: Semaphore.Semaphore; waiters: number }
+  >();
+
+  const withVisitLock = <A, E, R>(
+    projectId: ProjectId,
+    effect: Effect.Effect<A, E, R>,
+  ): Effect.Effect<A, E, R> =>
+    Effect.acquireUseRelease(
+      Effect.sync(() => {
+        const key = String(projectId);
+        let entry = visitLocks.get(key);
+        if (entry === undefined) {
+          entry = { semaphore: Semaphore.makeUnsafe(1), waiters: 0 };
+          visitLocks.set(key, entry);
+        }
+        entry.waiters += 1;
+        return { key, entry };
+      }),
+      ({ entry }) => entry.semaphore.withPermits(1)(effect),
+      ({ key, entry }) =>
+        Effect.sync(() => {
+          entry.waiters -= 1;
+          if (entry.waiters <= 0 && visitLocks.get(key) === entry) {
+            visitLocks.delete(key);
+          }
+        }),
+    );
 
   const pickDefaultModelSelection = Effect.fn("ProjectHubService.pickDefaultModelSelection")(
     function* (projectId: ProjectId, explicit?: ModelSelection | null) {
@@ -659,6 +707,12 @@ const make = Effect.gen(function* () {
       readonly task_id: string | null;
       readonly created_at: string;
     }
+    interface CatchUpMergedPrRow {
+      readonly id: string;
+      readonly source_id: string | null;
+      readonly payload_json: string;
+      readonly created_at: string;
+    }
     interface CountRow {
       readonly count: number;
     }
@@ -672,6 +726,7 @@ const make = Effect.gen(function* () {
       outboxCountRows,
       postRows,
       postCountRows,
+      mergedPrRows,
     ] = yield* Effect.all([
       db.sql<CatchUpTaskRow>`
         SELECT
@@ -729,9 +784,13 @@ const make = Effect.gen(function* () {
         WHERE project_id = ${input.projectId}
           AND status IN ('delivered', 'pending')
           AND level != 'silent'
+          AND (
+            created_at >= ${input.sinceIso}
+            OR (delivered_at IS NOT NULL AND delivered_at >= ${input.sinceIso})
+          )
         ORDER BY
           CASE level WHEN 'urgent' THEN 0 WHEN 'attention' THEN 1 ELSE 2 END ASC,
-          created_at DESC,
+          COALESCE(delivered_at, created_at) DESC,
           rowid DESC
         LIMIT ${CATCHUP_SECTION_LIMIT}
       `,
@@ -741,6 +800,10 @@ const make = Effect.gen(function* () {
         WHERE project_id = ${input.projectId}
           AND status IN ('delivered', 'pending')
           AND level != 'silent'
+          AND (
+            created_at >= ${input.sinceIso}
+            OR (delivered_at IS NOT NULL AND delivered_at >= ${input.sinceIso})
+          )
       `,
       db.sql<CatchUpPostRow>`
         SELECT id, kind, author_label, body, task_id, created_at
@@ -758,11 +821,70 @@ const make = Effect.gen(function* () {
           AND kind IN ('decision', 'review')
           AND created_at >= ${input.sinceIso}
       `,
+      db.sql<CatchUpMergedPrRow>`
+        SELECT id, source_id, payload_json, created_at
+        FROM hub_inbox_events
+        WHERE project_id = ${input.projectId}
+          AND kind = 'pr_status_changed'
+          AND created_at >= ${input.sinceIso}
+          AND json_extract(payload_json, '$.state') = 'merged'
+          AND (coalesced_into_batch_id IS NULL OR coalesced_into_batch_id != '__track_state_marker__')
+        ORDER BY created_at DESC, rowid DESC
+      `,
     ]).pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "hub.buildCatchUpBrief", cause }),
       ),
     );
+
+    const seenMergedPrKeys = new Set<string>();
+    const allMergedPullRequests: Array<ProjectHubCatchUpMergedPrItem> = [];
+    for (const row of mergedPrRows) {
+      const parsed = parseMergedPrInboxPayload(row.payload_json);
+      if (parsed === null || parsed.state !== "merged") continue;
+      const rawPrKey =
+        typeof parsed.prKey === "string" && parsed.prKey.trim().length > 0
+          ? parsed.prKey.trim()
+          : row.source_id !== null && row.source_id.trim().length > 0
+            ? row.source_id.trim()
+            : row.id;
+      const rawUrl =
+        typeof parsed.url === "string" && parsed.url.trim().length > 0 ? parsed.url.trim() : null;
+      const dedupeKey = rawPrKey || rawUrl || row.id;
+      if (seenMergedPrKeys.has(dedupeKey)) continue;
+      seenMergedPrKeys.add(dedupeKey);
+      const rawNumber =
+        typeof parsed.number === "number" && Number.isInteger(parsed.number) && parsed.number >= 1
+          ? parsed.number
+          : null;
+      const rawRepo =
+        typeof parsed.repository === "string" && parsed.repository.trim().length > 0
+          ? parsed.repository.trim()
+          : null;
+      const rawTitle =
+        typeof parsed.title === "string" && parsed.title.trim().length > 0
+          ? truncateCatchUpPreview(parsed.title)
+          : null;
+      const rawBaseBranch =
+        typeof parsed.baseBranch === "string" && parsed.baseBranch.trim().length > 0
+          ? parsed.baseBranch.trim()
+          : null;
+      const rawMergedBy =
+        typeof parsed.mergedBy === "string" && parsed.mergedBy.trim().length > 0
+          ? parsed.mergedBy.trim()
+          : null;
+      allMergedPullRequests.push({
+        id: row.id,
+        prKey: rawPrKey,
+        number: rawNumber,
+        repository: rawRepo,
+        title: rawTitle,
+        url: rawUrl,
+        baseBranch: rawBaseBranch,
+        mergedBy: rawMergedBy,
+        mergedAt: row.created_at,
+      });
+    }
 
     return {
       since: input.sinceIso,
@@ -813,50 +935,71 @@ const make = Effect.gen(function* () {
         createdAt: row.created_at,
       })),
       recentDecisionsAndReviewsTotal: Number(postCountRows[0]?.count ?? 0),
+      mergedPullRequests: allMergedPullRequests.slice(0, CATCHUP_SECTION_LIMIT),
+      mergedPullRequestsTotal: allMergedPullRequests.length,
     } satisfies ProjectHubCatchUpBrief;
   });
 
   const acknowledgeUserVisit: ProjectHubService["Service"]["acknowledgeUserVisit"] = Effect.fn(
     "ProjectHubService.acknowledgeUserVisit",
   )(function* (input) {
-    const visit = yield* configService.recordUserVisitAndPause(input.projectId);
-    if (!visit.wasSuppressed || visit.triggeredBy === null || visit.pausedUntil === null) {
-      return {
-        wasSuppressed: false,
-        dndPaused: visit.pausedUntil !== null,
-        pausedUntil: visit.pausedUntil,
-        lastUserVisitAt: visit.lastUserVisitAt,
-        previousVisitAt: visit.previousVisitAt,
-        brief: null,
-        config: visit.config,
-      } satisfies ProjectHubAcknowledgeVisitResult;
-    }
+    return yield* withVisitLock(
+      input.projectId,
+      Effect.gen(function* () {
+        if (input.dismissBrief === true) {
+          return yield* configService.dismissActiveCatchUpBrief(input.projectId);
+        }
 
-    yield* outbox.flushPendingDigests(visit.lastUserVisitAt, input.projectId);
-    const nowMs = parseIsoEpochMs(visit.lastUserVisitAt) ?? (yield* nowEpochMs);
-    const prevMs = visit.previousVisitAt !== null ? parseIsoEpochMs(visit.previousVisitAt) : null;
-    const sinceIso =
-      prevMs !== null && prevMs <= nowMs && visit.previousVisitAt !== null
-        ? visit.previousVisitAt
-        : isoFromEpochMs(nowMs - DEFAULT_CATCHUP_WINDOW_MS);
+        const state = yield* configService.inspectUserVisitState(input.projectId);
+        const now = yield* nowIso;
+        const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
+        const suppression = evaluateAttentionSuppression(nowMs, state.config.attentionPolicy);
 
-    const brief = yield* buildCatchUpBrief({
-      projectId: input.projectId,
-      sinceIso,
-      generatedAt: visit.lastUserVisitAt,
-      triggeredBy: visit.triggeredBy,
-      pausedUntil: visit.pausedUntil,
-    });
+        if (suppression.paused && state.activeCatchUpBriefReceipt !== null) {
+          return {
+            wasSuppressed: false,
+            dndPaused: true,
+            pausedUntil: suppression.pausedUntil,
+            lastUserVisitAt:
+              state.lastUserVisitAt ?? state.activeCatchUpBriefReceipt.brief.generatedAt,
+            previousVisitAt: state.activeCatchUpBriefReceipt.previousVisitAt,
+            brief: state.activeCatchUpBriefReceipt.brief,
+            config: state.config,
+          } satisfies ProjectHubAcknowledgeVisitResult;
+        }
 
-    return {
-      wasSuppressed: true,
-      dndPaused: true,
-      pausedUntil: visit.pausedUntil,
-      lastUserVisitAt: visit.lastUserVisitAt,
-      previousVisitAt: visit.previousVisitAt,
-      brief,
-      config: visit.config,
-    } satisfies ProjectHubAcknowledgeVisitResult;
+        if (suppression.suppressed && suppression.activeReason !== null) {
+          const pausedUntil = computeDndPauseUntilIso(nowMs, state.config.attentionPolicy);
+          const prevMs =
+            state.lastUserVisitAt !== null ? parseIsoEpochMs(state.lastUserVisitAt) : null;
+          const sinceIso =
+            prevMs !== null && prevMs <= nowMs && state.lastUserVisitAt !== null
+              ? state.lastUserVisitAt
+              : isoFromEpochMs(nowMs - DEFAULT_CATCHUP_WINDOW_MS);
+
+          yield* outbox.flushPendingDigests(now, input.projectId, { ignoreSuppression: true });
+          const brief = yield* buildCatchUpBrief({
+            projectId: input.projectId,
+            sinceIso,
+            generatedAt: now,
+            triggeredBy: suppression.activeReason,
+            pausedUntil,
+          });
+
+          return yield* configService.commitUserVisitPause({
+            projectId: input.projectId,
+            visitAt: now,
+            pausedUntil,
+            receipt: {
+              brief,
+              previousVisitAt: state.lastUserVisitAt,
+            },
+          });
+        }
+
+        return yield* configService.recordNonSuppressedUserVisit(input.projectId, now);
+      }),
+    );
   });
 
   const resumeAttentionSuppression: ProjectHubService["Service"]["resumeAttentionSuppression"] =
@@ -2199,6 +2342,7 @@ const make = Effect.gen(function* () {
     const circuitBreaker = Option.isSome(circuitBreakerOpt)
       ? yield* circuitBreakerOpt.value.getState(projectId)
       : DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE;
+    const serverTimeZone = resolveSystemIanaTimezone();
     if (config === null) {
       return {
         projectId,
@@ -2214,6 +2358,7 @@ const make = Effect.gen(function* () {
         inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
         recentDreamRuns: [],
         circuitBreaker,
+        ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
         revision,
       };
     }
@@ -2256,6 +2401,7 @@ const make = Effect.gen(function* () {
       inboxCounts,
       recentDreamRuns,
       circuitBreaker,
+      ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
       revision,
     };
   });
@@ -2400,22 +2546,26 @@ const disabledFail = Effect.fn("ProjectHubService.disabled")(function* () {
   return yield* Effect.die("ProjectHubService is disabled");
 });
 
-const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => ({
-  projectId,
-  config: null,
-  channels: [],
-  tasks: [],
-  recentPosts: [],
-  memoryFiles: [],
-  artifacts: [],
-  timers: [],
-  outbox: [],
-  recentInbox: [],
-  inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
-  recentDreamRuns: [],
-  circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
-  revision: 0,
-});
+const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => {
+  const serverTimeZone = resolveSystemIanaTimezone();
+  return {
+    projectId,
+    config: null,
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
+    recentDreamRuns: [],
+    circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+    ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
+    revision: 0,
+  };
+};
 
 export const layerDisabled = Layer.succeed(
   ProjectHubService,

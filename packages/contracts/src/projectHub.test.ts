@@ -3,6 +3,7 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   computeDndPauseUntilIso,
+  computeNextAttentionTransitionMs,
   DEFAULT_PROJECT_BOARD_LEASE_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
@@ -14,6 +15,7 @@ import {
   ProjectBoardTask,
   ProjectDreamRunRevision,
   ProjectHubAttentionPolicy,
+  ProjectHubCatchUpBrief,
   ProjectHubCircuitBreakerState,
   ProjectHubConfig,
   ProjectHubSnapshot,
@@ -513,5 +515,97 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(computeDndPauseUntilIso(duringQuietMs, manualDndPolicy)).toBe(
       "2026-11-28T12:00:00.000Z",
     );
+  });
+
+  it("evaluates quiet hours with fallback server timezone and computes next start/end/pause transitions", () => {
+    const serverLocalPolicy = decodeAttentionPolicy({
+      mode: "balanced",
+      digestIntervalMinutes: 60,
+      quietHours: {
+        enabled: true,
+        startHour: 22,
+        endHour: 7,
+      },
+    });
+
+    // 2026-11-28T23:30:00Z is 23:30 in Europe/London (inside 22-07) and 18:30 in America/New_York (outside 22-07).
+    const instantMs = Date.parse("2026-11-28T23:30:00.000Z");
+    expect(
+      evaluateAttentionSuppression(instantMs, serverLocalPolicy, "Europe/London"),
+    ).toMatchObject({
+      suppressed: true,
+      activeReason: "quiet_hours",
+      inQuietHoursWindow: true,
+    });
+    expect(
+      evaluateAttentionSuppression(instantMs, serverLocalPolicy, "America/New_York"),
+    ).toMatchObject({
+      suppressed: false,
+      activeReason: null,
+      inQuietHoursWindow: false,
+    });
+
+    // Next transition from 18:30 EST is quiet hours START at 22:00 EST (2026-11-29T03:00:00Z).
+    expect(computeNextAttentionTransitionMs(instantMs, serverLocalPolicy, "America/New_York")).toBe(
+      Date.parse("2026-11-29T03:00:00.000Z"),
+    );
+    // Next transition from 23:30 UTC (Europe/London) is quiet hours END at 07:00 UTC (2026-11-29T07:00:00Z).
+    expect(computeNextAttentionTransitionMs(instantMs, serverLocalPolicy, "Europe/London")).toBe(
+      Date.parse("2026-11-29T07:00:00.000Z"),
+    );
+
+    // When paused until an earlier timestamp, next transition picks the pause expiry.
+    const earlierPauseIso = "2026-11-29T01:00:00.000Z";
+    const earlierPauseMs = Date.parse(earlierPauseIso);
+    expect(
+      computeNextAttentionTransitionMs(
+        instantMs,
+        {
+          ...serverLocalPolicy,
+          dndPausedUntil: earlierPauseIso,
+        },
+        "Europe/London",
+      ),
+    ).toBe(earlierPauseMs);
+  });
+
+  it("decodes partial attentionPolicy patches and backward-compatible CatchUpBrief merged PR defaults", () => {
+    const decodeUpdate = Schema.decodeUnknownSync(ProjectHubUpdateConfigInput);
+    expect(
+      decodeUpdate({
+        projectId: "proj-1",
+        attentionPolicy: { mode: "quiet" },
+      }).attentionPolicy,
+    ).toEqual({ mode: "quiet" });
+    expect(
+      decodeUpdate({
+        projectId: "proj-1",
+        attentionPolicy: { dndPausedUntil: null },
+      }).attentionPolicy,
+    ).toEqual({ dndPausedUntil: null });
+    expect(
+      decodeUpdate({
+        projectId: "proj-1",
+        attentionPolicy: { quietHours: { enabled: true, timezone: null } },
+      }).attentionPolicy,
+    ).toEqual({ quietHours: { enabled: true, timezone: null } });
+
+    const decodeBrief = Schema.decodeUnknownSync(ProjectHubCatchUpBrief);
+    const decodedLegacyBrief = decodeBrief({
+      since: "2026-11-28T02:00:00.000Z",
+      generatedAt: "2026-11-28T14:00:00.000Z",
+      triggeredBy: "quiet_hours",
+      pausedUntil: "2026-11-28T18:00:00.000Z",
+      completedTasks: [],
+      completedTasksTotal: 0,
+      blockedOrFailedTasks: [],
+      blockedOrFailedTasksTotal: 0,
+      unreadOutbox: [],
+      unreadOutboxTotal: 0,
+      recentDecisionsAndReviews: [],
+      recentDecisionsAndReviewsTotal: 0,
+    });
+    expect(decodedLegacyBrief.mergedPullRequests).toEqual([]);
+    expect(decodedLegacyBrief.mergedPullRequestsTotal).toBe(0);
   });
 });

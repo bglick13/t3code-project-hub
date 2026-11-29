@@ -1,9 +1,15 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  acknowledgeProjectHubVisit,
+  dismissProjectHubCatchUpBrief,
+  getProjectHubCatchUpState,
+  markProjectHubCatchUpBriefAutoFocused,
+  subscribeProjectHubCatchUp,
+} from "@t3tools/client-runtime/project-hub-catch-up";
+import {
   EnvironmentId,
   ProjectId,
-  type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -24,7 +30,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
@@ -345,7 +351,7 @@ function ProjectHubEnvironmentSwitcher({
   );
 }
 
-function ProjectHubSplitWorkspace({
+export function ProjectHubSplitWorkspace({
   environmentId,
   projectId,
   projectName,
@@ -384,7 +390,13 @@ function ProjectHubSplitWorkspace({
   const canAcknowledgeVisit = useAtomValue(
     serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(environmentId),
   );
-  const [catchUpBrief, setCatchUpBrief] = useState<ProjectHubCatchUpBrief | null>(null);
+  const visitKey = `${environmentId}:${projectId}`;
+  const catchUpState = useSyncExternalStore(
+    (listener) => subscribeProjectHubCatchUp(visitKey, listener),
+    () => getProjectHubCatchUpState(visitKey),
+    () => getProjectHubCatchUpState(visitKey),
+  );
+  const catchUpBrief = catchUpState.brief;
   const acknowledgedVisitKeyRef = useRef<string | null>(null);
 
   const resolvedTab: ProjectHubTab = requestedTab ?? "threads";
@@ -417,36 +429,60 @@ function ProjectHubSplitWorkspace({
   const [waking, setWaking] = useState(false);
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session against the server
+  const [autoFocusedBriefAt, setAutoFocusedBriefAt] = useState<string | null>(
+    () => catchUpState.autoFocusedGeneratedAt,
+  );
+  if (catchUpBrief !== null && autoFocusedBriefAt !== catchUpBrief.generatedAt) {
+    setAutoFocusedBriefAt(catchUpBrief.generatedAt);
+    if (requestedTab === undefined) {
+      setActiveTab("overview");
+      setInspectedThreadId(null);
+      setMobilePane("workspace");
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session into shared client store so Strict Mode / tab changes never drop the brief
   useEffect(() => {
     if (!canAcknowledgeVisit || snapshot.config?.enabled !== true) return;
-    const visitKey = `${environmentId}:${projectId}`;
     if (acknowledgedVisitKeyRef.current === visitKey) return;
     acknowledgedVisitKeyRef.current = visitKey;
-    let cancelled = false;
-    void acknowledgeVisit({
-      environmentId,
-      input: { projectId },
-    }).then((result) => {
-      if (cancelled) return;
-      if (result._tag === "Success" && result.value.brief !== null) {
-        setCatchUpBrief(result.value.brief);
-        if (requestedTab === undefined) {
-          setActiveTab("overview");
+    void acknowledgeProjectHubVisit(visitKey, async () => {
+      const result = await acknowledgeVisit({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag !== "Success") {
+        if (acknowledgedVisitKeyRef.current === visitKey) {
+          acknowledgedVisitKeyRef.current = null;
         }
+        return { ok: false };
       }
+      return { ok: true, brief: result.value.brief };
     });
-    return () => {
-      cancelled = true;
-    };
   }, [
     acknowledgeVisit,
     canAcknowledgeVisit,
     environmentId,
     projectId,
-    requestedTab,
     snapshot.config?.enabled,
+    visitKey,
   ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks the Catch-Up Brief as auto-focused in the shared client store so remounts do not hijack tab navigation
+  useEffect(() => {
+    if (catchUpBrief === null) return;
+    if (catchUpState.autoFocusedGeneratedAt === catchUpBrief.generatedAt) return;
+    markProjectHubCatchUpBriefAutoFocused(visitKey, catchUpBrief.generatedAt);
+  }, [catchUpBrief, catchUpState.autoFocusedGeneratedAt, visitKey]);
+
+  const handleDismissCatchUpBrief = () => {
+    dismissProjectHubCatchUpBrief(visitKey);
+    if (!canAcknowledgeVisit) return;
+    void acknowledgeVisit({
+      environmentId,
+      input: { projectId, dismissBrief: true },
+    });
+  };
 
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
@@ -796,7 +832,7 @@ function ProjectHubSplitWorkspace({
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
                 catchUpBrief={catchUpBrief}
-                onDismissCatchUpBrief={() => setCatchUpBrief(null)}
+                onDismissCatchUpBrief={handleDismissCatchUpBrief}
               />
             )}
           </>

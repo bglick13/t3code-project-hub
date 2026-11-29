@@ -16,6 +16,7 @@ import {
   ProjectDreamRunRevision,
   ProjectDreamRunStatus,
   ProjectDreamTrigger,
+  ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
   ProjectHubDreamConfig,
   ProjectHubMaxWakesPerHour,
@@ -65,6 +66,7 @@ import {
   encodeJson,
   isoFromEpochMs,
   makeUuidGenerator,
+  normalizeIsoTimestamp,
   nowEpochMs,
   nowIso,
   parseIsoEpochMs,
@@ -81,6 +83,24 @@ const TIME_OF_DAY_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 const SHA256_HEX_PATTERN = /^[a-f0-9]{64}$/;
 const BASE64_PATTERN = /^(?:[A-Za-z0-9+/]{4})*(?:[A-Za-z0-9+/]{2}==|[A-Za-z0-9+/]{3}=)?$/;
 
+const decodeActiveCatchUpBriefReceiptOption = Schema.decodeUnknownOption(
+  ProjectHubActiveCatchUpBriefReceipt,
+);
+
+const decodeOptionalActiveCatchUpBriefReceipt = (
+  raw: string | null | undefined,
+): ProjectHubActiveCatchUpBriefReceipt | null => {
+  if (raw === undefined || raw === null || raw.trim().length === 0) {
+    return null;
+  }
+  try {
+    const decoded = decodeActiveCatchUpBriefReceiptOption(decodeJson<unknown>(raw));
+    return Option.isSome(decoded) ? decoded.value : null;
+  } catch {
+    return null;
+  }
+};
+
 const ProjectHubBundleContentEncoding = Schema.Literals(["utf8", "base64"]);
 type ProjectHubBundleContentEncoding = typeof ProjectHubBundleContentEncoding.Type;
 
@@ -96,6 +116,8 @@ const ProjectHubBundleConfig = Schema.Struct({
   reviewPolicy: Schema.optional(Schema.NullOr(ProjectHubReviewPolicy)),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
+  lastUserVisitAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+  activeCatchUpBrief: Schema.optional(Schema.NullOr(ProjectHubActiveCatchUpBriefReceipt)),
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -314,7 +336,7 @@ export interface ProjectHubExportOptions {
    * `tasks[].reviewRound`) and passing `9` omits v10 review-convergence fields before
    * computing `bundleSha256` so older server binaries can verify and import the bundle.
    */
-  readonly targetSchemaVersion?: 8 | 9 | 10 | undefined;
+  readonly targetSchemaVersion?: 8 | 9 | 10 | 11 | undefined;
 }
 
 export interface ProjectHubImportOptions {
@@ -370,6 +392,8 @@ interface HubProjectRow {
   readonly review_policy_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
   readonly max_wakes_per_hour?: number | null;
+  readonly last_user_visit_at?: string | null;
+  readonly active_catch_up_brief_json?: string | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -547,6 +571,8 @@ interface HubSchemaCapabilities {
   readonly projectHasReviewPolicy: boolean;
   readonly projectHasAllowCrossProjectMessages: boolean;
   readonly projectHasMaxWakesPerHour: boolean;
+  readonly projectHasLastUserVisitAt: boolean;
+  readonly projectHasActiveCatchUpBrief: boolean;
   readonly memoryRevisionHasSummary: boolean;
   readonly memoryRevisionHasPinned: boolean;
   readonly taskHasTargetEnvironmentId: boolean;
@@ -1369,6 +1395,8 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     projectHasReviewPolicy: projectCols.has("review_policy_json"),
     projectHasAllowCrossProjectMessages: projectCols.has("allow_cross_project_messages"),
     projectHasMaxWakesPerHour: projectCols.has("max_wakes_per_hour"),
+    projectHasLastUserVisitAt: projectCols.has("last_user_visit_at"),
+    projectHasActiveCatchUpBrief: projectCols.has("active_catch_up_brief_json"),
     memoryRevisionHasSummary: memoryRevCols.has("summary"),
     memoryRevisionHasPinned: memoryRevCols.has("pinned"),
     taskHasTargetEnvironmentId: taskCols.has("target_environment_id"),
@@ -1410,6 +1438,20 @@ const findMissingDestinationSchemaFeatures = (
     !isDefaultReviewPolicy(payload.config.reviewPolicy)
   ) {
     missing.push("hub_projects.review_policy_json");
+  }
+  if (
+    !destSchema.projectHasLastUserVisitAt &&
+    payload.config.lastUserVisitAt !== undefined &&
+    payload.config.lastUserVisitAt !== null
+  ) {
+    missing.push("hub_projects.last_user_visit_at");
+  }
+  if (
+    !destSchema.projectHasActiveCatchUpBrief &&
+    payload.config.activeCatchUpBrief !== undefined &&
+    payload.config.activeCatchUpBrief !== null
+  ) {
+    missing.push("hub_projects.active_catch_up_brief_json");
   }
   if (
     !destSchema.memoryRevisionHasSummary &&
@@ -2192,15 +2234,18 @@ const make = Effect.gen(function* () {
         targetSchemaVersion !== undefined &&
         targetSchemaVersion !== 8 &&
         targetSchemaVersion !== 9 &&
-        targetSchemaVersion !== 10
+        targetSchemaVersion !== 10 &&
+        targetSchemaVersion !== 11
       ) {
         return yield* new ProjectHubValidationError({
           field: "targetSchemaVersion",
-          reason: "must be 8, 9, or 10",
+          reason: "must be 8, 9, 10, or 11",
         });
       }
       const omitV9MaxWakesField = targetSchemaVersion === 8;
       const omitV10ReviewFields = targetSchemaVersion === 8 || targetSchemaVersion === 9;
+      const omitV11VisitFields =
+        targetSchemaVersion === 8 || targetSchemaVersion === 9 || targetSchemaVersion === 10;
 
       yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
 
@@ -2534,6 +2579,14 @@ const make = Effect.gen(function* () {
         // Omit default maxWakesPerHour so untouched exports stay bit-for-bit v8-compatible.
         return normalized === DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR ? undefined : normalized;
       })();
+      const exportedLastUserVisitAt =
+        omitV11VisitFields || !schema.projectHasLastUserVisitAt
+          ? null
+          : normalizeIsoTimestamp(projectRow.last_user_visit_at ?? null);
+      const exportedActiveCatchUpBrief =
+        omitV11VisitFields || !schema.projectHasActiveCatchUpBrief
+          ? null
+          : decodeOptionalActiveCatchUpBriefReceipt(projectRow.active_catch_up_brief_json);
 
       const payload: ProjectHubBundlePayload = {
         config: {
@@ -2559,6 +2612,10 @@ const make = Effect.gen(function* () {
           ...(exportedMaxWakesPerHour === undefined
             ? {}
             : { maxWakesPerHour: exportedMaxWakesPerHour }),
+          ...(exportedLastUserVisitAt === null ? {} : { lastUserVisitAt: exportedLastUserVisitAt }),
+          ...(exportedActiveCatchUpBrief === null
+            ? {}
+            : { activeCatchUpBrief: exportedActiveCatchUpBrief }),
           inboxCoalesceMs: Number(projectRow.inbox_coalesce_ms),
           createdAt: projectRow.created_at,
           updatedAt: projectRow.updated_at,
@@ -2762,11 +2819,15 @@ const make = Effect.gen(function* () {
           prepared,
         );
         if (precheckMissingSchema.length > 0 && !allowLossyDowngrade) {
-          const hasV9ReviewFields = precheckMissingSchema.some(
+          const hasV9PlusFields = precheckMissingSchema.some(
             (entry) =>
-              entry === "hub_projects.review_policy_json" || entry === "hub_tasks.review_round",
+              entry === "hub_projects.max_wakes_per_hour" ||
+              entry === "hub_projects.review_policy_json" ||
+              entry === "hub_tasks.review_round" ||
+              entry === "hub_projects.last_user_visit_at" ||
+              entry === "hub_projects.active_catch_up_brief_json",
           );
-          const v8ExportHint = hasV9ReviewFields
+          const v8ExportHint = hasV9PlusFields
             ? "; if importing with an older v8 server binary, re-export with targetSchemaVersion=8 (--target-schema-version 8)"
             : "";
           return yield* new ProjectHubValidationError({
@@ -3011,12 +3072,15 @@ const make = Effect.gen(function* () {
                 const destSchema = yield* inspectHubSchema(db.sql);
                 const missingSchema = findMissingDestinationSchemaFeatures(destSchema, prepared);
                 if (missingSchema.length > 0 && !allowLossyDowngrade) {
-                  const hasV9ReviewFields = missingSchema.some(
+                  const hasV9PlusFields = missingSchema.some(
                     (entry) =>
+                      entry === "hub_projects.max_wakes_per_hour" ||
                       entry === "hub_projects.review_policy_json" ||
-                      entry === "hub_tasks.review_round",
+                      entry === "hub_tasks.review_round" ||
+                      entry === "hub_projects.last_user_visit_at" ||
+                      entry === "hub_projects.active_catch_up_brief_json",
                   );
-                  const v8ExportHint = hasV9ReviewFields
+                  const v8ExportHint = hasV9PlusFields
                     ? "; if importing with an older v8 server binary, re-export with targetSchemaVersion=8 (--target-schema-version 8)"
                     : "";
                   return yield* new ProjectHubValidationError({
@@ -3134,6 +3198,21 @@ const make = Effect.gen(function* () {
                       payload.config.maxWakesPerHour,
                       DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
                     ),
+                  ]);
+                }
+                if (destSchema.projectHasLastUserVisitAt) {
+                  projectColumns.push([
+                    "last_user_visit_at",
+                    normalizeIsoTimestamp(payload.config.lastUserVisitAt ?? null),
+                  ]);
+                }
+                if (destSchema.projectHasActiveCatchUpBrief) {
+                  projectColumns.push([
+                    "active_catch_up_brief_json",
+                    payload.config.activeCatchUpBrief === undefined ||
+                    payload.config.activeCatchUpBrief === null
+                      ? null
+                      : encodeJson(payload.config.activeCatchUpBrief),
                   ]);
                 }
                 yield* insertDynamicRow(db.sql, "hub_projects", projectColumns);

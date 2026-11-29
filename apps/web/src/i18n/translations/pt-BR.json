@@ -13972,5 +13972,16 @@
   "fbf5276b5fd8b8b2": "Adiar alertas não urgentes; pausa automaticamente com um resumo ao visitar.",
   "5908f42753cba437": "Adiar alertas não urgentes fora do expediente e resumir na próxima visita.",
   "0949d3cef424a831": "Salvar horário silencioso",
-  "87d0b7005cf0bc62": "Resumo"
+  "87d0b7005cf0bc62": "Resumo",
+  "67c05428d1ee14da": "Pull Requests mesclados",
+  "fba3e1fec4bd9b1f": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "mais mesclados"
+  ]
 }

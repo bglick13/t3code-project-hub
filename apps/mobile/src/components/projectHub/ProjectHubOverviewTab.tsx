@@ -1,9 +1,12 @@
 import { useAtomValue } from "@effect/atom-react";
 import {
+  computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
+  isValidIanaTimezone,
   type EnvironmentId,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
+  type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ProjectId,
@@ -13,6 +16,7 @@ import { msg, T, useGT, useMessages, Var } from "gt-react-native";
 import { useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
+import { tryOpenWebLink } from "../../lib/openExternalUrl";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -23,6 +27,12 @@ import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
+import {
+  buildMobileQuietHoursPatch,
+  formatQuietHour,
+  serializeQuietHours,
+  stepQuietHour,
+} from "./projectHubQuietHours";
 import { formatHubTimestamp, outboxLevelTone } from "./projectHubUtils";
 
 const ATTENTION_MODES: ReadonlyArray<{
@@ -34,8 +44,20 @@ const ATTENTION_MODES: ReadonlyArray<{
   { value: "active", label: msg("Active", { $context: "Project Hub attention mode" }) },
 ];
 
-const formatHour = (hour: number): string =>
-  `${String(Math.max(0, Math.min(23, Math.trunc(hour)))).padStart(2, "0")}:00`;
+const isSafeHttpUrl = (url: string | null | undefined): url is string => {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+};
+
+const formatPrLinkLabel = (url: string): string => {
+  const match = /\/(?:pull|pulls|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url);
+  return match ? `PR #${match[1]}` : "PR";
+};
 
 export function ProjectHubOverviewTab(props: {
   readonly environmentId: EnvironmentId;
@@ -75,6 +97,24 @@ export function ProjectHubOverviewTab(props: {
     setGoalDraft(serverGoal);
   }
 
+  const serverQuietHours = serverAttention.quietHours ?? null;
+  const serverQuietHoursKey = serializeQuietHours(serverQuietHours);
+  const [syncedQuietHoursKey, setSyncedQuietHoursKey] = useState(serverQuietHoursKey);
+  const [editingQuietHours, setEditingQuietHours] = useState(false);
+  const [quietHoursEnabledDraft, setQuietHoursEnabledDraft] = useState(
+    serverQuietHours?.enabled ?? false,
+  );
+  const [quietStartDraft, setQuietStartDraft] = useState(serverQuietHours?.startHour ?? 22);
+  const [quietEndDraft, setQuietEndDraft] = useState(serverQuietHours?.endHour ?? 7);
+  const [quietTimezoneDraft, setQuietTimezoneDraft] = useState(serverQuietHours?.timezone ?? "");
+  if (syncedQuietHoursKey !== serverQuietHoursKey) {
+    setSyncedQuietHoursKey(serverQuietHoursKey);
+    setQuietHoursEnabledDraft(serverQuietHours?.enabled ?? false);
+    setQuietStartDraft(serverQuietHours?.startHour ?? 22);
+    setQuietEndDraft(serverQuietHours?.endHour ?? 7);
+    setQuietTimezoneDraft(serverQuietHours?.timezone ?? "");
+  }
+
   const [savingGoal, setSavingGoal] = useState(false);
   const [savingAttention, setSavingAttention] = useState(false);
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
@@ -95,13 +135,38 @@ export function ProjectHubOverviewTab(props: {
     reportFailure: false,
   });
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes paused DND status when dndPausedUntil elapses
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- refreshes live DND / Quiet Hours status at the next quiet-hours boundary or pause expiry
   useEffect(() => {
-    const pausedUntil = serverAttention.dndPausedUntil;
-    if (!pausedUntil) return;
-    const pausedMs = Date.parse(pausedUntil);
-    if (!Number.isFinite(pausedMs)) return;
-    const remainingMs = pausedMs - Date.now();
+    const nowMs = Date.now();
+    const stateStatus = evaluateAttentionSuppression(
+      policyNowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    const liveStatus = evaluateAttentionSuppression(
+      nowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    if (
+      stateStatus.suppressed !== liveStatus.suppressed ||
+      stateStatus.activeReason !== liveStatus.activeReason ||
+      stateStatus.paused !== liveStatus.paused ||
+      stateStatus.pausedReason !== liveStatus.pausedReason ||
+      stateStatus.inQuietHoursWindow !== liveStatus.inQuietHoursWindow
+    ) {
+      const immediateId = setTimeout(() => {
+        setPolicyNowMs(Date.now());
+      }, 0);
+      return () => clearTimeout(immediateId);
+    }
+    const nextTransitionMs = computeNextAttentionTransitionMs(
+      nowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    if (nextTransitionMs === null) return;
+    const remainingMs = nextTransitionMs - nowMs;
     if (remainingMs > 2_147_483_647) return;
     const timeoutId = setTimeout(
       () => {
@@ -110,16 +175,30 @@ export function ProjectHubOverviewTab(props: {
       Math.max(0, remainingMs) + 50,
     );
     return () => clearTimeout(timeoutId);
-  }, [serverAttention.dndPausedUntil]);
+  }, [policyNowMs, serverAttention, snapshot.serverTimeZone]);
 
-  const suppression = evaluateAttentionSuppression(policyNowMs, serverAttention);
+  const suppression = evaluateAttentionSuppression(
+    policyNowMs,
+    serverAttention,
+    snapshot.serverTimeZone,
+  );
+  const trimmedQuietTimezone = quietTimezoneDraft.trim();
+  const quietTimezoneValid =
+    trimmedQuietTimezone.length === 0 || isValidIanaTimezone(trimmedQuietTimezone);
+  const quietRangeValid = !quietHoursEnabledDraft || quietStartDraft !== quietEndDraft;
+  const quietHoursDirty =
+    quietHoursEnabledDraft !== (serverQuietHours?.enabled ?? false) ||
+    quietStartDraft !== (serverQuietHours?.startHour ?? 22) ||
+    quietEndDraft !== (serverQuietHours?.endHour ?? 7) ||
+    trimmedQuietTimezone !== (serverQuietHours?.timezone ?? "");
   const catchUpBrief = props.catchUpBrief ?? null;
   const catchUpBriefHasItems =
     catchUpBrief !== null &&
     (catchUpBrief.completedTasksTotal > 0 ||
       catchUpBrief.blockedOrFailedTasksTotal > 0 ||
       catchUpBrief.unreadOutboxTotal > 0 ||
-      catchUpBrief.recentDecisionsAndReviewsTotal > 0);
+      catchUpBrief.recentDecisionsAndReviewsTotal > 0 ||
+      catchUpBrief.mergedPullRequestsTotal > 0);
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
@@ -149,14 +228,16 @@ export function ProjectHubOverviewTab(props: {
     }
   };
 
-  const handleSaveAttentionPolicy = async (nextPolicy: ProjectHubAttentionPolicy) => {
-    if (!config || !canUpdateConfig) return;
+  const handleSaveAttentionPolicy = async (
+    policyPatch: ProjectHubAttentionPolicyPatch,
+  ): Promise<boolean> => {
+    if (!config || !canUpdateConfig) return false;
     setSavingAttention(true);
     const result = await updateConfig({
       environmentId,
       input: {
         projectId,
-        attentionPolicy: nextPolicy,
+        attentionPolicy: policyPatch,
       },
     });
     setSavingAttention(false);
@@ -165,33 +246,60 @@ export function ProjectHubOverviewTab(props: {
         gt("Failed to update attention policy"),
         formatEnvironmentQueryError(result.cause, resolveMessage),
       );
+      return false;
     }
+    return true;
   };
 
   const handleAttentionModeChange = async (mode: ProjectHubAttentionMode) => {
     if (!config || mode === serverAttention.mode) return;
-    await handleSaveAttentionPolicy({
-      ...config.attentionPolicy,
-      mode,
-    });
+    await handleSaveAttentionPolicy({ mode });
   };
 
   const handleToggleDnd = async () => {
     if (!config) return;
     const nextEnabled = !suppression.manualDndEnabled;
-    await handleSaveAttentionPolicy({
-      ...config.attentionPolicy,
-      dndEnabled: nextEnabled,
-      dndPausedUntil: null,
-    });
+    await handleSaveAttentionPolicy(
+      nextEnabled ? { dndEnabled: true, dndPausedUntil: null } : { dndEnabled: false },
+    );
   };
 
   const handleResumeSuppression = async () => {
     if (!config) return;
+    await handleSaveAttentionPolicy({ dndPausedUntil: null });
+  };
+
+  const handleToggleQuietHours = async () => {
+    if (!config || !canUpdateConfig) return;
+    const nextEnabled = !(serverQuietHours?.enabled ?? false);
+    const startHour = serverQuietHours?.startHour ?? 22;
+    const endHour = serverQuietHours?.endHour ?? 7;
+    if (nextEnabled && startHour === endHour) {
+      setQuietHoursEnabledDraft(true);
+      setEditingQuietHours(true);
+      return;
+    }
     await handleSaveAttentionPolicy({
-      ...config.attentionPolicy,
-      dndPausedUntil: null,
+      quietHours: {
+        enabled: nextEnabled,
+      },
     });
+  };
+
+  const handleSaveQuietHours = async () => {
+    if (!config || !canUpdateConfig) return;
+    const patch = buildMobileQuietHoursPatch({
+      enabled: quietHoursEnabledDraft,
+      startHour: quietStartDraft,
+      endHour: quietEndDraft,
+      timezoneDraft: quietTimezoneDraft,
+      previousTimezone: serverQuietHours?.timezone,
+    });
+    if (patch === null) return;
+    const saved = await handleSaveAttentionPolicy(patch);
+    if (saved) {
+      setEditingQuietHours(false);
+    }
   };
 
   const handleWake = async () => {
@@ -287,9 +395,21 @@ export function ProjectHubOverviewTab(props: {
                     </T>
                   </Text>
                   {catchUpBrief.completedTasks.slice(0, 3).map((task) => (
-                    <Text key={task.id} textRole="caption" className="text-foreground-muted">
-                      #{task.seq} {task.title}
-                    </Text>
+                    <View key={task.id} className="flex-row flex-wrap items-center gap-1.5">
+                      <Text textRole="caption" className="text-foreground-muted">
+                        #{task.seq} {task.title}
+                      </Text>
+                      {isSafeHttpUrl(task.linkedPrUrl) ? (
+                        <Pressable
+                          accessibilityRole="link"
+                          onPress={() => void tryOpenWebLink(task.linkedPrUrl!, "pull-request")}
+                        >
+                          <Text textRole="caption" className="font-t3-medium text-accent">
+                            {formatPrLinkLabel(task.linkedPrUrl)}
+                          </Text>
+                        </Pressable>
+                      ) : null}
+                    </View>
                   ))}
                 </View>
               ) : null}
@@ -341,6 +461,42 @@ export function ProjectHubOverviewTab(props: {
                       {post.authorLabel}: {post.body}
                     </Text>
                   ))}
+                </View>
+              ) : null}
+
+              {catchUpBrief.mergedPullRequestsTotal > 0 ? (
+                <View className="gap-1 rounded-xl border border-border-subtle bg-screen p-2.5">
+                  <Text textRole="caption" className="font-t3-semibold text-foreground">
+                    <T>
+                      Merged PRs (<Var>{catchUpBrief.mergedPullRequestsTotal}</Var>)
+                    </T>
+                  </Text>
+                  {catchUpBrief.mergedPullRequests.slice(0, 3).map((pr) => {
+                    const prHeading =
+                      pr.number !== null && pr.title
+                        ? `#${pr.number} ${pr.title}`
+                        : (pr.title ?? (pr.number !== null ? `#${pr.number}` : pr.prKey));
+                    return isSafeHttpUrl(pr.url) ? (
+                      <Pressable
+                        key={pr.id}
+                        accessibilityRole="link"
+                        onPress={() => void tryOpenWebLink(pr.url!, "pull-request")}
+                      >
+                        <Text textRole="caption" numberOfLines={2} className="text-accent">
+                          {prHeading}
+                        </Text>
+                      </Pressable>
+                    ) : (
+                      <Text
+                        key={pr.id}
+                        textRole="caption"
+                        numberOfLines={2}
+                        className="text-foreground-muted"
+                      >
+                        {prHeading}
+                      </Text>
+                    );
+                  })}
                 </View>
               ) : null}
             </View>
@@ -559,6 +715,14 @@ export function ProjectHubOverviewTab(props: {
             disabled={!canUpdateConfig || savingAttention || config === null}
             onPress={() => void handleToggleDnd()}
           />
+          <Chip
+            label={serverQuietHours?.enabled ? gt("Quiet hours: On") : gt("Quiet hours: Off")}
+            icon="clock"
+            size="small"
+            selected={serverQuietHours?.enabled === true}
+            disabled={!canUpdateConfig || savingAttention || config === null}
+            onPress={() => void handleToggleQuietHours()}
+          />
           {suppression.paused && canUpdateConfig ? (
             <Chip
               label={
@@ -574,16 +738,154 @@ export function ProjectHubOverviewTab(props: {
           ) : null}
         </View>
 
-        {serverAttention.quietHours?.enabled ? (
-          <Text textRole="caption" className="text-foreground-muted">
-            <T>
-              Quiet hours:{" "}
-              <Var>
-                {`${formatHour(serverAttention.quietHours.startHour)}–${formatHour(serverAttention.quietHours.endHour)}${serverAttention.quietHours.timezone ? ` (${serverAttention.quietHours.timezone})` : ""}`}
-              </Var>
-            </T>
-          </Text>
-        ) : null}
+        <View className="gap-2 rounded-xl border border-border-subtle bg-screen p-3">
+          <View className="flex-row items-center justify-between gap-2">
+            <Text textRole="caption" className="flex-1 text-foreground-muted">
+              <T>
+                Quiet hours:{" "}
+                <Var>
+                  {`${formatQuietHour(serverQuietHours?.startHour ?? 22)}–${formatQuietHour(serverQuietHours?.endHour ?? 7)}${serverQuietHours?.timezone ? ` (${serverQuietHours.timezone})` : snapshot.serverTimeZone ? ` (${snapshot.serverTimeZone})` : ""}`}
+                </Var>
+              </T>
+            </Text>
+            {canUpdateConfig && !editingQuietHours ? (
+              <Pressable
+                accessibilityRole="button"
+                accessibilityLabel={gt("Edit quiet hours")}
+                disabled={savingAttention || config === null}
+                onPress={() => setEditingQuietHours(true)}
+                className="flex-row items-center gap-1 rounded-full bg-subtle px-2.5 py-1 active:opacity-70"
+              >
+                <SymbolView name="pencil" size={12} tintColorClassName="accent-foreground-muted" />
+                <Text textRole="caption" className="font-t3-medium text-foreground-muted">
+                  <T>Edit</T>
+                </Text>
+              </Pressable>
+            ) : null}
+          </View>
+
+          {editingQuietHours ? (
+            <View className="gap-2.5 pt-1">
+              <View className="flex-row flex-wrap gap-2">
+                <View className="min-w-[120px] flex-1 gap-1">
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>Start hour</T>
+                  </Text>
+                  <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Decrease quiet hours start")}
+                      disabled={savingAttention}
+                      onPress={() => setQuietStartDraft((prev) => stepQuietHour(prev, -1))}
+                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        -
+                      </Text>
+                    </Pressable>
+                    <Text textRole="footnote" className="font-t3-medium text-foreground">
+                      {formatQuietHour(quietStartDraft)}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Increase quiet hours start")}
+                      disabled={savingAttention}
+                      onPress={() => setQuietStartDraft((prev) => stepQuietHour(prev, 1))}
+                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        +
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+
+                <View className="min-w-[120px] flex-1 gap-1">
+                  <Text textRole="caption" className="text-foreground-muted">
+                    <T>End hour</T>
+                  </Text>
+                  <View className="flex-row items-center justify-between rounded-xl border border-border-subtle bg-card px-2 py-1">
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Decrease quiet hours end")}
+                      disabled={savingAttention}
+                      onPress={() => setQuietEndDraft((prev) => stepQuietHour(prev, -1))}
+                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        -
+                      </Text>
+                    </Pressable>
+                    <Text textRole="footnote" className="font-t3-medium text-foreground">
+                      {formatQuietHour(quietEndDraft)}
+                    </Text>
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Increase quiet hours end")}
+                      disabled={savingAttention}
+                      onPress={() => setQuietEndDraft((prev) => stepQuietHour(prev, 1))}
+                      className="rounded-lg bg-subtle px-2.5 py-1 active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        +
+                      </Text>
+                    </Pressable>
+                  </View>
+                </View>
+              </View>
+
+              <View className="gap-1">
+                <Text textRole="caption" className="text-foreground-muted">
+                  <T>Timezone (optional)</T>
+                </Text>
+                <AppTextInput
+                  accessibilityLabel={gt("Quiet hours timezone")}
+                  value={quietTimezoneDraft}
+                  onChangeText={setQuietTimezoneDraft}
+                  placeholder={snapshot.serverTimeZone ?? gt("Server local")}
+                  autoCapitalize="none"
+                  autoCorrect={false}
+                />
+              </View>
+
+              {!quietRangeValid ? (
+                <Text textRole="caption" className="text-danger-foreground">
+                  <T>Start and end hours must be different.</T>
+                </Text>
+              ) : null}
+              {!quietTimezoneValid ? (
+                <Text textRole="caption" className="text-danger-foreground">
+                  <T>Enter a valid IANA timezone (for example, America/New_York or UTC).</T>
+                </Text>
+              ) : null}
+
+              <View className="flex-row justify-end gap-2">
+                <Button
+                  label={gt("Cancel")}
+                  tone="secondary"
+                  size="compact"
+                  onPress={() => {
+                    setQuietHoursEnabledDraft(serverQuietHours?.enabled ?? false);
+                    setQuietStartDraft(serverQuietHours?.startHour ?? 22);
+                    setQuietEndDraft(serverQuietHours?.endHour ?? 7);
+                    setQuietTimezoneDraft(serverQuietHours?.timezone ?? "");
+                    setEditingQuietHours(false);
+                  }}
+                />
+                <Button
+                  label={savingAttention ? gt("Saving…") : gt("Save")}
+                  tone="primary"
+                  size="compact"
+                  disabled={
+                    savingAttention || !quietHoursDirty || !quietRangeValid || !quietTimezoneValid
+                  }
+                  loading={savingAttention}
+                  onPress={() => void handleSaveQuietHours()}
+                />
+              </View>
+            </View>
+          ) : null}
+        </View>
       </View>
 
       <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">

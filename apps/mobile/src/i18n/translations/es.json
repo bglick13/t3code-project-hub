@@ -6046,5 +6046,28 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "a5d807d7664c08f7": "Horas silenciosas: Activadas",
+  "b584bd0414a04b30": "Horas silenciosas: Desactivadas",
+  "1cedf4cc09b08c66": "Editar horas silenciosas",
+  "e492ba2fea36f0f0": "Disminuir hora de inicio de horas silenciosas",
+  "5c8e545306c38351": "Aumentar hora de inicio de horas silenciosas",
+  "59202794c0fb6f12": "Disminuir hora de fin de horas silenciosas",
+  "7a92cb7c62dba011": "Aumentar hora de fin de horas silenciosas",
+  "348972709994bfe2": "Zona horaria de horas silenciosas",
+  "62c676b3a4b86932": "Local del servidor",
+  "da3f763cc31a47d4": [
+    "PRs fusionados (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "8d00f45ebc1baaff": "Hora de inicio",
+  "443619189dc444e2": "Hora de fin",
+  "36c41d0d11bf948e": "Zona horaria (opcional)",
+  "41dfb2b206ae1806": "Las horas de inicio y fin deben ser distintas.",
+  "5790f6be26474bf2": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC)."
 }

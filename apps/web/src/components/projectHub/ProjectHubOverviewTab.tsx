@@ -1,12 +1,20 @@
 import { useAtomValue } from "@effect/atom-react";
+import {
+  acknowledgeProjectHubVisit,
+  dismissProjectHubCatchUpBrief,
+  getProjectHubCatchUpState,
+  subscribeProjectHubCatchUp,
+} from "@t3tools/client-runtime/project-hub-catch-up";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
+  computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
   type EnvironmentId,
   type ModelSelection,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
+  type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ProjectHubTimerKind,
@@ -35,7 +43,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
@@ -50,6 +58,7 @@ import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { SETTINGS_PICKER_TRIGGER_CLASSNAME } from "../settings/settingsLayout";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -115,6 +124,21 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
 };
 
 const QUIET_HOURS_OPTIONS: ReadonlyArray<number> = Array.from({ length: 24 }, (_, hour) => hour);
+
+function isSafeHttpUrl(url: string | null | undefined): url is string {
+  if (!url) return false;
+  try {
+    const parsed = new URL(url);
+    return parsed.protocol === "https:" || parsed.protocol === "http:";
+  } catch {
+    return false;
+  }
+}
+
+function formatPrLinkLabel(url: string): string {
+  const match = /\/(?:pull|pulls|merge_requests)\/(\d+)(?:[/?#]|$)/.exec(url);
+  return match ? `PR #${match[1]}` : "PR";
+}
 
 type TimerFormMode = "followup" | "interval" | "fixed_time";
 type OutboxFilter = "unread" | "urgent" | "all";
@@ -194,7 +218,12 @@ export function ProjectHubOverviewTab({
 
   const [policyNowMs, setPolicyNowMs] = useState(() => Date.now());
   const [savingAttention, setSavingAttention] = useState(false);
-  const [localCatchUpBrief, setLocalCatchUpBrief] = useState<ProjectHubCatchUpBrief | null>(null);
+  const visitKey = `${environmentId}:${projectId}`;
+  const storedCatchUpState = useSyncExternalStore(
+    (listener) => subscribeProjectHubCatchUp(visitKey, listener),
+    () => getProjectHubCatchUpState(visitKey),
+    () => getProjectHubCatchUpState(visitKey),
+  );
   const acknowledgedVisitKeyRef = useRef<string | null>(null);
 
   const [savingGoal, setSavingGoal] = useState(false);
@@ -226,13 +255,38 @@ export function ProjectHubOverviewTab({
   const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate);
   const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes paused DND badge when dndPausedUntil elapses
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout refreshes live DND / Quiet Hours status at the next quiet-hours boundary or pause expiry
   useEffect(() => {
-    const pausedUntil = serverAttention.dndPausedUntil;
-    if (!pausedUntil) return;
-    const pausedMs = Date.parse(pausedUntil);
-    if (!Number.isFinite(pausedMs)) return;
-    const remainingMs = pausedMs - Date.now();
+    const nowMs = Date.now();
+    const stateStatus = evaluateAttentionSuppression(
+      policyNowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    const liveStatus = evaluateAttentionSuppression(
+      nowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    if (
+      stateStatus.suppressed !== liveStatus.suppressed ||
+      stateStatus.activeReason !== liveStatus.activeReason ||
+      stateStatus.paused !== liveStatus.paused ||
+      stateStatus.pausedReason !== liveStatus.pausedReason ||
+      stateStatus.inQuietHoursWindow !== liveStatus.inQuietHoursWindow
+    ) {
+      const immediateId = window.setTimeout(() => {
+        setPolicyNowMs(Date.now());
+      }, 0);
+      return () => window.clearTimeout(immediateId);
+    }
+    const nextTransitionMs = computeNextAttentionTransitionMs(
+      nowMs,
+      serverAttention,
+      snapshot.serverTimeZone,
+    );
+    if (nextTransitionMs === null) return;
+    const remainingMs = nextTransitionMs - nowMs;
     if (remainingMs > 2_147_483_647) return;
     const timeoutId = window.setTimeout(
       () => {
@@ -241,32 +295,43 @@ export function ProjectHubOverviewTab({
       Math.max(0, remainingMs) + 50,
     );
     return () => window.clearTimeout(timeoutId);
-  }, [serverAttention.dndPausedUntil]);
+  }, [policyNowMs, serverAttention, snapshot.serverTimeZone]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges standalone Overview visit once per project session when not controlled by ProjectHubPage
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges standalone Overview visit once per project session into shared store when not controlled by ProjectHubPage
   useEffect(() => {
     if (catchUpBrief !== undefined) return;
     if (!canAcknowledgeVisit || config === null || !config.enabled) return;
-    const visitKey = `${environmentId}:${projectId}`;
     if (acknowledgedVisitKeyRef.current === visitKey) return;
     acknowledgedVisitKeyRef.current = visitKey;
-    let cancelled = false;
-    void acknowledgeVisit({
-      environmentId,
-      input: { projectId },
-    }).then((result) => {
-      if (cancelled) return;
-      if (result._tag === "Success" && result.value.brief !== null) {
-        setLocalCatchUpBrief(result.value.brief);
+    void acknowledgeProjectHubVisit(visitKey, async () => {
+      const result = await acknowledgeVisit({
+        environmentId,
+        input: { projectId },
+      });
+      if (result._tag !== "Success") {
+        if (acknowledgedVisitKeyRef.current === visitKey) {
+          acknowledgedVisitKeyRef.current = null;
+        }
+        return { ok: false };
       }
+      return { ok: true, brief: result.value.brief };
     });
-    return () => {
-      cancelled = true;
-    };
-  }, [acknowledgeVisit, canAcknowledgeVisit, catchUpBrief, config, environmentId, projectId]);
+  }, [
+    acknowledgeVisit,
+    canAcknowledgeVisit,
+    catchUpBrief,
+    config,
+    environmentId,
+    projectId,
+    visitKey,
+  ]);
 
-  const activeCatchUpBrief = catchUpBrief !== undefined ? catchUpBrief : localCatchUpBrief;
-  const suppression = evaluateAttentionSuppression(policyNowMs, serverAttention);
+  const activeCatchUpBrief = catchUpBrief !== undefined ? catchUpBrief : storedCatchUpState.brief;
+  const suppression = evaluateAttentionSuppression(
+    policyNowMs,
+    serverAttention,
+    snapshot.serverTimeZone,
+  );
   const trimmedTimezone = quietTimezoneDraft.trim();
   const timezoneValid = trimmedTimezone.length === 0 || isValidIanaTimezone(trimmedTimezone);
   const quietHoursRangeValid = isQuietHoursRangeValid(
@@ -358,7 +423,7 @@ export function ProjectHubOverviewTab({
   };
 
   const saveAttentionPolicyPatch = async (
-    nextPolicy: ProjectHubAttentionPolicy,
+    policyPatch: ProjectHubAttentionPolicyPatch,
     successTitle: string,
   ) => {
     if (!config || !canUpdateConfig) return;
@@ -367,7 +432,7 @@ export function ProjectHubOverviewTab({
       environmentId,
       input: {
         projectId,
-        attentionPolicy: nextPolicy,
+        attentionPolicy: policyPatch,
       },
     });
     setSavingAttention(false);
@@ -387,23 +452,13 @@ export function ProjectHubOverviewTab({
 
   const handleAttentionModeChange = async (mode: ProjectHubAttentionMode) => {
     if (!config || mode === serverAttentionMode) return;
-    await saveAttentionPolicyPatch(
-      {
-        ...config.attentionPolicy,
-        mode,
-      },
-      gt("Attention policy set to {mode}", { mode }),
-    );
+    await saveAttentionPolicyPatch({ mode }, gt("Attention policy set to {mode}", { mode }));
   };
 
   const handleDndToggle = async (checked: boolean) => {
     if (!config || !canUpdateConfig) return;
     await saveAttentionPolicyPatch(
-      {
-        ...config.attentionPolicy,
-        dndEnabled: checked,
-        dndPausedUntil: null,
-      },
+      checked ? { dndEnabled: true, dndPausedUntil: null } : { dndEnabled: false },
       checked ? gt("Do Not Disturb enabled") : gt("Do Not Disturb disabled"),
     );
   };
@@ -411,10 +466,7 @@ export function ProjectHubOverviewTab({
   const handleResumeSuppression = async () => {
     if (!config || !canUpdateConfig) return;
     await saveAttentionPolicyPatch(
-      {
-        ...config.attentionPolicy,
-        dndPausedUntil: null,
-      },
+      { dndPausedUntil: null },
       suppression.pausedReason === "quiet_hours"
         ? gt("Quiet hours re-enabled")
         : gt("Do Not Disturb re-enabled"),
@@ -430,14 +482,19 @@ export function ProjectHubOverviewTab({
     ) {
       return;
     }
+    const timezonePatch =
+      trimmedTimezone.length > 0
+        ? { timezone: trimmedTimezone }
+        : serverAttention.quietHours?.timezone !== undefined
+          ? { timezone: null }
+          : {};
     await saveAttentionPolicyPatch(
       {
-        ...config.attentionPolicy,
         quietHours: {
           enabled: checked,
           startHour: quietStartHour,
           endHour: quietEndHour,
-          ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
+          ...timezonePatch,
         },
       },
       checked ? gt("Quiet hours enabled") : gt("Quiet hours disabled"),
@@ -446,14 +503,19 @@ export function ProjectHubOverviewTab({
 
   const handleSaveQuietHours = async () => {
     if (!config || !canUpdateConfig || !quietHoursRangeValid || !timezoneValid) return;
+    const timezonePatch =
+      trimmedTimezone.length > 0
+        ? { timezone: trimmedTimezone }
+        : serverAttention.quietHours?.timezone !== undefined
+          ? { timezone: null }
+          : {};
     await saveAttentionPolicyPatch(
       {
-        ...config.attentionPolicy,
         quietHours: {
           enabled: quietHoursEnabled,
           startHour: quietStartHour,
           endHour: quietEndHour,
-          ...(trimmedTimezone.length > 0 ? { timezone: trimmedTimezone } : {}),
+          ...timezonePatch,
         },
       },
       gt("Quiet hours updated"),
@@ -464,7 +526,13 @@ export function ProjectHubOverviewTab({
     if (onDismissCatchUpBrief) {
       onDismissCatchUpBrief();
     } else {
-      setLocalCatchUpBrief(null);
+      dismissProjectHubCatchUpBrief(visitKey);
+      if (canAcknowledgeVisit) {
+        void acknowledgeVisit({
+          environmentId,
+          input: { projectId, dismissBrief: true },
+        });
+      }
     }
   };
 
@@ -635,7 +703,8 @@ export function ProjectHubOverviewTab({
     (activeCatchUpBrief.completedTasksTotal > 0 ||
       activeCatchUpBrief.blockedOrFailedTasksTotal > 0 ||
       activeCatchUpBrief.unreadOutboxTotal > 0 ||
-      activeCatchUpBrief.recentDecisionsAndReviewsTotal > 0);
+      activeCatchUpBrief.recentDecisionsAndReviewsTotal > 0 ||
+      activeCatchUpBrief.mergedPullRequestsTotal > 0);
   const currentQuietHoursSummary = formatQuietHoursWindow({
     enabled: quietHoursEnabled,
     startHour: quietStartHour,
@@ -744,9 +813,22 @@ export function ProjectHubOverviewTab({
                     <div className="flex flex-col gap-1.5">
                       {activeCatchUpBrief.completedTasks.map((task) => (
                         <div key={task.id} className="flex flex-col gap-0.5 text-xs">
-                          <span className="font-medium text-foreground">
-                            #{task.seq} {task.title}
-                          </span>
+                          <div className="flex flex-wrap items-center gap-1.5">
+                            <span className="font-medium text-foreground">
+                              #{task.seq} {task.title}
+                            </span>
+                            {isSafeHttpUrl(task.linkedPrUrl) ? (
+                              <a
+                                href={task.linkedPrUrl}
+                                target="_blank"
+                                rel="noreferrer"
+                                className="inline-flex items-center gap-1 text-primary hover:underline"
+                              >
+                                {formatPrLinkLabel(task.linkedPrUrl)}
+                                <ExternalLinkIcon className="size-3" />
+                              </a>
+                            ) : null}
+                          </div>
                           {task.resultSummary ? (
                             <span className="line-clamp-2 text-muted-foreground">
                               {task.resultSummary}
@@ -895,6 +977,67 @@ export function ProjectHubOverviewTab({
                                 activeCatchUpBrief.recentDecisionsAndReviews.length}
                             </Var>{" "}
                             more posts
+                          </T>
+                        </span>
+                      ) : null}
+                    </div>
+                  </div>
+                ) : null}
+
+                {activeCatchUpBrief.mergedPullRequestsTotal > 0 ? (
+                  <div className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="flex items-center gap-1.5 text-xs font-medium text-foreground">
+                        <PullRequestGlyph.merged className="size-3.5 text-muted-foreground" />
+                        <T>Merged Pull Requests</T>
+                      </span>
+                      <Badge variant="success" size="sm">
+                        {activeCatchUpBrief.mergedPullRequestsTotal}
+                      </Badge>
+                    </div>
+                    <div className="flex flex-col gap-1.5">
+                      {activeCatchUpBrief.mergedPullRequests.map((pr) => {
+                        const prHeading =
+                          pr.number !== null && pr.title
+                            ? `#${pr.number} ${pr.title}`
+                            : (pr.title ?? (pr.number !== null ? `#${pr.number}` : pr.prKey));
+                        const metaParts = [
+                          pr.baseBranch ? `→ ${pr.baseBranch}` : null,
+                          pr.mergedBy ? `@${pr.mergedBy}` : null,
+                        ].filter((part): part is string => part !== null);
+                        return (
+                          <div key={pr.id} className="flex flex-col gap-0.5 text-xs">
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              {isSafeHttpUrl(pr.url) ? (
+                                <a
+                                  href={pr.url}
+                                  target="_blank"
+                                  rel="noreferrer"
+                                  className="inline-flex items-center gap-1 font-medium text-primary hover:underline"
+                                >
+                                  <span>{prHeading}</span>
+                                  <ExternalLinkIcon className="size-3 shrink-0" />
+                                </a>
+                              ) : (
+                                <span className="font-medium text-foreground">{prHeading}</span>
+                              )}
+                            </div>
+                            {metaParts.length > 0 ? (
+                              <span className="text-muted-foreground">{metaParts.join(" · ")}</span>
+                            ) : null}
+                          </div>
+                        );
+                      })}
+                      {activeCatchUpBrief.mergedPullRequestsTotal >
+                      activeCatchUpBrief.mergedPullRequests.length ? (
+                        <span className="text-xs text-muted-foreground">
+                          <T>
+                            +
+                            <Var>
+                              {activeCatchUpBrief.mergedPullRequestsTotal -
+                                activeCatchUpBrief.mergedPullRequests.length}
+                            </Var>{" "}
+                            more merged
                           </T>
                         </span>
                       ) : null}
@@ -1209,7 +1352,7 @@ export function ProjectHubOverviewTab({
                       value={quietTimezoneDraft}
                       disabled={savingAttention || config === null || !canUpdateConfig}
                       onChange={(event) => setQuietTimezoneDraft(event.target.value)}
-                      placeholder={gt("Server local")}
+                      placeholder={snapshot.serverTimeZone ?? gt("Server local")}
                       aria-label={gt("Quiet hours timezone")}
                     />
                   </div>

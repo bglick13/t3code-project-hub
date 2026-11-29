@@ -1,15 +1,16 @@
 import { useAtomValue } from "@effect/atom-react";
-import type {
-  EnvironmentId,
-  ProjectHubCatchUpBrief,
-  ProjectHubSnapshot,
-  ProjectId,
-  ThreadId,
-} from "@t3tools/contracts";
+import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
+import {
+  acknowledgeProjectHubVisit,
+  dismissProjectHubCatchUpBrief,
+  getProjectHubCatchUpState,
+  markProjectHubCatchUpBriefAutoFocused,
+  subscribeProjectHubCatchUp,
+} from "@t3tools/client-runtime/project-hub-catch-up";
 import { useGT, useMessages } from "gt-react-native";
 import type { ReactNode } from "react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { View, useWindowDimensions, type LayoutChangeEvent, type ViewInstance } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
@@ -253,39 +254,67 @@ export function ProjectHubWorkspace(props: {
   const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
     reportFailure: false,
   });
-  const [catchUpBrief, setCatchUpBrief] = useState<ProjectHubCatchUpBrief | null>(null);
+  const visitKey = `${props.environmentId}:${props.projectId}`;
+  const catchUpState = useSyncExternalStore(
+    (listener) => subscribeProjectHubCatchUp(visitKey, listener),
+    () => getProjectHubCatchUpState(visitKey),
+    () => getProjectHubCatchUpState(visitKey),
+  );
+  const catchUpBrief = catchUpState.brief;
   const acknowledgedVisitKeyRef = useRef<string | null>(null);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session against the server
+  const [autoFocusedBriefAt, setAutoFocusedBriefAt] = useState<string | null>(
+    () => catchUpState.autoFocusedGeneratedAt,
+  );
+  if (catchUpBrief !== null && autoFocusedBriefAt !== catchUpBrief.generatedAt) {
+    setAutoFocusedBriefAt(catchUpBrief.generatedAt);
+    if (props.deepLink?.tab === undefined) {
+      setViewState((prev) => selectHubTab(prev, "overview"));
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session into shared store so Strict Mode / deep-link changes never drop the brief
   useEffect(() => {
     if (!canAcknowledgeVisit || props.snapshot.config?.enabled !== true) return;
-    const visitKey = `${props.environmentId}:${props.projectId}`;
     if (acknowledgedVisitKeyRef.current === visitKey) return;
     acknowledgedVisitKeyRef.current = visitKey;
-    let cancelled = false;
-    void acknowledgeVisit({
-      environmentId: props.environmentId,
-      input: { projectId: props.projectId },
-    }).then((result) => {
-      if (cancelled) return;
-      if (result._tag === "Success" && result.value.brief !== null) {
-        setCatchUpBrief(result.value.brief);
-        if (props.deepLink?.tab === undefined) {
-          setViewState((prev) => selectHubTab(prev, "overview"));
+    void acknowledgeProjectHubVisit(visitKey, async () => {
+      const result = await acknowledgeVisit({
+        environmentId: props.environmentId,
+        input: { projectId: props.projectId },
+      });
+      if (result._tag !== "Success") {
+        if (acknowledgedVisitKeyRef.current === visitKey) {
+          acknowledgedVisitKeyRef.current = null;
         }
+        return { ok: false };
       }
+      return { ok: true, brief: result.value.brief };
     });
-    return () => {
-      cancelled = true;
-    };
   }, [
     acknowledgeVisit,
     canAcknowledgeVisit,
-    props.deepLink?.tab,
     props.environmentId,
     props.projectId,
     props.snapshot.config?.enabled,
+    visitKey,
   ]);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- marks the Catch-Up Brief as auto-focused in the shared client store so remounts do not hijack tab navigation
+  useEffect(() => {
+    if (catchUpBrief === null) return;
+    if (catchUpState.autoFocusedGeneratedAt === catchUpBrief.generatedAt) return;
+    markProjectHubCatchUpBriefAutoFocused(visitKey, catchUpBrief.generatedAt);
+  }, [catchUpBrief, catchUpState.autoFocusedGeneratedAt, visitKey]);
+
+  const handleDismissCatchUpBrief = () => {
+    dismissProjectHubCatchUpBrief(visitKey);
+    if (!canAcknowledgeVisit) return;
+    void acknowledgeVisit({
+      environmentId: props.environmentId,
+      input: { projectId: props.projectId, dismissBrief: true },
+    });
+  };
 
   const coordinatorThreadId = props.snapshot.config?.coordinatorThreadId ?? null;
   const activeThreadId = resolveActiveProjectHubThreadId(viewState, coordinatorThreadId);
@@ -431,7 +460,7 @@ export function ProjectHubWorkspace(props: {
           snapshot={props.snapshot}
           activeWorkerCount={props.activeWorkerCount}
           catchUpBrief={catchUpBrief}
-          onDismissCatchUpBrief={() => setCatchUpBrief(null)}
+          onDismissCatchUpBrief={handleDismissCatchUpBrief}
           onJumpToCoordinator={handleJumpToCoordinator}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}

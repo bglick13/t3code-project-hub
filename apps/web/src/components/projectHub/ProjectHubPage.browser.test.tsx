@@ -1,14 +1,16 @@
+import { resetProjectHubCatchUpStoreForTests } from "@t3tools/client-runtime/project-hub-catch-up";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   ProjectId,
   ProviderInstanceId,
+  type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ProjectHubSummary,
 } from "@t3tools/contracts";
 import { AsyncResult, Atom } from "effect/reactivity";
-import type { ReactNode } from "react";
+import { StrictMode, type ReactNode } from "react";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -24,8 +26,27 @@ const LOCAL_ENV_ID = EnvironmentId.make("env-local-mac");
 const REMOTE_ENV_ID = EnvironmentId.make("env-remote-devbox");
 const LOCAL_PROJECT_ID = ProjectId.make("proj-local-repo");
 const REMOTE_PROJECT_ID = ProjectId.make("proj-remote-repo");
+const ENV_ID = EnvironmentId.make("env-hub-page");
+const PROJECT_ID = ProjectId.make("proj-hub-page");
+
+interface Deferred<T> {
+  readonly promise: Promise<T>;
+  readonly resolve: (value: T) => void;
+}
+
+function createDeferred<T>(): Deferred<T> {
+  let resolve!: (value: T) => void;
+  const promise = new Promise<T>((res) => {
+    resolve = res;
+  });
+  return { promise, resolve };
+}
 
 const navigateSpy = vi.fn();
+const acknowledgeVisitSpy = vi.fn();
+let pendingAcknowledge: Deferred<{ readonly _tag: "Success"; readonly value: unknown }> | null =
+  null;
+
 let mockRouteParams = {
   environmentId: LOCAL_ENV_ID as string,
   projectId: LOCAL_PROJECT_ID as string,
@@ -47,6 +68,11 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
 
 vi.mock(import("../../hooks/useHandleNewThread"), () => ({
   useNewThreadHandler: () => vi.fn(),
+}));
+
+vi.mock(import("../../hooks/useSettings"), async (original) => ({
+  ...(await original()),
+  useEnvironmentSettings: (() => ({})) as never,
 }));
 
 vi.mock(import("../../hooks/useSidebarProjectGroups"), () => ({
@@ -79,6 +105,7 @@ vi.mock(import("../../state/environments"), async (original) => ({
     { environmentId: LOCAL_ENV_ID, label: "MacBook" },
     { environmentId: REMOTE_ENV_ID, label: "Devbox" },
   ],
+  useEnvironmentProviders: () => new Map(),
 }));
 
 vi.mock(import("../../state/query"), async (original) => ({
@@ -92,6 +119,8 @@ vi.mock(import("../../state/query"), async (original) => ({
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  const allowPermission = ReactivityAtom.make(true);
   return {
     ...actual,
     serverEnvironment: {
@@ -102,12 +131,42 @@ vi.mock(import("../../state/server"), async (original) => {
             summaries: mockSummariesByEnv.get(environmentId) ?? [],
           }),
         )) as never,
+      projectHubAcknowledgeVisit: {
+        ...actual.serverEnvironment.projectHubAcknowledgeVisit,
+        __mockKind: "acknowledgeVisit",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubUpdateConfig: {
+        ...actual.serverEnvironment.projectHubUpdateConfig,
+        __mockKind: "updateConfig",
+        permissionAtom: () => allowPermission,
+      } as never,
     },
   };
 });
 
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => async () => ({ _tag: "Success" as const, value: {} })) as never,
+  useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "acknowledgeVisit") {
+      acknowledgeVisitSpy(payload);
+      if (pendingAcknowledge !== null) {
+        return await pendingAcknowledge.promise;
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          wasSuppressed: false,
+          dndPaused: false,
+          pausedUntil: null,
+          lastUserVisitAt: "2026-11-28T15:00:00.000Z",
+          previousVisitAt: null,
+          brief: null,
+          config: null,
+        },
+      };
+    }
+    return { _tag: "Success" as const, value: {} };
+  }) as never,
 }));
 
 vi.mock(import("../ui/sidebar"), () => ({
@@ -115,14 +174,18 @@ vi.mock(import("../ui/sidebar"), () => ({
 }));
 
 vi.mock(import("./ProjectHubThreadsTab"), () => ({
-  ProjectHubThreadsTab: () => <div>Threads Tab Stub</div>,
+  ProjectHubThreadsTab: () => <div data-testid="threads-tab">Threads Tab Stub</div>,
+}));
+
+vi.mock(import("./ProjectHubBoardTab"), () => ({
+  ProjectHubBoardTab: () => <div data-testid="board-tab">Board Tab</div>,
 }));
 
 vi.mock(import("./ProjectHubEmbeddedThread"), () => ({
-  ProjectHubEmbeddedThread: () => <div>Embedded Thread Stub</div>,
+  ProjectHubEmbeddedThread: () => <div data-testid="embedded-thread">Embedded Thread Stub</div>,
 }));
 
-import { ProjectHubPage } from "./ProjectHubPage";
+import { ProjectHubPage, ProjectHubSplitWorkspace } from "./ProjectHubPage";
 
 function makeProject(overrides: Partial<Project>): Project {
   return {
@@ -201,6 +264,87 @@ function makeSnapshot(projectId: ProjectId, enabled: boolean): ProjectHubSnapsho
   };
 }
 
+function makeBrief(): ProjectHubCatchUpBrief {
+  return {
+    since: "2026-11-28T02:00:00.000Z",
+    generatedAt: "2026-11-28T14:00:00.000Z",
+    triggeredBy: "quiet_hours",
+    pausedUntil: "2099-11-28T18:00:00.000Z",
+    completedTasks: [
+      {
+        id: "task-1",
+        seq: 7,
+        title: "Preserve catch-up brief across StrictMode",
+        status: "completed",
+        resultSummary: "Verified on narrow viewport",
+        linkedPrUrl: null,
+        updatedAt: "2026-11-28T13:00:00.000Z",
+      },
+    ],
+    completedTasksTotal: 1,
+    blockedOrFailedTasks: [],
+    blockedOrFailedTasksTotal: 0,
+    unreadOutbox: [],
+    unreadOutboxTotal: 0,
+    recentDecisionsAndReviews: [],
+    recentDecisionsAndReviewsTotal: 0,
+    mergedPullRequests: [],
+    mergedPullRequestsTotal: 0,
+  };
+}
+
+function makeCatchUpSnapshot(): ProjectHubSnapshot {
+  const now = "2026-11-28T14:00:00.000Z";
+  return {
+    projectId: PROJECT_ID,
+    config: {
+      projectId: PROJECT_ID,
+      enabled: true,
+      goal: "Ship reliable catch-up brief",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        quietHours: { enabled: true, startHour: 22, endHour: 7, timezone: "UTC" },
+        dndPausedUntil: "2099-11-28T18:00:00.000Z",
+      },
+      dreamConfig: {
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      },
+      rotationConfig: {
+        enabled: true,
+        maxTurnsBeforeRotate: 40,
+        maxHoursBeforeRotate: 24,
+        lastRotatedAt: null,
+        rotationCount: 0,
+      },
+      allowCrossProjectMessages: true,
+      inboxCoalesceMs: 5_000,
+      createdAt: now,
+      updatedAt: now,
+    },
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
+    recentDreamRuns: [],
+    circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+    serverTimeZone: "UTC",
+    revision: 1,
+  };
+}
+
 function makeSummary(projectId: ProjectId, enabled: boolean): ProjectHubSummary {
   return {
     projectId,
@@ -217,7 +361,19 @@ function makeSummary(projectId: ProjectId, enabled: boolean): ProjectHubSummary 
   };
 }
 
+function resetCatchUpTestState() {
+  resetProjectHubCatchUpStoreForTests();
+  acknowledgeVisitSpy.mockClear();
+  pendingAcknowledge = null;
+  mockServerConfigs = new Map([
+    [ENV_ID, { environment: { capabilities: { projectHubFederation: true } } }],
+  ]);
+}
+
 function setupMultiEnvFixtures() {
+  resetProjectHubCatchUpStoreForTests();
+  acknowledgeVisitSpy.mockClear();
+  pendingAcknowledge = null;
   const localProject = makeProject({
     id: LOCAL_PROJECT_ID,
     environmentId: LOCAL_ENV_ID,
@@ -335,4 +491,125 @@ it("keeps the environment switcher visible on narrow screens when starting on th
     },
     search: { tab: "board" },
   });
+});
+
+it("preserves in-flight Catch-Up Brief under StrictMode double-mount and switches narrow layout to Workspace Overview", async () => {
+  resetCatchUpTestState();
+  await page.viewport(390, 844);
+  pendingAcknowledge = createDeferred();
+  const brief = makeBrief();
+
+  await using _screen = await render(
+    <StrictMode>
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubSplitWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          projectName="T3 Code"
+          workspaceRoot="/tmp/t3code"
+          snapshot={makeCatchUpSnapshot()}
+          navigationKey="nav-1"
+          focusRequest={null}
+          environmentOptions={[]}
+          onSelectEnvironment={() => {}}
+        />
+      </div>
+    </StrictMode>,
+  );
+
+  // StrictMode double-mount must fire only one visit acknowledgement RPC.
+  expect(acknowledgeVisitSpy).toHaveBeenCalledTimes(1);
+
+  // Resolve the in-flight RPC AFTER StrictMode cleanup + remount.
+  pendingAcknowledge.resolve({
+    _tag: "Success",
+    value: {
+      wasSuppressed: true,
+      dndPaused: true,
+      pausedUntil: brief.pausedUntil,
+      lastUserVisitAt: brief.generatedAt,
+      previousVisitAt: brief.since,
+      brief,
+      config: null,
+    },
+  });
+
+  // Narrow viewport switches from Coordinator pane to Workspace/Overview pane so brief is visible.
+  await expect.element(page.getByText("Catch-Up Brief")).toBeVisible();
+  await expect
+    .element(page.getByText("#7 Preserve catch-up brief across StrictMode"))
+    .toBeVisible();
+});
+
+it("preserves Catch-Up Brief when requestedTab changes while acknowledgeVisit is still pending", async () => {
+  resetCatchUpTestState();
+  await page.viewport(1280, 900);
+  pendingAcknowledge = createDeferred();
+  const brief = makeBrief();
+  const snapshot = makeCatchUpSnapshot();
+
+  await using screen = await render(
+    <StrictMode>
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubSplitWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          projectName="T3 Code"
+          workspaceRoot="/tmp/t3code"
+          snapshot={snapshot}
+          requestedTab={undefined}
+          navigationKey="nav-1"
+          focusRequest={null}
+          environmentOptions={[]}
+          onSelectEnvironment={() => {}}
+        />
+      </div>
+    </StrictMode>,
+  );
+
+  expect(acknowledgeVisitSpy).toHaveBeenCalledTimes(1);
+
+  // Change requestedTab while RPC is still pending.
+  await screen.rerender(
+    <StrictMode>
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubSplitWorkspace
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          projectName="T3 Code"
+          workspaceRoot="/tmp/t3code"
+          snapshot={snapshot}
+          requestedTab="board"
+          navigationKey="nav-2"
+          focusRequest={null}
+          environmentOptions={[]}
+          onSelectEnvironment={() => {}}
+        />
+      </div>
+    </StrictMode>,
+  );
+
+  // Resolve the original in-flight RPC after the tab change.
+  pendingAcknowledge.resolve({
+    _tag: "Success",
+    value: {
+      wasSuppressed: true,
+      dndPaused: true,
+      pausedUntil: brief.pausedUntil,
+      lastUserVisitAt: brief.generatedAt,
+      previousVisitAt: brief.since,
+      brief,
+      config: null,
+    },
+  });
+
+  // Stays on Board tab (does not yank away), shows Brief badge on Overview, and preserves brief!
+  await expect.element(page.getByTestId("board-tab")).toBeVisible();
+  await expect.element(page.getByText("Brief")).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: /Overview/i }));
+  await expect.element(page.getByText("Catch-Up Brief")).toBeVisible();
+  await expect
+    .element(page.getByText("#7 Preserve catch-up brief across StrictMode"))
+    .toBeVisible();
 });

@@ -6053,5 +6053,28 @@
       "k": "_gt_value_1",
       "v": "v"
     }
-  ]
+  ],
+  "a5d807d7664c08f7": "Ruhezeiten: Ein",
+  "b584bd0414a04b30": "Ruhezeiten: Aus",
+  "1cedf4cc09b08c66": "Ruhezeiten bearbeiten",
+  "e492ba2fea36f0f0": "Startstunde der Ruhezeiten verringern",
+  "5c8e545306c38351": "Startstunde der Ruhezeiten erhöhen",
+  "59202794c0fb6f12": "Endstunde der Ruhezeiten verringern",
+  "7a92cb7c62dba011": "Endstunde der Ruhezeiten erhöhen",
+  "348972709994bfe2": "Zeitzone der Ruhezeiten",
+  "62c676b3a4b86932": "Lokal (Server)",
+  "da3f763cc31a47d4": [
+    "Gemergte PRs (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "8d00f45ebc1baaff": "Startstunde",
+  "443619189dc444e2": "Endstunde",
+  "36c41d0d11bf948e": "Zeitzone (optional)",
+  "41dfb2b206ae1806": "Start- und Endstunde müssen unterschiedlich sein.",
+  "5790f6be26474bf2": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC)."
 }
