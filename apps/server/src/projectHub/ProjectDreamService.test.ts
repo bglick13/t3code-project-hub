@@ -7467,7 +7467,7 @@ it.effect(
             ProjectDreamService.redactSecretsFromErrorText(
               '{"detail": "Authorization: Digest username=\\"a]lice\\", response=\\"json_secret_12\\"", "status": 401}',
             ),
-          ).toBe('{"detail": "Authorization: [REDACTED]", "status": 401}');
+          ).toBe('{"detail": "Authorization: [REDACTED]');
 
           // Historical SQLite rows (both raw multi-value JSON/headers and escaped nested JSON)
           // must also be structurally redacted on read via listRuns.
@@ -7544,6 +7544,106 @@ it.effect(
           expect(hist2?.errorMessage).toContain('\\"set-cookie\\": \\"[REDACTED]\\"');
           expect(hist2?.errorMessage).toContain('\\"credential\\": \\"[REDACTED]\\"');
           expect(hist2?.errorMessage).toContain('"status": 401');
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306 R5 (#2): Authorization redaction fails closed on JSON-escaped and backslash-terminated quotes on both write and historical read",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-auth-fail-closed-",
+        });
+        const selection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.3-codex",
+        };
+        const repros = [
+          JSON.stringify({
+            detail: String.raw`Authorization: Digest username="a\"]b", response="SYNTH_DIGEST_TAIL"`,
+            status: 401,
+          }),
+          "HTTP 401 source=" +
+            JSON.stringify("C:\\") +
+            ' Authorization: Digest username="alice", response="SYNTH_NEW_TAIL"',
+          JSON.stringify({ log: 'x\nAuthorization: Digest response="SYNTH_ESCAPED_NEWLINE"' }),
+        ];
+        const expectNoSynth = (text: string | null | undefined) => {
+          expect(text).toContain("Authorization: [REDACTED]");
+          expect(text).not.toContain("SYNTH_");
+          const twice = ProjectDreamService.redactSecretsFromErrorText(text!);
+          expect(twice).not.toContain("SYNTH_");
+          expect(twice).toBe(text);
+        };
+
+        for (const repro of repros) {
+          const once = ProjectDreamService.redactSecretsFromErrorText(repro);
+          expectNoSynth(once);
+        }
+
+        let detail = repros[0]!;
+        const mockFailure = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: (() =>
+            Effect.fail(
+              new TextGenerationError({ operation: "generatePrContent", detail }),
+            )) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockFailure),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const projectId = ProjectId.make("proj-dream-auth-fail-closed");
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: selection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          for (const repro of repros) {
+            detail = repro;
+            const failedRun = yield* hub.triggerDream({ projectId });
+            expect(failedRun.status).toBe("failed");
+            expectNoSynth(failedRun.errorMessage);
+          }
+
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message, started_at, completed_at, reverted_at
+            ) VALUES
+              ('dream-legacy-auth-r5-1', ${projectId}, 'manual', 'failed', NULL, '', '[]', '[]',
+                ${repros[0]!}, '2026-11-28T02:00:00.000Z', '2026-11-28T02:00:01.000Z', NULL),
+              ('dream-legacy-auth-r5-2', ${projectId}, 'manual', 'failed', NULL, '', '[]', '[]',
+                ${repros[1]!}, '2026-11-28T02:05:00.000Z', '2026-11-28T02:05:01.000Z', NULL),
+              ('dream-legacy-auth-r5-3', ${projectId}, 'manual', 'failed', NULL, '', '[]', '[]',
+                ${repros[2]!}, '2026-11-28T02:10:00.000Z', '2026-11-28T02:10:01.000Z', NULL)
+          `;
+          const listed = yield* dreams.listRuns(projectId, 10);
+          for (const id of [
+            "dream-legacy-auth-r5-1",
+            "dream-legacy-auth-r5-2",
+            "dream-legacy-auth-r5-3",
+          ]) {
+            const run = listed.find((candidate) => candidate.id === id);
+            expect(run).toBeDefined();
+            expectNoSynth(run?.errorMessage);
+          }
         }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
