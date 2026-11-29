@@ -670,6 +670,10 @@
     "./pull-request-references": {
       "types": "./src/pullRequestReferences.ts",
       "default": "./src/pullRequestReferences.ts"
+    },
+    "./project-hub-board-search": {
+      "types": "./src/projectHubBoardSearch.ts",
+      "default": "./src/projectHubBoardSearch.ts"
     }
   },
   "scripts": {

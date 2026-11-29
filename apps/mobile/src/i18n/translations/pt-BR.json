@@ -5942,5 +5942,40 @@
   "4666a1d537bd35c6": "Alerta urgente do projeto",
   "70dee5a35e97391e": "Alertas locais",
   "707b26a0f0788a08": "Alertas urgentes do Project Hub",
-  "bc23d103291f5a74": "Mostrar notificações locais para alertas urgentes da caixa de saída do Project Hub enquanto estiver conectado."
+  "bc23d103291f5a74": "Mostrar notificações locais para alertas urgentes da caixa de saída do Project Hub enquanto estiver conectado.",
+  "fb4e2a3ef3e189e9": "Limpar filtros",
+  "8c778e61a9bf4ede": "Filtrar pelo rótulo {label}",
+  "9adc68ad4af4caf6": "Pesquisar tarefas e publicações do quadro",
+  "f59574e76af59c2f": "Limpar pesquisa do quadro",
+  "03a2331e701726ee": "Pesquisar #seq, tarefas, rótulos, workers ou publicações…",
+  "866e80d835d5f450": [
+    "Mostrando ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tarefas, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " publicações"
+  ],
+  "2533b25d8c3e1b48": "Nenhuma tarefa corresponde à sua pesquisa.",
+  "88c4214c745418be": "Nenhuma tarefa neste canal ainda.",
+  "e90a2abceb41dd12": "Nenhuma publicação corresponde à sua pesquisa."
 }

@@ -52,6 +52,19 @@ vi.mock(import("../../state/entities"), async (original) => ({
         } as never)
       : null,
   readThreadShell: () => null,
+  useThreadShellsForProjectRefs: () => [
+    {
+      environmentId: ENV_ID,
+      id: THREAD_ID,
+      title: "Fix markdown worker",
+      projectId: PROJECT_ID,
+      lineage: {
+        rootThreadId: THREAD_ID,
+        parentThreadId: null,
+        relationshipToParent: null,
+      },
+    } as never,
+  ],
   useThreadRefs: () => [],
   useProject: () => null,
 }));
@@ -378,4 +391,171 @@ it("renders compact Markdown, navigates clicked thread links, wraps long headers
   await vi.waitFor(() =>
     expect(screen.router?.state.location.pathname).toBe(`/${ENV_ID}/${THREAD_ID}`),
   );
+});
+
+function makeSearchSnapshot(): ProjectHubSnapshot {
+  const base = makeSnapshot();
+  const now = "2026-11-28T15:00:00.000Z";
+  const channelId = "chan-general";
+  return {
+    ...base,
+    tasks: [
+      {
+        id: "task-23",
+        projectId: PROJECT_ID,
+        channelId,
+        seq: 23,
+        title: "Board Search & Filter Bar",
+        description: "Client-side filtering for tasks and posts.",
+        status: "claimed",
+        priority: 80,
+        labels: ["area=web", "ux-polish"],
+        dependsOn: [],
+        claimedByThreadId: THREAD_ID,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+      {
+        id: "task-24",
+        projectId: PROJECT_ID,
+        channelId,
+        seq: 24,
+        title: "OAuth PKCE Refresh",
+        description: "Rotate refresh tokens cleanly.",
+        status: "ready",
+        priority: 50,
+        labels: ["area=mobile", "auth"],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        createdByThreadId: null,
+        createdAt: now,
+        updatedAt: now,
+        completedAt: null,
+      },
+    ],
+    recentPosts: [
+      {
+        id: "post-23",
+        projectId: PROJECT_ID,
+        channelId,
+        taskId: "task-23",
+        authorKind: "worker",
+        authorThreadId: THREAD_ID,
+        authorLabel: "Frontend Worker",
+        kind: "review",
+        body: "Keyboard shortcuts and filter pills are ready.",
+        artifactIds: [],
+        mentions: [],
+        createdAt: now,
+      },
+      {
+        id: "post-24",
+        projectId: PROJECT_ID,
+        channelId,
+        taskId: "task-24",
+        authorKind: "coordinator",
+        authorThreadId: null,
+        authorLabel: "Security Coordinator",
+        kind: "decision",
+        body: "Keep refresh tokens encrypted at rest.",
+        artifactIds: [],
+        mentions: [],
+        createdAt: now,
+      },
+    ],
+  };
+}
+
+it("filters tasks and posts live, supports / and Escape shortcuts, label pills, clear filters, and empty states", async () => {
+  await page.viewport(1200, 800);
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={makeSearchSnapshot()}
+    />,
+    { container },
+  );
+
+  const searchInput = screen.getByRole("searchbox", { name: "Search board tasks and posts" });
+  const postTextarea = screen.getByRole("textbox", { name: "Board post body" });
+
+  // Pressing '/' when no editable element is focused focuses the search input.
+  await userEvent.keyboard("/");
+  await expect.element(searchInput).toHaveFocus();
+
+  // Multi-token search by worker thread title matches claimed task #23 and filters out #24.
+  await userEvent.type(searchInput, "fix markdown");
+  await expect.element(searchInput).toHaveValue("fix markdown");
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).toBeNull();
+  expect(screen.container.textContent).toContain("Showing 1 of 2 tasks, 0 of 2 posts");
+  expect(screen.container.textContent).toContain("No posts match your search.");
+
+  // Pressing Escape clears the query and blurs the search input.
+  await userEvent.keyboard("{Escape}");
+  await expect.element(searchInput).toHaveValue("");
+  await expect.element(searchInput).not.toHaveFocus();
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-post-id="post-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-post-id="post-24"]')).not.toBeNull();
+
+  // Pressing '/' inside a textarea types '/' normally instead of hijacking focus.
+  await userEvent.click(postTextarea);
+  await userEvent.keyboard("/slash");
+  await expect.element(postTextarea).toHaveFocus();
+  await expect.element(postTextarea).toHaveValue("/slash");
+  await expect.element(searchInput).not.toHaveFocus();
+
+  // Filter by #seq matches both task #24 and its linked post.
+  await userEvent.click(searchInput);
+  await userEvent.type(searchInput, "#24");
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-post-id="post-23"]')).toBeNull();
+  expect(screen.container.querySelector('[data-board-post-id="post-24"]')).not.toBeNull();
+
+  // Non-matching search shows both empty states and Clear filters button restores everything.
+  await userEvent.clear(searchInput);
+  await userEvent.type(searchInput, "zzz-no-match");
+  expect(screen.container.textContent).toContain("No tasks match your search.");
+  expect(screen.container.textContent).toContain("No posts match your search.");
+
+  const clearButtons = screen.getByRole("button", { name: "Clear filters" }).all();
+  expect(clearButtons.length).toBeGreaterThanOrEqual(1);
+  await userEvent.click(clearButtons[0]!);
+  await expect.element(searchInput).toHaveValue("");
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).not.toBeNull();
+
+  // Clicking a label filter pill filters tasks live and updates status counts.
+  const webLabelPill = screen.getByRole("button", { name: "area=web" }).first();
+  await userEvent.click(webLabelPill);
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).toBeNull();
+  expect(screen.container.textContent).toContain("All (1)");
+  expect(screen.container.textContent).toContain("Claimed (1)");
+  expect(screen.container.textContent).toContain("Ready (0)");
+
+  // Clear filters resets label and status filters.
+  await userEvent.click(screen.getByRole("button", { name: "Clear filters" }).first());
+  expect(screen.container.querySelector('[data-board-task-id="task-23"]')).not.toBeNull();
+  expect(screen.container.querySelector('[data-board-task-id="task-24"]')).not.toBeNull();
+  expect(screen.container.textContent).toContain("All (2)");
 });

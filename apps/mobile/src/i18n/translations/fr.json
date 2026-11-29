@@ -5942,5 +5942,40 @@
   "4666a1d537bd35c6": "Alerte urgente du projet",
   "70dee5a35e97391e": "Alertes locales",
   "707b26a0f0788a08": "Alertes urgentes de Project Hub",
-  "bc23d103291f5a74": "Afficher des notifications locales pour les alertes urgentes de la boîte d'envoi de Project Hub lorsque vous êtes connecté."
+  "bc23d103291f5a74": "Afficher des notifications locales pour les alertes urgentes de la boîte d'envoi de Project Hub lorsque vous êtes connecté.",
+  "fb4e2a3ef3e189e9": "Effacer les filtres",
+  "8c778e61a9bf4ede": "Filtrer par libellé {label}",
+  "9adc68ad4af4caf6": "Rechercher dans les tâches et messages du tableau",
+  "f59574e76af59c2f": "Effacer la recherche du tableau",
+  "03a2331e701726ee": "Rechercher #n°, tâches, libellés, workers ou messages…",
+  "866e80d835d5f450": [
+    "Affichage de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tâches, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " messages"
+  ],
+  "2533b25d8c3e1b48": "Aucune tâche ne correspond à votre recherche.",
+  "88c4214c745418be": "Aucune tâche dans ce canal pour le moment.",
+  "e90a2abceb41dd12": "Aucun message ne correspond à votre recherche."
 }

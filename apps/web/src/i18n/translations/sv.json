@@ -3237,7 +3237,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "på datorn som öppnade den här sidan"]
+      "c": [
+        " ",
+        "på datorn som öppnade den här sidan"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3249,7 +3252,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· den som kör den får den här åtkomsten"]
+      "c": [
+        " ",
+        "· den som kör den får den här åtkomsten"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -13731,5 +13737,39 @@
   "a135af0f1efda8de": "Projektöverskridande",
   "77173c8dde70b639": "Byt Project Hub-miljö ({environment})",
   "49da2792f2b53c7f": "Aktiverad",
-  "9d4a7760af6b1cc1": "Inte aktiverad"
+  "9d4a7760af6b1cc1": "Inte aktiverad",
+  "dcbdb972099f678e": "Sök #nr, uppgifter, etiketter, workers eller inlägg...",
+  "9adc68ad4af4caf6": "Sök i tavlans uppgifter och inlägg",
+  "866e80d835d5f450": [
+    "Visar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " uppgifter, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " inlägg"
+  ],
+  "3fe9728594a7340c": "Rensa filter",
+  "2b65ada8e4a977c9": "Etiketter:",
+  "2533b25d8c3e1b48": "Inga uppgifter matchar din sökning.",
+  "32dd81e11594cb17": "Inga uppgifter ännu.",
+  "e90a2abceb41dd12": "Inga inlägg matchar din sökning."
 }

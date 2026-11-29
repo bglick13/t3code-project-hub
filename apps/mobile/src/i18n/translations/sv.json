@@ -5948,5 +5948,40 @@
   "4666a1d537bd35c6": "Brådskande projektvarning",
   "70dee5a35e97391e": "Lokala aviseringar",
   "707b26a0f0788a08": "Brådskande aviseringar från Project Hub",
-  "bc23d103291f5a74": "Visa lokala aviseringar för brådskande utkorgsvarningar från Project Hub när du är ansluten."
+  "bc23d103291f5a74": "Visa lokala aviseringar för brådskande utkorgsvarningar från Project Hub när du är ansluten.",
+  "fb4e2a3ef3e189e9": "Rensa filter",
+  "8c778e61a9bf4ede": "Filtrera efter etiketten {label}",
+  "9adc68ad4af4caf6": "Sök i tavlans uppgifter och inlägg",
+  "f59574e76af59c2f": "Rensa tavelsökning",
+  "03a2331e701726ee": "Sök #nr, uppgifter, etiketter, workers eller inlägg…",
+  "866e80d835d5f450": [
+    "Visar ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " uppgifter, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " av ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " inlägg"
+  ],
+  "2533b25d8c3e1b48": "Inga uppgifter matchar din sökning.",
+  "88c4214c745418be": "Inga uppgifter i den här kanalen ännu.",
+  "e90a2abceb41dd12": "Inga inlägg matchar din sökning."
 }

@@ -3238,7 +3238,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "auf dem Computer, der diese Seite geöffnet hat"]
+      "c": [
+        " ",
+        "auf dem Computer, der diese Seite geöffnet hat"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3250,7 +3253,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· wer es ausführt, erhält diesen Zugriff"]
+      "c": [
+        " ",
+        "· wer es ausführt, erhält diesen Zugriff"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Genehmige nur eine Anmeldung, die du gerade selbst gestartet hast.",
@@ -13724,5 +13730,38 @@
   "a135af0f1efda8de": "Projektübergreifend",
   "77173c8dde70b639": "Project Hub-Umgebung wechseln ({environment})",
   "49da2792f2b53c7f": "Aktiviert",
-  "9d4a7760af6b1cc1": "Nicht aktiviert"
+  "9d4a7760af6b1cc1": "Nicht aktiviert",
+  "dcbdb972099f678e": "Nach #Nr., Aufgaben, Labels, Workern oder Beiträgen suchen...",
+  "9adc68ad4af4caf6": "Board-Aufgaben und -Beiträge durchsuchen",
+  "866e80d835d5f450": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Aufgaben, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " Beiträgen angezeigt"
+  ],
+  "3fe9728594a7340c": "Filter zurücksetzen",
+  "2b65ada8e4a977c9": "Labels:",
+  "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
+  "32dd81e11594cb17": "Noch keine Aufgaben.",
+  "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche."
 }
