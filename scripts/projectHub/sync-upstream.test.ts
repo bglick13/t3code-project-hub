@@ -1589,4 +1589,121 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.equal(cleanPreflight.ok, true);
       }),
   );
+
+  it.effect(
+    "emits machine-readable JSON for --dry-run --json on clean and conflicting rebases without mutating the live checkout",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-json-" });
+        const originBare = path.join(sandbox, "origin.git");
+        const repoDir = path.join(sandbox, "repo");
+
+        assert.equal(parseSyncUpstreamArgs(["--json"]).kind, "error");
+        const dryJson = parseSyncUpstreamArgs(["--dry-run", "--json"]);
+        assert.equal(dryJson.kind, "options");
+        if (dryJson.kind === "options") {
+          assert.equal(dryJson.options.dryRun, true);
+          assert.equal(dryJson.options.json, true);
+        }
+
+        yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", originBare]);
+        yield* runGitCapture(sandbox, ["init", "-b", "main", repoDir]);
+
+        const git = (args: ReadonlyArray<string>, cwd = repoDir) =>
+          runGitCapture(cwd, args).pipe(
+            Effect.tap((result) =>
+              Effect.sync(() => {
+                assert.equal(result.exitCode, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+              }),
+            ),
+          );
+
+        yield* git(["config", "user.name", "Test User"]);
+        yield* git(["config", "user.email", "test@example.com"]);
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "base\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "base"]);
+        yield* git(["remote", "add", "origin", originBare]);
+        yield* git(["push", "origin", "main"]);
+        yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
+
+        // Fork branch adds a disjoint file -> clean dry-run rebase.
+        yield* git(["checkout", "-b", "feat/project-hub"]);
+        yield* fs.writeFileString(path.join(repoDir, "hub-only.txt"), "hub\n");
+        yield* git(["add", "hub-only.txt"]);
+        yield* git(["commit", "-m", "feat: hub only"]);
+        const headBeforeClean = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+
+        const scriptPath = path.resolve("scripts/projectHub/sync-upstream.ts");
+        const cleanRun = yield* runCommandCapture({
+          command: process.execPath,
+          args: [scriptPath, "--dry-run", "--json", "--no-fetch", "--repo-root", repoDir],
+          cwd: repoDir,
+        });
+        assert.equal(cleanRun.exitCode, 0, `clean dry-run failed: ${cleanRun.stderr}`);
+        const cleanJson = JSON.parse(cleanRun.stdout.trim()) as {
+          readonly ok: boolean;
+          readonly branch: string;
+          readonly upstream: string;
+          readonly behind: number;
+          readonly ahead: number;
+          readonly conflicts: ReadonlyArray<string>;
+          readonly branchHeadSha: string | null;
+          readonly upstreamHeadSha: string | null;
+        };
+        assert.equal(cleanJson.ok, true);
+        assert.equal(cleanJson.branch, "feat/project-hub");
+        assert.equal(cleanJson.upstream, "origin/main");
+        assert.equal(cleanJson.behind, 0);
+        assert.equal(cleanJson.ahead, 1);
+        assert.deepStrictEqual(cleanJson.conflicts, []);
+        assert.isNotNull(cleanJson.branchHeadSha);
+        assert.isNotNull(cleanJson.upstreamHeadSha);
+        assert.equal((yield* git(["rev-parse", "HEAD"])).stdout.trim(), headBeforeClean);
+
+        // Introduce a real conflict on shared.txt between origin/main and feat/project-hub.
+        yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "hub edit\n");
+        yield* git(["add", "shared.txt"]);
+        yield* git(["commit", "-m", "feat: hub shared edit"]);
+        const headBeforeConflict = (yield* git(["rev-parse", "HEAD"])).stdout.trim();
+
+        const upstreamClone = path.join(sandbox, "upstream-clone");
+        yield* git(["clone", originBare, upstreamClone], sandbox);
+        yield* git(["config", "user.name", "Upstream User"], upstreamClone);
+        yield* git(["config", "user.email", "upstream@example.com"], upstreamClone);
+        yield* fs.writeFileString(path.join(upstreamClone, "shared.txt"), "upstream edit\n");
+        yield* git(["add", "shared.txt"], upstreamClone);
+        yield* git(["commit", "-m", "fix: upstream shared edit"], upstreamClone);
+        yield* git(["push", "origin", "main"], upstreamClone);
+        yield* git(["fetch", "origin"]);
+
+        const conflictRun = yield* runCommandCapture({
+          command: process.execPath,
+          args: [scriptPath, "--dry-run", "--json", "--no-fetch", "--repo-root", repoDir],
+          cwd: repoDir,
+        });
+        assert.equal(conflictRun.exitCode, 1);
+        const conflictJson = JSON.parse(conflictRun.stdout.trim()) as {
+          readonly ok: boolean;
+          readonly behind: number;
+          readonly ahead: number;
+          readonly conflicts: ReadonlyArray<string>;
+          readonly conflictingCommit: string | null;
+          readonly upstreamCommits: ReadonlyArray<string>;
+        };
+        assert.equal(conflictJson.ok, false);
+        assert.equal(conflictJson.behind, 1);
+        assert.equal(conflictJson.ahead, 2);
+        assert.deepStrictEqual(conflictJson.conflicts, ["shared.txt"]);
+        assert.isNotNull(conflictJson.conflictingCommit);
+        assert.isTrue(
+          conflictJson.upstreamCommits.some((line) => line.includes("upstream shared edit")),
+        );
+        // Live checkout HEAD and status remain completely untouched.
+        assert.equal((yield* git(["rev-parse", "HEAD"])).stdout.trim(), headBeforeConflict);
+        assert.equal((yield* git(["status", "--porcelain"])).stdout.trim(), "");
+      }),
+  );
 });
