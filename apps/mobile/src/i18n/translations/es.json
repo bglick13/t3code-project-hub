@@ -6082,5 +6082,49 @@
   "ccab0165663bc6dc": "Resolver",
   "16c7399e366bb4fa": "Responder",
   "1a2cc39f39e5dd32": "No hay comentarios en línea abiertos en este artefacto.",
-  "453894637a81520e": "Resuelto"
+  "453894637a81520e": "Resuelto",
+  "c577bbb6e403b134": "Ver código HTML",
+  "cd325a4cdea37360": "Fuentes JSON vinculadas ({count})",
+  "eae03025e84ec90e": "Abrir conjunto JSON {title}",
+  "e15f3d4f0f6f9e5a": "Conjuntos declarados faltantes: {slugs}",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Los paneles HTML interactivos se ejecutan en el Artifact Studio aislado de web y escritorio. A continuación se resumen las métricas del tablero y los conjuntos JSON vinculados.",
+  "8b0927b44705ca3c": "Estado del tablero en vivo",
+  "4574c2d30e2b56cb": "Aún no hay artefactos JSON vinculados.",
+  "9999978a3f29b45c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " en total · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ",
+    "completadas · ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " activas ·",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " listas · ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " ",
+    "bloqueadas"
+  ]
 }

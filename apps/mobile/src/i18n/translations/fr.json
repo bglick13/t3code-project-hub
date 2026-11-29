@@ -6082,5 +6082,49 @@
   "ccab0165663bc6dc": "Résoudre",
   "16c7399e366bb4fa": "Répondre",
   "1a2cc39f39e5dd32": "Aucun commentaire en ligne ouvert sur cet artefact.",
-  "453894637a81520e": "Résolu"
+  "453894637a81520e": "Résolu",
+  "c577bbb6e403b134": "Voir le code HTML",
+  "cd325a4cdea37360": "Sources JSON liées ({count})",
+  "eae03025e84ec90e": "Ouvrir le jeu de données JSON {title}",
+  "e15f3d4f0f6f9e5a": "Jeux de données déclarés manquants : {slugs}",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Les tableaux de bord HTML interactifs s'exécutent dans l'Artifact Studio isolé sur le web et le bureau. Les indicateurs du tableau et les jeux de données JSON liés sont résumés ci-dessous.",
+  "8b0927b44705ca3c": "État du tableau en direct",
+  "4574c2d30e2b56cb": "Aucun artefact JSON lié pour l'instant.",
+  "9999978a3f29b45c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " au total · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ",
+    "terminées · ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " actives ·",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " prêtes · ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " ",
+    "bloquées"
+  ]
 }

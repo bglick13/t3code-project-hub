@@ -14068,5 +14068,64 @@
   "d665131e5c883824": "La mémoire a été modifiée simultanément pendant la consolidation. Relancez Consolider maintenant pour appliquer sur la dernière révision.",
   "25a16ffb550b215f": "Dream a proposé un chemin mémoire invalide et a annulé les modifications en toute sécurité.",
   "282ebdb8e818cc19": "L’exécution a été interrompue avant la fin et les écritures partielles ont été annulées. Lancez Consolider maintenant pour réessayer.",
-  "f1252195d7092e7f": "La consolidation a échoué avant l’enregistrement. Inspectez les détails de l’erreur ou passez en mode déterministe."
+  "f1252195d7092e7f": "La consolidation a échoué avant l’enregistrement. Inspectez les détails de l’erreur ou passez en mode déterministe.",
+  "3bae03ae47213925": "Impossible d'ouvrir un fil en dehors de ce projet",
+  "e48d573abd588b06": "Vous n'avez pas l'autorisation de créer des tâches sur le tableau",
+  "1cb135ab45958292": "Tâche #{seq} créée : {title}",
+  "ef6d0d2d9665f1c8": "{count, plural, one {{count} source JSON} other {{count} sources JSON}} · {tasks} tâches",
+  "9ecec2571f71906d": "Manquant : {slugs}",
+  "9458dab870e60e36": "{count, plural, one {{count} avertissement de jeu de données} other {{count} avertissements de jeux de données}}",
+  "c61b2a832ed4cc78": "Actualiser les données du tableau de bord",
+  "033f47552810b18b": "Priorité {priority}",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "c3c150be176aa9a8": [
+    "Tableau en direct (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " tâches)"
+  ],
+  "06d0a9ac0d36003b": "Actualisation...",
+  "03c5b06df6960e79": "Actualiser les données",
+  "68ecf1c0cddc04d9": "Créer une tâche sur le tableau depuis le tableau de bord ?",
+  "4ba893f5b4c2db8f": [
+    "L'artefact interactif ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " a demandé la création d'une nouvelle tâche sur ce tableau Project Hub. Vérifiez les détails ci-dessous avant de confirmer."
+  ],
+  "af68a75e4c3bf703": "Échec de l'initialisation du jeu de données d'exemple",
+  "a70f936db73ec16e": "{title} créé avec un jeu de données d'exemple",
+  "b35de1927d39beeb": "{title} créé",
+  "10edd7832c3a0adf": "Échec de la création du tableau de bord",
+  "55c41d773cf2bddc": "Créer le jeu de données JSON d'exemple s'il est absent",
+  "cd086d9d785a300e": "Modèles Studio",
+  "37e595b9273936d3": "Modèles Artifact Studio",
+  "d1cb790d04cae1c6": "Publiez un tableau de bord HTML isolé connecté en direct aux tâches du tableau et aux artefacts JSON versionnés de ce Project Hub.",
+  "4d97a29b44b12c4e": "Créer le jeu de données JSON d'exemple associé s'il n'existe pas encore",
+  "59e80e9164dbaea1": "Nouvelle version",
+  "b1fd0df3ff2e7dca": "Utiliser le modèle",
+  "a6bebd1a466197f0": "existant",
+  "a1abb8049934d6ad": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " d'exemple"
+  ],
+  "baf877e87cbb22ca": "Suivi d'expériences et d'ablations ML",
+  "ee1cec63d22aea4c": "Comparez les gains par rapport à la référence, les tâches GPU du cluster, l'avancement et les délais estimés avec accès direct aux fils.",
+  "41a235fe97eee0bd": "ML & Évals",
+  "977cafb6a50f3681": "Tableau de bord de préparation de version et tests",
+  "79c60a128bb8c597": "Suivez l'avancement des jalons du tableau, les listes de vérification, les blocages actifs et la création confirmée de tâches de suivi.",
+  "28dc6c374e072782": "Version",
+  "054bd62f4d3b33c5": "Explorateur d'architecture et DAG des tâches",
+  "32ac1f9171d4010a": "Explorez les tâches du tableau groupées en vagues de dépendances topologiques avec inspection amont/aval et liens vers les workers.",
+  "bae8862cc18de109": "DAG du tableau"
 }

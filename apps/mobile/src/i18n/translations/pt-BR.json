@@ -6082,5 +6082,49 @@
   "ccab0165663bc6dc": "Resolver",
   "16c7399e366bb4fa": "Responder",
   "1a2cc39f39e5dd32": "Nenhum comentário inline aberto neste artefato.",
-  "453894637a81520e": "Resolvido"
+  "453894637a81520e": "Resolvido",
+  "c577bbb6e403b134": "Ver código HTML",
+  "cd325a4cdea37360": "Fontes JSON vinculadas ({count})",
+  "eae03025e84ec90e": "Abrir conjunto JSON {title}",
+  "e15f3d4f0f6f9e5a": "Conjuntos declarados ausentes: {slugs}",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Painéis HTML interativos rodam no Artifact Studio isolado na web e no desktop. As métricas ao vivo do quadro e os conjuntos JSON vinculados estão resumidos abaixo.",
+  "8b0927b44705ca3c": "Estado do quadro ao vivo",
+  "4574c2d30e2b56cb": "Nenhum artefato JSON vinculado ainda.",
+  "9999978a3f29b45c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " no total · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ",
+    "concluídas · ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " ativas ·",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " prontas · ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " ",
+    "bloqueadas"
+  ]
 }

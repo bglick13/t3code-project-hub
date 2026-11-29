@@ -14068,5 +14068,64 @@
   "d665131e5c883824": "Der Speicher wurde während der Konsolidierung gleichzeitig geändert. Klicke erneut auf Jetzt konsolidieren, um auf die neueste Revision anzuwenden.",
   "25a16ffb550b215f": "Dream hat einen ungültigen Speicherpfad vorgeschlagen und sicher zurückgerollt.",
   "282ebdb8e818cc19": "Der Lauf wurde vor Abschluss unterbrochen und Teilschreibvorgänge wurden zurückgerollt. Starte Jetzt konsolidieren, um ihn erneut auszuführen.",
-  "f1252195d7092e7f": "Konsolidierung vor dem Speichern fehlgeschlagen. Prüfe die Fehlerdetails oder wechsle in den deterministischen Modus."
+  "f1252195d7092e7f": "Konsolidierung vor dem Speichern fehlgeschlagen. Prüfe die Fehlerdetails oder wechsle in den deterministischen Modus.",
+  "3bae03ae47213925": "Thread außerhalb dieses Projekts kann nicht geöffnet werden",
+  "e48d573abd588b06": "Sie haben keine Berechtigung, Board-Aufgaben zu erstellen",
+  "1cb135ab45958292": "Aufgabe #{seq} erstellt: {title}",
+  "ef6d0d2d9665f1c8": "{count, plural, one {{count} JSON-Quelle} other {{count} JSON-Quellen}} · {tasks} Aufgaben",
+  "9ecec2571f71906d": "Fehlt: {slugs}",
+  "9458dab870e60e36": "{count, plural, one {{count} Datensatz-Warnung} other {{count} Datensatz-Warnungen}}",
+  "c61b2a832ed4cc78": "Dashboard-Daten aktualisieren",
+  "033f47552810b18b": "Priorität {priority}",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "c3c150be176aa9a8": [
+    "Live-Board (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " Aufgaben)"
+  ],
+  "06d0a9ac0d36003b": "Wird aktualisiert...",
+  "03c5b06df6960e79": "Daten aktualisieren",
+  "68ecf1c0cddc04d9": "Board-Aufgabe aus dem Dashboard erstellen?",
+  "4ba893f5b4c2db8f": [
+    "Das interaktive Artefakt ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " möchte eine neue Aufgabe auf diesem Project-Hub-Board erstellen. Prüfen Sie die Details vor dem Bestätigen."
+  ],
+  "af68a75e4c3bf703": "Beispieldatensatz konnte nicht erstellt werden",
+  "a70f936db73ec16e": "{title} mit Beispieldatensatz erstellt",
+  "b35de1927d39beeb": "{title} erstellt",
+  "10edd7832c3a0adf": "Dashboard konnte nicht erstellt werden",
+  "55c41d773cf2bddc": "Beispiel-JSON-Datensatz erstellen, falls fehlend",
+  "cd086d9d785a300e": "Studio-Vorlagen",
+  "37e595b9273936d3": "Artifact-Studio-Vorlagen",
+  "d1cb790d04cae1c6": "Veröffentlichen Sie ein interaktives, gekapseltes HTML-Dashboard, das live an die Board-Aufgaben und versionierten JSON-Artefakte dieses Project Hubs gebunden ist.",
+  "4d97a29b44b12c4e": "Zugehörigen Beispiel-JSON-Datensatz anlegen, falls noch nicht vorhanden",
+  "59e80e9164dbaea1": "Neue Version",
+  "b1fd0df3ff2e7dca": "Vorlage verwenden",
+  "a6bebd1a466197f0": "vorhanden",
+  "a1abb8049934d6ad": [
+    "Beispiel-",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "baf877e87cbb22ca": "ML-Experiment- & Ablations-Tracker",
+  "ee1cec63d22aea4c": "Vergleichen Sie Baseline- vs. Kandidaten-Deltas, Cluster-GPU-Jobs, Fortschritt und Restzeiten mit direkter Thread-Navigation.",
+  "41a235fe97eee0bd": "ML & Evals",
+  "977cafb6a50f3681": "Release- & Testbereitschafts-Dashboard",
+  "79c60a128bb8c597": "Verfolgen Sie Live-Meilensteine, Prüf-Checklisten, aktive Blocker und bestätigte Folgeaufgaben.",
+  "28dc6c374e072782": "Release",
+  "054bd62f4d3b33c5": "Architektur- & Aufgaben-DAG-Explorer",
+  "32ac1f9171d4010a": "Erkunden Sie Live-Board-Aufgaben in topologischen Abhängigkeitswellen samt Vorgänger-/Nachfolger-Inspektion und Worker-Links.",
+  "bae8862cc18de109": "Board-DAG"
 }

@@ -823,6 +823,7 @@ export function ProjectHubSplitWorkspace({
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
                 requestedArtifactId={requestedArtifactId}
+                onOpenThread={handleSelectThread}
               />
             ) : activeTab === "automation" ? (
               <ProjectHubAutomationTab

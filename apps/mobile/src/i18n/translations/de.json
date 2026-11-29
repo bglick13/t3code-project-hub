@@ -6089,5 +6089,49 @@
   "ccab0165663bc6dc": "Erledigen",
   "16c7399e366bb4fa": "Antworten",
   "1a2cc39f39e5dd32": "Keine offenen Inline-Kommentare zu diesem Artefakt.",
-  "453894637a81520e": "Erledigt"
+  "453894637a81520e": "Erledigt",
+  "c577bbb6e403b134": "HTML-Quelltext anzeigen",
+  "cd325a4cdea37360": "Gebundene JSON-Quellen ({count})",
+  "eae03025e84ec90e": "JSON-Datensatz {title} öffnen",
+  "e15f3d4f0f6f9e5a": "Fehlende deklarierte Datensätze: {slugs}",
+  "d8ca360cfa5e87ad": "Studio",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "a6aaa956b86bcd05": "Interaktive HTML-Dashboards laufen im gekapselten Web- und Desktop-Artifact Studio. Live-Board-Kennzahlen und gebundene JSON-Datensätze werden unten zusammengefasst.",
+  "8b0927b44705ca3c": "Live-Board-Status",
+  "4574c2d30e2b56cb": "Noch keine JSON-Artefakte gebunden.",
+  "9999978a3f29b45c": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " gesamt · ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " ",
+    "erledigt · ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " aktiv ·",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " bereit · ",
+    {
+      "i": 5,
+      "k": "_gt_value_5",
+      "v": "v"
+    },
+    " ",
+    "blockiert"
+  ]
 }

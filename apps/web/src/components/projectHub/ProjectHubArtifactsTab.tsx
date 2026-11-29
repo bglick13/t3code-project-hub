@@ -10,6 +10,7 @@ import type {
   ProjectHubSnapshot,
   ProjectId,
   ResolvedArtifactCommentAnchor,
+  ThreadId,
 } from "@t3tools/contracts";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
@@ -35,6 +36,8 @@ import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import { ArtifactCommentRail } from "./ArtifactCommentRail";
 import { ArtifactMarkdownAnnotator } from "./ArtifactMarkdownAnnotator";
+import { ArtifactStudioFrame } from "./ArtifactStudioFrame";
+import { ArtifactStudioTemplatePicker } from "./ArtifactStudioTemplatePicker";
 import {
   artifactKindLabel,
   formatByteSize,
@@ -87,12 +90,14 @@ export function ProjectHubArtifactsTab({
   workspaceRoot,
   snapshot,
   requestedArtifactId,
+  onOpenThread,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
   readonly requestedArtifactId?: string | null;
+  readonly onOpenThread?: ((threadId: ThreadId) => void) | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -161,6 +166,12 @@ export function ProjectHubArtifactsTab({
     serverEnvironment.projectHubArtifactResolveComment.permissionAtom(environmentId),
   );
 
+  const canPublish = useAtomValue(
+    serverEnvironment.projectHubArtifactPublish.permissionAtom(environmentId),
+  );
+  const canPin = useAtomValue(
+    serverEnvironment.projectHubArtifactPin.permissionAtom(environmentId),
+  );
   const publishArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPublish, {
     reportFailure: false,
   });
@@ -218,6 +229,8 @@ export function ProjectHubArtifactsTab({
       };
     });
   };
+  const effectiveVersion =
+    selectedVersion === null ? (selectedMeta?.currentVersion ?? null) : selectedVersion;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
@@ -233,7 +246,7 @@ export function ProjectHubArtifactsTab({
             input: {
               projectId,
               artifactIdOrSlug: selectedArtifactId,
-              ...(selectedVersion !== null ? { version: selectedVersion } : {}),
+              ...(effectiveVersion !== null ? { version: effectiveVersion } : {}),
             },
           },
           { reportFailure: false },
@@ -264,7 +277,7 @@ export function ProjectHubArtifactsTab({
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedArtifactId, selectedVersion]);
+  }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and live-refreshes inline artifact comment threads for Markdown artifacts when selection or hub revision updates.
   useEffect(() => {
@@ -597,17 +610,34 @@ export function ProjectHubArtifactsTab({
           </div>
         </div>
 
-        <Button
-          size="sm"
-          variant={showPublishForm ? "secondary" : "default"}
-          onClick={() => setShowPublishForm((prev) => !prev)}
-        >
-          <PlusIcon />
-          <T>Publish Artifact</T>
-        </Button>
+        {canPublish ? (
+          <div className="flex flex-wrap items-center gap-2">
+            <ArtifactStudioTemplatePicker
+              environmentId={environmentId}
+              projectId={projectId}
+              existingArtifacts={snapshot.artifacts}
+              onPublished={(published) => {
+                setLoaded(published);
+                setLoadError(null);
+                setLoadingContent(false);
+                setSelectedArtifactId(published.artifact.id);
+                setSelectedVersion(null);
+                setRawView(false);
+              }}
+            />
+            <Button
+              size="sm"
+              variant={showPublishForm ? "secondary" : "default"}
+              onClick={() => setShowPublishForm((prev) => !prev)}
+            >
+              <PlusIcon />
+              <T>Publish Artifact</T>
+            </Button>
+          </div>
+        ) : null}
       </div>
 
-      {showPublishForm ? (
+      {canPublish && showPublishForm ? (
         <div className="border-b border-border bg-card/60 px-6 py-4">
           <div className="mx-auto flex max-w-4xl flex-col gap-2.5">
             <div className="flex items-center justify-between">
@@ -833,15 +863,17 @@ export function ProjectHubArtifactsTab({
                     </div>
                   ) : null}
 
-                  <Button
-                    size="xs"
-                    variant={displayArtifact.pinned ? "secondary" : "outline"}
-                    disabled={pinning}
-                    onClick={() => void handleTogglePin()}
-                  >
-                    <PinIcon />
-                    {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
-                  </Button>
+                  {canPin ? (
+                    <Button
+                      size="xs"
+                      variant={displayArtifact.pinned ? "secondary" : "outline"}
+                      disabled={pinning}
+                      onClick={() => void handleTogglePin()}
+                    >
+                      <PinIcon />
+                      {displayArtifact.pinned ? <T>Pinned</T> : <T>Pin</T>}
+                    </Button>
+                  ) : null}
                 </div>
               </div>
 
@@ -1001,11 +1033,12 @@ export function ProjectHubArtifactsTab({
                         </div>
 
                         {loaded.artifact.kind === "html" && !rawView ? (
-                          <iframe
-                            sandbox="allow-scripts"
-                            srcDoc={loaded.content}
-                            title={loaded.artifact.title}
-                            className="h-[520px] w-full rounded-md border border-border bg-background"
+                          <ArtifactStudioFrame
+                            environmentId={environmentId}
+                            projectId={projectId}
+                            snapshot={snapshot}
+                            loaded={loaded}
+                            onOpenThread={onOpenThread}
                           />
                         ) : loaded.artifact.kind === "markdown" && !rawView ? (
                           <ArtifactMarkdownAnnotator
