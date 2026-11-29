@@ -362,66 +362,275 @@ const OPEN_USER_REQUESTS_HEADING_PATTERN =
 const TRUNCATION_MARKER_PATTERN =
   /\.\.\.\[capped to index budget\]|\.\.\.\[truncated\]|^\s*(?:\.\.\.|…)\s*$/im;
 
+interface MarkdownLineContext {
+  readonly line: string;
+  readonly index: number;
+  readonly blockquoteDepth: number;
+  readonly inFence: boolean;
+  readonly inIndentedCode: boolean;
+  readonly isFenceDelimiter: boolean;
+  readonly strippedLine: string;
+  readonly unclosedFence: {
+    readonly char: "`" | "~";
+    readonly length: number;
+    readonly blockquotePrefix: string;
+    readonly indent: string;
+  } | null;
+}
+
+const measureLeadingColumns = (
+  text: string,
+): { readonly columns: number; readonly index: number } => {
+  let columns = 0;
+  let index = 0;
+  while (index < text.length) {
+    const ch = text[index]!;
+    if (ch === " ") {
+      columns += 1;
+      index += 1;
+    } else if (ch === "\t") {
+      columns += 4 - (columns % 4);
+      index += 1;
+    } else {
+      break;
+    }
+  }
+  return { columns, index };
+};
+
+const scanMarkdownLineContexts = (
+  lines: ReadonlyArray<string>,
+): ReadonlyArray<MarkdownLineContext> => {
+  const contexts: Array<MarkdownLineContext> = [];
+  let inFence = false;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+  let fenceBlockquoteDepth = 0;
+  let fenceBlockquotePrefix = "";
+  let fenceIndent = "";
+  let fenceMinIndent = 0;
+  const listContentIndents: Array<number> = [];
+  let prevLineAllowsIndentedCode = true;
+  let inIndentedCode = false;
+
+  for (let index = 0; index < lines.length; index += 1) {
+    const line = lines[index]!;
+    let rest = line;
+    let blockquoteDepth = 0;
+    let blockquotePrefix = "";
+    while (true) {
+      const bqMatch = /^( {0,3}> ?)(.*)$/.exec(rest);
+      if (bqMatch === null) break;
+      blockquoteDepth += 1;
+      blockquotePrefix += bqMatch[1]!;
+      rest = bqMatch[2] ?? "";
+    }
+
+    const { columns: leadingColumns, index: contentStart } = measureLeadingColumns(rest);
+    const trimmedRest = rest.slice(contentStart);
+    const isBlank = trimmedRest.length === 0;
+
+    if (inFence) {
+      if (
+        blockquoteDepth < fenceBlockquoteDepth ||
+        (!isBlank && fenceMinIndent > 0 && leadingColumns < fenceMinIndent)
+      ) {
+        inFence = false;
+        fenceChar = null;
+        fenceLength = 0;
+        fenceBlockquoteDepth = 0;
+        fenceBlockquotePrefix = "";
+        fenceIndent = "";
+        fenceMinIndent = 0;
+      } else {
+        const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(trimmedRest);
+        if (
+          closeMatch !== null &&
+          closeMatch[1]![0] === fenceChar &&
+          closeMatch[1]!.length >= fenceLength
+        ) {
+          inFence = false;
+          fenceChar = null;
+          fenceLength = 0;
+          fenceBlockquoteDepth = 0;
+          fenceBlockquotePrefix = "";
+          fenceIndent = "";
+          fenceMinIndent = 0;
+          inIndentedCode = false;
+          prevLineAllowsIndentedCode = true;
+          contexts.push({
+            line,
+            index,
+            blockquoteDepth,
+            inFence: true,
+            inIndentedCode: false,
+            isFenceDelimiter: true,
+            strippedLine: trimmedRest,
+            unclosedFence: null,
+          });
+          continue;
+        }
+        contexts.push({
+          line,
+          index,
+          blockquoteDepth,
+          inFence: true,
+          inIndentedCode: false,
+          isFenceDelimiter: false,
+          strippedLine: trimmedRest,
+          unclosedFence: {
+            char: fenceChar!,
+            length: fenceLength,
+            blockquotePrefix: fenceBlockquotePrefix,
+            indent: fenceIndent,
+          },
+        });
+        continue;
+      }
+    }
+
+    if (isBlank) {
+      prevLineAllowsIndentedCode = true;
+      inIndentedCode = false;
+      contexts.push({
+        line,
+        index,
+        blockquoteDepth,
+        inFence: false,
+        inIndentedCode: false,
+        isFenceDelimiter: false,
+        strippedLine: "",
+        unclosedFence: null,
+      });
+      continue;
+    }
+
+    while (
+      listContentIndents.length > 0 &&
+      leadingColumns < listContentIndents[listContentIndents.length - 1]!
+    ) {
+      listContentIndents.pop();
+    }
+    const activeListIndent =
+      listContentIndents.length > 0 ? listContentIndents[listContentIndents.length - 1]! : 0;
+
+    if (leadingColumns >= activeListIndent + 4 && (prevLineAllowsIndentedCode || inIndentedCode)) {
+      inIndentedCode = true;
+      prevLineAllowsIndentedCode = true;
+      contexts.push({
+        line,
+        index,
+        blockquoteDepth,
+        inFence: false,
+        inIndentedCode: true,
+        isFenceDelimiter: false,
+        strippedLine: trimmedRest,
+        unclosedFence: null,
+      });
+      continue;
+    }
+
+    inIndentedCode = false;
+
+    const listMarkerMatch = /^((?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))(.*)$/.exec(trimmedRest);
+    let fenceCandidate = trimmedRest;
+    let candidateMinIndent = activeListIndent;
+    let candidateIndent = rest.slice(0, contentStart);
+    if (listMarkerMatch !== null) {
+      const markerWidth = measureLeadingColumns(listMarkerMatch[1]!.replace(/[^\t]/g, " ")).columns;
+      const nextListIndent = leadingColumns + markerWidth;
+      listContentIndents.push(nextListIndent);
+      fenceCandidate = listMarkerMatch[2] ?? "";
+      candidateMinIndent = nextListIndent;
+      candidateIndent = " ".repeat(nextListIndent);
+    }
+
+    const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(fenceCandidate);
+    if (openMatch !== null) {
+      const marker = openMatch[1]!;
+      const info = openMatch[2] ?? "";
+      const char = marker[0] as "`" | "~";
+      if (char !== "`" || !info.includes("`")) {
+        inFence = true;
+        fenceChar = char;
+        fenceLength = marker.length;
+        fenceBlockquoteDepth = blockquoteDepth;
+        fenceBlockquotePrefix = blockquotePrefix;
+        fenceIndent = candidateIndent;
+        fenceMinIndent = candidateMinIndent;
+        prevLineAllowsIndentedCode = false;
+        contexts.push({
+          line,
+          index,
+          blockquoteDepth,
+          inFence: true,
+          inIndentedCode: false,
+          isFenceDelimiter: true,
+          strippedLine: trimmedRest,
+          unclosedFence: {
+            char: fenceChar,
+            length: fenceLength,
+            blockquotePrefix: fenceBlockquotePrefix,
+            indent: fenceIndent,
+          },
+        });
+        continue;
+      }
+    }
+
+    prevLineAllowsIndentedCode = false;
+    contexts.push({
+      line,
+      index,
+      blockquoteDepth,
+      inFence: false,
+      inIndentedCode: false,
+      isFenceDelimiter: false,
+      strippedLine: trimmedRest,
+      unclosedFence: null,
+    });
+  }
+
+  return contexts;
+};
+
 export const extractOpenUserRequestsBlock = (
   markdown: string | null | undefined,
 ): OpenUserRequestsBlock | null => {
   if (markdown == null || markdown.trim().length === 0) return null;
   const lines = markdown.split(/\r?\n/);
-  let inFence = false;
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLength = 0;
+  const contexts = scanMarkdownLineContexts(lines);
   let sectionLevel: number | null = null;
   let startLine = -1;
   let endLine = lines.length;
   let headingLine = "";
+  let sectionHasUnclosedFence = false;
   const bodyLines: Array<string> = [];
 
-  for (let idx = 0; idx < lines.length; idx += 1) {
-    const line = lines[idx]!;
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!;
-      const rest = fenceMatch[2] ?? "";
-      const char = marker[0] as "`" | "~";
-      if (!inFence) {
-        if (char !== "`" || !rest.includes("`")) {
-          inFence = true;
-          fenceChar = char;
-          fenceLength = marker.length;
-        }
-      } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
-        inFence = false;
-        fenceChar = null;
-        fenceLength = 0;
-      }
-      if (sectionLevel !== null) {
-        bodyLines.push(line);
-      }
-      continue;
-    }
-
-    if (!inFence) {
-      const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/.exec(line);
+  for (const ctx of contexts) {
+    if (!ctx.inFence && !ctx.inIndentedCode && ctx.blockquoteDepth === 0) {
+      const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/.exec(ctx.line);
       if (headingMatch !== null) {
         const level = headingMatch[1]!.length;
         const headingText = headingMatch[2]!.trim();
         if (sectionLevel === null) {
           if (OPEN_USER_REQUESTS_HEADING_PATTERN.test(headingText)) {
             sectionLevel = level;
-            startLine = idx;
-            headingLine = line;
+            startLine = ctx.index;
+            headingLine = ctx.line;
           }
           continue;
         }
         if (level <= sectionLevel) {
-          endLine = idx;
+          endLine = ctx.index;
           break;
         }
       }
     }
 
     if (sectionLevel !== null) {
-      bodyLines.push(line);
+      bodyLines.push(ctx.line);
+      sectionHasUnclosedFence = ctx.unclosedFence !== null;
     }
   }
 
@@ -447,84 +656,48 @@ export const extractOpenUserRequestsBlock = (
     fullSection,
     startLine,
     endLine: trimmedEnd,
-    hasUnclosedFence: inFence,
+    hasUnclosedFence: sectionHasUnclosedFence,
   };
 };
 
 const findUnclosedFence = (
   markdown: string,
-): { readonly char: "`" | "~"; readonly length: number } | null => {
-  let inFence = false;
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLength = 0;
-
-  for (const line of markdown.split(/\r?\n/)) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch === null) continue;
-    const marker = fenceMatch[1]!;
-    const rest = fenceMatch[2] ?? "";
-    const char = marker[0] as "`" | "~";
-    if (!inFence) {
-      if (char !== "`" || !rest.includes("`")) {
-        inFence = true;
-        fenceChar = char;
-        fenceLength = marker.length;
-      }
-    } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
-      inFence = false;
-      fenceChar = null;
-      fenceLength = 0;
-    }
-  }
-
-  return inFence && fenceChar !== null ? { char: fenceChar, length: fenceLength } : null;
+): {
+  readonly char: "`" | "~";
+  readonly length: number;
+  readonly blockquotePrefix: string;
+  readonly indent: string;
+} | null => {
+  const contexts = scanMarkdownLineContexts(markdown.split(/\r?\n/));
+  return contexts.length === 0 ? null : contexts[contexts.length - 1]!.unclosedFence;
 };
 
 const closeUnclosedFence = (markdown: string): string => {
   const unclosed = findUnclosedFence(markdown);
   if (unclosed === null) return markdown;
   const trimmed = markdown.trimEnd();
-  const closingFence = unclosed.char.repeat(unclosed.length);
+  const closingFence = `${unclosed.blockquotePrefix}${unclosed.indent}${unclosed.char.repeat(unclosed.length)}`;
   return trimmed.length === 0 ? closingFence : `${trimmed}\n${closingFence}`;
 };
 
 interface PinnedBodyLineEntry {
   readonly text: string;
-  readonly fenced: boolean;
+  readonly inCodeBlock: boolean;
+  readonly blockquoteDepth: number;
 }
 
 const extractPinnedBodyEntries = (body: string): ReadonlyArray<PinnedBodyLineEntry> => {
   const entries: Array<PinnedBodyLineEntry> = [];
-  let inFence = false;
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLength = 0;
-
-  for (const line of body.split(/\r?\n/)) {
-    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
-    if (fenceMatch !== null) {
-      const marker = fenceMatch[1]!;
-      const rest = fenceMatch[2] ?? "";
-      const char = marker[0] as "`" | "~";
-      if (!inFence) {
-        if (char !== "`" || !rest.includes("`")) {
-          inFence = true;
-          fenceChar = char;
-          fenceLength = marker.length;
-          continue;
-        }
-      } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
-        inFence = false;
-        fenceChar = null;
-        fenceLength = 0;
-        continue;
-      }
-    }
-
-    const trimmed = line.trim();
+  for (const ctx of scanMarkdownLineContexts(body.split(/\r?\n/))) {
+    if (ctx.isFenceDelimiter) continue;
+    const trimmed = ctx.strippedLine.trim();
     if (trimmed.length === 0) continue;
-    entries.push({ text: trimmed, fenced: inFence });
+    entries.push({
+      text: trimmed,
+      inCodeBlock: ctx.inFence || ctx.inIndentedCode,
+      blockquoteDepth: ctx.blockquoteDepth,
+    });
   }
-
   return entries;
 };
 
@@ -549,7 +722,8 @@ const areAllPinnedLinesPreserved = (
     const matchIdx = candidateEntries.findIndex(
       (entry, idx) =>
         !used.has(idx) &&
-        entry.fenced === prevEntry.fenced &&
+        entry.inCodeBlock === prevEntry.inCodeBlock &&
+        entry.blockquoteDepth === prevEntry.blockquoteDepth &&
         isPinnedLinePreserved(prevEntry.text, entry.text),
     );
     if (matchIdx === -1) return false;
@@ -564,8 +738,11 @@ const capOtherContentSafeForPinnedAppend = (otherContent: string, budget: number
   let unclosed = findUnclosedFence(capped);
   if (unclosed === null) return capped;
 
+  const formatClosingFence = (fence: NonNullable<ReturnType<typeof findUnclosedFence>>): string =>
+    `${fence.blockquotePrefix}${fence.indent}${fence.char.repeat(fence.length)}`;
+
   for (let attempt = 0; attempt < 3 && unclosed !== null; attempt += 1) {
-    const closingFence = unclosed.char.repeat(unclosed.length);
+    const closingFence = formatClosingFence(unclosed);
     const reducedBudget = budget - (closingFence.length + 1);
     if (reducedBudget <= 0) {
       return "";
@@ -575,8 +752,9 @@ const capOtherContentSafeForPinnedAppend = (otherContent: string, budget: number
     if (nextUnclosed === null) {
       return capped;
     }
-    if (nextUnclosed.length <= unclosed.length) {
-      const closed = `${capped}\n${nextUnclosed.char.repeat(nextUnclosed.length)}`;
+    const nextClosingFence = formatClosingFence(nextUnclosed);
+    if (nextClosingFence.length <= closingFence.length) {
+      const closed = `${capped}\n${nextClosingFence}`;
       return closed.length <= budget ? closed : "";
     }
     unclosed = nextUnclosed;
@@ -584,7 +762,7 @@ const capOtherContentSafeForPinnedAppend = (otherContent: string, budget: number
 
   const finalUnclosed = findUnclosedFence(capped);
   if (finalUnclosed === null) return capped;
-  const closed = `${capped}\n${finalUnclosed.char.repeat(finalUnclosed.length)}`;
+  const closed = `${capped}\n${formatClosingFence(finalUnclosed)}`;
   return closed.length <= budget ? closed : "";
 };
 
@@ -1336,11 +1514,18 @@ const URL_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/g
 const SECRET_KEY_NAMES =
   "(?:x[-_])?api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|x[-_](?:auth|session|csrf|xsrf)[-_]?token|csrf[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|session[-_]?id|session|credentials?|token|secret|password|passwd|passphrase|proxy[-_]?authorization|authorization|set[-_]?cookies?|cookies?";
 
-const HTTP_HEADER_LINE_SECRET_RE =
-  /^([ \t]*(?:set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token|x-session-token|x-csrf-token|x-xsrf-token)[ \t]*:)([ \t]*)([^\r\n]+)/gim;
+const HTTP_HEADER_SECRET_NAMES =
+  "set-cookie|cookie|authorization|proxy-authorization|x-api-key|x-auth-token|x-session-token|x-csrf-token|x-xsrf-token";
 
-const INLINE_COOKIE_HEADER_SECRET_RE =
-  /(^|[\s;,({[])((?:set-cookie|cookie)[ \t]*:)([ \t]*)((?:\[REDACTED\]|[^\r\n}\]])+)/gi;
+const HTTP_HEADER_LINE_SECRET_RE = new RegExp(
+  `^([ \\t]*(?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)([ \\t]*)([^\\r\\n]+)`,
+  "gim",
+);
+
+const INLINE_HTTP_HEADER_SECRET_RE = new RegExp(
+  `(^|[\\s;,({\\[])((?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)([ \\t]*)((?:(?!\\s+(?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)(?:\\[REDACTED\\]|[^\\r\\n}\\])]))+)`,
+  "gi",
+);
 
 const STRUCTURED_SECRET_KEY_RE = new RegExp(
   `(?:(\\\\(?:["']))(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)|(["'])(${SECRET_KEY_NAMES})\\4(\\s*:\\s*)|(?<![A-Za-z0-9_-])(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?=[\\[{"']))`,
@@ -1553,9 +1738,10 @@ export const redactSecretsFromErrorText = (raw: string): string =>
       value.trim() === "[REDACTED]" ? full : `${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
     )
     .replace(
-      INLINE_COOKIE_HEADER_SECRET_RE,
+      INLINE_HTTP_HEADER_SECRET_RE,
       (full, lead: string, prefix: string, space: string, value: string) =>
-        /^\[REDACTED\](?:$|[\s,})])/.test(value)
+        value.trim() === "[REDACTED]" ||
+        /^\[REDACTED\]\s*,\s*(?:["']?[A-Za-z0-9_$-]+["']?\s*:)/.test(value)
           ? full
           : `${lead}${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
     )
