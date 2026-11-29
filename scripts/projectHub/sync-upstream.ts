@@ -881,15 +881,16 @@ export const rehearseRebaseInTempWorktree = Effect.fn("projectHub.rehearseRebase
                 elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
               };
             } else {
+              // NUL-delimited output is never C-quoted, so paths match protected prefixes verbatim.
               const conflictResult = yield* git(worktreeDir, [
                 "diff",
                 "--name-only",
+                "-z",
                 "--diff-filter=U",
               ]);
               const conflicts = conflictResult.stdout
-                .split(/\r?\n/u)
-                .map((line) => line.trim())
-                .filter(Boolean);
+                .split("\0")
+                .filter((entry) => entry.length > 0);
               const conflictingCommitRes = yield* safeGit(worktreeDir, [
                 "log",
                 "-1",
@@ -1261,14 +1262,12 @@ const rehearseIsolatedReadOnlyDryRun = Effect.fn("projectHub.rehearseIsolatedRea
             const conflictRes = yield* hardenedGit(rehearsalDir, [
               "diff",
               "--name-only",
+              "-z",
               "--diff-filter=U",
             ]);
             const conflicts =
               conflictRes.exitCode === 0
-                ? conflictRes.stdout
-                    .split(/\r?\n/u)
-                    .map((line) => line.trim())
-                    .filter(Boolean)
+                ? conflictRes.stdout.split("\0").filter((entry) => entry.length > 0)
                 : [];
             if (conflicts.length > 0) {
               const conflictingCommitRes = yield* hardenedGit(rehearsalDir, [

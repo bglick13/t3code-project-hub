@@ -38,6 +38,10 @@ export const isUpstreamSyncWatchdogTimer = (
   timer.createdByThreadId === null &&
   timer.promptHint.trim().startsWith(UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX);
 
+// One durable schedule identity per project, so concurrent schedule requests converge on one row.
+export const upstreamSyncWatchdogTimerId = (projectId: ProjectId): string =>
+  `system:upstream-sync-watchdog:${projectId}`;
+
 const watchdogRunPeriodKey = (projectId: ProjectId, firedAt: string): string =>
   `watchdog:${projectId}:${firedAt}`;
 
@@ -164,6 +168,16 @@ export class ProjectTimerService extends Context.Service<
       readonly createdByThreadId?: ThreadId | null | undefined;
       readonly allowSystemWatchdog?: boolean | undefined;
     }) => Effect.Effect<ProjectHubTimer, ProjectHubValidationError | ProjectHubStorageError>;
+    /** Returns the project's enabled watchdog timer, creating or re-enabling its single row. */
+    readonly ensureUpstreamSyncWatchdogTimer: (input: {
+      readonly projectId: ProjectId;
+      readonly kind: ProjectHubTimerKind;
+      readonly title: string;
+      readonly schedule: ProjectHubTimerSchedule;
+    }) => Effect.Effect<
+      { readonly timer: ProjectHubTimer; readonly created: boolean },
+      ProjectHubValidationError | ProjectHubStorageError
+    >;
     readonly list: (
       projectId: ProjectId,
     ) => Effect.Effect<ReadonlyArray<ProjectHubTimer>, ProjectHubStorageError>;
@@ -277,6 +291,92 @@ const make = Effect.gen(function* () {
       };
     },
   );
+
+  const ensureUpstreamSyncWatchdogTimer: ProjectTimerService["Service"]["ensureUpstreamSyncWatchdogTimer"] =
+    Effect.fn("ProjectTimerService.ensureUpstreamSyncWatchdogTimer")(function* (input) {
+      const nowMs = yield* nowEpochMs;
+      const nextFireAt = yield* computeNextFireAt(input.schedule, nowMs);
+      const currentIso = isoFromEpochMs(nowMs);
+      const id = upstreamSyncWatchdogTimerId(input.projectId);
+      const prefixPattern = `${UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX}%`;
+
+      const outcome = yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const enabledRows = yield* db.sql<TimerRow>`
+              SELECT * FROM hub_timers
+              WHERE project_id = ${input.projectId}
+                AND enabled = 1
+                AND created_by_thread_id IS NULL
+                AND (id = ${id} OR prompt_hint LIKE ${prefixPattern})
+              ORDER BY created_at ASC
+              LIMIT 1
+            `;
+            if (enabledRows[0] !== undefined) {
+              return { row: enabledRows[0], created: false };
+            }
+            const upserted = yield* db.sql<TimerRow>`
+              INSERT INTO hub_timers (
+                id,
+                project_id,
+                kind,
+                title,
+                prompt_hint,
+                schedule_json,
+                cancel_on_event_key,
+                enabled,
+                next_fire_at,
+                last_fired_at,
+                created_by_thread_id,
+                created_at,
+                updated_at
+              ) VALUES (
+                ${id},
+                ${input.projectId},
+                ${input.kind},
+                ${input.title},
+                ${UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX},
+                ${encodeJson(input.schedule)},
+                NULL,
+                1,
+                ${nextFireAt},
+                NULL,
+                NULL,
+                ${currentIso},
+                ${currentIso}
+              )
+              ON CONFLICT(id) DO UPDATE SET
+                kind = excluded.kind,
+                title = excluded.title,
+                prompt_hint = excluded.prompt_hint,
+                schedule_json = excluded.schedule_json,
+                enabled = 1,
+                next_fire_at = excluded.next_fire_at,
+                updated_at = excluded.updated_at
+              WHERE hub_timers.enabled = 0
+              RETURNING *
+            `;
+            if (upserted[0] !== undefined) {
+              return { row: upserted[0], created: true };
+            }
+            const current = yield* db.sql<TimerRow>`
+              SELECT * FROM hub_timers WHERE id = ${id} LIMIT 1
+            `;
+            return { row: current[0]!, created: false };
+          }),
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "timer.ensureUpstreamSyncWatchdog", cause }),
+          ),
+        );
+
+      if (outcome.created) {
+        yield* configService.notifyChange({ projectId: input.projectId, area: "timers" });
+      }
+      return { timer: decodeRow(outcome.row), created: outcome.created };
+    });
 
   const list: ProjectTimerService["Service"]["list"] = Effect.fn("ProjectTimerService.list")(
     function* (projectId) {
@@ -466,6 +566,7 @@ const make = Effect.gen(function* () {
 
   return ProjectTimerService.of({
     create,
+    ensureUpstreamSyncWatchdogTimer,
     list,
     cancel,
     cancelByEventKey,

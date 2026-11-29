@@ -1062,6 +1062,13 @@ export class ProjectHubEventFeeders extends Context.Service<
   {
     readonly setDevOpsIntakeHandler: (handler: DevOpsIntakeHandler | null) => Effect.Effect<void>;
     readonly drainPendingDevOpsIntake: (projectId?: ProjectId | undefined) => Effect.Effect<number>;
+    /**
+     * Durably records a webhook's DevOps failure signal without running remediation, so ingress
+     * can persist it before acknowledging. `pending` means it still needs processing.
+     */
+    readonly persistWebhookDevOpsIntake: (
+      input: WebhookDeliveryFeedInput,
+    ) => Effect.Effect<"none" | "pending" | "processed" | "error">;
     readonly isEnabledFast: (projectId: ProjectId) => boolean;
     readonly onPullRequestWatchTransition: (
       input: PullRequestWatchTransitionInput,
@@ -1696,6 +1703,84 @@ const make = Effect.gen(function* () {
       );
     });
 
+  const webhookIntakeKey = (projectId: ProjectId, dedupeKey: string): string =>
+    `webhook:${projectId}:${dedupeKey}`;
+
+  const resolveWebhookDedupeKey = Effect.fnUntraced(function* (
+    input: WebhookDeliveryFeedInput,
+    excludedHeaders: ReturnType<typeof buildExcludedHeaderSet>,
+  ) {
+    const overrideKey = input.dedupeKeyOverride?.trim();
+    if (overrideKey !== undefined && overrideKey !== "") return overrideKey;
+    return yield* deriveWebhookDedupeKeyWithHasher(
+      {
+        taskId: input.taskId,
+        deliveryId: input.deliveryId,
+        ...(input.relayDeliveryId === undefined ? {} : { relayDeliveryId: input.relayDeliveryId }),
+        ...(input.signatureHeaderName === undefined
+          ? {}
+          : { signatureHeaderName: input.signatureHeaderName }),
+        ...(input.excludedHeaderNames === undefined
+          ? {}
+          : { excludedHeaderNames: input.excludedHeaderNames }),
+        headers: input.request.headers,
+      },
+      excludedHeaders,
+      sha256,
+    );
+  });
+
+  const persistWebhookDevOpsIntake: ProjectHubEventFeeders["Service"]["persistWebhookDevOpsIntake"] =
+    Effect.fn("ProjectHubEventFeeders.persistWebhookDevOpsIntake")(function* (input) {
+      if (Option.isNone(dbOpt) || !(yield* isHubEnabled(input.projectId))) return "none" as const;
+      const signal = extractDevOpsFailureFromWebhook(input);
+      if (signal === null) return "none" as const;
+      const db = dbOpt.value;
+      const excludedHeaders = buildExcludedHeaderSet(
+        input.signatureHeaderName,
+        input.excludedHeaderNames,
+      );
+      const intakeKey = webhookIntakeKey(
+        input.projectId,
+        yield* resolveWebhookDedupeKey(input, excludedHeaders),
+      );
+      const now = yield* nowIso;
+      return yield* Effect.gen(function* () {
+        yield* db.sql`
+          INSERT OR IGNORE INTO project_hub_devops_intake (
+            intake_key,
+            project_id,
+            signal_json,
+            status,
+            created_at,
+            processed_at
+          ) VALUES (
+            ${intakeKey},
+            ${signal.projectId},
+            ${encodeJson(signal)},
+            'pending',
+            ${now},
+            NULL
+          )
+        `;
+        const rows = yield* db.sql<{ readonly status: string }>`
+          SELECT status FROM project_hub_devops_intake WHERE intake_key = ${intakeKey} LIMIT 1
+        `;
+        return rows[0]?.status === "processed" ? ("processed" as const) : ("pending" as const);
+      }).pipe(
+        Effect.provideService(SqlClient.SafeIntegers, false),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("ProjectHubEventFeeders failed to persist webhook DevOps intake", {
+                projectId: input.projectId,
+                intakeKey,
+                cause: Cause.pretty(cause),
+              }).pipe(Effect.as("error" as const)),
+        ),
+      );
+    });
+
   const onWebhookDelivery: ProjectHubEventFeeders["Service"]["onWebhookDelivery"] = Effect.fn(
     "ProjectHubEventFeeders.onWebhookDelivery",
   )(function* (input) {
@@ -1711,28 +1796,7 @@ const make = Effect.gen(function* () {
           input.signatureHeaderName,
           input.excludedHeaderNames,
         );
-        const overrideKey = input.dedupeKeyOverride?.trim();
-        const dedupeKey =
-          overrideKey !== undefined && overrideKey !== ""
-            ? overrideKey
-            : yield* deriveWebhookDedupeKeyWithHasher(
-                {
-                  taskId: input.taskId,
-                  deliveryId: input.deliveryId,
-                  ...(input.relayDeliveryId === undefined
-                    ? {}
-                    : { relayDeliveryId: input.relayDeliveryId }),
-                  ...(input.signatureHeaderName === undefined
-                    ? {}
-                    : { signatureHeaderName: input.signatureHeaderName }),
-                  ...(input.excludedHeaderNames === undefined
-                    ? {}
-                    : { excludedHeaderNames: input.excludedHeaderNames }),
-                  headers: input.request.headers,
-                },
-                excludedHeaders,
-                sha256,
-              );
+        const dedupeKey = yield* resolveWebhookDedupeKey(input, excludedHeaders);
         const safeHeaders = sanitizeWebhookHeaders(input.request.headers, excludedHeaders);
         const safePath = sanitizeWebhookPath(input.request.path);
         const parsedBody = parseWebhookBody(input.request);
@@ -1745,7 +1809,7 @@ const make = Effect.gen(function* () {
         const failureSignal = extractDevOpsFailureFromWebhook(input);
         if (failureSignal !== null) {
           const admitted = yield* persistAndAdmitDevOpsSignal(
-            `webhook:${input.projectId}:${dedupeKey}`,
+            webhookIntakeKey(input.projectId, dedupeKey),
             failureSignal,
           );
           if (!admitted.ok) {
@@ -1819,6 +1883,7 @@ const make = Effect.gen(function* () {
   return ProjectHubEventFeeders.of({
     setDevOpsIntakeHandler,
     drainPendingDevOpsIntake,
+    persistWebhookDevOpsIntake,
     isEnabledFast,
     onPullRequestWatchTransition,
     onPullRequestEnded,

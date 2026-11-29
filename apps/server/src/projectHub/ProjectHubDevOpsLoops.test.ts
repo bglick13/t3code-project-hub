@@ -24,13 +24,16 @@ import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as TaskFolders from "../workspace/TaskFolders.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
+import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
@@ -40,6 +43,7 @@ import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import * as ProjectTimerService from "./ProjectTimerService.ts";
 import * as UpstreamSyncDryRun from "./UpstreamSyncDryRun.ts";
+import { makeSha256Hasher } from "./projectHubUtils.ts";
 
 // ClusterWorkflowEngine polls storage and bounds shutdown on TestClock, matching ProjectHubWorkflowBridge.test.ts.
 const runWithClock = <A, E, R>(effect: Effect.Effect<A, E, R>) =>
@@ -51,6 +55,7 @@ const liveClockCandidateFixVerifier = Layer.effect(
   Effect.gen(function* () {
     const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
     return ProjectHubDevOpsLoops.CandidateFixVerifier.of({
+      resolveTrustedBase: (input) => TestClock.withLive(verifier.resolveTrustedBase(input)),
       verifyCandidateFix: (input) => TestClock.withLive(verifier.verifyCandidateFix(input)),
     });
   }),
@@ -171,7 +176,6 @@ it.effect(
       const repoDir = path.join(tmpDir, "repo");
       const workflowDbPath = path.join(tmpDir, "devops-workflows.sqlite");
       const projectId = ProjectId.make("proj-devops-restart");
-      const remoteEnvId = EnvironmentId.make("env:gpu-devbox");
 
       // Prepare a real local git repository with a safe candidate branch for Stage 3 verification.
       yield* runGitOrFail(tmpDir, ["init", "-b", "feat/project-hub", repoDir]);
@@ -196,6 +200,7 @@ it.effect(
       );
       yield* runGitOrFail(repoDir, ["add", "."]);
       yield* runGitOrFail(repoDir, ["commit", "-m", "fix: guard optional header"]);
+      const candidateSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
       yield* runGitOrFail(repoDir, ["checkout", "feat/project-hub"]);
 
       const launchedThreads: Array<ThreadLaunchService.ThreadLaunchInput> = [];
@@ -239,7 +244,6 @@ it.effect(
               policy: {
                 enabled: true,
                 autoTriggerFromWebhooks: true,
-                defaultTargetEnvironmentId: remoteEnvId,
               },
             });
 
@@ -292,6 +296,8 @@ it.effect(
             assert.equal(launchedThreads[0]!.runtimeMode, "approval-required");
             assert.equal(launchedThreads[0]!.interactionMode, "plan");
             assert.equal(launchedThreads[0]!.workspaceStrategy.type, "root");
+            // Agent-asked launches below Full access never run project checkout/setup commands.
+            assert.equal(launchedThreads[0]!.createdBy, "agent");
 
             const tasks = yield* board.listTasks(projectId);
             assert.equal(tasks.length, 1);
@@ -299,7 +305,7 @@ it.effect(
             assert.equal(diagnoseTask.id, registered.taskId);
             assert.include(diagnoseTask.labels, "devops-loop");
             assert.include(diagnoseTask.labels, "phase=diagnose");
-            assert.equal(diagnoseTask.targetEnvironmentId, remoteEnvId);
+            assert.isNull(diagnoseTask.targetEnvironmentId);
             assert.include(diagnoseTask.description, '<untrusted-data source="trigger-payload">');
             assert.include(diagnoseTask.description, "READ-ONLY");
             assert.notInclude(diagnoseTask.description, "ghp_secretvalue1234567890");
@@ -365,8 +371,17 @@ it.effect(
 
             // Verify Stage 2 worker thread was durably dispatched in an isolated git worktree!
             assert.equal(launchedThreads.length, 2);
-            assert.equal(launchedThreads[1]!.workspaceStrategy.type, "worktree");
-            assert.equal(launchedThreads[1]!.interactionMode, "default");
+            const fixLaunch = launchedThreads[1]!;
+            assert.equal(fixLaunch.workspaceStrategy.type, "worktree");
+            assert.equal(fixLaunch.interactionMode, "default");
+            assert.equal(fixLaunch.createdBy, "agent");
+            // The worktree base is the live checkout's pinned HEAD, never the webhook branch.
+            assert.equal(
+              fixLaunch.workspaceStrategy.type === "worktree"
+                ? fixLaunch.workspaceStrategy.baseRef
+                : null,
+              baseSha,
+            );
 
             const tasks = yield* board.listTasks(projectId);
             assert.equal(tasks.length, 2);
@@ -375,7 +390,8 @@ it.effect(
             assert.include(fixTask!.labels, "devops-loop");
             assert.include(fixTask!.labels, "phase=fix");
             assert.deepStrictEqual(fixTask!.dependsOn, [diagnoseTaskId]);
-            assert.equal(fixTask!.targetEnvironmentId, remoteEnvId);
+            assert.isNull(fixTask!.targetEnvironmentId);
+            assert.include(fixTask!.description, baseSha);
             assert.include(fixTask!.description, '<untrusted-data source="diagnostic-report">');
             assert.include(fixTask!.description, diagArtifact.artifact.id);
             assert.include(fixTask!.description, "isolated git worktree");
@@ -411,6 +427,7 @@ it.effect(
               title: "Stage 2 Verification Report",
               kind: "json",
               content: JSON.stringify({
+                commit: candidateSha,
                 checks: [
                   { name: "vp test run ProjectHubEventFeeders.test.ts", passed: true },
                   { name: "vp run typecheck", passed: true },
@@ -445,7 +462,6 @@ it.effect(
                 failureName: "server-unit-tests",
                 summary: "TypeError in ProjectHubEventFeeders: Optional header missing",
                 url: "https://github.com/bglick13/t3code-project-hub/runs/99102",
-                targetEnvironmentId: remoteEnvId,
               }).pipe(Effect.provideService(SqlClient.SafeIntegers, true));
 
             assert.equal(workflowResult.outcome, "approval_requested_urgent");
@@ -696,6 +712,7 @@ it.effect(
       const projectId = ProjectId.make("proj-outbox-crash");
 
       const passVerifier = Layer.succeed(ProjectHubDevOpsLoops.CandidateFixVerifier, {
+        resolveTrustedBase: () => Effect.succeed(null),
         verifyCandidateFix: (input) =>
           Effect.succeed({
             verified: true,
@@ -767,7 +784,7 @@ it.effect(
               title: "Approval needed: candidate fix for crash-replay-check",
               body: "Pre-crash committed urgent approval card.",
               dedupeKey: `devops-loop:${started.loopKey}:urgent:approval`,
-              permanentDedupe: true,
+              permanentDedupe: { producer: ProjectHubDevOpsLoops.DEVOPS_OUTBOX_PRODUCER },
               nowIso: "2026-11-01T00:00:00.000Z",
             });
 
@@ -1820,5 +1837,648 @@ it.effect(
         assert.isFalse(missingRemote.ok);
         assert.deepStrictEqual(missingRemote.conflicts, []);
       }).pipe(Effect.provide(ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+const LOCAL_ENV_ID = EnvironmentId.make("env:local-devbox");
+const mockLocalEnvironment = Layer.mock(ServerEnvironment.ServerEnvironment)({
+  getEnvironmentId: Effect.succeed(LOCAL_ENV_ID),
+});
+
+const makeRecordingThreadLaunch = (
+  launched: Array<ThreadLaunchService.ThreadLaunchInput>,
+  options?: { readonly failWhen?: (input: ThreadLaunchService.ThreadLaunchInput) => boolean },
+) =>
+  Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+    launch: (input) =>
+      options?.failWhen?.(input) === true
+        ? Effect.fail(
+            new ThreadLaunchService.ThreadLaunchError({
+              operation: "provision-worktree",
+              commandId: input.commandId,
+              projectId: input.projectId,
+              cause: "worktree provisioning failed",
+            }),
+          )
+        : Effect.sync(() => {
+            launched.push(input);
+            return {
+              threadId: ThreadId.make(`thread-stage-${launched.length}`),
+              projection: {} as ThreadLaunchService.ThreadLaunchResult["projection"],
+              resumed: false,
+            } satisfies ThreadLaunchService.ThreadLaunchResult;
+          }),
+  });
+
+const initRepoWithBase = Effect.fn("test.initRepoWithBase")(function* (
+  tmpDir: string,
+  files: Record<string, string>,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const repoDir = path.join(tmpDir, "repo");
+  yield* runGitOrFail(tmpDir, ["init", "-b", "main", repoDir]);
+  yield* runGitOrFail(repoDir, ["config", "user.name", "DevOps Test"]);
+  yield* runGitOrFail(repoDir, ["config", "user.email", "devops@test.local"]);
+  for (const [relPath, content] of Object.entries(files)) {
+    yield* fs.makeDirectory(path.dirname(path.join(repoDir, relPath)), { recursive: true });
+    yield* fs.writeFileString(path.join(repoDir, relPath), content);
+  }
+  yield* runGitOrFail(repoDir, ["add", "."]);
+  yield* runGitOrFail(repoDir, ["commit", "-m", "base"]);
+  const baseSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+  return { repoDir, baseSha };
+});
+
+const watchWaiters = Effect.fn("test.watchWaiters")(function* () {
+  const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+  const waiterQueue =
+    yield* Queue.unbounded<ProjectHubWorkflowBridge.BoardTaskWaiterRegisteredSignal>();
+  yield* bridge.waiterRegistered.pipe(
+    Stream.runForEach((signal) => Queue.offer(waiterQueue, signal)),
+    Effect.forkScoped,
+  );
+  yield* Effect.yieldNow;
+  return waiterQueue;
+});
+
+it.effect(
+  "R2 P1: the Fix stage launches as an agent below Full access from the pinned live HEAD, never the webhook branch",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-trusted-base-" });
+      const projectId = ProjectId.make("proj-devops-trusted-base");
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+      // An attacker-named branch exists locally with different contents.
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "attacker/evil"]);
+      yield* fs.writeFileString(`${repoDir}/apps/server/src/projectHub/safe.ts`, "evil\n");
+      yield* runGitOrFail(repoDir, ["commit", "-am", "evil"]);
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        undefined,
+        liveClockCandidateFixVerifier,
+      ).pipe(
+        Layer.provide(makeMockProjectService(projectId, repoDir)),
+        Layer.provide(makeRecordingThreadLaunch(launched)),
+      );
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Trusted base" });
+        const waiters = yield* watchWaiters();
+
+        const fiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "github_check_run",
+            branch: "attacker/evil",
+            commitSha: "0123456789abcdef0123456789abcdef01234567",
+            failureName: "unit-tests",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+
+        const diag = yield* Queue.take(waiters);
+        const diagArt = yield* artifacts.publish({
+          projectId,
+          slug: "diag-trusted-base",
+          title: "Diag",
+          kind: "json",
+          content: JSON.stringify({ classification: "code_fixable", summary: "Fixable" }),
+        });
+        yield* board.completeTask({
+          projectId,
+          taskId: diag.taskId,
+          force: true,
+          resultArtifactIds: [diagArt.artifact.id],
+        });
+        const fix = yield* Queue.take(waiters);
+
+        assert.equal(launched.length, 2);
+        for (const launch of launched) {
+          assert.equal(launch.createdBy, "agent");
+          // ThreadLaunchService's gate for an agent-asked launch in the stage's own modes.
+          assert.equal(
+            TaskFolders.projectCommandsForAgent(undefined, launch, undefined),
+            "agent-below-full-access",
+          );
+        }
+        const fixLaunch = launched[1]!;
+        assert.equal(fixLaunch.workspaceStrategy.type, "worktree");
+        assert.equal(
+          fixLaunch.workspaceStrategy.type === "worktree"
+            ? fixLaunch.workspaceStrategy.baseRef
+            : null,
+          baseSha,
+        );
+
+        // The diff gate also uses the pinned base: the attacker branch's own commit is not a no-op.
+        yield* board.completeTask({
+          projectId,
+          taskId: fix.taskId,
+          force: true,
+          linkedBranch: "main",
+          resultSummary: `COMMIT: ${baseSha}\nPASS: vp test run`,
+        });
+        const outcome = yield* Fiber.join(fiber);
+        assert.equal(outcome.result?.outcome, "verification_failed_manual_review");
+        expect(outcome.result?.reason ?? "").toContain("no changes");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R2 P1: the candidate gate catches renamed protected paths and only counts checks bound to the verified commit",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-gate-r2-" });
+      const projectId = ProjectId.make("proj-devops-gate-r2");
+      const migration = Array.from({ length: 40 }, (_, i) => `export const m${i} = ${i};`).join(
+        "\n",
+      );
+      const { repoDir, baseSha } = yield* initRepoWithBase(tmpDir, {
+        "apps/server/src/persistence/Migrations.ts": `${migration}\n`,
+        "apps/server/src/projectHub/safe.ts": "export const safe = 1;\n",
+      });
+
+      // A pure rename: rename detection would list only the unprotected destination.
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/rename-protected"]);
+      yield* runGitOrFail(repoDir, [
+        "mv",
+        "apps/server/src/persistence/Migrations.ts",
+        "apps/server/src/persistence/MigrationsMoved.ts",
+      ]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "move migrations"]);
+      const renamed = yield* runGitOrFail(repoDir, [
+        "diff",
+        "--name-only",
+        "-M",
+        `${baseSha}...HEAD`,
+      ]);
+      assert.notInclude(renamed.stdout, "persistence/Migrations.ts");
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "t3/safe-fix"]);
+      yield* fs.writeFileString(
+        `${repoDir}/apps/server/src/projectHub/safe.ts`,
+        "export const safe = 2;\n",
+      );
+      yield* runGitOrFail(repoDir, ["commit", "-am", "safe fix"]);
+      const safeSha = (yield* runGitOrFail(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+      yield* runGitOrFail(repoDir, ["checkout", "main"]);
+
+      yield* Effect.gen(function* () {
+        const verifier = yield* ProjectHubDevOpsLoops.CandidateFixVerifier;
+        assert.equal(yield* verifier.resolveTrustedBase({ repoRoot: repoDir }), baseSha);
+
+        const verify = (linkedBranch: string, evidence: string) =>
+          verifier.verifyCandidateFix({
+            projectId,
+            repoRoot: repoDir,
+            baseBranch: null,
+            baseCommitSha: baseSha,
+            fixTask: {
+              linkedBranch,
+              resultSummary: null,
+              resultArtifactIds: [],
+            } as unknown as Parameters<typeof verifier.verifyCandidateFix>[0]["fixTask"],
+            verificationArtifacts: [
+              { artifact: { id: "a1" }, content: evidence } as unknown as Parameters<
+                typeof verifier.verifyCandidateFix
+              >[0]["verificationArtifacts"][number],
+            ],
+          });
+
+        const renameResult = yield* verify(
+          "t3/rename-protected",
+          JSON.stringify({ commit: "x", checks: [{ name: "vp test run", passed: true }] }),
+        );
+        assert.isFalse(renameResult.verified);
+        assert.include(
+          renameResult.protectedPathsModified,
+          "apps/server/src/persistence/Migrations.ts",
+        );
+
+        const unbound = yield* verify(
+          "t3/safe-fix",
+          JSON.stringify({ checks: [{ name: "vp test run", passed: true }] }),
+        );
+        assert.isFalse(unbound.verified);
+        expect(unbound.failureReasons.join(" ")).toContain("not bound to candidate commit");
+
+        const stale = yield* verify(
+          "t3/safe-fix",
+          JSON.stringify({ commit: baseSha, checks: [{ name: "vp test run", passed: true }] }),
+        );
+        assert.isFalse(stale.verified);
+
+        const bound = yield* verify(
+          "t3/safe-fix",
+          JSON.stringify({ commit: safeSha, checks: [{ name: "vp test run", passed: true }] }),
+        );
+        assert.isTrue(bound.verified);
+        assert.deepStrictEqual(bound.verificationChecks, ["vp test run"]);
+
+        // A bound failing check from any source still blocks approval.
+        const boundFailing = yield* verify(
+          "t3/safe-fix",
+          `COMMIT: ${safeSha}\nPASS: vp test run\nFAIL: vp run typecheck`,
+        );
+        assert.isFalse(boundFailing.verified);
+      }).pipe(Effect.provide(liveClockCandidateFixVerifier));
+
+      // Captured output past the bound is flagged, so path lists can fail closed.
+      const big = `${"x".repeat(600 * 1024)}\n`;
+      yield* fs.writeFileString(`${repoDir}/big.txt`, big);
+      const blob = (yield* runGitOrFail(repoDir, ["hash-object", "-w", "big.txt"])).stdout.trim();
+      const catFile = yield* runGitOrFail(repoDir, ["cat-file", "-p", blob]);
+      assert.isTrue(catFile.stdoutTruncated);
+      assert.deepStrictEqual(UpstreamSyncDryRun.splitNulDelimitedPaths("a\0b\0par", true), [
+        "a",
+        "b",
+      ]);
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R2 P2: remote targets route to the Coordinator, and failed launches or settled workers fail the stage instead of stalling",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-routing-" });
+      const projectId = ProjectId.make("proj-devops-routing");
+      const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+      const hubLayer = ProjectHubLayer.layerTest(tmpDir).pipe(
+        Layer.provide(makeMockProjectService(projectId, tmpDir)),
+        Layer.provide(
+          makeRecordingThreadLaunch(launched, {
+            failWhen: (input) => input.title.includes("launch-fails"),
+          }),
+        ),
+        Layer.provide(mockLocalEnvironment),
+      );
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Routing" });
+        yield* devOps.setPolicy({ projectId, policy: { enabled: true, maxConcurrentLoops: 5 } });
+        const waiters = yield* watchWaiters();
+
+        // 1. A linked-environment target never launches a local worker.
+        const remoteFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            failureName: "remote-gpu-job",
+            targetEnvironmentId: EnvironmentId.make("env:gpu-devbox"),
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+        const remoteDiag = yield* Queue.take(waiters);
+        assert.equal(launched.length, 0);
+        const routed = (yield* inbox.listRecent(projectId, 20)).find(
+          (event) => event.kind === "task_ready" && event.sourceId === remoteDiag.taskId,
+        );
+        assert.isDefined(routed);
+        assert.equal(
+          (routed!.payload as Record<string, unknown>).routeReason,
+          "remote_target_environment",
+        );
+        yield* board.failTask({ projectId, taskId: remoteDiag.taskId, force: true });
+        assert.equal((yield* Fiber.join(remoteFiber)).result?.outcome, "diagnose_failed");
+
+        // 2. The local environment's own id launches locally.
+        const localFiber = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            failureName: "local-unit-tests",
+            targetEnvironmentId: LOCAL_ENV_ID,
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+        const localDiag = yield* Queue.take(waiters);
+        assert.equal(launched.length, 1);
+
+        // 3. A worker with a follow-up run still pending keeps its task open.
+        assert.isFalse(
+          yield* devOps.reconcileStageWorkerOutcome({
+            projectId,
+            threadId: ThreadId.make("thread-stage-1"),
+            runStatus: "failed",
+            workerSettled: Effect.succeed(false),
+          }),
+        );
+        // Once its runs settle without completing the task, the stage fails and the loop ends.
+        const reconciled = yield* devOps.reconcileStageWorkerOutcome({
+          projectId,
+          threadId: ThreadId.make("thread-stage-1"),
+          runStatus: "completed",
+          workerSettled: Effect.succeed(true),
+        });
+        assert.isTrue(reconciled);
+        const settled = yield* Fiber.join(localFiber);
+        assert.equal(settled.result?.outcome, "diagnose_failed");
+        expect(settled.result?.reason ?? "").toContain("without completing");
+        assert.equal((yield* board.getTask(projectId, localDiag.taskId)).status, "failed");
+        // Reconciling again, or for an unrelated thread, changes nothing.
+        assert.isFalse(
+          yield* devOps.reconcileStageWorkerOutcome({
+            projectId,
+            threadId: ThreadId.make("thread-stage-1"),
+            runStatus: "failed",
+            workerSettled: Effect.succeed(true),
+          }),
+        );
+        assert.isFalse(
+          yield* devOps.reconcileStageWorkerOutcome({
+            projectId,
+            threadId: ThreadId.make("thread-unrelated"),
+            runStatus: "failed",
+            workerSettled: Effect.die("not a stage worker: never asked"),
+          }),
+        );
+
+        // 4. A launch that fails before the worker exists fails the stage task immediately.
+        const failedLaunch = yield* devOps.triggerFailureRemediation({
+          projectId,
+          source: "manual",
+          failureName: "launch-fails",
+          awaitCompletion: true,
+        });
+        assert.equal(failedLaunch.result?.outcome, "diagnose_failed");
+        expect(failedLaunch.result?.reason ?? "").toContain("dispatch failed");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R2 P2: a reservation whose workflow never started is resumed on replay instead of holding a concurrency slot",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-orphan-" });
+      const projectId = ProjectId.make("proj-devops-orphan");
+      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Orphan reservations" });
+        yield* devOps.setPolicy({ projectId, policy: { enabled: true, maxConcurrentLoops: 1 } });
+        const waiters = yield* watchWaiters();
+
+        // Simulate a crash right after the reservation commit and before the workflow start.
+        const trigger: ProjectHubDevOpsLoops.DevOpsFailureTrigger = {
+          projectId,
+          dedupeKey: "manual:orphan:1",
+          source: "manual",
+          repository: null,
+          branch: null,
+          commitSha: null,
+          prNumber: null,
+          jobId: null,
+          failureName: "orphaned-loop",
+          summary: "Failure reported for 'orphaned-loop' via manual.",
+          url: null,
+        };
+        const executionId =
+          yield* ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.executionId(trigger);
+        const sha256 = yield* makeSha256Hasher.pipe(Effect.provide(NodeCrypto.layer));
+        const loopKey = (yield* sha256(trigger.dedupeKey)).slice(0, 16);
+        yield* db.sql`
+          INSERT INTO project_hub_devops_executions (
+            project_id, loop_key, dedupe_key, execution_id, status, trigger_json,
+            created_at, updated_at, completed_at
+          ) VALUES (
+            ${projectId}, ${loopKey}, ${trigger.dedupeKey}, ${executionId},
+            'active', ${JSON.stringify(trigger)},
+            '2026-11-28T00:00:00.000Z', '2026-11-28T00:00:00.000Z', NULL
+          )
+        `.pipe(Effect.provideService(SqlClient.SafeIntegers, false));
+
+        // Startup replay starts the recorded workflow: a Diagnose task appears for the orphan.
+        yield* devOps.reconcilePendingIntake(projectId);
+        const resumedDiag = yield* Queue.take(waiters);
+        const resumedTask = yield* board.getTask(projectId, resumedDiag.taskId);
+        assert.include(resumedTask.title, "orphaned-loop");
+
+        // A redelivered trigger for the same failure also resumes rather than being skipped.
+        const redelivered = yield* devOps.triggerFailureRemediation({
+          projectId,
+          source: "manual",
+          dedupeKey: trigger.dedupeKey,
+          failureName: trigger.failureName,
+        });
+        assert.equal(redelivered.reason, "deduplicated");
+        assert.equal(redelivered.executionId, executionId);
+        assert.equal((yield* board.listTasks(projectId)).length, 1);
+
+        yield* board.failTask({ projectId, taskId: resumedDiag.taskId, force: true });
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R2 P2: concurrent watchdog schedule requests converge on one durable timer, and cancel then reschedule re-enables it",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-schedule-race-" });
+      const projectId = ProjectId.make("proj-devops-schedule-race");
+      const hubLayer = ProjectHubLayer.layerTest(tmpDir);
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const timers = yield* ProjectTimerService.ProjectTimerService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Schedule race" });
+        yield* devOps.setPolicy({ projectId, policy: { enabled: true, watchdogEnabled: true } });
+
+        const results = yield* Effect.all(
+          Array.from({ length: 6 }, (_, i) =>
+            i % 2 === 0
+              ? devOps.scheduleWeeklyUpstreamSyncWatchdog({ projectId })
+              : // The timer service alone must hold the identity, even without the loop's mutex.
+                timers.ensureUpstreamSyncWatchdogTimer({
+                  projectId,
+                  kind: "fixed_time",
+                  title: "Weekly upstream sync dry-run watchdog",
+                  schedule: { type: "fixed_time", timeOfDay: "09:00", weekdays: [1] },
+                }),
+          ),
+          { concurrency: "unbounded" },
+        );
+        assert.equal(results.filter((result) => result.created).length, 1);
+        assert.equal(new Set(results.map((result) => result.timer.id)).size, 1);
+        const watchdogTimers = (yield* timers.list(projectId)).filter((timer) =>
+          ProjectTimerService.isUpstreamSyncWatchdogTimer(timer),
+        );
+        assert.equal(watchdogTimers.length, 1);
+        assert.equal(
+          watchdogTimers[0]!.id,
+          ProjectTimerService.upstreamSyncWatchdogTimerId(projectId),
+        );
+
+        yield* timers.cancel(projectId, watchdogTimers[0]!.id);
+        const rescheduled = yield* devOps.scheduleWeeklyUpstreamSyncWatchdog({ projectId });
+        assert.isTrue(rescheduled.created);
+        assert.isTrue(rescheduled.timer.enabled);
+        assert.equal(rescheduled.timer.id, watchdogTimers[0]!.id);
+        assert.equal(
+          (yield* timers.list(projectId)).filter((timer) =>
+            ProjectTimerService.isUpstreamSyncWatchdogTimer(timer),
+          ).length,
+          1,
+        );
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R2 P2: a transient watchdog failure leaves the period queued for the next drain instead of stranding it",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-drain-retry-" });
+      const projectId = ProjectId.make("proj-devops-drain-retry");
+      let calls = 0;
+      const flakyExecutor = Layer.succeed(ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor, {
+        runDryRun: (input) =>
+          Effect.suspend(() => {
+            calls += 1;
+            return calls === 1
+              ? Effect.fail(new ProjectHubStorageError({ operation: "test.flaky", cause: "busy" }))
+              : Effect.succeed<ProjectHubDevOpsLoops.UpstreamSyncDryRunReport>({
+                  status: "clean",
+                  ok: true,
+                  branch: input.branch,
+                  upstream: `${input.upstreamRemote}/${input.upstreamBranch}`,
+                  branchHeadSha: "aaaa",
+                  upstreamHeadSha: "bbbb",
+                  behind: 0,
+                  ahead: 1,
+                  conflicts: [],
+                  conflictingCommit: null,
+                  upstreamCommits: [],
+                  remoteSafetyOk: true,
+                  remoteSafetyWarnings: [],
+                  remoteSafetyErrors: [],
+                  elapsedMs: 1,
+                  detail: null,
+                });
+          }),
+      });
+      const hubLayer = ProjectHubLayer.layerTest(
+        tmpDir,
+        undefined,
+        undefined,
+        undefined,
+        flakyExecutor,
+      ).pipe(Layer.provide(makeMockProjectService(projectId, tmpDir)));
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Drain retry" });
+        yield* devOps.setPolicy({ projectId, policy: { enabled: true, watchdogEnabled: true } });
+        yield* db.sql`
+          INSERT INTO project_hub_watchdog_runs (
+            period_key, project_id, timer_id, fired_at, status, created_at, completed_at
+          ) VALUES (
+            'watchdog:retry:1', ${projectId}, 'timer-1', '2026-11-30T09:00:00.000Z', 'queued',
+            '2026-11-30T09:00:00.000Z', NULL
+          )
+        `;
+        const statusOf = db.sql<{ readonly status: string }>`
+          SELECT status FROM project_hub_watchdog_runs WHERE period_key = 'watchdog:retry:1'
+        `.pipe(Effect.map((rows) => rows[0]?.status));
+
+        assert.equal(yield* devOps.drainQueuedWatchdogRuns(), 0);
+        assert.equal(yield* statusOf, "queued");
+
+        assert.equal(yield* devOps.drainQueuedWatchdogRuns(), 1);
+        assert.equal(yield* statusOf, "completed");
+        assert.equal(calls, 2);
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "R2 P2: a conflict under a protected prefix whose name Git would quote stays urgent",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-quoted-conflict-" });
+      const originBare = path.join(sandbox, "origin.git");
+      const repoDir = path.join(sandbox, "repo");
+      const projectId = ProjectId.make("proj-devops-quoted-conflict");
+      const workflowFile = '.github/workflows/ci "release" é.yml';
+
+      yield* runGitOrFail(sandbox, ["init", "--bare", "-b", "main", originBare]);
+      yield* runGitOrFail(sandbox, ["init", "-b", "main", repoDir]);
+      yield* runGitOrFail(repoDir, ["config", "user.name", "Quoted Test"]);
+      yield* runGitOrFail(repoDir, ["config", "user.email", "quoted@test.local"]);
+      yield* fs.makeDirectory(path.join(repoDir, ".github", "workflows"), { recursive: true });
+      yield* fs.writeFileString(path.join(repoDir, workflowFile), "base\n");
+      yield* runGitOrFail(repoDir, ["add", "."]);
+      yield* runGitOrFail(repoDir, ["commit", "-m", "base"]);
+      yield* runGitOrFail(repoDir, ["remote", "add", "origin", originBare]);
+      yield* runGitOrFail(repoDir, ["push", "origin", "main"]);
+      yield* runGitOrFail(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+
+      yield* runGitOrFail(repoDir, ["checkout", "-b", "feat/project-hub"]);
+      yield* fs.writeFileString(path.join(repoDir, workflowFile), "hub edit\n");
+      yield* runGitOrFail(repoDir, ["commit", "-am", "hub edit"]);
+
+      const upstreamClone = path.join(sandbox, "upstream-clone");
+      yield* runGitOrFail(sandbox, ["clone", originBare, upstreamClone]);
+      yield* runGitOrFail(upstreamClone, ["config", "user.name", "Upstream"]);
+      yield* runGitOrFail(upstreamClone, ["config", "user.email", "up@test.local"]);
+      yield* fs.writeFileString(path.join(upstreamClone, workflowFile), "upstream edit\n");
+      yield* runGitOrFail(upstreamClone, ["commit", "-am", "upstream edit"]);
+      yield* runGitOrFail(upstreamClone, ["push", "origin", "main"]);
+
+      const hubLayer = ProjectHubLayer.layerTest(sandbox).pipe(
+        Layer.provide(makeMockProjectService(projectId, repoDir)),
+      );
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Quoted conflicts" });
+        const result = yield* devOps.runUpstreamSyncWatchdog({
+          projectId,
+          branch: "feat/project-hub",
+          upstreamRemote: "origin",
+          upstreamBranch: "main",
+          fetchUpstream: true,
+          timeoutMs: 20_000,
+        });
+        assert.equal(result.status, "conflicts");
+        assert.deepStrictEqual(result.report.conflicts, [workflowFile]);
+        assert.deepStrictEqual(result.protectedCollisions, [workflowFile]);
+        assert.equal(result.alertLevel, "urgent");
+      }).pipe(Effect.provide(hubLayer), TestClock.withLive);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

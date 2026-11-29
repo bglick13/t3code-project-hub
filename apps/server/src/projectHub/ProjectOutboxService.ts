@@ -55,13 +55,31 @@ interface OutboxRow {
   readonly read_at: string | null;
 }
 
+// System producers own their durable identities in a namespace ordinary callers cannot write.
+const SYSTEM_DEDUPE_PREFIX = "t3-system:";
+const ORDINARY_ESCAPE_PREFIX = "ordinary:";
+const SYSTEM_PRODUCER_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
+
+const systemDedupeKey = (producer: string, key: string): string =>
+  `${SYSTEM_DEDUPE_PREFIX}${producer}/${key}`;
+
+const ordinaryDedupeKey = (key: string): string =>
+  key.startsWith(SYSTEM_DEDUPE_PREFIX) ? `${ORDINARY_ESCAPE_PREFIX}${key}` : key;
+
+const logicalDedupeKey = (stored: string | null): string | null => {
+  if (stored === null || !stored.startsWith(SYSTEM_DEDUPE_PREFIX)) return stored;
+  const rest = stored.slice(SYSTEM_DEDUPE_PREFIX.length);
+  const slash = rest.indexOf("/");
+  return slash === -1 ? stored : rest.slice(slash + 1);
+};
+
 const decodeRow = (row: OutboxRow): ProjectOutboxMessage => ({
   id: row.id,
   projectId: row.project_id as ProjectId,
   level: row.level,
   title: row.title,
   body: row.body,
-  dedupeKey: row.dedupe_key,
+  dedupeKey: logicalDedupeKey(row.dedupe_key),
   sourceRunId: row.source_run_id as RunId | null,
   relatedTaskId: row.related_task_id,
   relatedArtifactId: row.related_artifact_id,
@@ -147,7 +165,11 @@ export class ProjectOutboxService extends Context.Service<
       readonly dedupeWindowMinutes?: number | undefined;
       readonly coalescePending?: boolean | undefined;
       readonly coalesceBodyMaxChars?: number | undefined;
-      readonly permanentDedupe?: boolean | undefined;
+      /**
+       * A system producer's durable identity: the first row for `(producer, dedupeKey)` is returned
+       * forever after. Ordinary publishes cannot occupy or match it.
+       */
+      readonly permanentDedupe?: { readonly producer: string } | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
@@ -191,6 +213,13 @@ const make = Effect.gen(function* () {
   const publish: ProjectOutboxService["Service"]["publish"] = Effect.fn(
     "ProjectOutboxService.publish",
   )(function* (input) {
+    const permanentProducer = input.permanentDedupe?.producer;
+    if (permanentProducer !== undefined && !SYSTEM_PRODUCER_PATTERN.test(permanentProducer)) {
+      return yield* new ProjectHubStorageError({
+        operation: "outbox.publish",
+        cause: `invalid system producer '${permanentProducer}'`,
+      });
+    }
     const published = yield* writeMutex.withPermits(1)(
       Effect.gen(function* () {
         const config = yield* configService.get(input.projectId);
@@ -207,7 +236,13 @@ const make = Effect.gen(function* () {
                 clampAttentionMinutes(input.dedupeWindowMinutes, dedupeWindowMinutes),
               )
             : dedupeWindowMinutes;
-        const dedupeKey = input.dedupeKey ?? null;
+        const logicalKey = input.dedupeKey ?? null;
+        const dedupeKey =
+          logicalKey === null
+            ? null
+            : permanentProducer !== undefined
+              ? systemDedupeKey(permanentProducer, logicalKey)
+              : ordinaryDedupeKey(logicalKey);
 
         const now = input.nowIso ?? (yield* nowIso);
         const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
@@ -226,7 +261,7 @@ const make = Effect.gen(function* () {
           .withTransaction(
             Effect.gen(function* () {
               // Atomic permanent dedupe returns the exact prior row regardless of age or dedupe window.
-              if (input.permanentDedupe === true && dedupeKey !== null) {
+              if (permanentProducer !== undefined && dedupeKey !== null) {
                 const existingRows = yield* db.sql<OutboxRow>`
                   SELECT * FROM hub_outbox_messages
                   WHERE project_id = ${input.projectId}
@@ -358,7 +393,7 @@ const make = Effect.gen(function* () {
                   level: input.level,
                   title: input.title,
                   body: input.body,
-                  dedupeKey,
+                  dedupeKey: logicalDedupeKey(dedupeKey),
                   sourceRunId,
                   relatedTaskId,
                   relatedArtifactId,

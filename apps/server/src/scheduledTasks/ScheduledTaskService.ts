@@ -92,6 +92,7 @@ export const scheduledTaskIdForCommand = (commandId: CommandId) =>
 const isScheduledTaskError = Schema.is(ScheduledTaskError);
 const isOrchestratorDispatchError = Schema.is(OrchestratorDispatchError);
 const PROMPT_TOO_LONG = "The filled-in prompt is too long.";
+const HUB_INTAKE_PERSIST_TIMEOUT = Duration.seconds(5);
 const WEBHOOK_DELIVERY_RETENTION = 50;
 const WEBHOOK_DEDUPE_DELIVERY_RETENTION = 20;
 const WEBHOOK_FILTERED_DELIVERY_RETENTION = 20;
@@ -543,6 +544,26 @@ export const layer = Layer.effect(
           );
     const feedHubWebhook = (input: ProjectHubEventFeeders.WebhookDeliveryFeedInput) =>
       feedHubNonBlocking(input.projectId, (feeders) => feeders.onWebhookDelivery(input));
+    // Runs before acknowledging so a crash after the delivery's dedupe commits cannot lose a
+    // DevOps failure signal; a redelivery that dedupes resumes any intake still pending.
+    const persistHubDevOpsIntake = (
+      input: ProjectHubEventFeeders.WebhookDeliveryFeedInput,
+    ): Effect.Effect<"none" | "pending" | "processed" | "error"> =>
+      Option.isNone(projectHubFeeders)
+        ? Effect.succeed("none" as const)
+        : Effect.suspend(() => projectHubFeeders.value.persistWebhookDevOpsIntake(input)).pipe(
+            // One local SQLite write; the bound keeps a wedged Hub from holding the response.
+            Effect.timeoutOption(HUB_INTAKE_PERSIST_TIMEOUT),
+            Effect.map(Option.getOrElse(() => "error" as const)),
+            Effect.catchCause((cause) =>
+              Effect.logWarning("ProjectHub DevOps intake persistence failed", {
+                projectId: input.projectId,
+                cause,
+              }).pipe(Effect.as("error" as const)),
+            ),
+          );
+    const resumeHubDevOpsIntake = (projectId: ProjectId) =>
+      feedHubNonBlocking(projectId, (feeders) => feeders.drainPendingDevOpsIntake(projectId));
     const feedHubTaskCompleted = (input: ProjectHubEventFeeders.ScheduledTaskCompletedFeedInput) =>
       feedHubNonBlocking(input.projectId, (feeders) => feeders.onScheduledTaskCompleted(input));
     const webhookPolicyOrganization = ManagedPolicy.deniedBy(managedPolicy, "webhookTasks");
@@ -2505,6 +2526,26 @@ export const layer = Layer.effect(
                   : Effect.fail(isScheduledTaskError(cause) ? cause : dedupeError(cause)),
               ),
             );
+          const hubFeedInput: ProjectHubEventFeeders.WebhookDeliveryFeedInput = {
+            projectId: task.projectId,
+            taskId: task.id,
+            taskTitle: task.title,
+            deliveryId,
+            source: request.relayDeliveryId === undefined ? "direct" : "relay",
+            ...(request.relayDeliveryId === undefined
+              ? {}
+              : { relayDeliveryId: request.relayDeliveryId }),
+            receivedAt: iso(receivedAt),
+            signatureVerified: signature !== null,
+            ...(signature === null ? {} : { signatureHeaderName: signature.header }),
+            request,
+          };
+          // A redelivery that dedupes may follow a crash that lost the first one's intake.
+          const resumeIntakeForDuplicate = Effect.gen(function* () {
+            if ((yield* persistHubDevOpsIntake(hubFeedInput)) === "pending") {
+              yield* resumeHubDevOpsIntake(task.projectId);
+            }
+          });
           const deduped =
             schedule.dedupe === undefined
               ? "run"
@@ -2557,8 +2598,10 @@ export const layer = Layer.effect(
                   ? "coalesced"
                   : deduped;
             yield* observe(outcome);
-            if (deduped === "duplicate")
+            if (deduped === "duplicate") {
+              yield* resumeIntakeForDuplicate;
               return yield* releaseClaim({ _tag: "accepted", deliveryId, outcome } as const);
+            }
             claimAcquired = false;
             return { _tag: "accepted", deliveryId, outcome } as const;
           }
@@ -2641,6 +2684,7 @@ export const layer = Layer.effect(
           if (admitted === "duplicate") {
             yield* release;
             yield* observe("duplicate");
+            yield* resumeIntakeForDuplicate;
             return yield* releaseClaim({
               _tag: "accepted",
               deliveryId,
@@ -2648,20 +2692,8 @@ export const layer = Layer.effect(
             } as const);
           }
           yield* observe("accepted");
-          yield* feedHubWebhook({
-            projectId: task.projectId,
-            taskId: task.id,
-            taskTitle: task.title,
-            deliveryId,
-            source: request.relayDeliveryId === undefined ? "direct" : "relay",
-            ...(request.relayDeliveryId === undefined
-              ? {}
-              : { relayDeliveryId: request.relayDeliveryId }),
-            receivedAt: iso(receivedAt),
-            signatureVerified: signature !== null,
-            ...(signature === null ? {} : { signatureHeaderName: signature.header }),
-            request,
-          });
+          yield* persistHubDevOpsIntake(hubFeedInput);
+          yield* feedHubWebhook(hubFeedInput);
           const permit = yield* webhookPermit(task.id);
           yield* runWebhookDelivery(task, deliveryId, rendered.prompt).pipe(
             permit.withPermits(1),
@@ -2836,7 +2868,7 @@ export const layer = Layer.effect(
                   }).pipe(Effect.mapError(dedupeError));
                   yield* sql`UPDATE scheduled_task_webhook_pending SET request_json = ${updatedRequestJson} WHERE delivery_id = ${entry.delivery_id}`;
                 }
-                yield* feedHubWebhook({
+                const hubFeedInput: ProjectHubEventFeeders.WebhookDeliveryFeedInput = {
                   projectId: task.projectId,
                   taskId: task.id,
                   taskTitle: task.title,
@@ -2851,7 +2883,10 @@ export const layer = Layer.effect(
                   ...(excludedHeaderNames.length === 0 ? {} : { excludedHeaderNames }),
                   dedupeKeyOverride: hubEventDedupeKey,
                   request,
-                });
+                };
+                // The pending row is removed below, so the intake must be durable first.
+                yield* persistHubDevOpsIntake(hubFeedInput);
+                yield* feedHubWebhook(hubFeedInput);
                 if (!(yield* runWebhookDelivery(task, entry.delivery_id, rendered.prompt))) return;
               }
               yield* remove;

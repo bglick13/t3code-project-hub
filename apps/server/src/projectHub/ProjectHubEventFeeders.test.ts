@@ -1093,6 +1093,7 @@ it.effect(
       const hostileFeedersLayer = Layer.succeed(ProjectHubEventFeeders.ProjectHubEventFeeders, {
         setDevOpsIntakeHandler: () => Effect.void,
         drainPendingDevOpsIntake: () => Effect.succeed(0),
+        persistWebhookDevOpsIntake: () => Effect.die(new Error("intake persist defect")),
         isEnabledFast: () => {
           callCount += 1;
           if (callCount === 3) throw new Error("sync defect in isEnabledFast");
@@ -1147,6 +1148,81 @@ it.effect(
           expect(accepted._tag).toBe("accepted");
           yield* Queue.take(launches);
         }
+      }).pipe(Effect.provide(scheduledTaskLayer));
+    }),
+);
+
+it.effect(
+  "webhook ingress persists DevOps intake before acknowledging, and a deduplicated redelivery resumes intake still pending",
+  () =>
+    Effect.gen(function* () {
+      const launches = yield* Queue.unbounded<ThreadLaunchService.ThreadLaunchInput>();
+      const calls: Array<string> = [];
+      const drained = yield* Queue.unbounded<ProjectId | undefined>();
+      const recordingFeedersLayer = Layer.succeed(ProjectHubEventFeeders.ProjectHubEventFeeders, {
+        setDevOpsIntakeHandler: () => Effect.void,
+        drainPendingDevOpsIntake: (projectId) => Queue.offer(drained, projectId).pipe(Effect.as(0)),
+        persistWebhookDevOpsIntake: (input) =>
+          Effect.sync(() => {
+            calls.push(`persist:${input.deliveryId}`);
+            return "pending" as const;
+          }),
+        isEnabledFast: () => true,
+        onPullRequestWatchTransition: () => Effect.succeed({ enqueued: false, reason: "error" }),
+        onPullRequestEnded: () => Effect.succeed({ enqueued: false, reason: "error" }),
+        onThreadPullRequestsSynced: () => Effect.succeed([]),
+        // Never completes: the acknowledgement must not depend on the forked feeder.
+        onWebhookDelivery: () => Effect.never,
+        onScheduledTaskCompleted: () => Effect.succeed({ enqueued: false, reason: "error" }),
+      });
+      const scheduledTaskLayer = Layer.fresh(
+        ScheduledTaskService.layer.pipe(
+          Layer.provide(makeScheduledTaskDeps(launches)),
+          Layer.provide(recordingFeedersLayer),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const scheduledTasks = yield* ScheduledTaskService.ScheduledTaskService;
+        const projectId = ProjectId.make("proj-intake-ingress");
+        const { task } = yield* scheduledTasks.upsert(
+          yield* decodeUpsertInput({
+            id: "scheduled-task:intake-ingress",
+            title: "CI failure hook",
+            prompt: "Run {{body.action}}",
+            enabled: true,
+            schedule: { type: "webhook", dedupe: { replayKey: "{{headers.delivery-id}}" } },
+            projectId,
+            workspaceStrategy: { type: "root" },
+            modelSelection: { instanceId: "codex", model: "gpt-5.4" },
+            runtimeMode: "full-access",
+            interactionMode: "default",
+          }),
+        );
+        const token = task.webhook!.path.split("/").at(-1)!;
+        const bodyText = JSON.stringify({ action: "completed" });
+        const request = {
+          hookId: task.id,
+          token,
+          method: "POST",
+          path: `/api/hooks/${task.id}`,
+          query: "",
+          headers: { "content-type": "application/json", "delivery-id": "ci-1" },
+          body: new TextEncoder().encode(bodyText),
+          bodyText,
+        };
+
+        const first = yield* scheduledTasks.triggerWebhook(request);
+        expect(first._tag === "accepted" && first.outcome).toBe("accepted");
+        // Intake was durable by the time the delivery was acknowledged.
+        expect(calls).toHaveLength(1);
+        yield* Queue.take(launches);
+
+        // A redelivery after a crash dedupes, yet still persists and resumes the pending intake.
+        const replay = yield* scheduledTasks.triggerWebhook(request);
+        expect(replay._tag === "accepted" && replay.outcome).toBe("duplicate");
+        expect(calls).toHaveLength(2);
+        expect(yield* Queue.take(drained)).toBe(projectId);
       }).pipe(Effect.provide(scheduledTaskLayer));
     }),
 );
