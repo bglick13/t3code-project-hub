@@ -1588,15 +1588,19 @@ const make = Effect.gen(function* () {
         }
 
         // Rotate before claiming pending inbox rows so queued events remain intact and drain into the fresh session.
-        const rotationOutcome = yield* rotationService.maybeRotateUnlocked(projectId).pipe(
-          Effect.map((result) => ({ ok: true as const, result })),
-          Effect.catch((error) =>
-            Effect.logWarning("ProjectHub pre-dispatch coordinator rotation failed", {
-              projectId,
-              error: String(error),
-            }).pipe(Effect.as({ ok: false as const })),
-          ),
-        );
+        // Failure-alert answers apply first, so a fallback request boots this rotation.
+        const rotationOutcome = yield* rotationService
+          .applyFailureAlertAnswersUnlocked(projectId)
+          .pipe(
+            Effect.andThen(rotationService.maybeRotateUnlocked(projectId)),
+            Effect.map((result) => ({ ok: true as const, result })),
+            Effect.catch((error) =>
+              Effect.logWarning("ProjectHub pre-dispatch coordinator rotation failed", {
+                projectId,
+                error: String(error),
+              }).pipe(Effect.as({ ok: false as const })),
+            ),
+          );
         if (!rotationOutcome.ok) {
           const attempt = (rotationRetryAttempts.get(projectId) ?? 0) + 1;
           rotationRetryAttempts.set(projectId, attempt);
@@ -4360,6 +4364,12 @@ const make = Effect.gen(function* () {
       // Crash recovery: return orphaned processing events to pending and fail stranded running dreams.
       yield* inboxService.recoverStuckProcessing().pipe(Effect.ignore);
       yield* dreamService.recoverStuckRunning().pipe(Effect.ignore);
+      // Coordinator runs that failed while the server was down still get their alert.
+      for (const projectId of yield* configService
+        .listEnabledProjectIds()
+        .pipe(Effect.orElseSucceed(() => []))) {
+        yield* rotationService.alertCoordinatorFailures(projectId);
+      }
 
       const runtimeScope = yield* Effect.scope;
       interface ProjectDrainState {
@@ -5200,6 +5210,8 @@ const make = Effect.gen(function* () {
               // Never self-trigger on the Coordinator's own turns, but flush deferred/threshold rotations
               // and schedule any pending inbox rows once a turn settles.
               if (config.coordinatorThreadId === event.threadId) {
+                // Rescans recent runs, so an alert whose publish failed earlier lands now.
+                yield* rotationService.alertCoordinatorFailures(shell.projectId);
                 const rotated = yield* rotationService
                   .maybeRotateProject(shell.projectId)
                   .pipe(Effect.orElseSucceed(() => null));

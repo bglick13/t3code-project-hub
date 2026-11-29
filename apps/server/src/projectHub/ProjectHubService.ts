@@ -652,6 +652,17 @@ const make = Effect.gen(function* () {
     },
   );
 
+  // A saved Coordinator model is applied by a rotation; one already running picks it up as it ends.
+  const applyCoordinatorModel = (projectId: ProjectId) =>
+    rotation.maybeRotateProject(projectId).pipe(
+      Effect.catch((error) =>
+        Effect.logWarning("ProjectHub coordinator model-change rotation failed", {
+          projectId,
+          error: error.message,
+        }),
+      ),
+    );
+
   const enable: ProjectHubService["Service"]["enable"] = Effect.fn("ProjectHubService.enable")(
     function* (input) {
       const saved = yield* rotation.withProjectLock(
@@ -718,6 +729,9 @@ const make = Effect.gen(function* () {
       if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
         yield* circuitBreakerOpt.value.onConfigUpdated(input.projectId);
       }
+      if (input.coordinatorModelSelection != null) {
+        yield* applyCoordinatorModel(input.projectId);
+      }
 
       return saved;
     },
@@ -742,6 +756,9 @@ const make = Effect.gen(function* () {
         : yield* configService.updateExisting(input);
     if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
       yield* circuitBreakerOpt.value.onConfigUpdated(input.projectId);
+    }
+    if (input.coordinatorModelSelection != null) {
+      yield* applyCoordinatorModel(input.projectId);
     }
     return updated;
   });

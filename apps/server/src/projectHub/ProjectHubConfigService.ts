@@ -41,6 +41,8 @@ import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
   ProjectHubNotEnabledError,
@@ -81,7 +83,7 @@ const DEFAULT_QUIET_HOURS: ProjectHubQuietHours = {
 export interface PendingCoordinatorRotationAttempt {
   readonly attemptId: string;
   readonly coordinatorThreadId: ThreadId;
-  readonly trigger: "manual" | "max_turns" | "max_age";
+  readonly trigger: "manual" | "max_turns" | "max_age" | "model_change" | "fallback";
   readonly reason: string;
   readonly checkpointRelPath: string;
   readonly handoffPrompt: string;
@@ -90,10 +92,38 @@ export interface PendingCoordinatorRotationAttempt {
   readonly checkpointWritten: boolean;
 }
 
-interface StoredRotationState {
+/** The model the Coordinator's current session booted on, recorded when a rotation completes. */
+export interface CoordinatorSessionModel {
+  /** Null when the session predates recording and its model is unknown. */
+  readonly model: ModelSelection | null;
+  /** Set while the session runs on the fallback in place of this model. */
+  readonly fallbackFor?: ModelSelection | undefined;
+}
+
+/** The user's answer to a failure alert: boot the next session on the fallback model. */
+export interface CoordinatorFallbackRequest {
+  readonly runId: string;
+  /** The failed run's model; the session returns to it when the Hub sets no model. */
+  readonly runModel: ModelSelection;
+  readonly reason: string;
+}
+
+export interface CoordinatorSessionState {
+  readonly session: CoordinatorSessionModel | null;
+  readonly fallbackRequest: CoordinatorFallbackRequest | null;
+}
+
+interface StoredRotationState extends CoordinatorSessionState {
   readonly config: ProjectHubRotationConfig;
   readonly pendingAttempt: PendingCoordinatorRotationAttempt | null;
 }
+
+const EMPTY_ROTATION_STATE: StoredRotationState = {
+  config: DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  pendingAttempt: null,
+  session: null,
+  fallbackRequest: null,
+};
 
 export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
   mode: "balanced",
@@ -502,7 +532,9 @@ const decodePendingRotationAttempt = (raw: unknown): PendingCoordinatorRotationA
   const trigger =
     candidate.trigger === "manual" ||
     candidate.trigger === "max_turns" ||
-    candidate.trigger === "max_age"
+    candidate.trigger === "max_age" ||
+    candidate.trigger === "model_change" ||
+    candidate.trigger === "fallback"
       ? candidate.trigger
       : null;
   const reason = typeof candidate.reason === "string" ? candidate.reason : null;
@@ -565,14 +597,43 @@ const normalizeRotationConfig = (config: ProjectHubRotationConfig): ProjectHubRo
       : DEFAULT_ROTATION_CONFIG.rotationCount,
 });
 
+const asRecord = (value: unknown): Record<string, unknown> | null =>
+  value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+
+const decodeSessionModel = (raw: unknown): CoordinatorSessionModel | null => {
+  const candidate = asRecord(raw);
+  if (candidate === null) return null;
+  const fallbackFor = decodeStoredModelSelection(candidate.fallbackFor);
+  return {
+    model: decodeStoredModelSelection(candidate.model),
+    ...(fallbackFor === null ? {} : { fallbackFor }),
+  };
+};
+
+const decodeFallbackRequest = (raw: unknown): CoordinatorFallbackRequest | null => {
+  const candidate = asRecord(raw);
+  const runModel = decodeStoredModelSelection(candidate?.runModel);
+  if (
+    candidate === null ||
+    runModel === null ||
+    typeof candidate.runId !== "string" ||
+    typeof candidate.reason !== "string"
+  ) {
+    return null;
+  }
+  return { runId: candidate.runId, runModel, reason: candidate.reason };
+};
+
 const decodeStoredRotationState = (raw: string | null | undefined): StoredRotationState => {
   if (raw == null || raw.trim().length === 0) {
-    return { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null };
+    return EMPTY_ROTATION_STATE;
   }
   try {
     const parsed = decodeJson<Record<string, unknown> | null>(raw);
     if (parsed === null || typeof parsed !== "object" || Array.isArray(parsed)) {
-      return { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null };
+      return EMPTY_ROTATION_STATE;
     }
     return {
       config: {
@@ -599,21 +660,21 @@ const decodeStoredRotationState = (raw: string | null | undefined): StoredRotati
             : DEFAULT_ROTATION_CONFIG.rotationCount,
       },
       pendingAttempt: decodePendingRotationAttempt(parsed.pendingAttempt),
+      session: decodeSessionModel(parsed.session),
+      fallbackRequest: decodeFallbackRequest(parsed.fallbackRequest),
     };
   } catch {
-    return { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null };
+    return EMPTY_ROTATION_STATE;
   }
 };
 
 const encodeStoredRotationState = (state: StoredRotationState): string =>
-  encodeJson(
-    state.pendingAttempt === null
-      ? state.config
-      : {
-          ...state.config,
-          pendingAttempt: state.pendingAttempt,
-        },
-  );
+  encodeJson({
+    ...state.config,
+    ...(state.pendingAttempt === null ? {} : { pendingAttempt: state.pendingAttempt }),
+    ...(state.session === null ? {} : { session: state.session }),
+    ...(state.fallbackRequest === null ? {} : { fallbackRequest: state.fallbackRequest }),
+  });
 
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   projectId: row.project_id as ProjectId,
@@ -694,6 +755,17 @@ export class ProjectHubConfigService extends Context.Service<
     readonly getPendingRotationAttempt: (
       projectId: ProjectId,
     ) => Effect.Effect<PendingCoordinatorRotationAttempt | null, ProjectHubStorageError>;
+    readonly getCoordinatorSessionState: (
+      projectId: ProjectId,
+    ) => Effect.Effect<CoordinatorSessionState, ProjectHubStorageError>;
+    /** Replaces the fallback request in one transaction; false when the Coordinator changed. */
+    readonly updateFallbackRequest: (input: {
+      readonly projectId: ProjectId;
+      readonly expectedCoordinatorThreadId: ThreadId;
+      readonly update: (
+        current: CoordinatorFallbackRequest | null,
+      ) => CoordinatorFallbackRequest | null;
+    }) => Effect.Effect<boolean, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly savePendingRotationAttempt: (input: {
       readonly projectId: ProjectId;
       readonly expectedCoordinatorThreadId: ThreadId;
@@ -714,6 +786,9 @@ export class ProjectHubConfigService extends Context.Service<
       readonly attemptId: string;
       readonly rotatedAt: string;
       readonly rotationCount: number;
+      /** What the new session booted on, when known. */
+      readonly session?: CoordinatorSessionModel | undefined;
+      readonly clearFallbackRequest?: boolean | undefined;
     }) => Effect.Effect<
       { readonly applied: true; readonly config: ProjectHubConfig } | { readonly applied: false },
       ProjectHubNotFoundError | ProjectHubStorageError
@@ -871,7 +946,7 @@ const make = Effect.gen(function* () {
           const existing = existingRow === null ? null : decodeRow(existingRow);
           const existingRotationState =
             existingRow === null
-              ? { config: DEFAULT_ROTATION_CONFIG, pendingAttempt: null }
+              ? EMPTY_ROTATION_STATE
               : decodeStoredRotationState(existingRow.rotation_config_json);
 
           const now = yield* nowIso;
@@ -913,9 +988,22 @@ const make = Effect.gen(function* () {
               existingRotationState.pendingAttempt.coordinatorThreadId !== coordinatorThreadId)
               ? null
               : existingRotationState.pendingAttempt;
+          // A session that predates recording booted on the model it is replacing.
+          const seedsLegacySession =
+            !coordinatorChanged &&
+            existingRotationState.session === null &&
+            existing?.coordinatorModelSelection != null &&
+            coordinatorModelSelection !== null &&
+            !modelSelectionsEqual(existing.coordinatorModelSelection, coordinatorModelSelection);
           const rotationConfigJson = encodeStoredRotationState({
             config: rotationConfig,
             pendingAttempt: nextPendingAttempt,
+            session: coordinatorChanged
+              ? null
+              : seedsLegacySession
+                ? { model: existing.coordinatorModelSelection }
+                : existingRotationState.session,
+            fallbackRequest: coordinatorChanged ? null : existingRotationState.fallbackRequest,
           });
           const reviewPolicy = mergeReviewPolicy(
             existing?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
@@ -1059,6 +1147,55 @@ const make = Effect.gen(function* () {
       return decodeStoredRotationState(row.rotation_config_json).pendingAttempt;
     });
 
+  const getCoordinatorSessionState: ProjectHubConfigService["Service"]["getCoordinatorSessionState"] =
+    Effect.fn("ProjectHubConfigService.getCoordinatorSessionState")(function* (projectId) {
+      const row = yield* getRow(projectId);
+      if (row === null) return { session: null, fallbackRequest: null };
+      const { session, fallbackRequest } = decodeStoredRotationState(row.rotation_config_json);
+      return { session, fallbackRequest };
+    });
+
+  const updateFallbackRequest: ProjectHubConfigService["Service"]["updateFallbackRequest"] =
+    Effect.fn("ProjectHubConfigService.updateFallbackRequest")(function* (input) {
+      return yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const existingRow = yield* getRow(input.projectId);
+              if (existingRow === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: input.projectId,
+                });
+              }
+              if (existingRow.coordinator_thread_id !== input.expectedCoordinatorThreadId) {
+                return false;
+              }
+              const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
+              const fallbackRequest = input.update(latestState.fallbackRequest);
+              if (fallbackRequest === latestState.fallbackRequest) return true;
+              const now = yield* nowIso;
+              const encoded = encodeStoredRotationState({ ...latestState, fallbackRequest });
+              yield* sql`
+                UPDATE hub_projects
+                SET rotation_config_json = ${encoded},
+                    updated_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+              `;
+              return true;
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({ operation: "config.updateFallbackRequest", cause }),
+            ),
+          ),
+      );
+    });
+
   const savePendingRotationAttempt: ProjectHubConfigService["Service"]["savePendingRotationAttempt"] =
     Effect.fn("ProjectHubConfigService.savePendingRotationAttempt")(function* (input) {
       return yield* writeMutex.withPermits(1)(
@@ -1078,7 +1215,7 @@ const make = Effect.gen(function* () {
               const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
               const now = yield* nowIso;
               const encoded = encodeStoredRotationState({
-                config: latestState.config,
+                ...latestState,
                 pendingAttempt: input.attempt,
               });
               const updatedRows = yield* sql<{ readonly project_id: string }>`
@@ -1129,10 +1266,7 @@ const make = Effect.gen(function* () {
                 return false;
               }
               const now = yield* nowIso;
-              const encoded = encodeStoredRotationState({
-                config: latestState.config,
-                pendingAttempt: null,
-              });
+              const encoded = encodeStoredRotationState({ ...latestState, pendingAttempt: null });
               const updatedRows =
                 input.expectedCoordinatorThreadId === null
                   ? yield* sql<{ readonly project_id: string }>`
@@ -1201,6 +1335,8 @@ const make = Effect.gen(function* () {
               const encoded = encodeStoredRotationState({
                 config: nextRotationConfig,
                 pendingAttempt: nextPendingAttempt,
+                session: input.session === undefined ? latestState.session : input.session,
+                fallbackRequest: input.clearFallbackRequest ? null : latestState.fallbackRequest,
               });
               const updatedRows = yield* sql<{ readonly project_id: string }>`
                 UPDATE hub_projects
@@ -1805,6 +1941,8 @@ const make = Effect.gen(function* () {
     upsert,
     updateExisting,
     getPendingRotationAttempt,
+    getCoordinatorSessionState,
+    updateFallbackRequest,
     savePendingRotationAttempt,
     clearPendingRotationAttempt,
     completeRotationAttempt,

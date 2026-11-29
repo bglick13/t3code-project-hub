@@ -527,6 +527,16 @@ export class ProjectInboxService extends Context.Service<
       projectId: ProjectId,
     ) => Effect.Effect<ProjectInboxStatusCounts, ProjectHubStorageError>;
     readonly countPending: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
+    /** Pending events not yet claimed into a batch whose source ID starts with the prefix. */
+    readonly listPendingFromSource: (
+      projectId: ProjectId,
+      input: { readonly kind: ProjectInboxEventKind; readonly sourceIdPrefix: string },
+    ) => Effect.Effect<ReadonlyArray<ProjectInboxEvent>, ProjectHubStorageError>;
+    /** Completes unclaimed pending events the server handled itself, so no batch delivers them. */
+    readonly completePendingEvents: (
+      projectId: ProjectId,
+      eventIds: ReadonlyArray<string>,
+    ) => Effect.Effect<void, ProjectHubStorageError>;
     readonly listProjectsWithPending: () => Effect.Effect<
       ReadonlyArray<ProjectId>,
       ProjectHubStorageError
@@ -1160,6 +1170,49 @@ const make = Effect.gen(function* () {
       ),
     );
     return Number(rows[0]?.count ?? 0);
+  });
+
+  const listPendingFromSource: ProjectInboxService["Service"]["listPendingFromSource"] = Effect.fn(
+    "ProjectInboxService.listPendingFromSource",
+  )(function* (projectId, input) {
+    const rows = yield* db.sql<InboxRow>`
+      SELECT * FROM hub_inbox_events
+      WHERE project_id = ${projectId}
+        AND status = 'pending'
+        AND coalesced_into_batch_id IS NULL
+        AND kind = ${input.kind}
+        AND substr(source_id, 1, ${input.sourceIdPrefix.length}) = ${input.sourceIdPrefix}
+      ORDER BY created_at ASC, rowid ASC
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "inbox.listPendingFromSource", cause }),
+      ),
+    );
+    return rows.map(decodeRow);
+  });
+
+  const completePendingEvents: ProjectInboxService["Service"]["completePendingEvents"] = Effect.fn(
+    "ProjectInboxService.completePendingEvents",
+  )(function* (projectId, eventIds) {
+    if (eventIds.length === 0) return;
+    const now = yield* nowIso;
+    for (let i = 0; i < eventIds.length; i += SQL_IN_CHUNK_SIZE) {
+      const chunk = eventIds.slice(i, i + SQL_IN_CHUNK_SIZE);
+      yield* db.sql`
+        UPDATE hub_inbox_events
+        SET status = 'completed', processed_at = ${now}
+        WHERE project_id = ${projectId}
+          AND status = 'pending'
+          AND coalesced_into_batch_id IS NULL
+          AND id IN ${db.sql.in(chunk)}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "inbox.completePendingEvents", cause }),
+        ),
+      );
+    }
+    yield* configService.notifyChange({ projectId, area: "inbox" });
   });
 
   const listProjectsWithPending: ProjectInboxService["Service"]["listProjectsWithPending"] =
@@ -2493,6 +2546,8 @@ const make = Effect.gen(function* () {
     listForSnapshot,
     countByStatus,
     countPending,
+    listPendingFromSource,
+    completePendingEvents,
     listProjectsWithPending,
     listProjectsWithProcessingBatches,
     listProcessingBatchIds,

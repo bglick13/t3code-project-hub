@@ -14,6 +14,7 @@ import {
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
 import { ModelSelection } from "./modelSelection.ts";
+import { ProviderInstanceId } from "./providerInstance.ts";
 
 export const MAX_ATTENTION_WINDOW_MINUTES = 10_080;
 export const MAX_CROSS_PROJECT_HOP_COUNT = 2;
@@ -22,6 +23,12 @@ export const DEFAULT_PROJECT_BOARD_LEASE_MS = 25 * 60_000;
 export const DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR = 50;
 export const MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR = 5;
 export const MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR = 200;
+/** Where "Switch to fallback model" boots the Coordinator when the project sets no fallback model. */
+export const DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL: ModelSelection = {
+  instanceId: ProviderInstanceId.make("claudeAgent"),
+  model: "claude-opus-5-5",
+  options: [{ id: "effort", value: "medium" }],
+};
 export const DEFAULT_CATCHUP_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 const DEFAULT_DND_PAUSE_MS = 4 * 60 * 60 * 1000;

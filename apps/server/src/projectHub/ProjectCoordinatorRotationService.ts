@@ -1,6 +1,9 @@
 import {
   CommandId,
+  DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
   MessageId,
+  type ModelSelection,
+  type OrchestrationV2ProviderFailure,
   type OrchestrationV2Actor,
   type OrchestrationV2Run,
   type OrchestrationV2ThreadProjection,
@@ -20,9 +23,14 @@ import * as Option from "effect/Option";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
+import { modelSelectionsEqual } from "@t3tools/shared/model";
+import { latestRootProviderFailure } from "@t3tools/shared/orchestrationV2ThreadError";
+import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
+
 import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import { ServerSettingsService } from "../serverSettings.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import {
@@ -34,6 +42,7 @@ import {
 } from "./ProjectHubErrors.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
+import * as ProjectOutboxService from "./ProjectOutboxService.ts";
 import { makeUuidGenerator, nowIso, parseIsoEpochMs } from "./projectHubUtils.ts";
 
 const ROTATION_PROMPT_TAG = "<project_coordinator_session_rotation>";
@@ -60,6 +69,12 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
   "waiting",
 ]);
 const MS_PER_HOUR = 60 * 60_000;
+const FAILURE_OUTBOX_PRODUCER = "coordinator-failure";
+const SWITCH_TO_FALLBACK_OPTION_ID = "switch_fallback";
+const WAIT_OPTION_ID = "wait";
+// Older failures predate anything a person could still act on, so they never alert.
+const FAILURE_ALERT_LOOKBACK_MS = 24 * MS_PER_HOUR;
+const FAILURE_SCAN_RUN_LIMIT = 8;
 const MAX_EXTRACTED_MESSAGES = 16;
 const MAX_RAW_MESSAGE_CHARS = 1_200;
 const MAX_USER_DIRECTIVES = 4;
@@ -103,6 +118,15 @@ export interface CoordinatorSessionStats {
   readonly sessionStartedAt: string | null;
   readonly recentMessages?: ReadonlyArray<CoordinatorConversationTurn>;
   readonly completedAttemptRunId?: RunId | null;
+  readonly completedAttemptModelSelection?: ModelSelection | null;
+}
+
+export interface CoordinatorFailedRun {
+  readonly runId: RunId;
+  readonly modelSelection: ModelSelection;
+  /** The run's own root failure, never a later run's. */
+  readonly failure: OrchestrationV2ProviderFailure | null;
+  readonly completedAt: string | null;
 }
 
 export class CoordinatorSessionRotationPort extends Context.Service<
@@ -118,7 +142,20 @@ export class CoordinatorSessionRotationPort extends Context.Service<
       readonly coordinatorThreadId: ThreadId;
       readonly handoffPrompt: string;
       readonly attemptId: string;
-    }) => Effect.Effect<{ readonly runId: RunId | null }, ProjectHubStorageError>;
+      /** The fresh session boots on this model; null keeps the thread's. */
+      readonly modelSelection: ModelSelection | null;
+    }) => Effect.Effect<
+      { readonly runId: RunId | null; readonly modelSelection?: ModelSelection | null },
+      ProjectHubStorageError
+    >;
+    /** The Coordinator's failed runs among its newest few. */
+    readonly listRecentFailedRuns: (input: {
+      readonly coordinatorThreadId: ThreadId;
+    }) => Effect.Effect<ReadonlyArray<CoordinatorFailedRun>, ProjectHubStorageError>;
+    /** The project's fallback model, else the built-in default, when its provider is enabled. */
+    readonly resolveFallbackModelSelection: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ModelSelection | null>;
   }
 >()("t3/projectHub/ProjectCoordinatorRotationService/CoordinatorSessionRotationPort") {}
 
@@ -367,6 +404,7 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
     const threadManagementOpt = yield* Effect.serviceOption(
       ThreadManagementService.ThreadManagementService,
     );
+    const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
 
     return CoordinatorSessionRotationPort.of({
       inspectSession: Effect.fn("CoordinatorSessionRotationPort.inspectSession")(function* (input) {
@@ -458,6 +496,7 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
             boundary,
           ),
           completedAttemptRunId: completedAttemptRun?.id ?? null,
+          completedAttemptModelSelection: completedAttemptRun?.modelSelection ?? null,
         };
       }),
 
@@ -476,6 +515,7 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
             messageId: rotationMessageId(input.attemptId),
             text: input.handoffPrompt,
             attachments: [],
+            ...(input.modelSelection === null ? {} : { modelSelection: input.modelSelection }),
             mode: "queue",
             freshContext: true,
             createdBy: "system",
@@ -487,13 +527,94 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
                 new ProjectHubStorageError({ operation: "coordinator.resetSession", cause }),
             ),
           );
-        return { runId: sent.run.id };
+        return { runId: sent.run.id, modelSelection: sent.run.modelSelection };
+      }),
+
+      listRecentFailedRuns: Effect.fn("CoordinatorSessionRotationPort.listRecentFailedRuns")(
+        function* (input) {
+          if (Option.isNone(projectionStoreOpt)) return [];
+          const projectionStore = projectionStoreOpt.value;
+          const readError = (cause: unknown) =>
+            new ProjectHubStorageError({ operation: "coordinator.listRecentFailedRuns", cause });
+          const latest = yield* projectionStore
+            .getThreadRecords(input.coordinatorThreadId, ["runs"], {
+              latestRunLimit: FAILURE_SCAN_RUN_LIMIT,
+            })
+            .pipe(Effect.mapError(readError));
+          const failedRunIds = latest.runs
+            .filter((run) => run.status === "failed")
+            .map((run) => run.id);
+          if (failedRunIds.length === 0) return [];
+          const records = yield* projectionStore
+            .getThreadRecords(input.coordinatorThreadId, ["runs", "turnItems"], {
+              runIds: failedRunIds,
+              turnItemRunIds: failedRunIds,
+            })
+            .pipe(Effect.mapError(readError));
+          return records.runs.map((run) => ({
+            runId: run.id,
+            modelSelection: run.modelSelection,
+            failure: latestRootProviderFailure(run, records.turnItems),
+            completedAt: run.completedAt === null ? null : DateTime.formatIso(run.completedAt),
+          }));
+        },
+      ),
+
+      resolveFallbackModelSelection: Effect.fn(
+        "CoordinatorSessionRotationPort.resolveFallbackModelSelection",
+      )(function* (projectId) {
+        const settings = Option.isNone(serverSettingsOpt)
+          ? null
+          : yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const configured =
+          settings === null
+            ? null
+            : resolveProjectSettings(settings, projectId).settings.fallbackModelSelection;
+        for (const candidate of [configured, DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL]) {
+          if (candidate === null) continue;
+          const enabled = Option.isNone(threadManagementOpt)
+            ? true
+            : yield* threadManagementOpt.value.isProviderInstanceEnabledForProject({
+                projectId,
+                instanceId: candidate.instanceId,
+              });
+          if (enabled) return candidate;
+        }
+        return null;
       }),
     });
   }),
 );
 
-type RotationTrigger = "manual" | "max_turns" | "max_age";
+type RotationTrigger = ProjectHubConfigService.PendingCoordinatorRotationAttempt["trigger"];
+
+const describeModel = (selection: ModelSelection): string =>
+  `${selection.instanceId}/${selection.model}`;
+
+const sameModel = (left: ModelSelection | null, right: ModelSelection | null): boolean =>
+  left === null || right === null ? left === right : modelSelectionsEqual(left, right);
+
+/**
+ * Why the Coordinator's session is on the wrong model, or null when it matches the Hub config.
+ * A fallback session matches while the config still names the model it replaced.
+ */
+const sessionModelDrift = (
+  config: ProjectHubConfig,
+  state: ProjectHubConfigService.CoordinatorSessionState,
+): { readonly trigger: "model_change" | "fallback"; readonly reason: string } | null => {
+  if (state.fallbackRequest !== null) {
+    return { trigger: "fallback", reason: state.fallbackRequest.reason };
+  }
+  const configured = config.coordinatorModelSelection;
+  const session = state.session;
+  if (configured === null || session === null) return null;
+  const current = session.fallbackFor ?? session.model;
+  if (current !== null && modelSelectionsEqual(current, configured)) return null;
+  return {
+    trigger: "model_change",
+    reason: `Coordinator model changed to ${describeModel(configured)}.`,
+  };
+};
 
 interface RotationEvaluation {
   readonly shouldRotate: boolean;
@@ -1017,6 +1138,19 @@ export class ProjectCoordinatorRotationService extends Context.Service<
     readonly sweepDueRotations: (
       overrideNowIso?: string,
     ) => Effect.Effect<ReadonlyArray<SweptProjectRotation>>;
+    /**
+     * Publishes one urgent Outbox alert per recent failed Coordinator run that lacks one. Alerts
+     * are durable per run, so repeating this (each settle, each startup) never duplicates them.
+     */
+    readonly alertCoordinatorFailures: (projectId: ProjectId) => Effect.Effect<void>;
+    /**
+     * Applies the user's answers to failure alerts, under the project lock: "Switch to fallback
+     * model" requests a fallback session, "Wait" withdraws a request not yet booted. The answers
+     * are consumed so they never wake the Coordinator on the model that just failed.
+     */
+    readonly applyFailureAlertAnswersUnlocked: (
+      projectId: ProjectId,
+    ) => Effect.Effect<void, ProjectHubDomainError>;
     readonly hasDeferredRotation: (projectId: ProjectId) => boolean;
     readonly clearDeferredRotation: (projectId: ProjectId) => void;
     readonly onRotationCompleted: (
@@ -1030,6 +1164,7 @@ const make = Effect.gen(function* () {
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
+  const outboxService = yield* ProjectOutboxService.ProjectOutboxService;
   const rotationPort = yield* CoordinatorSessionRotationPort;
   const nextUuid = yield* makeUuidGenerator;
 
@@ -1169,16 +1304,59 @@ const make = Effect.gen(function* () {
     } satisfies ProjectHubRotateCoordinatorResult;
   });
 
-  const isCoordinatorStillAssigned = Effect.fn(
-    "ProjectCoordinatorRotationService.isCoordinatorStillAssigned",
+  const assignedCoordinatorConfig = Effect.fn(
+    "ProjectCoordinatorRotationService.assignedCoordinatorConfig",
   )(function* (projectId: ProjectId, expectedCoordinatorThreadId: ThreadId) {
     const current = yield* configService.get(projectId);
-    return (
-      current !== null &&
+    return current !== null &&
       current.enabled &&
       current.coordinatorThreadId === expectedCoordinatorThreadId
-    );
+      ? current
+      : null;
   });
+
+  const isCoordinatorStillAssigned = (
+    projectId: ProjectId,
+    expectedCoordinatorThreadId: ThreadId,
+  ) =>
+    assignedCoordinatorConfig(projectId, expectedCoordinatorThreadId).pipe(
+      Effect.map((current) => current !== null),
+    );
+
+  const publishFallbackUnavailable = (projectId: ProjectId, runId: string) =>
+    outboxService
+      .publish({
+        projectId,
+        level: "urgent",
+        title: "Coordinator couldn't switch to a fallback model",
+        body: "No fallback model is enabled for this project, or it is the model that failed. The Coordinator stays on its model. Choose an enabled Fallback model in Settings, then answer the alert again.",
+        dedupeKey: `coordinator-fallback-unavailable:${runId}`,
+      })
+      .pipe(Effect.asVoid);
+
+  /**
+   * The model a fresh session boots on: the requested fallback, else the Hub config model, else
+   * (for a Hub with no model) the model a fallback session replaced.
+   */
+  const resolveBootModel = Effect.fn("ProjectCoordinatorRotationService.resolveBootModel")(
+    function* (config: ProjectHubConfig) {
+      const state = yield* configService.getCoordinatorSessionState(config.projectId);
+      const request = state.fallbackRequest;
+      if (request === null) {
+        return {
+          model: config.coordinatorModelSelection ?? state.session?.fallbackFor ?? null,
+          fallbackFor: undefined,
+          request,
+          fallbackUnavailable: false,
+        };
+      }
+      const primary = config.coordinatorModelSelection ?? request.runModel;
+      const fallback = yield* rotationPort.resolveFallbackModelSelection(config.projectId);
+      return fallback === null || modelSelectionsEqual(fallback, primary)
+        ? { model: primary, fallbackFor: undefined, request, fallbackUnavailable: true }
+        : { model: fallback, fallbackFor: primary, request, fallbackUnavailable: false };
+    },
+  );
 
   const executeAttemptUnlocked = Effect.fn(
     "ProjectCoordinatorRotationService.executeAttemptUnlocked",
@@ -1236,22 +1414,31 @@ const make = Effect.gen(function* () {
 
     // Re-verify coordinator ownership right before emitting resetSession so a stale retry
     // cannot reset the old thread after reassignment.
-    if (
-      input.stats.completedAttemptRunId == null &&
-      !(yield* isCoordinatorStillAssigned(input.projectId, input.coordinatorThreadId))
-    ) {
+    const current = yield* assignedCoordinatorConfig(input.projectId, input.coordinatorThreadId);
+    if (input.stats.completedAttemptRunId == null && current === null) {
       return yield* makeStaleCoordinatorResult(input.projectId);
     }
+    const boot = current === null ? null : yield* resolveBootModel(current);
 
-    const runId =
-      input.stats.completedAttemptRunId != null
-        ? input.stats.completedAttemptRunId
-        : (yield* rotationPort.resetSession({
-            projectId: input.projectId,
-            coordinatorThreadId: input.coordinatorThreadId,
-            handoffPrompt: attempt.handoffPrompt,
-            attemptId: attempt.attemptId,
-          })).runId;
+    let runId: RunId | null;
+    let bootedModel: ModelSelection | null;
+    if (input.stats.completedAttemptRunId != null) {
+      // An earlier try already booted; it counts as the fallback only if it booted on it.
+      runId = input.stats.completedAttemptRunId;
+      bootedModel = input.stats.completedAttemptModelSelection ?? null;
+    } else {
+      const reset = yield* rotationPort.resetSession({
+        projectId: input.projectId,
+        coordinatorThreadId: input.coordinatorThreadId,
+        handoffPrompt: attempt.handoffPrompt,
+        attemptId: attempt.attemptId,
+        modelSelection: boot?.model ?? null,
+      });
+      runId = reset.runId;
+      bootedModel = reset.modelSelection ?? boot?.model ?? null;
+    }
+    const bootedAsPlanned = boot !== null && sameModel(bootedModel, boot.model);
+    const fallbackFor = bootedAsPlanned ? boot.fallbackFor : undefined;
 
     const completed = yield* configService.completeRotationAttempt({
       projectId: input.projectId,
@@ -1259,9 +1446,14 @@ const make = Effect.gen(function* () {
       attemptId: attempt.attemptId,
       rotatedAt: attempt.requestedAt,
       rotationCount: attempt.targetRotationCount,
+      session: { model: bootedModel, ...(fallbackFor === undefined ? {} : { fallbackFor }) },
+      clearFallbackRequest: bootedAsPlanned && boot.request !== null,
     });
     if (!completed.applied) {
       return yield* makeStaleCoordinatorResult(input.projectId);
+    }
+    if (bootedAsPlanned && boot.request !== null && boot.fallbackUnavailable) {
+      yield* publishFallbackUnavailable(input.projectId, boot.request.runId).pipe(Effect.ignore);
     }
 
     deferredRotations.delete(input.projectId);
@@ -1496,19 +1688,27 @@ const make = Effect.gen(function* () {
           return null;
         }
         const deferred = deferredRotations.get(projectId);
-        const evaluation = evaluateRotationThreshold({
-          config,
-          stats,
-          nowIso: currentIso,
-          deferredReason: deferred?.reason ?? null,
-        });
+        // A model change or fallback request is durable state, so it outlives a restart.
+        const drift =
+          deferred === undefined
+            ? sessionModelDrift(config, yield* configService.getCoordinatorSessionState(projectId))
+            : null;
+        const evaluation =
+          drift === null
+            ? evaluateRotationThreshold({
+                config,
+                stats,
+                nowIso: currentIso,
+                deferredReason: deferred?.reason ?? null,
+              })
+            : { shouldRotate: true, trigger: drift.trigger, reason: drift.reason };
 
         if (!evaluation.shouldRotate || evaluation.trigger === null) {
           return null;
         }
 
         if (stats.hasActiveRun) {
-          if (deferred === undefined) {
+          if (deferred === undefined && drift === null) {
             deferredRotations.set(projectId, {
               reason: evaluation.reason,
               requestedAt: currentIso,
@@ -1571,6 +1771,121 @@ const make = Effect.gen(function* () {
       return rotated;
     });
 
+  const failureAlertPrefix = (projectId: ProjectId): string =>
+    `system:${FAILURE_OUTBOX_PRODUCER}:${projectId}:`;
+
+  const alertCoordinatorFailures: ProjectCoordinatorRotationService["Service"]["alertCoordinatorFailures"] =
+    Effect.fn("ProjectCoordinatorRotationService.alertCoordinatorFailures")(function* (projectId) {
+      yield* Effect.gen(function* () {
+        const config = yield* configService.get(projectId);
+        if (config === null || !config.enabled || config.coordinatorThreadId === null) return;
+        const failed = yield* rotationPort.listRecentFailedRuns({
+          coordinatorThreadId: config.coordinatorThreadId,
+        });
+        if (failed.length === 0) return;
+        const nowMs = parseIsoEpochMs(yield* nowIso) ?? 0;
+        const fallback = yield* rotationPort.resolveFallbackModelSelection(projectId);
+        for (const run of failed) {
+          const completedMs = run.completedAt === null ? null : parseIsoEpochMs(run.completedAt);
+          if (completedMs === null || nowMs - completedMs > FAILURE_ALERT_LOOKBACK_MS) continue;
+          const message = run.failure?.message.trim().slice(0, 500) ?? "";
+          const detail = `${run.failure?.class ?? "unknown error"} on ${describeModel(run.modelSelection)}${message.length > 0 ? `: ${message}` : ""}`;
+          const canSwitch =
+            fallback !== null && !modelSelectionsEqual(fallback, run.modelSelection);
+          yield* outboxService.publish({
+            projectId,
+            level: "urgent",
+            title: "Coordinator turn failed",
+            body: canSwitch
+              ? `The Coordinator's turn failed (${detail}). "Switch to fallback model" starts its next session on ${describeModel(fallback)}, and it returns to its configured model at its next ordinary rotation. "Wait" keeps its model; it runs again with the next event.`
+              : `The Coordinator's turn failed (${detail}). No other fallback model is enabled, so it keeps its model and runs again with the next event. Choose an enabled Fallback model in Settings to switch.`,
+            dedupeKey: run.runId,
+            permanentDedupe: { producer: FAILURE_OUTBOX_PRODUCER },
+            sourceRunId: run.runId,
+            ...(canSwitch
+              ? {
+                  options: [
+                    { id: SWITCH_TO_FALLBACK_OPTION_ID, label: "Switch to fallback model" },
+                    { id: WAIT_OPTION_ID, label: "Wait" },
+                  ],
+                }
+              : {}),
+          });
+        }
+      }).pipe(
+        Effect.catch((error) =>
+          Effect.logWarning("ProjectHub coordinator failure alert failed", {
+            projectId,
+            error: error.message,
+          }),
+        ),
+      );
+    });
+
+  const applyFailureAlertAnswersUnlocked: ProjectCoordinatorRotationService["Service"]["applyFailureAlertAnswersUnlocked"] =
+    Effect.fn("ProjectCoordinatorRotationService.applyFailureAlertAnswersUnlocked")(
+      function* (projectId) {
+        const prefix = failureAlertPrefix(projectId);
+        const events = yield* inboxService.listPendingFromSource(projectId, {
+          kind: "user_message",
+          sourceIdPrefix: prefix,
+        });
+        if (events.length === 0) return;
+        const config = yield* configService.get(projectId);
+        const coordinatorThreadId = config?.coordinatorThreadId ?? null;
+        // Only the newest revision of each alert's answer stands.
+        const latest = new Map<string, ProjectOutboxService.OutboxAnswerPayload>();
+        for (const event of events) {
+          const answer = ProjectOutboxService.readOutboxAnswer(event.payload);
+          if (answer === null) continue;
+          const standing = latest.get(answer.messageId);
+          if (standing === undefined || answer.revision > standing.revision) {
+            latest.set(answer.messageId, answer);
+          }
+        }
+        if (config?.enabled === true && coordinatorThreadId !== null) {
+          const failed = new Map(
+            (yield* rotationPort.listRecentFailedRuns({ coordinatorThreadId })).map((run) => [
+              run.runId as string,
+              run,
+            ]),
+          );
+          for (const answer of latest.values()) {
+            const runId = answer.messageId.slice(prefix.length);
+            if (answer.optionId === WAIT_OPTION_ID) {
+              yield* configService.updateFallbackRequest({
+                projectId,
+                expectedCoordinatorThreadId: coordinatorThreadId,
+                update: (current) => (current?.runId === runId ? null : current),
+              });
+              continue;
+            }
+            if (answer.optionId !== SWITCH_TO_FALLBACK_OPTION_ID) continue;
+            // A failure from an earlier Coordinator thread, or no longer among its recent runs, switches nothing.
+            const run = failed.get(runId);
+            if (run === undefined) continue;
+            if ((yield* rotationPort.resolveFallbackModelSelection(projectId)) === null) {
+              yield* publishFallbackUnavailable(projectId, runId);
+              continue;
+            }
+            yield* configService.updateFallbackRequest({
+              projectId,
+              expectedCoordinatorThreadId: coordinatorThreadId,
+              update: () => ({
+                runId,
+                runModel: run.modelSelection,
+                reason: `The user switched the Coordinator to its fallback model after a failed turn on ${describeModel(run.modelSelection)}. That turn's work may be unfinished: re-check recent inbox events and claimed tasks.`,
+              }),
+            });
+          }
+        }
+        yield* inboxService.completePendingEvents(
+          projectId,
+          events.map((event) => event.id),
+        );
+      },
+    );
+
   const hasDeferredRotation = (projectId: ProjectId): boolean => deferredRotations.has(projectId);
 
   const clearDeferredRotation = (projectId: ProjectId): void => {
@@ -1596,6 +1911,8 @@ const make = Effect.gen(function* () {
     maybeRotateUnlocked,
     maybeRotateProject,
     sweepDueRotations,
+    alertCoordinatorFailures,
+    applyFailureAlertAnswersUnlocked,
     hasDeferredRotation,
     clearDeferredRotation,
     onRotationCompleted,
