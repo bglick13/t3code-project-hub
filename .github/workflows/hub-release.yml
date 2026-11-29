@@ -97,7 +97,7 @@ jobs:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
           DISPATCH_TARGETS: ${{ inputs.targets }}
-          TEMP_PUSH_TARGETS: linux
+          TEMP_PUSH_TARGETS: all
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -294,7 +294,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.plan.outputs.ref }}
-          persist-credentials: false
           sparse-checkout: |
             /*
             !/.repos/
@@ -459,7 +458,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.plan.outputs.ref }}
-          persist-credentials: false
           sparse-checkout: |
             /*
             !/.repos/
@@ -566,7 +564,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.plan.outputs.ref }}
-          persist-credentials: false
           sparse-checkout: |
             /*
             !/.repos/
@@ -687,7 +684,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.plan.outputs.ref }}
-          persist-credentials: false
           sparse-checkout: |
             apps/desktop/package.json
             brand/
