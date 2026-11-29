@@ -5147,15 +5147,18 @@ const make = Effect.gen(function* () {
                 return;
               }
               // A DevOps stage worker that settles without completing its task (cancellations
-              // included) fails it, so the loop reports instead of waiting.
+              // included) fails it, so the loop reports instead of waiting. Forked: it waits out
+              // a pending restart continuation.
               if (Option.isSome(devOpsLoopsOpt)) {
-                yield* devOpsLoopsOpt.value
-                  .reconcileStageWorkerOutcome({
-                    projectId: shell.projectId,
-                    threadId: event.threadId,
-                    settledRunId: event.payload.id,
-                  })
-                  .pipe(Effect.ignore);
+                yield* forkParked(
+                  devOpsLoopsOpt.value
+                    .reconcileStageWorkerOutcome({
+                      projectId: shell.projectId,
+                      threadId: event.threadId,
+                      settledRunId: event.payload.id,
+                    })
+                    .pipe(Effect.ignore),
+                );
               }
               if (status !== "completed" && status !== "failed") return;
               // Peer-only alerts should not wake the Coordinator when the triggered worker turn

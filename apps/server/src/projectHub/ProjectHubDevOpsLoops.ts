@@ -30,6 +30,7 @@ import { ChildProcessSpawner } from "effect/process";
 import { Activity, Workflow, WorkflowEngine } from "effect/workflow";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
@@ -1459,12 +1460,14 @@ const stageTaskIdFromIdempotencyKey = (key: string) => key.split(":").slice(2).j
 
 /**
  * Fails a stage task whose worker thread can no longer complete it: every run is terminal
- * (cancellations included) and no usage-limit continuation is pending. `settledRunId` is the
- * run whose terminal event prompted the check, which the projection may not reflect yet.
+ * (cancellations included) and no usage-limit or restart continuation is pending. `settledRunId`
+ * is the run whose terminal event prompted the check, which the projection may not reflect yet.
+ * Waits while a restart continuation is pending, so callers on a shared stream should fork it.
  */
 const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(function* (input: {
   readonly board: ProjectBoardService.ProjectBoardService["Service"];
   readonly store: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>;
+  readonly orchestrator: Option.Option<Orchestrator.OrchestratorV2["Service"]>;
   readonly projectId: ProjectId;
   readonly taskId: string;
   readonly threadId: ThreadId;
@@ -1472,20 +1475,32 @@ const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(f
 }) {
   if (Option.isNone(input.store)) return false;
   const store = input.store.value;
-  const shell = yield* store.getThreadShell(input.threadId).pipe(Effect.orElseSucceed(() => null));
-  if (shell === null || shell.lastErrorClass === "usage_limit") return false;
-  const records = yield* store
-    .getThreadRecords(input.threadId, ["runs"])
-    .pipe(Effect.orElseSucceed(() => null));
-  const settled =
-    shell.deletedAt !== null ||
-    (records !== null &&
-      records.runs.length > 0 &&
-      records.runs.every(
-        (run) =>
-          run.id === input.settledRunId || ThreadManagementService.isTerminalRunStatus(run.status),
-      ));
-  if (!settled) return false;
+  while (true) {
+    const shell = yield* store
+      .getThreadShell(input.threadId)
+      .pipe(Effect.orElseSucceed(() => null));
+    if (shell === null || shell.lastErrorClass === "usage_limit") return false;
+    const records = yield* store
+      .getThreadRecords(input.threadId, ["runs"])
+      .pipe(Effect.orElseSucceed(() => null));
+    const settled =
+      shell.deletedAt !== null ||
+      (records !== null &&
+        records.runs.length > 0 &&
+        records.runs.every(
+          (run) =>
+            run.id === input.settledRunId ||
+            ThreadManagementService.isTerminalRunStatus(run.status),
+        ));
+    if (!settled) return false;
+    if (shell.deletedAt !== null || records === null || Option.isNone(input.orchestrator)) break;
+    // A restart cancels the worker's run and continues it as a new run once the server is up.
+    const latest = records.runs.reduce((left, right) =>
+      right.ordinal >= left.ordinal ? right : left,
+    );
+    if (!(yield* input.orchestrator.value.restartContinuationPending(latest))) break;
+    yield* input.orchestrator.value.awaitRestartContinuation(latest);
+  }
   return yield* withHubSql(
     failStageTaskIfOpen(
       input.board,
@@ -1505,6 +1520,7 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
   const db = yield* ProjectHubDb.ProjectHubDb;
   const board = yield* ProjectBoardService.ProjectBoardService;
   const store = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const activityName = `project-hub/devops-dispatch-stage/${input.stage}`;
 
   return yield* Activity.make({
@@ -1566,6 +1582,7 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
           yield* settleStageWorker({
             board,
             store,
+            orchestrator,
             projectId: input.projectId,
             taskId: input.task.id,
             threadId: dispatched.threadId,
@@ -2390,6 +2407,7 @@ const make = Effect.gen(function* () {
   );
   const workflowEngineOpt = yield* Effect.serviceOption(WorkflowEngine.WorkflowEngine);
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+  const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const sha256 = yield* makeSha256Hasher;
   const nextUuid = yield* makeUuidGenerator;
@@ -2715,15 +2733,19 @@ const make = Effect.gen(function* () {
           AND (${projectId ?? null} IS NULL OR i.project_id = ${projectId ?? null})
       `,
     ).pipe(Effect.orElseSucceed(() => []));
-    for (const row of rows) {
-      yield* settleStageWorker({
-        board,
-        store: projectionStoreOpt,
-        projectId: ProjectId.make(row.project_id),
-        taskId: stageTaskIdFromIdempotencyKey(row.idempotency_key),
-        threadId: ThreadId.make(row.entity_id),
-      }).pipe(Effect.ignore);
-    }
+    yield* Effect.forEach(
+      rows,
+      (row) =>
+        settleStageWorker({
+          board,
+          store: projectionStoreOpt,
+          orchestrator: orchestratorOpt,
+          projectId: ProjectId.make(row.project_id),
+          taskId: stageTaskIdFromIdempotencyKey(row.idempotency_key),
+          threadId: ThreadId.make(row.entity_id),
+        }).pipe(Effect.ignore),
+      { concurrency: "unbounded", discard: true },
+    );
   });
 
   const triggerFailureRemediation: ProjectHubDevOpsLoops["Service"]["triggerFailureRemediation"] =
@@ -3054,6 +3076,7 @@ const make = Effect.gen(function* () {
       return yield* settleStageWorker({
         board,
         store: projectionStoreOpt,
+        orchestrator: orchestratorOpt,
         projectId: input.projectId,
         taskId: stageTaskIdFromIdempotencyKey(rows[0].idempotency_key),
         threadId: input.threadId,
