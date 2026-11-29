@@ -98,6 +98,40 @@ export const outboxOptionsProblem = (
   return null;
 };
 
+/** Why a stored answer cannot belong to these options, or null when it can. */
+export const outboxAnswerProblem = (
+  options: ReadonlyArray<ProjectOutboxOption>,
+  answerOptionId: string | null | undefined,
+): string | null =>
+  answerOptionId == null || options.some((option) => option.id === answerOptionId)
+    ? null
+    : `answer '${answerOptionId}' is not one of the options`;
+
+const OUTBOX_ANSWER_QUESTION_CHARS = 300;
+const OUTBOX_ANSWER_DETAIL_CHARS = 500;
+
+const OutboxAnswerPayload = Schema.Struct({
+  messageId: Schema.String,
+  optionId: Schema.String,
+  label: Schema.String,
+  previousOptionId: Schema.optional(Schema.String),
+  previousLabel: Schema.optional(Schema.String),
+  question: Schema.String,
+  detail: Schema.optional(Schema.String),
+});
+export type OutboxAnswerPayload = typeof OutboxAnswerPayload.Type;
+const isOutboxAnswerPayload = Schema.is(OutboxAnswerPayload);
+
+/** The `outboxAnswer` an inbox event carries, when it is the user's answer to an Outbox question. */
+export const readOutboxAnswer = (payload: unknown): OutboxAnswerPayload | null => {
+  if (payload === null || typeof payload !== "object" || Array.isArray(payload)) return null;
+  const answer = (payload as { readonly outboxAnswer?: unknown }).outboxAnswer;
+  return isOutboxAnswerPayload(answer) ? answer : null;
+};
+
+const clip = (text: string, max: number): string =>
+  text.length <= max ? text : `${text.slice(0, max - 1)}…`;
+
 // A system producer's row id is derived from its identity. Every other row, legacy ones
 // included, has a server-generated UUID id, so no ordinary publish can occupy or match it.
 const SYSTEM_PRODUCER_PATTERN = /^[a-z0-9][a-z0-9-]{0,63}$/u;
@@ -871,29 +905,32 @@ const make = Effect.gen(function* () {
           });
         }
         if (row.answer_option_id === chosen.id) {
-          return { row, changed: false };
+          return row;
         }
         const previous = options.find((option) => option.id === row.answer_option_id);
         const now = yield* nowIso;
+        const detail = row.body.trim();
+        // The choice leads and the question text is bounded, so the batch prompt never clips it.
+        const outboxAnswer = {
+          messageId: row.id,
+          optionId: chosen.id,
+          label: chosen.label,
+          ...(previous === undefined
+            ? {}
+            : { previousOptionId: previous.id, previousLabel: previous.label }),
+          question: clip(row.title, OUTBOX_ANSWER_QUESTION_CHARS),
+          ...(detail.length === 0 ? {} : { detail: clip(detail, OUTBOX_ANSWER_DETAIL_CHARS) }),
+        };
         let updated: OutboxRow | undefined;
-        yield* inbox.enqueueIfUnseen({
+        const event = yield* inbox.enqueueIfUnseen({
           projectId: input.projectId,
           kind: "user_message",
           sourceType: "user",
           sourceId: row.id,
-          dedupeKey: `outbox-answer:${row.id}:${chosen.id}:${now}`,
+          // Every revision is its own event; A → B → A can land on one clock tick.
+          dedupeKey: `outbox-answer:${row.id}:${yield* nextUuid()}`,
           priority: 0,
-          payload: {
-            outboxAnswer: {
-              messageId: row.id,
-              question: row.title,
-              optionId: chosen.id,
-              label: chosen.label,
-              ...(previous === undefined
-                ? {}
-                : { previousOptionId: previous.id, previousLabel: previous.label }),
-            },
-          },
+          payload: { outboxAnswer },
           onInTransaction: () =>
             db.sql<OutboxRow>`
               UPDATE hub_outbox_messages
@@ -913,19 +950,17 @@ const make = Effect.gen(function* () {
               ),
             ),
         });
-        if (updated === undefined) {
+        if (event === null || updated === undefined) {
           return yield* new ProjectHubStorageError({
             operation: "outbox.answer",
             cause: "the answer was not recorded",
           });
         }
-        return { row: updated, changed: true };
+        return updated;
       }),
     );
-    if (result.changed) {
-      yield* configService.notifyChange({ projectId: input.projectId, area: "outbox" });
-    }
-    return decodeRow(result.row);
+    // The inbox enqueue already signalled this commit, so subscribers get one snapshot per answer.
+    return decodeRow(result);
   });
 
   const unreadCount: ProjectOutboxService["Service"]["unreadCount"] = Effect.fn(

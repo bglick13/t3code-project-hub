@@ -939,6 +939,24 @@ function formatWorkerPeerNotice(input: {
   ].join("\n");
 }
 
+function formatOutboxAnswerLine(
+  event: ProjectInboxEvent,
+  answer: ProjectOutboxService.OutboxAnswerPayload,
+  superseded: boolean,
+): string {
+  const prefix = `- [user_message] (source=user, at=${event.createdAt}): Outbox answer for messageId=${answer.messageId}: `;
+  const choice = `${JSON.stringify(answer.label)} (optionId=${answer.optionId})`;
+  if (superseded) {
+    return `${prefix}the user picked ${choice}, then changed it later in this batch. Do not act on this pick.`;
+  }
+  const change =
+    answer.previousOptionId === undefined
+      ? ""
+      : ` This replaces their earlier answer ${JSON.stringify(answer.previousLabel ?? answer.previousOptionId)} (optionId=${answer.previousOptionId}); act on the new answer, and if you already acted on the earlier one, reconcile or undo that work.`;
+  const detail = answer.detail === undefined ? "" : ` Details: ${JSON.stringify(answer.detail)}`;
+  return `${prefix}the user chose ${choice}.${change} Question: ${JSON.stringify(answer.question)}${detail}`;
+}
+
 function isHumanPriorityInboxEvent(event: ProjectInboxEvent): boolean {
   if (event.sourceType === "user" || event.kind === "manual_wake") {
     return true;
@@ -1017,6 +1035,13 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
     MAX_BATCH_PROMPT_CHARS - header.length - footer.length - 2 - omissionReserveChars,
   );
 
+  // Events arrive oldest first, so the last answer per question is the one that stands.
+  const latestAnswerEventIds = new Map<string, string>();
+  for (const event of events) {
+    const answer = ProjectOutboxService.readOutboxAnswer(event.payload);
+    if (answer !== null) latestAnswerEventIds.set(answer.messageId, event.id);
+  }
+
   const eventLines: Array<string> = [];
   const includedEventIds: Array<string> = [];
   const omittedEventIds: Array<string> = [];
@@ -1024,21 +1049,28 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
 
   for (let i = 0; i < orderedEvents.length; i += 1) {
     const event = orderedEvents[i]!;
+    const outboxAnswer = ProjectOutboxService.readOutboxAnswer(event.payload);
     const line =
       event.kind === "cross_project_message"
         ? formatCrossProjectEventLine(event, maxBodyChars)
-        : (() => {
-            const safeSourceId =
-              event.sourceId && event.sourceId.length > MAX_BATCH_SOURCE_ID_CHARS
-                ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
-                : event.sourceId;
-            const rawPayload = encodeJson(event.payload);
-            const boundedPayload =
-              rawPayload.length <= MAX_BATCH_EVENT_PAYLOAD_CHARS
-                ? rawPayload
-                : `${rawPayload.slice(0, MAX_BATCH_EVENT_PAYLOAD_CHARS - 14)}...[truncated]`;
-            return `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload}`;
-          })();
+        : outboxAnswer !== null
+          ? formatOutboxAnswerLine(
+              event,
+              outboxAnswer,
+              latestAnswerEventIds.get(outboxAnswer.messageId) !== event.id,
+            )
+          : (() => {
+              const safeSourceId =
+                event.sourceId && event.sourceId.length > MAX_BATCH_SOURCE_ID_CHARS
+                  ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
+                  : event.sourceId;
+              const rawPayload = encodeJson(event.payload);
+              const boundedPayload =
+                rawPayload.length <= MAX_BATCH_EVENT_PAYLOAD_CHARS
+                  ? rawPayload
+                  : `${rawPayload.slice(0, MAX_BATCH_EVENT_PAYLOAD_CHARS - 14)}...[truncated]`;
+              return `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload}`;
+            })();
     const lineCost = (eventLines.length > 0 ? 1 : 0) + line.length;
 
     if (usedChars + lineCost <= maxBodyChars) {

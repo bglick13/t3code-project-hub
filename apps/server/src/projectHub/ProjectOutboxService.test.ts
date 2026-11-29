@@ -2091,6 +2091,11 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
       },
     });
 
+    // The test clock never advanced, so A → B → A lands on one tick and must still record.
+    const reverted = yield* outbox.answer({ projectId, messageId: question.id, optionId: "now" });
+    expect(reverted.answer?.optionId).toBe("now");
+    expect(yield* answerEvents).toHaveLength(3);
+
     const unknown = yield* Effect.flip(
       outbox.answer({ projectId, messageId: question.id, optionId: "maybe" }),
     );

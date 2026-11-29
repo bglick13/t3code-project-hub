@@ -824,6 +824,59 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
   }),
 );
 
+it.effect("Outbox answers reach the Coordinator intact, with the latest choice explicit", () =>
+  Effect.gen(function* () {
+    const dispatched: Array<{ projectId: string; prompt: string }> = [];
+
+    yield* Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+      const projectId = ProjectId.make("proj-outbox-answer-wake");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* config.updateExisting({ projectId, coordinatorThreadId: ThreadId.make("coord") });
+
+      const question = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: `Proceed? ${"context ".repeat(200)}`,
+        body: "Deploys release 4.2 to prod-eu.",
+        options: [
+          { id: "ship", label: "Ship" },
+          { id: "hold", label: "Hold" },
+        ],
+      });
+
+      // Two devices answer before the next drain: only the later pick is actionable.
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "ship" });
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "hold" });
+      expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+      const pending = dispatched.at(-1)?.prompt ?? "";
+      expect(pending).toContain(
+        'the user picked "Ship" (optionId=ship), then changed it later in this batch. Do not act on this pick.',
+      );
+      expect(pending).toContain('the user chose "Hold" (optionId=hold).');
+      expect(pending).toContain("prod-eu");
+
+      // A change after the Coordinator already acted says the new answer replaces the old one.
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "ship" });
+      expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+      const acted = dispatched.at(-1)?.prompt ?? "";
+      expect(acted).toContain('the user chose "Ship" (optionId=ship).');
+      expect(acted).toContain(
+        'This replaces their earlier answer "Hold" (optionId=hold); act on the new answer, and if you already acted on the earlier one, reconcile or undo that work.',
+      );
+      expect(acted).not.toContain("Do not act on this pick");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("outbox-answer-wake", dispatched)));
+  }),
+);
+
 it.effect(
   "board service updateTask enforces active lease ownership atomically and allows matching token or Coordinator force",
   () =>
