@@ -1279,50 +1279,28 @@ const HTTP_HEADER_LINE_SECRET_RE = new RegExp(
 );
 
 const INLINE_HTTP_HEADER_SECRET_RE = new RegExp(
-  `(^|[\\s;,({\\["'])((?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)`,
+  `(^|[\\s;,({\\["']|\\\\[nrt])((?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)`,
   "gi",
 );
 
 const NEXT_HTTP_HEADER_SECRET_RE = new RegExp(
   `[ \\t]+(?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:`,
-  "iy",
+  "gi",
 );
 
-// Values end at the line, the next credential header, or an unquoted `)`/`]`/`}` (RFC 9110 tokens
-// never contain them). Quoted Digest parameters are skipped whole. A quote ends the value only when
-// it closes the string the header sits in: an unescaped `"` after an odd count on the line, or an
-// escaped quote that does not open a `name=\"...\"` parameter.
-const scanInlineHttpHeaderValueEnd = (text: string, start: number, lineStart: number): number => {
-  const insideDoubleQuotes =
-    (text.slice(lineStart, start).match(/(?<!\\)"/g)?.length ?? 0) % 2 === 1;
+// Fail closed: a credential header's value runs to the line break or the next credential header
+// (itself redacted the same way), whatever quotes, escapes, or brackets it contains. Losing the rest
+// of a log line is acceptable; parsing quotes to keep it has leaked Digest parameters.
+const scanInlineHttpHeaderValueEnd = (text: string, start: number): number => {
   const lineEnd = /[\r\n]/.exec(text.slice(start))?.index;
   const end = lineEnd === undefined ? text.length : start + lineEnd;
-  const closingQuote = (quote: string, from: number): number => {
-    for (let i = from; i < end; i += 1) {
-      if (text.startsWith(quote, i) && countPrecedingBackslashes(text, i) % 2 === 0) return i;
-    }
-    return end;
-  };
-  let i = start;
-  while (i < end) {
-    const ch = text[i]!;
-    NEXT_HTTP_HEADER_SECRET_RE.lastIndex = i;
-    if (NEXT_HTTP_HEADER_SECRET_RE.test(text)) return i;
-    if (text.startsWith("[REDACTED]", i)) {
-      i += "[REDACTED]".length;
-    } else if (ch === "\\" && (text[i + 1] === '"' || text[i + 1] === "'")) {
-      if (i > start && !/=[ \t]*$/.test(text.slice(start, i))) return i;
-      i = Math.min(end, closingQuote(`\\${text[i + 1]}`, i + 2) + 2);
-    } else if (ch === '"') {
-      if (insideDoubleQuotes) return i;
-      i = Math.min(end, closingQuote('"', i + 1) + 1);
-    } else if (ch === ")" || ch === "]" || ch === "}") {
-      return i;
-    } else {
-      i += 1;
-    }
-  }
-  return end;
+  const nextHeader = new RegExp(
+    NEXT_HTTP_HEADER_SECRET_RE.source,
+    NEXT_HTTP_HEADER_SECRET_RE.flags,
+  );
+  nextHeader.lastIndex = start;
+  const next = nextHeader.exec(text);
+  return next !== null && next.index < end ? next.index : end;
 };
 
 const redactInlineHttpHeaderSecrets = (raw: string): string => {
@@ -1334,9 +1312,7 @@ const redactInlineHttpHeaderSecrets = (raw: string): string => {
     if (match === null) break;
     const nameEnd = match.index + match[0].length;
     const valueStart = nameEnd + (/^[ \t]*/.exec(raw.slice(nameEnd))?.[0].length ?? 0);
-    const lineStart =
-      Math.max(raw.lastIndexOf("\n", match.index), raw.lastIndexOf("\r", match.index)) + 1;
-    const valueEnd = scanInlineHttpHeaderValueEnd(raw, valueStart, lineStart);
+    const valueEnd = scanInlineHttpHeaderValueEnd(raw, valueStart);
     const value = raw.slice(valueStart, valueEnd).trim();
     regex.lastIndex = Math.max(valueEnd, nameEnd);
     if (value.length === 0 || value === "[REDACTED]") continue;
