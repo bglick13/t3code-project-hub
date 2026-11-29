@@ -14,6 +14,9 @@ name: Hub Release
 
 on:
   push:
+    # TEMP(#44): dispatch needs this file on the default branch, so pushes here dry-run it.
+    branches:
+      - t3/t44-release-ci
     tags:
       - "v*-hub.*"
       - "!v*-nightly.*"
@@ -94,6 +97,7 @@ jobs:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
           DISPATCH_TARGETS: ${{ inputs.targets }}
+          TEMP_PUSH_TARGETS: linux
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -102,6 +106,9 @@ jobs:
           targets=all
           run=true
 
+          if [[ "$GITHUB_EVENT_NAME" == "push" && "$GITHUB_REF_TYPE" == "branch" ]]; then
+            GITHUB_EVENT_NAME=workflow_dispatch DISPATCH_CHANNEL=nightly DISPATCH_PUBLISH=false DISPATCH_TARGETS="$TEMP_PUSH_TARGETS"
+          fi
           case "$GITHUB_EVENT_NAME" in
             push)
               channel=stable
