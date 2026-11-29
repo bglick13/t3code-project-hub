@@ -6083,5 +6083,74 @@
   ],
   "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
   "88c4214c745418be": "Noch keine Aufgaben in diesem Kanal.",
-  "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche."
+  "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche.",
+  "0b8418593a4b0804": "Ruhig",
+  "8969e103e4faaa50": "Ausgewogen",
+  "2f7f52c5a5d63839": "Aktiv",
+  "0d60b710cd4a00d2": "Aufmerksamkeitsrichtlinie konnte nicht aktualisiert werden",
+  "5e30bef8623be28a": "Für diese Sitzung pausiert",
+  "a7169d6a07938ae7": "Ruhezeiten wieder aktivieren",
+  "55c4f6f680b11a52": "Bitte nicht stören aktivieren",
+  "ed2a7edf70be6763": "Ruhezeiten",
+  "b28919a440b4158d": "Bitte nicht stören aktiv",
+  "0a1ab3194d17d5de": "Pausiert",
+  "acec84959a2a5e4a": "Aktiv",
+  "3c3cd1ce60a5ea61": "Bitte nicht stören: Ein",
+  "23f83e395596e1b0": "Bitte nicht stören: Aus",
+  "7a6e56002545748d": "Zusammenfassung",
+  "52e1f4c4ad114e99": "Alles ruhig seit Ihrem letzten Besuch.",
+  "af661f9f2ffc4726": [
+    "Abgeschlossene Aufgaben (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4441c2c7e6ea6410": [
+    "Blockiert & fehlgeschlagen (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b383aaf1b88a28e4": [
+    "Ungelesener Postausgang (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4da2779e4d36f446": [
+    "Entscheidungen & Reviews (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "a589a6f644bdeb38": "Höflichkeit & Bitte nicht stören",
+  "dcc47bb7094bd602": [
+    "Ruhezeiten:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe365a3c34267ecc": [
+    "Aktivität seit ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }

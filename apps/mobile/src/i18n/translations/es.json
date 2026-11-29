@@ -6076,5 +6076,74 @@
   ],
   "2533b25d8c3e1b48": "Ninguna tarea coincide con tu búsqueda.",
   "88c4214c745418be": "Aún no hay tareas en este canal.",
-  "e90a2abceb41dd12": "Ninguna publicación coincide con tu búsqueda."
+  "e90a2abceb41dd12": "Ninguna publicación coincide con tu búsqueda.",
+  "0b8418593a4b0804": "Silencioso",
+  "8969e103e4faaa50": "Equilibrado",
+  "2f7f52c5a5d63839": "Activo",
+  "0d60b710cd4a00d2": "No se pudo actualizar la política de atención",
+  "5e30bef8623be28a": "En pausa para esta sesión",
+  "a7169d6a07938ae7": "Reactivar horas de silencio",
+  "55c4f6f680b11a52": "Reactivar No molestar",
+  "ed2a7edf70be6763": "Horas de silencio",
+  "b28919a440b4158d": "No molestar activo",
+  "0a1ab3194d17d5de": "En pausa",
+  "acec84959a2a5e4a": "Activo",
+  "3c3cd1ce60a5ea61": "No molestar: Sí",
+  "23f83e395596e1b0": "No molestar: No",
+  "7a6e56002545748d": "Resumen de novedades",
+  "52e1f4c4ad114e99": "Todo tranquilo desde tu última visita.",
+  "af661f9f2ffc4726": [
+    "Tareas completadas (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4441c2c7e6ea6410": [
+    "Bloqueadas y fallidas (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b383aaf1b88a28e4": [
+    "Bandeja de salida sin leer (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4da2779e4d36f446": [
+    "Decisiones y revisiones (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "a589a6f644bdeb38": "Cortesía y No molestar",
+  "dcc47bb7094bd602": [
+    "Horas de silencio:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe365a3c34267ecc": [
+    "Actividad desde ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }

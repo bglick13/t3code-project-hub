@@ -6076,5 +6076,74 @@
   ],
   "2533b25d8c3e1b48": "Nenhuma tarefa corresponde à sua pesquisa.",
   "88c4214c745418be": "Nenhuma tarefa neste canal ainda.",
-  "e90a2abceb41dd12": "Nenhuma publicação corresponde à sua pesquisa."
+  "e90a2abceb41dd12": "Nenhuma publicação corresponde à sua pesquisa.",
+  "0b8418593a4b0804": "Silencioso",
+  "8969e103e4faaa50": "Equilibrado",
+  "2f7f52c5a5d63839": "Ativo",
+  "0d60b710cd4a00d2": "Falha ao atualizar a política de atenção",
+  "5e30bef8623be28a": "Pausado nesta sessão",
+  "a7169d6a07938ae7": "Reativar horário silencioso",
+  "55c4f6f680b11a52": "Reativar Não perturbe",
+  "ed2a7edf70be6763": "Horário silencioso",
+  "b28919a440b4158d": "Não perturbe ativo",
+  "0a1ab3194d17d5de": "Pausado",
+  "acec84959a2a5e4a": "Ativo",
+  "3c3cd1ce60a5ea61": "Não perturbe: Ativado",
+  "23f83e395596e1b0": "Não perturbe: Desativado",
+  "7a6e56002545748d": "Resumo de novidades",
+  "52e1f4c4ad114e99": "Tudo tranquilo desde sua última visita.",
+  "af661f9f2ffc4726": [
+    "Tarefas concluídas (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4441c2c7e6ea6410": [
+    "Bloqueadas e com falha (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b383aaf1b88a28e4": [
+    "Caixa de saída não lida (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "4da2779e4d36f446": [
+    "Decisões e revisões (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "a589a6f644bdeb38": "Polidez e Não perturbe",
+  "dcc47bb7094bd602": [
+    "Horário silencioso:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "fe365a3c34267ecc": [
+    "Atividade desde ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ]
 }

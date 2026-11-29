@@ -13474,7 +13474,6 @@
   "0b582d66deafc830": "Memory Files",
   "817047065121ef0c": "Artifacts",
   "40e68868ac85c78f": "Project metrics",
-  "62586ce1f0fc35ee": "Attention policy",
   "2242bda59fa0f952": "Describe what this project is aiming to achieve, milestones, and priorities...",
   "a5a41867f4fb3b4e": "Project goal",
   "3ae48ed443e89d3a": "Updated {when}",
@@ -14028,5 +14027,132 @@
       "v": "v"
     },
     "."
-  ]
+  ],
+  "6095e9230a1491c5": "Heures silencieuses réactivées",
+  "64eedb9781e55aca": "Ne pas déranger réactivé",
+  "4eb313361643f2cc": "Échec de la réactivation de la mise en sourdine",
+  "06a2c31e2c0d4397": "Ne pas déranger",
+  "457d0602e6c66548": "En pause pour cette session",
+  "31517263b0978bc8": "Réactiver les heures silencieuses",
+  "097dae17624ee242": "Réactiver Ne pas déranger",
+  "3af79670f0ab5c54": "Heures silencieuses actives",
+  "ae1cc6b5fe803612": "Ne pas déranger actif",
+  "43a6c71a9278bfeb": "Ne pas déranger",
+  "ad53c5aa19621c54": [
+    "En pause pour cette session jusqu'à",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "d5d2b28b18f3854c": "Différer les alertes non urgentes jusqu'à désactivation ou mise en pause lors d'une visite.",
+  "0d60b710cd4a00d2": "Échec de la mise à jour de la politique d'attention",
+  "0d0f3168fb4ca43f": "Ne pas déranger activé",
+  "e99d6110007db51f": "Ne pas déranger désactivé",
+  "e8e5bee0e385d786": "Heures silencieuses activées",
+  "57fbdfa4015ab5ae": "Heures silencieuses désactivées",
+  "da90265ba6172d42": "Heures silencieuses mises à jour",
+  "d81b6d6a2707f998": "Résumé de rattrapage",
+  "596a52c6233d5aa5": "Fermer le résumé de rattrapage",
+  "9932ac8d3e9b23bf": "Discrétion et heures silencieuses",
+  "35087e1719b5f525": "Niveau de discrétion",
+  "7a6e56002545748d": "Résumé de rattrapage",
+  "aaae8766bc314852": "Heures silencieuses en pause pour cette session",
+  "3df7ad8492aed883": "Ne pas déranger et heures silencieuses en pause pour cette session",
+  "d496ac44f81bfaf2": "Ne pas déranger en pause pour cette session",
+  "5d88f191c599367c": "Heures silencieuses réactivées",
+  "6eae86891bbd3965": "Ne pas déranger réactivé",
+  "0f8a6a97d109f39d": [
+    "Activité depuis",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " · alertes actives jusqu'à",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    "."
+  ],
+  "d15dc2d82cec5c82": [
+    "Activité depuis",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "."
+  ],
+  "a0e78823a7cf14e4": "Tout est calme depuis votre dernière visite. Aucune nouveauté dans les tâches, la boîte d'envoi ou le tableau.",
+  "a8b7273a097cf7c8": "Tâches terminées",
+  "b8881e5b4c1271e6": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autres terminées"
+  ],
+  "b6c8c6f78e591969": "Tâches bloquées et échouées",
+  "1cad37ef3b932808": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autres nécessitent votre attention"
+  ],
+  "c99e887b4bfec385": "Boîte d'envoi et résumés non lus",
+  "159144a641acee95": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autres alertes non lues"
+  ],
+  "8534a9c642255177": "Décisions et revues récentes",
+  "2ebc61bde416514b": [
+    "+",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ",
+    "autres publications"
+  ],
+  "2862794243ac28ef": "Discrétion et heures silencieuses",
+  "9d9917ee64e1eb67": "Alertes actives",
+  "08af6094d8667646": "Niveau de discrétion",
+  "a0fb5e3c2a6638da": "Contrôle la fréquence des résumés et les notifications proactives.",
+  "f2450a37dd95bd3a": [
+    "En pause jusqu'à",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " pour cette session."
+  ],
+  "fbf5276b5fd8b8b2": "Différer les alertes non urgentes ; se met en pause automatiquement avec un résumé à votre visite.",
+  "5908f42753cba437": "Différer les alertes non urgentes hors des heures de travail et résumer lors de votre prochaine visite.",
+  "0949d3cef424a831": "Enregistrer les heures silencieuses",
+  "87d0b7005cf0bc62": "Résumé"
 }

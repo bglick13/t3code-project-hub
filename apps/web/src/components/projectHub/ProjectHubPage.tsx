@@ -3,6 +3,7 @@ import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environ
 import {
   EnvironmentId,
   ProjectId,
+  type ProjectHubCatchUpBrief,
   type ProjectHubSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -23,7 +24,7 @@ import {
   XIcon,
   ZapIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
@@ -377,6 +378,14 @@ function ProjectHubSplitWorkspace({
   const enableHub = useAtomCommand(serverEnvironment.projectHubEnable, {
     reportFailure: false,
   });
+  const acknowledgeVisit = useAtomCommand(serverEnvironment.projectHubAcknowledgeVisit, {
+    reportFailure: false,
+  });
+  const canAcknowledgeVisit = useAtomValue(
+    serverEnvironment.projectHubAcknowledgeVisit.permissionAtom(environmentId),
+  );
+  const [catchUpBrief, setCatchUpBrief] = useState<ProjectHubCatchUpBrief | null>(null);
+  const acknowledgedVisitKeyRef = useRef<string | null>(null);
 
   const resolvedTab: ProjectHubTab = requestedTab ?? "threads";
   const tabNavigationKey = `${requestedTab ?? ""}:${navigationKey}`;
@@ -407,6 +416,37 @@ function ProjectHubSplitWorkspace({
   const [requestedArtifactId, setRequestedArtifactId] = useState<string | null>(null);
   const [waking, setWaking] = useState(false);
   const [creatingCoordinator, setCreatingCoordinator] = useState(false);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- acknowledges Project Hub visit once per project session against the server
+  useEffect(() => {
+    if (!canAcknowledgeVisit || snapshot.config?.enabled !== true) return;
+    const visitKey = `${environmentId}:${projectId}`;
+    if (acknowledgedVisitKeyRef.current === visitKey) return;
+    acknowledgedVisitKeyRef.current = visitKey;
+    let cancelled = false;
+    void acknowledgeVisit({
+      environmentId,
+      input: { projectId },
+    }).then((result) => {
+      if (cancelled) return;
+      if (result._tag === "Success" && result.value.brief !== null) {
+        setCatchUpBrief(result.value.brief);
+        if (requestedTab === undefined) {
+          setActiveTab("overview");
+        }
+      }
+    });
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    acknowledgeVisit,
+    canAcknowledgeVisit,
+    environmentId,
+    projectId,
+    requestedTab,
+    snapshot.config?.enabled,
+  ]);
 
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;
   const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
@@ -690,6 +730,10 @@ function ProjectHubSplitWorkspace({
                         >
                           {unreadOutboxCount}
                         </Badge>
+                      ) : tab.value === "overview" && catchUpBrief !== null ? (
+                        <Badge variant="info" size="sm">
+                          <T>Brief</T>
+                        </Badge>
                       ) : null}
                     </Toggle>
                   ))}
@@ -751,6 +795,8 @@ function ProjectHubSplitWorkspace({
                 projectId={projectId}
                 workspaceRoot={workspaceRoot}
                 snapshot={snapshot}
+                catchUpBrief={catchUpBrief}
+                onDismissCatchUpBrief={() => setCatchUpBrief(null)}
               />
             )}
           </>

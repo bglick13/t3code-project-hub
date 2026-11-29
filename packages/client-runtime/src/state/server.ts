@@ -2140,6 +2140,14 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:update-config",
       tag: WS_METHODS.projectHubUpdateConfig,
     }),
+    projectHubAcknowledgeVisit: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:acknowledge-visit",
+      tag: WS_METHODS.projectHubAcknowledgeVisit,
+      concurrency: {
+        mode: "singleFlight",
+        key: ({ environmentId, input }) => `${environmentId}:${input.projectId}`,
+      },
+    }),
     projectHubWake: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:wake",
       tag: WS_METHODS.projectHubWake,

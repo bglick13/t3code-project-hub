@@ -1,8 +1,10 @@
 import {
+  computeDndPauseUntilIso,
   DEFAULT_ALLOW_CROSS_PROJECT_MESSAGES,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  evaluateAttentionSuppression,
   isValidIanaTimezone,
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
@@ -18,6 +20,7 @@ import {
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotationConfig,
   type ProjectHubSummary,
+  type ProjectHubSuppressionReason,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
@@ -35,11 +38,16 @@ import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ProjectHubDb from "./ProjectHubDb.ts";
-import { ProjectHubNotFoundError, ProjectHubStorageError } from "./ProjectHubErrors.ts";
+import {
+  ProjectHubNotEnabledError,
+  ProjectHubNotFoundError,
+  ProjectHubStorageError,
+} from "./ProjectHubErrors.ts";
 import {
   decodeJson,
   encodeJson,
   normalizeIsoTimestamp,
+  nowEpochMs,
   nowIso,
   parseIsoEpochMs,
 } from "./projectHubUtils.ts";
@@ -139,6 +147,17 @@ const normalizeQuietHours = (
   };
 };
 
+const VISIT_WRITE_THROTTLE_MS = 60_000;
+
+export interface RecordUserVisitOutcome {
+  readonly wasSuppressed: boolean;
+  readonly triggeredBy: ProjectHubSuppressionReason | null;
+  readonly pausedUntil: string | null;
+  readonly lastUserVisitAt: string;
+  readonly previousVisitAt: string | null;
+  readonly config: ProjectHubConfig;
+}
+
 const normalizeAttentionPolicy = (
   raw: unknown,
   fallback: ProjectHubAttentionPolicy = DEFAULT_ATTENTION_POLICY,
@@ -163,11 +182,34 @@ const normalizeAttentionPolicy = (
     record.dedupeWindowMinutes,
     fallback.dedupeWindowMinutes ?? DEFAULT_DEDUPE_WINDOW_MINUTES,
   );
+  const fallbackDndEnabled = fallback.dndEnabled === true;
+  const dndEnabled =
+    typeof record.dndEnabled === "boolean" ? record.dndEnabled : fallbackDndEnabled;
+  const explicitlyEnabledDnd = record.dndEnabled === true && !fallbackDndEnabled;
+
+  let dndPausedUntil: string | null;
+  if (record.dndPausedUntil === null) {
+    dndPausedUntil = null;
+  } else if (typeof record.dndPausedUntil === "string") {
+    dndPausedUntil = normalizeIsoTimestamp(record.dndPausedUntil);
+  } else if (explicitlyEnabledDnd) {
+    dndPausedUntil = null;
+  } else {
+    dndPausedUntil = normalizeIsoTimestamp(fallback.dndPausedUntil ?? null);
+  }
+
+  // Clear stale session pause when neither manual DND nor quiet hours are enabled.
+  if (!dndEnabled && quietHours?.enabled !== true) {
+    dndPausedUntil = null;
+  }
+
   return {
     mode,
     digestIntervalMinutes,
     quietHours,
     dedupeWindowMinutes,
+    ...(dndEnabled ? { dndEnabled: true } : {}),
+    ...(dndPausedUntil !== null ? { dndPausedUntil } : {}),
   };
 };
 
@@ -180,11 +222,19 @@ const decodeAttentionPolicy = (raw: string | null | undefined): ProjectHubAttent
     const decoded = decodeAttentionPolicyOption(parsed);
     if (Option.isSome(decoded)) {
       const value = decoded.value;
+      const dndEnabled = value.dndEnabled === true;
+      const quietHours = value.quietHours === undefined ? DEFAULT_QUIET_HOURS : value.quietHours;
+      const normalizedPausedUntil =
+        dndEnabled || quietHours?.enabled === true
+          ? normalizeIsoTimestamp(value.dndPausedUntil ?? null)
+          : null;
       return {
         mode: value.mode,
         digestIntervalMinutes: value.digestIntervalMinutes,
-        quietHours: value.quietHours === undefined ? DEFAULT_QUIET_HOURS : value.quietHours,
+        quietHours,
         dedupeWindowMinutes: value.dedupeWindowMinutes ?? DEFAULT_DEDUPE_WINDOW_MINUTES,
+        ...(dndEnabled ? { dndEnabled: true } : {}),
+        ...(normalizedPausedUntil !== null ? { dndPausedUntil: normalizedPausedUntil } : {}),
       };
     }
     return normalizeAttentionPolicy(parsed, DEFAULT_ATTENTION_POLICY);
@@ -266,6 +316,7 @@ interface HubProjectRow {
   readonly review_policy_json?: string | null;
   readonly allow_cross_project_messages?: number | null;
   readonly max_wakes_per_hour?: number | null;
+  readonly last_user_visit_at?: string | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -286,6 +337,7 @@ interface HubSummaryRow {
 
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 const decodeReviewPolicyOption = Schema.decodeUnknownOption(ProjectHubReviewPolicy);
+const isProjectHubNotEnabledError = Schema.is(ProjectHubNotEnabledError);
 const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
@@ -627,6 +679,15 @@ export class ProjectHubConfigService extends Context.Service<
     readonly setDreamLastRunAt: (
       projectId: ProjectId,
       lastDreamAt: string,
+    ) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
+    readonly recordUserVisitAndPause: (
+      projectId: ProjectId,
+    ) => Effect.Effect<
+      RecordUserVisitOutcome,
+      ProjectHubNotFoundError | ProjectHubNotEnabledError | ProjectHubStorageError
+    >;
+    readonly resumeAttentionSuppression: (
+      projectId: ProjectId,
     ) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly listSummaries: () => Effect.Effect<
       ReadonlyArray<ProjectHubSummary>,
@@ -1157,6 +1218,167 @@ const make = Effect.gen(function* () {
     return saved;
   });
 
+  const recordUserVisitAndPause: ProjectHubConfigService["Service"]["recordUserVisitAndPause"] =
+    Effect.fn("ProjectHubConfigService.recordUserVisitAndPause")(function* (projectId) {
+      const { outcome, configChanged } = yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const row = yield* getRow(projectId);
+              if (row === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: projectId,
+                });
+              }
+              const existing = decodeRow(row);
+              if (!existing.enabled) {
+                return yield* new ProjectHubNotEnabledError({ projectId });
+              }
+
+              const now = yield* nowIso;
+              const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
+              const previousVisitAt = normalizeIsoTimestamp(row.last_user_visit_at ?? null);
+              const previousVisitMs =
+                previousVisitAt === null ? null : parseIsoEpochMs(previousVisitAt);
+              const suppression = evaluateAttentionSuppression(nowMs, existing.attentionPolicy);
+
+              if (suppression.suppressed && suppression.activeReason !== null) {
+                const pausedUntil = computeDndPauseUntilIso(nowMs, existing.attentionPolicy);
+                const nextPolicy: ProjectHubAttentionPolicy = {
+                  ...existing.attentionPolicy,
+                  dndPausedUntil: pausedUntil,
+                };
+                yield* sql`
+                  UPDATE hub_projects
+                  SET attention_policy_json = ${encodeJson(nextPolicy)},
+                      last_user_visit_at = ${now},
+                      updated_at = ${now}
+                  WHERE project_id = ${projectId}
+                `;
+                const updatedConfig: ProjectHubConfig = {
+                  ...existing,
+                  attentionPolicy: nextPolicy,
+                  updatedAt: now,
+                };
+                return {
+                  configChanged: true,
+                  outcome: {
+                    wasSuppressed: true,
+                    triggeredBy: suppression.activeReason,
+                    pausedUntil,
+                    lastUserVisitAt: now,
+                    previousVisitAt,
+                    config: updatedConfig,
+                  } satisfies RecordUserVisitOutcome,
+                };
+              }
+
+              const withinThrottle =
+                previousVisitMs !== null &&
+                nowMs >= previousVisitMs &&
+                nowMs - previousVisitMs < VISIT_WRITE_THROTTLE_MS;
+              if (!withinThrottle) {
+                yield* sql`
+                  UPDATE hub_projects
+                  SET last_user_visit_at = ${now}
+                  WHERE project_id = ${projectId}
+                `;
+              }
+
+              return {
+                configChanged: false,
+                outcome: {
+                  wasSuppressed: false,
+                  triggeredBy: null,
+                  pausedUntil: suppression.paused ? suppression.pausedUntil : null,
+                  lastUserVisitAt:
+                    withinThrottle && previousVisitAt !== null ? previousVisitAt : now,
+                  previousVisitAt,
+                  config: existing,
+                } satisfies RecordUserVisitOutcome,
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) ||
+              isProjectHubNotEnabledError(cause) ||
+              isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.recordUserVisitAndPause",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+
+      if (configChanged) {
+        yield* notifyChange({ projectId, area: "config" });
+      }
+      return outcome;
+    });
+
+  const resumeAttentionSuppression: ProjectHubConfigService["Service"]["resumeAttentionSuppression"] =
+    Effect.fn("ProjectHubConfigService.resumeAttentionSuppression")(function* (projectId) {
+      const { saved, changed } = yield* writeMutex.withPermits(1)(
+        sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const row = yield* getRow(projectId);
+              if (row === null) {
+                return yield* new ProjectHubNotFoundError({
+                  entity: "ProjectHubConfig",
+                  id: projectId,
+                });
+              }
+              const existing = decodeRow(row);
+              if (existing.attentionPolicy.dndPausedUntil === undefined) {
+                return { saved: existing, changed: false };
+              }
+              const nextPolicy = normalizeAttentionPolicy(
+                {
+                  ...existing.attentionPolicy,
+                  dndPausedUntil: null,
+                },
+                existing.attentionPolicy,
+              );
+              const now = yield* nowIso;
+              yield* sql`
+                UPDATE hub_projects
+                SET attention_policy_json = ${encodeJson(nextPolicy)},
+                    updated_at = ${now}
+                WHERE project_id = ${projectId}
+              `;
+              return {
+                saved: {
+                  ...existing,
+                  attentionPolicy: nextPolicy,
+                  updatedAt: now,
+                } satisfies ProjectHubConfig,
+                changed: true,
+              };
+            }),
+          )
+          .pipe(
+            Effect.mapError((cause) =>
+              isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+                ? cause
+                : new ProjectHubStorageError({
+                    operation: "config.resumeAttentionSuppression",
+                    cause,
+                  }),
+            ),
+          ),
+      );
+
+      if (changed) {
+        yield* notifyChange({ projectId, area: "config" });
+      }
+      return saved;
+    });
+
   const listSummaries: ProjectHubConfigService["Service"]["listSummaries"] = Effect.fn(
     "ProjectHubConfigService.listSummaries",
   )(function* () {
@@ -1239,6 +1461,8 @@ const make = Effect.gen(function* () {
     clearPendingRotationAttempt,
     completeRotationAttempt,
     setDreamLastRunAt,
+    recordUserVisitAndPause,
+    resumeAttentionSuppression,
     listSummaries,
     notifyChange,
     changes: Stream.fromPubSub(hub),

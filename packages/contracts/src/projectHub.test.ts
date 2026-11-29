@@ -2,15 +2,18 @@ import * as Schema from "effect/Schema";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  computeDndPauseUntilIso,
   DEFAULT_PROJECT_BOARD_LEASE_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  evaluateAttentionSuppression,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   ProjectBoardTask,
   ProjectDreamRunRevision,
+  ProjectHubAttentionPolicy,
   ProjectHubCircuitBreakerState,
   ProjectHubConfig,
   ProjectHubSnapshot,
@@ -24,6 +27,7 @@ const decodeProjectHubConfig = Schema.decodeUnknownSync(ProjectHubConfig);
 const decodeProjectHubSnapshot = Schema.decodeUnknownSync(ProjectHubSnapshot);
 const decodeProjectDreamRunRevision = Schema.decodeUnknownSync(ProjectDreamRunRevision);
 const decodeProjectBoardTask = Schema.decodeUnknownSync(ProjectBoardTask);
+const decodeAttentionPolicy = Schema.decodeUnknownSync(ProjectHubAttentionPolicy);
 
 const LEGACY_CONFIG_WITHOUT_ROTATION = {
   projectId: "proj-legacy-109",
@@ -418,5 +422,96 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(resolveReviewRoundPolicy(3, 3).stage).toBe("blocker_verification");
     expect(resolveReviewRoundPolicy(5, 6).stage).toBe("p1_and_regressions");
     expect(resolveReviewRoundPolicy(6, 6).stage).toBe("blocker_verification");
+  });
+
+  it("evaluates manual DND, overnight quiet hours, timezones, and session pause expiration", () => {
+    const overnightPolicy = decodeAttentionPolicy({
+      mode: "balanced",
+      digestIntervalMinutes: 60,
+      quietHours: {
+        enabled: true,
+        startHour: 22,
+        endHour: 7,
+        timezone: "America/New_York",
+      },
+    });
+
+    // 2026-11-28T04:00:00Z = 23:00 EST -> inside overnight quiet hours.
+    const duringQuietMs = Date.parse("2026-11-28T04:00:00.000Z");
+    expect(evaluateAttentionSuppression(duringQuietMs, overnightPolicy)).toEqual({
+      suppressed: true,
+      activeReason: "quiet_hours",
+      paused: false,
+      pausedReason: null,
+      pausedUntil: null,
+      manualDndEnabled: false,
+      inQuietHoursWindow: true,
+    });
+    expect(computeDndPauseUntilIso(duringQuietMs, overnightPolicy)).toBe(
+      "2026-11-28T12:00:00.000Z",
+    );
+
+    // Paused for the current quiet-hours session.
+    const pausedQuietPolicy = {
+      ...overnightPolicy,
+      dndPausedUntil: "2026-11-28T12:00:00.000Z",
+    };
+    expect(evaluateAttentionSuppression(duringQuietMs, pausedQuietPolicy)).toEqual({
+      suppressed: false,
+      activeReason: null,
+      paused: true,
+      pausedReason: "quiet_hours",
+      pausedUntil: "2026-11-28T12:00:00.000Z",
+      manualDndEnabled: false,
+      inQuietHoursWindow: true,
+    });
+
+    // Manual DND active during daytime + 4h default session pause + auto-expiry after pause window.
+    const daytimeMs = Date.parse("2026-11-28T14:00:00.000Z");
+    const manualDndPolicy = {
+      ...overnightPolicy,
+      dndEnabled: true,
+    };
+    expect(evaluateAttentionSuppression(daytimeMs, manualDndPolicy)).toMatchObject({
+      suppressed: true,
+      activeReason: "dnd",
+      paused: false,
+      manualDndEnabled: true,
+      inQuietHoursWindow: false,
+    });
+    const dndPausedUntil = computeDndPauseUntilIso(daytimeMs, manualDndPolicy);
+    expect(dndPausedUntil).toBe("2026-11-28T18:00:00.000Z");
+    expect(
+      evaluateAttentionSuppression(Date.parse("2026-11-28T15:00:00.000Z"), {
+        ...manualDndPolicy,
+        dndPausedUntil,
+      }),
+    ).toMatchObject({
+      suppressed: false,
+      paused: true,
+      pausedReason: "dnd",
+      pausedUntil: dndPausedUntil,
+    });
+    expect(
+      evaluateAttentionSuppression(Date.parse("2026-11-28T18:01:00.000Z"), {
+        ...manualDndPolicy,
+        dndPausedUntil,
+      }),
+    ).toMatchObject({
+      suppressed: true,
+      activeReason: "dnd",
+      paused: false,
+    });
+
+    // Both manual DND and quiet hours active simultaneously.
+    expect(evaluateAttentionSuppression(duringQuietMs, manualDndPolicy)).toMatchObject({
+      suppressed: true,
+      activeReason: "both",
+      manualDndEnabled: true,
+      inQuietHoursWindow: true,
+    });
+    expect(computeDndPauseUntilIso(duringQuietMs, manualDndPolicy)).toBe(
+      "2026-11-28T12:00:00.000Z",
+    );
   });
 });

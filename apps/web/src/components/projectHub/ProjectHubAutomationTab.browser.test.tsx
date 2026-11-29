@@ -774,3 +774,45 @@ it("displays live remaining cooldown time on an hour-old Automation tab and neve
   expect(breakerSection.textContent).toContain("Healthy");
   expect(breakerSection.textContent).not.toContain("Tripped (Paused)");
 });
+
+it("stays synced with Overview Do Not Disturb and exposes one-click Re-enable DND when paused", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const futurePause = "2099-11-28T16:00:00.000Z";
+  const baseSnapshot = makeSnapshot();
+  const pausedSnapshot: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    config: {
+      ...baseSnapshot.config!,
+      attentionPolicy: {
+        ...baseSnapshot.config!.attentionPolicy,
+        dndEnabled: true,
+        dndPausedUntil: futurePause,
+      },
+    },
+  };
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={pausedSnapshot}
+    />,
+  );
+
+  await expect.element(screen.getByText("Paused for session")).toBeVisible();
+  await expect.element(screen.getByRole("switch", { name: "Do Not Disturb" })).toBeChecked();
+
+  await userEvent.click(screen.getByRole("button", { name: "Re-enable DND" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      attentionPolicy: expect.objectContaining({
+        dndEnabled: true,
+        dndPausedUntil: null,
+      }),
+    },
+  });
+});

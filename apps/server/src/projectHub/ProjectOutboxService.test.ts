@@ -12,6 +12,7 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as Schema from "effect/Schema";
+import * as TestClock from "effect/testing/TestClock";
 import * as NodeOS from "node:os";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -983,4 +984,269 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("urgent-burst"))),
+);
+
+it.effect(
+  "acknowledgeUserVisit auto-pauses overnight quiet hours, builds bounded catch-up brief, is idempotent, and supports one-click re-enable",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      // Start at 23:00 EST (2026-11-28T04:00:00Z), inside 22:00-07:00 America/New_York quiet hours.
+      yield* TestClock.setTime(Date.parse("2026-11-28T03:00:00.000Z"));
+      const projectId = ProjectId.make("proj-visit-quiet-hours");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* config.updateExisting({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 30,
+          quietHours: {
+            enabled: true,
+            startHour: 22,
+            endHour: 7,
+            timezone: "America/New_York",
+          },
+          dedupeWindowMinutes: 60,
+        },
+      });
+
+      // Seed overnight activity during quiet hours.
+      const completedTask = yield* hub.createTask({
+        projectId,
+        title: "Ship catch-up brief endpoint",
+        description: "Implement visit resume logic",
+      });
+      yield* hub.completeTask({
+        projectId,
+        taskId: completedTask.id,
+        resultSummary: "Implemented and verified",
+      });
+
+      const blockedTask = yield* hub.createTask({
+        projectId,
+        title: "Investigate flaky webhook retry",
+      });
+      yield* hub.updateTask({
+        projectId,
+        taskId: blockedTask.id,
+        status: "blocked",
+      });
+
+      const failedTask = yield* hub.createTask({
+        projectId,
+        title: "Run nightly benchmark",
+      });
+      yield* hub.failTask({
+        projectId,
+        taskId: failedTask.id,
+        resultSummary: "Timeout on runner",
+      });
+
+      yield* hub.createPost({
+        projectId,
+        authorKind: "coordinator",
+        authorLabel: "Coordinator",
+        kind: "decision",
+        body: "Use Effect TestClock for quiet-hours catch-up tests.",
+      });
+      yield* hub.createPost({
+        projectId,
+        authorKind: "worker",
+        authorLabel: "Reviewer",
+        kind: "review",
+        body: "Approved PR #311 with no blocking comments.",
+      });
+      // Regular note should NOT appear in recentDecisionsAndReviews.
+      yield* hub.createPost({
+        projectId,
+        authorKind: "worker",
+        authorLabel: "Worker",
+        kind: "note",
+        body: "Routine scratch note",
+      });
+
+      const deferredAttention = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "PR #311 ready for review",
+        body: "All checks passed",
+      });
+      expect(deferredAttention.status).toBe("pending");
+      expect(deferredAttention.deliverAfter).toBe("2026-11-28T12:00:00.000Z");
+
+      const urgentAlert = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Worker lease expired",
+        body: "Task #2 needs attention",
+      });
+      expect(urgentAlert.status).toBe("delivered");
+
+      // Advance clock to 23:30 EST (04:30 UTC) and open Project Hub.
+      yield* TestClock.setTime(Date.parse("2026-11-28T04:30:00.000Z"));
+      const firstVisit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(firstVisit.wasSuppressed).toBe(true);
+      expect(firstVisit.dndPaused).toBe(true);
+      expect(firstVisit.pausedUntil).toBe("2026-11-28T12:00:00.000Z");
+      expect(firstVisit.previousVisitAt).toBeNull();
+      expect(firstVisit.lastUserVisitAt).toBe("2026-11-28T04:30:00.000Z");
+      expect(firstVisit.config.attentionPolicy.dndPausedUntil).toBe("2026-11-28T12:00:00.000Z");
+
+      // Catch-up brief covers all 4 sections with 12h fallback window on first visit.
+      expect(firstVisit.brief).not.toBeNull();
+      expect(firstVisit.brief?.triggeredBy).toBe("quiet_hours");
+      expect(firstVisit.brief?.since).toBe("2026-11-27T16:30:00.000Z");
+      expect(firstVisit.brief?.completedTasksTotal).toBe(1);
+      expect(firstVisit.brief?.completedTasks.map((t) => t.title)).toEqual([
+        "Ship catch-up brief endpoint",
+      ]);
+      expect(firstVisit.brief?.blockedOrFailedTasksTotal).toBe(2);
+      expect(firstVisit.brief?.blockedOrFailedTasks.map((t) => t.status)).toEqual([
+        "blocked",
+        "failed",
+      ]);
+      expect(firstVisit.brief?.unreadOutboxTotal).toBe(2);
+      expect(firstVisit.brief?.unreadOutbox.map((m) => m.level)).toEqual(["urgent", "attention"]);
+      expect(firstVisit.brief?.recentDecisionsAndReviewsTotal).toBe(2);
+      expect(firstVisit.brief?.recentDecisionsAndReviews.map((p) => p.kind)).toEqual([
+        "review",
+        "decision",
+      ]);
+
+      // Deferred attention item was promoted to delivered upon pausing quiet hours.
+      const outboxAfterVisit = yield* outbox.list(projectId, 10);
+      expect(outboxAfterVisit.find((m) => m.id === deferredAttention.id)?.status).toBe("delivered");
+
+      // Repeated visit 10s later is idempotent: no duplicate brief and no visit timestamp churn.
+      yield* TestClock.adjust("10 seconds");
+      const repeatVisit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(repeatVisit.wasSuppressed).toBe(false);
+      expect(repeatVisit.dndPaused).toBe(true);
+      expect(repeatVisit.brief).toBeNull();
+      expect(repeatVisit.lastUserVisitAt).toBe("2026-11-28T04:30:00.000Z");
+
+      // Alerts published while session pause is active deliver immediately.
+      const liveAlert = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Follow-up check passed",
+        body: "Delivered during paused quiet hours",
+      });
+      expect(liveAlert.status).toBe("delivered");
+
+      // One-click reverse action re-enables quiet hours immediately.
+      const resumed = yield* hub.resumeAttentionSuppression({ projectId });
+      expect(resumed.attentionPolicy.dndPausedUntil).toBeUndefined();
+
+      const deferredAgain = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Deferred after re-enable",
+        body: "Should wait until 07:00 EST",
+      });
+      expect(deferredAgain.status).toBe("pending");
+      expect(deferredAgain.deliverAfter).toBe("2026-11-28T12:00:00.000Z");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("visit-quiet-hours"))),
+);
+
+it.effect(
+  "acknowledgeUserVisit handles manual DND auto-pause, incremental lastUserVisitAt window, section bounding, and updateConfig re-enable",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      // Daytime visit at 12:00 UTC with no suppression active.
+      yield* TestClock.setTime(Date.parse("2026-11-28T12:00:00.000Z"));
+      const projectId = ProjectId.make("proj-visit-manual-dnd");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const preVisitTask = yield* hub.createTask({
+        projectId,
+        title: "Pre-visit completed task",
+      });
+      yield* hub.completeTask({ projectId, taskId: preVisitTask.id });
+
+      yield* TestClock.setTime(Date.parse("2026-11-28T12:05:00.000Z"));
+      const daytimeVisit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(daytimeVisit.wasSuppressed).toBe(false);
+      expect(daytimeVisit.dndPaused).toBe(false);
+      expect(daytimeVisit.brief).toBeNull();
+      expect(daytimeVisit.lastUserVisitAt).toBe("2026-11-28T12:05:00.000Z");
+
+      // Enable manual DND via updateConfig.
+      const withDnd = yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: {
+          mode: "balanced",
+          digestIntervalMinutes: 60,
+          dndEnabled: true,
+        },
+      });
+      expect(withDnd.attentionPolicy.dndEnabled).toBe(true);
+
+      // Advance clock and create 10 completed tasks + 1 DND-deferred attention message.
+      yield* TestClock.setTime(Date.parse("2026-11-28T13:00:00.000Z"));
+      for (let i = 1; i <= 10; i += 1) {
+        const task = yield* hub.createTask({
+          projectId,
+          title: `Completed during DND #${i}`,
+        });
+        yield* hub.completeTask({ projectId, taskId: task.id });
+      }
+      const dndDeferred = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Deferred by manual DND",
+        body: "No fixed deliverAfter until DND clears",
+      });
+      expect(dndDeferred.status).toBe("pending");
+      expect(dndDeferred.deliverAfter).toBeNull();
+
+      // Open Project Hub at 14:00 UTC -> manual DND auto-pauses for 4 hours (until 18:00 UTC).
+      yield* TestClock.setTime(Date.parse("2026-11-28T14:00:00.000Z"));
+      const dndVisit = yield* hub.acknowledgeUserVisit({ projectId });
+      expect(dndVisit.wasSuppressed).toBe(true);
+      expect(dndVisit.dndPaused).toBe(true);
+      expect(dndVisit.pausedUntil).toBe("2026-11-28T18:00:00.000Z");
+      expect(dndVisit.previousVisitAt).toBe("2026-11-28T12:05:00.000Z");
+      expect(dndVisit.brief?.triggeredBy).toBe("dnd");
+      expect(dndVisit.brief?.since).toBe("2026-11-28T12:05:00.000Z");
+      // Pre-visit task excluded; 10 post-visit tasks bounded to 8 items with total=10.
+      expect(dndVisit.brief?.completedTasksTotal).toBe(10);
+      expect(dndVisit.brief?.completedTasks).toHaveLength(8);
+      expect(
+        dndVisit.brief?.completedTasks.some((t) => t.title === "Pre-visit completed task"),
+      ).toBe(false);
+
+      // Re-enable DND via updateConfig (dndPausedUntil: null) — same path UI uses.
+      const reEnabled = yield* hub.updateConfig({
+        projectId,
+        attentionPolicy: {
+          ...dndVisit.config.attentionPolicy,
+          dndPausedUntil: null,
+        },
+      });
+      expect(reEnabled.attentionPolicy.dndEnabled).toBe(true);
+      expect(reEnabled.attentionPolicy.dndPausedUntil).toBeUndefined();
+
+      const deferredAfterReEnable = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Deferred again by manual DND",
+        body: "Manual DND active once more",
+      });
+      expect(deferredAfterReEnable.status).toBe("pending");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("visit-manual-dnd"))),
 );

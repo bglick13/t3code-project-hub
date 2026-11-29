@@ -136,6 +136,7 @@ it.effect(
         [8, "008_BootstrapReceiptOwnership"],
         [9, "009_CircuitBreakerMaxWakesPerHour"],
         [10, "010_ReviewConvergencePolicy"],
+        [11, "011_UserVisitTracking"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`

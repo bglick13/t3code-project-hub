@@ -3,7 +3,9 @@ import {
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   type ModelSelection,
   type ProjectDreamRunRevision,
+  type ProjectHubAttentionPolicy,
   type ProjectHubCircuitBreakerState,
+  type ProjectHubQuietHours,
   type ProjectHubSnapshot,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
@@ -396,6 +398,41 @@ export function totalInboxCount(counts: ProjectInboxStatusCounts): number {
 export function formatHourLabel(hour: number): string {
   const clamped = Math.max(0, Math.min(23, Math.trunc(hour)));
   return `${String(clamped).padStart(2, "0")}:00`;
+}
+
+export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
+  mode: "balanced",
+  digestIntervalMinutes: 60,
+  dedupeWindowMinutes: 60,
+  quietHours: {
+    enabled: false,
+    startHour: 22,
+    endHour: 7,
+  },
+};
+
+export function serializeAttentionPolicy(policy: ProjectHubAttentionPolicy): string {
+  return JSON.stringify({
+    mode: policy.mode,
+    digestIntervalMinutes: policy.digestIntervalMinutes,
+    dedupeWindowMinutes: policy.dedupeWindowMinutes ?? 60,
+    dndEnabled: policy.dndEnabled === true,
+    dndPausedUntil: policy.dndPausedUntil ?? "",
+    quietHours: policy.quietHours
+      ? {
+          enabled: policy.quietHours.enabled,
+          startHour: policy.quietHours.startHour,
+          endHour: policy.quietHours.endHour,
+          timezone: policy.quietHours.timezone ?? "",
+        }
+      : { enabled: false, startHour: 22, endHour: 7, timezone: "" },
+  });
+}
+
+export function formatQuietHoursWindow(quietHours: ProjectHubQuietHours): string {
+  const base = `${formatHourLabel(quietHours.startHour)}–${formatHourLabel(quietHours.endHour)}`;
+  const tz = quietHours.timezone?.trim();
+  return tz && tz.length > 0 ? `${base} (${tz})` : base;
 }
 
 export function formatInboxPayloadPreview(payload: unknown): string {
