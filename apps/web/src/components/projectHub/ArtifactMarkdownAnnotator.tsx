@@ -18,7 +18,9 @@ import {
   type ArtifactHighlightOverlayRect,
   collectAnnotatableTextNodes,
   computeHighlightOverlayRects,
+  findCommentHighlightAtPoint,
   highlightOverlayClassForKind,
+  isDocumentInteractiveTarget,
   resolveHighlightSegments,
   selectionRangeToAnchorSelector,
 } from "./artifactCommentDom";
@@ -336,12 +338,20 @@ export function ArtifactMarkdownAnnotator({
     };
   }, [canComment]);
 
-  const handleOverlayClick = (commentId: string) => {
+  const handleContentClick = (event: React.MouseEvent<HTMLDivElement>) => {
+    const hostEl = contentHostRef.current;
+    const contentEl = contentRef.current;
+    if (hostEl === null || contentEl === null || event.defaultPrevented) return;
+    if (isDocumentInteractiveTarget(event.target, contentEl)) return;
     const selection = window.getSelection();
-    if (selection !== null && !selection.isCollapsed) {
-      return;
-    }
-    if (commentId !== "__draft__") {
+    if (selection !== null && !selection.isCollapsed) return;
+    const hostRect = hostEl.getBoundingClientRect();
+    const commentId = findCommentHighlightAtPoint(
+      overlayRects,
+      event.clientX - hostRect.left + hostEl.scrollLeft,
+      event.clientY - hostRect.top + hostEl.scrollTop,
+    );
+    if (commentId !== null && commentId !== "__draft__") {
       onSelectThread(commentId);
     }
   };
@@ -393,7 +403,7 @@ export function ArtifactMarkdownAnnotator({
         </div>
       ) : null}
 
-      <div ref={contentHostRef} className="relative">
+      <div ref={contentHostRef} className="relative" onClick={handleContentClick}>
         <div key={artifactKey} ref={contentRef}>
           <MemoizedMarkdownBody text={markdown} cwd={cwd} environmentId={environmentId} />
         </div>
@@ -410,7 +420,6 @@ export function ArtifactMarkdownAnnotator({
               rect.isPrimaryInteractive && quote
                 ? gt("View comment on: {quote}", { quote: quote.slice(0, 80) })
                 : undefined;
-            const isInteractive = rect.primaryKind !== "draft";
             return (
               <span
                 key={rect.key}
@@ -429,7 +438,6 @@ export function ArtifactMarkdownAnnotator({
                   width: `${rect.width}px`,
                   height: `${rect.height}px`,
                 }}
-                onClick={isInteractive ? () => handleOverlayClick(rect.primaryId) : undefined}
                 onKeyDown={
                   rect.isPrimaryInteractive
                     ? (event) => handleOverlayKeyDown(event, rect.primaryId)

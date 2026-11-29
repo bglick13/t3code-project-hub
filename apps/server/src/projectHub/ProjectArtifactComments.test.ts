@@ -14,6 +14,7 @@ import * as CryptoDigest from "effect/crypto/Digest";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
@@ -770,6 +771,176 @@ it.effect(
                   ? { delivered: true, runId: RunId.make("worker-run-2") }
                   : { delivered: false, runId: null },
             }),
+          ),
+        );
+      }),
+    ),
+);
+
+it.effect(
+  "R1-2: a worker claim attempted after a concurrent route committed Coordinator fallback is refused in the same statement",
+  () =>
+    withTempRoot("t3-artifact-comments-r1-2-fence-", (rootDir) =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("proj-comments-r1-2-fence");
+        const authorWorkerId = ThreadId.make("worker-author-r1-2-fence");
+        const postId = "post-r1-2-fence";
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          yield* hub.enable({ projectId, goal: "R1-2 claim fence" });
+
+          // Live route claims the author delivery.
+          expect(
+            yield* inbox.tryClaimWorkerDelivery({
+              projectId,
+              workerThreadId: authorWorkerId,
+              postId,
+              fenceArtifactCommentOutcome: true,
+            }),
+          ).toBe(true);
+          // Startup recovery reads the outcome before the live route commits it.
+          expect(yield* inbox.getArtifactCommentRoutingOutcome(projectId, postId)).toBeNull();
+
+          // Live route commits Coordinator fallback and drops its claim atomically.
+          yield* inbox.transitionWorkerDeliveryToCoordinatorFallback({
+            projectId,
+            postId,
+            workerThreadIds: [authorWorkerId],
+            fallbackEvent: {
+              kind: "board_comment",
+              sourceType: "board",
+              sourceId: postId,
+              dedupeKey: `board-post:${postId}`,
+              priority: 40,
+              payload: { postId, workerDeliveryFallback: true, workerThreadId: authorWorkerId },
+            },
+            recordArtifactCommentOutcome: {
+              outcome: "coordinator_fallback",
+              workerThreadId: authorWorkerId,
+            },
+          });
+
+          // Recovery resumes with its stale read: the fenced claim must not succeed.
+          expect(
+            yield* inbox.tryClaimWorkerDelivery({
+              projectId,
+              workerThreadId: authorWorkerId,
+              postId,
+              fenceArtifactCommentOutcome: true,
+            }),
+          ).toBe(false);
+          // Unfenced claims (non-artifact deliveries) keep their existing semantics.
+          const unfenced = yield* inbox.tryClaimWorkerDelivery({
+            projectId,
+            workerThreadId: authorWorkerId,
+            postId,
+          });
+          expect(unfenced).toBe(true);
+        }).pipe(Effect.provide(makeTestLayer(rootDir)));
+      }),
+    ),
+);
+
+it.effect(
+  "R1-2: startup recovery waits for an in-flight live route on the same post and never wakes the author after its Coordinator fallback",
+  () =>
+    withTempRoot("t3-artifact-comments-r1-2-race-", (rootDir) =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("proj-comments-r1-2-race");
+        const coordThreadId = ThreadId.make("coord-r1-2-race");
+        const authorWorkerId = ThreadId.make("worker-author-r1-2-race");
+        const dispatchedPrompts: Array<{ projectId: string; prompt: string }> = [];
+        const workerNotices: Array<{ workerThreadId: ThreadId; prompt: string }> = [];
+        const liveNotifyEntered = yield* Deferred.make<void>();
+        const releaseLiveNotify = yield* Deferred.make<void>();
+        let notifyCalls = 0;
+
+        const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ projectId: pid, prompt }) =>
+            Effect.sync(() => {
+              dispatchedPrompts.push({ projectId: pid, prompt });
+              return { runId: RunId.make(`coord-run-${dispatchedPrompts.length}`) };
+            }),
+          notifyWorker: ({ workerThreadId, prompt }) =>
+            Effect.gen(function* () {
+              notifyCalls += 1;
+              workerNotices.push({ workerThreadId, prompt });
+              if (notifyCalls === 1) {
+                // Live delivery finds the author unavailable, but only after recovery has started.
+                yield* Deferred.succeed(liveNotifyEntered, undefined);
+                yield* Deferred.await(releaseLiveNotify);
+                return { delivered: false, runId: null };
+              }
+              return { delivered: true, runId: RunId.make("worker-run-late") };
+            }),
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+            yield* hub.enable({ projectId, goal: "R1-2 concurrent recovery" });
+            yield* hub.updateConfig({ projectId, coordinatorThreadId: coordThreadId });
+            const artifact = yield* hub.publishArtifact({
+              projectId,
+              slug: "r1-2-race-spec",
+              title: "R1-2 Race Spec",
+              kind: "markdown",
+              content: "Concurrent recovery must respect the live routing outcome.",
+              sourceThreadId: authorWorkerId,
+            });
+            const comment = yield* hub.createArtifactComment({
+              projectId,
+              artifactId: artifact.artifact.id,
+              artifactVersion: 1,
+              quote: "Concurrent recovery",
+              prefixContext: "",
+              suffixContext: " must respect",
+              startOffset: 0,
+              endOffset: 19,
+              body: "Please confirm ordering.",
+              authorKind: "user",
+              authorLabel: "You",
+            });
+
+            const liveFiber = yield* runtime
+              .handleBoardEvent({ type: "post_created", projectId, post: comment.rootPost })
+              .pipe(Effect.forkChild);
+            yield* Deferred.await(liveNotifyEntered);
+
+            // Startup recovery sees the post's still-pending fanout intent while live routing is in flight.
+            yield* runtime.start();
+            for (let i = 0; i < 20; i += 1) yield* Effect.yieldNow;
+            expect(
+              (yield* hub.inbox.listPendingPeerFanoutIntents()).some(
+                (intent) => intent.postId === comment.rootPost.id,
+              ),
+            ).toBe(true);
+            expect(workerNotices).toHaveLength(1);
+
+            // Live routing commits Coordinator fallback; recovery then observes that outcome.
+            yield* Deferred.succeed(releaseLiveNotify, undefined);
+            yield* Fiber.join(liveFiber);
+            for (let i = 0; i < 20; i += 1) yield* Effect.yieldNow;
+
+            expect(workerNotices).toHaveLength(1);
+            expect(
+              yield* hub.inbox.getArtifactCommentRoutingOutcome(projectId, comment.rootPost.id),
+            ).toEqual({ outcome: "coordinator_fallback", workerThreadId: authorWorkerId });
+            expect(yield* hub.inbox.listPendingPeerFanoutIntents()).toEqual([]);
+
+            yield* runtime.drainProjectNow(projectId);
+            expect(dispatchedPrompts).toHaveLength(1);
+            expect(dispatchedPrompts[0]!.prompt).toContain("workerDeliveryFallback");
+          }),
+        ).pipe(
+          Effect.provide(
+            ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+              Layer.provide(Layer.mergeAll(NodeServices.layer, Digest.layer)),
+            ),
           ),
         );
       }),

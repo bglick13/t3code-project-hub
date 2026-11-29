@@ -254,17 +254,48 @@ export function resolveHighlightSegments(
   return intervals;
 }
 
+// Overlays are purely visual so links and controls in the rendered document stay clickable;
+// clicks on highlighted plain text are hit-tested with `findCommentHighlightAtPoint`.
 export function highlightOverlayClassForKind(kind: ArtifactHighlightKind): string {
   switch (kind) {
     case "active":
-      return "pointer-events-auto cursor-pointer rounded-[2px] bg-warning/35 ring-1 ring-warning/60 focus-visible:outline-2 focus-visible:outline-ring";
+      return "pointer-events-none rounded-[2px] bg-warning/35 ring-1 ring-warning/60 focus-visible:outline-2 focus-visible:outline-ring";
     case "draft":
       return "pointer-events-none rounded-[2px] bg-primary/20 ring-1 ring-primary/35";
     case "resolved":
-      return "pointer-events-auto cursor-pointer rounded-[2px] bg-muted/65 transition-colors hover:bg-muted/85 focus-visible:outline-2 focus-visible:outline-ring";
+      return "pointer-events-none rounded-[2px] bg-muted/65 focus-visible:outline-2 focus-visible:outline-ring";
     case "open":
-      return "pointer-events-auto cursor-pointer rounded-[2px] bg-warning/20 transition-colors hover:bg-warning/30 focus-visible:outline-2 focus-visible:outline-ring";
+      return "pointer-events-none rounded-[2px] bg-warning/20 focus-visible:outline-2 focus-visible:outline-ring";
   }
+}
+
+const DOCUMENT_INTERACTIVE_SELECTOR =
+  "a[href], button, input, select, textarea, summary, label, [role='button'], [role='link'], [contenteditable='true']";
+
+export function isDocumentInteractiveTarget(target: EventTarget | null, root: Element): boolean {
+  if (!(target instanceof Element)) return false;
+  const interactive = target.closest(DOCUMENT_INTERACTIVE_SELECTOR);
+  return interactive !== null && root.contains(interactive);
+}
+
+/** Returns the comment id whose highlight covers a point in overlay-container coordinates. */
+export function findCommentHighlightAtPoint(
+  rects: ReadonlyArray<ArtifactHighlightOverlayRect>,
+  x: number,
+  y: number,
+): string | null {
+  for (const rect of rects) {
+    if (rect.primaryKind === "draft") continue;
+    if (
+      x >= rect.left &&
+      x <= rect.left + rect.width &&
+      y >= rect.top &&
+      y <= rect.top + rect.height
+    ) {
+      return rect.primaryId;
+    }
+  }
+  return null;
 }
 
 interface RawOverlayBox {

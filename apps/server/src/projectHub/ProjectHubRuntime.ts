@@ -39,6 +39,7 @@ import * as Ref from "effect/Ref";
 import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
@@ -1202,6 +1203,32 @@ const make = Effect.gen(function* () {
   const stuckBatchIds = new Map<ProjectId, Set<string>>();
   const inFlightTaskComments = new Set<string>();
   const inFlightPeerPosts = new Set<string>();
+  const artifactCommentRouteLocks = new Map<
+    string,
+    { readonly semaphore: Semaphore.Semaphore; waiters: number }
+  >();
+  const withArtifactCommentRouteLock =
+    (key: string) =>
+    <A, E, R>(effect: Effect.Effect<A, E, R>): Effect.Effect<A, E, R> =>
+      Effect.acquireUseRelease(
+        Effect.sync(() => {
+          let entry = artifactCommentRouteLocks.get(key);
+          if (entry === undefined) {
+            entry = { semaphore: Semaphore.makeUnsafe(1), waiters: 0 };
+            artifactCommentRouteLocks.set(key, entry);
+          }
+          entry.waiters += 1;
+          return entry;
+        }),
+        (entry) => entry.semaphore.withPermits(1)(effect),
+        (entry) =>
+          Effect.sync(() => {
+            entry.waiters -= 1;
+            if (entry.waiters <= 0 && artifactCommentRouteLocks.get(key) === entry) {
+              artifactCommentRouteLocks.delete(key);
+            }
+          }),
+      );
   const pendingLiveTaskCommentRetries = new Map<
     string,
     {
@@ -2089,6 +2116,8 @@ const make = Effect.gen(function* () {
       readonly routedWorkerThreadId?: ThreadId | null;
     }> {
       const commentKey = taskCommentKey(input.projectId, input.post.id);
+      // Live, retry, and startup-recovery routes for one post run one at a time, so each
+      // later route observes the outcome the earlier one persisted.
       return yield* Effect.acquireUseRelease(
         Effect.sync(() => {
           inFlightTaskComments.add(commentKey);
@@ -2213,6 +2242,7 @@ const make = Effect.gen(function* () {
                       projectId: input.projectId,
                       workerThreadId,
                       postId: input.post.id,
+                      fenceArtifactCommentOutcome: true,
                       ...(input.peerDeliveryContext?.callerLimits !== undefined
                         ? { callerLimits: input.peerDeliveryContext.callerLimits }
                         : {}),
@@ -2225,6 +2255,7 @@ const make = Effect.gen(function* () {
                       Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
                     );
                   if (claimResult.ok && !claimResult.claimed) {
+                    // Another route holds the claim or already committed this post's outcome.
                     delivered = true;
                     alreadyHandledByExistingMarker = true;
                     shouldDispatch = false;
@@ -2421,7 +2452,7 @@ const make = Effect.gen(function* () {
           Effect.sync(() => {
             inFlightTaskComments.delete(commentKey);
           }),
-      );
+      ).pipe(withArtifactCommentRouteLock(commentKey));
     },
   );
 
