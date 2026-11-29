@@ -10,6 +10,8 @@ import {
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   type EnvironmentId,
   type ModelSelection,
+  type ProjectDreamErrorCategory,
+  type ProjectDreamErrorDiagnostic,
   type ProjectDreamRun,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicyPatch,
@@ -113,6 +115,91 @@ const INBOX_STATUS_FILTERS: ReadonlyArray<{
   { value: "failed", label: msg("Failed", { $context: "inbox event status" }) },
   { value: "superseded", label: msg("Superseded", { $context: "inbox event status" }) },
 ];
+
+const DREAM_ERROR_CATEGORY_LABELS: Readonly<Record<ProjectDreamErrorCategory, string>> = {
+  auth: msg("Authentication", { $context: "dream error category" }),
+  schema: msg("Invalid output", { $context: "dream error category" }),
+  timeout: msg("Timeout", { $context: "dream error category" }),
+  rate_limit: msg("Rate limit", { $context: "dream error category" }),
+  model_unavailable: msg("Model unavailable", { $context: "dream error category" }),
+  provider_unavailable: msg("Provider unavailable", { $context: "dream error category" }),
+  network: msg("Network error", { $context: "dream error category" }),
+  write_conflict: msg("Write conflict", { $context: "dream error category" }),
+  validation: msg("Validation error", { $context: "dream error category" }),
+  interrupted: msg("Interrupted", { $context: "dream error category" }),
+  unknown: msg("Unknown error", { $context: "dream error category" }),
+};
+
+const DREAM_ERROR_STAGE_LABELS: Readonly<Record<string, string>> = {
+  llm_generation: msg("Model generation", { $context: "dream error stage" }),
+  memory_write: msg("Memory write", { $context: "dream error stage" }),
+  path_validation: msg("Path validation", { $context: "dream error stage" }),
+  interrupted: msg("Interrupted", { $context: "dream error stage" }),
+  consolidation: msg("Consolidation", { $context: "dream error stage" }),
+};
+
+const DREAM_ERROR_HINT_LABELS: Readonly<Record<ProjectDreamErrorCategory, string>> = {
+  auth: msg(
+    "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.",
+    { $context: "dream error hint" },
+  ),
+  schema: msg(
+    "Model output failed the strict consolidation JSON schema. Try a model with structured output support or switch to Deterministic mode.",
+    { $context: "dream error hint" },
+  ),
+  timeout: msg(
+    "Provider request timed out. Retry manually or choose a faster consolidation model.",
+    { $context: "dream error hint" },
+  ),
+  rate_limit: msg(
+    "Provider rate limit or quota reached. Wait for the window to reset or pick another model.",
+    { $context: "dream error hint" },
+  ),
+  model_unavailable: msg(
+    "Selected model is unavailable for this provider. Pick an active model in Dreaming settings.",
+    { $context: "dream error hint" },
+  ),
+  provider_unavailable: msg(
+    "Configured provider is unavailable or turned off. Enable it in Settings -> Providers or clear the Dream model override.",
+    { $context: "dream error hint" },
+  ),
+  network: msg("Network or upstream provider outage. Retry when connectivity recovers.", {
+    $context: "dream error hint",
+  }),
+  write_conflict: msg(
+    "Memory changed concurrently during consolidation. Retry Dream Now to apply against the latest revision.",
+    { $context: "dream error hint" },
+  ),
+  validation: msg("Dream proposed an invalid memory path and rolled back safely.", {
+    $context: "dream error hint",
+  }),
+  interrupted: msg(
+    "Run was interrupted before completion and partial writes were rolled back. Trigger Dream Now to rerun.",
+    { $context: "dream error hint" },
+  ),
+  unknown: msg(
+    "Consolidation failed before committing. Inspect the error detail or switch to Deterministic mode.",
+    { $context: "dream error hint" },
+  ),
+};
+
+const formatDreamErrorCategory = (
+  category: ProjectDreamErrorCategory,
+  resolveMessage: ReturnType<typeof useMessages>,
+): string => resolveMessage(DREAM_ERROR_CATEGORY_LABELS[category]);
+
+const formatDreamErrorStage = (
+  stage: string,
+  resolveMessage: ReturnType<typeof useMessages>,
+): string => {
+  const message = DREAM_ERROR_STAGE_LABELS[stage];
+  return message !== undefined ? resolveMessage(message) : stage;
+};
+
+const formatDreamErrorHint = (
+  diagnostic: ProjectDreamErrorDiagnostic,
+  resolveMessage: ReturnType<typeof useMessages>,
+): string => resolveMessage(DREAM_ERROR_HINT_LABELS[diagnostic.category]);
 
 const TIMER_STATUS_FILTERS: ReadonlyArray<{
   readonly value: TimerStatusFilter;
@@ -1584,7 +1671,10 @@ export function ProjectHubAutomationTab({
                 {snapshot.recentDreamRuns[0]?.status === "failed" &&
                 snapshot.recentDreamRuns[0].diagnostics?.error ? (
                   <Badge variant="error" size="sm">
-                    {snapshot.recentDreamRuns[0].diagnostics.error.category}
+                    {formatDreamErrorCategory(
+                      snapshot.recentDreamRuns[0].diagnostics.error.category,
+                      resolveMessage,
+                    )}
                   </Badge>
                 ) : null}
               </div>
@@ -1701,14 +1791,18 @@ export function ProjectHubAutomationTab({
                           {diagnostics?.error ? (
                             <div
                               data-dream-error-diagnostic={diagnostics.error.category}
+                              data-dream-error-stage={diagnostics.error.stage}
                               className="flex flex-col gap-1 rounded border border-destructive/30 bg-destructive/5 px-2.5 py-2 text-xs"
                             >
                               <div className="flex flex-wrap items-center gap-1.5">
                                 <Badge variant="error" size="sm">
-                                  {diagnostics.error.category}
+                                  {formatDreamErrorCategory(
+                                    diagnostics.error.category,
+                                    resolveMessage,
+                                  )}
                                 </Badge>
                                 <Badge variant="outline" size="sm">
-                                  {diagnostics.error.stage}
+                                  {formatDreamErrorStage(diagnostics.error.stage, resolveMessage)}
                                 </Badge>
                                 {diagnostics.error.provider ? (
                                   <span className="font-mono text-2xs text-muted-foreground">
@@ -1718,7 +1812,9 @@ export function ProjectHubAutomationTab({
                                   </span>
                                 ) : null}
                               </div>
-                              <p className="text-xs text-foreground">{diagnostics.error.hint}</p>
+                              <p className="text-xs text-foreground">
+                                {formatDreamErrorHint(diagnostics.error, resolveMessage)}
+                              </p>
                             </div>
                           ) : null}
                           {run.changedPaths.length > 0 ? (
