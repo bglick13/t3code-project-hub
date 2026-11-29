@@ -1,7 +1,9 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
+  decodeArtifactHtmlEntities,
   extractArtifactCommentAnchorSelector,
+  projectMarkdownToAnchorText,
   reanchorArtifactComment,
 } from "./artifactCommentAnchors.ts";
 
@@ -145,5 +147,89 @@ describe("artifactCommentAnchors", () => {
     });
     expect(resolved.status).toBe("detached");
     expect(resolved.matchKind).toBe("detached");
+  });
+
+  it("detaches repeated long sentences when the original surrounding passage was removed", () => {
+    const sentence = "All retries use exponential backoff with jitter.";
+    const v1 = [
+      `Payment gateway: ${sentence} Failures page billing immediately.`,
+      `Search indexer: ${sentence} Queue depth grows gradually.`,
+      `Email sender: ${sentence} Deliveries pause during maintenance.`,
+    ].join("\n");
+    const start = v1.indexOf(sentence);
+    const selector = extractArtifactCommentAnchorSelector(v1, start, start + sentence.length, 32);
+    expect(selector).not.toBeNull();
+
+    // Original Payment gateway passage is deleted; only two unrelated sections retain the sentence.
+    const v2 = [
+      `Search indexer: ${sentence} Queue depth grows gradually.`,
+      `Email sender: ${sentence} Deliveries pause during maintenance.`,
+    ].join("\n");
+    const resolved = reanchorArtifactComment(v2, selector!);
+    expect(resolved.status).toBe("detached");
+    expect(resolved.matchKind).toBe("detached");
+  });
+
+  it("detaches repeated sentences when candidates tie on weak shared context instead of breaking by offset", () => {
+    const sentence = "All retries use exponential backoff with jitter.";
+    const v1 = [
+      `Payments: ${sentence} Alerts go to billing.`,
+      `Search: ${sentence} Alerts go to search.`,
+      `Email: ${sentence} Alerts go to email.`,
+    ].join("\n");
+    const start = v1.indexOf(sentence);
+    const selector = extractArtifactCommentAnchorSelector(v1, start, start + sentence.length, 32);
+    expect(selector).not.toBeNull();
+
+    // Remove Payments; Search and Email share the exact same partial suffix ("Alerts go to").
+    const v2 = [
+      `Search: ${sentence} Alerts go to search.`,
+      `Email: ${sentence} Alerts go to email.`,
+    ].join("\n");
+    const resolved = reanchorArtifactComment(v2, selector!);
+    expect(resolved.status).toBe("detached");
+    expect(resolved.matchKind).toBe("detached");
+  });
+
+  it("detaches repeated whitespace-normalized quotes when context is ambiguous", () => {
+    const v1 = "Alpha section: worker pool uses SQLite WAL for durability.";
+    const start = v1.indexOf("worker pool uses SQLite WAL");
+    const selector = extractArtifactCommentAnchorSelector(
+      v1,
+      start,
+      start + "worker pool uses SQLite WAL".length,
+      24,
+    );
+    expect(selector).not.toBeNull();
+
+    const v2 = [
+      "Beta module: worker\npool uses SQLite WAL in tests.",
+      "Gamma module: worker  pool\nuses SQLite WAL in staging.",
+    ].join("\n");
+    const resolved = reanchorArtifactComment(v2, selector!);
+    expect(resolved.status).toBe("detached");
+    expect(resolved.matchKind).toBe("detached");
+  });
+
+  it("projects Markdown to rendered anchor text while decoding HTML entities outside code", () => {
+    expect(
+      decodeArtifactHtmlEntities("R&amp;D &lt;team&gt; &quot;A&quot; &#39;B&#39; &#x27;C&#x27;"),
+    ).toBe(`R&D <team> "A" 'B' 'C'`);
+
+    const md = [
+      "# R&amp;D Roadmap",
+      "",
+      "1. Verify **R&amp;D** budgets &lt; $50k &mdash; it&#39;s ~~draft~~ ready.",
+      "- [x] Keep inline code `R&amp;D` literal.",
+      "",
+      "```ts",
+      "const label = 'R&amp;D';",
+      "```",
+    ].join("\n");
+    const projected = projectMarkdownToAnchorText(md);
+    expect(projected).toContain("R&D Roadmap");
+    expect(projected).toContain("Verify R&D budgets < $50k — it's draft ready.");
+    expect(projected).toContain("Keep inline code R&amp;D literal.");
+    expect(projected).toContain("const label = 'R&amp;D';");
   });
 });

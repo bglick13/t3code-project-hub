@@ -31,14 +31,24 @@ export interface ResolvedHighlightInterval {
   readonly ids: ReadonlyArray<string>;
 }
 
+export interface ArtifactHighlightOverlayRect {
+  readonly key: string;
+  readonly top: number;
+  readonly left: number;
+  readonly width: number;
+  readonly height: number;
+  readonly primaryId: string;
+  readonly primaryKind: ArtifactHighlightKind;
+  readonly ids: ReadonlyArray<string>;
+  readonly isPrimaryInteractive: boolean;
+}
+
 const HIGHLIGHT_KIND_PRIORITY: Record<ArtifactHighlightKind, number> = {
   active: 4,
   draft: 3,
   open: 2,
   resolved: 1,
 };
-
-const HIGHLIGHT_ATTR = "data-artifact-comment-highlight";
 
 function isIgnoredElement(element: Element | null): boolean {
   let cursor: Element | null = element;
@@ -65,7 +75,8 @@ export function collectAnnotatableTextNodes(root: HTMLElement): AnnotatableTextM
   let offset = 0;
 
   const doc = root.ownerDocument;
-  const walker = doc.createTreeWalker(root, NodeFilter.SHOW_TEXT);
+  const showTextFilter = typeof NodeFilter !== "undefined" ? NodeFilter.SHOW_TEXT : 4;
+  const walker = doc.createTreeWalker(root, showTextFilter);
   let current = walker.nextNode();
   while (current !== null) {
     const textNode = current as Text;
@@ -243,105 +254,168 @@ export function resolveHighlightSegments(
   return intervals;
 }
 
-function highlightClassForKind(kind: ArtifactHighlightKind): string {
+export function highlightOverlayClassForKind(kind: ArtifactHighlightKind): string {
   switch (kind) {
     case "active":
-      return "cursor-pointer rounded-[2px] bg-warning/35 text-inherit ring-1 ring-warning/60";
+      return "pointer-events-auto cursor-pointer rounded-[2px] bg-warning/35 ring-1 ring-warning/60 focus-visible:outline-2 focus-visible:outline-ring";
     case "draft":
-      return "rounded-[2px] bg-primary/20 text-inherit ring-1 ring-primary/35";
+      return "pointer-events-none rounded-[2px] bg-primary/20 ring-1 ring-primary/35";
     case "resolved":
-      return "cursor-pointer rounded-[2px] bg-muted/75 text-inherit transition-colors hover:bg-muted";
+      return "pointer-events-auto cursor-pointer rounded-[2px] bg-muted/65 transition-colors hover:bg-muted/85 focus-visible:outline-2 focus-visible:outline-ring";
     case "open":
-      return "cursor-pointer rounded-[2px] bg-warning/20 text-inherit transition-colors hover:bg-warning/30";
+      return "pointer-events-auto cursor-pointer rounded-[2px] bg-warning/20 transition-colors hover:bg-warning/30 focus-visible:outline-2 focus-visible:outline-ring";
   }
 }
 
-export function clearDomHighlights(root: HTMLElement): void {
-  const marks = root.querySelectorAll(`mark[${HIGHLIGHT_ATTR}="true"]`);
-  if (marks.length === 0) return;
+interface RawOverlayBox {
+  readonly top: number;
+  readonly left: number;
+  readonly right: number;
+  readonly bottom: number;
+}
 
-  const touchedParents = new Set<Node>();
-  for (const mark of marks) {
-    const parent = mark.parentNode;
-    if (parent === null) continue;
-    touchedParents.add(parent);
-    while (mark.firstChild !== null) {
-      parent.insertBefore(mark.firstChild, mark);
+function roundHalfPx(value: number): number {
+  return Math.round(value * 2) / 2;
+}
+
+function mergeSameLineBoxes(boxes: ReadonlyArray<RawOverlayBox>): ReadonlyArray<RawOverlayBox> {
+  if (boxes.length <= 1) return boxes;
+  const sorted = [...boxes].sort((a, b) => {
+    if (Math.abs(a.top - b.top) >= 2) return a.top - b.top;
+    return a.left - b.left;
+  });
+  const merged: Array<RawOverlayBox> = [sorted[0]!];
+  for (let i = 1; i < sorted.length; i += 1) {
+    const curr = sorted[i]!;
+    const prev = merged[merged.length - 1]!;
+    const prevHeight = prev.bottom - prev.top;
+    const currHeight = curr.bottom - curr.top;
+    const sameLine =
+      Math.abs(curr.top - prev.top) < 2 &&
+      Math.abs(currHeight - prevHeight) < 3 &&
+      curr.left <= prev.right + 2;
+    if (sameLine) {
+      merged[merged.length - 1] = {
+        top: Math.min(prev.top, curr.top),
+        left: Math.min(prev.left, curr.left),
+        right: Math.max(prev.right, curr.right),
+        bottom: Math.max(prev.bottom, curr.bottom),
+      };
+    } else {
+      merged.push(curr);
     }
-    parent.removeChild(mark);
   }
-  for (const parent of touchedParents) {
-    parent.normalize();
-  }
+  return merged;
 }
 
-export function applyDomHighlights(
-  root: HTMLElement,
+/**
+ * Computes positioned overlay rectangles relative to `overlayContainer` using
+ * read-only `Range.getClientRects()` calls so React-owned text nodes inside
+ * `contentRoot` are never mutated or replaced.
+ */
+export function computeHighlightOverlayRects(
+  contentRoot: HTMLElement,
+  overlayContainer: HTMLElement,
   intervals: ReadonlyArray<ResolvedHighlightInterval>,
-  options?: {
-    readonly ariaLabelForId?: (id: string) => string | undefined;
-  },
-): void {
-  clearDomHighlights(root);
+): ReadonlyArray<ArtifactHighlightOverlayRect> {
   if (intervals.length === 0) {
-    return;
+    return [];
   }
 
-  const { segments } = collectAnnotatableTextNodes(root);
+  const { segments } = collectAnnotatableTextNodes(contentRoot);
   if (segments.length === 0) {
-    return;
+    return [];
   }
 
-  const doc = root.ownerDocument;
+  const containerRect = overlayContainer.getBoundingClientRect();
+  const offsetTop = overlayContainer.scrollTop - containerRect.top;
+  const offsetLeft = overlayContainer.scrollLeft - containerRect.left;
+  const doc = contentRoot.ownerDocument;
+
   const firstInteractiveMarked = new Set<string>();
+  const overlayRects: Array<ArtifactHighlightOverlayRect> = [];
 
-  for (const segment of segments) {
-    const overlapping = intervals.filter(
-      (interval) => interval.start < segment.end && interval.end > segment.start,
-    );
-    if (overlapping.length === 0) continue;
+  for (const interval of intervals) {
+    const rawBoxes: Array<RawOverlayBox> = [];
 
-    const parent = segment.node.parentNode;
-    if (parent === null) continue;
-
-    const text = segment.node.nodeValue ?? "";
-    const fragment = doc.createDocumentFragment();
-    let localCursor = 0;
-
-    for (const interval of overlapping) {
+    for (const segment of segments) {
+      if (interval.start >= segment.end || interval.end <= segment.start) {
+        continue;
+      }
+      const segmentLength = segment.end - segment.start;
       const sliceStart = Math.max(0, interval.start - segment.start);
-      const sliceEnd = Math.min(text.length, interval.end - segment.start);
+      const sliceEnd = Math.min(segmentLength, interval.end - segment.start);
       if (sliceEnd <= sliceStart) continue;
 
-      if (sliceStart > localCursor) {
-        fragment.appendChild(doc.createTextNode(text.slice(localCursor, sliceStart)));
+      const range = doc.createRange();
+      range.setStart(segment.node, sliceStart);
+      range.setEnd(segment.node, sliceEnd);
+
+      const clientRects = range.getClientRects();
+      for (let i = 0; i < clientRects.length; i += 1) {
+        const rect = clientRects[i];
+        if (rect === undefined || rect.width <= 0.25 || rect.height <= 0.25) continue;
+        rawBoxes.push({
+          top: rect.top + offsetTop,
+          left: rect.left + offsetLeft,
+          right: rect.right + offsetLeft,
+          bottom: rect.bottom + offsetTop,
+        });
       }
+    }
 
-      const mark = doc.createElement("mark");
-      mark.setAttribute(HIGHLIGHT_ATTR, "true");
-      mark.setAttribute("data-artifact-comment-id", interval.primaryId);
-      mark.setAttribute("data-artifact-comment-ids", interval.ids.join(","));
-      mark.setAttribute("data-artifact-comment-kind", interval.primaryKind);
-      mark.className = highlightClassForKind(interval.primaryKind);
-
-      if (interval.primaryKind !== "draft" && !firstInteractiveMarked.has(interval.primaryId)) {
+    const mergedBoxes = mergeSameLineBoxes(rawBoxes);
+    for (let idx = 0; idx < mergedBoxes.length; idx += 1) {
+      const box = mergedBoxes[idx]!;
+      const top = roundHalfPx(box.top);
+      const left = roundHalfPx(box.left);
+      const width = Math.max(1, roundHalfPx(box.right - box.left));
+      const height = Math.max(1, roundHalfPx(box.bottom - box.top));
+      const isPrimaryInteractive =
+        interval.primaryKind !== "draft" && !firstInteractiveMarked.has(interval.primaryId);
+      if (isPrimaryInteractive) {
         firstInteractiveMarked.add(interval.primaryId);
-        mark.setAttribute("role", "button");
-        mark.setAttribute("tabindex", "0");
-        const label = options?.ariaLabelForId?.(interval.primaryId);
-        if (label) {
-          mark.setAttribute("aria-label", label);
-        }
       }
 
-      mark.textContent = text.slice(sliceStart, sliceEnd);
-      fragment.appendChild(mark);
-      localCursor = sliceEnd;
+      overlayRects.push({
+        key: `${interval.primaryId}:${interval.start}:${interval.end}:${idx}`,
+        top,
+        left,
+        width,
+        height,
+        primaryId: interval.primaryId,
+        primaryKind: interval.primaryKind,
+        ids: interval.ids,
+        isPrimaryInteractive,
+      });
     }
-
-    if (localCursor < text.length) {
-      fragment.appendChild(doc.createTextNode(text.slice(localCursor)));
-    }
-    parent.replaceChild(fragment, segment.node);
   }
+
+  return overlayRects;
+}
+
+export function areHighlightOverlayRectsEqual(
+  prev: ReadonlyArray<ArtifactHighlightOverlayRect>,
+  next: ReadonlyArray<ArtifactHighlightOverlayRect>,
+): boolean {
+  if (prev.length !== next.length) return false;
+  for (let i = 0; i < prev.length; i += 1) {
+    const a = prev[i]!;
+    const b = next[i]!;
+    if (
+      a.key !== b.key ||
+      a.top !== b.top ||
+      a.left !== b.left ||
+      a.width !== b.width ||
+      a.height !== b.height ||
+      a.primaryId !== b.primaryId ||
+      a.primaryKind !== b.primaryKind ||
+      a.isPrimaryInteractive !== b.isPrimaryInteractive ||
+      a.ids.length !== b.ids.length ||
+      a.ids.some((id, idx) => id !== b.ids[idx])
+    ) {
+      return false;
+    }
+  }
+  return true;
 }

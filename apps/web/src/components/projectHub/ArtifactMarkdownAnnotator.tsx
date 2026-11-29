@@ -9,13 +9,16 @@ import { T, useGT } from "gt-react";
 import { MessageSquarePlusIcon } from "lucide-react";
 import { memo, useEffect, useEffectEvent, useLayoutEffect, useRef, useState } from "react";
 
+import { observeResize } from "../../lib/observeResize";
 import ChatMarkdown from "../ChatMarkdown";
 import { Button } from "../ui/button";
 import {
-  applyDomHighlights,
+  areHighlightOverlayRectsEqual,
   type ArtifactHighlightInput,
-  clearDomHighlights,
+  type ArtifactHighlightOverlayRect,
   collectAnnotatableTextNodes,
+  computeHighlightOverlayRects,
+  highlightOverlayClassForKind,
   resolveHighlightSegments,
   selectionRangeToAnchorSelector,
 } from "./artifactCommentDom";
@@ -24,6 +27,73 @@ interface FloatingSelectionTrigger {
   readonly selector: ArtifactCommentAnchorSelector;
   readonly top: number;
   readonly left: number;
+}
+
+function computeAnnotatorHighlights(
+  contentEl: HTMLDivElement,
+  hostEl: HTMLDivElement,
+  params: {
+    readonly key: string;
+    readonly text: string;
+    readonly commentThreads: ReadonlyArray<ProjectArtifactCommentThread>;
+    readonly includeResolved: boolean;
+    readonly focusedThreadId: string | null;
+    readonly draftAnchor: ArtifactCommentAnchorSelector | null;
+  },
+): {
+  readonly resolvedMap: ReadonlyMap<string, ResolvedArtifactCommentAnchor>;
+  readonly nextRects: ReadonlyArray<ArtifactHighlightOverlayRect>;
+} | null {
+  if (params.text.length === 0 && params.key.length === 0) return null;
+  contentEl.dataset.artifactKey = params.key;
+
+  const { plainText } = collectAnnotatableTextNodes(contentEl);
+
+  const resolvedMap = new Map<string, ResolvedArtifactCommentAnchor>();
+  const highlightInputs: Array<ArtifactHighlightInput> = [];
+
+  for (const thread of params.commentThreads) {
+    const resolved = reanchorArtifactComment(plainText, thread.anchor);
+    resolvedMap.set(thread.anchor.id, resolved);
+
+    const isResolved = thread.anchor.resolvedAt !== null;
+    if (isResolved && !params.includeResolved) {
+      continue;
+    }
+    if (
+      resolved.status === "anchored" &&
+      resolved.startOffset !== null &&
+      resolved.endOffset !== null
+    ) {
+      highlightInputs.push({
+        id: thread.anchor.id,
+        startOffset: resolved.startOffset,
+        endOffset: resolved.endOffset,
+        kind:
+          params.focusedThreadId === thread.anchor.id ? "active" : isResolved ? "resolved" : "open",
+      });
+    }
+  }
+
+  if (params.draftAnchor !== null) {
+    const resolvedDraft = reanchorArtifactComment(plainText, params.draftAnchor);
+    if (
+      resolvedDraft.status === "anchored" &&
+      resolvedDraft.startOffset !== null &&
+      resolvedDraft.endOffset !== null
+    ) {
+      highlightInputs.push({
+        id: "__draft__",
+        startOffset: resolvedDraft.startOffset,
+        endOffset: resolvedDraft.endOffset,
+        kind: "draft",
+      });
+    }
+  }
+
+  const intervals = resolveHighlightSegments(plainText.length, highlightInputs);
+  const nextRects = computeHighlightOverlayRects(contentEl, hostEl, intervals);
+  return { resolvedMap, nextRects };
 }
 
 const MemoizedMarkdownBody = memo(function MemoizedMarkdownBody({
@@ -70,95 +140,128 @@ export function ArtifactMarkdownAnnotator({
   ) => void;
 }) {
   const gt = useGT();
-  const formatHighlightAriaLabel = useEffectEvent((quote: string) =>
-    gt("View comment on: {quote}", { quote: quote.slice(0, 80) }),
-  );
   const reportAnchorsResolved = useEffectEvent(onAnchorsResolved);
   const wrapperRef = useRef<HTMLDivElement | null>(null);
+  const contentHostRef = useRef<HTMLDivElement | null>(null);
   const contentRef = useRef<HTMLDivElement | null>(null);
+  const overlayLayerRef = useRef<HTMLDivElement | null>(null);
 
   const [selectionTrigger, setSelectionTrigger] = useState<FloatingSelectionTrigger | null>(null);
+  const [overlayRects, setOverlayRects] = useState<ReadonlyArray<ArtifactHighlightOverlayRect>>([]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Synchronizes imperative DOM highlight marks and fuzzy re-anchored offsets with rendered Markdown text.
+  const quoteByThreadId = new Map<string, string>();
+  for (const thread of threads) {
+    quoteByThreadId.set(thread.anchor.id, thread.anchor.quote);
+  }
+
+  const remeasureCurrentHighlights = useEffectEvent(() => {
+    const contentEl = contentRef.current;
+    const hostEl = contentHostRef.current;
+    if (contentEl === null || hostEl === null) return;
+    const measured = computeAnnotatorHighlights(contentEl, hostEl, {
+      key: artifactKey,
+      text: markdown,
+      commentThreads: threads,
+      includeResolved: showResolved,
+      focusedThreadId: activeThreadId,
+      draftAnchor: pendingDraftAnchor,
+    });
+    if (measured === null) return;
+    setOverlayRects((prev) =>
+      areHighlightOverlayRectsEqual(prev, measured.nextRects) ? prev : measured.nextRects,
+    );
+    reportAnchorsResolved(measured.resolvedMap);
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measures read-only DOM Range client rects and re-anchored offsets from rendered Markdown without mutating React-owned DOM nodes.
   useLayoutEffect(() => {
     const contentEl = contentRef.current;
-    if (contentEl === null || (markdown.length === 0 && artifactKey.length === 0)) return;
-    contentEl.dataset.artifactKey = artifactKey;
-
-    clearDomHighlights(contentEl);
-    const { plainText } = collectAnnotatableTextNodes(contentEl);
-
-    const resolvedMap = new Map<string, ResolvedArtifactCommentAnchor>();
-    const highlightInputs: Array<ArtifactHighlightInput> = [];
-    const quoteById = new Map<string, string>();
-
-    for (const thread of threads) {
-      const resolved = reanchorArtifactComment(plainText, thread.anchor);
-      resolvedMap.set(thread.anchor.id, resolved);
-      quoteById.set(thread.anchor.id, thread.anchor.quote);
-
-      const isResolved = thread.anchor.resolvedAt !== null;
-      if (isResolved && !showResolved) {
-        continue;
-      }
-      if (
-        resolved.status === "anchored" &&
-        resolved.startOffset !== null &&
-        resolved.endOffset !== null
-      ) {
-        highlightInputs.push({
-          id: thread.anchor.id,
-          startOffset: resolved.startOffset,
-          endOffset: resolved.endOffset,
-          kind: activeThreadId === thread.anchor.id ? "active" : isResolved ? "resolved" : "open",
-        });
-      }
-    }
-
-    if (pendingDraftAnchor !== null) {
-      const resolvedDraft = reanchorArtifactComment(plainText, pendingDraftAnchor);
-      if (
-        resolvedDraft.status === "anchored" &&
-        resolvedDraft.startOffset !== null &&
-        resolvedDraft.endOffset !== null
-      ) {
-        highlightInputs.push({
-          id: "__draft__",
-          startOffset: resolvedDraft.startOffset,
-          endOffset: resolvedDraft.endOffset,
-          kind: "draft",
-        });
-      }
-    }
-
-    const intervals = resolveHighlightSegments(plainText.length, highlightInputs);
-    applyDomHighlights(contentEl, intervals, {
-      ariaLabelForId: (id) => {
-        const quote = quoteById.get(id);
-        return quote ? formatHighlightAriaLabel(quote) : undefined;
-      },
+    const hostEl = contentHostRef.current;
+    if (contentEl === null || hostEl === null) return;
+    const measured = computeAnnotatorHighlights(contentEl, hostEl, {
+      key: artifactKey,
+      text: markdown,
+      commentThreads: threads,
+      includeResolved: showResolved,
+      focusedThreadId: activeThreadId,
+      draftAnchor: pendingDraftAnchor,
     });
-
-    reportAnchorsResolved(resolvedMap);
-
-    return () => {
-      clearDomHighlights(contentEl);
-    };
+    if (measured === null) return;
+    setOverlayRects((prev) =>
+      areHighlightOverlayRectsEqual(prev, measured.nextRects) ? prev : measured.nextRects,
+    );
+    reportAnchorsResolved(measured.resolvedMap);
   }, [artifactKey, markdown, threads, showResolved, activeThreadId, pendingDraftAnchor]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the matching DOM highlight mark into view when a margin thread card is clicked.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Recomputes non-mutating overlay rects when layout resizes, nested containers scroll, or async Markdown rendering updates content.
+  useEffect(() => {
+    const hostEl = contentHostRef.current;
+    if (hostEl === null) return;
+
+    let rafId: number | null = null;
+    const scheduleMeasure = () => {
+      if (rafId !== null) return;
+      rafId = window.requestAnimationFrame(() => {
+        rafId = null;
+        remeasureCurrentHighlights();
+      });
+    };
+
+    const disconnectResize = observeResize(hostEl, () => {
+      remeasureCurrentHighlights();
+    });
+
+    const mutationObserver =
+      typeof MutationObserver !== "undefined"
+        ? new MutationObserver((records) => {
+            const overlayEl = overlayLayerRef.current;
+            const hasContentMutation = records.some(
+              (record) => overlayEl === null || !overlayEl.contains(record.target),
+            );
+            if (hasContentMutation) {
+              scheduleMeasure();
+            }
+          })
+        : null;
+    mutationObserver?.observe(hostEl, {
+      childList: true,
+      characterData: true,
+      subtree: true,
+    });
+
+    window.addEventListener("resize", scheduleMeasure);
+    hostEl.addEventListener("scroll", scheduleMeasure, true);
+
+    let cancelled = false;
+    void document.fonts?.ready.then(() => {
+      if (!cancelled) scheduleMeasure();
+    });
+
+    return () => {
+      cancelled = true;
+      if (rafId !== null) {
+        window.cancelAnimationFrame(rafId);
+      }
+      disconnectResize();
+      mutationObserver?.disconnect();
+      window.removeEventListener("resize", scheduleMeasure);
+      hostEl.removeEventListener("scroll", scheduleMeasure, true);
+    };
+  }, []);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Scrolls the matching overlay highlight rect into view when a margin thread card is clicked.
   useEffect(() => {
     if (scrollTarget === null) return;
-    const contentEl = contentRef.current;
-    if (contentEl === null) return;
+    const overlayEl = overlayLayerRef.current;
+    if (overlayEl === null) return;
     const escapedId =
       typeof CSS !== "undefined" && typeof CSS.escape === "function"
         ? CSS.escape(scrollTarget.threadId)
         : scrollTarget.threadId.replace(/["\\]/g, "\\$&");
-    const mark = contentEl.querySelector<HTMLElement>(
-      `mark[data-artifact-comment-id="${escapedId}"]`,
+    const highlight = overlayEl.querySelector<HTMLElement>(
+      `[data-artifact-comment-highlight="true"][data-artifact-comment-id="${escapedId}"]`,
     );
-    mark?.scrollIntoView({ block: "nearest", behavior: "smooth" });
+    highlight?.scrollIntoView({ block: "nearest", behavior: "smooth" });
   }, [scrollTarget]);
 
   const updateSelectionTrigger = () => {
@@ -233,25 +336,19 @@ export function ArtifactMarkdownAnnotator({
     };
   }, [canComment]);
 
-  const handleContainerClick = (event: React.MouseEvent<HTMLDivElement>) => {
+  const handleOverlayClick = (commentId: string) => {
     const selection = window.getSelection();
     if (selection !== null && !selection.isCollapsed) {
       return;
     }
-    const target = event.target as HTMLElement | null;
-    const mark = target?.closest<HTMLElement>("mark[data-artifact-comment-id]");
-    const commentId = mark?.getAttribute("data-artifact-comment-id");
-    if (commentId && commentId !== "__draft__") {
+    if (commentId !== "__draft__") {
       onSelectThread(commentId);
     }
   };
 
-  const handleContainerKeyDown = (event: React.KeyboardEvent<HTMLDivElement>) => {
+  const handleOverlayKeyDown = (event: React.KeyboardEvent<HTMLSpanElement>, commentId: string) => {
     if (event.key !== "Enter" && event.key !== " ") return;
-    const target = event.target as HTMLElement | null;
-    const mark = target?.closest<HTMLElement>("mark[data-artifact-comment-id]");
-    const commentId = mark?.getAttribute("data-artifact-comment-id");
-    if (commentId && commentId !== "__draft__") {
+    if (commentId !== "__draft__") {
       event.preventDefault();
       onSelectThread(commentId);
     }
@@ -296,13 +393,52 @@ export function ArtifactMarkdownAnnotator({
         </div>
       ) : null}
 
-      <div
-        key={artifactKey}
-        ref={contentRef}
-        onClick={handleContainerClick}
-        onKeyDown={handleContainerKeyDown}
-      >
-        <MemoizedMarkdownBody text={markdown} cwd={cwd} environmentId={environmentId} />
+      <div ref={contentHostRef} className="relative">
+        <div key={artifactKey} ref={contentRef}>
+          <MemoizedMarkdownBody text={markdown} cwd={cwd} environmentId={environmentId} />
+        </div>
+
+        <div
+          ref={overlayLayerRef}
+          data-artifact-comment-ignore="true"
+          data-artifact-highlight-layer="true"
+          className="pointer-events-none absolute inset-0 z-10"
+        >
+          {overlayRects.map((rect) => {
+            const quote = quoteByThreadId.get(rect.primaryId);
+            const ariaLabel =
+              rect.isPrimaryInteractive && quote
+                ? gt("View comment on: {quote}", { quote: quote.slice(0, 80) })
+                : undefined;
+            const isInteractive = rect.primaryKind !== "draft";
+            return (
+              <span
+                key={rect.key}
+                data-artifact-comment-highlight="true"
+                data-artifact-comment-id={rect.primaryId}
+                data-artifact-comment-ids={rect.ids.join(",")}
+                data-artifact-comment-kind={rect.primaryKind}
+                role={rect.isPrimaryInteractive ? "button" : undefined}
+                tabIndex={rect.isPrimaryInteractive ? 0 : undefined}
+                aria-label={ariaLabel}
+                aria-hidden={rect.isPrimaryInteractive ? undefined : true}
+                className={`absolute ${highlightOverlayClassForKind(rect.primaryKind)}`}
+                style={{
+                  top: `${rect.top}px`,
+                  left: `${rect.left}px`,
+                  width: `${rect.width}px`,
+                  height: `${rect.height}px`,
+                }}
+                onClick={isInteractive ? () => handleOverlayClick(rect.primaryId) : undefined}
+                onKeyDown={
+                  rect.isPrimaryInteractive
+                    ? (event) => handleOverlayKeyDown(event, rect.primaryId)
+                    : undefined
+                }
+              />
+            );
+          })}
+        </div>
       </div>
     </div>
   );

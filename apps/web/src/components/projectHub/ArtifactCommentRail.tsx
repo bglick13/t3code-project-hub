@@ -36,6 +36,85 @@ function appendCoordinatorMention(current: string): string {
   return trimmed.length === 0 ? "@coordinator " : `${trimmed} @coordinator `;
 }
 
+function DraftCommentComposer({
+  pendingDraftAnchor,
+  submittingDraft,
+  onCancelDraft,
+  onSubmitDraft,
+}: {
+  readonly pendingDraftAnchor: ArtifactCommentAnchorSelector;
+  readonly submittingDraft: boolean;
+  readonly onCancelDraft: () => void;
+  readonly onSubmitDraft: (body: string) => Promise<boolean>;
+}) {
+  const gt = useGT();
+  const [draftBody, setDraftBody] = useState("");
+
+  const handleDraftSubmit = async () => {
+    const trimmed = draftBody.trim();
+    if (!trimmed || submittingDraft) return;
+    const ok = await onSubmitDraft(trimmed);
+    if (ok) {
+      setDraftBody("");
+    }
+  };
+
+  return (
+    <div className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-xs">
+      <div className="flex items-center justify-between gap-2">
+        <span className="text-xs font-medium text-foreground">
+          <T>New inline comment</T>
+        </span>
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => {
+            setDraftBody("");
+            onCancelDraft();
+          }}
+        >
+          <T>Cancel</T>
+        </Button>
+      </div>
+      <blockquote className="line-clamp-3 border-l-2 border-primary/60 pl-2 text-xs text-muted-foreground">
+        {pendingDraftAnchor.quote}
+      </blockquote>
+      <Textarea
+        rows={3}
+        size="sm"
+        value={draftBody}
+        onChange={(event) => setDraftBody(event.target.value)}
+        onKeyDown={(event) => {
+          if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
+            event.preventDefault();
+            void handleDraftSubmit();
+          }
+        }}
+        placeholder={gt("Write a comment... Use @coordinator to notify the coordinator")}
+        aria-label={gt("Inline comment text")}
+      />
+      <div className="flex items-center justify-between gap-2">
+        <Button
+          size="xs"
+          variant="ghost"
+          onClick={() => setDraftBody((prev) => appendCoordinatorMention(prev))}
+        >
+          <AtSignIcon />
+          <span>@coordinator</span>
+        </Button>
+        <Button
+          size="xs"
+          disabled={submittingDraft || !draftBody.trim()}
+          onClick={() => void handleDraftSubmit()}
+        >
+          <SendIcon />
+          {submittingDraft ? <T>Posting...</T> : <T>Comment</T>}
+        </Button>
+      </div>
+    </div>
+  );
+}
+
 export function ArtifactCommentRail({
   environmentId,
   workspaceRoot,
@@ -84,7 +163,6 @@ export function ArtifactCommentRail({
   const gt = useGT();
   const resolveMessage = useMessages();
 
-  const [draftBody, setDraftBody] = useState("");
   const [replyDrafts, setReplyDrafts] = useState<Readonly<Record<string, string>>>({});
   const [openReplyAnchorId, setOpenReplyAnchorId] = useState<string | null>(null);
 
@@ -104,15 +182,6 @@ export function ArtifactCommentRail({
     }
     return a.anchor.createdAt.localeCompare(b.anchor.createdAt);
   });
-
-  const handleDraftSubmit = async () => {
-    const trimmed = draftBody.trim();
-    if (!trimmed || submittingDraft) return;
-    const ok = await onSubmitDraft(trimmed);
-    if (ok) {
-      setDraftBody("");
-    }
-  };
 
   const handleReplySubmit = async (anchorId: string) => {
     const trimmed = (replyDrafts[anchorId] ?? "").trim();
@@ -157,58 +226,13 @@ export function ArtifactCommentRail({
       <ScrollArea className="min-h-0 flex-1">
         <div className="flex flex-col gap-2.5 p-3">
           {pendingDraftAnchor !== null && canCreateComment ? (
-            <div className="flex flex-col gap-2 rounded-lg border border-primary/40 bg-card p-3 shadow-xs">
-              <div className="flex items-center justify-between gap-2">
-                <span className="text-xs font-medium text-foreground">
-                  <T>New inline comment</T>
-                </span>
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => {
-                    setDraftBody("");
-                    onCancelDraft();
-                  }}
-                >
-                  <T>Cancel</T>
-                </Button>
-              </div>
-              <blockquote className="line-clamp-3 border-l-2 border-primary/60 pl-2 text-xs text-muted-foreground">
-                {pendingDraftAnchor.quote}
-              </blockquote>
-              <Textarea
-                rows={3}
-                size="sm"
-                value={draftBody}
-                onChange={(event) => setDraftBody(event.target.value)}
-                onKeyDown={(event) => {
-                  if ((event.metaKey || event.ctrlKey) && event.key === "Enter") {
-                    event.preventDefault();
-                    void handleDraftSubmit();
-                  }
-                }}
-                placeholder={gt("Write a comment... Use @coordinator to notify the coordinator")}
-                aria-label={gt("Inline comment text")}
-              />
-              <div className="flex items-center justify-between gap-2">
-                <Button
-                  size="xs"
-                  variant="ghost"
-                  onClick={() => setDraftBody((prev) => appendCoordinatorMention(prev))}
-                >
-                  <AtSignIcon />
-                  <span>@coordinator</span>
-                </Button>
-                <Button
-                  size="xs"
-                  disabled={submittingDraft || !draftBody.trim()}
-                  onClick={() => void handleDraftSubmit()}
-                >
-                  <SendIcon />
-                  {submittingDraft ? <T>Posting...</T> : <T>Comment</T>}
-                </Button>
-              </div>
-            </div>
+            <DraftCommentComposer
+              key={`${viewingVersion}:${pendingDraftAnchor.startOffset}:${pendingDraftAnchor.endOffset}:${pendingDraftAnchor.quote}`}
+              pendingDraftAnchor={pendingDraftAnchor}
+              submittingDraft={submittingDraft}
+              onCancelDraft={onCancelDraft}
+              onSubmitDraft={onSubmitDraft}
+            />
           ) : null}
 
           {loading && threads.length === 0 ? (

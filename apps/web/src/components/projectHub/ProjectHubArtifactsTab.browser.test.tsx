@@ -487,12 +487,23 @@ it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen,
     </div>,
   );
 
-  // 1. Anchored open passage from v1 is re-anchored onto v2's shifted text as a <mark>.
+  // 1. Anchored open passage from v1 is re-anchored onto v2's shifted text via a non-mutating overlay rect.
   await expect
-    .poll(
-      () => document.querySelector('mark[data-artifact-comment-id="anchor-open-1"]')?.textContent,
+    .poll(() =>
+      document.querySelector(
+        '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"]',
+      ),
     )
-    .toBe("worker pool uses SQLite WAL");
+    .not.toBeNull();
+  expect(document.querySelectorAll("mark[data-artifact-comment-highlight]").length).toBe(0);
+
+  // Capture React-owned Text node identity before interactions & re-renders to prove highlights never replace DOM nodes.
+  const walParagraph = Array.from(document.querySelectorAll("p")).find((el) =>
+    el.textContent?.includes("The worker pool uses SQLite WAL for crash recovery."),
+  );
+  expect(walParagraph).toBeDefined();
+  const initialWalTextNode = walParagraph!.firstChild;
+  expect(initialWalTextNode?.nodeType).toBe(Node.TEXT_NODE);
 
   // 2. Rewritten passage from v1 stays visible in the margin rail with "Passage changed in v2".
   await expect.element(screen.getByText("Passage changed in v2")).toBeVisible();
@@ -511,11 +522,18 @@ it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen,
     resolved: false,
   });
 
-  // 4. Clicking the highlighted <mark> focuses its margin thread card and shows reply composer.
-  const markEl = document.querySelector<HTMLElement>(
-    'mark[data-artifact-comment-id="anchor-open-1"]',
+  // 4. Clicking the highlighted overlay rect focuses its margin thread card and shows reply composer
+  //    while keeping React-owned Markdown text nodes completely untouched.
+  const overlayEl = document.querySelector<HTMLElement>(
+    '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"]',
   )!;
-  markEl.click();
+  expect(overlayEl.getAttribute("role")).toBe("button");
+  expect(overlayEl.getAttribute("tabindex")).toBe("0");
+  expect(overlayEl.getBoundingClientRect().width).toBeGreaterThan(0);
+  overlayEl.click();
+
+  expect(walParagraph!.firstChild).toBe(initialWalTextNode);
+  expect(document.querySelectorAll("mark[data-artifact-comment-highlight]").length).toBe(0);
 
   const replyTextarea = screen.getByLabelText("Reply to comment thread");
   await expect.element(replyTextarea).toBeVisible();
@@ -572,4 +590,66 @@ it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen,
   await expect
     .element(screen.getByText("@coordinator Please add retry backoff notes here."))
     .toBeVisible();
+
+  // React-owned text node identity remains unchanged even after creating a new highlight overlay.
+  expect(walParagraph!.firstChild).toBe(initialWalTextNode);
+  expect(targetParagraph!.firstChild).toBe(textNode);
+});
+
+it("R1-3: clears an open v1 draft when switching from v1 to v2 so it cannot be saved against the wrong version", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  mockCreateComment.mockClear();
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/repo"
+        snapshot={makeSnapshot()}
+        requestedArtifactId={ARTIFACT_ID}
+      />
+    </div>,
+  );
+
+  // Wait for initial v2 load, then switch to v1.
+  await expect
+    .element(screen.getByText("Event-driven push notifications replace polling."))
+    .toBeVisible();
+  await userEvent.click(screen.getByRole("combobox", { name: /Artifact version/i }));
+  await userEvent.click(page.getByRole("option", { name: /^v1\b/i }));
+  await expect
+    .element(screen.getByText("Legacy polling loop wakes every 30 seconds."))
+    .toBeVisible();
+
+  // Select a v1-only passage and open the inline comment draft composer.
+  const v1Paragraph = Array.from(document.querySelectorAll("p")).find((el) =>
+    el.textContent?.includes("Legacy polling loop wakes every 30 seconds."),
+  );
+  expect(v1Paragraph).toBeDefined();
+  const v1TextNode = v1Paragraph!.firstChild as Text;
+  const v1Phrase = "Legacy polling loop";
+  const phraseStart = (v1TextNode.nodeValue ?? "").indexOf(v1Phrase);
+  const range = document.createRange();
+  range.setStart(v1TextNode, phraseStart);
+  range.setEnd(v1TextNode, phraseStart + v1Phrase.length);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  v1Paragraph!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+  await userEvent.click(screen.getByRole("button", { name: /Add inline comment on selection/i }));
+  const draftTextarea = screen.getByLabelText("Inline comment text");
+  await expect.element(draftTextarea).toBeVisible();
+  await userEvent.type(draftTextarea, "Draft tied to v1 only");
+
+  // Switch from v1 -> v2 while the draft is open: composer MUST close cleanly.
+  await userEvent.click(screen.getByRole("combobox", { name: /Artifact version/i }));
+  await userEvent.click(page.getByRole("option", { name: /^v2\b/i }));
+  await expect
+    .element(screen.getByText("Event-driven push notifications replace polling."))
+    .toBeVisible();
+  await expect.element(screen.getByLabelText("Inline comment text")).not.toBeInTheDocument();
+  expect(mockCreateComment).not.toHaveBeenCalled();
 });

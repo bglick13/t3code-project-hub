@@ -63,6 +63,18 @@ describe("projectHubArtifactComments (mobile)", () => {
     expect(resolved.status).toBe("anchored");
   });
 
+  it("matches web rendered-text quotes containing decoded HTML entities on the original version", () => {
+    const markdown =
+      "# R&amp;D Plan\n\n1. The **R&amp;D** team checks a &lt; b &amp;&amp; c &gt; d, &quot;strict&quot;, it&#39;s &#x27;verified&#x27;.";
+    const thread = makeThread({
+      id: "a-html-entities",
+      quote: `R&D team checks a < b && c > d, "strict", it's 'verified'`,
+      startOffset: 14,
+    });
+    const resolved = resolveMobileArtifactCommentAnchor(markdown, thread.anchor);
+    expect(resolved.status).toBe("anchored");
+  });
+
   it("partitions open/resolved counts, hides resolved by default, and sorts anchored before detached", () => {
     const markdown = "First paragraph about caching.\n\nSecond paragraph about retries.";
     const threads = [

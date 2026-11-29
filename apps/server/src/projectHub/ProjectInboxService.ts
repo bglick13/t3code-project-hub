@@ -50,6 +50,13 @@ const SQL_IN_CHUNK_SIZE = 500;
 
 export type WorkerDeliveryKind = "task_comment" | "peer_mention";
 
+export type ArtifactCommentRoutingOutcome = "coordinator_fallback" | "author_delivered";
+
+export interface ArtifactCommentRoutingOutcomeRecord {
+  readonly outcome: ArtifactCommentRoutingOutcome;
+  readonly workerThreadId: ThreadId | null;
+}
+
 export const isWorkerDeliveryMarkerInboxRow = (row: {
   readonly id?: string | null;
   readonly coalescedIntoBatchId?: string | null;
@@ -103,6 +110,61 @@ const peerFanoutIntentMarkerId = (projectId: ProjectId, postId: string): string 
 
 const peerFanoutIntentDedupeKey = (postId: string): string =>
   `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}peer-intent:${postId}`;
+
+const artifactCommentRouteMarkerId = (projectId: ProjectId, postId: string): string =>
+  `${WORKER_DELIVERY_MARKER_ID_PREFIX}artifact-route:${projectId}:${postId}`;
+
+const artifactCommentRouteDedupeKey = (postId: string): string =>
+  `${WORKER_DELIVERY_MARKER_DEDUPE_PREFIX}artifact-route:${postId}`;
+
+const insertArtifactCommentRouteOutcomeWithinTx = (
+  sql: SqlClient.SqlClient,
+  input: {
+    readonly projectId: ProjectId;
+    readonly postId: string;
+    readonly outcome: ArtifactCommentRoutingOutcome;
+    readonly workerThreadId: ThreadId | null;
+    readonly now: string;
+  },
+) => {
+  const markerId = artifactCommentRouteMarkerId(input.projectId, input.postId);
+  const dedupeKey = artifactCommentRouteDedupeKey(input.postId);
+  const payloadJson = encodeJson({
+    deliveryKind: "artifact_comment_route",
+    postId: input.postId,
+    outcome: input.outcome,
+    workerThreadId: input.workerThreadId,
+  });
+  return sql`
+    INSERT OR IGNORE INTO hub_inbox_events (
+      id,
+      project_id,
+      kind,
+      source_type,
+      source_id,
+      dedupe_key,
+      priority,
+      payload_json,
+      status,
+      coalesced_into_batch_id,
+      created_at,
+      processed_at
+    ) VALUES (
+      ${markerId},
+      ${input.projectId},
+      'board_comment',
+      'board',
+      ${input.postId},
+      ${dedupeKey},
+      15,
+      ${payloadJson},
+      'completed',
+      ${WORKER_DELIVERY_MARKER_BATCH_ID},
+      ${input.now},
+      ${input.now}
+    )
+  `;
+};
 
 const VALID_RUNTIME_MODES = new Set<string>([
   "approval-required",
@@ -339,6 +401,30 @@ const parseInterruptedWorkerDeliveryPayload = (
   }
 };
 
+const parseArtifactCommentRoutingOutcomePayload = (
+  payloadJson: string,
+): ArtifactCommentRoutingOutcomeRecord | null => {
+  try {
+    const parsed = decodeJson<{
+      readonly outcome?: unknown;
+      readonly workerThreadId?: unknown;
+    }>(payloadJson);
+    if (parsed.outcome !== "coordinator_fallback" && parsed.outcome !== "author_delivered") {
+      return null;
+    }
+    const workerThreadId =
+      typeof parsed.workerThreadId === "string" && parsed.workerThreadId.length > 0
+        ? (parsed.workerThreadId as ThreadId)
+        : null;
+    return {
+      outcome: parsed.outcome,
+      workerThreadId,
+    };
+  } catch {
+    return null;
+  }
+};
+
 const parseCrossProjectHopCount = (payloadJson: string): number => {
   try {
     const parsed = decodeJson<unknown>(payloadJson);
@@ -498,6 +584,10 @@ export class ProjectInboxService extends Context.Service<
       projectId: ProjectId,
       postId: string,
     ) => Effect.Effect<ThreadId | null, ProjectHubStorageError>;
+    readonly getArtifactCommentRoutingOutcome: (
+      projectId: ProjectId,
+      postId: string,
+    ) => Effect.Effect<ArtifactCommentRoutingOutcomeRecord | null, ProjectHubStorageError>;
     readonly tryClaimWorkerDelivery: (input: {
       readonly projectId: ProjectId;
       readonly workerThreadId: ThreadId;
@@ -531,6 +621,7 @@ export class ProjectInboxService extends Context.Service<
       readonly runId?: RunId | null | undefined;
       readonly staleWorkerThreadIds?: ReadonlyArray<ThreadId>;
       readonly coordinatorEvent?: Omit<EnqueueInboxEventInput, "projectId">;
+      readonly recordArtifactCommentOutcome?: ArtifactCommentRoutingOutcomeRecord | undefined;
     }) => Effect.Effect<
       {
         readonly coordinatorEvent: ProjectInboxEvent | null;
@@ -550,6 +641,7 @@ export class ProjectInboxService extends Context.Service<
       readonly postId: string;
       readonly workerThreadIds: ReadonlyArray<ThreadId>;
       readonly fallbackEvent: Omit<EnqueueInboxEventInput, "projectId">;
+      readonly recordArtifactCommentOutcome?: ArtifactCommentRoutingOutcomeRecord | undefined;
     }) => Effect.Effect<
       {
         readonly event: ProjectInboxEvent;
@@ -1417,7 +1509,10 @@ const make = Effect.gen(function* () {
       const markers: Array<InterruptedWorkerDelivery> = [];
       for (const row of rows) {
         const parsed = parseInterruptedWorkerDeliveryPayload(row.payload_json);
-        if (parsed?.deliveryKind === "peer_fanout_intent") {
+        if (
+          parsed?.deliveryKind === "peer_fanout_intent" ||
+          parsed?.deliveryKind === "artifact_comment_route"
+        ) {
           continue;
         }
         const workerThreadId =
@@ -1562,6 +1657,7 @@ const make = Effect.gen(function* () {
           AND kind = 'board_comment'
           AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
           AND status = 'completed'
+          AND COALESCE(json_extract(payload_json, '$.deliveryKind'), 'task_comment') = 'task_comment'
         ORDER BY processed_at DESC, rowid DESC
         LIMIT 1
       `.pipe(
@@ -1580,6 +1676,33 @@ const make = Effect.gen(function* () {
         ? (parsed.workerThreadId as ThreadId)
         : null;
     });
+
+  const getArtifactCommentRoutingOutcome: ProjectInboxService["Service"]["getArtifactCommentRoutingOutcome"] =
+    Effect.fn("ProjectInboxService.getArtifactCommentRoutingOutcome")(
+      function* (projectId, postId) {
+        const markerId = artifactCommentRouteMarkerId(projectId, postId);
+        const rows = yield* db.sql<{ readonly payload_json: string }>`
+          SELECT payload_json
+          FROM hub_inbox_events
+          WHERE id = ${markerId}
+            AND project_id = ${projectId}
+            AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+            AND status = 'completed'
+          LIMIT 1
+        `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "inbox.getArtifactCommentRoutingOutcome",
+                cause,
+              }),
+          ),
+        );
+        const row = rows[0];
+        if (row === undefined) return null;
+        return parseArtifactCommentRoutingOutcomePayload(row.payload_json);
+      },
+    );
 
   const evaluatePeerDeliveryGuardWithinTx = Effect.fn(
     "ProjectInboxService.evaluatePeerDeliveryGuardWithinTx",
@@ -1933,6 +2056,15 @@ const make = Effect.gen(function* () {
                   AND id != ${markerId}
               `;
             }
+            if (input.recordArtifactCommentOutcome !== undefined) {
+              yield* insertArtifactCommentRouteOutcomeWithinTx(db.sql, {
+                projectId: input.projectId,
+                postId: input.postId,
+                outcome: input.recordArtifactCommentOutcome.outcome,
+                workerThreadId: input.recordArtifactCommentOutcome.workerThreadId,
+                now,
+              });
+            }
             if (input.coordinatorEvent === undefined) {
               return { row: null as InboxRow | null, shouldNotify: false };
             }
@@ -2026,6 +2158,15 @@ const make = Effect.gen(function* () {
                     AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
                     AND status = 'processing'
                 `;
+              }
+              if (input.recordArtifactCommentOutcome !== undefined) {
+                yield* insertArtifactCommentRouteOutcomeWithinTx(db.sql, {
+                  projectId: input.projectId,
+                  postId: input.postId,
+                  outcome: input.recordArtifactCommentOutcome.outcome,
+                  workerThreadId: input.recordArtifactCommentOutcome.workerThreadId,
+                  now,
+                });
               }
               return enqueued;
             }),
@@ -2350,6 +2491,7 @@ const make = Effect.gen(function* () {
     listPendingPeerFanoutIntents,
     completePeerFanoutIntent,
     findCompletedWorkerDelivery,
+    getArtifactCommentRoutingOutcome,
     tryClaimWorkerDelivery,
     reservePeerDelivery,
     completeWorkerDelivery,

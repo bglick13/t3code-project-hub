@@ -2153,6 +2153,24 @@ const make = Effect.gen(function* () {
               };
             }
 
+            const existingOutcomeResult = yield* inboxService
+              .getArtifactCommentRoutingOutcome(input.projectId, input.post.id)
+              .pipe(
+                Effect.map((outcome) => ({ ok: true as const, outcome })),
+                Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+              );
+            if (!existingOutcomeResult.ok) {
+              return { enqueuedPriority: null as number | null, needsRetry: true };
+            }
+            if (existingOutcomeResult.outcome !== null) {
+              const allReleased = yield* releaseAllExistingMarkers();
+              return {
+                enqueuedPriority: null as number | null,
+                ...(!allReleased ? { needsRetry: true } : {}),
+                routedWorkerThreadId: existingOutcomeResult.outcome.workerThreadId,
+              };
+            }
+
             const mentionsCoordinator = input.post.mentions.some(
               (m) => m.toLowerCase() === "coordinator",
             );
@@ -2268,6 +2286,10 @@ const make = Effect.gen(function* () {
                         postId: input.post.id,
                         ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
                         ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
+                        recordArtifactCommentOutcome: {
+                          outcome: "author_delivered",
+                          workerThreadId,
+                        },
                       })
                       .pipe(
                         Effect.map((res) => ({ ok: true as const, res })),
@@ -2316,6 +2338,10 @@ const make = Effect.gen(function* () {
                     postId: input.post.id,
                     workerThreadIds: staleWorkerThreadIds,
                     fallbackEvent: mentionEvent,
+                    recordArtifactCommentOutcome: {
+                      outcome: "author_delivered",
+                      workerThreadId,
+                    },
                   })
                   .pipe(
                     Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
@@ -2342,6 +2368,10 @@ const make = Effect.gen(function* () {
                   postId: input.post.id,
                   workerThreadIds: markersToRelease,
                   fallbackEvent,
+                  recordArtifactCommentOutcome: {
+                    outcome: "coordinator_fallback",
+                    workerThreadId,
+                  },
                 })
                 .pipe(
                   Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
@@ -2364,6 +2394,10 @@ const make = Effect.gen(function* () {
                   postId: input.post.id,
                   workerThreadIds: staleWorkerThreadIds,
                   fallbackEvent: coordEvent,
+                  recordArtifactCommentOutcome: {
+                    outcome: "coordinator_fallback",
+                    workerThreadId: null,
+                  },
                 })
                 .pipe(
                   Effect.map((res) => ({ ok: true as const, enqueued: res.enqueued })),
@@ -3013,6 +3047,14 @@ const make = Effect.gen(function* () {
           postId: group.postId,
           ...(staleWorkerThreadIds.length > 0 ? { staleWorkerThreadIds } : {}),
           ...(coordinatorEvent !== undefined ? { coordinatorEvent } : {}),
+          ...(post.taskId === null && post.authorKind === "user"
+            ? {
+                recordArtifactCommentOutcome: {
+                  outcome: "author_delivered" as const,
+                  workerThreadId: committedWorkerThreadId,
+                },
+              }
+            : {}),
         })
         .pipe(
           Effect.map((res) => ({ ok: true as const, res })),
@@ -3096,14 +3138,21 @@ const make = Effect.gen(function* () {
           ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
           : undefined;
     const artifactLookup = yield* lookupArtifactCommentContext(projectId, post.id);
-    const artifactComment = artifactLookup.ok ? artifactLookup.context : null;
+    if (!artifactLookup.ok) {
+      return { ok: false as const, priority: null as number | null };
+    }
+    const artifactComment = artifactLookup.context;
+    const dedupeKey =
+      post.authorKind === "user" && artifactComment !== null
+        ? `board-post:${post.id}`
+        : `mention:${post.id}`;
     const enqueued = yield* inboxService
       .enqueueIfUnseen({
         projectId,
         kind: "board_mention",
         sourceType: "board",
         sourceId: post.id,
-        dedupeKey: `mention:${post.id}`,
+        dedupeKey,
         priority,
         payload: {
           postId: post.id,
@@ -3597,6 +3646,15 @@ const make = Effect.gen(function* () {
       ) {
         return true;
       }
+      if (post.authorKind === "user") {
+        const artifactLookup = yield* lookupArtifactCommentContext(marker.projectId, post.id);
+        if (!artifactLookup.ok) {
+          return false;
+        }
+        if (artifactLookup.context !== null) {
+          return true;
+        }
+      }
       const res = yield* enqueueCoordinatorMentionIfNeeded(marker.projectId, post, {
         callerLimits: marker.callerLimits,
         enforceCallerLimits: marker.enforceCallerLimits,
@@ -4014,6 +4072,9 @@ const make = Effect.gen(function* () {
                 post: event.post,
                 ...peerCtxFields,
                 skipCoordinatorMention: true,
+                ...(routed.routedWorkerThreadId != null
+                  ? { excludeWorkerThreadId: routed.routedWorkerThreadId }
+                  : {}),
               });
               yield* scheduleWorkerDeliveryRecovery();
             } else {
