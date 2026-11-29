@@ -231,9 +231,9 @@ jobs:
       - name: Apply brand overlay
         run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
 
-      # The overlaid text is the same for both flavors, so only one pays for the typecheck.
+      # Flavors can carry their own patches (#43), so each one is typechecked.
       - name: Verify brand overlay
-        run: node scripts/projectHub/brand-overlay.ts verify --worktree . ${{ matrix.flavor != 'personal' && '--skip-typecheck' || '' }}
+        run: node scripts/projectHub/brand-overlay.ts verify --worktree .
 
       # T3 Connect stays on: the public Clerk and relay identifiers official builds bake in.
       - name: Load T3 Connect public config
