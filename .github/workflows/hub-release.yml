@@ -97,7 +97,7 @@ jobs:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
           DISPATCH_TARGETS: ${{ inputs.targets }}
-          TEMP_PUSH_TARGETS: ios
+          TEMP_PUSH_TARGETS: all
         run: |
           set -euo pipefail
           sha="$(git rev-parse HEAD)"
@@ -389,7 +389,10 @@ jobs:
           trap 'hdiutil detach "$mount" -force >/dev/null || true' EXIT
           app="$(ls -d "$mount"/*.app)"
           /usr/libexec/PlistBuddy -c "Print :CFBundleIdentifier" "$app/Contents/Info.plist"
-          if codesign -dv "$app" 2>&1 | grep -q "Authority=Developer ID Application"; then
+          # Captured first: grep -q would SIGPIPE codesign and fail the pipeline under pipefail.
+          signature="$(codesign -dv --verbose=2 "$app" 2>&1)"
+          echo "$signature" | grep -E "^(Authority|TeamIdentifier|Identifier)="
+          if [[ "$signature" == *"Authority=Developer ID Application"* ]]; then
             codesign --verify --deep --strict --verbose=2 "$app"
             xcrun stapler validate "$app"
             spctl --assess --type execute --verbose=4 "$app"
@@ -676,7 +679,7 @@ jobs:
   release:
     name: ${{ needs.plan.outputs.publish == 'true' && 'Publish' || 'Assemble (dry run)' }}
     needs: [plan, desktop_mac, ios, linux_runtime]
-    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && !contains(needs.*.result, 'failure') }}
+    if: ${{ !cancelled() && needs.plan.outputs.run == 'true' && (needs.plan.outputs.publish != 'true' || !contains(needs.*.result, 'failure')) }}
     runs-on: ubuntu-24.04
     timeout-minutes: 20
     environment:
