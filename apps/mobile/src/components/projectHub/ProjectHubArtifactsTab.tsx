@@ -2,6 +2,7 @@ import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
+  ProjectArtifactCommentThread,
   ProjectArtifactContent,
   ProjectArtifactKind,
   ProjectArtifactVersion,
@@ -22,6 +23,7 @@ import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+import { partitionAndSortMobileArtifactComments } from "./projectHubArtifactComments";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import { shouldReloadArtifactVersion } from "./projectHubRequestState";
 import {
@@ -71,6 +73,14 @@ export function ProjectHubArtifactsTab(props: {
   const [loadError, setLoadError] = useState<string | null>(null);
   const [pinning, setPinning] = useState(false);
 
+  const [commentThreads, setCommentThreads] = useState<ReadonlyArray<ProjectArtifactCommentThread>>(
+    [],
+  );
+  const [showResolvedComments, setShowResolvedComments] = useState(false);
+  const [replyDrafts, setReplyDrafts] = useState<Readonly<Record<string, string>>>({});
+  const [submittingReplyAnchorId, setSubmittingReplyAnchorId] = useState<string | null>(null);
+  const [resolvingAnchorId, setResolvingAnchorId] = useState<string | null>(null);
+
   const nextRequestedArtifactId = props.requestedArtifactId ?? null;
   if (syncedRequestedArtifactId !== nextRequestedArtifactId) {
     setSyncedRequestedArtifactId(nextRequestedArtifactId);
@@ -79,6 +89,7 @@ export function ProjectHubArtifactsTab(props: {
       setSelectedVersion(null);
       setRawView(false);
       setLoadError(null);
+      setCommentThreads([]);
       setRequestNonce((prev) => prev + 1);
     }
   }
@@ -86,9 +97,24 @@ export function ProjectHubArtifactsTab(props: {
   const canPin = useAtomValue(
     serverEnvironment.projectHubArtifactPin.permissionAtom(environmentId),
   );
+  const canReplyComment = useAtomValue(
+    serverEnvironment.projectHubArtifactReplyComment.permissionAtom(environmentId),
+  );
+  const canResolveComment = useAtomValue(
+    serverEnvironment.projectHubArtifactResolveComment.permissionAtom(environmentId),
+  );
   const pinArtifact = useAtomCommand(serverEnvironment.projectHubArtifactPin, {
     reportFailure: false,
   });
+  const replyArtifactComment = useAtomCommand(serverEnvironment.projectHubArtifactReplyComment, {
+    reportFailure: false,
+  });
+  const resolveArtifactComment = useAtomCommand(
+    serverEnvironment.projectHubArtifactResolveComment,
+    {
+      reportFailure: false,
+    },
+  );
 
   const loadingContent = selectedArtifactId !== null && resolvedNonce !== requestNonce;
 
@@ -140,12 +166,105 @@ export function ProjectHubArtifactsTab(props: {
     };
   }, [registry, environmentId, projectId, selectedArtifactId, selectedVersion, requestNonce]);
 
+  const selectedMetaForEffect =
+    selectedArtifactId !== null
+      ? (activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ?? loaded?.artifact)
+      : null;
+  const selectedIsMarkdown = selectedMetaForEffect?.kind === "markdown";
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and refreshes inline artifact comments when a Markdown artifact is open or hub revision updates.
+  useEffect(() => {
+    if (selectedArtifactId === null || !selectedIsMarkdown || snapshot.revision < 0) return;
+    let cancelled = false;
+    void (async () => {
+      const commentsResult = await runAtomCommand(
+        registry,
+        serverEnvironment.projectHubArtifactListComments,
+        {
+          environmentId,
+          input: {
+            projectId,
+            artifactId: selectedArtifactId,
+            includeResolved: true,
+          },
+        },
+        { reportFailure: false },
+      );
+      if (cancelled) return;
+      if (commentsResult._tag === "Success") {
+        setCommentThreads(commentsResult.value.comments);
+      }
+    })();
+    return () => {
+      cancelled = true;
+    };
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    selectedArtifactId,
+    selectedIsMarkdown,
+    snapshot.revision,
+  ]);
+
   const handleSelectArtifact = (artifactId: string) => {
     setLoadError(null);
     setSelectedArtifactId(artifactId);
     setSelectedVersion(null);
     setRawView(false);
+    setCommentThreads([]);
+    setReplyDrafts({});
     setRequestNonce((prev) => prev + 1);
+  };
+
+  const handleSubmitReply = async (anchorId: string) => {
+    const body = (replyDrafts[anchorId] ?? "").trim();
+    if (!body || submittingReplyAnchorId === anchorId) return;
+    setSubmittingReplyAnchorId(anchorId);
+    const result = await replyArtifactComment({
+      environmentId,
+      input: {
+        projectId,
+        anchorId,
+        body,
+      },
+    });
+    setSubmittingReplyAnchorId(null);
+    if (result._tag === "Success") {
+      setCommentThreads((prev) =>
+        prev.map((thread) => (thread.anchor.id === anchorId ? result.value : thread)),
+      );
+      setReplyDrafts((prev) => ({ ...prev, [anchorId]: "" }));
+    } else {
+      Dialog.alert(
+        gt("Failed to reply to comment"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleToggleResolve = async (anchorId: string, resolved: boolean) => {
+    if (resolvingAnchorId === anchorId) return;
+    setResolvingAnchorId(anchorId);
+    const result = await resolveArtifactComment({
+      environmentId,
+      input: {
+        projectId,
+        anchorId,
+        resolved,
+      },
+    });
+    setResolvingAnchorId(null);
+    if (result._tag === "Success") {
+      setCommentThreads((prev) =>
+        prev.map((thread) => (thread.anchor.id === anchorId ? result.value : thread)),
+      );
+    } else {
+      Dialog.alert(
+        gt("Failed to update comment status"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
   };
 
   const handleSelectVersion = (targetVersion: number, activeVersion: number | null) => {
@@ -338,21 +457,226 @@ export function ProjectHubArtifactsTab(props: {
               </View>
             </View>
           ) : loaded ? (
-            <View className="rounded-2xl border border-border-subtle bg-card p-4">
-              {isMarkdown && !rawView ? (
-                <ProjectHubMarkdown
-                  environmentId={environmentId}
-                  markdown={loaded.content}
-                  onOpenThreadLink={props.onOpenThread}
-                />
-              ) : (
-                <ScrollView horizontal showsHorizontalScrollIndicator>
-                  <Text textRole="caption" selectable className="font-mono text-foreground">
-                    {isJson ? formatJsonContent(loaded.content) : loaded.content}
-                  </Text>
-                </ScrollView>
-              )}
-            </View>
+            <>
+              <View className="rounded-2xl border border-border-subtle bg-card p-4">
+                {isMarkdown && !rawView ? (
+                  <ProjectHubMarkdown
+                    environmentId={environmentId}
+                    markdown={loaded.content}
+                    onOpenThreadLink={props.onOpenThread}
+                  />
+                ) : (
+                  <ScrollView horizontal showsHorizontalScrollIndicator>
+                    <Text textRole="caption" selectable className="font-mono text-foreground">
+                      {isJson ? formatJsonContent(loaded.content) : loaded.content}
+                    </Text>
+                  </ScrollView>
+                )}
+              </View>
+
+              {isMarkdown
+                ? (() => {
+                    const { openCount, resolvedCount, visible } =
+                      partitionAndSortMobileArtifactComments(
+                        commentThreads,
+                        loaded.content,
+                        showResolvedComments,
+                      );
+                    const viewingVersion = loaded.version.version;
+                    return (
+                      <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
+                        <View className="flex-row items-center justify-between gap-2">
+                          <Text textRole="label" className="font-t3-semibold text-foreground">
+                            {gt("Inline comments ({count})", { count: openCount })}
+                          </Text>
+                          {resolvedCount > 0 ? (
+                            <Chip
+                              label={
+                                showResolvedComments
+                                  ? gt("Hide resolved")
+                                  : gt("Show resolved ({count})", { count: resolvedCount })
+                              }
+                              size="small"
+                              selected={showResolvedComments}
+                              onPress={() => setShowResolvedComments((prev) => !prev)}
+                            />
+                          ) : null}
+                        </View>
+
+                        {visible.length === 0 ? (
+                          <Text textRole="caption" className="text-foreground-muted">
+                            <T>No open inline comments on this artifact.</T>
+                          </Text>
+                        ) : (
+                          visible.map(({ thread, resolvedAnchor, isResolved }) => {
+                            const anchorId = thread.anchor.id;
+                            const replyDraft = replyDrafts[anchorId] ?? "";
+                            const isReplying = submittingReplyAnchorId === anchorId;
+                            const isResolving = resolvingAnchorId === anchorId;
+                            return (
+                              <View
+                                key={anchorId}
+                                className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
+                              >
+                                <View className="flex-row flex-wrap items-center gap-1.5">
+                                  {resolvedAnchor.status === "detached" ? (
+                                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                                      <Text textRole="micro" className="text-foreground-muted">
+                                        {gt("Passage changed in v{version}", {
+                                          version: viewingVersion,
+                                        })}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  {thread.anchor.artifactVersion !== viewingVersion ? (
+                                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                                      <Text textRole="micro" className="text-foreground-muted">
+                                        {gt("v{version}", {
+                                          version: thread.anchor.artifactVersion,
+                                        })}
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                  {isResolved ? (
+                                    <View className="rounded-full bg-update px-2 py-0.5">
+                                      <Text
+                                        textRole="micro"
+                                        className="font-t3-semibold text-update-foreground"
+                                      >
+                                        <T>Resolved</T>
+                                      </Text>
+                                    </View>
+                                  ) : null}
+                                </View>
+
+                                <View className="border-l-2 border-border-strong pl-2.5">
+                                  <Text
+                                    textRole="caption"
+                                    numberOfLines={3}
+                                    className="text-foreground-muted"
+                                  >
+                                    {thread.anchor.quote}
+                                  </Text>
+                                </View>
+
+                                <View className="gap-1">
+                                  <View className="flex-row items-center justify-between gap-2">
+                                    <Text
+                                      textRole="caption"
+                                      className="font-t3-semibold text-foreground"
+                                    >
+                                      {thread.rootPost.authorLabel}
+                                    </Text>
+                                    <Text textRole="micro" className="text-foreground-muted">
+                                      {formatHubTimestamp(
+                                        thread.rootPost.createdAt,
+                                        resolveMessage,
+                                      )}
+                                    </Text>
+                                  </View>
+                                  <ProjectHubMarkdown
+                                    environmentId={environmentId}
+                                    markdown={thread.rootPost.body}
+                                    onOpenThreadLink={props.onOpenThread}
+                                  />
+                                </View>
+
+                                {thread.replies.length > 0 ? (
+                                  <View className="gap-2 border-t border-border-subtle pt-2">
+                                    {thread.replies.map((reply) => (
+                                      <View key={reply.id} className="gap-1 pl-2">
+                                        <View className="flex-row items-center justify-between gap-2">
+                                          <Text
+                                            textRole="caption"
+                                            className="font-t3-semibold text-foreground"
+                                          >
+                                            {reply.authorLabel}
+                                          </Text>
+                                          <Text textRole="micro" className="text-foreground-muted">
+                                            {formatHubTimestamp(reply.createdAt, resolveMessage)}
+                                          </Text>
+                                        </View>
+                                        <ProjectHubMarkdown
+                                          environmentId={environmentId}
+                                          markdown={reply.body}
+                                          onOpenThreadLink={props.onOpenThread}
+                                        />
+                                      </View>
+                                    ))}
+                                  </View>
+                                ) : null}
+
+                                {canReplyComment ? (
+                                  <View className="gap-2 border-t border-border-subtle pt-2">
+                                    <AppTextInput
+                                      accessibilityLabel={gt("Reply to comment thread")}
+                                      value={replyDraft}
+                                      onChangeText={(value) =>
+                                        setReplyDrafts((prev) => ({ ...prev, [anchorId]: value }))
+                                      }
+                                      placeholder={gt("Reply in thread…")}
+                                      multiline
+                                      className="min-h-10 py-2"
+                                    />
+                                    <View className="flex-row flex-wrap items-center justify-between gap-2">
+                                      <Chip
+                                        label="@coordinator"
+                                        size="small"
+                                        onPress={() =>
+                                          setReplyDrafts((prev) => {
+                                            const curr = (prev[anchorId] ?? "").trimEnd();
+                                            if (/(^|\s)@coordinator\b/i.test(curr)) return prev;
+                                            return {
+                                              ...prev,
+                                              [anchorId]: curr
+                                                ? `${curr} @coordinator `
+                                                : "@coordinator ",
+                                            };
+                                          })
+                                        }
+                                      />
+                                      <View className="flex-row items-center gap-2">
+                                        {canResolveComment ? (
+                                          <Chip
+                                            label={isResolved ? gt("Reopen") : gt("Resolve")}
+                                            size="small"
+                                            disabled={isResolving}
+                                            onPress={() =>
+                                              void handleToggleResolve(anchorId, !isResolved)
+                                            }
+                                          />
+                                        ) : null}
+                                        <Button
+                                          label={isReplying ? gt("Sending…") : gt("Reply")}
+                                          tone="primary"
+                                          size="compact"
+                                          disabled={isReplying || !replyDraft.trim()}
+                                          onPress={() => void handleSubmitReply(anchorId)}
+                                        />
+                                      </View>
+                                    </View>
+                                  </View>
+                                ) : canResolveComment ? (
+                                  <View className="flex-row justify-end border-t border-border-subtle pt-2">
+                                    <Chip
+                                      label={isResolved ? gt("Reopen") : gt("Resolve")}
+                                      size="small"
+                                      disabled={isResolving}
+                                      onPress={() =>
+                                        void handleToggleResolve(anchorId, !isResolved)
+                                      }
+                                    />
+                                  </View>
+                                ) : null}
+                              </View>
+                            );
+                          })
+                        )}
+                      </View>
+                    );
+                  })()
+                : null}
+            </>
           ) : null}
         </ScrollView>
       </View>

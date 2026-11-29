@@ -232,6 +232,10 @@ export class ProjectBoardService extends Context.Service<
       readonly artifactIds?: ReadonlyArray<string> | undefined;
       readonly mentions?: ReadonlyArray<string> | undefined;
       readonly peerDeliveryContext?: ProjectBoardPostPeerDeliveryContext | undefined;
+      readonly persistFanoutIntent?: boolean | undefined;
+      readonly onInTransaction?: (
+        post: ProjectBoardPost,
+      ) => Effect.Effect<void, ProjectHubStorageError>;
     }) => Effect.Effect<ProjectBoardPost, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly listPosts: (
       projectId: ProjectId,
@@ -578,8 +582,24 @@ const make = Effect.gen(function* () {
       const mentionsCoordinator = mentions.some((m) => m.toLowerCase() === "coordinator");
       const shouldPersistPeerFanoutIntent =
         input.authorKind !== "system" &&
-        (mentionsPeer ||
+        (input.persistFanoutIntent === true ||
+          mentionsPeer ||
           (!isUserTaskComment && input.authorKind !== "coordinator" && mentionsCoordinator));
+
+      const created: ProjectBoardPost = {
+        id,
+        projectId: input.projectId,
+        channelId: channel.id,
+        taskId,
+        authorKind: input.authorKind,
+        authorThreadId,
+        authorLabel: input.authorLabel,
+        kind,
+        body: input.body,
+        artifactIds,
+        mentions,
+        createdAt: now,
+      };
 
       yield* db.sql
         .withTransaction(
@@ -613,6 +633,9 @@ const make = Effect.gen(function* () {
                 ${now}
               )
             `;
+            if (input.onInTransaction !== undefined) {
+              yield* input.onInTransaction(created);
+            }
             if (shouldPersistPeerFanoutIntent) {
               yield* insertPeerFanoutIntentWithinTx(db.sql, {
                 projectId: input.projectId,
@@ -632,25 +655,11 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "board.post", cause }),
-          ),
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(new ProjectHubStorageError({ operation: "board.post", cause })),
+          }),
         );
-
-      const created: ProjectBoardPost = {
-        id,
-        projectId: input.projectId,
-        channelId: channel.id,
-        taskId,
-        authorKind: input.authorKind,
-        authorThreadId,
-        authorLabel: input.authorLabel,
-        kind,
-        body: input.body,
-        artifactIds,
-        mentions,
-        createdAt: now,
-      };
       yield* emitEvent({
         type: "post_created",
         projectId: input.projectId,

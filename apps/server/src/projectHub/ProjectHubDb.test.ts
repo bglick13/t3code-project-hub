@@ -280,7 +280,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -292,6 +292,37 @@ it.effect(
           expect(migrations[8]?.name).toBe("009_CircuitBreakerMaxWakesPerHour");
           expect(migrations[9]?.name).toBe("010_ReviewConvergencePolicy");
           expect(migrations[10]?.name).toBe("011_UserVisitTracking");
+          expect(migrations[11]?.name).toBe("012_ArtifactCommentAnchors");
+
+          const anchorColumns = yield* db.sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_artifact_comment_anchors)
+          `;
+          expect(anchorColumns.map((col) => col.name)).toEqual([
+            "id",
+            "project_id",
+            "artifact_id",
+            "artifact_version",
+            "root_post_id",
+            "quote",
+            "prefix_context",
+            "suffix_context",
+            "start_offset",
+            "end_offset",
+            "resolved_at",
+            "resolved_by",
+            "created_at",
+            "updated_at",
+          ]);
+          const replyColumns = yield* db.sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_artifact_comment_replies)
+          `;
+          expect(replyColumns.map((col) => col.name)).toEqual([
+            "id",
+            "project_id",
+            "anchor_id",
+            "post_id",
+            "created_at",
+          ]);
 
           const receiptColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_bootstrap_receipts)
@@ -576,7 +607,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");

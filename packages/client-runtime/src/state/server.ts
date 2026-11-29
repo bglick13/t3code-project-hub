@@ -2155,6 +2155,22 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:artifact-history",
       tag: WS_METHODS.projectHubArtifactHistory,
     }),
+    projectHubArtifactListComments: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-list-comments",
+      tag: WS_METHODS.projectHubArtifactListComments,
+    }),
+    projectHubArtifactCreateComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-create-comment",
+      tag: WS_METHODS.projectHubArtifactCreateComment,
+    }),
+    projectHubArtifactReplyComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-reply-comment",
+      tag: WS_METHODS.projectHubArtifactReplyComment,
+    }),
+    projectHubArtifactResolveComment: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:artifact-resolve-comment",
+      tag: WS_METHODS.projectHubArtifactResolveComment,
+    }),
     projectHubBoardCreateChannel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:board-create-channel",
       tag: WS_METHODS.projectHubBoardCreateChannel,

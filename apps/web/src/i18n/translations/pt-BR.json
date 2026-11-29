@@ -13983,5 +13983,53 @@
     },
     " ",
     "mais mesclados"
-  ]
+  ],
+  "7119b2efe161b9f6": "Escreva um comentário... Use @coordinator para notificar o coordenador",
+  "2fa385af3a691736": "Texto do comentário inline",
+  "fa522290be09c3a3": "Responder na thread...",
+  "c448dd8fa6891310": "Responder à thread de comentários",
+  "d31dc412ebd02566": "Comentários",
+  "40ae7fe6500374a5": "Ocultar resolvidos",
+  "7f49794a51e6a2fd": [
+    "Mostrar resolvidos (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "dacd2b2ef0cb7b1b": "Novo comentário inline",
+  "32ad6b9868508897": "Comentar",
+  "6ee92c130f5751f7": "Carregando comentários...",
+  "e732fa21c71ce66e": "Selecione qualquer texto no documento Markdown para iniciar uma thread de comentário inline.",
+  "1a2cc39f39e5dd32": "Nenhum comentário inline aberto neste artefato.",
+  "37483f4819b7b26a": [
+    "Trecho alterado na v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "453894637a81520e": "Resolvido",
+  "dac3b2d38c7afd2f": "Enviando...",
+  "8dd1af28f77c440a": "Responder",
+  "182049c015041be2": "Reabrir",
+  "4d25254b06677a81": "Resolver",
+  "dcd86c90e8474675": "Ver comentário sobre: {quote}",
+  "47710b6f02bf386d": "Adicionar comentário inline na seleção",
+  "a96e388da6ce72c5": "Falha ao adicionar comentário inline",
+  "a71ced4c35135ee0": "Falha ao responder ao comentário",
+  "d338b2a2c331c0d2": "Falha ao atualizar status do comentário",
+  "ee9db433d8401da4": [
+    "Comentários (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "60d0910408f3ff44": "Documento"
 }

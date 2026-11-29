@@ -13990,5 +13990,53 @@
     },
     " ",
     "fler sammanslagna"
-  ]
+  ],
+  "7119b2efe161b9f6": "Skriv en kommentar... Använd @coordinator för att avisera koordinatorn",
+  "2fa385af3a691736": "Text för inline-kommentar",
+  "fa522290be09c3a3": "Svara i tråden...",
+  "c448dd8fa6891310": "Svara på kommentarstråd",
+  "d31dc412ebd02566": "Kommentarer",
+  "40ae7fe6500374a5": "Dölj lösta",
+  "7f49794a51e6a2fd": [
+    "Visa lösta (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "dacd2b2ef0cb7b1b": "Ny inline-kommentar",
+  "32ad6b9868508897": "Kommentera",
+  "6ee92c130f5751f7": "Läser in kommentarer...",
+  "e732fa21c71ce66e": "Markera valfri text i Markdown-dokumentet för att starta en inline-kommentarstråd.",
+  "1a2cc39f39e5dd32": "Inga öppna inline-kommentarer på den här artefakten.",
+  "37483f4819b7b26a": [
+    "Stycket ändrades i v",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "453894637a81520e": "Löst",
+  "dac3b2d38c7afd2f": "Skickar...",
+  "8dd1af28f77c440a": "Svara",
+  "182049c015041be2": "Öppna igen",
+  "4d25254b06677a81": "Lös",
+  "dcd86c90e8474675": "Visa kommentar om: {quote}",
+  "47710b6f02bf386d": "Lägg till inline-kommentar på markering",
+  "a96e388da6ce72c5": "Det gick inte att lägga till inline-kommentar",
+  "a71ced4c35135ee0": "Det gick inte att svara på kommentaren",
+  "d338b2a2c331c0d2": "Det gick inte att uppdatera kommentarstatus",
+  "ee9db433d8401da4": [
+    "Kommentarer (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "60d0910408f3ff44": "Dokument"
 }

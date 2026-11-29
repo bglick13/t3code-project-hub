@@ -1,0 +1,94 @@
+import { ProjectId, type ProjectArtifactCommentThread } from "@t3tools/contracts";
+import { describe, expect, it } from "vite-plus/test";
+
+import {
+  partitionAndSortMobileArtifactComments,
+  resolveMobileArtifactCommentAnchor,
+} from "./projectHubArtifactComments";
+
+const PROJECT_ID = ProjectId.make("proj-mobile-comments");
+const NOW = "2026-11-28T22:00:00.000Z";
+
+function makeThread(overrides: {
+  id: string;
+  quote: string;
+  startOffset: number;
+  resolvedAt?: string | null;
+  createdAt?: string;
+}): ProjectArtifactCommentThread {
+  return {
+    anchor: {
+      id: overrides.id,
+      projectId: PROJECT_ID,
+      artifactId: "art-1",
+      artifactVersion: 1,
+      rootPostId: `post-${overrides.id}`,
+      quote: overrides.quote,
+      prefixContext: "",
+      suffixContext: "",
+      startOffset: overrides.startOffset,
+      endOffset: overrides.startOffset + overrides.quote.length,
+      resolvedAt: overrides.resolvedAt ?? null,
+      resolvedBy: overrides.resolvedAt ? "You" : null,
+      createdAt: overrides.createdAt ?? NOW,
+      updatedAt: overrides.createdAt ?? NOW,
+    },
+    rootPost: {
+      id: `post-${overrides.id}`,
+      projectId: PROJECT_ID,
+      channelId: "chan-reviews",
+      taskId: null,
+      authorKind: "user",
+      authorThreadId: null,
+      authorLabel: "You",
+      kind: "review",
+      body: "Review note",
+      artifactIds: ["art-1"],
+      mentions: [],
+      createdAt: overrides.createdAt ?? NOW,
+    },
+    replies: [],
+  };
+}
+
+describe("projectHubArtifactComments (mobile)", () => {
+  it("matches web rendered-text quotes against raw Markdown with bold/code formatting", () => {
+    const markdown = "# Plan\n\nThe **worker pool** uses `SQLite WAL` for crash recovery.";
+    const thread = makeThread({
+      id: "a1",
+      quote: "worker pool uses SQLite WAL",
+      startOffset: 10,
+    });
+    const resolved = resolveMobileArtifactCommentAnchor(markdown, thread.anchor);
+    expect(resolved.status).toBe("anchored");
+  });
+
+  it("partitions open/resolved counts, hides resolved by default, and sorts anchored before detached", () => {
+    const markdown = "First paragraph about caching.\n\nSecond paragraph about retries.";
+    const threads = [
+      makeThread({ id: "detached", quote: "deleted passage", startOffset: 0 }),
+      makeThread({ id: "second", quote: "about retries", startOffset: 40 }),
+      makeThread({ id: "first", quote: "about caching", startOffset: 16 }),
+      makeThread({ id: "resolved", quote: "First paragraph", startOffset: 0, resolvedAt: NOW }),
+    ];
+
+    const openOnly = partitionAndSortMobileArtifactComments(threads, markdown, false);
+    expect(openOnly.openCount).toBe(3);
+    expect(openOnly.resolvedCount).toBe(1);
+    expect(openOnly.visible.map((e) => e.thread.anchor.id)).toEqual([
+      "first",
+      "second",
+      "detached",
+    ]);
+    expect(openOnly.visible[2]?.resolvedAnchor.status).toBe("detached");
+
+    const withResolved = partitionAndSortMobileArtifactComments(threads, markdown, true);
+    expect(withResolved.visible).toHaveLength(4);
+    expect(withResolved.visible.map((e) => e.thread.anchor.id)).toEqual([
+      "resolved",
+      "first",
+      "second",
+      "detached",
+    ]);
+  });
+});

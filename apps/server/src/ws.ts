@@ -2517,6 +2517,42 @@ export const layerWsRpc = (
             Effect.map((versions) => ({ versions })),
             Effect.mapError(toProjectHubRequestError),
           ),
+        [WS_METHODS.projectHubArtifactListComments]: (input) =>
+          projectHub
+            .listArtifactComments(
+              input.projectId,
+              input.artifactId,
+              input.includeResolved === undefined
+                ? undefined
+                : { includeResolved: input.includeResolved },
+            )
+            .pipe(
+              Effect.map((comments) => ({ comments })),
+              Effect.mapError(toProjectHubRequestError),
+            ),
+        [WS_METHODS.projectHubArtifactCreateComment]: (input) =>
+          projectHub
+            .createArtifactComment({
+              ...input,
+              authorKind: "user",
+              authorLabel: "You",
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactReplyComment]: (input) =>
+          projectHub
+            .replyArtifactComment({
+              ...input,
+              authorKind: "user",
+              authorLabel: "You",
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubArtifactResolveComment]: (input) =>
+          projectHub
+            .resolveArtifactComment({
+              ...input,
+              resolvedBy: input.resolved ? "You" : null,
+            })
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardCreateChannel]: (input) =>
           projectHub.createChannel(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardPost]: (input) =>

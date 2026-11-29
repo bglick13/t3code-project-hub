@@ -1,0 +1,575 @@
+import {
+  EnvironmentId,
+  ProjectId,
+  ThreadId,
+  type ProjectArtifactCommentThread,
+  type ProjectArtifactContent,
+  type ProjectArtifactVersion,
+  type ProjectHubSnapshot,
+} from "@t3tools/contracts";
+import { expect, it, vi } from "vite-plus/test";
+import { page, userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../../test/render";
+import "../../index.css";
+
+const ENV_ID = EnvironmentId.make("env-artifacts");
+const PROJECT_ID = ProjectId.make("proj-artifacts");
+const WORKER_THREAD_ID = ThreadId.make("worker-thread-99");
+const ARTIFACT_ID = "art-arch-1";
+
+const V1_MARKDOWN = [
+  "# Architecture Spec",
+  "",
+  "The worker pool uses SQLite WAL for crash recovery.",
+  "",
+  "Legacy polling loop wakes every 30 seconds.",
+].join("\n");
+
+const V2_MARKDOWN = [
+  "# Architecture Spec",
+  "",
+  "Executive summary added at the top of version 2.",
+  "",
+  "The worker pool uses SQLite WAL for crash recovery.",
+  "",
+  "Event-driven push notifications replace polling.",
+].join("\n");
+
+const now = "2026-11-28T22:00:00.000Z";
+
+function makeArtifactContent(version: 1 | 2): ProjectArtifactContent {
+  const content = version === 1 ? V1_MARKDOWN : V2_MARKDOWN;
+  return {
+    artifact: {
+      id: ARTIFACT_ID,
+      projectId: PROJECT_ID,
+      slug: "arch-spec",
+      title: "Architecture Spec",
+      kind: "markdown",
+      mimeType: "text/markdown",
+      summary: "Core architecture decisions",
+      tags: ["spec"],
+      pinned: true,
+      currentVersion: 2,
+      sourceThreadId: WORKER_THREAD_ID,
+      sourceRunId: null,
+      sourcePath: null,
+      createdAt: now,
+      updatedAt: now,
+      archivedAt: null,
+    },
+    version: {
+      id: `ver-${version}`,
+      artifactId: ARTIFACT_ID,
+      version,
+      sha256: `sha-${version}`,
+      byteSize: content.length,
+      changeNote: version === 2 ? "Replaced polling with push" : "Initial draft",
+      createdByThreadId: WORKER_THREAD_ID,
+      createdByRunId: null,
+      createdAt: now,
+    },
+    content,
+  };
+}
+
+const VERSIONS: ReadonlyArray<ProjectArtifactVersion> = [
+  makeArtifactContent(2).version,
+  makeArtifactContent(1).version,
+];
+
+function makeInitialThreads(): Array<ProjectArtifactCommentThread> {
+  const quote1 = "worker pool uses SQLite WAL";
+  const quote2 = "Legacy polling loop";
+  return [
+    {
+      anchor: {
+        id: "anchor-open-1",
+        projectId: PROJECT_ID,
+        artifactId: ARTIFACT_ID,
+        artifactVersion: 1,
+        rootPostId: "post-root-1",
+        quote: quote1,
+        prefixContext: "The ",
+        suffixContext: " for crash recovery.",
+        startOffset: 22,
+        endOffset: 22 + quote1.length,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: now,
+        updatedAt: now,
+      },
+      rootPost: {
+        id: "post-root-1",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Should we document the 64MB WAL limit?",
+        artifactIds: [ARTIFACT_ID],
+        mentions: [],
+        createdAt: now,
+      },
+      replies: [
+        {
+          id: "post-reply-1",
+          projectId: PROJECT_ID,
+          channelId: "chan-reviews",
+          taskId: null,
+          authorKind: "worker",
+          authorThreadId: WORKER_THREAD_ID,
+          authorLabel: "Arch Worker",
+          kind: "review",
+          body: `Yes — see [Arch Worker](t3-thread://v2/${ENV_ID}/${WORKER_THREAD_ID}) for WAL details.`,
+          artifactIds: [ARTIFACT_ID],
+          mentions: [],
+          createdAt: "2026-11-28T22:02:00.000Z",
+        },
+      ],
+    },
+    {
+      anchor: {
+        id: "anchor-detached-2",
+        projectId: PROJECT_ID,
+        artifactId: ARTIFACT_ID,
+        artifactVersion: 1,
+        rootPostId: "post-root-2",
+        quote: quote2,
+        prefixContext: "",
+        suffixContext: " wakes every 30 seconds.",
+        startOffset: 69,
+        endOffset: 69 + quote2.length,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: "2026-11-28T22:01:00.000Z",
+        updatedAt: "2026-11-28T22:01:00.000Z",
+      },
+      rootPost: {
+        id: "post-root-2",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Can we replace polling with push notifications?",
+        artifactIds: [ARTIFACT_ID],
+        mentions: [],
+        createdAt: "2026-11-28T22:01:00.000Z",
+      },
+      replies: [],
+    },
+    {
+      anchor: {
+        id: "anchor-resolved-3",
+        projectId: PROJECT_ID,
+        artifactId: ARTIFACT_ID,
+        artifactVersion: 1,
+        rootPostId: "post-root-3",
+        quote: "Architecture Spec",
+        prefixContext: "",
+        suffixContext: "",
+        startOffset: 0,
+        endOffset: 17,
+        resolvedAt: "2026-11-28T22:05:00.000Z",
+        resolvedBy: "Coordinator",
+        createdAt: "2026-11-28T21:55:00.000Z",
+        updatedAt: "2026-11-28T22:05:00.000Z",
+      },
+      rootPost: {
+        id: "post-root-3",
+        projectId: PROJECT_ID,
+        channelId: "chan-reviews",
+        taskId: null,
+        authorKind: "user",
+        authorThreadId: null,
+        authorLabel: "You",
+        kind: "review",
+        body: "Title looks crisp.",
+        artifactIds: [ARTIFACT_ID],
+        mentions: [],
+        createdAt: "2026-11-28T21:55:00.000Z",
+      },
+      replies: [],
+    },
+  ];
+}
+
+let mockThreads: Array<ProjectArtifactCommentThread> = makeInitialThreads();
+const mockCreateComment = vi.fn();
+const mockReplyComment = vi.fn();
+const mockResolveComment = vi.fn();
+
+vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
+  const actual = await original();
+  return {
+    ...actual,
+    runAtomCommand: (async (
+      registry: unknown,
+      command: { readonly label?: string },
+      payload: { readonly input?: Record<string, unknown> },
+      options: unknown,
+    ) => {
+      const label = command?.label ?? "";
+      const input = payload?.input ?? {};
+      if (label.endsWith("artifact-read")) {
+        const version = input.version === 1 ? 1 : 2;
+        return { _tag: "Success", value: makeArtifactContent(version) };
+      }
+      if (label.endsWith("artifact-history")) {
+        return { _tag: "Success", value: { versions: VERSIONS } };
+      }
+      if (label.endsWith("artifact-list-comments")) {
+        return { _tag: "Success", value: { comments: [...mockThreads] } };
+      }
+      return actual.runAtomCommand(
+        registry as never,
+        command as never,
+        payload as never,
+        options as never,
+      );
+    }) as typeof actual.runAtomCommand,
+  };
+});
+
+vi.mock(import("../../state/use-atom-command"), () => ({
+  useAtomCommand: ((command: { readonly label?: string }) => {
+    const label = command?.label ?? "";
+    return async (payload: { readonly input: Record<string, unknown> }) => {
+      const input = payload.input;
+      if (label.endsWith("artifact-create-comment")) {
+        mockCreateComment(input);
+        const created: ProjectArtifactCommentThread = {
+          anchor: {
+            id: "anchor-new-4",
+            projectId: PROJECT_ID,
+            artifactId: ARTIFACT_ID,
+            artifactVersion: Number(input.artifactVersion ?? 2),
+            rootPostId: "post-new-4",
+            quote: String(input.quote ?? ""),
+            prefixContext: String(input.prefixContext ?? ""),
+            suffixContext: String(input.suffixContext ?? ""),
+            startOffset: Number(input.startOffset ?? 0),
+            endOffset: Number(input.endOffset ?? 1),
+            resolvedAt: null,
+            resolvedBy: null,
+            createdAt: "2026-11-28T22:10:00.000Z",
+            updatedAt: "2026-11-28T22:10:00.000Z",
+          },
+          rootPost: {
+            id: "post-new-4",
+            projectId: PROJECT_ID,
+            channelId: "chan-reviews",
+            taskId: null,
+            authorKind: "user",
+            authorThreadId: null,
+            authorLabel: "You",
+            kind: "review",
+            body: String(input.body ?? ""),
+            artifactIds: [ARTIFACT_ID],
+            mentions: [],
+            createdAt: "2026-11-28T22:10:00.000Z",
+          },
+          replies: [],
+        };
+        mockThreads = [...mockThreads, created];
+        return { _tag: "Success", value: created };
+      }
+      if (label.endsWith("artifact-reply-comment")) {
+        mockReplyComment(input);
+        const anchorId = String(input.anchorId);
+        let updated: ProjectArtifactCommentThread | undefined;
+        mockThreads = mockThreads.map((t) => {
+          if (t.anchor.id !== anchorId) return t;
+          updated = {
+            ...t,
+            replies: [
+              ...t.replies,
+              {
+                id: `reply-${t.replies.length + 1}`,
+                projectId: PROJECT_ID,
+                channelId: "chan-reviews",
+                taskId: null,
+                authorKind: "user",
+                authorThreadId: null,
+                authorLabel: "You",
+                kind: "review",
+                body: String(input.body ?? ""),
+                artifactIds: [ARTIFACT_ID],
+                mentions: [],
+                createdAt: "2026-11-28T22:11:00.000Z",
+              },
+            ],
+          };
+          return updated;
+        });
+        return { _tag: "Success", value: updated };
+      }
+      if (label.endsWith("artifact-resolve-comment")) {
+        mockResolveComment(input);
+        const anchorId = String(input.anchorId);
+        const resolved = Boolean(input.resolved);
+        let updated: ProjectArtifactCommentThread | undefined;
+        mockThreads = mockThreads.map((t) => {
+          if (t.anchor.id !== anchorId) return t;
+          updated = {
+            ...t,
+            anchor: {
+              ...t.anchor,
+              resolvedAt: resolved ? "2026-11-28T22:12:00.000Z" : null,
+              resolvedBy: resolved ? "You" : null,
+            },
+          };
+          return updated;
+        });
+        return { _tag: "Success", value: updated };
+      }
+      return { _tag: "Success", value: makeArtifactContent(2) };
+    };
+  }) as never,
+}));
+
+vi.mock(import("../../state/server"), async (original) => {
+  const actual = await original();
+  const { Atom } = await import("effect/reactivity");
+  const allow = Atom.make(true);
+  const noConfig = Atom.make(null);
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      configValueAtom: (() => noConfig) as never,
+      projectHubArtifactCreateComment: {
+        ...actual.serverEnvironment.projectHubArtifactCreateComment,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactReplyComment: {
+        ...actual.serverEnvironment.projectHubArtifactReplyComment,
+        permissionAtom: (() => allow) as never,
+      },
+      projectHubArtifactResolveComment: {
+        ...actual.serverEnvironment.projectHubArtifactResolveComment,
+        permissionAtom: (() => allow) as never,
+      },
+    },
+  };
+});
+
+vi.mock(import("../../state/session"), async (original) => {
+  const { AuthStandardClientScopes } = await import("@t3tools/contracts");
+  const granted = new Set<string>(AuthStandardClientScopes);
+  const hasScope = (environmentId: unknown, scope: string) =>
+    environmentId !== null && granted.has(scope);
+  return {
+    ...(await original()),
+    useEnvironmentScope: hasScope as never,
+    readEnvironmentScope: hasScope as never,
+  };
+});
+
+vi.mock(import("../../state/entities"), async (original) => ({
+  ...(await original()),
+  useProjects: () => [],
+  useThreadShell: (ref: { environmentId: string; threadId: string } | null) =>
+    ref?.environmentId === ENV_ID && ref.threadId === WORKER_THREAD_ID
+      ? ({
+          environmentId: ENV_ID,
+          id: WORKER_THREAD_ID,
+          title: "Arch Worker",
+          projectId: PROJECT_ID,
+          lineage: {
+            rootThreadId: WORKER_THREAD_ID,
+            parentThreadId: null,
+            relationshipToParent: null,
+          },
+        } as never)
+      : null,
+  readThreadShell: () => null,
+  useThreadRefs: () => [],
+  useProject: () => null,
+}));
+
+vi.mock(import("../../state/environments"), async (original) => ({
+  ...(await original()),
+  useEnvironments: (() => []) as never,
+  usePrimaryEnvironment: (() => null) as never,
+  usePrimaryEnvironmentId: (() => ENV_ID) as never,
+  useEnvironmentIdentities: () => [{ environmentId: ENV_ID, label: "Local" }],
+  useConnectedEnvironmentIds: () => [ENV_ID] as never,
+}));
+
+vi.mock(import("../ThreadChipHoverCard"), () => ({
+  ThreadChipHoverCard: () => <span />,
+}));
+
+vi.mock(import("../../remoteOpen"), () => ({
+  useRemoteOpenResolution: () => ({ state: { mode: "local-exec" }, isResolved: true }) as never,
+  resolveRemoteOpenState: () => ({ mode: "local-exec" }) as never,
+}));
+
+import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
+
+function makeSnapshot(): ProjectHubSnapshot {
+  return {
+    projectId: PROJECT_ID,
+    config: {
+      projectId: PROJECT_ID,
+      enabled: true,
+      goal: "Inline artifact comments",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: { mode: "balanced", digestIntervalMinutes: 30 },
+      dreamConfig: {
+        enabled: false,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      },
+      rotationConfig: {
+        enabled: true,
+        maxTurnsBeforeRotate: 40,
+        maxHoursBeforeRotate: 24,
+        lastRotatedAt: null,
+        rotationCount: 0,
+      },
+      reviewPolicy: { maxRounds: 4, escalateUnresolvedP1: true },
+      allowCrossProjectMessages: true,
+      maxWakesPerHour: 50,
+      inboxCoalesceMs: 1000,
+      createdAt: now,
+      updatedAt: now,
+    },
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [],
+    artifacts: [makeArtifactContent(2).artifact],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    recentDreamRuns: [],
+    circuitBreaker: {
+      wakesInWindow: 0,
+      maxWakesPerHour: 50,
+      tripped: false,
+      cooldownUntil: null,
+      tripReason: null,
+      consecutiveFailures: 0,
+      rapidWakesInWindow: 0,
+    },
+    revision: 1,
+  };
+}
+
+it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen, and creates an inline comment from text selection", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  mockCreateComment.mockClear();
+  mockReplyComment.mockClear();
+  mockResolveComment.mockClear();
+
+  await using screen = await render(
+    <div className="flex h-screen w-screen flex-col">
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/repo"
+        snapshot={makeSnapshot()}
+        requestedArtifactId={ARTIFACT_ID}
+      />
+    </div>,
+  );
+
+  // 1. Anchored open passage from v1 is re-anchored onto v2's shifted text as a <mark>.
+  await expect
+    .poll(
+      () => document.querySelector('mark[data-artifact-comment-id="anchor-open-1"]')?.textContent,
+    )
+    .toBe("worker pool uses SQLite WAL");
+
+  // 2. Rewritten passage from v1 stays visible in the margin rail with "Passage changed in v2".
+  await expect.element(screen.getByText("Passage changed in v2")).toBeVisible();
+  await expect
+    .element(screen.getByText("Can we replace polling with push notifications?"))
+    .toBeVisible();
+
+  // 3. Resolved thread is hidden by default until "Show resolved (1)" is toggled, and can be reopened.
+  await expect.element(screen.getByText("Title looks crisp.")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: /Show resolved \(1\)/i }));
+  await expect.element(screen.getByText("Title looks crisp.")).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: /^Reopen$/i }));
+  expect(mockResolveComment).toHaveBeenCalledWith({
+    projectId: PROJECT_ID,
+    anchorId: "anchor-resolved-3",
+    resolved: false,
+  });
+
+  // 4. Clicking the highlighted <mark> focuses its margin thread card and shows reply composer.
+  const markEl = document.querySelector<HTMLElement>(
+    'mark[data-artifact-comment-id="anchor-open-1"]',
+  )!;
+  markEl.click();
+
+  const replyTextarea = screen.getByLabelText("Reply to comment thread");
+  await expect.element(replyTextarea).toBeVisible();
+  await userEvent.fill(replyTextarea, "Confirmed, thanks @coordinator!");
+  const activeCard = page.elementLocator(
+    document.querySelector('[data-artifact-comment-card="anchor-open-1"]')!,
+  );
+  await userEvent.click(activeCard.getByRole("button", { name: /^Reply$/i }));
+  expect(mockReplyComment).toHaveBeenCalledWith({
+    projectId: PROJECT_ID,
+    anchorId: "anchor-open-1",
+    body: "Confirmed, thanks @coordinator!",
+  });
+
+  // 5. Selecting a passage in the rendered Markdown opens the floating Comment trigger and submits a new inline comment.
+  const targetParagraph = Array.from(document.querySelectorAll("p")).find((el) =>
+    el.textContent?.includes("Event-driven push notifications replace polling."),
+  );
+  expect(targetParagraph).toBeDefined();
+  const textNode = targetParagraph!.firstChild as Text;
+  const targetPhrase = "push notifications";
+  const phraseStart = (textNode.nodeValue ?? "").indexOf(targetPhrase);
+  expect(phraseStart).toBeGreaterThanOrEqual(0);
+
+  const range = document.createRange();
+  range.setStart(textNode, phraseStart);
+  range.setEnd(textNode, phraseStart + targetPhrase.length);
+  const selection = window.getSelection();
+  selection?.removeAllRanges();
+  selection?.addRange(range);
+  targetParagraph!.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+  const floatingTrigger = screen.getByRole("button", {
+    name: /Add inline comment on selection/i,
+  });
+  await expect.element(floatingTrigger).toBeVisible();
+  await userEvent.click(floatingTrigger);
+
+  const draftTextarea = screen.getByLabelText("Inline comment text");
+  await expect.element(draftTextarea).toBeVisible();
+  await userEvent.click(screen.getByRole("button", { name: /@coordinator/i }).first());
+  await userEvent.type(draftTextarea, "Please add retry backoff notes here.");
+  await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));
+
+  expect(mockCreateComment).toHaveBeenCalledWith(
+    expect.objectContaining({
+      projectId: PROJECT_ID,
+      artifactId: ARTIFACT_ID,
+      artifactVersion: 2,
+      quote: "push notifications",
+      body: "@coordinator Please add retry backoff notes here.",
+    }),
+  );
+  await expect
+    .element(screen.getByText("@coordinator Please add retry backoff notes here."))
+    .toBeVisible();
+});

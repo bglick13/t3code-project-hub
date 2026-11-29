@@ -215,11 +215,13 @@ const exportCommand = Command.make("export", {
             requestedTargetSchemaVersion !== 8 &&
             requestedTargetSchemaVersion !== 9 &&
             requestedTargetSchemaVersion !== 10 &&
-            requestedTargetSchemaVersion !== 11
+            requestedTargetSchemaVersion !== 11 &&
+            requestedTargetSchemaVersion !== 12
           ) {
-            return yield* failCliUserError("--target-schema-version must be 8, 9, 10, or 11.");
+            return yield* failCliUserError("--target-schema-version must be 8, 9, 10, 11, or 12.");
           }
-          const targetSchemaVersion: 8 | 9 | 10 | 11 | undefined = requestedTargetSchemaVersion;
+          const targetSchemaVersion: 8 | 9 | 10 | 11 | 12 | undefined =
+            requestedTargetSchemaVersion;
 
           const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(
             flags.baseDir,

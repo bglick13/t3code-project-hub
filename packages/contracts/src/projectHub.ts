@@ -772,6 +772,31 @@ export const ProjectBoardPost = Schema.Struct({
 });
 export type ProjectBoardPost = typeof ProjectBoardPost.Type;
 
+export const ProjectArtifactCommentAnchor = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  artifactVersion: PositiveInt,
+  rootPostId: TrimmedNonEmptyString,
+  quote: TrimmedNonEmptyString,
+  prefixContext: Schema.String,
+  suffixContext: Schema.String,
+  startOffset: NonNegativeInt,
+  endOffset: PositiveInt,
+  resolvedAt: Schema.NullOr(IsoDateTime),
+  resolvedBy: Schema.NullOr(Schema.String),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+});
+export type ProjectArtifactCommentAnchor = typeof ProjectArtifactCommentAnchor.Type;
+
+export const ProjectArtifactCommentThread = Schema.Struct({
+  anchor: ProjectArtifactCommentAnchor,
+  rootPost: ProjectBoardPost,
+  replies: Schema.Array(ProjectBoardPost),
+});
+export type ProjectArtifactCommentThread = typeof ProjectArtifactCommentThread.Type;
+
 export const ProjectBoardPeerStatus = Schema.Literals(["active", "idle", "remote"]);
 export type ProjectBoardPeerStatus = typeof ProjectBoardPeerStatus.Type;
 
@@ -1243,6 +1268,49 @@ export const ProjectHubArtifactHistoryResult = Schema.Struct({
   versions: Schema.Array(ProjectArtifactVersion),
 });
 export type ProjectHubArtifactHistoryResult = typeof ProjectHubArtifactHistoryResult.Type;
+
+export const ProjectHubArtifactListCommentsInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  includeResolved: Schema.optional(Schema.Boolean),
+});
+export type ProjectHubArtifactListCommentsInput = typeof ProjectHubArtifactListCommentsInput.Type;
+
+export const ProjectHubArtifactListCommentsResult = Schema.Struct({
+  comments: Schema.Array(ProjectArtifactCommentThread),
+});
+export type ProjectHubArtifactListCommentsResult = typeof ProjectHubArtifactListCommentsResult.Type;
+
+export const ProjectHubArtifactCreateCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  artifactId: TrimmedNonEmptyString,
+  artifactVersion: PositiveInt,
+  quote: TrimmedNonEmptyString,
+  prefixContext: Schema.optional(Schema.String),
+  suffixContext: Schema.optional(Schema.String),
+  startOffset: NonNegativeInt,
+  endOffset: PositiveInt,
+  body: TrimmedNonEmptyString,
+  channelName: Schema.optional(TrimmedNonEmptyString),
+  mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubArtifactCreateCommentInput = typeof ProjectHubArtifactCreateCommentInput.Type;
+
+export const ProjectHubArtifactReplyCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  anchorId: TrimmedNonEmptyString,
+  body: TrimmedNonEmptyString,
+  mentions: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+});
+export type ProjectHubArtifactReplyCommentInput = typeof ProjectHubArtifactReplyCommentInput.Type;
+
+export const ProjectHubArtifactResolveCommentInput = Schema.Struct({
+  projectId: ProjectId,
+  anchorId: TrimmedNonEmptyString,
+  resolved: Schema.Boolean,
+});
+export type ProjectHubArtifactResolveCommentInput =
+  typeof ProjectHubArtifactResolveCommentInput.Type;
 
 export const ProjectHubBoardCreateChannelInput = Schema.Struct({
   projectId: ProjectId,

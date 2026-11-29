@@ -1,8 +1,13 @@
 import {
+  type ProjectArtifactCommentAnchor,
+  type ProjectArtifactCommentThread,
   type ProjectArtifactContent,
   type ProjectArtifactKind,
   type ProjectArtifactMeta,
   type ProjectArtifactVersion,
+  type ProjectBoardAuthorKind,
+  type ProjectBoardPost,
+  type ProjectBoardPostKind,
   type ProjectId,
   type RunId,
   type ThreadId,
@@ -84,6 +89,95 @@ interface ArtifactVersionRow {
   readonly created_by_run_id: string | null;
   readonly created_at: string;
 }
+
+interface ArtifactCommentAnchorRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly artifact_id: string;
+  readonly artifact_version: number;
+  readonly root_post_id: string;
+  readonly quote: string;
+  readonly prefix_context: string;
+  readonly suffix_context: string;
+  readonly start_offset: number;
+  readonly end_offset: number;
+  readonly resolved_at: string | null;
+  readonly resolved_by: string | null;
+  readonly created_at: string;
+  readonly updated_at: string;
+}
+
+interface ArtifactCommentReplyPostRow {
+  readonly anchor_id: string;
+  readonly id: string;
+  readonly project_id: string;
+  readonly channel_id: string;
+  readonly task_id: string | null;
+  readonly author_kind: ProjectBoardAuthorKind;
+  readonly author_thread_id: string | null;
+  readonly author_label: string;
+  readonly kind: ProjectBoardPostKind;
+  readonly body: string;
+  readonly artifact_ids_json: string;
+  readonly mentions_json: string;
+  readonly created_at: string;
+}
+
+interface BoardPostRow {
+  readonly id: string;
+  readonly project_id: string;
+  readonly channel_id: string;
+  readonly task_id: string | null;
+  readonly author_kind: ProjectBoardAuthorKind;
+  readonly author_thread_id: string | null;
+  readonly author_label: string;
+  readonly kind: ProjectBoardPostKind;
+  readonly body: string;
+  readonly artifact_ids_json: string;
+  readonly mentions_json: string;
+  readonly created_at: string;
+}
+
+export interface ArtifactCommentRoutingContext {
+  readonly anchor: ProjectArtifactCommentAnchor;
+  readonly artifact: ProjectArtifactMeta;
+  readonly versionAuthorThreadId: ThreadId | null;
+  readonly isReply: boolean;
+}
+
+const decodeArtifactCommentAnchor = (
+  row: ArtifactCommentAnchorRow,
+): ProjectArtifactCommentAnchor => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  artifactId: row.artifact_id,
+  artifactVersion: Number(row.artifact_version),
+  rootPostId: row.root_post_id,
+  quote: row.quote,
+  prefixContext: row.prefix_context,
+  suffixContext: row.suffix_context,
+  startOffset: Number(row.start_offset),
+  endOffset: Number(row.end_offset),
+  resolvedAt: row.resolved_at,
+  resolvedBy: row.resolved_by,
+  createdAt: row.created_at,
+  updatedAt: row.updated_at,
+});
+
+const decodeBoardPost = (row: BoardPostRow): ProjectBoardPost => ({
+  id: row.id,
+  projectId: row.project_id as ProjectId,
+  channelId: row.channel_id,
+  taskId: row.task_id,
+  authorKind: row.author_kind,
+  authorThreadId: row.author_thread_id as ThreadId | null,
+  authorLabel: row.author_label,
+  kind: row.kind,
+  body: row.body,
+  artifactIds: decodeJson<ReadonlyArray<string>>(row.artifact_ids_json),
+  mentions: decodeJson<ReadonlyArray<string>>(row.mentions_json),
+  createdAt: row.created_at,
+});
 
 const decodeArtifact = (row: ArtifactRow): ProjectArtifactMeta => ({
   id: row.id,
@@ -183,6 +277,60 @@ export class ProjectArtifactService extends Context.Service<
       artifactId: string,
     ) => Effect.Effect<
       ReadonlyArray<ProjectArtifactVersion>,
+      ProjectHubNotFoundError | ProjectHubStorageError
+    >;
+    readonly resolveArtifactAndVersion: (
+      projectId: ProjectId,
+      artifactIdOrSlug: string,
+      version?: number | undefined,
+    ) => Effect.Effect<
+      { readonly artifact: ProjectArtifactMeta; readonly version: ProjectArtifactVersion },
+      ProjectHubNotFoundError | ProjectHubStorageError
+    >;
+    readonly listComments: (
+      projectId: ProjectId,
+      artifactIdOrSlug: string,
+      options?: { readonly includeResolved?: boolean | undefined },
+    ) => Effect.Effect<
+      ReadonlyArray<ProjectArtifactCommentThread>,
+      ProjectHubNotFoundError | ProjectHubStorageError
+    >;
+    readonly getCommentThread: (
+      projectId: ProjectId,
+      anchorId: string,
+    ) => Effect.Effect<
+      ProjectArtifactCommentThread,
+      ProjectHubNotFoundError | ProjectHubStorageError
+    >;
+    readonly getCommentRoutingContextByPostId: (
+      projectId: ProjectId,
+      postId: string,
+    ) => Effect.Effect<ArtifactCommentRoutingContext | null, ProjectHubStorageError>;
+    readonly insertCommentAnchorInTx: (input: {
+      readonly projectId: ProjectId;
+      readonly artifactId: string;
+      readonly artifactVersion: number;
+      readonly rootPostId: string;
+      readonly quote: string;
+      readonly prefixContext: string;
+      readonly suffixContext: string;
+      readonly startOffset: number;
+      readonly endOffset: number;
+      readonly createdAt: string;
+    }) => Effect.Effect<ProjectArtifactCommentAnchor, ProjectHubStorageError>;
+    readonly insertCommentReplyInTx: (input: {
+      readonly projectId: ProjectId;
+      readonly anchorId: string;
+      readonly postId: string;
+      readonly createdAt: string;
+    }) => Effect.Effect<void, ProjectHubStorageError>;
+    readonly resolveComment: (input: {
+      readonly projectId: ProjectId;
+      readonly anchorId: string;
+      readonly resolved: boolean;
+      readonly resolvedBy?: string | null | undefined;
+    }) => Effect.Effect<
+      ProjectArtifactCommentThread,
       ProjectHubNotFoundError | ProjectHubStorageError
     >;
   }
@@ -625,6 +773,372 @@ const make = Effect.gen(function* () {
     return versionRows.map(decodeVersion);
   });
 
+  const resolveArtifactAndVersion: ProjectArtifactService["Service"]["resolveArtifactAndVersion"] =
+    Effect.fn("ProjectArtifactService.resolveArtifactAndVersion")(
+      function* (projectId, artifactIdOrSlug, requestedVersion) {
+        const artifactRows = yield* db.sql<ArtifactRow>`
+        SELECT * FROM hub_artifacts
+        WHERE project_id = ${projectId} AND (id = ${artifactIdOrSlug} OR slug = ${artifactIdOrSlug})
+        LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "artifact.resolve.meta", cause }),
+          ),
+        );
+        const artifactRow = artifactRows[0];
+        if (artifactRow === undefined) {
+          return yield* new ProjectHubNotFoundError({
+            entity: "ProjectArtifact",
+            id: artifactIdOrSlug,
+          });
+        }
+        const targetVersion = requestedVersion ?? Number(artifactRow.current_version);
+        const versionRows = yield* db.sql<ArtifactVersionRow>`
+        SELECT * FROM hub_artifact_versions
+        WHERE artifact_id = ${artifactRow.id} AND version = ${targetVersion}
+        LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "artifact.resolve.version", cause }),
+          ),
+        );
+        const versionRow = versionRows[0];
+        if (versionRow === undefined) {
+          return yield* new ProjectHubNotFoundError({
+            entity: "ProjectArtifactVersion",
+            id: `${artifactRow.slug}@v${targetVersion}`,
+          });
+        }
+        return {
+          artifact: decodeArtifact(artifactRow),
+          version: decodeVersion(versionRow),
+        };
+      },
+    );
+
+  const hydrateCommentThreads = Effect.fn("ProjectArtifactService.hydrateCommentThreads")(
+    function* (projectId: ProjectId, anchorRows: ReadonlyArray<ArtifactCommentAnchorRow>) {
+      if (anchorRows.length === 0) {
+        return [] as ReadonlyArray<ProjectArtifactCommentThread>;
+      }
+      const anchorIds = anchorRows.map((row) => row.id);
+      const rootPostIds = anchorRows.map((row) => row.root_post_id);
+
+      const rootPlaceholders = rootPostIds.map(() => "?").join(", ");
+      const rootPostRows = yield* db.sql
+        .unsafe<BoardPostRow>(
+          `SELECT * FROM hub_posts WHERE project_id = ? AND id IN (${rootPlaceholders})`,
+          [projectId, ...rootPostIds],
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.comments.rootPosts", cause }),
+          ),
+        );
+      const rootPostById = new Map<string, ProjectBoardPost>(
+        rootPostRows.map((row) => [row.id, decodeBoardPost(row)]),
+      );
+
+      const anchorPlaceholders = anchorIds.map(() => "?").join(", ");
+      const replyRows = yield* db.sql
+        .unsafe<ArtifactCommentReplyPostRow>(
+          `SELECT r.anchor_id, p.id, p.project_id, p.channel_id, p.task_id,
+                  p.author_kind, p.author_thread_id, p.author_label, p.kind,
+                  p.body, p.artifact_ids_json, p.mentions_json, p.created_at
+           FROM hub_artifact_comment_replies r
+           INNER JOIN hub_posts p ON p.id = r.post_id
+           WHERE r.project_id = ? AND r.anchor_id IN (${anchorPlaceholders})
+           ORDER BY r.created_at ASC, r.id ASC`,
+          [projectId, ...anchorIds],
+        )
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.comments.replies", cause }),
+          ),
+        );
+
+      const repliesByAnchor = new Map<string, Array<ProjectBoardPost>>();
+      for (const row of replyRows) {
+        const list = repliesByAnchor.get(row.anchor_id);
+        const post = decodeBoardPost(row);
+        if (list === undefined) {
+          repliesByAnchor.set(row.anchor_id, [post]);
+        } else {
+          list.push(post);
+        }
+      }
+
+      const threads: Array<ProjectArtifactCommentThread> = [];
+      for (const row of anchorRows) {
+        const rootPost = rootPostById.get(row.root_post_id);
+        if (rootPost === undefined) continue;
+        threads.push({
+          anchor: decodeArtifactCommentAnchor(row),
+          rootPost,
+          replies: repliesByAnchor.get(row.id) ?? [],
+        });
+      }
+      return threads;
+    },
+  );
+
+  const listComments: ProjectArtifactService["Service"]["listComments"] = Effect.fn(
+    "ProjectArtifactService.listComments",
+  )(function* (projectId, artifactIdOrSlug, options) {
+    const artifactRows = yield* db.sql<ArtifactRow>`
+      SELECT * FROM hub_artifacts
+      WHERE project_id = ${projectId} AND (id = ${artifactIdOrSlug} OR slug = ${artifactIdOrSlug})
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "artifact.comments.lookup", cause }),
+      ),
+    );
+    const artifactRow = artifactRows[0];
+    if (artifactRow === undefined) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectArtifact",
+        id: artifactIdOrSlug,
+      });
+    }
+    const includeResolved = options?.includeResolved === true;
+    const anchorRows = includeResolved
+      ? yield* db.sql<ArtifactCommentAnchorRow>`
+          SELECT * FROM hub_artifact_comment_anchors
+          WHERE project_id = ${projectId} AND artifact_id = ${artifactRow.id}
+          ORDER BY created_at ASC, id ASC
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "artifact.comments.list", cause }),
+          ),
+        )
+      : yield* db.sql<ArtifactCommentAnchorRow>`
+          SELECT * FROM hub_artifact_comment_anchors
+          WHERE project_id = ${projectId}
+            AND artifact_id = ${artifactRow.id}
+            AND resolved_at IS NULL
+          ORDER BY created_at ASC, id ASC
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "artifact.comments.list", cause }),
+          ),
+        );
+    return yield* hydrateCommentThreads(projectId, anchorRows);
+  });
+
+  const getCommentThread: ProjectArtifactService["Service"]["getCommentThread"] = Effect.fn(
+    "ProjectArtifactService.getCommentThread",
+  )(function* (projectId, anchorId) {
+    const rows = yield* db.sql<ArtifactCommentAnchorRow>`
+      SELECT * FROM hub_artifact_comment_anchors
+      WHERE project_id = ${projectId} AND id = ${anchorId}
+      LIMIT 1
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "artifact.comment.get", cause }),
+      ),
+    );
+    const row = rows[0];
+    if (row === undefined) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectArtifactCommentAnchor",
+        id: anchorId,
+      });
+    }
+    const threads = yield* hydrateCommentThreads(projectId, [row]);
+    const thread = threads[0];
+    if (thread === undefined) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectArtifactCommentAnchor",
+        id: anchorId,
+      });
+    }
+    return thread;
+  });
+
+  const getCommentRoutingContextByPostId: ProjectArtifactService["Service"]["getCommentRoutingContextByPostId"] =
+    Effect.fn("ProjectArtifactService.getCommentRoutingContextByPostId")(
+      function* (projectId, postId) {
+        const rootRows = yield* db.sql<ArtifactCommentAnchorRow>`
+        SELECT * FROM hub_artifact_comment_anchors
+        WHERE project_id = ${projectId} AND root_post_id = ${postId}
+        LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.comment.routing.root", cause }),
+          ),
+        );
+        let anchorRow = rootRows[0];
+        let isReply = false;
+        if (anchorRow === undefined) {
+          const replyAnchorRows = yield* db.sql<ArtifactCommentAnchorRow>`
+          SELECT a.*
+          FROM hub_artifact_comment_replies r
+          INNER JOIN hub_artifact_comment_anchors a ON a.id = r.anchor_id
+          WHERE r.project_id = ${projectId} AND r.post_id = ${postId}
+          LIMIT 1
+        `.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({ operation: "artifact.comment.routing.reply", cause }),
+            ),
+          );
+          anchorRow = replyAnchorRows[0];
+          isReply = anchorRow !== undefined;
+        }
+        if (anchorRow === undefined) {
+          return null;
+        }
+        const artifactRows = yield* db.sql<ArtifactRow>`
+        SELECT * FROM hub_artifacts
+        WHERE project_id = ${projectId} AND id = ${anchorRow.artifact_id}
+        LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.comment.routing.artifact", cause }),
+          ),
+        );
+        const artifactRow = artifactRows[0];
+        if (artifactRow === undefined) {
+          return null;
+        }
+        const versionRows = yield* db.sql<{ readonly created_by_thread_id: string | null }>`
+        SELECT created_by_thread_id
+        FROM hub_artifact_versions
+        WHERE artifact_id = ${anchorRow.artifact_id} AND version = ${anchorRow.artifact_version}
+        LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.comment.routing.version", cause }),
+          ),
+        );
+        return {
+          anchor: decodeArtifactCommentAnchor(anchorRow),
+          artifact: decodeArtifact(artifactRow),
+          versionAuthorThreadId: (versionRows[0]?.created_by_thread_id ?? null) as ThreadId | null,
+          isReply,
+        };
+      },
+    );
+
+  const insertCommentAnchorInTx: ProjectArtifactService["Service"]["insertCommentAnchorInTx"] =
+    Effect.fn("ProjectArtifactService.insertCommentAnchorInTx")(function* (input) {
+      const id = yield* nextUuid();
+      yield* db.sql`
+        INSERT INTO hub_artifact_comment_anchors (
+          id,
+          project_id,
+          artifact_id,
+          artifact_version,
+          root_post_id,
+          quote,
+          prefix_context,
+          suffix_context,
+          start_offset,
+          end_offset,
+          resolved_at,
+          resolved_by,
+          created_at,
+          updated_at
+        ) VALUES (
+          ${id},
+          ${input.projectId},
+          ${input.artifactId},
+          ${input.artifactVersion},
+          ${input.rootPostId},
+          ${input.quote},
+          ${input.prefixContext},
+          ${input.suffixContext},
+          ${input.startOffset},
+          ${input.endOffset},
+          ${null},
+          ${null},
+          ${input.createdAt},
+          ${input.createdAt}
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "artifact.comment.insert", cause }),
+        ),
+      );
+      return {
+        id,
+        projectId: input.projectId,
+        artifactId: input.artifactId,
+        artifactVersion: input.artifactVersion,
+        rootPostId: input.rootPostId,
+        quote: input.quote,
+        prefixContext: input.prefixContext,
+        suffixContext: input.suffixContext,
+        startOffset: input.startOffset,
+        endOffset: input.endOffset,
+        resolvedAt: null,
+        resolvedBy: null,
+        createdAt: input.createdAt,
+        updatedAt: input.createdAt,
+      };
+    });
+
+  const insertCommentReplyInTx: ProjectArtifactService["Service"]["insertCommentReplyInTx"] =
+    Effect.fn("ProjectArtifactService.insertCommentReplyInTx")(function* (input) {
+      const id = yield* nextUuid();
+      yield* db.sql`
+        INSERT INTO hub_artifact_comment_replies (
+          id,
+          project_id,
+          anchor_id,
+          post_id,
+          created_at
+        ) VALUES (
+          ${id},
+          ${input.projectId},
+          ${input.anchorId},
+          ${input.postId},
+          ${input.createdAt}
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "artifact.comment.insertReply", cause }),
+        ),
+      );
+      yield* db.sql`
+        UPDATE hub_artifact_comment_anchors
+        SET updated_at = ${input.createdAt}
+        WHERE project_id = ${input.projectId} AND id = ${input.anchorId}
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "artifact.comment.touchAnchor", cause }),
+        ),
+      );
+    });
+
+  const resolveComment: ProjectArtifactService["Service"]["resolveComment"] = Effect.fn(
+    "ProjectArtifactService.resolveComment",
+  )(function* (input) {
+    const now = yield* nowIso;
+    const resolvedAt = input.resolved ? now : null;
+    const resolvedBy = input.resolved ? (input.resolvedBy ?? "You") : null;
+    yield* db.sql`
+      UPDATE hub_artifact_comment_anchors
+      SET resolved_at = ${resolvedAt}, resolved_by = ${resolvedBy}, updated_at = ${now}
+      WHERE project_id = ${input.projectId} AND id = ${input.anchorId}
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "artifact.comment.resolve", cause }),
+      ),
+    );
+    const updated = yield* getCommentThread(input.projectId, input.anchorId);
+    yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
+    return updated;
+  });
+
   return ProjectArtifactService.of({
     list,
     read,
@@ -633,6 +1147,13 @@ const make = Effect.gen(function* () {
     pin,
     archive,
     history,
+    resolveArtifactAndVersion,
+    listComments,
+    getCommentThread,
+    getCommentRoutingContextByPostId,
+    insertCommentAnchorInTx,
+    insertCommentReplyInTx,
+    resolveComment,
   });
 });
 
