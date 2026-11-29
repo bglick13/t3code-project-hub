@@ -30,6 +30,11 @@ import {
 
 const TIME_OF_DAY_PATTERN = /^([01]?\d|2[0-3]):([0-5]\d)$/;
 
+export const UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX = "[devops:upstream-sync-watchdog]";
+
+export const isUpstreamSyncWatchdogTimer = (timer: Pick<ProjectHubTimer, "promptHint">): boolean =>
+  timer.promptHint.trim().startsWith(UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX);
+
 interface TimerRow {
   readonly id: string;
   readonly project_id: string;
@@ -371,7 +376,7 @@ const make = Effect.gen(function* () {
 
       if (timer.kind === "dream") {
         yield* configService.notifyChange({ projectId: timer.projectId, area: "dreams" });
-      } else {
+      } else if (!isUpstreamSyncWatchdogTimer(timer)) {
         yield* inboxService.enqueue({
           projectId: timer.projectId,
           kind: "timer_fired",

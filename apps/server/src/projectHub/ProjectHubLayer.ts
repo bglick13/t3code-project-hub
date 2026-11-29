@@ -1,5 +1,6 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as Layer from "effect/Layer";
+import type { WorkflowEngine } from "effect/workflow";
 
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -9,6 +10,7 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
@@ -59,6 +61,10 @@ const makeServicesLayer = <
   RR = never,
   ME = never,
   MR = never,
+  UE = never,
+  UR = never,
+  WE = never,
+  WR = never,
 >(
   bridgeLayer: Layer.Layer<
     | ProjectHubDb.ProjectHubDb
@@ -79,6 +85,8 @@ const makeServicesLayer = <
     RR
   >,
   dreamExecutorLayer: Layer.Layer<ProjectDreamService.ProjectDreamExecutor, ME, MR>,
+  upstreamSyncExecutorLayer: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor, UE, UR>,
+  devOpsWorkflowRuntimeLayer: Layer.Layer<WorkflowEngine.WorkflowEngine, WE, WR>,
 ) => {
   const core = Layer.mergeAll(
     ProjectCircuitBreakerService.layer,
@@ -87,9 +95,16 @@ const makeServicesLayer = <
     ProjectHubTransferService.layer,
   ).pipe(Layer.provideMerge(bridgeLayer));
 
+  const devOpsWorkflows = devOpsWorkflowRuntimeLayer.pipe(Layer.provideMerge(core));
+  const devOpsLoops = ProjectHubDevOpsLoops.layer.pipe(
+    Layer.provide(upstreamSyncExecutorLayer),
+    Layer.provideMerge(devOpsWorkflows),
+    Layer.provide(NodeCrypto.layer),
+  );
+
   const dream = ProjectDreamService.layer.pipe(
     Layer.provide(dreamExecutorLayer),
-    Layer.provideMerge(core),
+    Layer.provideMerge(devOpsLoops),
   );
   const contextAndRotation = Layer.mergeAll(
     ProjectContextBuilder.layer,
@@ -115,6 +130,8 @@ export const layer = makeServicesLayer(
   ProjectHubRuntime.layerDefaultCoordinatorDispatcher,
   ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
   ProjectDreamService.layerDefaultDreamExecutor,
+  ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
+  ProjectHubDevOpsLoops.layerPersistentWorkflowRuntime(),
 );
 
 export const layerTest = (
@@ -122,6 +139,7 @@ export const layerTest = (
   dispatcherLayer?: Layer.Layer<ProjectHubRuntime.ProjectHubCoordinatorDispatcher>,
   rotationPortLayer?: Layer.Layer<ProjectCoordinatorRotationService.CoordinatorSessionRotationPort>,
   dreamExecutorLayer?: Layer.Layer<ProjectDreamService.ProjectDreamExecutor>,
+  upstreamSyncExecutorLayer?: Layer.Layer<ProjectHubDevOpsLoops.UpstreamSyncDryRunExecutor>,
 ) =>
   makeServicesLayer(
     makeBridgeCoreLayer(makeFeedersLayer(ProjectHubDb.layerMemory(rootDir))),
@@ -129,4 +147,6 @@ export const layerTest = (
     rotationPortLayer ??
       ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
     dreamExecutorLayer ?? ProjectDreamService.layerDefaultDreamExecutor,
+    upstreamSyncExecutorLayer ?? ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
+    ProjectHubDevOpsLoops.layerMemoryWorkflowRuntime,
   );

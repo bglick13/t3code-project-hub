@@ -63,6 +63,7 @@ import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
@@ -1189,6 +1190,7 @@ const make = Effect.gen(function* () {
   const circuitBreakerOpt = yield* Effect.serviceOption(
     ProjectCircuitBreakerService.ProjectCircuitBreakerService,
   );
+  const devOpsLoopsOpt = yield* Effect.serviceOption(ProjectHubDevOpsLoops.ProjectHubDevOpsLoops);
   const serverEnvironmentOpt = yield* Effect.serviceOption(ServerEnvironment.ServerEnvironment);
   const peerLinksOpt = yield* Effect.serviceOption(PeerLinks.PeerLinks);
   const peerMcpClientOpt = yield* Effect.serviceOption(PeerMcpClient.PeerMcpClient);
@@ -2011,6 +2013,18 @@ const make = Effect.gen(function* () {
     const fired = yield* timerService
       .fireDueTimers(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
+    if (Option.isSome(devOpsLoopsOpt)) {
+      const watchdogTimers = fired.filter((timer) =>
+        ProjectTimerService.isUpstreamSyncWatchdogTimer(timer),
+      );
+      if (watchdogTimers.length > 0) {
+        yield* Effect.forEach(
+          watchdogTimers,
+          (timer) => devOpsLoopsOpt.value.runWatchdogForTimer(timer, currentIso),
+          { discard: true },
+        );
+      }
+    }
     const scheduledDreams = yield* dreamService
       .processQueuedDreams(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
@@ -5207,15 +5221,42 @@ const make = Effect.gen(function* () {
         );
       }
 
-      // 4. Periodic Timer ticker (never blocks on dream execution), Lease expiry, Outbox flusher, Coordinator rotation & Idle Dream sweepers.
+      // 4. Event-driven DevOps Loops failure intake (opt-in + bounded concurrency in ProjectHubDevOpsLoops).
+      if (Option.isSome(devOpsLoopsOpt)) {
+        const devOpsLoops = devOpsLoopsOpt.value;
+        const devOpsFailuresStream = yield* eventFeeders.subscribeDevOpsFailures;
+        yield* forkParked(
+          devOpsFailuresStream.pipe(
+            Stream.mapEffect(
+              (signal) => devOpsLoops.ingestFailureSignal(signal).pipe(Effect.ignore),
+              { concurrency: 4 },
+            ),
+            Stream.runDrain,
+            Effect.ignoreCause,
+          ),
+        );
+      }
+
+      // 5. Periodic Timer ticker (never blocks on dream/watchdog execution), Lease expiry, Outbox flusher, Coordinator rotation & Idle Dream sweepers.
       yield* forkParked(
         timerService.fireDueTimers().pipe(
           Effect.flatMap((fired) =>
-            Effect.forEach(
-              new Set(fired.filter((t) => t.kind === "dream").map((t) => t.projectId)),
-              (projectId) => scheduleDreamDrain(projectId),
-              { discard: true },
-            ),
+            Effect.gen(function* () {
+              yield* Effect.forEach(
+                new Set(fired.filter((t) => t.kind === "dream").map((t) => t.projectId)),
+                (projectId) => scheduleDreamDrain(projectId),
+                { discard: true },
+              );
+              if (Option.isSome(devOpsLoopsOpt)) {
+                const devOpsLoops = devOpsLoopsOpt.value;
+                const watchdogTimers = fired.filter((timer) =>
+                  ProjectTimerService.isUpstreamSyncWatchdogTimer(timer),
+                );
+                for (const timer of watchdogTimers) {
+                  yield* forkParked(devOpsLoops.runWatchdogForTimer(timer).pipe(Effect.asVoid));
+                }
+              }
+            }),
           ),
           Effect.ignore,
           Effect.repeat(Schedule.spaced(TIMER_POLL_INTERVAL)),

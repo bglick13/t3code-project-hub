@@ -85,6 +85,7 @@ import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotation
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
+import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import {
   ProjectHubConflictError,
   ProjectHubCrossProjectDeniedError,
@@ -297,6 +298,7 @@ export class ProjectHubService extends Context.Service<
       options?: ProjectHubTransferService.ProjectHubImportOptions,
     ) => Effect.Effect<ProjectHubTransferService.ProjectHubImportSummary, ProjectHubDomainError>;
     readonly dreams: ProjectDreamService.ProjectDreamService["Service"];
+    readonly devOpsLoops: ProjectHubDevOpsLoops.ProjectHubDevOpsLoops["Service"] | null;
     readonly writeMemoryAsUser: (input: {
       readonly projectId: ProjectId;
       readonly relPath: string;
@@ -549,6 +551,7 @@ const make = Effect.gen(function* () {
   const circuitBreakerOpt = yield* Effect.serviceOption(
     ProjectCircuitBreakerService.ProjectCircuitBreakerService,
   );
+  const devOpsLoopsOpt = yield* Effect.serviceOption(ProjectHubDevOpsLoops.ProjectHubDevOpsLoops);
   const threadLaunchOpt = yield* Effect.serviceOption(ThreadLaunchService.ThreadLaunchService);
   const threadManagementOpt = yield* Effect.serviceOption(
     ThreadManagementService.ThreadManagementService,
@@ -2513,6 +2516,7 @@ const make = Effect.gen(function* () {
     exportBundle: transfer.exportProjectHubBundle,
     importBundle: transfer.importProjectHubBundle,
     dreams,
+    devOpsLoops: Option.getOrNull(devOpsLoopsOpt),
     writeMemoryAsUser: Effect.fn("ProjectHubService.writeMemoryAsUser")(function* (input) {
       const { revisionId: _revisionId, ...file } = yield* memory.write({
         ...input,
@@ -2799,6 +2803,7 @@ export const layerDisabled = Layer.succeed(
     exportBundle: disabledFail,
     importBundle: disabledFail,
     dreams: {} as ProjectDreamService.ProjectDreamService["Service"],
+    devOpsLoops: null,
     writeMemoryAsUser: disabledFail,
     revertMemoryAsUser: disabledFail,
     readMemory: disabledFail,

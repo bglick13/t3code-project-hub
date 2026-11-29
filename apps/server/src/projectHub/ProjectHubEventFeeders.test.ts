@@ -1091,6 +1091,8 @@ it.effect(
       const launches = yield* Queue.unbounded<ThreadLaunchService.ThreadLaunchInput>();
       let callCount = 0;
       const hostileFeedersLayer = Layer.succeed(ProjectHubEventFeeders.ProjectHubEventFeeders, {
+        devOpsFailures: Stream.empty,
+        subscribeDevOpsFailures: Effect.succeed(Stream.empty),
         isEnabledFast: () => {
           callCount += 1;
           if (callCount === 3) throw new Error("sync defect in isEnabledFast");

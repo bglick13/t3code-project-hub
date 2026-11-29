@@ -9,6 +9,7 @@ import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Path from "effect/Path";
 import type * as PlatformError from "effect/PlatformError";
+import * as Schema from "effect/Schema";
 import type { ChildProcessSpawner } from "effect/process";
 
 import { vitePlusCommand } from "../check-changed-command.ts";
@@ -28,6 +29,8 @@ import {
 
 export interface SyncUpstreamOptions {
   readonly dryRun: boolean;
+  readonly json?: boolean;
+  readonly repoRoot?: string;
   readonly push: boolean;
   readonly runChecks: boolean;
   readonly fetchUpstream: boolean;
@@ -54,8 +57,30 @@ export interface RehearsalOutcome {
   readonly behind: number;
   readonly ahead: number;
   readonly conflicts: ReadonlyArray<string>;
+  readonly branchHeadSha?: string;
+  readonly upstreamHeadSha?: string;
+  readonly conflictingCommit?: string;
+  readonly upstreamCommits?: ReadonlyArray<string>;
   readonly elapsedMs: number;
   readonly detail?: string;
+}
+
+export interface SyncUpstreamDryRunJsonReport {
+  readonly ok: boolean;
+  readonly branch: string;
+  readonly upstream: string;
+  readonly branchHeadSha: string | null;
+  readonly upstreamHeadSha: string | null;
+  readonly behind: number;
+  readonly ahead: number;
+  readonly conflicts: ReadonlyArray<string>;
+  readonly conflictingCommit: string | null;
+  readonly upstreamCommits: ReadonlyArray<string>;
+  readonly remoteSafetyOk: boolean;
+  readonly remoteSafetyWarnings: ReadonlyArray<string>;
+  readonly remoteSafetyErrors: ReadonlyArray<string>;
+  readonly elapsedMs: number;
+  readonly detail: string | null;
 }
 
 export interface LiveSyncPreflightReport {
@@ -82,6 +107,8 @@ type GitRunner = (
   ChildProcessSpawner.ChildProcessSpawner
 >;
 
+const encodeUnknownJson = Schema.encodeSync(Schema.fromJsonString(Schema.Unknown));
+
 const IN_PROGRESS_GIT_MARKERS = [
   "MERGE_HEAD",
   "REBASE_HEAD",
@@ -92,6 +119,7 @@ const IN_PROGRESS_GIT_MARKERS = [
 
 const DEFAULT_SYNC_OPTIONS: SyncUpstreamOptions = {
   dryRun: false,
+  json: false,
   push: false,
   runChecks: true,
   fetchUpstream: true,
@@ -114,6 +142,7 @@ export function formatSyncUpstreamHelp(): string {
     "                             unique temporary worktree next to the repo root, report",
     "                             behind/ahead/conflicts/time, and clean up without",
     "                             modifying local branches or refs.",
+    "  --json                     Emit machine-readable JSON summary (requires --dry-run).",
     "  --push                     Atomically push updated main and explicit-lease",
     "                             --force-with-lease branch to fork with --no-follow-tags",
     '                             (refuses if origin pushurl is not "DISABLED").',
@@ -146,6 +175,8 @@ function readFlagValue(
 
 export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArgsResult {
   let dryRun = DEFAULT_SYNC_OPTIONS.dryRun;
+  let json = DEFAULT_SYNC_OPTIONS.json ?? false;
+  let repoRoot: string | undefined;
   let push = DEFAULT_SYNC_OPTIONS.push;
   let runChecks = DEFAULT_SYNC_OPTIONS.runChecks;
   let fetchUpstream = DEFAULT_SYNC_OPTIONS.fetchUpstream;
@@ -163,6 +194,10 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
     }
     if (arg === "--dry-run") {
       dryRun = true;
+      continue;
+    }
+    if (arg === "--json") {
+      json = true;
       continue;
     }
     if (arg === "--push") {
@@ -190,7 +225,8 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
       arg === "--main-branch" ||
       arg === "--upstream-remote" ||
       arg === "--upstream-branch" ||
-      arg === "--fork-remote"
+      arg === "--fork-remote" ||
+      arg === "--repo-root"
     ) {
       const next = readFlagValue(argv, index, arg);
       if (!next.ok) return { kind: "error", message: next.message };
@@ -199,16 +235,23 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
       else if (arg === "--main-branch") mainBranch = next.value;
       else if (arg === "--upstream-remote") upstreamRemote = next.value;
       else if (arg === "--upstream-branch") upstreamBranch = next.value;
+      else if (arg === "--repo-root") repoRoot = next.value;
       else forkRemote = next.value;
       continue;
     }
     return { kind: "error", message: `Unknown argument: ${arg}` };
   }
 
+  if (json && !dryRun) {
+    return { kind: "error", message: "--json is only supported with --dry-run." };
+  }
+
   return {
     kind: "options",
     options: {
       dryRun,
+      json,
+      ...(repoRoot !== undefined ? { repoRoot } : {}),
       push,
       runChecks,
       fetchUpstream,
@@ -698,6 +741,44 @@ export const rehearseRebaseInTempWorktree = Effect.fn("projectHub.rehearseRebase
     }
 
     const counts = parseBehindAheadCounts(countResult.stdout) ?? { behind: 0, ahead: 0 };
+    const safeGit = (cwd: string, args: ReadonlyArray<string>) =>
+      git(cwd, args).pipe(
+        Effect.orElseSucceed((): CommandResult => ({ exitCode: 1, stdout: "", stderr: "" })),
+      );
+    const [branchShaRes, upstreamShaRes, upstreamLogRes] = yield* Effect.all(
+      [
+        safeGit(options.repoRoot, ["rev-parse", "--short=12", options.branch]),
+        safeGit(options.repoRoot, ["rev-parse", "--short=12", options.upstreamRef]),
+        safeGit(options.repoRoot, [
+          "log",
+          "--oneline",
+          "-n",
+          "20",
+          `${options.branch}..${options.upstreamRef}`,
+        ]),
+      ],
+      { concurrency: 3 },
+    );
+    const branchHeadSha =
+      branchShaRes.exitCode === 0 && branchShaRes.stdout.trim().length > 0
+        ? branchShaRes.stdout.trim()
+        : undefined;
+    const upstreamHeadSha =
+      upstreamShaRes.exitCode === 0 && upstreamShaRes.stdout.trim().length > 0
+        ? upstreamShaRes.stdout.trim()
+        : undefined;
+    const upstreamCommits =
+      upstreamLogRes.exitCode === 0
+        ? upstreamLogRes.stdout
+            .split(/\r?\n/u)
+            .map((line) => line.trim())
+            .filter(Boolean)
+        : [];
+    const metadataFields = {
+      ...(branchHeadSha !== undefined ? { branchHeadSha } : {}),
+      ...(upstreamHeadSha !== undefined ? { upstreamHeadSha } : {}),
+      ...(upstreamCommits.length > 0 ? { upstreamCommits } : {}),
+    };
     const parentDir = path.dirname(path.resolve(options.repoRoot));
     const safeSuffix = options.suffix
       ? `${options.suffix.replace(/[^A-Za-z0-9._-]+/gu, "-")}-`
@@ -793,6 +874,7 @@ export const rehearseRebaseInTempWorktree = Effect.fn("projectHub.rehearseRebase
                 behind: counts.behind,
                 ahead: counts.ahead,
                 conflicts: [],
+                ...metadataFields,
                 elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
               };
             } else {
@@ -805,6 +887,16 @@ export const rehearseRebaseInTempWorktree = Effect.fn("projectHub.rehearseRebase
                 .split(/\r?\n/u)
                 .map((line) => line.trim())
                 .filter(Boolean);
+              const conflictingCommitRes = yield* safeGit(worktreeDir, [
+                "log",
+                "-1",
+                "--oneline",
+                "REBASE_HEAD",
+              ]);
+              const conflictingCommit =
+                conflictingCommitRes.exitCode === 0 && conflictingCommitRes.stdout.trim().length > 0
+                  ? conflictingCommitRes.stdout.trim()
+                  : undefined;
               const abortResult = yield* git(worktreeDir, ["rebase", "--abort"]).pipe(
                 Effect.catch((cause) =>
                   Effect.succeed<CommandResult>({ exitCode: 1, stdout: "", stderr: String(cause) }),
@@ -821,6 +913,8 @@ export const rehearseRebaseInTempWorktree = Effect.fn("projectHub.rehearseRebase
                 behind: counts.behind,
                 ahead: counts.ahead,
                 conflicts,
+                ...metadataFields,
+                ...(conflictingCommit !== undefined ? { conflictingCommit } : {}),
                 elapsedMs: (yield* Clock.currentTimeMillis) - startedMs,
                 detail: detailParts.filter(Boolean).join(" | "),
               };
@@ -907,8 +1001,12 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
   const validatedForkPushUrl =
     remoteSafety.ok && remotes.forkPushUrls.length === 1 ? remotes.forkPushUrls[0] : undefined;
 
-  for (const warning of remoteSafety.warnings) {
-    yield* Console.warn(`WARN: ${warning}`);
+  const jsonMode = options.dryRun && options.json === true;
+
+  if (!jsonMode) {
+    for (const warning of remoteSafety.warnings) {
+      yield* Console.warn(`WARN: ${warning}`);
+    }
   }
 
   if (options.push && !remoteSafety.ok) {
@@ -918,17 +1016,41 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     return false;
   }
 
-  if (!remoteSafety.ok) {
+  if (!jsonMode && !remoteSafety.ok) {
     for (const error of remoteSafety.errors) {
       yield* Console.warn(`SAFETY WARNING: ${error}`);
     }
   }
 
   if (options.fetchUpstream) {
-    yield* Console.log(`> git fetch ${shellQuote(options.upstreamRemote)}`);
+    if (!jsonMode) {
+      yield* Console.log(`> git fetch ${shellQuote(options.upstreamRemote)}`);
+    }
     const fetchResult = yield* runGitCapture(repoRoot, ["fetch", options.upstreamRemote]);
     if (fetchResult.exitCode !== 0) {
-      yield* Console.error(fetchResult.stderr.trim() || "git fetch failed.");
+      const detail = fetchResult.stderr.trim() || "git fetch failed.";
+      if (jsonMode) {
+        const report: SyncUpstreamDryRunJsonReport = {
+          ok: false,
+          branch: options.branch,
+          upstream: upstreamDisplayRef,
+          branchHeadSha: null,
+          upstreamHeadSha: null,
+          behind: 0,
+          ahead: 0,
+          conflicts: [],
+          conflictingCommit: null,
+          upstreamCommits: [],
+          remoteSafetyOk: remoteSafety.ok,
+          remoteSafetyWarnings: remoteSafety.warnings,
+          remoteSafetyErrors: remoteSafety.errors,
+          elapsedMs: 0,
+          detail,
+        };
+        yield* Console.log(encodeUnknownJson(report));
+      } else {
+        yield* Console.error(detail);
+      }
       return false;
     }
   }
@@ -942,6 +1064,27 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
       branch: branchFullRef,
       upstreamRef: upstreamFullRef,
     });
+    if (jsonMode) {
+      const report: SyncUpstreamDryRunJsonReport = {
+        ok: rehearsal.ok,
+        branch: options.branch,
+        upstream: upstreamDisplayRef,
+        branchHeadSha: rehearsal.branchHeadSha ?? null,
+        upstreamHeadSha: rehearsal.upstreamHeadSha ?? null,
+        behind: rehearsal.behind,
+        ahead: rehearsal.ahead,
+        conflicts: rehearsal.conflicts,
+        conflictingCommit: rehearsal.conflictingCommit ?? null,
+        upstreamCommits: rehearsal.upstreamCommits ?? [],
+        remoteSafetyOk: remoteSafety.ok,
+        remoteSafetyWarnings: remoteSafety.warnings,
+        remoteSafetyErrors: remoteSafety.errors,
+        elapsedMs: rehearsal.elapsedMs,
+        detail: rehearsal.detail ?? null,
+      };
+      yield* Console.log(encodeUnknownJson(report));
+      return rehearsal.ok;
+    }
     const elapsedSeconds = (rehearsal.elapsedMs / 1000).toFixed(2);
     yield* Console.log("");
     yield* Console.log("sync-upstream dry-run summary");
@@ -1148,7 +1291,7 @@ const main = Effect.fn("projectHub.syncUpstream.main")(function* () {
     process.exitCode = 1;
     return;
   }
-  const ok = yield* runSyncUpstream(parsed.options);
+  const ok = yield* runSyncUpstream(parsed.options, parsed.options.repoRoot);
   if (!ok) {
     process.exitCode = 1;
   }

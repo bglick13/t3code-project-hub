@@ -13,8 +13,11 @@ import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as PubSub from "effect/PubSub";
 import type * as Schema from "effect/Schema";
+import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
+import * as Stream from "effect/Stream";
 
 import { type PullRequestWatchChange } from "../orchestration-v2/pullRequestWatch.ts";
 import { type WebhookRequest } from "../scheduledTasks/webhookTemplate.ts";
@@ -722,9 +725,335 @@ function isSnapshotMergeReady(snapshot: ThreadPullRequestSnapshot): boolean {
   );
 }
 
+export type DevOpsFailureSignalSource =
+  | "github_check_run"
+  | "github_workflow_run"
+  | "pr_checks"
+  | "training_job"
+  | "ci_webhook";
+
+export interface DevOpsFailureSignal {
+  readonly projectId: ProjectId;
+  readonly origin: "webhook" | "pr_watch";
+  readonly source: DevOpsFailureSignalSource;
+  readonly repository: string | null;
+  readonly branch: string | null;
+  readonly commitSha: string | null;
+  readonly prNumber: number | null;
+  readonly jobId: string | null;
+  readonly failureName: string;
+  readonly summary: string;
+  readonly url: string | null;
+  readonly occurredAt?: string | undefined;
+}
+
+const DEVOPS_FAILURE_PUBSUB_CAPACITY = 256;
+const GITHUB_FAILURE_CONCLUSIONS = new Set<string>([
+  "failure",
+  "timed_out",
+  "action_required",
+  "startup_failure",
+]);
+const GENERIC_FAILURE_STATUSES = new Set<string>([
+  "failed",
+  "failure",
+  "error",
+  "crashed",
+  "oom",
+  "timed_out",
+  "startup_failure",
+  "action_required",
+]);
+const TRAINING_JOB_HINT_PATTERN =
+  /\b(train|training|eval|evaluation|finetune|fine-tune|gpu|checkpoint|model[_-]?train)\b/i;
+
+function readObjectRecord(value: unknown): Record<string, unknown> | null {
+  return value !== null && typeof value === "object" && !Array.isArray(value)
+    ? (value as Record<string, unknown>)
+    : null;
+}
+
+function readCleanString(
+  record: Record<string, unknown> | null,
+  keys: ReadonlyArray<string>,
+  maxChars: number,
+): string | null {
+  if (record === null) return null;
+  for (const key of keys) {
+    const raw = record[key];
+    if (typeof raw === "string") {
+      const cleaned = raw.replaceAll(/\s+/g, " ").trim();
+      if (cleaned.length > 0) {
+        return truncate(scrubInlineSecrets(cleaned), maxChars);
+      }
+    } else if (typeof raw === "number" && Number.isFinite(raw)) {
+      return truncate(String(raw), maxChars);
+    }
+  }
+  return null;
+}
+
+function readSafeUrlFromRecords(
+  records: ReadonlyArray<Record<string, unknown> | null>,
+): string | null {
+  for (const record of records) {
+    if (record === null) continue;
+    for (const key of ["html_url", "details_url", "web_url", "target_url", "url"]) {
+      const raw = record[key];
+      if (typeof raw === "string") {
+        const safe = sanitizeSafeUrl(raw);
+        if (safe !== null) return safe;
+      }
+    }
+  }
+  return null;
+}
+
+function readCleanNumber(
+  record: Record<string, unknown> | null,
+  keys: ReadonlyArray<string>,
+): number | null {
+  if (record === null) return null;
+  for (const key of keys) {
+    const raw = record[key];
+    if (typeof raw === "number" && Number.isInteger(raw) && raw > 0) {
+      return raw;
+    }
+  }
+  return null;
+}
+
+function extractDevOpsFailureFromPullRequestWatch(
+  input: PullRequestWatchTransitionInput,
+): DevOpsFailureSignal | null {
+  const failingChecks: Array<{ readonly name: string; readonly url: string | null }> = [];
+  for (const change of input.changes) {
+    if (change.kind === "checks-failed") {
+      for (const check of change.failed) {
+        failingChecks.push({ name: check.name, url: sanitizeSafeUrl(check.url) });
+      }
+    } else if (change.kind === "checks-finished" && change.failing.length > 0) {
+      for (const check of change.failing) {
+        failingChecks.push({ name: check.name, url: sanitizeSafeUrl(check.url) });
+      }
+    }
+  }
+  if (failingChecks.length === 0) return null;
+
+  const uniqueNames = [
+    ...new Set(failingChecks.map((check) => truncate(scrubInlineSecrets(check.name.trim()), 80))),
+  ]
+    .filter((name) => name.length > 0)
+    .toSorted();
+  if (uniqueNames.length === 0) return null;
+
+  const primaryName = uniqueNames[0]!;
+  const failureName =
+    uniqueNames.length === 1
+      ? truncate(primaryName, MAX_LABEL_CHARS)
+      : truncate(`${primaryName} (+${uniqueNames.length - 1} checks)`, MAX_LABEL_CHARS);
+  const firstCheckUrl = failingChecks.find((check) => check.url !== null)?.url ?? null;
+  const listed = uniqueNames.slice(0, MAX_LISTED_CHECKS).join(", ");
+  const prTitle = truncate(scrubInlineSecrets(input.detail.title), MAX_TITLE_CHARS);
+
+  return {
+    projectId: input.projectId,
+    origin: "pr_watch",
+    source: "pr_checks",
+    repository: truncate(input.link.repository, MAX_LABEL_CHARS),
+    branch: truncate(input.detail.headBranch, MAX_LABEL_CHARS),
+    commitSha: input.nextWatch.headSha ?? input.detail.headSha ?? null,
+    prNumber: input.link.number,
+    jobId: null,
+    failureName,
+    summary: truncate(
+      `PR #${input.link.number} (${prTitle}) failing checks: ${listed}`,
+      MAX_ERROR_CHARS,
+    ),
+    url: firstCheckUrl ?? sanitizeSafeUrl(input.link.url),
+  };
+}
+
+export function extractDevOpsFailureFromWebhook(
+  input: WebhookDeliveryFeedInput,
+): DevOpsFailureSignal | null {
+  // Never auto-trigger remediation workflows from unauthenticated webhook deliveries.
+  if (!input.signatureVerified) return null;
+
+  const excludedHeaders = buildExcludedHeaderSet(
+    input.signatureHeaderName,
+    input.excludedHeaderNames,
+  );
+  const safeHeaders = sanitizeWebhookHeaders(input.request.headers, excludedHeaders);
+  const parsedBody = parseWebhookBody(input.request);
+  const body = readObjectRecord(parsedBody);
+  if (body === null) return null;
+
+  const eventType = deriveWebhookEventType(safeHeaders, parsedBody);
+  const eventHeader = safeHeaders["x-github-event"]?.toLowerCase() ?? "";
+  const repoObj = readObjectRecord(body.repository) ?? readObjectRecord(body.repo);
+  const repository =
+    readCleanString(repoObj, ["full_name", "name"], MAX_LABEL_CHARS) ??
+    readCleanString(body, ["repository", "repo", "project"], MAX_LABEL_CHARS);
+  const prObj = readObjectRecord(body.pull_request) ?? readObjectRecord(body.merge_request);
+  const prNumber = readCleanNumber(prObj, ["number", "iid"]) ?? readCleanNumber(body, ["number"]);
+  const action = readCleanString(body, ["action"], 32)?.toLowerCase() ?? null;
+
+  const checkRun = readObjectRecord(body.check_run);
+  if (checkRun !== null || eventHeader === "check_run") {
+    const target = checkRun ?? body;
+    if (action !== null && action !== "completed") return null;
+    const conclusion = readCleanString(target, ["conclusion"], 32)?.toLowerCase() ?? null;
+    if (conclusion === null || !GITHUB_FAILURE_CONCLUSIONS.has(conclusion)) return null;
+    const suite = readObjectRecord(target.check_suite);
+    const checkName =
+      readCleanString(target, ["name", "title"], MAX_LABEL_CHARS) ??
+      truncate(scrubInlineSecrets(input.taskTitle), MAX_LABEL_CHARS);
+    const branch =
+      readCleanString(suite, ["head_branch", "branch"], MAX_LABEL_CHARS) ??
+      readCleanString(target, ["head_branch", "branch"], MAX_LABEL_CHARS) ??
+      readCleanString(body, ["branch", "ref"], MAX_LABEL_CHARS);
+    const commitSha =
+      readCleanString(target, ["head_sha", "sha", "commit_sha"], 64) ??
+      readCleanString(suite, ["head_sha", "sha"], 64) ??
+      readCleanString(body, ["head_sha", "sha", "after"], 64);
+    const jobId = readCleanString(target, ["id"], 64);
+    const output = readObjectRecord(target.output);
+    const detail =
+      readCleanString(output, ["title", "summary"], MAX_ERROR_CHARS) ??
+      `GitHub check_run '${checkName}' concluded with '${conclusion}'.`;
+    return {
+      projectId: input.projectId,
+      origin: "webhook",
+      source: "github_check_run",
+      repository,
+      branch,
+      commitSha,
+      prNumber,
+      jobId,
+      failureName: checkName,
+      summary: truncate(detail, MAX_ERROR_CHARS),
+      url: readSafeUrlFromRecords([target, suite, body]),
+      occurredAt: input.receivedAt,
+    };
+  }
+
+  const workflowRun =
+    readObjectRecord(body.workflow_run) ??
+    readObjectRecord(body.workflow_job) ??
+    readObjectRecord(body.check_suite);
+  if (
+    workflowRun !== null ||
+    eventHeader === "workflow_run" ||
+    eventHeader === "workflow_job" ||
+    eventHeader === "check_suite"
+  ) {
+    const target = workflowRun ?? body;
+    if (action !== null && action !== "completed") return null;
+    const conclusion = readCleanString(target, ["conclusion"], 32)?.toLowerCase() ?? null;
+    if (conclusion === null || !GITHUB_FAILURE_CONCLUSIONS.has(conclusion)) return null;
+    const runName =
+      readCleanString(target, ["name", "workflow_name", "title"], MAX_LABEL_CHARS) ??
+      truncate(scrubInlineSecrets(input.taskTitle), MAX_LABEL_CHARS);
+    const branch =
+      readCleanString(target, ["head_branch", "branch"], MAX_LABEL_CHARS) ??
+      readCleanString(body, ["branch", "ref"], MAX_LABEL_CHARS);
+    const commitSha =
+      readCleanString(target, ["head_sha", "sha", "commit_sha"], 64) ??
+      readCleanString(body, ["head_sha", "sha", "after"], 64);
+    const jobId = readCleanString(target, ["id"], 64);
+    return {
+      projectId: input.projectId,
+      origin: "webhook",
+      source: "github_workflow_run",
+      repository,
+      branch,
+      commitSha,
+      prNumber,
+      jobId,
+      failureName: runName,
+      summary: truncate(
+        `GitHub ${eventHeader || "workflow"} '${runName}' concluded with '${conclusion}'.`,
+        MAX_ERROR_CHARS,
+      ),
+      url: readSafeUrlFromRecords([target, body]),
+      occurredAt: input.receivedAt,
+    };
+  }
+
+  const nestedContainer =
+    readObjectRecord(body.job) ??
+    readObjectRecord(body.run) ??
+    readObjectRecord(body.pipeline) ??
+    readObjectRecord(body.build) ??
+    readObjectRecord(body.alert) ??
+    readObjectRecord(body.incident) ??
+    readObjectRecord(body.object_attributes);
+  const target = nestedContainer ?? body;
+  const rawStatus =
+    readCleanString(target, ["conclusion", "outcome", "result", "status", "state"], 32) ??
+    readCleanString(body, ["conclusion", "outcome", "result", "status", "state"], 32);
+  const explicitFalseSuccess =
+    target.success === false || target.ok === false || body.success === false || body.ok === false;
+  const isFailure =
+    explicitFalseSuccess ||
+    (rawStatus !== null && GENERIC_FAILURE_STATUSES.has(rawStatus.toLowerCase()));
+  if (!isFailure) return null;
+
+  const failureName =
+    readCleanString(target, ["name", "title", "stage", "phase"], MAX_LABEL_CHARS) ??
+    readCleanString(body, ["name", "title", "service"], MAX_LABEL_CHARS) ??
+    truncate(scrubInlineSecrets(input.taskTitle), MAX_LABEL_CHARS);
+  const trainingContext = [eventType ?? "", input.taskTitle, failureName, rawStatus ?? ""].join(
+    " ",
+  );
+  const source: DevOpsFailureSignalSource = TRAINING_JOB_HINT_PATTERN.test(trainingContext)
+    ? "training_job"
+    : "ci_webhook";
+  const branch =
+    readCleanString(target, ["head_branch", "branch", "ref"], MAX_LABEL_CHARS) ??
+    readCleanString(body, ["head_branch", "branch", "ref"], MAX_LABEL_CHARS);
+  const commitSha =
+    readCleanString(target, ["head_sha", "commit_sha", "sha"], 64) ??
+    readCleanString(body, ["head_sha", "commit_sha", "sha", "after"], 64);
+  const jobId =
+    readCleanString(target, ["id", "job_id", "run_id"], 64) ??
+    readCleanString(body, ["id", "job_id", "run_id"], 64);
+  const reason =
+    readCleanString(target, ["reason", "error", "message"], MAX_ERROR_CHARS) ??
+    readCleanString(body, ["reason", "error", "message"], MAX_ERROR_CHARS);
+  const summary = truncate(
+    reason
+      ? `${source === "training_job" ? "Training job" : "CI webhook"} '${failureName}' failed: ${reason}`
+      : `${source === "training_job" ? "Training job" : "CI webhook"} '${failureName}' reported status '${rawStatus ?? "failed"}'.`,
+    MAX_ERROR_CHARS,
+  );
+
+  return {
+    projectId: input.projectId,
+    origin: "webhook",
+    source,
+    repository,
+    branch,
+    commitSha,
+    prNumber,
+    jobId,
+    failureName,
+    summary,
+    url: readSafeUrlFromRecords([target, body]),
+    occurredAt: input.receivedAt,
+  };
+}
+
 export class ProjectHubEventFeeders extends Context.Service<
   ProjectHubEventFeeders,
   {
+    readonly devOpsFailures: Stream.Stream<DevOpsFailureSignal>;
+    readonly subscribeDevOpsFailures: Effect.Effect<
+      Stream.Stream<DevOpsFailureSignal>,
+      never,
+      Scope.Scope
+    >;
     readonly isEnabledFast: (projectId: ProjectId) => boolean;
     readonly onPullRequestWatchTransition: (
       input: PullRequestWatchTransitionInput,
@@ -746,6 +1075,9 @@ const make = Effect.gen(function* () {
   const sha256 = yield* makeSha256Hasher;
 
   const prLocks = new Map<string, KeyedMutexEntry>();
+  const devOpsFailuresPubSub = yield* PubSub.sliding<DevOpsFailureSignal>(
+    DEVOPS_FAILURE_PUBSUB_CAPACITY,
+  );
 
   const withPrLock = <A>(
     projectId: ProjectId,
@@ -952,7 +1284,7 @@ const make = Effect.gen(function* () {
               if (input.detail.state === "open") {
                 yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
               }
-              return yield* enqueueTrackTransition({
+              const result = yield* enqueueTrackTransition({
                 projectId: input.projectId,
                 prKey,
                 track: "watch",
@@ -976,6 +1308,13 @@ const make = Effect.gen(function* () {
                   changes: input.changes.map(summarizeWatchChange),
                 },
               });
+              if (result.enqueued) {
+                const failureSignal = extractDevOpsFailureFromPullRequestWatch(input);
+                if (failureSignal !== null) {
+                  yield* PubSub.publish(devOpsFailuresPubSub, failureSignal);
+                }
+              }
+              return result;
             }),
           );
         }),
@@ -1216,7 +1555,7 @@ const make = Effect.gen(function* () {
         const bodyBytes = new TextEncoder().encode(input.request.bodyText).byteLength;
         const source = input.source ?? (input.relayDeliveryId === undefined ? "direct" : "relay");
 
-        return yield* enqueueGuarded({
+        const result = yield* enqueueGuarded({
           projectId: input.projectId,
           kind: "webhook_received",
           sourceType: "webhook",
@@ -1238,6 +1577,13 @@ const make = Effect.gen(function* () {
             ...(bodySummary === null ? {} : { body: bodySummary }),
           },
         });
+        if (result.enqueued) {
+          const failureSignal = extractDevOpsFailureFromWebhook(input);
+          if (failureSignal !== null) {
+            yield* PubSub.publish(devOpsFailuresPubSub, failureSignal);
+          }
+        }
+        return result;
       }),
     );
   });
@@ -1279,6 +1625,10 @@ const make = Effect.gen(function* () {
     });
 
   return ProjectHubEventFeeders.of({
+    devOpsFailures: Stream.fromPubSub(devOpsFailuresPubSub),
+    subscribeDevOpsFailures: PubSub.subscribe(devOpsFailuresPubSub).pipe(
+      Effect.map(Stream.fromSubscription),
+    ),
     isEnabledFast,
     onPullRequestWatchTransition,
     onPullRequestEnded,
