@@ -135,6 +135,7 @@ describe("artifactCommentAnchors", () => {
       endOffset: null,
       matchedText: null,
       score: 0,
+      detachedReason: "no_match",
     });
   });
 
@@ -243,7 +244,10 @@ describe("artifactCommentAnchors", () => {
 
     const v2 = [passage, passage].join("\n\n");
     expect(v2.slice(start, start + quote.length)).toBe(quote);
-    expect(reanchorArtifactComment(v2, selector!, LATER).status).toBe("detached");
+    expect(reanchorArtifactComment(v2, selector!, LATER)).toMatchObject({
+      status: "detached",
+      detachedReason: "ambiguous",
+    });
     // On the recorded version the exact offset is the discriminating evidence.
     expect(reanchorArtifactComment(v2, selector!, RECORDED)).toMatchObject({
       status: "anchored",

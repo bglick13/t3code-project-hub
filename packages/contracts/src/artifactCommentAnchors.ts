@@ -21,6 +21,8 @@ export interface ResolvedArtifactCommentAnchor {
   readonly endOffset: number | null;
   readonly matchedText: string | null;
   readonly score: number;
+  /** Set on detached results: "ambiguous" means several copies tied, so no fallback may pick one. */
+  readonly detachedReason?: "ambiguous" | "no_match";
 }
 
 const ARTIFACT_COMMENT_DEFAULT_CONTEXT_CHARS = 64;
@@ -275,7 +277,9 @@ export function reanchorArtifactComment(
     endOffset: null,
     matchedText: null,
     score: 0,
+    detachedReason: "no_match",
   };
+  const ambiguous: ResolvedArtifactCommentAnchor = { ...detached, detachedReason: "ambiguous" };
 
   const quote = anchor.quote;
   if (quote.length === 0 || targetText.length === 0) {
@@ -317,7 +321,7 @@ export function reanchorArtifactComment(
     const composite = `${prefixContext}${quote}${suffixContext}`;
     const compositePositions = findAllOccurrences(targetText, composite, 2);
     if (compositePositions.length > 1) {
-      return detached;
+      return ambiguous;
     }
     if (compositePositions.length === 1) {
       const matchedStart = compositePositions[0]! + prefixContext.length;
@@ -355,7 +359,7 @@ export function reanchorArtifactComment(
       suffixContext,
     );
     if (disambiguated === null) {
-      return detached;
+      return ambiguous;
     }
 
     return {
@@ -395,7 +399,7 @@ export function reanchorArtifactComment(
       normSuffix,
     );
     if (disambiguated === null) {
-      return detached;
+      return ambiguous;
     }
     chosenNormPos = disambiguated.pos;
   }

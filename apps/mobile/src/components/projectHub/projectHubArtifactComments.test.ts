@@ -1,4 +1,8 @@
-import { ProjectId, type ProjectArtifactCommentThread } from "@t3tools/contracts";
+import {
+  extractArtifactCommentAnchorSelector,
+  ProjectId,
+  type ProjectArtifactCommentThread,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -93,6 +97,27 @@ describe("projectHubArtifactComments (mobile)", () => {
       matchKind: "exact_offset",
       startOffset: start,
       matchedText: quote,
+    });
+  });
+
+  it("keeps a rendered-text tie detached instead of letting the raw-Markdown fallback pick a copy", () => {
+    const v1Markdown =
+      "Workers claim leases before mutating tasks. Expired **leases** return the task to ready.";
+    const v1Rendered =
+      "Workers claim leases before mutating tasks. Expired leases return the task to ready.";
+    const quote = "Expired leases";
+    const start = v1Rendered.indexOf(quote);
+    const selector = extractArtifactCommentAnchorSelector(v1Rendered, start, start + quote.length);
+    expect(selector).not.toBeNull();
+    const thread = makeThread({ id: "tie", quote, startOffset: start });
+    const tieThread = { ...thread, anchor: { ...thread.anchor, ...selector! } };
+
+    // v2 renders two identical passages; only the appended copy matches raw Markdown verbatim.
+    const v2Markdown = `${v1Markdown}\n\n${v1Rendered}`;
+    const { visible } = partitionAndSortMobileArtifactComments([tieThread], v2Markdown, 2, false);
+    expect(visible[0]?.resolvedAnchor).toMatchObject({
+      status: "detached",
+      detachedReason: "ambiguous",
     });
   });
 
