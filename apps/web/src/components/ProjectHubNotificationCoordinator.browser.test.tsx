@@ -88,7 +88,19 @@ vi.mock(import("../state/entities"), async (original) => ({
   useProject: (() => ({ title: "T3 Hub", workspaceRoot: "/tmp/repo" })) as never,
   useServerConfigs: (() => new Map()) as never,
   useQuietThreadShell: (() => null) as never,
-  useThreadShellsForProjectRefs: (() => []) as never,
+  // A settled worker shell, so it passes the inspect allowlist without adding a Threads badge.
+  useThreadShellsForProjectRefs: ((
+    refs: ReadonlyArray<{ environmentId: string; projectId: string }>,
+  ) =>
+    refs.map((ref) => ({
+      id: "worker-1",
+      environmentId: ref.environmentId,
+      projectId: ref.projectId,
+      deletedAt: null,
+      archivedAt: null,
+      settledOverride: null,
+      settledAt: "2026-01-01T00:00:00.000Z",
+    }))) as never,
 }));
 vi.mock(import("../state/query"), async (original) => ({
   ...(await original()),
