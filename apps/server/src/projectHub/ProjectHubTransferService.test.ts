@@ -3101,59 +3101,53 @@ it.effect(
 
         // 2. Hub with visit cursor + active un-dismissed Catch-Up Brief round-trips both intact
         //    and omits them when targeting schema versions 8, 9, or 10.
-        const {
-          visitedBundle,
-          v8Bundle,
-          v9Bundle,
-          v10Bundle,
-          v11Bundle,
-          originalVisit,
-        } = yield* Effect.gen(function* () {
-          const hub = yield* ProjectHubService.ProjectHubService;
-          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-          yield* hub.enable({
-            projectId: visitedProjectId,
-            goal: "Visited v11 hub",
-            createCoordinatorThread: false,
-          });
-          yield* hub.updateConfig({
-            projectId: visitedProjectId,
-            attentionPolicy: { dndEnabled: true },
-          });
-          const task = yield* hub.createTask({
-            projectId: visitedProjectId,
-            title: "Shipped before transfer",
-          });
-          yield* hub.completeTask({
-            projectId: visitedProjectId,
-            taskId: task.id,
-            resultSummary: "Ready for review",
-          });
-          const visit = yield* hub.acknowledgeUserVisit({ projectId: visitedProjectId });
-          expect(visit.wasSuppressed).toBe(true);
-          expect(visit.brief).not.toBeNull();
-          const bundle = yield* hub.exportBundle(visitedProjectId);
-          const v8 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
-            targetSchemaVersion: 8,
-          });
-          const v9 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
-            targetSchemaVersion: 9,
-          });
-          const v10 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
-            targetSchemaVersion: 10,
-          });
-          const v11 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
-            targetSchemaVersion: 11,
-          });
-          return {
-            visitedBundle: bundle,
-            v8Bundle: v8,
-            v9Bundle: v9,
-            v10Bundle: v10,
-            v11Bundle: v11,
-            originalVisit: visit,
-          };
-        }).pipe(Effect.provide(makeIsolatedEnv(visitedSrcRoot)));
+        const { visitedBundle, v8Bundle, v9Bundle, v10Bundle, v11Bundle, originalVisit } =
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+            yield* hub.enable({
+              projectId: visitedProjectId,
+              goal: "Visited v11 hub",
+              createCoordinatorThread: false,
+            });
+            yield* hub.updateConfig({
+              projectId: visitedProjectId,
+              attentionPolicy: { dndEnabled: true },
+            });
+            const task = yield* hub.createTask({
+              projectId: visitedProjectId,
+              title: "Shipped before transfer",
+            });
+            yield* hub.completeTask({
+              projectId: visitedProjectId,
+              taskId: task.id,
+              resultSummary: "Ready for review",
+            });
+            const visit = yield* hub.acknowledgeUserVisit({ projectId: visitedProjectId });
+            expect(visit.wasSuppressed).toBe(true);
+            expect(visit.brief).not.toBeNull();
+            const bundle = yield* hub.exportBundle(visitedProjectId);
+            const v8 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+              targetSchemaVersion: 8,
+            });
+            const v9 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+              targetSchemaVersion: 9,
+            });
+            const v10 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+              targetSchemaVersion: 10,
+            });
+            const v11 = yield* transfer.exportProjectHubBundle(visitedProjectId, {
+              targetSchemaVersion: 11,
+            });
+            return {
+              visitedBundle: bundle,
+              v8Bundle: v8,
+              v9Bundle: v9,
+              v10Bundle: v10,
+              v11Bundle: v11,
+              originalVisit: visit,
+            };
+          }).pipe(Effect.provide(makeIsolatedEnv(visitedSrcRoot)));
 
         expect(visitedBundle.payload.config.lastUserVisitAt).toBe(originalVisit.lastUserVisitAt);
         expect(visitedBundle.payload.config.activeCatchUpBrief?.brief).toEqual(originalVisit.brief);

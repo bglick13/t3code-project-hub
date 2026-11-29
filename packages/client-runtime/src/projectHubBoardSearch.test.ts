@@ -37,6 +37,7 @@ function makeTask(
     linkedPrUrl: null,
     linkedBranch: null,
     createdByThreadId: null,
+    reviewRound: 0,
     createdAt: NOW,
     updatedAt: NOW,
     completedAt: null,
