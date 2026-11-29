@@ -1085,9 +1085,8 @@ export function formatDevboxStatePreservationGuide(baseDir?: string): string {
     "  4. Existing Tailscale routes, T3 Connect cloud-relay-* secrets, and t3code-peer-link sessions survive upgrades/rollbacks with zero re-pairing.",
     "  5. Smoke-test the newly built artifact against a fresh isolated --base-dir (never ~/.t3 or ~/.t3/userdata):",
     `     ${smokeTestCmd}`,
-    "  6. Live Devbox cutover: stop the existing t3 service cleanly (e.g. `systemctl --user stop t3code` or its exact PID — never `pkill -f`),",
-    "     point your service unit / launcher to the new staging checkout's `apps/server/dist/bin.mjs serve` with your existing production base dir and flags, and start it",
-    "     (production service startup intentionally opens that preserved production state directory).",
+    "  6. Live Devbox cutover: never stop the service or repoint its unit by hand. Stage and upgrade with",
+    "     `scripts/projectHub/devbox-release.sh stage` / `upgrade` (docs/operations/06_devbox-project-hub.md).",
   ].join("\n");
 }
 
