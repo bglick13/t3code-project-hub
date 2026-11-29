@@ -6231,5 +6231,7 @@
     },
     " ",
     "blockerade"
-  ]
+  ],
+  "009e9fbd67152248": "En inofficiell fork baserad på källkoden för {upstream}. Inte knuten till {company}.",
+  "b916f97f0ee9024f": "Använder {relay}-reläet som drivs av {company}. {product} är inte knutet till {shortCompany}."
 }

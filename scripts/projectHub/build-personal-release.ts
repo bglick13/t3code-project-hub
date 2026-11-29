@@ -11,7 +11,17 @@ import * as Path from "effect/Path";
 import { vitePlusCommand } from "../check-changed-command.ts";
 import { loadRepoEnv } from "../lib/public-config.ts";
 import {
+  brandOverlayEnv,
+  FLAVORS,
+  isBrandOverlayOnlyDirt,
+  parsePorcelainPaths,
+  readBrandMarker,
+  readManifest,
+  type BrandFlavor,
+} from "./brand-overlay.ts";
+import {
   evaluatePersonalDesktopOverlay,
+  evaluateReplaceIdentityOverlay,
   PERSONAL_COEXIST_APP_ID,
   PERSONAL_COEXIST_DEFAULT_BASE_DIR,
   PERSONAL_COEXIST_PRODUCT_NAME,
@@ -65,6 +75,8 @@ export interface BuildPersonalReleaseOptions {
   readonly signing?: DesktopSigningMode;
   readonly buildVersion?: string | undefined;
   readonly outputDir?: string | undefined;
+  /** A B3 Project Hub brand flavor; the tree must already carry that overlay (brand-overlay apply). */
+  readonly flavor?: BrandFlavor | undefined;
 }
 
 export type ParseBuildArgsResult =
@@ -200,6 +212,9 @@ export function formatBuildPersonalReleaseHelp(): string {
     "  --signing <mode>           macOS signing mode: ad-hoc | developer-id (default: ad-hoc).",
     "  --build-version <ver>      Optional semver build version passed to build-desktop-artifact.",
     "  --output-dir <path>        Optional output directory for built macOS DMG/ZIP artifacts.",
+    "  --flavor <name>            B3 Project Hub brand preset: personal | public. Run inside a worktree",
+    "                             made by `brand-overlay.ts apply --flavor <name>`; sets the desktop identity",
+    "                             from brand/brand.json and accepts the overlay's uncommitted changes.",
     "  --base-dir, --home-dir <p> Optional isolated staging --base-dir path (must not point to ~/.t3).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
@@ -247,6 +262,7 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
   let signing: DesktopSigningMode = "ad-hoc";
   let buildVersion: string | undefined;
   let outputDir: string | undefined;
+  let flavor: BrandFlavor | undefined;
 
   for (let index = 0; index < argv.length; index += 1) {
     const arg = argv[index]!;
@@ -292,7 +308,8 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       arg === "--url-scheme" ||
       arg === "--signing" ||
       arg === "--build-version" ||
-      arg === "--output-dir"
+      arg === "--output-dir" ||
+      arg === "--flavor"
     ) {
       const next = readFlagValue(argv, index, arg);
       if (!next.ok) return { kind: "error", message: next.message };
@@ -341,6 +358,14 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
         urlScheme = next.value;
       } else if (arg === "--build-version") {
         buildVersion = next.value;
+      } else if (arg === "--flavor") {
+        if (!(FLAVORS as ReadonlyArray<string>).includes(next.value)) {
+          return {
+            kind: "error",
+            message: `Invalid --flavor "${next.value}". Expected one of: ${FLAVORS.join(", ")}.`,
+          };
+        }
+        flavor = next.value as BrandFlavor;
       } else {
         outputDir = next.value;
       }
@@ -372,6 +397,7 @@ export function parseBuildPersonalReleaseArgs(argv: ReadonlyArray<string>): Pars
       signing,
       buildVersion,
       outputDir,
+      ...(flavor ? { flavor } : {}),
     },
   };
 }
@@ -556,9 +582,17 @@ export function deriveBuildVersionFromTag(tag: string | undefined): string | und
   return match?.[1];
 }
 
+const BRAND_REPO_ROOT = `${import.meta.dirname}/../..`;
+
+const brandFlavorMode = (flavor: BrandFlavor) =>
+  readManifest(BRAND_REPO_ROOT).flavors[flavor].desktop.mode;
+
 export function resolveDesktopOverlaySetEnv(
   options: BuildPersonalReleaseOptions,
 ): Readonly<Record<string, string>> | undefined {
+  if (options.flavor) {
+    return brandOverlayEnv(readManifest(BRAND_REPO_ROOT), options.flavor).desktop;
+  }
   const coexist = options.coexist === true;
   const appId = options.appId?.trim() || (coexist ? PERSONAL_COEXIST_APP_ID : undefined);
   const productName =
@@ -1147,6 +1181,12 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     errors.push(
       `Failed to inspect git working tree status (exit ${statusResult.exitCode}): ${statusResult.stderr.trim() || statusResult.stdout.trim() || "unknown error"}`,
     );
+  } else if (
+    isDirty &&
+    options.flavor &&
+    isBrandOverlayOnlyDirt(readBrandMarker(repoRoot), parsePorcelainPaths(statusResult.stdout))
+  ) {
+    warnings.push(`Working tree carries the ${options.flavor} brand overlay.`);
   } else if (isDirty) {
     if (options.allowDirty || options.dryRun) {
       warnings.push("Working tree has uncommitted changes.");
@@ -1222,22 +1262,40 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
     validatedOutputDir = outputDirReport.resolvedPath;
   }
 
+  if (options.flavor) {
+    const marker = readBrandMarker(repoRoot);
+    if (marker?.flavor !== options.flavor) {
+      errors.push(
+        `--flavor ${options.flavor} needs a worktree made by \`node scripts/projectHub/brand-overlay.ts apply --flavor ${options.flavor}\`${marker ? ` (this one carries "${marker.flavor}")` : ""}.`,
+      );
+    }
+    if (options.coexist || options.appId || options.productName || options.urlScheme) {
+      errors.push(
+        "--flavor sets the desktop identity itself; drop --coexist and the identity flags.",
+      );
+    }
+  }
+
   if (options.target === "desktop-dmg") {
     const resolvedOverlayEnv = resolveDesktopOverlaySetEnv(options);
     const effectiveHomeDir = yield* resolveEffectiveHomeDir(overrides?.homeDir, baseEnv);
-    const overlayReport = evaluatePersonalDesktopOverlay({
+    const flavorMode = options.flavor ? brandFlavorMode(options.flavor) : undefined;
+    const coexist = options.coexist === true || flavorMode === "coexist";
+    const overlayInput = {
       appId: resolvedOverlayEnv?.T3CODE_DESKTOP_APP_ID,
       productName: resolvedOverlayEnv?.T3CODE_DESKTOP_PRODUCT_NAME,
       userDataDir: resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR,
       defaultBaseDir: resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR,
       urlScheme: resolvedOverlayEnv?.T3CODE_DESKTOP_URL_SCHEME,
-      coexist: options.coexist === true,
-      homeDir: effectiveHomeDir,
-    });
+    };
+    const overlayReport =
+      flavorMode === "replace"
+        ? evaluateReplaceIdentityOverlay(overlayInput)
+        : evaluatePersonalDesktopOverlay({ ...overlayInput, coexist, homeDir: effectiveHomeDir });
     errors.push(...overlayReport.errors);
     warnings.push(...overlayReport.warnings);
 
-    if (options.coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR && overlayReport.ok) {
+    if (coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_USER_DATA_DIR && overlayReport.ok) {
       const canonicalUserDataErrors = yield* validateCoexistUserDataCanonicalPath(
         resolvedOverlayEnv.T3CODE_DESKTOP_USER_DATA_DIR,
         {
@@ -1248,7 +1306,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
       errors.push(...canonicalUserDataErrors);
     }
 
-    if (options.coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR) {
+    if (coexist && resolvedOverlayEnv?.T3CODE_DESKTOP_DEFAULT_BASE_DIR) {
       const appBaseDirReport = yield* validateStagingBaseDir(
         resolvedOverlayEnv.T3CODE_DESKTOP_DEFAULT_BASE_DIR,
         {

@@ -14,6 +14,7 @@ import {
   formatTrademarkReminder,
   parseBuildPersonalReleaseArgs,
   planPersonalReleaseCommands,
+  resolveDesktopOverlaySetEnv,
   resolveDesktopRustTargets,
   resolveDesktopUpdaterUnsetEnv,
   runBuildPersonalRelease,
@@ -877,5 +878,26 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
         ).pipe(Effect.provideService(HostProcess.HomeDirectory, ""));
         assert.equal(noHomePreflight, false);
       }),
+  );
+
+  it.effect("--flavor takes the desktop identity from brand/brand.json", () =>
+    Effect.sync(() => {
+      const parsed = parseBuildPersonalReleaseArgs([
+        "--target",
+        "desktop-dmg",
+        "--flavor",
+        "personal",
+      ]);
+      assert.equal(parsed.kind, "options");
+      if (parsed.kind !== "options") return;
+      assert.equal(parsed.options.flavor, "personal");
+      assert.deepInclude(resolveDesktopOverlaySetEnv(parsed.options), {
+        T3CODE_DESKTOP_COEXIST: "0",
+        T3CODE_DESKTOP_PRODUCT_NAME: "B3 Project Hub",
+        T3CODE_DESKTOP_URL_SCHEME: "projecthub",
+        T3CODE_DESKTOP_EXTRA_URL_SCHEMES: "t3code",
+      });
+      assert.equal(parseBuildPersonalReleaseArgs(["--flavor", "nightly"]).kind, "error");
+    }),
   );
 });

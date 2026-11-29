@@ -39,7 +39,8 @@ const ALLOWED_OVERLAY_KEYS: ReadonlySet<string> = new Set([
 ]);
 
 const FORBIDDEN_PRODUCT_NAME_CHARS = /[/\\:*?"<>|]/u;
-const URL_SCHEME_PATTERN = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/u;
+// Keep in sync with the app-link parsers in packages/shared (promptLinks, remote, codexAuthHandoff).
+const URL_SCHEME_PATTERN = /^(?:t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?|projecthub)$/u;
 
 function hasControlChar(value: string): boolean {
   for (let index = 0; index < value.length; index += 1) {
@@ -295,20 +296,21 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     }
   }
 
-  const hasCoexistIdentityFields = Boolean(
-    productName || userDataDir || defaultBaseDir || urlScheme,
-  );
-  if (mode === "replace" && hasCoexistIdentityFields) {
+  // A rebranded "replace" build shares upstream state, so it may rename itself but never isolate.
+  if (mode === "replace" && (userDataDir || defaultBaseDir)) {
     return {
       _tag: "Invalid",
       reason:
-        'Invalid baked personal overlay: mode "replace" cannot include coexistence identity fields.',
+        'Invalid baked personal overlay: mode "replace" cannot include userDataDir or defaultBaseDir.',
       rawValue: describeRawValue(raw),
     };
   }
 
+  const hasCoexistIdentityFields = Boolean(
+    productName || userDataDir || defaultBaseDir || urlScheme,
+  );
   const effectiveMode: DesktopPersonalOverlayMode =
-    mode === "coexist" || hasCoexistIdentityFields ? "coexist" : "replace";
+    mode === "coexist" || (mode === undefined && hasCoexistIdentityFields) ? "coexist" : "replace";
 
   if (effectiveMode === "coexist") {
     if (!userDataDir) {
@@ -359,7 +361,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     };
   }
 
-  if (!disableAutoUpdate) {
+  if (!disableAutoUpdate && !productName && !urlScheme) {
     return {
       _tag: "Invalid",
       reason: "Invalid baked personal overlay: overlay object has no valid configuration fields.",
@@ -371,7 +373,9 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     _tag: "Valid",
     overlay: {
       mode: "replace",
-      disableAutoUpdate: true,
+      ...(productName ? { productName } : {}),
+      ...(urlScheme ? { urlScheme } : {}),
+      ...(disableAutoUpdate ? { disableAutoUpdate } : {}),
     },
   };
 }

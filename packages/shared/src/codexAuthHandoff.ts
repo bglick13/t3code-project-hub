@@ -64,7 +64,8 @@ export function codexCallbackUrl(value: string, redirectUri: string, state: stri
   return callback;
 }
 
-const CODEX_AUTH_APP_SCHEME = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/u;
+// `projecthub` is the B3 Project Hub fork's own scheme (brand/brand.json).
+const CODEX_AUTH_APP_SCHEME = /^(?:t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?|projecthub)$/u;
 
 function resolveCodexAuthHandoffScheme(
   development = false,

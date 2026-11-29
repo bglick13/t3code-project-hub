@@ -6208,5 +6208,7 @@
       "k": "_gt_value_5",
       "v": "v"
     }
-  ]
+  ],
+  "009e9fbd67152248": "{upstream} 소스 코드를 기반으로 한 비공식 포크입니다. {company}와(과) 관련이 없습니다.",
+  "b916f97f0ee9024f": "{company}에서 운영하는 {relay} 릴레이를 사용합니다. {product}은(는) {shortCompany}와(과) 관련이 없습니다."
 }

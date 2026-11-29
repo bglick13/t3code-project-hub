@@ -706,6 +706,10 @@
     "./artifactStudio": {
       "types": "./src/artifactStudio.ts",
       "import": "./src/artifactStudio.ts"
+    },
+    "./forkNotice": {
+      "types": "./src/forkNotice.ts",
+      "import": "./src/forkNotice.ts"
     }
   },
   "scripts": {

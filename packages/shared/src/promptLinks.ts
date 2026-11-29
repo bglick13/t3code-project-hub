@@ -208,7 +208,8 @@ export function buildNewThreadLink(input: {
   return url.toString();
 }
 
-const APP_SCHEME = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?:$/;
+// `projecthub` is the B3 Project Hub fork's own scheme (brand/brand.json).
+const APP_SCHEME = /^(?:t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?|projecthub):$/;
 const TWO_SEGMENT_PATH = /^\/([^/]+)\/([^/]+)\/?$/;
 
 const isSafeRouteSegment = (segment: string | undefined): segment is string => {

@@ -19,6 +19,7 @@ export const PERSONAL_DESKTOP_OVERLAY_ENV_VARS = [
   "T3CODE_DESKTOP_USER_DATA_DIR",
   "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
   "T3CODE_DESKTOP_URL_SCHEME",
+  "T3CODE_DESKTOP_EXTRA_URL_SCHEMES",
   "T3CODE_DESKTOP_DISABLE_AUTO_UPDATE",
 ] as const;
 
@@ -39,6 +40,8 @@ export interface PersonalDesktopBuildOverlay {
   readonly productName?: string;
   readonly artifactName?: string;
   readonly urlScheme?: string;
+  /** Every scheme the OS should route here; `urlScheme` (first) is the one the app produces. */
+  readonly urlSchemes?: ReadonlyArray<string>;
   readonly disableAutoUpdate: boolean;
   readonly runtimeOverlay?: PersonalDesktopRuntimeOverlay;
 }
@@ -51,7 +54,8 @@ export interface DesktopOverlayValidationReport {
 
 const APP_ID_PATTERN = /^[A-Za-z0-9][A-Za-z0-9-]*(?:\.[A-Za-z0-9][A-Za-z0-9-]*)+$/u;
 const FORBIDDEN_PRODUCT_NAME_CHARS = /[/\\:*?"<>|]/u;
-const URL_SCHEME_PATTERN = /^t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?$/u;
+// Keep in sync with the app-link parsers in packages/shared (promptLinks, remote, codexAuthHandoff).
+const URL_SCHEME_PATTERN = /^(?:t3code(?:-[a-z0-9]+(?:-[a-z0-9]+)*)?|projecthub)$/u;
 const OFFICIAL_ELECTRON_USER_DATA_NAMES: ReadonlySet<string> = new Set([
   "t3code-v2",
   "t3code-dev",
@@ -294,7 +298,7 @@ export function validateDesktopDefaultBaseDir(rawValue: string): string | undefi
 export function validateDesktopUrlScheme(rawValue: string): string | undefined {
   const trimmed = rawValue.trim().toLowerCase();
   if (!trimmed || hasControlChar(trimmed) || !URL_SCHEME_PATTERN.test(trimmed)) {
-    return `Invalid desktop urlScheme "${rawValue}". Expected a lowercase t3code-* scheme such as "${PERSONAL_COEXIST_URL_SCHEME}".`;
+    return `Invalid desktop urlScheme "${rawValue}". Expected "projecthub" or a lowercase t3code-* scheme such as "${PERSONAL_COEXIST_URL_SCHEME}".`;
   }
   return undefined;
 }
@@ -338,6 +342,10 @@ export function resolvePersonalDesktopBuildOverlay(
   const userDataDir = env.T3CODE_DESKTOP_USER_DATA_DIR?.trim() || undefined;
   const defaultBaseDir = env.T3CODE_DESKTOP_DEFAULT_BASE_DIR?.trim() || undefined;
   const rawUrlScheme = env.T3CODE_DESKTOP_URL_SCHEME?.trim() || undefined;
+  const extraUrlSchemes = (env.T3CODE_DESKTOP_EXTRA_URL_SCHEMES ?? "")
+    .split(",")
+    .map((scheme) => scheme.trim().toLowerCase())
+    .filter((scheme) => scheme.length > 0);
   const explicitCoexist = parseStrictOptionalBoolean(
     "T3CODE_DESKTOP_COEXIST",
     env.T3CODE_DESKTOP_COEXIST,
@@ -348,18 +356,61 @@ export function resolvePersonalDesktopBuildOverlay(
   );
 
   const hasIdentityOverlay = Boolean(
-    appId || productName || userDataDir || defaultBaseDir || rawUrlScheme,
+    appId || productName || userDataDir || defaultBaseDir || rawUrlScheme || extraUrlSchemes.length,
   );
-  const isCoexist = explicitCoexist === true || hasIdentityOverlay;
-  if (!isCoexist && explicitDisableAutoUpdate !== true) {
+  // T3CODE_DESKTOP_COEXIST=0 with an identity is a rebranded build that replaces Nightly in place.
+  const isReplaceIdentity = explicitCoexist === false && hasIdentityOverlay;
+  const isCoexist = !isReplaceIdentity && (explicitCoexist === true || hasIdentityOverlay);
+  if (!isCoexist && !isReplaceIdentity && explicitDisableAutoUpdate !== true) {
     return undefined;
   }
+  if (extraUrlSchemes.length > 0 && !rawUrlScheme) {
+    throw new Error(
+      "T3CODE_DESKTOP_EXTRA_URL_SCHEMES needs T3CODE_DESKTOP_URL_SCHEME, the scheme the app produces.",
+    );
+  }
+  const schemeErrors = extraUrlSchemes.flatMap((scheme) => {
+    const err = validateDesktopUrlScheme(scheme);
+    if (err) return [err];
+    return isCoexist && isOfficialDesktopUrlScheme(scheme)
+      ? [`Coexistence build cannot claim official URL scheme "${scheme}".`]
+      : [];
+  });
+  if (schemeErrors.length > 0) throw new Error(schemeErrors.join(" "));
 
   // Any personal overlay defaults to auto-update disabled unless explicitly opted into a validated non-official feed.
   let disableAutoUpdate = true;
   if (explicitDisableAutoUpdate === false) {
     validateNonOfficialUpdateFeed(env);
     disableAutoUpdate = false;
+  }
+
+  if (isReplaceIdentity) {
+    const report = evaluateReplaceIdentityOverlay({
+      appId,
+      productName,
+      userDataDir,
+      defaultBaseDir,
+      urlScheme: rawUrlScheme,
+    });
+    if (!report.ok) {
+      throw new Error(report.errors.join(" "));
+    }
+    const urlScheme = rawUrlScheme?.toLowerCase();
+    return {
+      mode: "replace",
+      appId: appId!,
+      productName: productName!,
+      artifactName: formatPersonalArtifactName(productName!),
+      ...(urlScheme ? { urlScheme, urlSchemes: [urlScheme, ...extraUrlSchemes] } : {}),
+      disableAutoUpdate,
+      runtimeOverlay: {
+        mode: "replace",
+        productName: productName!,
+        ...(urlScheme ? { urlScheme } : {}),
+        ...(disableAutoUpdate ? { disableAutoUpdate: true } : {}),
+      },
+    };
   }
 
   if (!isCoexist) {
@@ -403,9 +454,53 @@ export function resolvePersonalDesktopBuildOverlay(
     productName: productName!,
     artifactName: formatPersonalArtifactName(productName!),
     urlScheme,
+    urlSchemes: [urlScheme, ...extraUrlSchemes],
     disableAutoUpdate,
     runtimeOverlay,
   };
+}
+
+/** A rebranded replacement: its own bundle ID and name, upstream's state directories. */
+export function evaluateReplaceIdentityOverlay(input: {
+  readonly appId?: string | undefined;
+  readonly productName?: string | undefined;
+  readonly userDataDir?: string | undefined;
+  readonly defaultBaseDir?: string | undefined;
+  readonly urlScheme?: string | undefined;
+}): DesktopOverlayValidationReport {
+  const errors: Array<string> = [];
+  if (!input.appId) {
+    errors.push("A rebranded replace build requires T3CODE_DESKTOP_APP_ID.");
+  } else {
+    const err = validateDesktopAppId(input.appId);
+    if (err) errors.push(err);
+    else if (isOfficialDesktopAppId(input.appId)) {
+      errors.push(
+        `A rebranded build cannot reuse official bundle identifier "${input.appId.trim()}".`,
+      );
+    }
+  }
+  if (!input.productName) {
+    errors.push("A rebranded replace build requires T3CODE_DESKTOP_PRODUCT_NAME.");
+  } else {
+    const err = validateDesktopProductName(input.productName);
+    if (err) errors.push(err);
+    else if (isOfficialDesktopProductName(input.productName)) {
+      errors.push(
+        `A rebranded build cannot reuse official product name "${input.productName.trim()}".`,
+      );
+    }
+  }
+  if (input.userDataDir || input.defaultBaseDir) {
+    errors.push(
+      "A replace build shares upstream state, so it cannot set T3CODE_DESKTOP_USER_DATA_DIR or T3CODE_DESKTOP_DEFAULT_BASE_DIR. Set T3CODE_DESKTOP_COEXIST=1 to isolate it instead.",
+    );
+  }
+  if (input.urlScheme) {
+    const err = validateDesktopUrlScheme(input.urlScheme);
+    if (err) errors.push(err);
+  }
+  return { ok: errors.length === 0, errors, warnings: [] };
 }
 
 export function evaluatePersonalDesktopOverlay(input: {

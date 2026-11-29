@@ -3239,7 +3239,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "sur l’ordinateur qui a ouvert cette page"]
+      "c": [
+        " ",
+        "sur l’ordinateur qui a ouvert cette page"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3251,7 +3254,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quiconque l’exécute obtient cet accès"]
+      "c": [
+        " ",
+        "· quiconque l’exécute obtient cet accès"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
@@ -14312,5 +14318,7 @@
   "91ace52ae45ffc63": "Les données en direct sont désactivées",
   "d6540a8ac0185199": "Permet aux tableaux de bord d’artefacts de recevoir les données du projet. Les scripts d’artefacts pourraient envoyer ces données sur le réseau via WebRTC ; activez-le uniquement pour des artefacts de confiance.",
   "bc1fd1b1b583679a": "Données en direct dans les artefacts",
-  "1405d6b1627576b9": "project hub artefact studio tableau de bord données en direct board json webrtc confiance"
+  "1405d6b1627576b9": "project hub artefact studio tableau de bord données en direct board json webrtc confiance",
+  "009e9fbd67152248": "Un fork non officiel basé sur le code source de {upstream}. Non affilié à {company}.",
+  "b916f97f0ee9024f": "Utilise le relais {relay} exploité par {company}. {product} n’est pas affilié à {shortCompany}."
 }

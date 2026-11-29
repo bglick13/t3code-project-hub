@@ -49,6 +49,8 @@ describe("Codex desktop handoff", () => {
     expect(new URL(coexistLink).protocol).toBe("t3code-hub:");
     expect(readCodexAuthHandoff(coexistLink, false, "t3code-hub")).toEqual(input);
     expect(readCodexAuthHandoff(coexistLink, true, "t3code-hub")).toEqual(input);
+    const forkLink = codexAuthHandoffUrl(input, false, "projecthub");
+    expect(readCodexAuthHandoff(forkLink, false, "projecthub")).toEqual(input);
     // Official receivers do not accept coexistence handoff links and vice versa.
     expect(readCodexAuthHandoff(coexistLink, false)).toBeUndefined();
     expect(

@@ -38,6 +38,7 @@ import {
   shellQuote,
   type PlannedCommand,
 } from "./fork-safety.ts";
+import { isBrandOverlayOnlyDirt, parsePorcelainPaths, readBrandMarker } from "./brand-overlay.ts";
 
 export type IosTestFlightBuildMode = "xcodebuild" | "prebuild-only" | "eas-local" | "eas-cloud";
 export type IosTestFlightUploadMethod = "xcodebuild" | "altool";
@@ -1771,6 +1772,12 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
     errors.push(
       `Failed to inspect git working tree status (exit ${statusResult.exitCode}): ${statusResult.stderr.trim() || "unknown error"}`,
     );
+  } else if (
+    statusResult.stdout.trim().length > 0 &&
+    isBrandOverlayOnlyDirt(readBrandMarker(repoRoot), parsePorcelainPaths(statusResult.stdout))
+  ) {
+    // The personal defaults (app name, projecthub scheme, hub icon path) already match the overlay.
+    warnings.push(`Working tree carries the ${readBrandMarker(repoRoot)?.flavor} brand overlay.`);
   } else if (statusResult.stdout.trim().length > 0) {
     if (options.allowDirty || options.dryRun) {
       warnings.push("Working tree has uncommitted changes.");

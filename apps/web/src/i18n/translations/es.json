@@ -3239,7 +3239,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "en el ordenador que abrió esta página"]
+      "c": [
+        " ",
+        "en el ordenador que abrió esta página"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3251,7 +3254,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quien lo ejecute obtiene este acceso"]
+      "c": [
+        " ",
+        "· quien lo ejecute obtiene este acceso"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Aprueba solo un inicio de sesión que acabes de iniciar.",
@@ -14307,5 +14313,7 @@
   "91ace52ae45ffc63": "Los datos en vivo están desactivados",
   "d6540a8ac0185199": "Permite que los paneles de artefactos reciban datos del proyecto. Los scripts de los artefactos podrían enviar esos datos por la red mediante WebRTC; actívalo solo para artefactos de confianza.",
   "bc1fd1b1b583679a": "Datos en vivo en artefactos",
-  "1405d6b1627576b9": "project hub artefacto studio panel datos en vivo tablero json webrtc confianza"
+  "1405d6b1627576b9": "project hub artefacto studio panel datos en vivo tablero json webrtc confianza",
+  "009e9fbd67152248": "Un fork no oficial basado en el código fuente de {upstream}. Sin afiliación con {company}.",
+  "b916f97f0ee9024f": "Usa el relay de {relay} operado por {company}. {product} no está afiliado a {shortCompany}."
 }

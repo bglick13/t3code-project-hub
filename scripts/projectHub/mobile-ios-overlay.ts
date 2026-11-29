@@ -86,7 +86,7 @@ export const DEFAULT_RELYING_PARTY = "clerk.t3.codes";
 export const DEFAULT_HOSTED_APP_HOST = "app.t3.codes";
 export const DEFAULT_MOBILE_VERSION = "2.4.0";
 export const DEFAULT_PERSONAL_HUB_APP_NAME = "Project Hub";
-export const DEFAULT_PERSONAL_HUB_URL_SCHEME = "project-hub";
+export const DEFAULT_PERSONAL_HUB_URL_SCHEME = "projecthub";
 export const DEFAULT_PERSONAL_HUB_ICON_PATH = "../../assets/personal-hub/hub-ios-1024.png";
 
 export const MOBILE_CLOUD_CONFIG_ENV_VARS = [

@@ -3239,7 +3239,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "på datorn som öppnade den här sidan"]
+      "c": [
+        " ",
+        "på datorn som öppnade den här sidan"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3251,7 +3254,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· den som kör den får den här åtkomsten"]
+      "c": [
+        " ",
+        "· den som kör den får den här åtkomsten"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -14319,5 +14325,7 @@
   "91ace52ae45ffc63": "Livedata är av",
   "d6540a8ac0185199": "Låter artefaktpaneler ta emot projektdata. Artefaktskript kan kanske skicka den datan över nätverket via WebRTC; slå bara på det för artefakter du litar på.",
   "bc1fd1b1b583679a": "Livedata i artefakter",
-  "1405d6b1627576b9": "project hub artefakt studio panel livedata tavla json webrtc förtroende"
+  "1405d6b1627576b9": "project hub artefakt studio panel livedata tavla json webrtc förtroende",
+  "009e9fbd67152248": "En inofficiell fork baserad på källkoden för {upstream}. Inte knuten till {company}.",
+  "b916f97f0ee9024f": "Använder {relay}-reläet som drivs av {company}. {product} är inte knutet till {shortCompany}."
 }

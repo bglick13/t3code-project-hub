@@ -148,6 +148,10 @@ describe("link round trips", () => {
       "/project-hub/env-1/proj-1?tab=overview",
     );
     expect(promptLinkAppPath("t3code-hub-2://threads/env-1/thread-1")).toBe("/env-1/thread-1");
+    expect(promptLinkAppPath("projecthub://project-hub/env-1/proj-1")).toBe(
+      "/project-hub/env-1/proj-1",
+    );
+    expect(promptLinkAppPath("project-hub://threads/env-1/thread-1")).toBeNull();
     expect(promptLinkDeepLink("/project-hub/env-1/proj-1?tab=overview")).toBe(
       "t3code://project-hub/env-1/proj-1?tab=overview",
     );
