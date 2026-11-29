@@ -46,6 +46,7 @@
     "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
     "apps/server/src/orchestration-v2/ContextHandoffService.ts",
     "apps/server/src/orchestration-v2/RestartContinuation.ts",
+    "apps/server/src/orchestration-v2/UserFacingErrors.ts",
     "packages/provider-core/src/server/orchestrationInstructions.ts",
     "packages/provider-core/src/server/runtimeInstructions.ts",
     "packages/provider-core/src/server/textGenerationPrompts.ts",
@@ -99,6 +100,54 @@
     {
       "file": "packages/provider-cursor/src/server/auth.ts",
       "text": "apiKeyName: `T3 Code - ${options.displayName}`"
+    },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "runs a T3 Code version that cannot keep a linked agent's limits"
+    },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "but not as a T3 Code environment this version understands"
+    },
+    {
+      "file": "apps/server/src/issue/IssueService.ts",
+      "text": "No project in T3 Code is on"
+    },
+    {
+      "file": "apps/server/src/project/ManagedProjectFolders.ts",
+      "text": "Then restart T3 Code."
+    },
+    {
+      "file": "apps/server/src/device/DeviceToolchain.ts",
+      "text": "restart T3 Code, then retry."
+    },
+    {
+      "file": "apps/server/src/device/SshDeviceHost.ts",
+      "text": "run T3 Code on it and connect to that environment."
+    },
+    {
+      "file": "apps/server/src/device/SshDeviceHost.ts",
+      "text": "the machine running this T3 Code server"
+    },
+    {
+      "file": "apps/server/src/preview/ServerBrowserPage.ts",
+      "text": "show or restore the T3 Code window and try again."
+    },
+    {
+      "file": "apps/server/src/preview/ServerBrowser.ts",
+      "text": "Show or restore the T3 Code window and try again."
+    },
+    {
+      "file": "apps/server/src/provider/Drivers/AntigravityDriver.ts",
+      "text": "only serves allowlisted editors, not T3 Code."
+    },
+    {
+      "file": "packages/provider-core/src/server/compatibility.ts",
+      "text": "does not work with this T3 Code release."
+    },
+    {
+      "file": "packages/provider-pi/src/server/status.ts",
+      "text": "T3 Code could not determine the Pi version."
     }
   ],
   "sentinels": [
@@ -108,6 +157,10 @@
     {
       "file": "apps/server/src/peer/PeerLinks.ts",
       "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
+    },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "runs a T3 Code version that cannot keep a linked agent's limits"
     },
     { "file": "apps/server/src/vcs/GitVcsDriver.ts", "text": "\"T3 Code\"" },
     {

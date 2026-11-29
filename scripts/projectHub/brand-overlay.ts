@@ -15,10 +15,8 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
-import { FORK_PRODUCT_NAME, FORK_UPSTREAM_NAME, forkNoticeText } from "@t3tools/shared/forkNotice";
-
 import { encodePngIco, WINDOWS_ICON_SIZES } from "../lib/icon-export.ts";
-import { PERSONAL_DESKTOP_OVERLAY_ENV_VARS } from "./desktop-packaging-overlay.ts";
+import { PERSONAL_DESKTOP_OVERLAY_ENV_VARS } from "./desktop-overlay-env.ts";
 
 export const MARKER_FILE = ".brand-overlay.json";
 export const FLAVORS = ["personal", "public"] as const;
@@ -45,7 +43,7 @@ export interface BrandDesktopFlavor {
 }
 
 export interface BrandManifest {
-  /** These three come from packages/shared/src/forkNotice.ts, the one place the name and copy live. */
+  /** These three are read from packages/shared/src/forkNotice.ts, the one place the name and copy live. */
   readonly displayName: string;
   readonly upstreamName: string;
   readonly notice: string;
@@ -81,15 +79,40 @@ const readJson = (file: string): unknown => JSON.parse(NodeFS.readFileSync(file,
 const writeJson = (file: string, value: unknown) =>
   NodeFS.writeFileSync(file, `${JSON.stringify(value, null, 2)}\n`);
 
+export const FORK_NOTICE_SOURCE = "packages/shared/src/forkNotice.ts";
+
+/**
+ * The fork's name and English notice, read from {@link FORK_NOTICE_SOURCE} as text so this CLI runs
+ * before `vp i` (importing it would pull in gt-i18n). A test pins this to the module's own output.
+ */
+export function readForkIdentity(
+  repoRoot: string,
+): Pick<BrandManifest, "displayName" | "upstreamName" | "notice"> {
+  const source = NodeFS.readFileSync(NodePath.join(repoRoot, FORK_NOTICE_SOURCE), "utf8");
+  const find = (pattern: RegExp, what: string) => {
+    const value = pattern.exec(source)?.[1];
+    if (value === undefined) throw new Error(`${FORK_NOTICE_SOURCE}: could not read ${what}.`);
+    return value;
+  };
+  const constant = (name: string) =>
+    find(new RegExp(`\\bconst ${name} = "([^"\\\\]+)";`, "u"), name);
+  const upstreamName = constant("FORK_UPSTREAM_NAME");
+  const company = constant("FORK_UPSTREAM_COMPANY");
+  const template = find(/\bconst FORK_NOTICE = msg\(\s*"([^"\\]+)"/u, "FORK_NOTICE");
+  return {
+    displayName: constant("FORK_PRODUCT_NAME"),
+    upstreamName,
+    notice: template.replaceAll("{upstream}", upstreamName).replaceAll("{company}", company),
+  };
+}
+
 export function readManifest(repoRoot: string): BrandManifest {
   const manifest: BrandManifest = {
     ...(readJson(NodePath.join(repoRoot, "brand/brand.json")) as Omit<
       BrandManifest,
       "displayName" | "upstreamName" | "notice"
     >),
-    displayName: FORK_PRODUCT_NAME,
-    upstreamName: FORK_UPSTREAM_NAME,
-    notice: forkNoticeText(),
+    ...readForkIdentity(repoRoot),
   };
   if (typeof manifest.shortName !== "string" || manifest.shortName.trim() === "") {
     throw new Error("brand/brand.json: shortName must be a non-empty string.");
@@ -538,7 +561,8 @@ const gitPath = (cwd: string, flag: string) =>
 
 /**
  * Refuses anything but a clean, unbranded, linked worktree. `inPlace` (CI only) also accepts a
- * standalone clone; the checkout running this script and a developer's main checkout never pass.
+ * standalone clone with no linked worktrees, even when this script runs from it; otherwise the
+ * checkout running this script and a developer's main checkout never pass.
  */
 export function assertDisposableWorktree(
   target: string,
@@ -550,11 +574,12 @@ export function assertDisposableWorktree(
   }
   const resolved = NodeFS.realpathSync(target);
   const scriptRoot = NodeFS.realpathSync(scriptRepoRoot);
-  if (resolved === scriptRoot) {
-    throw new Error(`${resolved} is the checkout running this script; pass a separate worktree.`);
-  }
+  const sameRoot = resolved === scriptRoot;
   const gitDir = gitPath(resolved, "--git-dir");
   const commonDir = gitPath(resolved, "--git-common-dir");
+  if (sameRoot && !(options.inPlace && gitDir === commonDir)) {
+    throw new Error(`${resolved} is the checkout running this script; pass a separate worktree.`);
+  }
   if (gitDir === commonDir) {
     const hasLinkedWorktrees =
       git(resolved, "worktree", "list", "--porcelain")
@@ -563,7 +588,7 @@ export function assertDisposableWorktree(
     if (
       !options.inPlace ||
       hasLinkedWorktrees ||
-      commonDir === gitPath(scriptRoot, "--git-common-dir")
+      (!sameRoot && commonDir === gitPath(scriptRoot, "--git-common-dir"))
     ) {
       throw new Error(
         `${resolved} is a main checkout. Apply the overlay only to a linked worktree (or, in CI, a standalone clone with --in-place).`,
