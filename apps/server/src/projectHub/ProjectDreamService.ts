@@ -20,6 +20,7 @@ import {
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as TextGenerationOperations from "@t3tools/provider-core/server/textGenerationOperations";
+import { parseGfmMarkdown } from "@t3tools/shared/markdownTaskList";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -349,354 +350,132 @@ export const enforceMemoryIndexBudget = (content: string, maxChars: number): str
 };
 
 export interface OpenUserRequestsBlock {
-  readonly headingLine: string;
   readonly body: string;
   readonly fullSection: string;
   readonly startLine: number;
   readonly endLine: number;
-  readonly hasUnclosedFence: boolean;
+  readonly endsInOpenBlock: boolean;
 }
 
 const OPEN_USER_REQUESTS_HEADING_PATTERN =
   /^open\s+user\s+requests(?:\s*\(pinned\s+across\s+rotations\))?$/i;
 const TRUNCATION_MARKER_PATTERN =
   /\.\.\.\[capped to index budget\]|\.\.\.\[truncated\]|^\s*(?:\.\.\.|…)\s*$/im;
+// The line endings micromark recognizes, so line indexes agree with parser positions.
+const MARKDOWN_LINE_BREAK = /\r\n|\r|\n/;
 
-interface MarkdownLineContext {
-  readonly line: string;
-  readonly index: number;
-  readonly blockquoteDepth: number;
-  readonly inFence: boolean;
-  readonly inIndentedCode: boolean;
-  readonly isFenceDelimiter: boolean;
-  readonly strippedLine: string;
-  readonly unclosedFence: {
-    readonly char: "`" | "~";
-    readonly length: number;
-    readonly blockquotePrefix: string;
-    readonly indent: string;
-  } | null;
-}
+type MarkdownNode = ReturnType<typeof parseGfmMarkdown>["children"][number];
 
-const measureLeadingColumns = (
-  text: string,
-): { readonly columns: number; readonly index: number } => {
-  let columns = 0;
-  let index = 0;
-  while (index < text.length) {
-    const ch = text[index]!;
-    if (ch === " ") {
-      columns += 1;
-      index += 1;
-    } else if (ch === "\t") {
-      columns += 4 - (columns % 4);
-      index += 1;
-    } else {
-      break;
-    }
-  }
-  return { columns, index };
+const markdownNodeText = (node: MarkdownNode): string => {
+  if ("value" in node) return node.value;
+  if (!("children" in node)) return "";
+  let text = "";
+  for (const child of node.children) text += markdownNodeText(child);
+  return text;
 };
 
-const scanMarkdownLineContexts = (
-  lines: ReadonlyArray<string>,
-): ReadonlyArray<MarkdownLineContext> => {
-  const contexts: Array<MarkdownLineContext> = [];
-  let inFence = false;
-  let fenceChar: "`" | "~" | null = null;
-  let fenceLength = 0;
-  let fenceBlockquoteDepth = 0;
-  let fenceBlockquotePrefix = "";
-  let fenceIndent = "";
-  let fenceMinIndent = 0;
-  const listContentIndents: Array<number> = [];
-  let prevLineAllowsIndentedCode = true;
-  let inIndentedCode = false;
+const APPEND_PROBE = "t3-append-probe";
 
-  for (let index = 0; index < lines.length; index += 1) {
-    const line = lines[index]!;
-    let rest = line;
-    let blockquoteDepth = 0;
-    let blockquotePrefix = "";
-    while (true) {
-      const bqMatch = /^( {0,3}> ?)(.*)$/.exec(rest);
-      if (bqMatch === null) break;
-      blockquoteDepth += 1;
-      blockquotePrefix += bqMatch[1]!;
-      rest = bqMatch[2] ?? "";
-    }
+// Only a trailing unclosed fence or raw HTML block survives the blank line before appended content.
+const swallowsAppendedContent = (markdown: string): boolean => {
+  if (markdown.trim().length === 0) return false;
+  const last = parseGfmMarkdown(`${markdown}\n\n# ${APPEND_PROBE}`).children.at(-1);
+  return last === undefined || last.type !== "heading" || markdownNodeText(last) !== APPEND_PROBE;
+};
 
-    const { columns: leadingColumns, index: contentStart } = measureLeadingColumns(rest);
-    const trimmedRest = rest.slice(contentStart);
-    const isBlank = trimmedRest.length === 0;
-
-    if (inFence) {
-      if (
-        blockquoteDepth < fenceBlockquoteDepth ||
-        (!isBlank && fenceMinIndent > 0 && leadingColumns < fenceMinIndent)
-      ) {
-        inFence = false;
-        fenceChar = null;
-        fenceLength = 0;
-        fenceBlockquoteDepth = 0;
-        fenceBlockquotePrefix = "";
-        fenceIndent = "";
-        fenceMinIndent = 0;
-      } else {
-        const closeMatch = /^(`{3,}|~{3,})[ \t]*$/.exec(trimmedRest);
-        if (
-          closeMatch !== null &&
-          closeMatch[1]![0] === fenceChar &&
-          closeMatch[1]!.length >= fenceLength
-        ) {
-          inFence = false;
-          fenceChar = null;
-          fenceLength = 0;
-          fenceBlockquoteDepth = 0;
-          fenceBlockquotePrefix = "";
-          fenceIndent = "";
-          fenceMinIndent = 0;
-          inIndentedCode = false;
-          prevLineAllowsIndentedCode = true;
-          contexts.push({
-            line,
-            index,
-            blockquoteDepth,
-            inFence: true,
-            inIndentedCode: false,
-            isFenceDelimiter: true,
-            strippedLine: trimmedRest,
-            unclosedFence: null,
-          });
-          continue;
-        }
-        contexts.push({
-          line,
-          index,
-          blockquoteDepth,
-          inFence: true,
-          inIndentedCode: false,
-          isFenceDelimiter: false,
-          strippedLine: trimmedRest,
-          unclosedFence: {
-            char: fenceChar!,
-            length: fenceLength,
-            blockquotePrefix: fenceBlockquotePrefix,
-            indent: fenceIndent,
-          },
-        });
-        continue;
-      }
-    }
-
-    if (isBlank) {
-      prevLineAllowsIndentedCode = true;
-      inIndentedCode = false;
-      contexts.push({
-        line,
-        index,
-        blockquoteDepth,
-        inFence: false,
-        inIndentedCode: false,
-        isFenceDelimiter: false,
-        strippedLine: "",
-        unclosedFence: null,
-      });
-      continue;
-    }
-
-    while (
-      listContentIndents.length > 0 &&
-      leadingColumns < listContentIndents[listContentIndents.length - 1]!
-    ) {
-      listContentIndents.pop();
-    }
-    const activeListIndent =
-      listContentIndents.length > 0 ? listContentIndents[listContentIndents.length - 1]! : 0;
-
-    if (leadingColumns >= activeListIndent + 4 && (prevLineAllowsIndentedCode || inIndentedCode)) {
-      inIndentedCode = true;
-      prevLineAllowsIndentedCode = true;
-      contexts.push({
-        line,
-        index,
-        blockquoteDepth,
-        inFence: false,
-        inIndentedCode: true,
-        isFenceDelimiter: false,
-        strippedLine: trimmedRest,
-        unclosedFence: null,
-      });
-      continue;
-    }
-
-    inIndentedCode = false;
-
-    const listMarkerMatch = /^((?:[-*+]|\d{1,9}[.)])(?:[ \t]+|$))(.*)$/.exec(trimmedRest);
-    let fenceCandidate = trimmedRest;
-    let candidateMinIndent = activeListIndent;
-    let candidateIndent = rest.slice(0, contentStart);
-    if (listMarkerMatch !== null) {
-      const markerWidth = measureLeadingColumns(listMarkerMatch[1]!.replace(/[^\t]/g, " ")).columns;
-      const nextListIndent = leadingColumns + markerWidth;
-      listContentIndents.push(nextListIndent);
-      fenceCandidate = listMarkerMatch[2] ?? "";
-      candidateMinIndent = nextListIndent;
-      candidateIndent = " ".repeat(nextListIndent);
-    }
-
-    const openMatch = /^(`{3,}|~{3,})(.*)$/.exec(fenceCandidate);
-    if (openMatch !== null) {
-      const marker = openMatch[1]!;
-      const info = openMatch[2] ?? "";
-      const char = marker[0] as "`" | "~";
-      if (char !== "`" || !info.includes("`")) {
-        inFence = true;
-        fenceChar = char;
-        fenceLength = marker.length;
-        fenceBlockquoteDepth = blockquoteDepth;
-        fenceBlockquotePrefix = blockquotePrefix;
-        fenceIndent = candidateIndent;
-        fenceMinIndent = candidateMinIndent;
-        prevLineAllowsIndentedCode = false;
-        contexts.push({
-          line,
-          index,
-          blockquoteDepth,
-          inFence: true,
-          inIndentedCode: false,
-          isFenceDelimiter: true,
-          strippedLine: trimmedRest,
-          unclosedFence: {
-            char: fenceChar,
-            length: fenceLength,
-            blockquotePrefix: fenceBlockquotePrefix,
-            indent: fenceIndent,
-          },
-        });
-        continue;
-      }
-    }
-
-    prevLineAllowsIndentedCode = false;
-    contexts.push({
-      line,
-      index,
-      blockquoteDepth,
-      inFence: false,
-      inIndentedCode: false,
-      isFenceDelimiter: false,
-      strippedLine: trimmedRest,
-      unclosedFence: null,
-    });
+/** Closes a trailing unclosed fence, or drops a trailing raw HTML block, so appended content renders. */
+const closeSwallowingTail = (markdown: string): string => {
+  const trimmed = markdown.trimEnd();
+  if (!swallowsAppendedContent(trimmed)) return trimmed;
+  const start = parseGfmMarkdown(trimmed).children.at(-1)?.position?.start.offset ?? 0;
+  const fence = /^(`{3,}|~{3,})/.exec(trimmed.slice(start))?.[1];
+  if (fence !== undefined && !swallowsAppendedContent(`${trimmed}\n${fence}`)) {
+    return `${trimmed}\n${fence}`;
   }
-
-  return contexts;
+  return trimmed.slice(0, start).trimEnd();
 };
 
 export const extractOpenUserRequestsBlock = (
   markdown: string | null | undefined,
 ): OpenUserRequestsBlock | null => {
   if (markdown == null || markdown.trim().length === 0) return null;
-  const lines = markdown.split(/\r?\n/);
-  const contexts = scanMarkdownLineContexts(lines);
-  let sectionLevel: number | null = null;
-  let startLine = -1;
-  let endLine = lines.length;
-  let headingLine = "";
-  let sectionHasUnclosedFence = false;
-  const bodyLines: Array<string> = [];
-
-  for (const ctx of contexts) {
-    if (!ctx.inFence && !ctx.inIndentedCode && ctx.blockquoteDepth === 0) {
-      const headingMatch = /^ {0,3}(#{1,6})\s+(.+?)\s*#*$/.exec(ctx.line);
-      if (headingMatch !== null) {
-        const level = headingMatch[1]!.length;
-        const headingText = headingMatch[2]!.trim();
-        if (sectionLevel === null) {
-          if (OPEN_USER_REQUESTS_HEADING_PATTERN.test(headingText)) {
-            sectionLevel = level;
-            startLine = ctx.index;
-            headingLine = ctx.line;
-          }
-          continue;
-        }
-        if (level <= sectionLevel) {
-          endLine = ctx.index;
-          break;
-        }
-      }
-    }
-
-    if (sectionLevel !== null) {
-      bodyLines.push(ctx.line);
-      sectionHasUnclosedFence = ctx.unclosedFence !== null;
-    }
+  const blocks = parseGfmMarkdown(markdown).children;
+  const headingIndex = blocks.findIndex(
+    (block) =>
+      block.type === "heading" &&
+      OPEN_USER_REQUESTS_HEADING_PATTERN.test(markdownNodeText(block).trim()),
+  );
+  const heading = blocks[headingIndex];
+  if (heading === undefined || heading.type !== "heading" || heading.position === undefined) {
+    return null;
   }
+  const nextHeading = blocks
+    .slice(headingIndex + 1)
+    .find((block) => block.type === "heading" && block.depth <= heading.depth);
 
-  if (sectionLevel === null || startLine < 0) return null;
-
-  let trimmedEnd = endLine;
-  while (trimmedEnd > startLine + 1 && lines[trimmedEnd - 1]?.trim().length === 0) {
-    trimmedEnd -= 1;
-  }
-  let bodyStart = 0;
-  let bodyEnd = bodyLines.length;
-  while (bodyStart < bodyEnd && bodyLines[bodyStart]!.trim().length === 0) {
-    bodyStart += 1;
-  }
-  while (bodyEnd > bodyStart && bodyLines[bodyEnd - 1]!.trim().length === 0) {
-    bodyEnd -= 1;
-  }
-  const body = bodyLines.slice(bodyStart, bodyEnd).join("\n");
-  const fullSection = lines.slice(startLine, trimmedEnd).join("\n").trimEnd();
+  const lines = markdown.split(MARKDOWN_LINE_BREAK);
+  const isBlank = (index: number) => (lines[index] ?? "").trim().length === 0;
+  const startLine = heading.position.start.line - 1;
+  let bodyStart = heading.position.end.line;
+  let endLine =
+    nextHeading?.position === undefined ? lines.length : nextHeading.position.start.line - 1;
+  while (endLine > bodyStart && isBlank(endLine - 1)) endLine -= 1;
+  while (bodyStart < endLine && isBlank(bodyStart)) bodyStart += 1;
+  // An indented heading would join a list item that precedes it wherever the section is restored.
+  const fullSection = lines.slice(startLine, endLine).join("\n").trim();
   return {
-    headingLine,
-    body,
+    body: lines.slice(bodyStart, endLine).join("\n"),
     fullSection,
     startLine,
-    endLine: trimmedEnd,
-    hasUnclosedFence: sectionHasUnclosedFence,
+    endLine,
+    endsInOpenBlock: swallowsAppendedContent(fullSection),
   };
 };
 
-const findUnclosedFence = (
-  markdown: string,
-): {
-  readonly char: "`" | "~";
-  readonly length: number;
-  readonly blockquotePrefix: string;
-  readonly indent: string;
-} | null => {
-  const contexts = scanMarkdownLineContexts(markdown.split(/\r?\n/));
-  return contexts.length === 0 ? null : contexts[contexts.length - 1]!.unclosedFence;
-};
-
-const closeUnclosedFence = (markdown: string): string => {
-  const unclosed = findUnclosedFence(markdown);
-  if (unclosed === null) return markdown;
-  const trimmed = markdown.trimEnd();
-  const closingFence = `${unclosed.blockquotePrefix}${unclosed.indent}${unclosed.char.repeat(unclosed.length)}`;
-  return trimmed.length === 0 ? closingFence : `${trimmed}\n${closingFence}`;
-};
+type PinnedLineRole = "literal" | "task" | "item" | "text";
 
 interface PinnedBodyLineEntry {
   readonly text: string;
-  readonly inCodeBlock: boolean;
+  readonly role: PinnedLineRole;
   readonly blockquoteDepth: number;
 }
 
+// One entry per rendered line, tagged with the block context the GFM parser gives it, so a request
+// moved into code, raw HTML, a blockquote, or out of its task item no longer counts as preserved.
 const extractPinnedBodyEntries = (body: string): ReadonlyArray<PinnedBodyLineEntry> => {
+  const lines = body.split(MARKDOWN_LINE_BREAK);
+  const roles: Array<PinnedLineRole | null> = lines.map(() => "text");
+  const depths = lines.map(() => 0);
   const entries: Array<PinnedBodyLineEntry> = [];
-  for (const ctx of scanMarkdownLineContexts(body.split(/\r?\n/))) {
-    if (ctx.isFenceDelimiter) continue;
-    const trimmed = ctx.strippedLine.trim();
-    if (trimmed.length === 0) continue;
-    entries.push({
-      text: trimmed,
-      inCodeBlock: ctx.inFence || ctx.inIndentedCode,
-      blockquoteDepth: ctx.blockquoteDepth,
-    });
+  const visit = (node: MarkdownNode, depth: number) => {
+    if (node.position === undefined) return;
+    const first = node.position.start.line - 1;
+    const last = node.position.end.line - 1;
+    if (node.type === "code") {
+      roles.fill(null, first, last + 1);
+      for (const line of node.value.split(MARKDOWN_LINE_BREAK)) {
+        if (line.trim().length > 0) {
+          entries.push({ text: line.trim(), role: "literal", blockquoteDepth: depth });
+        }
+      }
+    } else if (node.type === "html") {
+      roles.fill("literal", first, last + 1);
+    } else if (node.type === "blockquote") {
+      depths.fill(depth + 1, first, last + 1);
+      for (const child of node.children) visit(child, depth + 1);
+    } else if (node.type === "list" || node.type === "listItem") {
+      if (node.type === "listItem")
+        roles[first] = typeof node.checked === "boolean" ? "task" : "item";
+      for (const child of node.children) visit(child, depth);
+    }
+  };
+  for (const block of parseGfmMarkdown(body).children) visit(block, 0);
+  for (let index = 0; index < lines.length; index += 1) {
+    const role = roles[index] ?? null;
+    const depth = depths[index] ?? 0;
+    const line = lines[index] ?? "";
+    const text = (depth > 0 ? line.replace(/^(?:[ \t]*>)+/, "") : line).trim();
+    if (role !== null && text.length > 0) entries.push({ text, role, blockquoteDepth: depth });
   }
   return entries;
 };
@@ -713,7 +492,7 @@ const areAllPinnedLinesPreserved = (
   candidate: OpenUserRequestsBlock | null,
 ): boolean => {
   if (candidate === null || candidate.body.length === 0) return false;
-  if (candidate.hasUnclosedFence && !previous.hasUnclosedFence) return false;
+  if (candidate.endsInOpenBlock && !previous.endsInOpenBlock) return false;
   const prevEntries = extractPinnedBodyEntries(previous.body);
   if (prevEntries.length === 0) return true;
   const candidateEntries = extractPinnedBodyEntries(candidate.body);
@@ -722,7 +501,7 @@ const areAllPinnedLinesPreserved = (
     const matchIdx = candidateEntries.findIndex(
       (entry, idx) =>
         !used.has(idx) &&
-        entry.inCodeBlock === prevEntry.inCodeBlock &&
+        entry.role === prevEntry.role &&
         entry.blockquoteDepth === prevEntry.blockquoteDepth &&
         isPinnedLinePreserved(prevEntry.text, entry.text),
     );
@@ -733,37 +512,14 @@ const areAllPinnedLinesPreserved = (
 };
 
 const capOtherContentSafeForPinnedAppend = (otherContent: string, budget: number): string => {
-  if (budget <= 0 || otherContent.trim().length === 0) return "";
-  let capped = enforceMemoryIndexBudget(otherContent, budget).trimEnd();
-  let unclosed = findUnclosedFence(capped);
-  if (unclosed === null) return capped;
-
-  const formatClosingFence = (fence: NonNullable<ReturnType<typeof findUnclosedFence>>): string =>
-    `${fence.blockquotePrefix}${fence.indent}${fence.char.repeat(fence.length)}`;
-
-  for (let attempt = 0; attempt < 3 && unclosed !== null; attempt += 1) {
-    const closingFence = formatClosingFence(unclosed);
-    const reducedBudget = budget - (closingFence.length + 1);
-    if (reducedBudget <= 0) {
-      return "";
-    }
-    capped = enforceMemoryIndexBudget(otherContent, reducedBudget).trimEnd();
-    const nextUnclosed = findUnclosedFence(capped);
-    if (nextUnclosed === null) {
-      return capped;
-    }
-    const nextClosingFence = formatClosingFence(nextUnclosed);
-    if (nextClosingFence.length <= closingFence.length) {
-      const closed = `${capped}\n${nextClosingFence}`;
-      return closed.length <= budget ? closed : "";
-    }
-    unclosed = nextUnclosed;
+  if (otherContent.trim().length === 0) return "";
+  let reserve = 0;
+  for (let attempt = 0; attempt < 3 && budget - reserve > 0; attempt += 1) {
+    const safe = closeSwallowingTail(enforceMemoryIndexBudget(otherContent, budget - reserve));
+    if (safe.length <= budget) return safe;
+    reserve += safe.length - budget;
   }
-
-  const finalUnclosed = findUnclosedFence(capped);
-  if (finalUnclosed === null) return capped;
-  const closed = `${capped}\n${formatClosingFence(finalUnclosed)}`;
-  return closed.length <= budget ? closed : "";
+  return "";
 };
 
 const isOpenUserRequestsTruncated = (
@@ -771,7 +527,7 @@ const isOpenUserRequestsTruncated = (
   next: OpenUserRequestsBlock,
 ): boolean => {
   if (next.body.length === 0) return true;
-  if (next.hasUnclosedFence && !previous.hasUnclosedFence) return true;
+  if (next.endsInOpenBlock && !previous.endsInOpenBlock) return true;
   if (TRUNCATION_MARKER_PATTERN.test(next.body) && !TRUNCATION_MARKER_PATTERN.test(previous.body)) {
     return true;
   }
@@ -795,7 +551,7 @@ export const preserveOpenUserRequestsInMemory = (
 
   const nextBlock = extractOpenUserRequestsBlock(nextMemory);
   if (nextBlock === null) {
-    const closedNext = closeUnclosedFence(nextMemory.trimEnd());
+    const closedNext = closeSwallowingTail(nextMemory);
     const merged =
       closedNext.length === 0
         ? `${previousBlock.fullSection}\n`
@@ -808,7 +564,7 @@ export const preserveOpenUserRequestsInMemory = (
   }
 
   if (isOpenUserRequestsTruncated(previousBlock, nextBlock)) {
-    const lines = nextMemory.split(/\r?\n/);
+    const lines = nextMemory.split(MARKDOWN_LINE_BREAK);
     const before = lines.slice(0, nextBlock.startLine);
     const after = lines.slice(nextBlock.endLine);
     const rebuilt = [...before, ...previousBlock.fullSection.split("\n"), ...after]
@@ -849,7 +605,7 @@ export const enforceMemoryIndexBudgetPreservingOpenRequests = (
     if (activeBlock === null || activeBlock.body.length === 0) {
       finalContent = enforceMemoryIndexBudget(protectedContent, maxChars);
     } else {
-      const lines = protectedContent.split(/\r?\n/);
+      const lines = protectedContent.split(MARKDOWN_LINE_BREAK);
       const otherLines = [
         ...lines.slice(0, activeBlock.startLine),
         ...lines.slice(activeBlock.endLine),
@@ -875,7 +631,7 @@ export const enforceMemoryIndexBudgetPreservingOpenRequests = (
     if (!areAllPinnedLinesPreserved(previousBlock, finalBlock)) {
       const pinnedSection = previousBlock.fullSection;
       const remainingForOther = maxChars - pinnedSection.length - 3;
-      const strippedOther = closeUnclosedFence(finalContent.trimEnd());
+      const strippedOther = closeSwallowingTail(finalContent);
       const cappedOther =
         remainingForOther > 0
           ? capOtherContentSafeForPinnedAppend(strippedOther, remainingForOther)
@@ -1523,9 +1279,72 @@ const HTTP_HEADER_LINE_SECRET_RE = new RegExp(
 );
 
 const INLINE_HTTP_HEADER_SECRET_RE = new RegExp(
-  `(^|[\\s;,({\\[])((?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)([ \\t]*)((?:(?!\\s+(?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)(?:\\[REDACTED\\]|[^\\r\\n}\\])]))+)`,
+  `(^|[\\s;,({\\["'])((?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:)`,
   "gi",
 );
+
+const NEXT_HTTP_HEADER_SECRET_RE = new RegExp(
+  `[ \\t]+(?:${HTTP_HEADER_SECRET_NAMES})[ \\t]*:`,
+  "iy",
+);
+
+// Values end at the line, the next credential header, or an unquoted `)`/`]`/`}` (RFC 9110 tokens
+// never contain them). Quoted Digest parameters are skipped whole. A quote ends the value only when
+// it closes the string the header sits in: an unescaped `"` after an odd count on the line, or an
+// escaped quote that does not open a `name=\"...\"` parameter.
+const scanInlineHttpHeaderValueEnd = (text: string, start: number, lineStart: number): number => {
+  const insideDoubleQuotes =
+    (text.slice(lineStart, start).match(/(?<!\\)"/g)?.length ?? 0) % 2 === 1;
+  const lineEnd = /[\r\n]/.exec(text.slice(start))?.index;
+  const end = lineEnd === undefined ? text.length : start + lineEnd;
+  const closingQuote = (quote: string, from: number): number => {
+    for (let i = from; i < end; i += 1) {
+      if (text.startsWith(quote, i) && countPrecedingBackslashes(text, i) % 2 === 0) return i;
+    }
+    return end;
+  };
+  let i = start;
+  while (i < end) {
+    const ch = text[i]!;
+    NEXT_HTTP_HEADER_SECRET_RE.lastIndex = i;
+    if (NEXT_HTTP_HEADER_SECRET_RE.test(text)) return i;
+    if (text.startsWith("[REDACTED]", i)) {
+      i += "[REDACTED]".length;
+    } else if (ch === "\\" && (text[i + 1] === '"' || text[i + 1] === "'")) {
+      if (i > start && !/=[ \t]*$/.test(text.slice(start, i))) return i;
+      i = Math.min(end, closingQuote(`\\${text[i + 1]}`, i + 2) + 2);
+    } else if (ch === '"') {
+      if (insideDoubleQuotes) return i;
+      i = Math.min(end, closingQuote('"', i + 1) + 1);
+    } else if (ch === ")" || ch === "]" || ch === "}") {
+      return i;
+    } else {
+      i += 1;
+    }
+  }
+  return end;
+};
+
+const redactInlineHttpHeaderSecrets = (raw: string): string => {
+  const regex = new RegExp(INLINE_HTTP_HEADER_SECRET_RE.source, INLINE_HTTP_HEADER_SECRET_RE.flags);
+  let output = "";
+  let cursor = 0;
+  while (true) {
+    const match = regex.exec(raw);
+    if (match === null) break;
+    const nameEnd = match.index + match[0].length;
+    const valueStart = nameEnd + (/^[ \t]*/.exec(raw.slice(nameEnd))?.[0].length ?? 0);
+    const lineStart =
+      Math.max(raw.lastIndexOf("\n", match.index), raw.lastIndexOf("\r", match.index)) + 1;
+    const valueEnd = scanInlineHttpHeaderValueEnd(raw, valueStart, lineStart);
+    const value = raw.slice(valueStart, valueEnd).trim();
+    regex.lastIndex = Math.max(valueEnd, nameEnd);
+    if (value.length === 0 || value === "[REDACTED]") continue;
+    output += `${raw.slice(cursor, nameEnd)}${valueStart > nameEnd ? raw.slice(nameEnd, valueStart) : " "}[REDACTED]`;
+    cursor = valueEnd;
+  }
+  return output + raw.slice(cursor);
+};
 
 const STRUCTURED_SECRET_KEY_RE = new RegExp(
   `(?:(\\\\(?:["']))(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)|(["'])(${SECRET_KEY_NAMES})\\4(\\s*:\\s*)|(?<![A-Za-z0-9_-])(${SECRET_KEY_NAMES})(\\s*[:=]\\s*)(?=[\\[{"']))`,
@@ -1733,18 +1552,15 @@ const redactStructuredSensitiveValues = (raw: string): string => {
 };
 
 export const redactSecretsFromErrorText = (raw: string): string =>
-  redactStructuredSensitiveValues(raw)
-    .replace(HTTP_HEADER_LINE_SECRET_RE, (full, prefix: string, space: string, value: string) =>
-      value.trim() === "[REDACTED]" ? full : `${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
-    )
-    .replace(
-      INLINE_HTTP_HEADER_SECRET_RE,
-      (full, lead: string, prefix: string, space: string, value: string) =>
-        value.trim() === "[REDACTED]" ||
-        /^\[REDACTED\]\s*,\s*(?:["']?[A-Za-z0-9_$-]+["']?\s*:)/.test(value)
+  redactInlineHttpHeaderSecrets(
+    redactStructuredSensitiveValues(raw).replace(
+      HTTP_HEADER_LINE_SECRET_RE,
+      (full, prefix: string, space: string, value: string) =>
+        value.trim() === "[REDACTED]"
           ? full
-          : `${lead}${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
-    )
+          : `${prefix}${space.length > 0 ? space : " "}[REDACTED]`,
+    ),
+  )
     .replace(UNQUOTED_KEY_VALUE_SECRET_RE, "$1$2[REDACTED]")
     .replace(BEARER_SECRET_RE, "$1 [REDACTED]")
     .replace(JWT_SECRET_RE, "[REDACTED]")

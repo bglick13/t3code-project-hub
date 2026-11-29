@@ -620,7 +620,7 @@ const resolveGitHeadContext = Effect.fn("ProjectDreamCodeDrift.resolveGitHeadCon
     for (const entry of topLevelResult.stdout.split("\0")) {
       const trimmed = entry.trim();
       if (trimmed.length > 0) {
-        topLevelEntries.add(trimmed.toLowerCase());
+        topLevelEntries.add(trimmed);
       }
     }
   }
@@ -698,6 +698,7 @@ const findPreviouslyCommittedPathsInGitHistory = Effect.fn(
   const batchResult = yield* runGitReadOnly(spawner, canonicalRoot, [
     "log",
     "--no-renames",
+    "--diff-merges=first-parent",
     "--diff-filter=A",
     "--format=",
     "--name-only",
@@ -761,10 +762,11 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
     gitContext.kind === "git_head"
       ? gitContext.topLevelEntries
       : yield* fs.readDirectory(canonicalRoot).pipe(
-          Effect.map((entries) => new Set(entries.map((entry) => entry.toLowerCase()))),
+          Effect.map((entries) => new Set(entries)),
           Effect.orElseSucceed(() => new Set<string>()),
         );
 
+  const topLevelEntriesLower = new Set(Array.from(topLevelEntries, (entry) => entry.toLowerCase()));
   const memoryPathsByCitation = new Map<string, Set<string>>();
   const bareRootHistoryCandidates = new Map<
     string,
@@ -798,7 +800,7 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
       const citedPath = citation.path;
       const firstSegment = citedPath.split("/")[0]?.toLowerCase() ?? "";
       if (citation.kind === "multi_segment") {
-        if (!KNOWN_REPO_ROOT_DIRS.has(firstSegment) && !topLevelEntries.has(firstSegment)) {
+        if (!KNOWN_REPO_ROOT_DIRS.has(firstSegment) && !topLevelEntriesLower.has(firstSegment)) {
           continue;
         }
         recordUnconditionalCitation(citedPath, file.relPath);
@@ -807,7 +809,8 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
       if (
         citation.kind === "explicit_dot_slash_root" ||
         citation.kind === "known_root_file" ||
-        topLevelEntries.has(firstSegment) ||
+        // Exact case: a prose `status` next to a tracked `Status` needs its own Git evidence.
+        topLevelEntries.has(citedPath) ||
         memoryPathsByCitation.has(citedPath)
       ) {
         recordUnconditionalCitation(citedPath, file.relPath);

@@ -7289,6 +7289,55 @@ it("T-306 Round 2 (#1): rejects pinned Open User Requests wrapped inside tilde o
   expect(restoredSnippet.content).toContain("```bash\nvp run check:changed\n```");
 });
 
+it("T-306 Round 4 (#1): rejects pinned requests hidden by an over-indented nested fence closer or a raw HTML block", () => {
+  const checklist = [
+    "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "- [ ] Surface stale code paths in Morning Brief.",
+    "- [ ] Keep 10-locale i18n diffs minimal.",
+  ];
+  const prev = ["# Project Memory Index", "", "## Open User Requests", ...checklist].join("\n");
+
+  // The inner "```" is 7 columns past the list content, so CommonMark treats it as code text and
+  // the checklist below it stays inside the fence until the real closer.
+  const overIndentedCloserCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "1. Archived requests:",
+    "   ```md",
+    "          ```",
+    ...checklist.map((line) => `   ${line}`),
+    "   ```",
+  ].join("\n");
+
+  const htmlCommentCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "<!--",
+    ...checklist,
+    "-->",
+  ].join("\n");
+
+  for (const candidate of [overIndentedCloserCandidate, htmlCommentCandidate]) {
+    const preserved = ProjectDreamService.preserveOpenUserRequestsInMemory(prev, candidate);
+    expect(preserved.preserved).toBe(true);
+    expect(ProjectDreamService.extractOpenUserRequestsBlock(preserved.content)?.body).toBe(
+      checklist.join("\n"),
+    );
+
+    const budgeted = ProjectDreamService.enforceMemoryIndexBudgetPreservingOpenRequests(
+      prev,
+      candidate,
+      ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+    );
+    expect(budgeted.preserved).toBe(true);
+    expect(ProjectDreamService.extractOpenUserRequestsBlock(budgeted.content)?.body).toBe(
+      checklist.join("\n"),
+    );
+  }
+});
+
 it.effect(
   "T-306 Round 2 (#2): structurally redacts multi-value credential arrays, HTTP headers, and nested JSON credential objects on both write and historical read",
   () =>
@@ -7392,12 +7441,42 @@ it.effect(
           );
           expect(legacyPartiallyRedacted).toBe("HTTP 401 failed: Authorization: [REDACTED]");
 
+          // R4 (#2): quoted Digest values containing `]`, partially redacted values followed by
+          // colon-delimited fields, and a following credential header must all redact in full.
+          expect(
+            ProjectDreamService.redactSecretsFromErrorText(
+              'HTTP 401 failed: Authorization: Digest username="a]lice", realm="api", nonce="nonce_secret_5", response="resp_secret_6"',
+            ),
+          ).toBe("HTTP 401 failed: Authorization: [REDACTED]");
+          expect(
+            ProjectDreamService.redactSecretsFromErrorText(
+              "HTTP 401 failed: Authorization: [REDACTED], nonce: tail_secret_7, response: tail_secret_8",
+            ),
+          ).toBe("HTTP 401 failed: Authorization: [REDACTED]");
+          expect(
+            ProjectDreamService.redactSecretsFromErrorText(
+              'HTTP 401 failed: Authorization: [REDACTED], "response": "tail_secret_9"',
+            ),
+          ).toBe("HTTP 401 failed: Authorization: [REDACTED]");
+          expect(
+            ProjectDreamService.redactSecretsFromErrorText(
+              'HTTP 401 failed: Authorization: Digest response="d]igest_secret_10" Cookie: sid=cookie_secret_11',
+            ),
+          ).toBe("HTTP 401 failed: Authorization: [REDACTED] Cookie: [REDACTED]");
+          expect(
+            ProjectDreamService.redactSecretsFromErrorText(
+              '{"detail": "Authorization: Digest username=\\"a]lice\\", response=\\"json_secret_12\\"", "status": 401}',
+            ),
+          ).toBe('{"detail": "Authorization: [REDACTED]", "status": 401}');
+
           // Historical SQLite rows (both raw multi-value JSON/headers and escaped nested JSON)
           // must also be structurally redacted on read via listRuns.
           const legacyMultiValueError = [
             '401 failed {"set-cookie": ["sid=hist_secret1; HttpOnly", "csrf=hist_secret2"], "credential": {"nested": {"raw": "hist_nested_secret3"}}}',
             "Set-Cookie: sid=hist_hdr1; Path=/; HttpOnly, csrf=hist_hdr2; Secure",
             'HTTP 401 flattened Authorization: Digest username="alice", response="hist_digest_secret4"',
+            'HTTP 401 flattened Authorization: Digest username="a]lice", response="hist_digest_secret5"',
+            "HTTP 401 flattened Authorization: [REDACTED], nonce: hist_tail_secret6",
           ].join("\n");
           const legacyEscapedError =
             '401 failed {"body": "{\\"set-cookie\\": [\\"sid=esc_secret1; HttpOnly\\", \\"csrf=esc_secret2\\"], \\"credential\\": {\\"raw\\": \\"esc_nested3\\"}}", "status": 401}';
@@ -7447,6 +7526,8 @@ it.effect(
             "hist_hdr1",
             "hist_hdr2",
             "hist_digest_secret4",
+            "hist_digest_secret5",
+            "hist_tail_secret6",
           ]) {
             expect(hist1?.errorMessage).not.toContain(secret);
           }
@@ -7564,6 +7645,75 @@ it.effect(
             memoryRelPaths: ["decisions.md"],
           },
         ]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306 Round 4 (#3, #4): flags root files added in merge commits and requires exact-case Git evidence for untyped root citations",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const gitRepo = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-merge-root-file-",
+        });
+
+        const runGit = (args: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const child = yield* spawner.spawn(
+                ChildProcess.make("git", ["-C", gitRepo, ...args], {
+                  shell: false,
+                  stdin: "ignore",
+                  stdout: "ignore",
+                  stderr: "ignore",
+                }),
+              );
+              const code = yield* child.exitCode;
+              expect(Number(code)).toBe(0);
+            }),
+          );
+
+        yield* runGit(["init"]);
+        yield* runGit(["config", "user.email", "dream-test@example.com"]);
+        yield* runGit(["config", "user.name", "Dream Test"]);
+
+        yield* nodeFs.writeFileString(path.join(gitRepo, "Status"), "green\n");
+        yield* runGit(["add", "."]);
+        yield* runGit(["commit", "-m", "base"]);
+
+        yield* runGit(["checkout", "-b", "side"]);
+        yield* nodeFs.writeFileString(path.join(gitRepo, "side.ts"), "export {};\n");
+        yield* runGit(["add", "."]);
+        yield* runGit(["commit", "-m", "side work"]);
+        yield* runGit(["checkout", "-"]);
+
+        // `Procfile` exists only because the merge commit itself adds it.
+        yield* runGit(["merge", "--no-ff", "--no-commit", "side"]);
+        yield* nodeFs.writeFileString(path.join(gitRepo, "Procfile"), "web: node index.js\n");
+        yield* runGit(["add", "Procfile"]);
+        yield* runGit(["commit", "-m", "merge side with Procfile"]);
+
+        yield* runGit(["rm", "Procfile"]);
+        yield* runGit(["commit", "-m", "remove Procfile"]);
+
+        const findings = yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
+          workspaceRoot: gitRepo,
+          memoryFiles: [
+            {
+              relPath: "MEMORY.md",
+              content: [
+                "# Project Memory Index",
+                "- The web runner was `Procfile`; the live dashboard file is `Status`.",
+                "- Pass the lowercase `status` flag to the CLI (never committed under that name).",
+              ].join("\n"),
+            },
+          ],
+        });
+        expect(findings).toEqual([{ citedPath: "Procfile", memoryRelPaths: ["MEMORY.md"] }]);
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
