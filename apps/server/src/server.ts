@@ -245,6 +245,7 @@ import * as ThreadPullRequestService from "./orchestration-v2/ThreadPullRequestS
 import * as ThreadIssueService from "./orchestration-v2/ThreadIssueService.ts";
 import * as RunFinalizationService from "./orchestration-v2/RunFinalizationService.ts";
 import * as ProjectionMaintenance from "./orchestration-v2/ProjectionMaintenance.ts";
+import * as EffectOutboxV2 from "./orchestration-v2/EffectOutbox.ts";
 import * as ProjectionStoreV2 from "./orchestration-v2/ProjectionStore.ts";
 import { makePersistedServerRuntimeState } from "./serverRuntimeState.ts";
 import { closeNonPrivateNetworkConnections, loopbackUrlHostForAddress } from "./startupAccess.ts";
@@ -793,7 +794,9 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ).pipe(
     Layer.provideMerge(ProjectHubLayer.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
-    Layer.provide(Layer.merge(ProjectionStoreV2.layer, layerTextGeneration)),
+    Layer.provide(
+      Layer.mergeAll(ProjectionStoreV2.layer, EffectOutboxV2.layer, layerTextGeneration),
+    ),
   ),
   ProviderUsageLimitsIngestion.layer,
   layerProviderInstallationRefresh,

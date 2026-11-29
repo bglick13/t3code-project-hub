@@ -3,6 +3,7 @@ import {
   CommandId,
   EnvironmentId,
   type ModelSelection,
+  type OrchestrationV2Run,
   ProjectArtifactContent,
   type ProjectBoardTask,
   ProjectHubDevOpsPolicy,
@@ -18,6 +19,7 @@ import * as NodeSqliteClient from "@t3tools/shared/nodeSqliteClient";
 import { ClusterWorkflowEngine, SingleRunner } from "effect/cluster";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
@@ -30,8 +32,10 @@ import { ChildProcessSpawner } from "effect/process";
 import { Activity, Workflow, WorkflowEngine } from "effect/workflow";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import { continuationStartRetryDelayMs } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
@@ -1468,6 +1472,7 @@ const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(f
   readonly board: ProjectBoardService.ProjectBoardService["Service"];
   readonly store: Option.Option<ProjectionStore.ProjectionStoreV2["Service"]>;
   readonly orchestrator: Option.Option<Orchestrator.OrchestratorV2["Service"]>;
+  readonly outbox: Option.Option<EffectOutbox.EffectOutboxV2["Service"]>;
   readonly projectId: ProjectId;
   readonly taskId: string;
   readonly threadId: ThreadId;
@@ -1499,6 +1504,10 @@ const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(f
     // found none pending mean no continuation is coming.
     const runs = records.runs.map((run) => `${run.id}:${run.status}`).join(",");
     if (runs === runsWithoutContinuation) break;
+    // Checked before the pending lookup: a retry effect only moves from absent to pending to settled.
+    if (yield* continuationRetryUnseen(store, input.outbox, input.threadId, records.runs)) {
+      return false;
+    }
     // A restart cancels the worker's run and continues it as a new run once the server is up.
     // Upstream may continue any run, not only the latest, so check them all.
     const orchestrator = input.orchestrator.value;
@@ -1518,6 +1527,51 @@ const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(f
     ),
   );
 });
+/**
+ * Upstream schedules a failed continuation's start retry only after its terminal event fans out,
+ * so a check can see the failure before the retry. Fails closed: the stage stays open until the
+ * retry's own run, a startup sweep, or its decline settles it, because a falsely failed task is
+ * not recoverable.
+ */
+const continuationRetryUnseen = Effect.fn("ProjectHubDevOpsLoops.continuationRetryUnseen")(
+  function* (
+    store: ProjectionStore.ProjectionStoreV2["Service"],
+    outbox: Option.Option<EffectOutbox.EffectOutboxV2["Service"]>,
+    threadId: ThreadId,
+    runs: ReadonlyArray<OrchestrationV2Run>,
+  ) {
+    // Older failures may have had their settled retry pruned, which would read as unseen forever.
+    const retainedSince = DateTime.subtractDuration(
+      yield* DateTime.now,
+      EffectOutbox.SETTLED_EFFECT_RETENTION,
+    );
+    const failed = runs.filter(
+      (run) =>
+        run.status === "failed" &&
+        run.restartContinuationOfRunId !== undefined &&
+        run.completedAt !== null &&
+        DateTime.isGreaterThan(run.completedAt, retainedSince) &&
+        !runs.some((later) => later.restartContinuationOfRunId === run.id),
+    );
+    if (failed.length === 0) return false;
+    const projection = yield* store.getThreadRecords(
+      threadId,
+      ["runs", "providerTurns", "turnItems"],
+      { turnItemTypes: ["error"], turnItemRunIds: failed.map((run) => run.id) },
+    );
+    const unseen = yield* Effect.findFirst(failed, (run) => {
+      if (continuationStartRetryDelayMs(run, projection) === undefined)
+        return Effect.succeed(false);
+      if (Option.isNone(outbox)) return Effect.succeed(true);
+      return outbox.value
+        .get(`effect:restart-continuation:${run.id}`)
+        .pipe(Effect.map(Option.isNone));
+    });
+    return Option.isSome(unseen);
+  },
+  Effect.orElseSucceed(() => true),
+);
+
 const decodeDevOpsFailureTrigger = Schema.decodeUnknownOption(DevOpsFailureTrigger);
 const decodeDevOpsRemediationResult = Schema.decodeUnknownOption(DevOpsRemediationResult);
 
@@ -1529,6 +1583,7 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
   const board = yield* ProjectBoardService.ProjectBoardService;
   const store = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const orchestrator = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+  const outbox = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
   const activityName = `project-hub/devops-dispatch-stage/${input.stage}`;
 
   return yield* Activity.make({
@@ -1591,6 +1646,7 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
             board,
             store,
             orchestrator,
+            outbox,
             projectId: input.projectId,
             taskId: input.task.id,
             threadId: dispatched.threadId,
@@ -2411,6 +2467,7 @@ const make = Effect.gen(function* () {
   const workflowEngineOpt = yield* Effect.serviceOption(WorkflowEngine.WorkflowEngine);
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const orchestratorOpt = yield* Effect.serviceOption(Orchestrator.OrchestratorV2);
+  const effectOutboxOpt = yield* Effect.serviceOption(EffectOutbox.EffectOutboxV2);
   const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
   const sha256 = yield* makeSha256Hasher;
   const nextUuid = yield* makeUuidGenerator;
@@ -2743,6 +2800,7 @@ const make = Effect.gen(function* () {
           board,
           store: projectionStoreOpt,
           orchestrator: orchestratorOpt,
+          outbox: effectOutboxOpt,
           projectId: ProjectId.make(row.project_id),
           taskId: stageTaskIdFromIdempotencyKey(row.idempotency_key),
           threadId: ThreadId.make(row.entity_id),
@@ -3080,6 +3138,7 @@ const make = Effect.gen(function* () {
         board,
         store: projectionStoreOpt,
         orchestrator: orchestratorOpt,
+        outbox: effectOutboxOpt,
         projectId: input.projectId,
         taskId: stageTaskIdFromIdempotencyKey(rows[0].idempotency_key),
         threadId: input.threadId,

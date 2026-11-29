@@ -13,12 +13,14 @@ import {
   ThreadId,
   WS_METHODS,
 } from "@t3tools/contracts";
+import * as DateTime from "effect/DateTime";
 import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
@@ -28,6 +30,7 @@ import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
 
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as EffectOutbox from "../orchestration-v2/EffectOutbox.ts";
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../orchestration-v2/ThreadLaunchService.ts";
@@ -1907,7 +1910,13 @@ const makeRecordingThreadLaunch = (
           }),
   });
 
-type MockRun = { readonly id: string; readonly status: string };
+type MockRun = {
+  readonly id: string;
+  readonly status: string;
+  readonly ordinal?: number;
+  readonly restartContinuationOfRunId?: string;
+  readonly completedAt?: DateTime.Utc | null;
+};
 // Persisted worker runs per thread; a thread absent from the map has no shell.
 const makeMockProjectionStore = (
   runs: Map<string, ReadonlyArray<MockRun>>,
@@ -1927,6 +1936,8 @@ const makeMockProjectionStore = (
     getThreadRecords: ((threadId: ThreadId) =>
       Effect.succeed({
         runs: runs.get(threadId) ?? [],
+        providerTurns: [],
+        turnItems: [],
       })) as unknown as ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"],
   });
 
@@ -2476,9 +2487,9 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
         .pipe(Effect.forkScoped);
       const diagnose = yield* Queue.take(waiters);
       const worker = ThreadId.make(`thread-stage-${launched.length}`);
-      const cut = { id: "run-cut", status: "cancelled" };
+      const cut = { id: "run-cut", status: "cancelled", ordinal: 1 };
       // A message queued and cancelled behind the cut run; upstream continues the cut run.
-      const cancelledQueued = { id: "run-cancelled-queued", status: "cancelled" };
+      const cancelledQueued = { id: "run-cancelled-queued", status: "cancelled", ordinal: 2 };
       const cutContinued = yield* Deferred.make<void>();
       workerRuns.set(worker, [cut, cancelledQueued]);
       pendingContinuations.set(cut.id, cutContinued);
@@ -2505,7 +2516,11 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
       assert.notEqual((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
 
       // The continuation starts a new run, so the worker is still working its task.
-      workerRuns.set(worker, [cut, cancelledQueued, { id: "run-continued", status: "running" }]);
+      workerRuns.set(worker, [
+        cut,
+        cancelledQueued,
+        { id: "run-continued", status: "running", ordinal: 3 },
+      ]);
       pendingContinuations.delete(cut.id);
       yield* Deferred.succeed(cutContinued, undefined);
       assert.isFalse(yield* Fiber.join(reactorCheck));
@@ -2514,7 +2529,7 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
 
       // A later restart cuts the continuation, and its next continuation starts a run and settles
       // between the check's run read and its pending lookup.
-      const recut = { id: "run-continued", status: "cancelled" };
+      const recut = { id: "run-continued", status: "cancelled", ordinal: 3 };
       const lookupAnswer = yield* Deferred.make<boolean>();
       workerRuns.set(worker, [cut, cancelledQueued, recut]);
       heldLookups.set(recut.id, lookupAnswer);
@@ -2526,7 +2541,7 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
         })
         .pipe(Effect.forkScoped);
       assert.equal(yield* Queue.take(lookingUp), recut.id);
-      const resumed = { id: "run-resumed", status: "running" };
+      const resumed = { id: "run-resumed", status: "running", ordinal: 4 };
       workerRuns.set(worker, [cut, cancelledQueued, recut, resumed]);
       heldLookups.delete(recut.id);
       yield* Deferred.succeed(lookupAnswer, false);
@@ -2534,7 +2549,7 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
       assert.notEqual((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
 
       // Then a restart cuts that run and declines to continue it again.
-      const resumedCut = { id: resumed.id, status: "cancelled" };
+      const resumedCut = { ...resumed, status: "cancelled" };
       const recutDeclined = yield* Deferred.make<void>();
       workerRuns.set(worker, [cut, cancelledQueued, recut, resumedCut]);
       pendingContinuations.set(resumedCut.id, recutDeclined);
@@ -2555,6 +2570,93 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
       expect(settled.result?.reason ?? "").toContain("without completing");
     }).pipe(Effect.provide(hubLayer));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a continuation that failed before its prompt leaves the stage open until its retry settles",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-retry-unseen-" });
+      const projectId = ProjectId.make("proj-devops-retry-unseen");
+      const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+      const workerRuns = new Map<string, ReadonlyArray<MockRun>>();
+      const effects = new Map<string, EffectOutbox.OrchestrationEffectV2>();
+      const hubLayer = layerTestPinned(tmpDir).pipe(
+        Layer.provide(makeMockProjectService(projectId, tmpDir)),
+        Layer.provide(
+          makeRecordingThreadLaunch(launched, {
+            onLaunched: (threadId) =>
+              workerRuns.set(threadId, [{ id: `run-${threadId}`, status: "running" }]),
+          }),
+        ),
+        Layer.provide(mockLocalEnvironment),
+        Layer.provide(makeMockProjectionStore(workerRuns)),
+        Layer.provide(
+          Layer.mock(Orchestrator.OrchestratorV2)({
+            restartContinuationPending: () => Effect.succeed(false),
+            awaitRestartContinuation: () => Effect.void,
+          }),
+        ),
+        Layer.provide(
+          Layer.mock(EffectOutbox.EffectOutboxV2)({
+            get: (effectId) => Effect.succeed(Option.fromUndefinedOr(effects.get(effectId))),
+          }),
+        ),
+      );
+
+      yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+        yield* config.upsert({ projectId, enabled: true, goal: "Continuation retry" });
+        yield* devOps.setPolicy({ projectId, policy: { enabled: true, maxConcurrentLoops: 5 } });
+        const waiters = yield* watchWaiters();
+        const loop = yield* devOps
+          .triggerFailureRemediation({
+            projectId,
+            source: "manual",
+            failureName: "continuation-start-failed",
+            awaitCompletion: true,
+          })
+          .pipe(Effect.forkScoped);
+        const diagnose = yield* Queue.take(waiters);
+        const worker = ThreadId.make(`thread-stage-${launched.length}`);
+        const continuation = {
+          id: "run-continuation",
+          status: "failed",
+          ordinal: 2,
+          restartContinuationOfRunId: "run-cut",
+          completedAt: yield* DateTime.now,
+        };
+        workerRuns.set(worker, [{ id: "run-cut", status: "cancelled", ordinal: 1 }, continuation]);
+
+        // The run reactor has not enqueued the retry yet, so neither path may fail the stage.
+        assert.isFalse(
+          yield* devOps.reconcileStageWorkerOutcome({
+            projectId,
+            threadId: worker,
+            settledRunId: RunId.make(continuation.id),
+          }),
+        );
+        yield* devOps.reconcilePendingIntake(projectId);
+        assert.notEqual((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
+
+        // The retry is declined at execution, so the next check settles the stage.
+        effects.set(`effect:restart-continuation:${continuation.id}`, {
+          status: "cancelled",
+        } as EffectOutbox.OrchestrationEffectV2);
+        assert.isTrue(
+          yield* devOps.reconcileStageWorkerOutcome({
+            projectId,
+            threadId: worker,
+            settledRunId: RunId.make(continuation.id),
+          }),
+        );
+        assert.equal((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
+        assert.equal((yield* Fiber.join(loop)).result?.outcome, "diagnose_failed");
+      }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
 
 it.effect("the run listener settles one stage worker while another waits on its continuation", () =>
