@@ -52,7 +52,8 @@ export function OutboxQuestionChoices({
         {choices.map((choice) => (
           <Button
             key={choice.id}
-            size="xs"
+            size="sm-multiline"
+            className="max-w-full"
             variant={choice.selected ? "default" : "outline"}
             aria-pressed={choice.selected}
             disabled={!canAnswer || pendingOptionId !== null}

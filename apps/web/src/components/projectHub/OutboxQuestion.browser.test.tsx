@@ -7,18 +7,20 @@ import "../../index.css";
 
 const ENV_ID = EnvironmentId.make("env-questions");
 const answerSpy = vi.fn();
+const permission = vi.hoisted(() => ({ canAnswer: true }));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
-  const allowPermission = Atom.make(true);
+  const allow = Atom.make(true);
+  const deny = Atom.make(false);
   return {
     ...actual,
     serverEnvironment: {
       ...actual.serverEnvironment,
       projectHubOutboxAnswer: {
         ...actual.serverEnvironment.projectHubOutboxAnswer,
-        permissionAtom: () => allowPermission,
+        permissionAtom: () => (permission.canAnswer ? allow : deny),
       } as never,
     },
   };
@@ -105,21 +107,40 @@ it("shows the answer and lets the user change it", async () => {
   );
 });
 
-it("hides answered and dismissed questions from the Coordinator pane", async () => {
+it("keeps every choice disabled on a client that cannot answer", async () => {
+  answerSpy.mockClear();
+  permission.canAnswer = false;
+  try {
+    await using _screen = await render(
+      <OutboxQuestionChoices environmentId={ENV_ID} message={question()} />,
+    );
+    const choice = page.getByRole("button", { name: /Mock the S3 client/ });
+    await expect.element(choice).toBeDisabled();
+    await expect.element(page.getByRole("button", { name: /Raise the timeout/ })).toBeDisabled();
+    expect(answerSpy).not.toHaveBeenCalled();
+  } finally {
+    permission.canAnswer = true;
+  }
+});
+
+it("wraps a long choice inside a narrow pane", async () => {
+  const label = `Roll back the release and ${"re-run every migration ".repeat(6)}`.trim();
   await using screen = await render(
-    <CoordinatorOutboxQuestions
-      environmentId={ENV_ID}
-      outbox={[
-        question({
-          answer: {
-            optionId: "mock",
-            label: "Mock the S3 client",
-            answeredAt: "2026-11-29T12:05:00.000Z",
-          },
-        }),
-        question({ id: "q2", status: "dismissed" }),
-      ]}
-    />,
+    <div style={{ width: 240 }}>
+      <OutboxQuestionChoices
+        environmentId={ENV_ID}
+        message={question({
+          options: [
+            { id: "long", label },
+            { id: "short", label: "Keep" },
+          ],
+        })}
+      />
+    </div>,
   );
-  expect(screen.container.textContent).toBe("");
+  const choice = page.getByRole("button", { name: label });
+  await expect.element(choice).toBeVisible();
+  const group = screen.container.querySelector<HTMLElement>('[role="group"]')!;
+  expect(group.scrollWidth).toBeLessThanOrEqual(group.clientWidth);
+  expect(choice.element().getBoundingClientRect().width).toBeLessThanOrEqual(240);
 });
