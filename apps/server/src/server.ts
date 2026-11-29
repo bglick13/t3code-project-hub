@@ -9,6 +9,7 @@ import * as DatabaseStorage from "./persistence/DatabaseStorage.ts";
 import * as StorageCleanup from "./storageCleanup.ts";
 import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReactor.ts";
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
+import * as CoordinatorAwarenessPublisher from "./projectHub/CoordinatorAwarenessPublisher.ts";
 import * as ProjectHubLayer from "./projectHub/ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./projectHub/ProjectHubRuntime.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
@@ -790,8 +791,13 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   Layer.effectDiscard(
     Effect.gen(function* () {
       yield* (yield* ProjectHubRuntime.ProjectHubRuntime).start();
+      yield* (yield* CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher).start();
     }),
   ).pipe(
+    // Memoized: the same AgentAwarenessRelay instance the runtime core starts.
+    Layer.provide(
+      CoordinatorAwarenessPublisher.layer.pipe(Layer.provide(AgentAwarenessRelay.layer)),
+    ),
     Layer.provideMerge(ProjectHubLayer.layer),
     Layer.provide(PeerMcpClient.layer.pipe(Layer.provideMerge(PeerLinks.layer))),
     Layer.provide(

@@ -305,6 +305,10 @@ export class ProjectOutboxService extends Context.Service<
       ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
     >;
     readonly unreadCount: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
+    /** Delivered, unread attention and urgent messages, oldest first. */
+    readonly listUnreadAttention: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
     readonly urgentUnreadCount: (
       projectId: ProjectId,
     ) => Effect.Effect<number, ProjectHubStorageError>;
@@ -1019,6 +1023,24 @@ const make = Effect.gen(function* () {
     return Number(rows[0]?.count ?? 0);
   });
 
+  const listUnreadAttention: ProjectOutboxService["Service"]["listUnreadAttention"] = Effect.fn(
+    "ProjectOutboxService.listUnreadAttention",
+  )(function* (projectId) {
+    const rows = yield* db.sql<OutboxRow>`
+      SELECT * FROM hub_outbox_messages
+      WHERE project_id = ${projectId}
+        AND status = 'delivered'
+        AND level IN ('attention', 'urgent')
+      ORDER BY COALESCE(delivered_at, created_at) ASC, id ASC
+      LIMIT 200
+    `.pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "outbox.listUnreadAttention", cause }),
+      ),
+    );
+    return rows.map(decodeRow);
+  });
+
   const urgentUnreadCount: ProjectOutboxService["Service"]["urgentUnreadCount"] = Effect.fn(
     "ProjectOutboxService.urgentUnreadCount",
   )(function* (projectId) {
@@ -1044,6 +1066,7 @@ const make = Effect.gen(function* () {
     dismiss,
     answer,
     unreadCount,
+    listUnreadAttention,
     urgentUnreadCount,
   });
 });

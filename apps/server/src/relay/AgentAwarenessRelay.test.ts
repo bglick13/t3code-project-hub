@@ -336,7 +336,19 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
   );
-  return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
+  // An owner publishes on its own fiber, outside the worker forked with this test's fetch.
+  const publishState = (threadId: ThreadId, state: RelayAgentActivityState | null) =>
+    relay.publishState(threadId, state).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
+  return {
+    relay,
+    publishState,
+    secrets,
+    secretReads,
+    currentShell,
+    shellReads,
+    publications,
+    catchUp,
+  };
 });
 
 describe("AgentAwarenessRelay", () => {
@@ -816,6 +828,74 @@ describe("AgentAwarenessRelay", () => {
       assert.deepEqual(
         publications.map((publication) => publication.state?.phase ?? null),
         ["running", "completed", null],
+      );
+    }),
+  );
+
+  it.effect("an owned row replaces the thread's projection until it is handed back", () =>
+    Effect.gen(function* () {
+      const { relay, publishState, currentShell, publications } = yield* makeTestRelay();
+      const owned: RelayAgentActivityState = {
+        environmentId: EnvironmentId.make("relay-environment"),
+        threadId: THREAD_ID,
+        projectTitle: "Project",
+        threadTitle: "Coordinator · Project",
+        phase: "waiting_for_input",
+        headline: "Pick a database",
+        modelTitle: "test-model",
+        updatedAt: NOW,
+        deepLink: "/project-hub/relay-environment/relay-project/overview",
+      };
+      assert.isTrue(yield* publishState(THREAD_ID, owned));
+      yield* relay.publishThread(THREAD_ID);
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [owned],
+      );
+
+      // Completed before startup, so only the owner's live row makes the projection replace it.
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      assert.isTrue(yield* publishState(THREAD_ID, null));
+      yield* relay.drain;
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.threadTitle ?? null),
+        ["Coordinator · Project", "Thread"],
+      );
+      assert.equal(publications[1]?.state?.phase, "completed");
+    }),
+  );
+
+  it.effect("claims an owned row but publishes nothing while unlinked", () =>
+    Effect.gen(function* () {
+      const { relay, publishState, secrets, publications } = yield* makeTestRelay({
+        linked: false,
+      });
+      const owned: RelayAgentActivityState = {
+        environmentId: EnvironmentId.make("relay-environment"),
+        threadId: THREAD_ID,
+        projectTitle: "Project",
+        threadTitle: "Coordinator · Project",
+        phase: "running",
+        headline: "Coordinator is working",
+        modelTitle: "test-model",
+        updatedAt: NOW,
+        deepLink: "/project-hub/relay-environment/relay-project/overview",
+      };
+      assert.isFalse(yield* publishState(THREAD_ID, owned));
+      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+      yield* secrets.set(RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test"));
+      yield* secrets.set(
+        RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
+        new TextEncoder().encode("credential-1"),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 0);
+      assert.isTrue(yield* publishState(THREAD_ID, owned));
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [owned],
       );
     }),
   );
