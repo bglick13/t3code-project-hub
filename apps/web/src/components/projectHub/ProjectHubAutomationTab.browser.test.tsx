@@ -333,8 +333,6 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
         dedupeWindowMinutes: 30,
         quietHours: {
           enabled: true,
-          startHour: 22,
-          endHour: 7,
         },
       },
     },
@@ -810,6 +808,68 @@ it("stays synced with Overview Do Not Disturb and exposes one-click Re-enable DN
       projectId: PROJECT_ID,
       attentionPolicy: {
         dndPausedUntil: null,
+      },
+    },
+  });
+});
+
+it("emits minimal field-only quietHours patches from Automation when editing a single schedule field", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const baseSnapshot = makeSnapshot();
+  const enabledQuietSnapshot: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    config: {
+      ...baseSnapshot.config!,
+      attentionPolicy: {
+        ...baseSnapshot.config!.attentionPolicy,
+        quietHours: {
+          enabled: true,
+          startHour: 22,
+          endHour: 7,
+          timezone: "UTC",
+        },
+      },
+    },
+  };
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={enabledQuietSnapshot}
+    />,
+  );
+
+  // Edit only timezone -> patch contains ONLY quietHours.timezone.
+  const tzInput = screen.getByLabelText("Quiet hours timezone");
+  await userEvent.clear(tzInput);
+  await userEvent.type(tzInput, "America/New_York");
+  await userEvent.click(screen.getByRole("button", { name: "Save Attention Policy" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      attentionPolicy: {
+        quietHours: {
+          timezone: "America/New_York",
+        },
+      },
+    },
+  });
+
+  // Clearing timezone against a baseline with timezone set emits ONLY timezone: null.
+  await userEvent.clear(tzInput);
+  await userEvent.click(screen.getByRole("button", { name: "Save Attention Policy" }));
+  expect(mockState.updateConfig).toHaveBeenLastCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: PROJECT_ID,
+      attentionPolicy: {
+        quietHours: {
+          timezone: null,
+        },
       },
     },
   });

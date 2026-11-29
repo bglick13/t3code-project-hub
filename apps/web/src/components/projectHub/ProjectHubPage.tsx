@@ -476,12 +476,18 @@ export function ProjectHubSplitWorkspace({
   }, [catchUpBrief, catchUpState.autoFocusedGeneratedAt, visitKey]);
 
   const handleDismissCatchUpBrief = () => {
-    dismissProjectHubCatchUpBrief(visitKey);
-    if (!canAcknowledgeVisit) return;
-    void acknowledgeVisit({
-      environmentId,
-      input: { projectId, dismissBrief: true },
-    });
+    void dismissProjectHubCatchUpBrief(
+      visitKey,
+      canAcknowledgeVisit
+        ? async () => {
+            const result = await acknowledgeVisit({
+              environmentId,
+              input: { projectId, dismissBrief: true },
+            });
+            return { ok: result._tag === "Success" };
+          }
+        : undefined,
+    );
   };
 
   const coordinatorThreadId = snapshot.config?.coordinatorThreadId ?? null;

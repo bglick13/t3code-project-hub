@@ -100,6 +100,7 @@ export function ProjectHubOverviewTab(props: {
   const serverQuietHours = serverAttention.quietHours ?? null;
   const serverQuietHoursKey = serializeQuietHours(serverQuietHours);
   const [syncedQuietHoursKey, setSyncedQuietHoursKey] = useState(serverQuietHoursKey);
+  const [quietHoursBaseline, setQuietHoursBaseline] = useState(serverQuietHours);
   const [editingQuietHours, setEditingQuietHours] = useState(false);
   const [quietHoursEnabledDraft, setQuietHoursEnabledDraft] = useState(
     serverQuietHours?.enabled ?? false,
@@ -109,6 +110,7 @@ export function ProjectHubOverviewTab(props: {
   const [quietTimezoneDraft, setQuietTimezoneDraft] = useState(serverQuietHours?.timezone ?? "");
   if (syncedQuietHoursKey !== serverQuietHoursKey) {
     setSyncedQuietHoursKey(serverQuietHoursKey);
+    setQuietHoursBaseline(serverQuietHours);
     setQuietHoursEnabledDraft(serverQuietHours?.enabled ?? false);
     setQuietStartDraft(serverQuietHours?.startHour ?? 22);
     setQuietEndDraft(serverQuietHours?.endHour ?? 7);
@@ -187,10 +189,10 @@ export function ProjectHubOverviewTab(props: {
     trimmedQuietTimezone.length === 0 || isValidIanaTimezone(trimmedQuietTimezone);
   const quietRangeValid = !quietHoursEnabledDraft || quietStartDraft !== quietEndDraft;
   const quietHoursDirty =
-    quietHoursEnabledDraft !== (serverQuietHours?.enabled ?? false) ||
-    quietStartDraft !== (serverQuietHours?.startHour ?? 22) ||
-    quietEndDraft !== (serverQuietHours?.endHour ?? 7) ||
-    trimmedQuietTimezone !== (serverQuietHours?.timezone ?? "");
+    quietHoursEnabledDraft !== (quietHoursBaseline?.enabled ?? false) ||
+    quietStartDraft !== (quietHoursBaseline?.startHour ?? 22) ||
+    quietEndDraft !== (quietHoursBaseline?.endHour ?? 7) ||
+    trimmedQuietTimezone !== (quietHoursBaseline?.timezone ?? "");
   const catchUpBrief = props.catchUpBrief ?? null;
   const catchUpBriefHasItems =
     catchUpBrief !== null &&
@@ -271,33 +273,55 @@ export function ProjectHubOverviewTab(props: {
 
   const handleToggleQuietHours = async () => {
     if (!config || !canUpdateConfig) return;
-    const nextEnabled = !(serverQuietHours?.enabled ?? false);
-    const startHour = serverQuietHours?.startHour ?? 22;
-    const endHour = serverQuietHours?.endHour ?? 7;
+    const nextEnabled = !(quietHoursBaseline?.enabled ?? false);
+    const startHour = quietHoursBaseline?.startHour ?? 22;
+    const endHour = quietHoursBaseline?.endHour ?? 7;
     if (nextEnabled && startHour === endHour) {
       setQuietHoursEnabledDraft(true);
       setEditingQuietHours(true);
       return;
     }
-    await handleSaveAttentionPolicy({
+    const saved = await handleSaveAttentionPolicy({
       quietHours: {
         enabled: nextEnabled,
       },
     });
+    if (saved) {
+      setQuietHoursEnabledDraft(nextEnabled);
+      setQuietHoursBaseline((prev) => ({
+        enabled: nextEnabled,
+        startHour: prev?.startHour ?? 22,
+        endHour: prev?.endHour ?? 7,
+        ...(prev?.timezone !== undefined ? { timezone: prev.timezone } : {}),
+      }));
+    }
   };
 
   const handleSaveQuietHours = async () => {
     if (!config || !canUpdateConfig) return;
     const patch = buildMobileQuietHoursPatch({
+      baseline: quietHoursBaseline,
       enabled: quietHoursEnabledDraft,
       startHour: quietStartDraft,
       endHour: quietEndDraft,
       timezoneDraft: quietTimezoneDraft,
-      previousTimezone: serverQuietHours?.timezone,
     });
     if (patch === null) return;
     const saved = await handleSaveAttentionPolicy(patch);
     if (saved) {
+      const quietPatch = patch.quietHours;
+      if (quietPatch) {
+        setQuietHoursBaseline((prev) => {
+          const nextTimezone =
+            quietPatch.timezone === undefined ? prev?.timezone : (quietPatch.timezone ?? undefined);
+          return {
+            enabled: quietPatch.enabled ?? prev?.enabled ?? false,
+            startHour: quietPatch.startHour ?? prev?.startHour ?? 22,
+            endHour: quietPatch.endHour ?? prev?.endHour ?? 7,
+            ...(nextTimezone !== undefined ? { timezone: nextTimezone } : {}),
+          };
+        });
+      }
       setEditingQuietHours(false);
     }
   };
@@ -865,10 +889,10 @@ export function ProjectHubOverviewTab(props: {
                   tone="secondary"
                   size="compact"
                   onPress={() => {
-                    setQuietHoursEnabledDraft(serverQuietHours?.enabled ?? false);
-                    setQuietStartDraft(serverQuietHours?.startHour ?? 22);
-                    setQuietEndDraft(serverQuietHours?.endHour ?? 7);
-                    setQuietTimezoneDraft(serverQuietHours?.timezone ?? "");
+                    setQuietHoursEnabledDraft(quietHoursBaseline?.enabled ?? false);
+                    setQuietStartDraft(quietHoursBaseline?.startHour ?? 22);
+                    setQuietEndDraft(quietHoursBaseline?.endHour ?? 7);
+                    setQuietTimezoneDraft(quietHoursBaseline?.timezone ?? "");
                     setEditingQuietHours(false);
                   }}
                 />

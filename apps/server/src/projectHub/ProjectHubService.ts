@@ -946,14 +946,19 @@ const make = Effect.gen(function* () {
     return yield* withVisitLock(
       input.projectId,
       Effect.gen(function* () {
+        const serverTimeZone = resolveSystemIanaTimezone();
         if (input.dismissBrief === true) {
-          return yield* configService.dismissActiveCatchUpBrief(input.projectId);
+          return yield* configService.dismissActiveCatchUpBrief(input.projectId, serverTimeZone);
         }
 
         const state = yield* configService.inspectUserVisitState(input.projectId);
         const now = yield* nowIso;
         const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
-        const suppression = evaluateAttentionSuppression(nowMs, state.config.attentionPolicy);
+        const suppression = evaluateAttentionSuppression(
+          nowMs,
+          state.config.attentionPolicy,
+          serverTimeZone,
+        );
 
         if (suppression.paused && state.activeCatchUpBriefReceipt !== null) {
           return {
@@ -969,7 +974,12 @@ const make = Effect.gen(function* () {
         }
 
         if (suppression.suppressed && suppression.activeReason !== null) {
-          const pausedUntil = computeDndPauseUntilIso(nowMs, state.config.attentionPolicy);
+          const pausedUntil = computeDndPauseUntilIso(
+            nowMs,
+            state.config.attentionPolicy,
+            undefined,
+            serverTimeZone,
+          );
           const prevMs =
             state.lastUserVisitAt !== null ? parseIsoEpochMs(state.lastUserVisitAt) : null;
           const sinceIso =
@@ -989,7 +999,7 @@ const make = Effect.gen(function* () {
           return yield* configService.commitUserVisitPause({
             projectId: input.projectId,
             visitAt: now,
-            pausedUntil,
+            serverTimeZone,
             receipt: {
               brief,
               previousVisitAt: state.lastUserVisitAt,
@@ -997,7 +1007,11 @@ const make = Effect.gen(function* () {
           });
         }
 
-        return yield* configService.recordNonSuppressedUserVisit(input.projectId, now);
+        return yield* configService.recordNonSuppressedUserVisit(
+          input.projectId,
+          now,
+          serverTimeZone,
+        );
       }),
     );
   });

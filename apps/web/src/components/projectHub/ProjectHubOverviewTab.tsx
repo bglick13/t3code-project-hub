@@ -7,6 +7,7 @@ import {
 } from "@t3tools/client-runtime/project-hub-catch-up";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
+  buildQuietHoursPatch,
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
@@ -16,6 +17,7 @@ import {
   type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCatchUpBrief,
+  type ProjectHubQuietHours,
   type ProjectHubSnapshot,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
@@ -200,6 +202,9 @@ export function ProjectHubOverviewTab({
   }
 
   const [syncedAttentionKey, setSyncedAttentionKey] = useState(serverAttentionKey);
+  const [quietHoursBaseline, setQuietHoursBaseline] = useState<ProjectHubQuietHours | null>(
+    serverAttention.quietHours ?? null,
+  );
   const [quietHoursEnabled, setQuietHoursEnabled] = useState(
     serverAttention.quietHours?.enabled ?? false,
   );
@@ -210,6 +215,7 @@ export function ProjectHubOverviewTab({
   );
   if (syncedAttentionKey !== serverAttentionKey) {
     setSyncedAttentionKey(serverAttentionKey);
+    setQuietHoursBaseline(serverAttention.quietHours ?? null);
     setQuietHoursEnabled(serverAttention.quietHours?.enabled ?? false);
     setQuietStartHour(serverAttention.quietHours?.startHour ?? 22);
     setQuietEndHour(serverAttention.quietHours?.endHour ?? 7);
@@ -339,11 +345,18 @@ export function ProjectHubOverviewTab({
     quietStartHour,
     quietEndHour,
   );
+  const quietHoursPatch = buildQuietHoursPatch({
+    baseline: quietHoursBaseline,
+    enabled: quietHoursEnabled,
+    startHour: quietStartHour,
+    endHour: quietEndHour,
+    timezoneDraft: quietTimezoneDraft,
+  });
   const quietHoursDirty =
-    quietHoursEnabled !== (serverAttention.quietHours?.enabled ?? false) ||
-    quietStartHour !== (serverAttention.quietHours?.startHour ?? 22) ||
-    quietEndHour !== (serverAttention.quietHours?.endHour ?? 7) ||
-    trimmedTimezone !== (serverAttention.quietHours?.timezone ?? "");
+    quietHoursEnabled !== (quietHoursBaseline?.enabled ?? false) ||
+    quietStartHour !== (quietHoursBaseline?.startHour ?? 22) ||
+    quietEndHour !== (quietHoursBaseline?.endHour ?? 7) ||
+    trimmedTimezone !== (quietHoursBaseline?.timezone ?? "");
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
@@ -425,8 +438,8 @@ export function ProjectHubOverviewTab({
   const saveAttentionPolicyPatch = async (
     policyPatch: ProjectHubAttentionPolicyPatch,
     successTitle: string,
-  ) => {
-    if (!config || !canUpdateConfig) return;
+  ): Promise<boolean> => {
+    if (!config || !canUpdateConfig) return false;
     setSavingAttention(true);
     const result = await updateConfig({
       environmentId,
@@ -441,12 +454,14 @@ export function ProjectHubOverviewTab({
         type: "success",
         title: successTitle,
       });
+      return true;
     } else {
       toastManager.add({
         type: "error",
         title: gt("Failed to update attention policy"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
+      return false;
     }
   };
 
@@ -476,63 +491,70 @@ export function ProjectHubOverviewTab({
   const handleQuietHoursToggle = async (checked: boolean) => {
     setQuietHoursEnabled(checked);
     if (!config || !canUpdateConfig) return;
-    if (
-      checked &&
-      (!isQuietHoursRangeValid(true, quietStartHour, quietEndHour) || !timezoneValid)
-    ) {
+    if (checked && !isQuietHoursRangeValid(true, quietStartHour, quietEndHour)) {
       return;
     }
-    const timezonePatch =
-      trimmedTimezone.length > 0
-        ? { timezone: trimmedTimezone }
-        : serverAttention.quietHours?.timezone !== undefined
-          ? { timezone: null }
-          : {};
-    await saveAttentionPolicyPatch(
+    const saved = await saveAttentionPolicyPatch(
       {
         quietHours: {
           enabled: checked,
-          startHour: quietStartHour,
-          endHour: quietEndHour,
-          ...timezonePatch,
         },
       },
       checked ? gt("Quiet hours enabled") : gt("Quiet hours disabled"),
     );
+    if (saved) {
+      setQuietHoursBaseline((prev) => ({
+        enabled: checked,
+        startHour: prev?.startHour ?? 22,
+        endHour: prev?.endHour ?? 7,
+        ...(prev?.timezone !== undefined ? { timezone: prev.timezone } : {}),
+      }));
+    } else {
+      setQuietHoursEnabled(quietHoursBaseline?.enabled ?? false);
+    }
   };
 
   const handleSaveQuietHours = async () => {
     if (!config || !canUpdateConfig || !quietHoursRangeValid || !timezoneValid) return;
-    const timezonePatch =
-      trimmedTimezone.length > 0
-        ? { timezone: trimmedTimezone }
-        : serverAttention.quietHours?.timezone !== undefined
-          ? { timezone: null }
-          : {};
-    await saveAttentionPolicyPatch(
+    if (quietHoursPatch === null || Object.keys(quietHoursPatch).length === 0) return;
+    const saved = await saveAttentionPolicyPatch(
       {
-        quietHours: {
-          enabled: quietHoursEnabled,
-          startHour: quietStartHour,
-          endHour: quietEndHour,
-          ...timezonePatch,
-        },
+        quietHours: quietHoursPatch,
       },
       gt("Quiet hours updated"),
     );
+    if (saved) {
+      setQuietHoursBaseline((prev) => {
+        const nextTimezone =
+          quietHoursPatch.timezone === undefined
+            ? prev?.timezone
+            : (quietHoursPatch.timezone ?? undefined);
+        return {
+          enabled: quietHoursPatch.enabled ?? prev?.enabled ?? false,
+          startHour: quietHoursPatch.startHour ?? prev?.startHour ?? 22,
+          endHour: quietHoursPatch.endHour ?? prev?.endHour ?? 7,
+          ...(nextTimezone !== undefined ? { timezone: nextTimezone } : {}),
+        };
+      });
+    }
   };
 
   const handleDismissCatchUpBrief = () => {
     if (onDismissCatchUpBrief) {
       onDismissCatchUpBrief();
     } else {
-      dismissProjectHubCatchUpBrief(visitKey);
-      if (canAcknowledgeVisit) {
-        void acknowledgeVisit({
-          environmentId,
-          input: { projectId, dismissBrief: true },
-        });
-      }
+      void dismissProjectHubCatchUpBrief(
+        visitKey,
+        canAcknowledgeVisit
+          ? async () => {
+              const result = await acknowledgeVisit({
+                environmentId,
+                input: { projectId, dismissBrief: true },
+              });
+              return { ok: result._tag === "Success" };
+            }
+          : undefined,
+      );
     }
   };
 

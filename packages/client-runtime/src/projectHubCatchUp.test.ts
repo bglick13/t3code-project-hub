@@ -93,4 +93,130 @@ describe("projectHubCatchUp store", () => {
     expect(retryOutcome).toEqual({ ok: true, brief });
     expect(getProjectHubCatchUpState(key).brief).toEqual(brief);
   });
+
+  it("executes dismiss RPC while a visit replay is in-flight and prevents the stale replay from resurrecting the card", async () => {
+    const key = "env-1:proj-overlap-dismiss";
+    const brief = makeBrief("2026-11-28T16:00:00.000Z");
+    const listener = vi.fn();
+    const unsub = subscribeProjectHubCatchUp(key, listener);
+
+    // Seed an active brief in the store.
+    await acknowledgeProjectHubVisit(key, async () => ({ ok: true, brief }));
+    markProjectHubCatchUpBriefAutoFocused(key, brief.generatedAt);
+    expect(getProjectHubCatchUpState(key)).toEqual({
+      brief,
+      autoFocusedGeneratedAt: brief.generatedAt,
+    });
+
+    // Start an overlapping visit replay that remains pending.
+    let resolveReplay!: (outcome: ProjectHubVisitAckOutcome) => void;
+    const replayPromise = acknowledgeProjectHubVisit(
+      key,
+      () =>
+        new Promise<ProjectHubVisitAckOutcome>((resolve) => {
+          resolveReplay = resolve;
+        }),
+    );
+
+    // User clicks Dismiss while the visit replay is still in-flight.
+    let resolveDismiss!: (outcome: { readonly ok: boolean }) => void;
+    const dismissRpc = vi.fn(
+      () =>
+        new Promise<{ readonly ok: boolean }>((resolve) => {
+          resolveDismiss = resolve;
+        }),
+    );
+    const dismissPromise = dismissProjectHubCatchUpBrief(key, dismissRpc);
+
+    // Dismiss RPC executes immediately (not coalesced or blocked by the pending replay) and clears the card.
+    expect(dismissRpc).toHaveBeenCalledTimes(1);
+    expect(getProjectHubCatchUpState(key)).toEqual({
+      brief: null,
+      autoFocusedGeneratedAt: null,
+    });
+
+    // The server accepts the dismissal.
+    resolveDismiss({ ok: true });
+    expect(await dismissPromise).toEqual({ ok: true });
+
+    // Even when the earlier visit replay later resolves with the old brief, it must NOT resurrect the card.
+    resolveReplay({ ok: true, brief });
+    await replayPromise;
+    expect(getProjectHubCatchUpState(key)).toEqual({
+      brief: null,
+      autoFocusedGeneratedAt: null,
+    });
+    unsub();
+  });
+
+  it("restores the brief honestly when the dismiss RPC fails and lets a subsequent retry clear it", async () => {
+    const key = "env-1:proj-dismiss-failure";
+    const brief = makeBrief("2026-11-28T17:00:00.000Z");
+    const listener = vi.fn();
+    const unsub = subscribeProjectHubCatchUp(key, listener);
+
+    await acknowledgeProjectHubVisit(key, async () => ({ ok: true, brief }));
+    markProjectHubCatchUpBriefAutoFocused(key, brief.generatedAt);
+
+    let resolveDismiss!: (outcome: { readonly ok: boolean }) => void;
+    const failedDismissPromise = dismissProjectHubCatchUpBrief(
+      key,
+      () =>
+        new Promise<{ readonly ok: boolean }>((resolve) => {
+          resolveDismiss = resolve;
+        }),
+    );
+
+    // Optimistically hidden while RPC is in-flight.
+    expect(getProjectHubCatchUpState(key).brief).toBeNull();
+
+    // RPC fails -> brief is restored with autoFocusedGeneratedAt preserved.
+    resolveDismiss({ ok: false });
+    expect(await failedDismissPromise).toEqual({ ok: false });
+    expect(getProjectHubCatchUpState(key)).toEqual({
+      brief,
+      autoFocusedGeneratedAt: brief.generatedAt,
+    });
+
+    // Retry succeeds -> card stays cleared.
+    expect(await dismissProjectHubCatchUpBrief(key, async () => ({ ok: true }))).toEqual({
+      ok: true,
+    });
+    expect(getProjectHubCatchUpState(key)).toEqual({
+      brief: null,
+      autoFocusedGeneratedAt: null,
+    });
+    unsub();
+  });
+
+  it("serializes a new visit acknowledgement after an in-flight dismiss settles", async () => {
+    const key = "env-1:proj-visit-after-dismiss";
+    const brief = makeBrief("2026-11-28T18:00:00.000Z");
+    await acknowledgeProjectHubVisit(key, async () => ({ ok: true, brief }));
+
+    let resolveDismiss!: (outcome: { readonly ok: boolean }) => void;
+    const dismissPromise = dismissProjectHubCatchUpBrief(
+      key,
+      () =>
+        new Promise<{ readonly ok: boolean }>((resolve) => {
+          resolveDismiss = resolve;
+        }),
+    );
+
+    const postDismissVisitRpc = vi.fn(async (): Promise<ProjectHubVisitAckOutcome> => ({
+      ok: true,
+      brief: null,
+    }));
+    const visitPromise = acknowledgeProjectHubVisit(key, postDismissVisitRpc);
+
+    // Visit RPC must wait for the in-flight dismissal to finish first.
+    expect(postDismissVisitRpc).not.toHaveBeenCalled();
+
+    resolveDismiss({ ok: true });
+    await dismissPromise;
+    await visitPromise;
+
+    expect(postDismissVisitRpc).toHaveBeenCalledTimes(1);
+    expect(getProjectHubCatchUpState(key).brief).toBeNull();
+  });
 });

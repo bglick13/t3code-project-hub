@@ -1,6 +1,7 @@
 import { useAtomValue } from "@effect/atom-react";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
+  buildQuietHoursPatch,
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
   isValidIanaTimezone,
@@ -492,11 +493,14 @@ export function ProjectHubAutomationTab({
   const serverDndEnabled = serverAttention.dndEnabled === true;
   const serverDedupeWindow = serverAttention.dedupeWindowMinutes ?? 60;
   const serverQuietHours = serverAttention.quietHours ?? null;
-  const quietHoursDirty =
-    quietHoursEnabled !== (serverQuietHours?.enabled ?? false) ||
-    quietStartHour !== (serverQuietHours?.startHour ?? 22) ||
-    quietEndHour !== (serverQuietHours?.endHour ?? 7) ||
-    trimmedTimezone !== (serverQuietHours?.timezone ?? "");
+  const quietHoursPatch = buildQuietHoursPatch({
+    baseline: serverQuietHours,
+    enabled: quietHoursEnabled,
+    startHour: quietStartHour,
+    endHour: quietEndHour,
+    timezoneDraft: quietTimezoneDraft,
+  });
+  const hasQuietHoursPatch = quietHoursPatch !== null && Object.keys(quietHoursPatch).length > 0;
 
   const attentionPatch: ProjectHubAttentionPolicyPatch | null =
     parsedDigestInterval !== null &&
@@ -516,20 +520,7 @@ export function ProjectHubAutomationTab({
               ? { dndEnabled: true, dndPausedUntil: null }
               : { dndEnabled: false }
             : {}),
-          ...(quietHoursDirty
-            ? {
-                quietHours: {
-                  enabled: quietHoursEnabled,
-                  startHour: quietStartHour,
-                  endHour: quietEndHour,
-                  ...(trimmedTimezone.length > 0
-                    ? { timezone: trimmedTimezone }
-                    : serverQuietHours?.timezone !== undefined
-                      ? { timezone: null }
-                      : {}),
-                },
-              }
-            : {}),
+          ...(hasQuietHoursPatch ? { quietHours: quietHoursPatch } : {}),
         }
       : null;
 
