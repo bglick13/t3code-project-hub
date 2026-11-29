@@ -10,7 +10,7 @@ The devbox server hosts the Coordinator and every Hub on it, including the agent
 - Project Hub state lives exclusively under `~/.t3/userdata/project-hub/` (`project-hub.sqlite` + `projects/<projectId>/{memory,artifacts}`).
 - `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments.
 - `t3 project-hub export` and `t3 project-hub import` transfer only Project Hub state (never `statev2.sqlite`, `secrets`, `settings.json`, or `environment-id`). `bundleSha256` covers `{ formatVersion, exportedAt, sourceProjectId, payload }` for integrity verification (detecting corruption or tampering; it is not a cryptographic signature).
-- Each release is a self-contained, immutable directory `~/.t3/fork-releases/<sha12>-<timestamp>/` (`dist/` plus its own production `node_modules/` from `pnpm deploy --prod`). The service runs whatever `~/.t3/fork-releases/current` points to, so rebuilding never touches a running or rollback release.
+- Each release is a self-contained, immutable directory `~/.t3/fork-releases/<sha12>-<timestamp>/` (`dist/` plus its own production `node_modules/` from `pnpm deploy --prod`). The service runs whatever `~/.t3/fork-releases/current` points to when it starts, so rebuilding never touches a running or rollback release.
 
 All commands below use the vite-plus Node runtime the repo's `engines` pins. systemd's `PATH` would otherwise pick another `node`:
 
@@ -40,7 +40,7 @@ Every upgrade, recovery, and prune runs one stable copy of the script, `~/.t3/fo
 T=~/.t3/fork-releases/bin/devbox-release.sh   # used below
 ```
 
-The tool is replaced atomically, so a run in progress keeps its own copy. It is never replaced by a script with an older state format, and it refuses `pending-upgrade` or `last-known-good` written by a newer format. Never run a `devbox-release.sh` from inside a release directory, or the prototype `hub-upgrade.sh`. Older copies ignore the lock and the marker.
+The tool is replaced atomically, so a run in progress keeps its own copy. `install-tool` and `stage` take the same lock as `upgrade` and `prune` (and refuse while it is held). They refuse a script with no `STATE_FORMAT` or one older than format 2, and never replace the tool with an older format. So `stage --ref <old commit>` builds that release but leaves the tool alone. The tool also refuses `pending-upgrade` or `last-known-good` written by a newer format. Never run a `devbox-release.sh` from inside a release directory, or the prototype `hub-upgrade.sh`. Older copies ignore the lock and the marker.
 
 ### systemd unit
 
@@ -96,6 +96,14 @@ systemctl --user enable --now t3code-project-hub.service
 journalctl --user -u t3code-project-hub.service -f
 ```
 
+### Resolved-release drop-in
+
+The unit's `ExecStart` names `current/dist/bin.mjs`, so the running process's command line can't tell you which release it loaded: `current` may have moved since. `upgrade --detached` and `recover` therefore install a drop-in, `~/.config/systemd/user/t3code-project-hub.service.d/10-resolved-release.conf`. It replaces `ExecStart` with the same command, except that `current` is resolved when systemd starts the server. `/proc/<MainPID>/cmdline` then names the real release directory. The script writes the drop-in only when its content differs, and runs `systemctl --user daemon-reload` when it wrote it or systemd reports a stale copy. Print the exact content with `"$T" print-dropin`.
+
+To see which release is serving: `tr '\0' ' ' </proc/"$(systemctl --user show -p MainPID --value t3code-project-hub.service)"/cmdline`.
+
+To remove it, run `rm ~/.config/systemd/user/t3code-project-hub.service.d/10-resolved-release.conf && systemctl --user daemon-reload`. The next start uses the unit's own `ExecStart` again. Without the drop-in, `upgrade` and `recover` can't verify the serving release, so they never report success. The next detached run reinstalls it.
+
 Do not use `t3 service install` or `t3 up` for a fork build. They install and pin a published upstream release under `~/.t3/runtime/versions/` instead of running `~/.t3/fork-releases/current`.
 
 ### Client paths
@@ -131,12 +139,12 @@ The detached upgrade:
 
 1. Refuses unless its own cgroup is a `hub-upgrade-*.service` unit. An inherited `INVOCATION_ID` is not enough, because agent shells have one too.
 2. Takes `~/.t3/fork-releases/.lock`, the same lock `prune` uses, and holds it until it finishes. It refuses if an earlier upgrade left a `pending-upgrade` marker (see [Interrupted upgrade](#interrupted-upgrade)).
-3. Refuses unless the new release is complete and `current` resolves to a complete release, which is the rollback target.
+3. Refuses unless the new release is complete and `current` resolves to a complete release, which is the rollback target. Installs or refreshes the [resolved-release drop-in](#resolved-release-drop-in) and stops, changing nothing, if that fails.
 4. Backs up to `~/.t3/fork-releases/backups/project-hub-<timestamp>/`. The SQLite file is an online backup through a read-only connection (`sqlite3 -readonly … ".backup …"`), so it is a consistent snapshot. `projects/` (memory files and artifact blobs) is a plain `cp -a` of live files taken afterwards, so it is best-effort: a write during the copy can leave it torn or newer than the snapshot.
 5. Writes `last-known-good` (the old release) and `pending-upgrade` (old, new, phase), then flips `current`.
-6. Runs `systemctl --user reset-failed` and restarts the unit. It accepts the new release only if all of these hold: the restart succeeded; the unit is active in a new invocation (a different `MainPID` or start time); the `:3773` listener is that `MainPID`; HTTP returns 200; and that process's `dist/bin.mjs` argument resolves into the new release. A different listener is logged with its PID and command line whatever state the unit is in, and is never signalled (see [Known hazards](#known-hazards)). If the unit fails, for example a crash loop hitting its start limit, the wait ends early.
+6. Runs `systemctl --user reset-failed` and restarts the unit. It accepts the new release only if all of these hold: the restart succeeded; the unit is active in a new invocation (a different `MainPID` or start time); the `:3773` listener is that `MainPID`; HTTP returns 200; and that process's `dist/bin.mjs` argument, recorded when it was launched, is in the new release's directory. The argument is compared as written, never resolved at check time. An argument that still names `current/` (no drop-in loaded) counts as an unknown release and fails the check. A different listener is logged with its PID and command line whatever state the unit is in, and is never signalled (see [Known hazards](#known-hazards)). If the unit fails, for example a crash loop hitting its start limit, the wait ends early.
 7. Removes `pending-upgrade`, then checks the Tailscale Serve URL and T3 Connect reachability. It logs a `WARN` if either fails.
-8. On any failure after the flip, including `TERM`, `INT`, or a failed command, it points `current` back at the old release, then runs `reset-failed` and restarts. It logs `ROLLED BACK ok` only after the same checks pass against the old release. If relinking `current` fails, it restarts nothing and logs `ROLLBACK FAILED`. If the old release does not pass the checks, it logs `ROLLBACK UNHEALTHY`. Either way it keeps `pending-upgrade` and logs the `recover` command.
+8. On any failure after the flip, including `TERM`, `INT`, or a failed command, it points `current` back at the old release, then runs `reset-failed` and restarts. It logs `ROLLED BACK ok` only after the same checks, including the launch-time release, pass against the old release. If relinking `current` fails, it restarts nothing and logs `ROLLBACK FAILED`. If the old release does not pass the checks, it logs `ROLLBACK UNHEALTHY`. Either way it keeps `pending-upgrade` and logs the `recover` command.
 
 ### Interrupted upgrade
 
@@ -147,7 +155,7 @@ systemd-run --user --collect --unit=hub-upgrade-$(date +%s) --on-active=30s /bin
 tail -f ~/.t3/fork-releases/last-upgrade.status
 ```
 
-`recover` refuses outside a `hub-upgrade-*` unit. It points `current` at the marker's `old`, then runs `reset-failed` and restarts. It clears the marker only after the checks in step 6 pass against `old`, and logs `RECOVERED ok`. If it fails, the marker stays. Fix the cause it logs, then run it again. Never delete `pending-upgrade` by hand: while it exists, `prune` keeps both sides of the upgrade, whichever one is serving.
+`recover` refuses outside a `hub-upgrade-*` unit. It installs or refreshes the drop-in, points `current` at the marker's `old`, then runs `reset-failed` and restarts. It clears the marker only after the checks in step 6 pass against `old`, so the restarted process must have been launched from `old`. Then it logs `RECOVERED ok`. If it fails, the marker stays. Fix the cause it logs, then run it again. Never delete `pending-upgrade` by hand: while it exists, `prune` keeps both sides of the upgrade, whichever one is serving.
 
 ### Rolling back later, and schema changes
 

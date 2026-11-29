@@ -11,16 +11,20 @@
 #   devbox-release.sh upgrade --detached <release>  # what systemd-run executes
 #   devbox-release.sh recover                       # detached only; finishes a dead upgrade
 #   devbox-release.sh prune [--keep N]
+#   devbox-release.sh print-dropin                  # the systemd drop-in upgrade and recover install
 #
 # Everything derives from $HOME; HUB_* variables exist for tests and unusual hosts.
 set -euo pipefail
 
 # Bump when pending-upgrade or last-known-good change meaning; older copies refuse newer state.
 STATE_FORMAT=2
+# The oldest script install-tool accepts: earlier ones lack the lock and the pending marker.
+MIN_TOOL_FORMAT=2
 
 RELEASE_ROOT="$HOME/.t3/fork-releases"
 T3_HOME="$HOME/.t3"
-NODE="${HUB_NODE:-$HOME/.local/share/vite-plus/js_runtime/node/26.13.1/bin/node}"
+NODE_REL=".local/share/vite-plus/js_runtime/node/26.13.1/bin/node"
+NODE="${HUB_NODE:-$HOME/$NODE_REL}"
 VP_BIN="$HOME/.local/share/vite-plus/bin"
 UNIT="${HUB_UNIT:-t3code-project-hub.service}"
 PORT="${HUB_PORT:-3773}"
@@ -37,6 +41,7 @@ LOCK="$RELEASE_ROOT/.lock"
 PENDING="$RELEASE_ROOT/pending-upgrade"
 LAST_GOOD="$RELEASE_ROOT/last-known-good"
 TOOL="$RELEASE_ROOT/bin/devbox-release.sh"
+DROPIN="$HOME/.config/systemd/user/$UNIT.d/10-resolved-release.conf"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 RELEASE_NAME_RE='^[0-9a-f]{12}-[0-9]{14}$'
 
@@ -140,23 +145,26 @@ script_format() {
   [[ "$f" =~ ^[0-9]+$ ]] && echo "$f" || echo 0
 }
 
-# Atomic (temp file + mv), so a running copy keeps its inode. Never replaces a newer format.
+# Atomic (temp file + mv), so a running copy keeps its inode. Holds the upgrade/prune lock, so
+# the format check and the rename can't interleave with another install. Never downgrades.
 install_tool() {
-  local src="$1" want have tmp
-  want="$(script_format "$src")"
-  have="$(script_format "$TOOL")"
-  if [ "$have" -gt "$want" ]; then
-    echo "devbox-release: not replacing $TOOL (state format $have) with $src (format $want)" >&2
-    return 1
-  fi
+  local src="$1"
   mkdir -p "$(dirname "$TOOL")"
-  tmp="$(mktemp "$TOOL.XXXXXX")"
-  if cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$TOOL"; then
-    echo "installed $TOOL"
-  else
-    rm -f "$tmp"
-    return 1
-  fi
+  (
+    flock -n 9 || die "another upgrade, prune, or tool install holds $LOCK"
+    want="$(script_format "$src")"
+    have="$(script_format "$TOOL")"
+    [ "$want" -ge "$MIN_TOOL_FORMAT" ] ||
+      die "refusing to install $src: state format $want (0 = none) is older than $MIN_TOOL_FORMAT"
+    [ "$have" -le "$want" ] || die "not replacing $TOOL (state format $have) with $src (format $want)"
+    tmp="$(mktemp "$TOOL.XXXXXX")"
+    if cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$TOOL"; then
+      echo "installed $TOOL"
+    else
+      rm -f "$tmp"
+      exit 1
+    fi
+  ) 9>>"$LOCK"
 }
 
 detached_command() {
@@ -230,11 +238,16 @@ unit_prop() {
   systemctl --user show -p "$1" --value "$UNIT" 2>/dev/null || true
 }
 
-# The resolved dist/bin.mjs that pid $1 was started with ("" if unknown).
-serving_bin() {
+# The release pid $1 was launched from: its dist/bin.mjs argument, taken literally. The drop-in
+# makes that argument the release dir resolved at launch. Resolving it now would follow
+# `current` as it is at check time, so an unresolved `current/` path yields "" (unknown).
+serving_release() {
   local arg
   arg="$(tr '\0' '\n' 2>/dev/null <"$PROC/$1/cmdline" | grep -m1 '/dist/bin\.mjs$' || true)"
-  if [ -n "$arg" ]; then readlink -f "$arg" || true; fi
+  arg="${arg%/dist/bin.mjs}"
+  if [ "$(dirname "$arg")" = "$(readlink -f "$RELEASE_ROOT")" ] && [[ "$(basename "$arg")" =~ $RELEASE_NAME_RE ]]; then
+    echo "$arg"
+  fi
 }
 
 # Identifies one run of the unit's main process: "<MainPID> <ExecMainStartTimestampMonotonic>".
@@ -243,11 +256,11 @@ invocation() {
 }
 
 # Healthy means: unit active in a new invocation (MainPID or start time differs from $1),
-# the :PORT listener is that MainPID, HTTP 200, and that process runs release $2. A different
-# listener is reported and left alone, whatever state the unit is in (see the SSH-relaunch
-# hazard in the runbook).
+# the :PORT listener is that MainPID, HTTP 200, and that process was launched from release $2
+# (unknown counts as different). A different listener is reported and left alone, whatever
+# state the unit is in (see the SSH-relaunch hazard in the runbook).
 health() {
-  local before="$1" expect="$2" i active main started listener bin warned=""
+  local before="$1" expect="$2" i active main started listener release warned=""
   for ((i = 1; i <= HEALTH_TRIES; i++)); do
     sleep "$HEALTH_INTERVAL"
     active="$(unit_prop ActiveState)"
@@ -266,9 +279,9 @@ health() {
     [ "$main $started" != "$before" ] || continue
     [ -n "$listener" ] && [ "$listener" = "$main" ] || continue
     http_ok "http://127.0.0.1:$PORT/" || continue
-    bin="$(serving_bin "$main")"
-    if [ "$bin" != "$expect/dist/bin.mjs" ]; then
-      log "MainPID=$main runs ${bin:-an unknown entry point}, not $expect"
+    release="$(serving_release "$main")"
+    if [ "$release" != "$expect" ]; then
+      log "MainPID=$main runs ${release:-an unknown release (no resolved release dir in its argv; is $DROPIN loaded?)}, not $expect"
       return 1
     fi
     log "healthy MainPID=$main on $expect after $i checks"
@@ -289,6 +302,37 @@ restart_and_check() {
     return 1
   fi
   health "$before" "$1"
+}
+
+# Mirrors the unit's ExecStart, but resolves `current` when systemd launches the server, so
+# /proc/<MainPID>/cmdline names the release it loaded. `$$` is systemd's escape for `$`. Using
+# $HOME rather than %h keeps the home path out of the quoted command.
+dropin_content() {
+  cat <<EOF
+# Installed by devbox-release.sh (docs/operations/06_devbox-project-hub.md).
+# To remove: delete this file, then run systemctl --user daemon-reload.
+[Service]
+ExecStart=
+ExecStart=/bin/sh -c 'exec "\$\$HOME/$NODE_REL" "\$\$(readlink -f "\$\$HOME/.t3/fork-releases/current")/dist/bin.mjs" serve --no-browser --lan --port $PORT --base-dir "\$\$HOME/.t3"'
+EOF
+}
+
+# Writes the drop-in only if it differs (temp file + mv). Reloads systemd if it wrote it or
+# systemd still has an older copy loaded.
+ensure_dropin() {
+  local tmp
+  mkdir -p "$(dirname "$DROPIN")" || return 1
+  if ! dropin_content | cmp -s - "$DROPIN"; then
+    tmp="$(mktemp "$DROPIN.XXXXXX")" || return 1
+    if ! { dropin_content >"$tmp" && mv -f "$tmp" "$DROPIN"; }; then
+      rm -f "$tmp"
+      return 1
+    fi
+    log "installed $DROPIN"
+  elif [ "$(unit_prop NeedDaemonReload)" != yes ]; then
+    return 0
+  fi
+  systemctl --user daemon-reload
 }
 
 tailscale_url() {
@@ -328,7 +372,7 @@ check_client_paths() {
 take_lock() {
   mkdir -p "$RELEASE_ROOT"
   exec 9>>"$LOCK"
-  flock -n 9 || die "another upgrade or prune holds $LOCK"
+  flock -n 9 || die "another upgrade, prune, or tool install holds $LOCK"
 }
 
 pending_field() {
@@ -444,6 +488,10 @@ cmd_upgrade() {
 
   : >"$STATUS" || true
   log "start old=$OLD new=$NEW"
+  if ! ensure_dropin; then
+    log "FAIL could not install $DROPIN or reload systemd; nothing changed"
+    exit 1
+  fi
   BACKUP="$RELEASE_ROOT/backups/project-hub-$(date +%Y%m%d%H%M%S)"
   mkdir -p "$BACKUP"
   # Online backup via a read-only connection, written relative to the backup dir so no path
@@ -492,6 +540,10 @@ cmd_recover() {
   [ -n "$OLD" ] && release_complete "$OLD" || die "recorded old release is missing or incomplete: $(pending_field old)"
   log "recover: restoring $OLD (phase=$(pending_field phase), new=$NEW)"
   write_pending recover
+  if ! ensure_dropin; then
+    manual_recovery "RECOVER FAILED: could not install $DROPIN or reload systemd, so nothing was restarted"
+    exit 1
+  fi
   if ! ln -sfn "$OLD" "$RELEASE_ROOT/current"; then
     manual_recovery "RECOVER FAILED: could not point current at $OLD, so nothing was restarted"
     exit 1
@@ -548,7 +600,8 @@ main() {
     upgrade) shift; cmd_upgrade "$@" ;;
     recover) shift; cmd_recover "$@" ;;
     prune) shift; cmd_prune "$@" ;;
-    *) die "usage: $(basename "$0") stage [--checkout DIR] [--ref REF] | install-tool | upgrade [--detached] <release> | recover | prune [--keep N]" ;;
+    print-dropin) dropin_content ;;
+    *) die "usage: $(basename "$0") stage [--checkout DIR] [--ref REF] | install-tool | upgrade [--detached] <release> | recover | prune [--keep N] | print-dropin" ;;
   esac
 }
 
