@@ -1,11 +1,18 @@
 import type { ProjectDreamCodeDriftFinding, ProjectMemoryFile } from "@t3tools/contracts";
+import * as Duration from "effect/Duration";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
+import * as Stream from "effect/Stream";
 
 const MAX_CHECKED_CITATIONS = 100;
 const MAX_DRIFT_FINDINGS = 20;
 const MAX_CANDIDATE_PATH_LENGTH = 260;
+const GIT_COMMAND_TIMEOUT = Duration.seconds(5);
+const MAX_GIT_OUTPUT_BYTES = 256 * 1024;
 
 const KNOWN_REPO_ROOT_DIRS: ReadonlySet<string> = new Set([
   ".agents",
@@ -33,7 +40,57 @@ const KNOWN_REPO_ROOT_DIRS: ReadonlySet<string> = new Set([
   "web",
 ]);
 
+const KNOWN_REPO_ROOT_FILES: ReadonlySet<string> = new Set([
+  ".editorconfig",
+  ".gitattributes",
+  ".gitignore",
+  ".npmrc",
+  ".nvmrc",
+  ".oxlintrc.json",
+  "agents.md",
+  "bun.lock",
+  "bun.lockb",
+  "cargo.lock",
+  "cargo.toml",
+  "changelog.md",
+  "claude.md",
+  "code_of_conduct.md",
+  "composer.json",
+  "contributing.md",
+  "docker-compose.yaml",
+  "docker-compose.yml",
+  "dockerfile",
+  "gemfile",
+  "go.mod",
+  "go.sum",
+  "license",
+  "license.md",
+  "license.txt",
+  "makefile",
+  "nx.json",
+  "package-lock.json",
+  "package.json",
+  "pnpm-lock.yaml",
+  "pnpm-workspace.yaml",
+  "pyproject.toml",
+  "readme.md",
+  "requirements.txt",
+  "security.md",
+  "trademark.md",
+  "tsconfig.base.json",
+  "tsconfig.json",
+  "turbo.json",
+  "vite.config.ts",
+  "vitest.config.ts",
+  "yarn.lock",
+]);
+
 const MEMORY_INTERNAL_ROOTS: ReadonlySet<string> = new Set(["decisions", "episodic", "topics"]);
+const MEMORY_INTERNAL_FILES: ReadonlySet<string> = new Set([
+  "decisions.md",
+  "instructions.md",
+  "memory.md",
+]);
 const PLACEHOLDER_FIRST_SEGMENTS: ReadonlySet<string> = new Set([
   "example",
   "foo",
@@ -51,6 +108,7 @@ const WINDOWS_DRIVE_PATTERN = /^[a-zA-Z]:/;
 const DISALLOWED_CHARS_PATTERN = /[\s\\*?[\]{}<>$%\0"'`]/;
 const CLEAN_SEGMENT_PATTERN = /^[a-zA-Z0-9._@+-]+$/;
 const FILE_EXTENSION_PATTERN = /\/[^/]+\.[a-zA-Z][a-zA-Z0-9_-]{0,9}$/;
+const SINGLE_SEGMENT_FILE_EXTENSION_PATTERN = /^[^/]+\.[a-zA-Z][a-zA-Z0-9_-]{0,9}$/;
 const LINE_SUFFIX_PATTERN = /(?::\d+(?::\d+)?|#[^\s]*)$/;
 const INLINE_CODE_SPAN_PATTERN = /`([^`\r\n]+)`/g;
 const MARKDOWN_LINK_PATTERN = /\]\(([^)\r\n]+)\)/g;
@@ -92,7 +150,8 @@ const normalizeCandidateCitation = (raw: string): string | null => {
   candidate = candidate.replace(/[.,;:!?)]+$/, "");
   candidate = candidate.replace(LINE_SUFFIX_PATTERN, "");
   candidate = candidate.replace(/\/+$/, "");
-  if (candidate.startsWith("./")) {
+  const hadDotSlashPrefix = candidate.startsWith("./");
+  if (hadDotSlashPrefix) {
     candidate = candidate.slice(2);
   }
 
@@ -105,16 +164,12 @@ const normalizeCandidateCitation = (raw: string): string | null => {
     candidate.includes("...") ||
     URL_SCHEME_PATTERN.test(candidate) ||
     WINDOWS_DRIVE_PATTERN.test(candidate) ||
-    DISALLOWED_CHARS_PATTERN.test(candidate) ||
-    !candidate.includes("/")
+    DISALLOWED_CHARS_PATTERN.test(candidate)
   ) {
     return null;
   }
 
   const segments = candidate.split("/");
-  if (segments.length < 2) {
-    return null;
-  }
   for (const segment of segments) {
     if (
       segment.length === 0 ||
@@ -127,7 +182,33 @@ const normalizeCandidateCitation = (raw: string): string | null => {
   }
 
   const firstLower = segments[0]!.toLowerCase();
-  if (MEMORY_INTERNAL_ROOTS.has(firstLower) || PLACEHOLDER_FIRST_SEGMENTS.has(firstLower)) {
+  if (segments.length === 1) {
+    if (
+      MEMORY_INTERNAL_FILES.has(firstLower) ||
+      PLACEHOLDER_FIRST_SEGMENTS.has(firstLower) ||
+      firstLower.startsWith("@")
+    ) {
+      return null;
+    }
+    if (KNOWN_REPO_ROOT_FILES.has(firstLower)) {
+      return segments[0]!;
+    }
+    if (
+      hadDotSlashPrefix &&
+      SINGLE_SEGMENT_FILE_EXTENSION_PATTERN.test(segments[0]!) &&
+      !/^\d/.test(firstLower)
+    ) {
+      return segments[0]!;
+    }
+    return null;
+  }
+
+  if (
+    MEMORY_INTERNAL_ROOTS.has(firstLower) ||
+    PLACEHOLDER_FIRST_SEGMENTS.has(firstLower) ||
+    firstLower.startsWith("@") ||
+    (firstLower.includes(".") && !firstLower.startsWith("."))
+  ) {
     return null;
   }
   if (firstLower === "path" && segments[1]?.toLowerCase() === "to") {
@@ -286,6 +367,150 @@ export const verifyWorkspaceRelativePath = Effect.fn(
   return yield* verifyRelativeSegmentsInCanonicalRoot(canonicalRoot, relPath);
 });
 
+const runGitReadOnly = (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  canonicalRoot: string,
+  args: ReadonlyArray<string>,
+  stdin?: string,
+): Effect.Effect<{ readonly exitCode: number; readonly stdout: string } | null> =>
+  Effect.scoped(
+    Effect.gen(function* () {
+      const child = yield* spawner.spawn(
+        ChildProcess.make("git", ["--no-optional-locks", "-C", canonicalRoot, ...args], {
+          shell: false,
+          stdin: stdin === undefined ? "ignore" : "pipe",
+          stdout: "pipe",
+          stderr: "ignore",
+          forceKillAfter: Duration.seconds(2),
+        }),
+      );
+      const writeStdin =
+        stdin === undefined
+          ? Effect.void
+          : Stream.run(Stream.encodeText(Stream.make(stdin)), child.stdin);
+      const readStdout = Effect.gen(function* () {
+        let totalBytes = 0;
+        let overflowed = false;
+        const decoder = new TextDecoder("utf-8");
+        let text = "";
+        yield* Stream.runForEach(child.stdout, (chunk) =>
+          Effect.sync(() => {
+            if (overflowed) return;
+            if (totalBytes + chunk.byteLength > MAX_GIT_OUTPUT_BYTES) {
+              overflowed = true;
+              return;
+            }
+            totalBytes += chunk.byteLength;
+            text += decoder.decode(chunk, { stream: true });
+          }),
+        );
+        if (overflowed) return null;
+        return text + decoder.decode();
+      });
+      const [stdout] = yield* Effect.all([readStdout, writeStdin], { concurrency: "unbounded" });
+      const exitCode = yield* child.exitCode;
+      if (stdout === null) return null;
+      return { exitCode: Number(exitCode), stdout };
+    }),
+  ).pipe(
+    Effect.timeoutOption(GIT_COMMAND_TIMEOUT),
+    Effect.map((opt) => Option.getOrNull(opt)),
+    Effect.orElseSucceed(() => null),
+    Effect.catchDefect(() => Effect.succeed(null)),
+  );
+
+type GitHeadContext =
+  | {
+      readonly kind: "git_head";
+      readonly prefix: string;
+      readonly topLevelEntries: ReadonlySet<string>;
+    }
+  | { readonly kind: "git_no_head" }
+  | { readonly kind: "not_git" };
+
+const resolveGitHeadContext = Effect.fn("ProjectDreamCodeDrift.resolveGitHeadContext")(function* (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  canonicalRoot: string,
+) {
+  const inside = yield* runGitReadOnly(spawner, canonicalRoot, [
+    "rev-parse",
+    "--is-inside-work-tree",
+  ]);
+  if (inside === null || inside.exitCode !== 0 || inside.stdout.trim() !== "true") {
+    return { kind: "not_git" } satisfies GitHeadContext;
+  }
+
+  const headCheck = yield* runGitReadOnly(spawner, canonicalRoot, [
+    "rev-parse",
+    "--verify",
+    "HEAD",
+  ]);
+  if (headCheck === null || headCheck.exitCode !== 0) {
+    return { kind: "git_no_head" } satisfies GitHeadContext;
+  }
+
+  const prefixResult = yield* runGitReadOnly(spawner, canonicalRoot, [
+    "rev-parse",
+    "--show-prefix",
+  ]);
+  const prefix =
+    prefixResult !== null && prefixResult.exitCode === 0 ? prefixResult.stdout.trim() : "";
+  const treeSpec = prefix.length > 0 ? `HEAD:${prefix.replace(/\/+$/, "")}` : "HEAD";
+  const topLevelResult = yield* runGitReadOnly(spawner, canonicalRoot, [
+    "ls-tree",
+    "-z",
+    "--name-only",
+    treeSpec,
+  ]);
+  const topLevelEntries = new Set<string>();
+  if (topLevelResult !== null && topLevelResult.exitCode === 0) {
+    for (const entry of topLevelResult.stdout.split("\0")) {
+      const trimmed = entry.trim();
+      if (trimmed.length > 0) {
+        topLevelEntries.add(trimmed.toLowerCase());
+      }
+    }
+  }
+  return {
+    kind: "git_head",
+    prefix,
+    topLevelEntries,
+  } satisfies GitHeadContext;
+});
+
+const checkGitHeadPaths = Effect.fn("ProjectDreamCodeDrift.checkGitHeadPaths")(function* (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  canonicalRoot: string,
+  prefix: string,
+  citedPaths: ReadonlyArray<string>,
+) {
+  if (citedPaths.length === 0) {
+    return new Set<string>() as ReadonlySet<string> | null;
+  }
+  const stdin = `${citedPaths.map((citedPath) => `HEAD:${prefix}${citedPath}`).join("\n")}\n`;
+  const result = yield* runGitReadOnly(
+    spawner,
+    canonicalRoot,
+    ["cat-file", "--batch-check=%(objecttype)"],
+    stdin,
+  );
+  if (result === null || result.exitCode !== 0) {
+    return null as ReadonlySet<string> | null;
+  }
+  const lines = result.stdout.replace(/\r?\n$/, "").split(/\r?\n/);
+  if (lines.length !== citedPaths.length) {
+    return null as ReadonlySet<string> | null;
+  }
+  const missing = new Set<string>();
+  for (let idx = 0; idx < citedPaths.length; idx += 1) {
+    const objectType = lines[idx]?.trim() ?? "";
+    if (objectType !== "blob" && objectType !== "tree" && objectType !== "commit") {
+      missing.add(citedPaths[idx]!);
+    }
+  }
+  return missing as ReadonlySet<string> | null;
+});
+
 export const detectProjectMemoryCodeDrift = Effect.fn(
   "ProjectDreamCodeDrift.detectProjectMemoryCodeDrift",
 )(function* (input: {
@@ -293,6 +518,7 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
   readonly memoryFiles: ReadonlyArray<Pick<ProjectMemoryFile, "relPath" | "content">>;
 }) {
   const fs = yield* FileSystem.FileSystem;
+  const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const trimmedRoot = input.workspaceRoot.trim();
   if (trimmedRoot.length === 0) {
     return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
@@ -308,23 +534,33 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
     return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
 
-  const topLevelEntries = yield* fs.readDirectory(canonicalRoot).pipe(
-    Effect.map((entries) => new Set(entries.map((entry) => entry.toLowerCase()))),
-    Effect.orElseSucceed(() => new Set<string>()),
-  );
+  const gitContext: GitHeadContext = Option.isSome(spawnerOpt)
+    ? yield* resolveGitHeadContext(spawnerOpt.value, canonicalRoot)
+    : { kind: "not_git" };
+  if (gitContext.kind === "git_no_head") {
+    return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  }
+
+  const topLevelEntries: ReadonlySet<string> =
+    gitContext.kind === "git_head"
+      ? gitContext.topLevelEntries
+      : yield* fs.readDirectory(canonicalRoot).pipe(
+          Effect.map((entries) => new Set(entries.map((entry) => entry.toLowerCase()))),
+          Effect.orElseSucceed(() => new Set<string>()),
+        );
 
   const memoryPathsByCitation = new Map<string, Set<string>>();
   for (const file of input.memoryFiles) {
     if (!isCodeDriftTargetMemoryPath(file.relPath)) continue;
     const citations = extractWorkspacePathCitations(file.content);
     for (const citedPath of citations) {
+      const isMultiSegment = citedPath.includes("/");
       const firstSegment = citedPath.split("/")[0]?.toLowerCase() ?? "";
-      const hasFileExtension = FILE_EXTENSION_PATTERN.test(citedPath);
-      if (
-        !KNOWN_REPO_ROOT_DIRS.has(firstSegment) &&
-        !topLevelEntries.has(firstSegment) &&
-        !hasFileExtension
-      ) {
+      if (isMultiSegment) {
+        if (!KNOWN_REPO_ROOT_DIRS.has(firstSegment) && !topLevelEntries.has(firstSegment)) {
+          continue;
+        }
+      } else if (!KNOWN_REPO_ROOT_FILES.has(firstSegment) && !topLevelEntries.has(firstSegment)) {
         continue;
       }
       let sources = memoryPathsByCitation.get(citedPath);
@@ -341,6 +577,32 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
 
   const findings: Array<ProjectDreamCodeDriftFinding> = [];
   const sortedCitations = Array.from(memoryPathsByCitation.keys()).toSorted();
+  if (sortedCitations.length === 0) {
+    return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  }
+
+  if (gitContext.kind === "git_head" && Option.isSome(spawnerOpt)) {
+    const missingInHead = yield* checkGitHeadPaths(
+      spawnerOpt.value,
+      canonicalRoot,
+      gitContext.prefix,
+      sortedCitations,
+    );
+    if (missingInHead === null) {
+      return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+    }
+    for (const citedPath of sortedCitations) {
+      if (findings.length >= MAX_DRIFT_FINDINGS) break;
+      if (missingInHead.has(citedPath)) {
+        findings.push({
+          citedPath,
+          memoryRelPaths: Array.from(memoryPathsByCitation.get(citedPath) ?? []).toSorted(),
+        });
+      }
+    }
+    return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
+  }
+
   for (const citedPath of sortedCitations) {
     if (findings.length >= MAX_DRIFT_FINDINGS) break;
     const check = yield* verifyRelativeSegmentsInCanonicalRoot(canonicalRoot, citedPath);

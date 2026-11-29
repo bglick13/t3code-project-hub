@@ -81,6 +81,53 @@ const formatDigestSummaryBody = (items: ReadonlyArray<OutboxRow>): string =>
     })
     .join("\n");
 
+const coalesceOutboxBody = (
+  existingBody: string,
+  incomingBody: string,
+  maxChars?: number | undefined,
+): string => {
+  const prevLines = existingBody
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  const nextLines = incomingBody
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+  if (nextLines.length === 0) return existingBody.trim();
+  if (prevLines.length === 0) return incomingBody.trim();
+
+  const seen = new Set<string>();
+  const merged: Array<string> = [];
+  for (const line of [...prevLines, ...nextLines]) {
+    if (seen.has(line)) continue;
+    seen.add(line);
+    merged.push(line);
+  }
+  const joined = merged.join("\n");
+  if (maxChars === undefined || joined.length <= maxChars) {
+    return joined;
+  }
+
+  const nextJoined = nextLines.join("\n");
+  if (nextJoined.length >= maxChars) {
+    return maxChars <= 3
+      ? nextJoined.slice(0, maxChars)
+      : `${nextJoined.slice(0, maxChars - 3).trimEnd()}...`;
+  }
+  const keptPrev: Array<string> = [];
+  let used = nextJoined.length;
+  const nextSet = new Set(nextLines);
+  for (const line of prevLines) {
+    if (nextSet.has(line)) continue;
+    const cost = line.length + 1;
+    if (used + cost > maxChars) break;
+    keptPrev.push(line);
+    used += cost;
+  }
+  return keptPrev.length > 0 ? `${keptPrev.join("\n")}\n${nextJoined}` : nextJoined;
+};
+
 export interface OutboxFlushResult {
   readonly deliveredMessages: ReadonlyArray<ProjectOutboxMessage>;
   readonly deliveredAttentionCount: number;
@@ -97,6 +144,9 @@ export class ProjectOutboxService extends Context.Service<
       readonly title: string;
       readonly body: string;
       readonly dedupeKey?: string | null | undefined;
+      readonly dedupeWindowMinutes?: number | undefined;
+      readonly coalescePending?: boolean | undefined;
+      readonly coalesceBodyMaxChars?: number | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly relatedTaskId?: string | null | undefined;
       readonly relatedArtifactId?: string | null | undefined;
@@ -149,6 +199,13 @@ const make = Effect.gen(function* () {
           policy.dedupeWindowMinutes,
           ProjectHubConfigService.DEFAULT_DEDUPE_WINDOW_MINUTES,
         );
+        const effectiveDedupeWindowMinutes =
+          input.dedupeWindowMinutes !== undefined
+            ? Math.max(
+                dedupeWindowMinutes,
+                clampAttentionMinutes(input.dedupeWindowMinutes, dedupeWindowMinutes),
+              )
+            : dedupeWindowMinutes;
         const dedupeKey = input.dedupeKey ?? null;
 
         const now = input.nowIso ?? (yield* nowIso);
@@ -171,7 +228,41 @@ const make = Effect.gen(function* () {
                 input.level === "silent" || (attentionMode === "quiet" && input.level === "digest");
 
               if (!suppressed && dedupeKey !== null) {
-                const windowStartIso = isoFromEpochMs(nowMs - dedupeWindowMinutes * 60_000);
+                if (input.coalescePending === true) {
+                  const pendingRows = yield* db.sql<OutboxRow>`
+                    SELECT * FROM hub_outbox_messages
+                    WHERE project_id = ${input.projectId}
+                      AND dedupe_key = ${dedupeKey}
+                      AND status = 'pending'
+                    ORDER BY created_at DESC
+                    LIMIT 1
+                  `;
+                  const pendingRow = pendingRows[0];
+                  if (pendingRow !== undefined) {
+                    const coalescedBody = coalesceOutboxBody(
+                      pendingRow.body,
+                      input.body,
+                      input.coalesceBodyMaxChars,
+                    );
+                    const updatedRows = yield* db.sql<OutboxRow>`
+                      UPDATE hub_outbox_messages
+                      SET
+                        body = ${coalescedBody},
+                        source_run_id = COALESCE(${sourceRunId}, source_run_id),
+                        related_task_id = COALESCE(${relatedTaskId}, related_task_id),
+                        related_artifact_id = COALESCE(${relatedArtifactId}, related_artifact_id)
+                      WHERE id = ${pendingRow.id} AND status = 'pending'
+                      RETURNING *
+                    `;
+                    if (updatedRows[0] !== undefined) {
+                      return decodeRow(updatedRows[0]);
+                    }
+                  }
+                }
+
+                const windowStartIso = isoFromEpochMs(
+                  nowMs - effectiveDedupeWindowMinutes * 60_000,
+                );
                 const existing = yield* db.sql<{ readonly id: string }>`
                   SELECT id FROM hub_outbox_messages
                   WHERE project_id = ${input.projectId}
