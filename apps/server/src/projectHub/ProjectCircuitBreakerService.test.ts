@@ -927,3 +927,100 @@ it.effect(
       ).pipe(Effect.provide(envLayer));
     }).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "raising maxWakesPerHour through projectHub.enable wakes a parked hourly-tripped drain loop",
+  () =>
+    Effect.gen(function* () {
+      const path = yield* Path.Path;
+      const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-breaker-enable-resume-1");
+      const projectId = ProjectId.make("proj-breaker-enable-resume");
+      const coordinatorThreadId = ThreadId.make("thread-coord-enable-resume");
+
+      const dispatchedPrompts: Array<string> = [];
+      const resumedDeferred = yield* Deferred.make<string>();
+      const dispatcherLayer = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+        wakeCoordinator: ({ prompt }) =>
+          Effect.gen(function* () {
+            dispatchedPrompts.push(prompt);
+            if (prompt.includes("QUEUED_FOR_ENABLE_RESUME")) {
+              yield* Deferred.succeed(resumedDeferred, prompt).pipe(Effect.ignore);
+            }
+            return { runId: RunId.make(`run-enable-resume-${dispatchedPrompts.length}`) };
+          }),
+      });
+
+      const envLayer = ProjectHubLayer.layerTest(rootDir, dispatcherLayer).pipe(
+        Layer.provideMerge(NodeServices.layer),
+      );
+
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({
+            projectId,
+            goal: "Verify projectHub.enable invokes circuitBreaker.onConfigUpdated",
+            createCoordinatorThread: false,
+            maxWakesPerHour: 5,
+          });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 1_000,
+          });
+
+          yield* runtime.start();
+
+          for (let i = 0; i < 5; i += 1) {
+            yield* inbox.enqueue({
+              projectId,
+              kind: "task_completed",
+              sourceType: "board",
+              sourceId: `distinct-task-${i}`,
+              priority: 40,
+              payload: { index: i },
+            });
+            yield* TestClock.adjust("2 seconds");
+          }
+          expect(dispatchedPrompts).toHaveLength(5);
+
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "queued-sixth-event",
+            priority: 40,
+            payload: { marker: "QUEUED_FOR_ENABLE_RESUME" },
+          });
+          yield* TestClock.adjust("2 seconds");
+          expect(dispatchedPrompts).toHaveLength(5);
+
+          const tripped = yield* hub.getSnapshot(projectId);
+          expect(tripped.circuitBreaker.tripped).toBe(true);
+          expect(tripped.circuitBreaker.tripReason).toBe("hourly_budget");
+
+          // Raise cap through projectHub.enable -> must clear trip AND wake parked drain immediately!
+          yield* hub.enable({
+            projectId,
+            maxWakesPerHour: 50,
+            createCoordinatorThread: false,
+          });
+          const healthy = yield* hub.getSnapshot(projectId);
+          expect(healthy.circuitBreaker.tripped).toBe(false);
+
+          yield* TestClock.adjust("2 seconds");
+          const prompt = yield* Deferred.await(resumedDeferred);
+          expect(prompt).toContain("QUEUED_FOR_ENABLE_RESUME");
+          expect(dispatchedPrompts).toHaveLength(6);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }),
+      ).pipe(Effect.provide(envLayer));
+    }).pipe(Effect.provide(NodeServices.layer)),
+);

@@ -572,6 +572,9 @@ const make = Effect.gen(function* () {
 
       yield* memory.seedDefaults(input.projectId, saved.goal);
       yield* board.seedDefaultChannels(input.projectId);
+      if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
+        yield* circuitBreakerOpt.value.onConfigUpdated(input.projectId);
+      }
 
       return saved;
     },

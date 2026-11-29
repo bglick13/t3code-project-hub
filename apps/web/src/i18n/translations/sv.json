@@ -3237,10 +3237,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "på datorn som öppnade den här sidan"
-      ]
+      "c": [" ", "på datorn som öppnade den här sidan"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3252,10 +3249,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· den som kör den får den här åtkomsten"
-      ]
+      "c": [" ", "· den som kör den får den här åtkomsten"]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -13547,16 +13541,6 @@
   "1032241751c37825": "Frisk",
   "15d70f4bfe89fb2c": "Begränsar autonoma koordinatorväckningar per rullande timme för att förhindra loopar.",
   "822001435972ba6d": "Timbudget för väckningar",
-  "1ea18ce29d8c7bd4": [
-    "Autonoma väckningar är pausade. Nedkylning slutar",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
   "0916dcc7fec0d452": "Autonoma väckningar är pausade tills timfönstret kylts ned.",
   "d5c133a053a78d0c": [
     {
