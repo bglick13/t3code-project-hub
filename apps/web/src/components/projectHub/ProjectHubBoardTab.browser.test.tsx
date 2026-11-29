@@ -10,13 +10,22 @@ const PROJECT_ID = ProjectId.make("proj-board");
 const THREAD_ID = ThreadId.make("worker-thread-42");
 
 const mockScopedBoardListPosts = vi.fn<
-  (input: {
-    readonly projectId: string;
-    readonly channelId?: string;
-    readonly taskId?: string;
-    readonly limit?: number;
-  }) => Promise<{ readonly posts: ProjectHubSnapshot["recentPosts"] }>
->(async () => ({ posts: [] }));
+  (
+    input: {
+      readonly projectId: string;
+      readonly channelId?: string;
+      readonly taskId?: string;
+      readonly limit?: number;
+    },
+    options?: { readonly signal?: AbortSignal | undefined },
+  ) => Promise<
+    | {
+        readonly _tag: "Success";
+        readonly value: { readonly posts: ProjectHubSnapshot["recentPosts"] };
+      }
+    | { readonly _tag: "Failure"; readonly cause: unknown }
+  >
+>(async () => ({ _tag: "Success", value: { posts: [] } }));
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
@@ -34,10 +43,10 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         "input" in payload &&
         typeof (payload as { input?: { limit?: number } }).input?.limit === "number"
       ) {
-        const value = await mockScopedBoardListPosts(
+        return await mockScopedBoardListPosts(
           (payload as { input: Parameters<typeof mockScopedBoardListPosts>[0] }).input,
+          options as { readonly signal?: AbortSignal | undefined } | undefined,
         );
-        return { _tag: "Success" as const, value };
       }
       return actual.runAtomCommand(
         registry as never,
@@ -605,22 +614,25 @@ it("yields / to open dialogs, ignores Escape during IME composition, bounds many
 
   mockScopedBoardListPosts.mockReset();
   mockScopedBoardListPosts.mockResolvedValue({
-    posts: [
-      {
-        id: "post-archived-channel",
-        projectId: PROJECT_ID,
-        channelId: "chan-general",
-        taskId: null,
-        authorKind: "coordinator",
-        authorThreadId: null,
-        authorLabel: "Archive Bot",
-        kind: "decision",
-        body: "ArchivedDecisionToken991 from older channel history.",
-        artifactIds: [],
-        mentions: [],
-        createdAt: "2026-11-20T10:00:00.000Z",
-      },
-    ],
+    _tag: "Success",
+    value: {
+      posts: [
+        {
+          id: "post-archived-channel",
+          projectId: PROJECT_ID,
+          channelId: "chan-general",
+          taskId: null,
+          authorKind: "coordinator",
+          authorThreadId: null,
+          authorLabel: "Archive Bot",
+          kind: "decision",
+          body: "ArchivedDecisionToken991 from older channel history.",
+          artifactIds: [],
+          mentions: [],
+          createdAt: "2026-11-20T10:00:00.000Z",
+        },
+      ],
+    },
   });
 
   const container = document.createElement("div");
@@ -688,11 +700,14 @@ it("yields / to open dialogs, ignores Escape during IME composition, bounds many
   // 4. Selecting #general fetches scoped channel history (limit 500) so older posts outside the global 100 are searchable.
   await userEvent.click(screen.getByRole("button", { name: "general" }));
   await vi.waitFor(() => {
-    expect(mockScopedBoardListPosts).toHaveBeenCalledWith({
-      projectId: PROJECT_ID,
-      channelId: "chan-general",
-      limit: 500,
-    });
+    expect(mockScopedBoardListPosts).toHaveBeenCalledWith(
+      {
+        projectId: PROJECT_ID,
+        channelId: "chan-general",
+        limit: 500,
+      },
+      expect.objectContaining({ signal: expect.any(AbortSignal) }),
+    );
     expect(
       screen.container.querySelector('[data-board-post-id="post-archived-channel"]'),
     ).not.toBeNull();
@@ -704,4 +719,96 @@ it("yields / to open dialogs, ignores Escape during IME composition, bounds many
     screen.container.querySelector('[data-board-post-id="post-archived-channel"]'),
   ).not.toBeNull();
   expect(screen.container.querySelector('[data-board-post-id="post-23"]')).toBeNull();
+});
+
+it("shows loading and retryable error states for scoped history without refetching on unrelated Hub revisions", async () => {
+  await page.viewport(1200, 800);
+  const snapshot = makeSearchSnapshot();
+  const archivedPost: ProjectHubSnapshot["recentPosts"][number] = {
+    id: "post-archived-retry",
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    taskId: null,
+    authorKind: "coordinator",
+    authorThreadId: null,
+    authorLabel: "Archive Bot",
+    kind: "decision",
+    body: "OlderRetryToken777 outside the snapshot 100.",
+    artifactIds: [],
+    mentions: [],
+    createdAt: "2026-11-20T09:00:00.000Z",
+  };
+
+  let resolveFirstAttempt!: (
+    result:
+      | {
+          readonly _tag: "Success";
+          readonly value: { readonly posts: ProjectHubSnapshot["recentPosts"] };
+        }
+      | { readonly _tag: "Failure"; readonly cause: unknown },
+  ) => void;
+  let capturedSignal: AbortSignal | undefined;
+
+  mockScopedBoardListPosts.mockReset();
+  mockScopedBoardListPosts.mockImplementationOnce((_input, options) => {
+    capturedSignal = options?.signal;
+    return new Promise((resolve) => {
+      resolveFirstAttempt = resolve;
+    });
+  });
+
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+    { container },
+  );
+
+  const searchInput = screen.getByRole("searchbox", { name: "Search board tasks and posts" });
+  await userEvent.type(searchInput, "OlderRetryToken777");
+  await userEvent.click(screen.getByRole("button", { name: "general" }));
+
+  // Pending scoped fetch shows Loading... instead of falsely claiming no posts match.
+  expect(screen.container.textContent).toContain("Loading...");
+  expect(screen.container.textContent).not.toContain("No posts match your search.");
+  expect(capturedSignal?.aborted).toBe(false);
+
+  // Failed scoped fetch offers Retry without clearing the search query or claiming no matches.
+  const Cause = await import("effect/Cause");
+  resolveFirstAttempt({ _tag: "Failure", cause: Cause.fail(new Error("RPC timeout")) });
+
+  const retryButton = screen.getByRole("button", { name: "Retry" });
+  await expect.element(retryButton).toBeVisible();
+  await expect.element(searchInput).toHaveValue("OlderRetryToken777");
+  expect(screen.container.textContent).not.toContain("No posts match your search.");
+
+  // Clicking Retry loads scoped history and surfaces the matching archived post.
+  mockScopedBoardListPosts.mockResolvedValueOnce({
+    _tag: "Success",
+    value: { posts: [archivedPost] },
+  });
+  await userEvent.click(retryButton);
+
+  await vi.waitFor(() => {
+    expect(
+      screen.container.querySelector('[data-board-post-id="post-archived-retry"]'),
+    ).not.toBeNull();
+  });
+  expect(mockScopedBoardListPosts).toHaveBeenCalledTimes(2);
+
+  // Unrelated Hub snapshot revision updates (e.g., pinning an artifact or reading outbox) do NOT refetch scoped history.
+  await screen.rerender(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={{ ...snapshot, revision: snapshot.revision + 1 }}
+    />,
+  );
+  expect(mockScopedBoardListPosts).toHaveBeenCalledTimes(2);
 });
