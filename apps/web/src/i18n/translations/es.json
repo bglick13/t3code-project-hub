@@ -14304,5 +14304,9 @@
   "28dc6c374e072782": "Lanzamiento",
   "054bd62f4d3b33c5": "Explorador de arquitectura y DAG de tareas",
   "32ac1f9171d4010a": "Explora las tareas del tablero agrupadas en oleadas de dependencias con inspección ascendente/descendente y enlaces a workers.",
-  "bae8862cc18de109": "DAG del tablero"
+  "bae8862cc18de109": "DAG del tablero",
+  "fbf6c3ade6a107e0": "El slug del conjunto de datos complementario ya está en uso",
+  "a1a4455b32cb76cb": "El artefacto {slug} ya existe como {kind}. Cámbiale el nombre o elimínalo antes de crear un conjunto de datos JSON de ejemplo.",
+  "14189b4150a4bafa": "Error al comprobar el conjunto de datos complementario",
+  "adea2e124cbffe29": "usado por {kind}"
 }

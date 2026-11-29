@@ -67,6 +67,7 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
@@ -566,7 +567,13 @@ export function ProjectHubSplitWorkspace({
     setMobilePane("workspace");
   };
 
+  const allowedProjectThreadIds = collectAllowedProjectThreadIds(snapshot, projectThreads, {
+    environmentId,
+    projectId,
+  });
+
   const handleSelectThread = (threadId: ThreadId) => {
+    if (!allowedProjectThreadIds.has(threadId)) return;
     setInspectedThreadId(threadId);
     setMobilePane("workspace");
   };

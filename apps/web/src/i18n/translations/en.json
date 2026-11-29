@@ -14325,5 +14325,9 @@
   "28dc6c374e072782": "Release",
   "054bd62f4d3b33c5": "Architecture & Task DAG Explorer",
   "32ac1f9171d4010a": "Explore live Board tasks grouped into topological dependency waves with upstream/downstream inspection and worker links.",
-  "bae8862cc18de109": "Board DAG"
+  "bae8862cc18de109": "Board DAG",
+  "fbf6c3ade6a107e0": "Companion dataset slug is already in use",
+  "a1a4455b32cb76cb": "Artifact {slug} already exists as {kind}. Rename or remove it before seeding a sample JSON dataset.",
+  "14189b4150a4bafa": "Failed to check companion dataset",
+  "adea2e124cbffe29": "used by {kind}"
 }

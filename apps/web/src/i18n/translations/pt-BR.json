@@ -14309,5 +14309,9 @@
   "28dc6c374e072782": "Release",
   "054bd62f4d3b33c5": "Explorador de Arquitetura e DAG de Tarefas",
   "32ac1f9171d4010a": "Explore tarefas do quadro agrupadas em ondas topológicas de dependência com inspeção anterior/posterior e links de workers.",
-  "bae8862cc18de109": "DAG do Quadro"
+  "bae8862cc18de109": "DAG do Quadro",
+  "fbf6c3ade6a107e0": "O slug do conjunto de dados complementar já está em uso",
+  "a1a4455b32cb76cb": "O artefato {slug} já existe como {kind}. Renomeie ou remova-o antes de criar um conjunto de dados JSON de exemplo.",
+  "14189b4150a4bafa": "Falha ao verificar o conjunto de dados complementar",
+  "adea2e124cbffe29": "usado por {kind}"
 }

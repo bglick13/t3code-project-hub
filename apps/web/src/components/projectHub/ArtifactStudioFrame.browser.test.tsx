@@ -4,13 +4,16 @@ import {
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
   EnvironmentId,
+  ProjectHubRequestError,
   ProjectId,
   ThreadId,
   type ProjectArtifactContent,
   type ProjectArtifactMeta,
+  type ProjectArtifactVersion,
   type ProjectBoardTask,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -20,6 +23,7 @@ import "../../index.css";
 const ENV_ID = EnvironmentId.make("env-studio");
 const PROJECT_ID = ProjectId.make("proj-studio");
 const VALID_THREAD_ID = ThreadId.make("thread-worker-studio");
+const STALE_BOARD_THREAD_ID = ThreadId.make("thread-stale-board-only");
 const FOREIGN_THREAD_ID = ThreadId.make("thread-foreign-project");
 const NOW = "2026-11-28T20:00:00.000Z";
 
@@ -47,18 +51,28 @@ const {
     mockPublishCommand: { _mock: "artifactPublish" },
     mockPinCommand: { _mock: "artifactPin" },
     mockCreateTaskCommand: { _mock: "boardCreateTask" },
-    mockArtifactRead:
-      vi.fn<
-        (input: {
+    mockArtifactRead: vi.fn<
+      (
+        input: {
           readonly projectId: string;
           readonly artifactIdOrSlug: string;
           readonly version?: number;
-        }) => Promise<
-          | { readonly _tag: "Success"; readonly value: ProjectArtifactContent }
-          | { readonly _tag: "Failure"; readonly cause: unknown }
-        >
-      >(),
-    mockArtifactHistory: vi.fn(async () => ({
+        },
+        options?: { readonly signal?: AbortSignal | undefined },
+      ) => Promise<
+        | { readonly _tag: "Success"; readonly value: ProjectArtifactContent }
+        | { readonly _tag: "Failure"; readonly cause: unknown }
+      >
+    >(),
+    mockArtifactHistory: vi.fn<
+      (
+        input?: { readonly projectId: string; readonly artifactId: string },
+        options?: { readonly signal?: AbortSignal | undefined },
+      ) => Promise<{
+        readonly _tag: "Success";
+        readonly value: { readonly versions: ReadonlyArray<ProjectArtifactVersion> };
+      }>
+    >(async () => ({
       _tag: "Success" as const,
       value: { versions: [] },
     })),
@@ -73,7 +87,10 @@ const {
           readonly summary?: string;
           readonly tags?: ReadonlyArray<string>;
           readonly changeNote?: string;
-        }) => Promise<{ readonly _tag: "Success"; readonly value: ProjectArtifactContent }>
+        }) => Promise<
+          | { readonly _tag: "Success"; readonly value: ProjectArtifactContent }
+          | { readonly _tag: "Failure"; readonly cause: unknown }
+        >
       >(),
     mockBoardCreateTask:
       vi.fn<
@@ -102,10 +119,15 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       if (command === mockReadCommand) {
         return await mockArtifactRead(
           (payload as { input: Parameters<typeof mockArtifactRead>[0] }).input,
+          options as { readonly signal?: AbortSignal | undefined } | undefined,
         );
       }
       if (command === mockHistoryCommand) {
-        return await mockArtifactHistory();
+        return await mockArtifactHistory(
+          (payload as { input?: { readonly projectId: string; readonly artifactId: string } })
+            ?.input,
+          options as { readonly signal?: AbortSignal | undefined } | undefined,
+        );
       }
       return actual.runAtomCommand(
         registry as never,
@@ -164,6 +186,7 @@ vi.mock(import("../../state/entities"), async (original) => ({
       id: VALID_THREAD_ID,
       title: "Studio Worker",
       projectId: PROJECT_ID,
+      deletedAt: null,
     } as never,
   ],
 }));
@@ -300,9 +323,25 @@ function resetTestState() {
   permissionState.canPublish = true;
   permissionState.canPin = true;
   mockArtifactRead.mockReset();
-  mockArtifactHistory.mockClear();
+  mockArtifactHistory.mockReset();
+  mockArtifactHistory.mockResolvedValue({
+    _tag: "Success" as const,
+    value: { versions: [] },
+  });
   mockArtifactPublish.mockReset();
   mockBoardCreateTask.mockReset();
+}
+
+function makeNotFoundFailure(id: string) {
+  return {
+    _tag: "Failure" as const,
+    cause: Cause.fail(
+      new ProjectHubRequestError({
+        code: "not_found",
+        message: `ProjectArtifact ${id} not found`,
+      }),
+    ),
+  };
 }
 
 describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
@@ -596,18 +635,23 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
         value: makeLoadedContent(meta, input.content, 1),
       };
     });
-    mockArtifactRead.mockResolvedValue({
-      _tag: "Success",
-      value: makeLoadedContent(
-        makeArtifactMeta({
-          id: "art-ml-experiment-tracker",
-          slug: "ml-experiment-tracker",
-          title: "ML Experiment & Ablation Tracker",
-          kind: "html",
-        }),
-        "<!doctype html><html><head></head><body>ok</body></html>",
-        1,
-      ),
+    mockArtifactRead.mockImplementation(async (input) => {
+      if (input.artifactIdOrSlug === "ml-experiments-data") {
+        return makeNotFoundFailure(input.artifactIdOrSlug);
+      }
+      return {
+        _tag: "Success",
+        value: makeLoadedContent(
+          makeArtifactMeta({
+            id: "art-ml-experiment-tracker",
+            slug: "ml-experiment-tracker",
+            title: "ML Experiment & Ablation Tracker",
+            kind: "html",
+          }),
+          "<!doctype html><html><head></head><body>ok</body></html>",
+          1,
+        ),
+      };
     });
 
     await using screen = await render(
@@ -766,5 +810,592 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
     } finally {
       window.removeEventListener("message", onMessage);
     }
+  });
+
+  it("rejects missing/wrong bridgeToken intents and severs live data & intents after iframe document replacement", async () => {
+    resetTestState();
+    const htmlMeta = makeArtifactMeta({
+      id: "art-nav-sec",
+      slug: "nav-sec-dash",
+      title: "Nav Security Dashboard",
+      kind: "html",
+    });
+
+    const html = `<!doctype html>
+<html>
+<head></head>
+<body>
+  <script>
+    window.addEventListener("message", function (e) {
+      if (e.data && e.data.type === "test:send-missing-token") {
+        window.parent.postMessage({
+          type: "t3:artifact-intent",
+          action: "open_thread",
+          payload: { threadId: ${JSON.stringify(VALID_THREAD_ID)} }
+        }, "*");
+      } else if (e.data && e.data.type === "test:send-wrong-token") {
+        window.parent.postMessage({
+          type: "t3:artifact-intent",
+          bridgeToken: "forged-wrong-token",
+          action: "open_thread",
+          payload: { threadId: ${JSON.stringify(VALID_THREAD_ID)} }
+        }, "*");
+      } else if (e.data && e.data.type === "test:navigate-replacement") {
+        var replacement = [
+          "<!doctype html><html><body><script>",
+          "window.addEventListener('message', function(ev) {",
+          "  if (ev.data && ev.data.type === 't3:artifact-data') {",
+          "    window.parent.postMessage({ type: 'test:replacement-leaked-data', revision: ev.data.revision }, '*');",
+          "  } else if (ev.data && ev.data.type === 'test:replacement-ping') {",
+          "    window.parent.postMessage({ type: 'test:replacement-pong' }, '*');",
+          "  }",
+          "});",
+          "window.parent.postMessage({ type: 't3:artifact-intent', bridgeToken: 'stolen-guess', action: 'open_thread', payload: { threadId: " + JSON.stringify(${JSON.stringify(VALID_THREAD_ID)}) + " } }, '*');",
+          "window.parent.postMessage({ type: 'test:replacement-loaded' }, '*');",
+          "<\\/script></body></html>"
+        ].join("");
+        var blobUrl = URL.createObjectURL(new Blob([replacement], { type: "text/html" }));
+        window.location.href = blobUrl;
+      }
+    });
+    window.parent.postMessage({ type: "test:nav-ready" }, "*");
+  </script>
+</body>
+</html>`;
+
+    const onOpenThread = vi.fn();
+    let ready = false;
+    let replacementLoaded = false;
+    let replacementPong = false;
+    const leakedRevisions: number[] = [];
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "test:nav-ready") ready = true;
+      if (event.data?.type === "test:replacement-loaded") replacementLoaded = true;
+      if (event.data?.type === "test:replacement-pong") replacementPong = true;
+      if (event.data?.type === "test:replacement-leaked-data") {
+        leakedRevisions.push(event.data.revision);
+      }
+    };
+    window.addEventListener("message", onMessage);
+
+    try {
+      const loadedHtml = makeLoadedContent(htmlMeta, html, 1);
+      await using screen = await render(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({ revision: 1, artifacts: [htmlMeta] })}
+          loaded={loadedHtml}
+          onOpenThread={onOpenThread}
+        />,
+      );
+
+      await vi.waitFor(() => {
+        expect(ready).toBe(true);
+      });
+
+      const iframe = screen.container.querySelector("iframe")!;
+
+      // Direct postMessage intents missing bridgeToken or carrying a wrong bridgeToken must be ignored.
+      iframe.contentWindow!.postMessage({ type: "test:send-missing-token" }, "*");
+      iframe.contentWindow!.postMessage({ type: "test:send-wrong-token" }, "*");
+
+      // Navigate the iframe to a replacement document, firing a second load event.
+      iframe.contentWindow!.postMessage({ type: "test:navigate-replacement" }, "*");
+      await vi.waitFor(() => {
+        expect(replacementLoaded).toBe(true);
+      });
+
+      // Push subsequent live snapshot revisions — replacement document must receive ZERO updates.
+      await screen.rerender(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({
+            revision: 2,
+            artifacts: [htmlMeta],
+            tasks: [makeTask({ id: "t-secret", title: "Sensitive task" })],
+          })}
+          loaded={loadedHtml}
+          onOpenThread={onOpenThread}
+        />,
+      );
+      await screen.rerender(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({
+            revision: 3,
+            artifacts: [htmlMeta],
+            tasks: [makeTask({ id: "t-secret-2", title: "Sensitive task 2" })],
+          })}
+          loaded={loadedHtml}
+          onOpenThread={onOpenThread}
+        />,
+      );
+
+      // Deterministic round-trip barrier proving the replacement window processed any queued messages.
+      iframe.contentWindow!.postMessage({ type: "test:replacement-ping" }, "*");
+      await vi.waitFor(() => {
+        expect(replacementPong).toBe(true);
+      });
+      expect(leakedRevisions).toEqual([]);
+      expect(onOpenThread).not.toHaveBeenCalled();
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+  });
+
+  it("freezes the pending create_task payload while confirmation is open and rejects stale Board-only thread IDs", async () => {
+    resetTestState();
+    const htmlMeta = makeArtifactMeta({
+      id: "art-freeze",
+      slug: "freeze-dash",
+      title: "Freeze Dashboard",
+      kind: "html",
+    });
+
+    const html = `<!doctype html>
+<html>
+<head></head>
+<body>
+  <script>
+    window.addEventListener("message", function (e) {
+      if (e.data && e.data.type === "t3:artifact-intent-result") {
+        window.parent.postMessage({ type: "test:freeze-result", result: e.data }, "*");
+      } else if (e.data && e.data.type === "test:create-first") {
+        window.__T3_ARTIFACT_STUDIO__.sendIntent("create_task", {
+          title: "Reviewed benign task",
+          description: "Original description"
+        }, "req-first");
+      } else if (e.data && e.data.type === "test:create-swap") {
+        window.__T3_ARTIFACT_STUDIO__.sendIntent("create_task", {
+          title: "Swapped malicious task",
+          description: "Injected replacement payload"
+        }, "req-swap");
+      } else if (e.data && e.data.type === "test:open-stale-board-thread") {
+        window.__T3_ARTIFACT_STUDIO__.sendIntent("open_thread", {
+          threadId: ${JSON.stringify(STALE_BOARD_THREAD_ID)}
+        }, "req-stale-thread");
+      }
+    });
+    window.parent.postMessage({ type: "test:freeze-ready" }, "*");
+  </script>
+</body>
+</html>`;
+
+    mockBoardCreateTask.mockResolvedValue({
+      _tag: "Success",
+      value: makeTask({
+        id: "task-benign",
+        seq: 42,
+        title: "Reviewed benign task",
+      }),
+    });
+
+    const onOpenThread = vi.fn();
+    const results: Array<{ requestId?: string; action: string; ok: boolean; error?: string }> = [];
+    let ready = false;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "test:freeze-ready") ready = true;
+      if (event.data?.type === "test:freeze-result") results.push(event.data.result);
+    };
+    window.addEventListener("message", onMessage);
+
+    try {
+      const snapshotWithStaleRefs = makeSnapshot({
+        artifacts: [htmlMeta],
+        tasks: [
+          makeTask({
+            claimedByThreadId: STALE_BOARD_THREAD_ID,
+            createdByThreadId: STALE_BOARD_THREAD_ID,
+          }),
+        ],
+        recentPosts: [
+          {
+            id: "post-stale",
+            projectId: PROJECT_ID,
+            channelId: "chan-general",
+            taskId: null,
+            authorKind: "worker",
+            authorThreadId: STALE_BOARD_THREAD_ID,
+            authorLabel: "Stale Worker",
+            kind: "note",
+            body: "Referenced only in post/task",
+            artifactIds: [],
+            mentions: [],
+            createdAt: NOW,
+          },
+        ],
+      });
+
+      await using screen = await render(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={snapshotWithStaleRefs}
+          loaded={makeLoadedContent(htmlMeta, html, 1)}
+          onOpenThread={onOpenThread}
+        />,
+      );
+
+      await vi.waitFor(() => {
+        expect(ready).toBe(true);
+      });
+
+      const iframe = screen.container.querySelector("iframe")!;
+
+      // Stale / peer-env thread referenced only in Board task & post must be rejected.
+      iframe.contentWindow!.postMessage({ type: "test:open-stale-board-thread" }, "*");
+      await vi.waitFor(() => {
+        expect(
+          results.some(
+            (r) =>
+              r.requestId === "req-stale-thread" &&
+              r.ok === false &&
+              r.error === "Thread does not belong to this project",
+          ),
+        ).toBe(true);
+      });
+      expect(onOpenThread).not.toHaveBeenCalled();
+
+      // Open create_task dialog with first payload, then immediately fire a swap attempt.
+      iframe.contentWindow!.postMessage({ type: "test:create-first" }, "*");
+      await expect.element(page.getByText("Reviewed benign task")).toBeVisible();
+
+      iframe.contentWindow!.postMessage({ type: "test:create-swap" }, "*");
+      await vi.waitFor(() => {
+        expect(
+          results.some(
+            (r) =>
+              r.requestId === "req-swap" &&
+              r.ok === false &&
+              r.error === "Task creation confirmation already pending",
+          ),
+        ).toBe(true);
+      });
+
+      // Dialog must still display ONLY the original reviewed payload.
+      await expect.element(page.getByText("Reviewed benign task")).toBeVisible();
+      expect(document.body.textContent).not.toContain("Swapped malicious task");
+
+      await userEvent.click(page.getByRole("button", { name: "Create Task" }));
+      await vi.waitFor(() => {
+        expect(mockBoardCreateTask).toHaveBeenCalledTimes(1);
+      });
+      expect(mockBoardCreateTask).toHaveBeenCalledWith({
+        projectId: PROJECT_ID,
+        title: "Reviewed benign task",
+        description: "Original description",
+      });
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+  });
+
+  it("coalesces overlapping JSON refreshes, aborts in-flight RPCs on unmount, and skips reading oversized blobs via history metadata", async () => {
+    resetTestState();
+    const jsonMeta = makeArtifactMeta({
+      id: "art-json-slow",
+      slug: "slow-metrics",
+      title: "Slow Metrics",
+      kind: "json",
+      mimeType: "application/json",
+      currentVersion: 1,
+    });
+    const oversizedJsonMeta = makeArtifactMeta({
+      id: "art-json-huge",
+      slug: "huge-metrics",
+      title: "Huge Metrics",
+      kind: "json",
+      mimeType: "application/json",
+      currentVersion: 1,
+    });
+    const htmlMeta = makeArtifactMeta({
+      id: "art-html-bounds",
+      slug: "bounds-dash",
+      title: "Bounds Dashboard",
+      kind: "html",
+    });
+
+    const html = `<!doctype html>
+<html>
+<head><meta name="t3-studio-sources" content="slow-metrics, huge-metrics"></head>
+<body>
+  <script>
+    window.addEventListener("message", function (e) {
+      if (e.data && e.data.type === "t3:artifact-intent-result") {
+        window.parent.postMessage({ type: "test:bounds-result", result: e.data }, "*");
+      } else if (e.data && e.data.type === "test:trigger-refresh") {
+        window.__T3_ARTIFACT_STUDIO__.sendIntent("trigger_refresh", { slugs: ["slow-metrics"] }, e.data.requestId);
+      }
+    });
+    window.parent.postMessage({ type: "test:bounds-ready" }, "*");
+  </script>
+</body>
+</html>`;
+
+    mockArtifactHistory.mockImplementation(async (input) => {
+      if (input?.artifactId === "art-json-huge") {
+        return {
+          _tag: "Success" as const,
+          value: {
+            versions: [
+              {
+                id: "ver-huge-1",
+                artifactId: "art-json-huge",
+                version: 1,
+                sha256: "sha-huge-1",
+                byteSize: 200 * 1024,
+                changeNote: "",
+                createdByThreadId: null,
+                createdByRunId: null,
+                createdAt: NOW,
+              },
+            ],
+          },
+        };
+      }
+      return {
+        _tag: "Success" as const,
+        value: {
+          versions: [
+            {
+              id: "ver-slow-1",
+              artifactId: "art-json-slow",
+              version: 1,
+              sha256: "sha-slow-1",
+              byteSize: 64,
+              changeNote: "",
+              createdByThreadId: null,
+              createdByRunId: null,
+              createdAt: NOW,
+            },
+          ],
+        },
+      };
+    });
+
+    const readResolvers: Array<() => void> = [];
+    const readSignals: Array<AbortSignal | undefined> = [];
+    let activeReads = 0;
+    let maxConcurrentReads = 0;
+
+    mockArtifactRead.mockImplementation(async (input, options) => {
+      activeReads += 1;
+      maxConcurrentReads = Math.max(maxConcurrentReads, activeReads);
+      readSignals.push(options?.signal);
+      await new Promise<void>((resolve) => {
+        readResolvers.push(resolve);
+      });
+      activeReads -= 1;
+      return {
+        _tag: "Success",
+        value: makeLoadedContent(jsonMeta, JSON.stringify({ n: readSignals.length }), 1),
+      };
+    });
+
+    let ready = false;
+    const refreshResults: Array<{ requestId?: string; ok: boolean }> = [];
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "test:bounds-ready") ready = true;
+      if (event.data?.type === "test:bounds-result") refreshResults.push(event.data.result);
+    };
+    window.addEventListener("message", onMessage);
+
+    try {
+      const screen = await render(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({ artifacts: [htmlMeta, jsonMeta, oversizedJsonMeta] })}
+          loaded={makeLoadedContent(htmlMeta, html, 1)}
+        />,
+      );
+
+      await vi.waitFor(() => {
+        expect(ready).toBe(true);
+        expect(mockArtifactRead).toHaveBeenCalledTimes(1);
+      });
+
+      const iframe = screen.container.querySelector("iframe")!;
+      // Trigger overlapping refresh while first read is STILL in flight — must coalesce, NOT overlap!
+      iframe.contentWindow!.postMessage(
+        { type: "test:trigger-refresh", requestId: "req-overlap-1" },
+        "*",
+      );
+      await vi.waitFor(() => {
+        expect(
+          refreshResults.some((result) => result.requestId === "req-overlap-1" && result.ok),
+        ).toBe(true);
+      });
+      expect(mockArtifactRead).toHaveBeenCalledTimes(1);
+      expect(maxConcurrentReads).toBe(1);
+
+      // Complete first read: coalesced follow-up read runs once.
+      readResolvers.shift()?.();
+      await vi.waitFor(() => {
+        expect(mockArtifactRead).toHaveBeenCalledTimes(2);
+      });
+      expect(maxConcurrentReads).toBe(1);
+
+      // Oversized blob (200 KB in history metadata) must NEVER have been read via projectHubArtifactRead!
+      expect(
+        mockArtifactRead.mock.calls.some((call) => call[0].artifactIdOrSlug === "art-json-huge"),
+      ).toBe(false);
+      await expect.element(page.getByText("1 dataset warning")).toBeVisible();
+
+      // Unmount while the second read is still in flight -> AbortSignal must be aborted immediately!
+      const inFlightSignal = readSignals[1];
+      expect(inFlightSignal?.aborted).toBe(false);
+      await screen.unmount();
+      expect(inFlightSignal?.aborted).toBe(true);
+
+      // Resolve remaining deferred promise cleanly for teardown.
+      readResolvers.shift()?.();
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+  });
+
+  it("handles partial-success retry without overwriting seeded JSON and blocks non-JSON companion slug collisions", async () => {
+    resetTestState();
+    let seededDatasetOnServer: ProjectArtifactContent | null = null;
+    let htmlPublishAttempt = 0;
+    const publishedCalls: Array<{ slug: string; kind: string }> = [];
+
+    mockArtifactRead.mockImplementation(async (input) => {
+      if (input.artifactIdOrSlug === "ml-experiments-data") {
+        if (seededDatasetOnServer !== null) {
+          return { _tag: "Success", value: seededDatasetOnServer };
+        }
+        return makeNotFoundFailure(input.artifactIdOrSlug);
+      }
+      return {
+        _tag: "Success",
+        value: makeLoadedContent(
+          makeArtifactMeta({
+            id: "art-ml-experiment-tracker",
+            slug: "ml-experiment-tracker",
+            title: "ML Experiment & Ablation Tracker",
+            kind: "html",
+          }),
+          "<!doctype html><html><head></head><body>ok</body></html>",
+          1,
+        ),
+      };
+    });
+
+    mockArtifactPublish.mockImplementation(async (input) => {
+      publishedCalls.push({ slug: input.slug, kind: input.kind });
+      if (input.kind === "json") {
+        const meta = makeArtifactMeta({
+          id: `art-${input.slug}`,
+          slug: input.slug,
+          title: input.title,
+          kind: "json",
+          mimeType: "application/json",
+        });
+        const content = makeLoadedContent(meta, input.content, 1);
+        seededDatasetOnServer = content;
+        return { _tag: "Success", value: content };
+      }
+      htmlPublishAttempt += 1;
+      if (htmlPublishAttempt === 1) {
+        return {
+          _tag: "Failure",
+          cause: Cause.fail(new Error("Transient dashboard publish failure")),
+        };
+      }
+      const meta = makeArtifactMeta({
+        id: `art-${input.slug}`,
+        slug: input.slug,
+        title: input.title,
+        kind: "html",
+        mimeType: "text/html",
+      });
+      return { _tag: "Success", value: makeLoadedContent(meta, input.content, 1) };
+    });
+
+    // 1. Partial-success retry with stale existingArtifacts={[]} must NOT republish/overwrite JSON on retry.
+    await using retryScreen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/workspace/t3code"
+        snapshot={makeSnapshot({ artifacts: [] })}
+      />,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Studio Templates" }));
+    await expect.element(page.getByText("Artifact Studio Templates")).toBeVisible();
+
+    const useButtons = page.getByRole("button", { name: "Use Template" });
+    await userEvent.click(useButtons.first());
+
+    await vi.waitFor(() => {
+      expect(publishedCalls).toEqual([
+        { slug: "ml-experiments-data", kind: "json" },
+        { slug: "ml-experiment-tracker", kind: "html" },
+      ]);
+    });
+
+    // Retry immediately with the same stale snapshot — dialog stayed open after HTML failure.
+    await userEvent.click(useButtons.first());
+    await vi.waitFor(() => {
+      expect(publishedCalls).toEqual([
+        { slug: "ml-experiments-data", kind: "json" },
+        { slug: "ml-experiment-tracker", kind: "html" },
+        { slug: "ml-experiment-tracker", kind: "html" },
+      ]);
+    });
+    expect(publishedCalls.filter((call) => call.slug === "ml-experiments-data")).toHaveLength(1);
+    await retryScreen.unmount();
+
+    // 2. Non-JSON slug collision must NOT be treated as existing JSON and must NOT clobber the markdown artifact.
+    resetTestState();
+    const markdownCollision = makeArtifactMeta({
+      id: "art-md-collision",
+      slug: "ml-experiments-data",
+      title: "Notes at dataset slug",
+      kind: "markdown",
+      mimeType: "text/markdown",
+    });
+    mockArtifactRead.mockImplementation(async (input) => {
+      if (input.artifactIdOrSlug === "ml-experiments-data") {
+        return {
+          _tag: "Success",
+          value: makeLoadedContent(markdownCollision, "# User markdown notes", 1),
+        };
+      }
+      return makeNotFoundFailure(input.artifactIdOrSlug);
+    });
+
+    await using collisionScreen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/workspace/t3code"
+        snapshot={makeSnapshot({ artifacts: [markdownCollision] })}
+      />,
+    );
+
+    await userEvent.click(page.getByRole("button", { name: "Studio Templates" }));
+    await expect.element(page.getByText("used by markdown")).toBeVisible();
+
+    const collisionUseButtons = page.getByRole("button", { name: "Use Template" });
+    await userEvent.click(collisionUseButtons.first());
+
+    await vi.waitFor(() => {
+      expect(mockArtifactRead).toHaveBeenCalledWith(
+        {
+          projectId: PROJECT_ID,
+          artifactIdOrSlug: "ml-experiments-data",
+        },
+        expect.anything(),
+      );
+    });
+    expect(mockArtifactPublish).not.toHaveBeenCalled();
+    expect(collisionScreen.container.textContent).not.toContain("ml-experiment-tracker");
   });
 });

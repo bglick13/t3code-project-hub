@@ -3,6 +3,7 @@ import {
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  EnvironmentId,
   ProjectId,
   ThreadId,
   type ProjectArtifactMeta,
@@ -13,16 +14,20 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   ARTIFACT_STUDIO_CSP,
+  ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
   ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
   ArtifactStudioJsonCache,
+  MAX_STUDIO_BOARD_BYTES,
   MAX_STUDIO_JSON_SOURCES,
   artifactStudioJsonCacheKey,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
   collectAllowedProjectThreadIds,
+  createArtifactStudioBridgeToken,
   createStudioRefreshGate,
   escapeJsonForInlineScript,
   isTrustedStudioMessageEvent,
+  parseArtifactStudioHandshake,
   parseArtifactStudioIntent,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
@@ -30,7 +35,10 @@ import {
 } from "./artifactStudioBridge";
 import { ARTIFACT_STUDIO_TEMPLATES } from "./artifactStudioTemplates";
 
+const ENV_ID = EnvironmentId.make("env-studio-unit");
+const ENV_PEER_ID = EnvironmentId.make("env-studio-peer");
 const PROJECT_ID = ProjectId.make("proj-studio-unit");
+const OTHER_PROJECT_ID = ProjectId.make("proj-studio-other");
 const NOW = "2026-11-28T20:00:00.000Z";
 
 function makeArtifact(overrides: Partial<ProjectArtifactMeta> = {}): ProjectArtifactMeta {
@@ -121,9 +129,10 @@ function makeSnapshot(overrides: Partial<ProjectHubSnapshot> = {}): ProjectHubSn
 }
 
 describe("artifactStudioBridge", () => {
-  it("injects strict CSP meta and live bootstrap before document head scripts", () => {
+  it("emits hardened CSP and bootstrap strictly at byte 0 before any untrusted artifact bytes", () => {
     const snapshot = makeSnapshot();
     const initialData = buildArtifactStudioPayload({
+      environmentId: ENV_ID,
       snapshot,
       artifact: { id: "art-html", slug: "dash", title: "Dash", version: 1 },
       declaredSlugs: [],
@@ -133,19 +142,45 @@ describe("artifactStudioBridge", () => {
       nowIso: NOW,
     });
 
-    const html =
-      "<!doctype html><html><!-- <head>fake</head> --><head><title>Test</title><script>console.log(1)</script></head><body>Hi</body></html>";
-    const srcDoc = buildArtifactStudioSrcDoc({ html, initialData });
+    const expectedPrefix = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}"><meta name="referrer" content="no-referrer">`;
+    const adversarialInputs = [
+      "<!doctype html><html><!-- <head>fake</head> --><head><title>Test</title><script>console.log(1)</script></head><body>Hi</body></html>",
+      '<base href="https://evil.test"><meta http-equiv="refresh" content="0;url=https://evil.test"><head><title>Evil</title></head><body>Hi</body>',
+      '<!doctype html><html lang="en"><!-- trick --><meta http-equiv="refresh" content="0;url=https://evil.test"><head title="unclosed><script>evil()</script><body>Hi</body>',
+      '<meta name="referrer" content="unsafe-url"><base href="https://evil.test"><div>Fragment</div>',
+    ];
 
-    const cspTag = `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}">`;
-    const cspIndex = srcDoc.indexOf(cspTag);
-    const titleIndex = srcDoc.indexOf("<title>Test</title>");
-    const fakeCommentIndex = srcDoc.indexOf("<!-- <head>fake</head> -->");
+    for (const html of adversarialInputs) {
+      const srcDoc = buildArtifactStudioSrcDoc({ html, initialData });
+      expect(srcDoc.startsWith(expectedPrefix)).toBe(true);
 
-    expect(cspIndex).toBeGreaterThan(fakeCommentIndex);
-    expect(cspIndex).toBeLessThan(titleIndex);
-    expect(srcDoc).toContain("window.__T3_ARTIFACT_DATA__=");
-    expect(srcDoc).toContain("default-src 'none'");
+      const cspIndex = srcDoc.indexOf(
+        `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}">`,
+      );
+      const bootstrapIndex = srcDoc.indexOf("window.__T3_ARTIFACT_DATA__=");
+      expect(cspIndex).toBeGreaterThan(0);
+      expect(cspIndex).toBeLessThan(bootstrapIndex);
+
+      for (const marker of [
+        '<base href="https://evil.test">',
+        '<meta http-equiv="refresh"',
+        "<!-- <head>fake</head> -->",
+        "<title>Test</title>",
+      ]) {
+        const markerIndex = srcDoc.indexOf(marker);
+        if (markerIndex !== -1) {
+          expect(cspIndex).toBeLessThan(markerIndex);
+          expect(bootstrapIndex).toBeLessThan(markerIndex);
+        }
+      }
+    }
+
+    expect(ARTIFACT_STUDIO_CSP).toContain("default-src 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("base-uri 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("form-action 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("connect-src 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("object-src 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("frame-src 'none'");
   });
 
   it("escapes closing script tags, HTML comments, and U+2028/U+2029 line terminators", () => {
@@ -167,6 +202,7 @@ describe("artifactStudioBridge", () => {
       tasks: [makeTask({ title: "</script><img src=x onerror=alert(1)>" })],
     });
     const payload = buildArtifactStudioPayload({
+      environmentId: ENV_ID,
       snapshot,
       artifact: { id: "art-1", slug: "x", title: "X", version: 1 },
       declaredSlugs: [],
@@ -178,6 +214,7 @@ describe("artifactStudioBridge", () => {
     const srcDoc = buildArtifactStudioSrcDoc({
       html: "<!doctype html><html><head></head><body>ok</body></html>",
       initialData: payload,
+      bridgeToken: "tok-</script><script>alert(1)</script>",
     });
 
     // Only the bootstrap script closing tag should exist.
@@ -246,9 +283,11 @@ describe("artifactStudioBridge", () => {
     expect(declared.missing).toEqual(["missing-slug"]);
   });
 
-  it("validates postMessage intents with Effect Schema and verifies opaque iframe origin + source", () => {
+  it("validates postMessage intents and handshakes with required bridgeToken and verifies opaque iframe origin + source", () => {
     const fakeWindow = {} as Window;
     const fakeIframe = { contentWindow: fakeWindow } as unknown as HTMLIFrameElement;
+    const token = createArtifactStudioBridgeToken();
+    expect(token.length).toBeGreaterThanOrEqual(32);
 
     expect(isTrustedStudioMessageEvent({ source: fakeWindow, origin: "null" }, fakeIframe)).toBe(
       true,
@@ -265,13 +304,30 @@ describe("artifactStudioBridge", () => {
     expect(isTrustedStudioMessageEvent({ source: fakeWindow, origin: "null" }, null)).toBe(false);
 
     expect(
+      parseArtifactStudioHandshake({
+        type: ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
+        bridgeToken: token,
+      }),
+    ).toEqual({
+      type: ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
+      bridgeToken: token,
+    });
+    expect(
+      parseArtifactStudioHandshake({
+        type: ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
+      }),
+    ).toBeNull();
+
+    expect(
       parseArtifactStudioIntent({
         type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        bridgeToken: token,
         action: "open_thread",
         payload: { threadId: "thread-123" },
       }),
     ).toEqual({
       type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+      bridgeToken: token,
       action: "open_thread",
       payload: { threadId: ThreadId.make("thread-123") },
     });
@@ -279,6 +335,7 @@ describe("artifactStudioBridge", () => {
     expect(
       parseArtifactStudioIntent({
         type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        bridgeToken: token,
         action: "create_task",
         requestId: "req-1",
         payload: {
@@ -290,6 +347,7 @@ describe("artifactStudioBridge", () => {
       }),
     ).toEqual({
       type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+      bridgeToken: token,
       action: "create_task",
       requestId: "req-1",
       payload: {
@@ -303,19 +361,39 @@ describe("artifactStudioBridge", () => {
     expect(
       parseArtifactStudioIntent({
         type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        bridgeToken: token,
         action: "trigger_refresh",
         payload: { slugs: ["ml-experiments-data"] },
       }),
     ).toEqual({
       type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+      bridgeToken: token,
       action: "trigger_refresh",
       payload: { slugs: ["ml-experiments-data"] },
     });
+
+    // Reject missing or empty bridgeToken
+    expect(
+      parseArtifactStudioIntent({
+        type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        action: "open_thread",
+        payload: { threadId: "thread-123" },
+      }),
+    ).toBeNull();
+    expect(
+      parseArtifactStudioIntent({
+        type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        bridgeToken: "   ",
+        action: "open_thread",
+        payload: { threadId: "thread-123" },
+      }),
+    ).toBeNull();
 
     // Reject invalid payloads
     expect(
       parseArtifactStudioIntent({
         type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        bridgeToken: token,
         action: "create_task",
         payload: { title: "   " },
       }),
@@ -323,6 +401,7 @@ describe("artifactStudioBridge", () => {
     expect(
       parseArtifactStudioIntent({
         type: ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
+        bridgeToken: token,
         action: "delete_everything",
         payload: {},
       }),
@@ -330,35 +409,73 @@ describe("artifactStudioBridge", () => {
     expect(
       parseArtifactStudioIntent({
         type: "other-message",
+        bridgeToken: token,
         action: "open_thread",
         payload: { threadId: "t1" },
       }),
     ).toBeNull();
   });
 
-  it("caches JSON artifacts by (projectId, artifactId, version) and enforces size bounds", () => {
-    const cache = new ArtifactStudioJsonCache(2);
-    const k1 = artifactStudioJsonCacheKey(PROJECT_ID, "a1", 1);
-    const k2 = artifactStudioJsonCacheKey(PROJECT_ID, "a2", 1);
-    const k3 = artifactStudioJsonCacheKey(PROJECT_ID, "a1", 2);
+  it("scopes JSON artifact cache by environmentId and enforces LRU + size bounds", () => {
+    const cache = new ArtifactStudioJsonCache(3);
+    const kEnvA1 = artifactStudioJsonCacheKey(ENV_ID, PROJECT_ID, "a1", 1);
+    const kEnvB1 = artifactStudioJsonCacheKey(ENV_PEER_ID, PROJECT_ID, "a1", 1);
+    const kEnvA2 = artifactStudioJsonCacheKey(ENV_ID, PROJECT_ID, "a2", 1);
+    const kEnvA1v2 = artifactStudioJsonCacheKey(ENV_ID, PROJECT_ID, "a1", 2);
 
-    const parsed = parseBoundedStudioJsonContent(JSON.stringify({ ok: true }));
-    expect(parsed.parseError).toBeNull();
-    expect(parsed.truncated).toBe(false);
-    expect(parsed.data).toEqual({ ok: true });
+    expect(kEnvA1).not.toBe(kEnvB1);
 
-    cache.set(k1, parsed);
-    cache.set(k2, parsed);
-    expect(cache.get(k1)).toBeDefined();
-    // Adding k3 evicts oldest (k2, since k1 was just touched).
-    cache.set(k3, parsed);
-    expect(cache.get(k2)).toBeUndefined();
-    expect(cache.get(k1)).toBeDefined();
-    expect(cache.get(k3)).toBeDefined();
+    const parsedA = parseBoundedStudioJsonContent(JSON.stringify({ env: "A" }));
+    const parsedB = parseBoundedStudioJsonContent(JSON.stringify({ env: "B" }));
+    expect(parsedA.parseError).toBeNull();
+    expect(parsedA.truncated).toBe(false);
 
-    cache.invalidateArtifact(PROJECT_ID, "a1");
-    expect(cache.get(k1)).toBeUndefined();
-    expect(cache.get(k3)).toBeUndefined();
+    cache.set(kEnvA1, parsedA);
+    cache.set(kEnvB1, parsedB);
+    cache.set(kEnvA2, parsedA);
+    // Touch kEnvA1 and kEnvB1 so kEnvA2 is oldest and gets evicted when kEnvA1v2 is inserted.
+    expect(cache.get(kEnvA1)?.data).toEqual({ env: "A" });
+    expect(cache.get(kEnvB1)?.data).toEqual({ env: "B" });
+    cache.set(kEnvA1v2, parsedA);
+    expect(cache.get(kEnvA2)).toBeUndefined();
+    expect(cache.get(kEnvA1)?.data).toEqual({ env: "A" });
+    expect(cache.get(kEnvB1)?.data).toEqual({ env: "B" });
+
+    // Building payloads for each environment with matching projectId/artifactId/version stays isolated.
+    const meta = makeArtifact({ id: "a1", slug: "metrics", currentVersion: 1 });
+    const snapshot = makeSnapshot({ artifacts: [meta] });
+    const entries = new Map([
+      [kEnvA1, parsedA],
+      [kEnvB1, parsedB],
+    ]);
+    const payloadA = buildArtifactStudioPayload({
+      environmentId: ENV_ID,
+      snapshot,
+      artifact: { id: "dash", slug: "dash", title: "Dash", version: 1 },
+      declaredSlugs: ["metrics"],
+      selectedJsonArtifacts: [meta],
+      missingSlugs: [],
+      jsonEntriesByKey: entries,
+      nowIso: NOW,
+    });
+    const payloadB = buildArtifactStudioPayload({
+      environmentId: ENV_PEER_ID,
+      snapshot,
+      artifact: { id: "dash", slug: "dash", title: "Dash", version: 1 },
+      declaredSlugs: ["metrics"],
+      selectedJsonArtifacts: [meta],
+      missingSlugs: [],
+      jsonEntriesByKey: entries,
+      nowIso: NOW,
+    });
+    expect(payloadA.datasets["metrics"]).toEqual({ env: "A" });
+    expect(payloadB.datasets["metrics"]).toEqual({ env: "B" });
+
+    // Invalidating env A must NOT evict env B's matching (projectId, artifactId) entry.
+    cache.invalidateArtifact(ENV_ID, PROJECT_ID, "a1");
+    expect(cache.get(kEnvA1)).toBeUndefined();
+    expect(cache.get(kEnvA1v2)).toBeUndefined();
+    expect(cache.get(kEnvB1)?.data).toEqual({ env: "B" });
 
     const oversized = parseBoundedStudioJsonContent(JSON.stringify({ x: "a".repeat(200) }), 64);
     expect(oversized.truncated).toBe(true);
@@ -369,22 +486,120 @@ describe("artifactStudioBridge", () => {
     expect(invalid.data).toBeNull();
   });
 
-  it("collects allowed project thread IDs and enforces refresh cooldown", () => {
-    const workerThread = ThreadId.make("thread-worker-1");
-    const extraThread = ThreadId.make("thread-shell-2");
+  it("validates open_thread strictly against active environment project thread records and rejects text-scraped Board/post/artifact thread IDs", () => {
+    const activeWorkerThread = ThreadId.make("thread-active-worker");
+    const coordinatorThread = ThreadId.make("thread-coordinator");
+    const staleTaskThread = ThreadId.make("thread-stale-task-only");
+    const peerPostThread = ThreadId.make("thread-peer-post-only");
+    const artifactSourceThread = ThreadId.make("thread-artifact-only");
+    const deletedThread = ThreadId.make("thread-deleted");
+    const peerEnvThread = ThreadId.make("thread-other-env");
+    const otherProjectThread = ThreadId.make("thread-other-proj");
+
     const snapshot = makeSnapshot({
-      tasks: [makeTask({ claimedByThreadId: workerThread })],
+      tasks: [
+        makeTask({
+          claimedByThreadId: staleTaskThread,
+          createdByThreadId: staleTaskThread,
+        }),
+      ],
+      artifacts: [makeArtifact({ id: "a-src", sourceThreadId: artifactSourceThread })],
+      recentPosts: [
+        {
+          id: "post-1",
+          projectId: PROJECT_ID,
+          channelId: "chan-general",
+          taskId: null,
+          authorKind: "worker",
+          authorThreadId: peerPostThread,
+          authorLabel: "Peer Worker",
+          kind: "note",
+          body: "Cross-env message",
+          artifactIds: [],
+          mentions: [],
+          createdAt: NOW,
+        },
+      ],
     });
-    const allowed = collectAllowedProjectThreadIds(snapshot, [extraThread]);
-    expect(allowed.has(ThreadId.make("thread-coordinator"))).toBe(true);
-    expect(allowed.has(workerThread)).toBe(true);
-    expect(allowed.has(extraThread)).toBe(true);
-    expect(allowed.has(ThreadId.make("thread-other-project"))).toBe(false);
+
+    const allowed = collectAllowedProjectThreadIds(
+      snapshot,
+      [
+        { id: activeWorkerThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
+        { id: deletedThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: NOW },
+        { id: peerEnvThread, environmentId: ENV_PEER_ID, projectId: PROJECT_ID, deletedAt: null },
+        {
+          id: otherProjectThread,
+          environmentId: ENV_ID,
+          projectId: OTHER_PROJECT_ID,
+          deletedAt: null,
+        },
+      ],
+      { environmentId: ENV_ID, projectId: PROJECT_ID },
+    );
+
+    expect(allowed.has(activeWorkerThread)).toBe(true);
+    // Coordinator thread is NOT allowed unless present in the active environment's project thread records.
+    expect(allowed.has(coordinatorThread)).toBe(false);
+    // Board task/post/artifact referenced thread IDs are rejected when absent from actual project threads.
+    expect(allowed.has(staleTaskThread)).toBe(false);
+    expect(allowed.has(peerPostThread)).toBe(false);
+    expect(allowed.has(artifactSourceThread)).toBe(false);
+    // Deleted, peer-environment, and other-project threads are rejected.
+    expect(allowed.has(deletedThread)).toBe(false);
+    expect(allowed.has(peerEnvThread)).toBe(false);
+    expect(allowed.has(otherProjectThread)).toBe(false);
+
+    // When coordinatorThread IS present in the active environment's project thread records, it is allowed.
+    const allowedWithCoordinator = collectAllowedProjectThreadIds(
+      snapshot,
+      [
+        { id: activeWorkerThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
+        { id: coordinatorThread, environmentId: ENV_ID, projectId: PROJECT_ID, deletedAt: null },
+      ],
+      { environmentId: ENV_ID, projectId: PROJECT_ID },
+    );
+    expect(allowedWithCoordinator.has(coordinatorThread)).toBe(true);
 
     const gate = createStudioRefreshGate(1_000);
     expect(gate.tryAcquire(10_000).allowed).toBe(true);
     expect(gate.tryAcquire(10_500)).toEqual({ allowed: false, retryAfterMs: 500 });
     expect(gate.tryAcquire(11_001).allowed).toBe(true);
+  });
+
+  it("caps serialized Board payload byte size and truncates oversized task fields cleanly", () => {
+    const hugeTasks = Array.from({ length: 180 }, (_, index) =>
+      makeTask({
+        id: `task-${index}`,
+        seq: index + 1,
+        title: `${"🔥".repeat(80)} Task ${index}`,
+        description: "x".repeat(2_000),
+        labels: Array.from({ length: 24 }, (_, labelIdx) => `label-${labelIdx}-${"z".repeat(80)}`),
+        dependsOn: Array.from({ length: 50 }, (_, depIdx) => `dep-${depIdx}`),
+      }),
+    );
+
+    const snapshot = makeSnapshot({ tasks: hugeTasks });
+    const payload = buildArtifactStudioPayload({
+      environmentId: ENV_ID,
+      snapshot,
+      artifact: { id: "dash", slug: "dash", title: "Dash", version: 1 },
+      declaredSlugs: [],
+      selectedJsonArtifacts: [],
+      missingSlugs: [],
+      jsonEntriesByKey: new Map(),
+      nowIso: NOW,
+    });
+
+    const boardBytes = new TextEncoder().encode(JSON.stringify(payload.board)).byteLength;
+    expect(boardBytes).toBeLessThanOrEqual(MAX_STUDIO_BOARD_BYTES);
+    expect(payload.board.truncated).toBe(true);
+    expect(payload.board.summary.total).toBe(180);
+    expect(payload.board.tasks.length).toBeGreaterThan(0);
+    expect(payload.board.tasks.length).toBeLessThan(180);
+    expect(payload.board.tasks[0]!.description.length).toBeLessThanOrEqual(500);
+    expect(payload.board.tasks[0]!.labels.length).toBeLessThanOrEqual(16);
+    expect(payload.board.tasks[0]!.dependsOn.length).toBeLessThanOrEqual(32);
   });
 
   it("ships 3 self-contained starter templates free of external URLs, viewport height units, and continuous animations", () => {

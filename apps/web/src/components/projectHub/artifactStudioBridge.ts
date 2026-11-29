@@ -1,22 +1,30 @@
-import type { ProjectHubSnapshot, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
 import {
   ARTIFACT_STUDIO_CSP,
   ARTIFACT_STUDIO_DATA_MESSAGE_TYPE,
+  ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
   ARTIFACT_STUDIO_INTENT_ERRORS,
   ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
   ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE,
   ARTIFACT_STUDIO_THEME_MESSAGE_TYPE,
   ArtifactStudioCreateTaskPayload,
+  ArtifactStudioHandshakeMessage,
   ArtifactStudioIntentMessage,
   ArtifactStudioJsonCache,
   ArtifactStudioOpenThreadPayload,
   ArtifactStudioTriggerRefreshPayload,
+  MAX_STUDIO_BOARD_BYTES,
+  MAX_STUDIO_JSON_ARTIFACT_BYTES,
   MAX_STUDIO_JSON_SOURCES,
+  MAX_STUDIO_TOTAL_JSON_BYTES,
   STUDIO_REFRESH_COOLDOWN_MS,
   artifactStudioJsonCacheKey,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
+  createArtifactStudioBridgeToken,
+  createOverBudgetStudioJsonEntry,
   escapeJsonForInlineScript,
+  parseArtifactStudioHandshake,
   parseArtifactStudioIntent,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
@@ -35,20 +43,28 @@ import {
 export {
   ARTIFACT_STUDIO_CSP,
   ARTIFACT_STUDIO_DATA_MESSAGE_TYPE,
+  ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
   ARTIFACT_STUDIO_INTENT_ERRORS,
   ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE,
   ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE,
   ARTIFACT_STUDIO_THEME_MESSAGE_TYPE,
   ArtifactStudioCreateTaskPayload,
+  ArtifactStudioHandshakeMessage,
   ArtifactStudioIntentMessage,
   ArtifactStudioJsonCache,
   ArtifactStudioOpenThreadPayload,
   ArtifactStudioTriggerRefreshPayload,
+  MAX_STUDIO_BOARD_BYTES,
+  MAX_STUDIO_JSON_ARTIFACT_BYTES,
   MAX_STUDIO_JSON_SOURCES,
+  MAX_STUDIO_TOTAL_JSON_BYTES,
   artifactStudioJsonCacheKey,
   buildArtifactStudioPayload,
   buildArtifactStudioSrcDoc,
+  createArtifactStudioBridgeToken,
+  createOverBudgetStudioJsonEntry,
   escapeJsonForInlineScript,
+  parseArtifactStudioHandshake,
   parseArtifactStudioIntent,
   parseBoundedStudioJsonContent,
   parseDeclaredStudioJsonSources,
@@ -83,23 +99,40 @@ export function isTrustedStudioMessageEvent(
   return event.origin === "null";
 }
 
+export interface StudioProjectThreadRecord {
+  readonly id: ThreadId;
+  readonly environmentId?: EnvironmentId;
+  readonly projectId?: ProjectId;
+  readonly deletedAt?: string | null;
+}
+
+/**
+ * Collects thread IDs strictly from the active environment's actual project thread records.
+ * Never trusts thread IDs referenced only in Board posts, tasks, artifacts, or stale Hub config.
+ */
 export function collectAllowedProjectThreadIds(
   snapshot: ProjectHubSnapshot,
-  projectThreadIds: ReadonlyArray<ThreadId>,
+  projectThreads: ReadonlyArray<ThreadId | StudioProjectThreadRecord>,
+  expected?: {
+    readonly environmentId?: EnvironmentId;
+    readonly projectId?: ProjectId;
+  },
 ): ReadonlySet<ThreadId> {
-  const allowed = new Set<ThreadId>(projectThreadIds);
-  if (snapshot.config?.coordinatorThreadId) {
-    allowed.add(snapshot.config.coordinatorThreadId);
-  }
-  for (const task of snapshot.tasks) {
-    if (task.claimedByThreadId) allowed.add(task.claimedByThreadId);
-    if (task.createdByThreadId) allowed.add(task.createdByThreadId);
-  }
-  for (const artifact of snapshot.artifacts) {
-    if (artifact.sourceThreadId) allowed.add(artifact.sourceThreadId);
-  }
-  for (const post of snapshot.recentPosts) {
-    if (post.authorThreadId) allowed.add(post.authorThreadId);
+  const allowed = new Set<ThreadId>();
+  const targetProjectId = expected?.projectId ?? snapshot.projectId;
+  for (const entry of projectThreads) {
+    if (typeof entry === "string") {
+      allowed.add(entry);
+      continue;
+    }
+    if (entry.deletedAt !== undefined && entry.deletedAt !== null) continue;
+    if (expected?.environmentId !== undefined && entry.environmentId !== expected.environmentId) {
+      continue;
+    }
+    if (entry.projectId !== undefined && entry.projectId !== targetProjectId) {
+      continue;
+    }
+    allowed.add(entry.id);
   }
   return allowed;
 }
