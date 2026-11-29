@@ -21,7 +21,7 @@ import {
   type CommandResult,
 } from "./fork-safety.ts";
 import {
-  buildAtomicForkPushArgs,
+  buildForkPushArgs,
   inspectForkTargetTip,
   parseBehindAheadCounts,
   parseGitWorktreeList,
@@ -44,8 +44,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.equal(defaults.options.push, false);
         assert.equal(defaults.options.runChecks, true);
         assert.equal(defaults.options.fetchUpstream, true);
-        assert.equal(defaults.options.branch, "feat/project-hub");
-        assert.equal(defaults.options.mainBranch, "main");
+        assert.equal(defaults.options.branch, "main");
         assert.equal(defaults.options.upstreamRemote, "origin");
         assert.equal(defaults.options.forkRemote, "fork");
       }
@@ -75,6 +74,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
       assert.equal(parseSyncUpstreamArgs(["--help"]).kind, "help");
       assert.equal(parseSyncUpstreamArgs(["--unknown"]).kind, "error");
       assert.equal(parseSyncUpstreamArgs(["--branch"]).kind, "error");
+      assert.equal(parseSyncUpstreamArgs(["--main-branch", "main"]).kind, "error");
     }),
   );
 
@@ -313,7 +313,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
   );
 
   it.effect(
-    "plans dry-run rehearsal (--no-update-refs) and live atomic push commands with POSIX quoting",
+    "plans dry-run rehearsal (--no-update-refs) and live lease push commands with POSIX quoting",
     () =>
       Effect.sync(() => {
         assert.deepStrictEqual(parseBehindAheadCounts("4\t17\n"), { behind: 4, ahead: 17 });
@@ -337,12 +337,12 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.equal(dryParsed.kind, "options");
         if (dryParsed.kind === "options") {
           const dryPlan = planSyncCommands(dryParsed.options, {
-            currentBranch: "feat/project-hub",
+            currentBranch: "main",
             rehearsalDir: "/Users/dev/repos/.t3-sync-rehearsal-test/worktree",
           });
           assert.deepStrictEqual(dryPlan.map(formatPlannedCommand), [
             "git fetch origin",
-            "git worktree add --detach /Users/dev/repos/.t3-sync-rehearsal-test/worktree refs/heads/feat/project-hub",
+            "git worktree add --detach /Users/dev/repos/.t3-sync-rehearsal-test/worktree refs/heads/main",
             "git -C /Users/dev/repos/.t3-sync-rehearsal-test/worktree rebase --no-update-refs refs/remotes/origin/main",
             "git worktree remove --force /Users/dev/repos/.t3-sync-rehearsal-test/worktree",
           ]);
@@ -353,36 +353,32 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         if (liveParsed.kind === "options") {
           const expectedOid = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
           const livePlan = planSyncCommands(liveParsed.options, {
-            currentBranch: "feat/project-hub",
+            currentBranch: "main",
             lockfileChanged: true,
             expectedForkBranchOid: expectedOid,
           });
           assert.deepStrictEqual(livePlan.map(formatPlannedCommand), [
             "git fetch origin",
-            "git fetch . refs/remotes/origin/main:refs/heads/main",
             "git rebase refs/remotes/origin/main",
             "vp i --frozen-lockfile",
             "vp run i18n:check",
             "env -u T3CODE_PORT -u T3CODE_DEV_AUTH_TOKEN -u VITE_DEV_SERVER_URL vp run check:changed",
-            `git push --atomic --no-follow-tags --force-with-lease=refs/heads/feat/project-hub:${expectedOid} fork refs/heads/main:refs/heads/main refs/heads/feat/project-hub:refs/heads/feat/project-hub`,
+            `git push --no-follow-tags --force-with-lease=refs/heads/main:${expectedOid} fork refs/heads/main:refs/heads/main`,
           ]);
         }
 
         assert.deepStrictEqual(
-          buildAtomicForkPushArgs({
+          buildForkPushArgs({
             forkRemote: "fork",
             forkPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
-            mainBranch: "main",
             branch: "feat/project-hub",
             expectedForkBranchOid: "",
           }),
           [
             "push",
-            "--atomic",
             "--no-follow-tags",
             "--force-with-lease=refs/heads/feat/project-hub:",
             "https://github.com/bglick13/t3code-project-hub.git",
-            "refs/heads/main:refs/heads/main",
             "refs/heads/feat/project-hub:refs/heads/feat/project-hub",
           ],
         );
@@ -648,7 +644,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/does-not-exist",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -663,7 +658,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git(["worktree", "add", otherWtDir, "feat/project-hub"]);
         const checkedOutElsewherePreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -681,7 +675,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -702,7 +695,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* fs.writeFileString(rebaseHeadPath, `${mainBefore}\n`);
         const inProgressPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -732,7 +724,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -743,7 +734,14 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.equal(unpulledOk, false);
         assert.equal((yield* git(["rev-parse", "refs/heads/main"])).stdout.trim(), mainBefore);
 
-        // 4) After pulling fork-only commit, live sync + atomic --no-follow-tags push succeeds and does not push local annotated tags
+        // 4) After pulling fork-only commit, live sync + --no-follow-tags push succeeds, pushes only the
+        //    target branch, and does not push local annotated tags
+        const forkMainBeforeSync = (yield* runGitCapture(repoDir, [
+          "ls-remote",
+          "--heads",
+          "fork",
+          "refs/heads/main",
+        ])).stdout.trim();
         yield* git(["checkout", "feat/project-hub"]);
         yield* git(["pull", "--ff-only", "fork", "feat/project-hub"]);
         yield* git(["tag", "-a", "hub-local-only", "-m", "local tag not pushed by branch sync"]);
@@ -760,7 +758,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -770,18 +767,30 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         );
         assert.equal(livePushOk, true);
 
-        // Verify fork received main and feat/project-hub, NOT the local tag
+        // Verify fork received feat/project-hub only: no upstream mirror push to main, no local tag
         const forkTags = yield* runGitCapture(repoDir, ["ls-remote", "--tags", "fork"]);
         assert.equal(forkTags.stdout.trim(), "");
+        assert.equal(
+          (yield* runGitCapture(repoDir, [
+            "ls-remote",
+            "--heads",
+            "fork",
+            "refs/heads/main",
+          ])).stdout.trim(),
+          forkMainBeforeSync,
+        );
+        assert.equal(
+          (yield* inspectForkTargetTip(repoDir, "fork", "feat/project-hub")).expectedOid,
+          (yield* git(["rev-parse", "refs/heads/feat/project-hub"])).stdout.trim(),
+        );
 
-        // 5) Explicit-OID lease race: local branch + main advance, while fork receives a concurrent commit;
-        //    pushing with the stale expected OID must fail atomically and preserve fork main & branch!
-        const forkMainBeforeRace = (yield* runGitCapture(repoDir, [
-          "ls-remote",
-          "--heads",
+        // 5) Explicit-OID lease race: the fork branch moved since preRebaseForkOid was read, so
+        //    pushing with that stale expected OID must fail and leave the fork branch untouched.
+        const forkBranchBeforeRace = (yield* inspectForkTargetTip(
+          repoDir,
           "fork",
-          "refs/heads/main",
-        ])).stdout.trim();
+          "feat/project-hub",
+        )).expectedOid;
         yield* git(["checkout", "main"]);
         yield* fs.writeFileString(path.join(repoDir, "race-main.txt"), "new main\n");
         yield* git(["add", "race-main.txt"]);
@@ -791,24 +800,86 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
 
         const stalePush = yield* runGitCapture(
           repoDir,
-          buildAtomicForkPushArgs({
+          buildForkPushArgs({
             forkRemote: "fork",
             forkPushUrl: forkBare,
-            mainBranch: "main",
             branch: "feat/project-hub",
             expectedForkBranchOid: preRebaseForkOid,
           }),
         );
         assert.notEqual(stalePush.exitCode, 0);
-        // Atomic rollback: fork's main must remain untouched when feat/project-hub lease fails
-        const forkMainAfterRace = (yield* runGitCapture(repoDir, [
-          "ls-remote",
-          "--heads",
-          "fork",
-          "refs/heads/main",
-        ])).stdout.trim();
-        assert.equal(forkMainAfterRace, forkMainBeforeRace);
+        assert.equal(
+          (yield* inspectForkTargetTip(repoDir, "fork", "feat/project-hub")).expectedOid,
+          forkBranchBeforeRace,
+        );
       }),
+  );
+
+  it.effect("rebases a trunk named main onto origin/main and pushes only fork main", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-sync-trunk-main-" });
+      const originBare = path.join(sandbox, "origin.git");
+      const forkBare = path.join(sandbox, "fork.git");
+      const repoDir = path.join(sandbox, "repo");
+
+      yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", originBare]);
+      yield* runGitCapture(sandbox, ["init", "--bare", "-b", "main", forkBare]);
+      yield* runGitCapture(sandbox, ["init", "-b", "main", repoDir]);
+      const git = (args: ReadonlyArray<string>, cwd = repoDir) =>
+        runGitCapture(cwd, args).pipe(
+          Effect.tap((result) =>
+            Effect.sync(() => {
+              assert.equal(result.exitCode, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+            }),
+          ),
+        );
+
+      yield* git(["config", "user.name", "Test User"]);
+      yield* git(["config", "user.email", "test@example.com"]);
+      yield* fs.writeFileString(path.join(repoDir, "a.txt"), "a\n");
+      yield* git(["add", "a.txt"]);
+      yield* git(["commit", "-m", "initial"]);
+      yield* git(["remote", "add", "origin", originBare]);
+      yield* git(["push", "origin", "main"]);
+      yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
+      yield* git(["remote", "add", "fork", forkBare]);
+      yield* fs.writeFileString(path.join(repoDir, "hub.txt"), "hub\n");
+      yield* git(["add", "hub.txt"]);
+      yield* git(["commit", "-m", "hub"]);
+      yield* git(["push", "fork", "main"]);
+      yield* git(["push", "fork", "main:refs/heads/other"]);
+
+      const upstreamClone = path.join(sandbox, "upstream-clone");
+      yield* runGitCapture(sandbox, ["clone", originBare, upstreamClone]);
+      yield* git(["config", "user.name", "Upstream"], upstreamClone);
+      yield* git(["config", "user.email", "upstream@example.com"], upstreamClone);
+      yield* fs.writeFileString(path.join(upstreamClone, "up.txt"), "up\n");
+      yield* git(["add", "up.txt"], upstreamClone);
+      yield* git(["commit", "-m", "upstream commit"], upstreamClone);
+      yield* git(["push", "origin", "main"], upstreamClone);
+
+      const defaults = parseSyncUpstreamArgs(["--push", "--skip-checks"]);
+      assert.equal(defaults.kind, "options");
+      if (defaults.kind !== "options") return;
+      assert.equal(defaults.options.branch, "main");
+
+      const otherBefore = (yield* inspectForkTargetTip(repoDir, "fork", "other")).expectedOid;
+      const ok = yield* runSyncUpstream(defaults.options, repoDir, {
+        approvedForkPushUrls: [forkBare],
+      });
+      assert.equal(ok, true);
+
+      const localMain = (yield* git(["rev-parse", "refs/heads/main"])).stdout.trim();
+      const originMain = (yield* git(["rev-parse", "refs/remotes/origin/main"])).stdout.trim();
+      assert.equal((yield* git(["rev-parse", "refs/heads/main~1"])).stdout.trim(), originMain);
+      assert.equal((yield* inspectForkTargetTip(repoDir, "fork", "main")).expectedOid, localMain);
+      assert.equal(
+        (yield* inspectForkTargetTip(repoDir, "fork", "other")).expectedOid,
+        otherBefore,
+      );
+    }),
   );
 
   it.effect(
@@ -893,7 +964,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
 
         const pausedPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -908,7 +978,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -933,7 +1002,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -966,7 +1034,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -994,7 +1061,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -1192,7 +1258,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
             fetchUpstream: false,
             forceInstall: false,
             branch: "feat/project-hub",
-            mainBranch: "main",
             upstreamRemote: "origin",
             upstreamBranch: "main",
             forkRemote: "fork",
@@ -1273,7 +1338,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
 
         const trailingSpacePreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -1292,7 +1356,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         );
         const brokenPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -1306,7 +1369,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* fs.remove(brokenWtDir, { recursive: true, force: true });
         const missingWtPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -1316,7 +1378,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git(["worktree", "prune"]);
         const cleanPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -1414,7 +1475,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           fetchUpstream: false,
           forceInstall: false,
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
           forkRemote: "fork",
@@ -1571,7 +1631,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
 
         const nestedBrokenPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -1582,7 +1641,6 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git(["worktree", "prune"]);
         const cleanPreflight = yield* validateLiveSyncPreflight(repoDir, {
           branch: "feat/project-hub",
-          mainBranch: "main",
           upstreamRemote: "origin",
           upstreamBranch: "main",
         });
@@ -1629,8 +1687,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         yield* git(["push", "origin", "main"]);
         yield* git(["remote", "set-url", "--push", "origin", "DISABLED"]);
 
-        // Fork branch adds a disjoint file -> clean dry-run rebase.
-        yield* git(["checkout", "-b", "feat/project-hub"]);
+        // The trunk (local main, the default branch) adds a disjoint file -> clean dry-run rebase.
         yield* fs.writeFileString(path.join(repoDir, "hub-only.txt"), "hub\n");
         yield* git(["add", "hub-only.txt"]);
         yield* git(["commit", "-m", "feat: hub only"]);
@@ -1654,7 +1711,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           readonly upstreamHeadSha: string | null;
         };
         assert.equal(cleanJson.ok, true);
-        assert.equal(cleanJson.branch, "feat/project-hub");
+        assert.equal(cleanJson.branch, "main");
         assert.equal(cleanJson.upstream, "origin/main");
         assert.equal(cleanJson.behind, 0);
         assert.equal(cleanJson.ahead, 1);
@@ -1663,7 +1720,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         assert.isNotNull(cleanJson.upstreamHeadSha);
         assert.equal((yield* git(["rev-parse", "HEAD"])).stdout.trim(), headBeforeClean);
 
-        // Introduce a real conflict on shared.txt between origin/main and feat/project-hub.
+        // Introduce a real conflict on shared.txt between origin/main and the trunk.
         yield* fs.writeFileString(path.join(repoDir, "shared.txt"), "hub edit\n");
         yield* git(["add", "shared.txt"]);
         yield* git(["commit", "-m", "feat: hub shared edit"]);

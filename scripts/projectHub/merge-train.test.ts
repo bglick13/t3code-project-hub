@@ -43,7 +43,7 @@ const createTestGitFixture = Effect.fn("test.mergeTrain.createFixture")(function
 }) {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
-  const targetBranch = options?.targetBranch ?? "feat/project-hub";
+  const targetBranch = options?.targetBranch ?? "main";
 
   const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-merge-train-test-" });
   const repoDir = path.join(sandbox, "repo");
@@ -130,7 +130,7 @@ describe("merge-train pure helpers", () => {
       kind: "options",
       options: {
         branch: "t3/my-branch",
-        target: "feat/project-hub",
+        target: "main",
         remote: "fork",
         skipPush: false,
         skipI18n: false,
@@ -146,7 +146,7 @@ describe("merge-train pure helpers", () => {
         "--commit",
         "deadbeef",
         "--target",
-        "main",
+        "release/next",
         "--remote",
         "personal",
         "--repo",
@@ -164,7 +164,7 @@ describe("merge-train pure helpers", () => {
       kind: "options",
       options: {
         commit: "deadbeef",
-        target: "main",
+        target: "release/next",
         remote: "personal",
         repo: "/tmp/custom",
         base: "origin/main",
@@ -353,7 +353,7 @@ describe("merge-train pure helpers", () => {
     const planned = planMergeTrainCommands(
       {
         branch: "t3/feat-a",
-        target: "feat/project-hub",
+        target: "main",
         remote: "fork",
         skipPush: false,
         skipI18n: false,
@@ -395,11 +395,9 @@ describe("merge-train pure helpers", () => {
           step.args[3] ===
             "http.https://github.com/bglick13/t3code-project-hub.git.followRedirects=false" &&
           step.args[4] === "push" &&
-          step.args.includes(
-            "--force-with-lease=refs/heads/feat/project-hub:<checked-remote-oid>",
-          ) &&
+          step.args.includes("--force-with-lease=refs/heads/main:<checked-remote-oid>") &&
           step.args.includes("https://github.com/bglick13/t3code-project-hub.git") &&
-          step.args.includes("<verified-sha>:refs/heads/feat/project-hub"),
+          step.args.includes("<verified-sha>:refs/heads/main"),
       ),
     ).toBe(true);
 

@@ -155,7 +155,7 @@ export interface RunMergeTrainOverrides {
   }) => Effect.Effect<void, PlatformError.PlatformError, ChildProcessSpawner.ChildProcessSpawner>;
 }
 
-const DEFAULT_TARGET_BRANCH = "feat/project-hub";
+const DEFAULT_TARGET_BRANCH = "main";
 const DEFAULT_REMOTE_NAME = "fork";
 const EMPTY_TREE_OID = "4b825dc642cb6eb9a060e54bf8d69288fbee4904";
 
@@ -476,7 +476,7 @@ export function formatMergeTrainHelp(): string {
     "Inputs:",
     "  --branch <branch>            Approved branch to rebase and merge (mutually exclusive with --commit).",
     "  --commit <sha>               Approved commit SHA to rebase and merge (mutually exclusive with --branch).",
-    "  --target <branch>            Target integration branch (default: feat/project-hub).",
+    "  --target <branch>            Target integration branch (default: main).",
     "  --remote <name>              Push remote name (default: fork; refuses origin / pingdotgg/t3code).",
     "  --repo <dir>                 Target git repository directory (default: current working directory).",
     "  --base <ref>                 Explicit baseline commit/ref to audit against when creating a new remote branch with --allow-create-remote-branch.",

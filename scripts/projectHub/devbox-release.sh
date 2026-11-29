@@ -22,7 +22,7 @@ STATE_FORMAT=2
 MIN_TOOL_FORMAT=2
 # Bump on every behavior change. install-tool only replaces the tool with a higher revision.
 # shellcheck disable=SC2034 # install_tool reads it from the script file
-TOOL_REVISION=1
+TOOL_REVISION=2
 
 RELEASE_ROOT="$HOME/.t3/fork-releases"
 T3_HOME="$HOME/.t3"
@@ -198,7 +198,7 @@ print_upgrade_command() {
 }
 
 cmd_stage() {
-  local checkout="$HOME/t3code-release" ref="$REMOTE/feat/project-hub"
+  local checkout="$HOME/t3code-release" ref="$REMOTE/main"
   while [ $# -gt 0 ]; do
     case "$1" in
       --checkout) checkout="${2:?--checkout needs a directory}"; shift 2 ;;

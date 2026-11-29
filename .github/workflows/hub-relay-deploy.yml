@@ -31,7 +31,7 @@ permissions: {}
 
 env:
   # The only place the trunk branch is named.
-  TRUNK: feat/project-hub
+  TRUNK: main
 
 concurrency:
   group: hub-relay-prod

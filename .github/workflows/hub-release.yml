@@ -54,7 +54,7 @@ permissions:
 
 env:
   # The only place the trunk branch is named.
-  TRUNK: feat/project-hub
+  TRUNK: main
   IOS_BUNDLE_ID: com.bglick13.projecthub
   APPLE_TEAM_ID: 666Z5VANX6
 

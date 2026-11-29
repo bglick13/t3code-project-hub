@@ -240,7 +240,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     NodeFS.copyFileSync(SCRIPT, NodePath.join(main, "scripts/projectHub/devbox-release.sh"));
     host.git(main, "add", ".");
     host.git(main, "commit", "-qm", "init");
-    host.git(main, "branch", "feat/project-hub");
     host.git(main, "remote", "add", "fork", main);
     NodeFS.writeFileSync(NodePath.join(main, ".env"), "T3CODE_RELAY_URL=x\n");
     const release = NodePath.join(host.root, "t3code-release");
@@ -307,7 +306,6 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     const legacy = NodeFS.readFileSync(SCRIPT, "utf8").replace(/^STATE_FORMAT=.*\n/m, format);
     NodeFS.writeFileSync(NodePath.join(main, "scripts/projectHub/devbox-release.sh"), legacy);
     host.git(main, "commit", "-qam", "legacy");
-    host.git(main, "branch", "-f", "feat/project-hub");
     const result = host.run(["stage", "--checkout", release], SMOKE_ENV);
     expect(result.stdout).toContain("staged ");
     expect(result.stderr).toMatch(
@@ -798,7 +796,6 @@ ln -s ${JSON.stringify(NodePath.join(old, "dist/bin.mjs"))} "$out/dist/bin.mjs"`
       NodeFS.mkdirSync(checkout);
       host.git(checkout, "init", "-q", "-b", "main");
       host.git(checkout, "commit", "-q", "--allow-empty", "-m", "init");
-      host.git(checkout, "branch", "feat/project-hub");
       host.git(checkout, "remote", "add", "fork", checkout);
       const release = NodePath.join(host.root, "t3code-release");
       host.git(checkout, "worktree", "add", "-q", "--detach", release);
