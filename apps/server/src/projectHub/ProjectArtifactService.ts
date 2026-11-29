@@ -226,7 +226,13 @@ export class ProjectArtifactService extends Context.Service<
       projectId: ProjectId,
       artifactIdOrSlug: string,
       version?: number | undefined,
-    ) => Effect.Effect<ProjectArtifactContent, ProjectHubNotFoundError | ProjectHubStorageError>;
+      options?: {
+        readonly maxBytes?: number | undefined;
+      },
+    ) => Effect.Effect<
+      ProjectArtifactContent,
+      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+    >;
     readonly validatePublishInput: (input: {
       readonly slug: string;
       readonly title: string;
@@ -258,6 +264,7 @@ export class ProjectArtifactService extends Context.Service<
       readonly sourceThreadId?: ThreadId | null | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly sourcePath?: string | null | undefined;
+      readonly createIfAbsent?: boolean | undefined;
       readonly onInTransaction?: (
         published: ProjectArtifactContent,
       ) => Effect.Effect<void, ProjectHubStorageError>;
@@ -367,7 +374,14 @@ const make = Effect.gen(function* () {
   );
 
   const read: ProjectArtifactService["Service"]["read"] = Effect.fn("ProjectArtifactService.read")(
-    function* (projectId, artifactIdOrSlug, requestedVersion) {
+    function* (projectId, artifactIdOrSlug, requestedVersion, options) {
+      const maxBytes = options?.maxBytes;
+      if (maxBytes !== undefined && (!Number.isInteger(maxBytes) || maxBytes <= 0)) {
+        return yield* new ProjectHubValidationError({
+          field: "maxBytes",
+          reason: "must be a positive integer",
+        });
+      }
       const rows = yield* db.sql<ArtifactRow>`
         SELECT * FROM hub_artifacts
         WHERE project_id = ${projectId} AND (id = ${artifactIdOrSlug} OR slug = ${artifactIdOrSlug})
@@ -399,6 +413,13 @@ const make = Effect.gen(function* () {
         return yield* new ProjectHubNotFoundError({
           entity: "ProjectArtifactVersion",
           id: `${artifactRow.slug}@v${targetVersion}`,
+        });
+      }
+      const byteSize = Number(versionRow.byte_size);
+      if (maxBytes !== undefined && byteSize > maxBytes) {
+        return yield* new ProjectHubValidationError({
+          field: "maxBytes",
+          reason: `artifact '${artifactRow.slug}' v${targetVersion} (${byteSize} bytes) exceeds maxBytes limit of ${maxBytes} bytes`,
         });
       }
       const absPath = path.join(db.artifactsDir(projectId), versionRow.storage_rel_path);
@@ -493,97 +514,123 @@ const make = Effect.gen(function* () {
       content: input.content,
     });
     const { slug, preparedContent, byteSize, mimeType } = validated;
-
-    const existingRows = yield* db.sql<ArtifactRow>`
-      SELECT * FROM hub_artifacts
-      WHERE project_id = ${input.projectId} AND slug = ${slug}
-      LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "artifact.publish.lookup", cause }),
-      ),
-    );
-    const existing = existingRows[0];
     const now = yield* nowIso;
-    const artifactId = existing?.id ?? (yield* nextUuid());
-    const nextVersion = existing === undefined ? 1 : Number(existing.current_version) + 1;
+    const candidateArtifactId = yield* nextUuid();
     const versionId = yield* nextUuid();
-    const summary = input.summary ?? existing?.summary ?? "";
-    const tags = Array.from(
-      new Set(
-        (input.tags ?? (existing ? decodeJson<string[]>(existing.tags_json) : []))
-          .map((t) => t.trim())
-          .filter(Boolean),
-      ),
-    );
-    const pinned = input.pinned ?? (existing === undefined ? false : existing.pinned === 1);
-    const sourceThreadId =
-      input.sourceThreadId !== undefined
-        ? input.sourceThreadId
-        : ((existing?.source_thread_id as ThreadId | null) ?? null);
-    const sourceRunId =
-      input.sourceRunId !== undefined
-        ? input.sourceRunId
-        : ((existing?.source_run_id as RunId | null) ?? null);
-    const sourcePath =
-      input.sourcePath !== undefined ? input.sourcePath : (existing?.source_path ?? null);
     const hash = yield* sha256Hex(preparedContent);
-    const storageRelPath = `${artifactId}/v${nextVersion}-${versionId}.${EXT_BY_KIND[input.kind]}`;
-    const absPath = path.join(db.artifactsDir(input.projectId), storageRelPath);
-
-    yield* fs
-      .makeDirectory(path.dirname(absPath), { recursive: true })
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "artifact.mkdir", cause }),
-        ),
-      );
-    yield* fs
-      .writeFileString(absPath, preparedContent)
-      .pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "artifact.writeBlob", cause }),
-        ),
-      );
-
-    const createdAt = existing?.created_at ?? now;
     const changeNote = input.changeNote ?? "";
-    const published: ProjectArtifactContent = {
-      artifact: {
-        id: artifactId,
-        projectId: input.projectId,
-        slug,
-        title: input.title,
-        kind: input.kind,
-        mimeType,
-        summary,
-        tags,
-        pinned,
-        currentVersion: nextVersion,
-        sourceThreadId,
-        sourceRunId,
-        sourcePath,
-        createdAt,
-        updatedAt: now,
-        archivedAt: null,
-      },
-      version: {
-        id: versionId,
-        artifactId,
-        version: nextVersion,
-        sha256: hash,
-        byteSize,
-        changeNote,
-        createdByThreadId: sourceThreadId,
-        createdByRunId: sourceRunId,
-        createdAt: now,
-      },
-      content: preparedContent,
-    };
+    let writtenAbsPath: string | null = null;
 
-    yield* db.sql
+    const txResult = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
+          const existingRows = yield* db.sql<ArtifactRow>`
+            SELECT * FROM hub_artifacts
+            WHERE project_id = ${input.projectId} AND slug = ${slug}
+            LIMIT 1
+          `;
+          const existing = existingRows[0];
+
+          if (
+            input.createIfAbsent === true &&
+            existing !== undefined &&
+            existing.archived_at === null
+          ) {
+            const existingVersionRows = yield* db.sql<ArtifactVersionRow>`
+              SELECT * FROM hub_artifact_versions
+              WHERE artifact_id = ${existing.id} AND version = ${Number(existing.current_version)}
+              LIMIT 1
+            `;
+            const existingVersion = existingVersionRows[0];
+            if (existingVersion === undefined) {
+              return yield* new ProjectHubStorageError({
+                operation: "artifact.publish.existingVersion",
+                cause: new Error(
+                  `Missing version ${existing.current_version} for existing artifact ${existing.id}`,
+                ),
+              });
+            }
+            return {
+              mutated: false as const,
+              artifactRow: existing,
+              versionRow: existingVersion,
+            };
+          }
+
+          const artifactId = existing?.id ?? candidateArtifactId;
+          const nextVersion = existing === undefined ? 1 : Number(existing.current_version) + 1;
+          const summary = input.summary ?? existing?.summary ?? "";
+          const tags = Array.from(
+            new Set(
+              (input.tags ?? (existing ? decodeJson<string[]>(existing.tags_json) : []))
+                .map((t) => t.trim())
+                .filter(Boolean),
+            ),
+          );
+          const pinned = input.pinned ?? (existing === undefined ? false : existing.pinned === 1);
+          const sourceThreadId =
+            input.sourceThreadId !== undefined
+              ? input.sourceThreadId
+              : ((existing?.source_thread_id as ThreadId | null) ?? null);
+          const sourceRunId =
+            input.sourceRunId !== undefined
+              ? input.sourceRunId
+              : ((existing?.source_run_id as RunId | null) ?? null);
+          const sourcePath =
+            input.sourcePath !== undefined ? input.sourcePath : (existing?.source_path ?? null);
+          const storageRelPath = `${artifactId}/v${nextVersion}-${versionId}.${EXT_BY_KIND[input.kind]}`;
+          const absPath = path.join(db.artifactsDir(input.projectId), storageRelPath);
+
+          yield* fs
+            .makeDirectory(path.dirname(absPath), { recursive: true })
+            .pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "artifact.mkdir", cause }),
+              ),
+            );
+          yield* fs
+            .writeFileString(absPath, preparedContent)
+            .pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "artifact.writeBlob", cause }),
+              ),
+            );
+          writtenAbsPath = absPath;
+
+          const createdAt = existing?.created_at ?? now;
+          const published: ProjectArtifactContent = {
+            artifact: {
+              id: artifactId,
+              projectId: input.projectId,
+              slug,
+              title: input.title,
+              kind: input.kind,
+              mimeType,
+              summary,
+              tags,
+              pinned,
+              currentVersion: nextVersion,
+              sourceThreadId,
+              sourceRunId,
+              sourcePath,
+              createdAt,
+              updatedAt: now,
+              archivedAt: null,
+            },
+            version: {
+              id: versionId,
+              artifactId,
+              version: nextVersion,
+              sha256: hash,
+              byteSize,
+              changeNote,
+              createdByThreadId: sourceThreadId,
+              createdByRunId: sourceRunId,
+              createdAt: now,
+            },
+            content: preparedContent,
+          };
+
           if (existing === undefined) {
             yield* db.sql`
               INSERT INTO hub_artifacts (
@@ -670,6 +717,11 @@ const make = Effect.gen(function* () {
           if (input.onInTransaction !== undefined) {
             yield* input.onInTransaction(published);
           }
+
+          return {
+            mutated: true as const,
+            published,
+          };
         }),
       )
       .pipe(
@@ -677,12 +729,34 @@ const make = Effect.gen(function* () {
           SqlError: (cause) =>
             Effect.fail(new ProjectHubStorageError({ operation: "artifact.publishTx", cause })),
         }),
-        Effect.tapError(() => Effect.ignore(fs.remove(absPath))),
+        Effect.tapError(() =>
+          writtenAbsPath === null ? Effect.void : Effect.ignore(fs.remove(writtenAbsPath)),
+        ),
       );
+
+    if (!txResult.mutated) {
+      const existingAbsPath = path.join(
+        db.artifactsDir(input.projectId),
+        txResult.versionRow.storage_rel_path,
+      );
+      const existingContent = yield* fs
+        .readFileString(existingAbsPath)
+        .pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "artifact.publish.readExistingBlob", cause }),
+          ),
+        );
+      return {
+        artifact: decodeArtifact(txResult.artifactRow),
+        version: decodeVersion(txResult.versionRow),
+        content: existingContent,
+      };
+    }
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "artifacts" });
 
-    return published;
+    return txResult.published;
   });
 
   const pin: ProjectArtifactService["Service"]["pin"] = Effect.fn("ProjectArtifactService.pin")(

@@ -345,6 +345,9 @@ export class ProjectHubService extends Context.Service<
       projectId: ProjectId,
       artifactIdOrSlug: string,
       version?: number | undefined,
+      options?: {
+        readonly maxBytes?: number | undefined;
+      },
     ) => Effect.Effect<ProjectArtifactContent, ProjectHubDomainError>;
     readonly publishArtifact: (input: {
       readonly projectId: ProjectId;
@@ -360,6 +363,7 @@ export class ProjectHubService extends Context.Service<
       readonly sourceThreadId?: ThreadId | null | undefined;
       readonly sourceRunId?: RunId | null | undefined;
       readonly sourcePath?: string | null | undefined;
+      readonly createIfAbsent?: boolean | undefined;
     }) => Effect.Effect<ProjectArtifactContent, ProjectHubDomainError>;
     readonly pinArtifact: (
       projectId: ProjectId,

@@ -12,10 +12,15 @@ import * as Schema from "effect/Schema";
 
 const ARTIFACT_STUDIO_SCHEMA_VERSION = 1 as const;
 export const ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE = "t3:artifact-handshake" as const;
+export const ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE = "t3:artifact-sever" as const;
+export const ARTIFACT_STUDIO_CSP_VIOLATION_MESSAGE_TYPE = "t3:artifact-csp-violation" as const;
 export const ARTIFACT_STUDIO_DATA_MESSAGE_TYPE = "t3:artifact-data" as const;
 export const ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE = "t3:artifact-intent" as const;
 export const ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE = "t3:artifact-intent-result" as const;
 export const ARTIFACT_STUDIO_THEME_MESSAGE_TYPE = "t3:artifact-theme" as const;
+
+export const ARTIFACT_STUDIO_HOST_CSP =
+  "default-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
 
 export const ARTIFACT_STUDIO_CSP =
   "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
@@ -63,6 +68,19 @@ const decodeArtifactStudioHandshake = Schema.decodeUnknownOption(ArtifactStudioH
 
 export function parseArtifactStudioHandshake(raw: unknown): ArtifactStudioHandshakeMessage | null {
   const decoded = decodeArtifactStudioHandshake(raw);
+  return Option.isSome(decoded) ? decoded.value : null;
+}
+
+export const ArtifactStudioSeverMessage = Schema.Struct({
+  type: Schema.Literal(ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE),
+  bridgeToken: BridgeToken,
+});
+export type ArtifactStudioSeverMessage = typeof ArtifactStudioSeverMessage.Type;
+
+const decodeArtifactStudioSever = Schema.decodeUnknownOption(ArtifactStudioSeverMessage);
+
+export function parseArtifactStudioSever(raw: unknown): ArtifactStudioSeverMessage | null {
+  const decoded = decodeArtifactStudioSever(raw);
   return Option.isSome(decoded) ? decoded.value : null;
 }
 
@@ -411,6 +429,18 @@ export function createOverBudgetStudioJsonEntry(
   };
 }
 
+export function createCumulativeBudgetExcludedStudioJsonEntry(
+  byteSize: number,
+  maxTotalBytes: number = MAX_STUDIO_TOTAL_JSON_BYTES,
+): ArtifactStudioCachedJsonEntry {
+  return {
+    byteSize,
+    data: null,
+    parseError: `Cumulative live JSON payload exceeds ${Math.round(maxTotalBytes / 1024)} KB budget`,
+    truncated: true,
+  };
+}
+
 export function parseBoundedStudioJsonContent(
   rawContent: string,
   maxBytes: number = MAX_STUDIO_JSON_ARTIFACT_BYTES,
@@ -442,6 +472,10 @@ export class ArtifactStudioJsonCache {
 
   constructor(maxEntries: number = MAX_JSON_CACHE_ENTRIES) {
     this.maxEntries = Math.max(1, maxEntries);
+  }
+
+  peek(key: string): ArtifactStudioCachedJsonEntry | undefined {
+    return this.entries.get(key);
   }
 
   get(key: string): ArtifactStudioCachedJsonEntry | undefined {
@@ -588,6 +622,7 @@ export function buildArtifactStudioPayload(input: {
       cumulativeJsonBytes + cached.byteSize > MAX_STUDIO_TOTAL_JSON_BYTES;
 
     if (exceedsTotalBudget) {
+      const excluded = createCumulativeBudgetExcludedStudioJsonEntry(cached.byteSize);
       bound.push({
         id: meta.id,
         slug: meta.slug,
@@ -595,10 +630,10 @@ export function buildArtifactStudioPayload(input: {
         version: meta.currentVersion,
         updatedAt: meta.updatedAt,
         pinned: meta.pinned,
-        byteSize: cached.byteSize,
-        data: null,
-        truncated: true,
-        parseError: `Cumulative live JSON payload exceeds ${Math.round(MAX_STUDIO_TOTAL_JSON_BYTES / 1024)} KB budget`,
+        byteSize: excluded.byteSize,
+        data: excluded.data,
+        truncated: excluded.truncated,
+        parseError: excluded.parseError,
       });
       continue;
     }
@@ -730,4 +765,35 @@ export function buildArtifactStudioSrcDoc(input: {
   ].join("");
 
   return `${trustedPrefix}${stripLeadingDocumentPreamble(html)}`;
+}
+
+/**
+ * Builds a trusted outer sandboxed host wrapper srcdoc whose byte-0 CSP enforces `frame-src 'none'`
+ * at the embedding boundary before creating the inner untrusted Studio iframe and relaying its
+ * one-time MessageChannel port to the parent host.
+ */
+export function buildArtifactStudioHostSrcDoc(input: {
+  readonly innerSrcDoc: string;
+  readonly bridgeToken: string;
+  readonly title?: string;
+}): string {
+  const tokenJson = escapeJsonForInlineScript(input.bridgeToken);
+  const innerSrcDocJson = escapeJsonForInlineScript(input.innerSrcDoc);
+  const titleJson = escapeJsonForInlineScript(input.title ?? "");
+  const handshakeType = escapeJsonForInlineScript(ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE);
+  const severType = escapeJsonForInlineScript(ARTIFACT_STUDIO_SEVER_MESSAGE_TYPE);
+  const cspViolationType = escapeJsonForInlineScript(ARTIFACT_STUDIO_CSP_VIOLATION_MESSAGE_TYPE);
+
+  const script = `(function(){var T=${tokenJson};var P=window.parent;var post=P&&P!==window?P.postMessage.bind(P):null;var inner=document.createElement("iframe");var relayed=false;var loadCount=0;var severed=false;function sever(){if(severed)return;severed=true;if(post){post({type:${severType},bridgeToken:T},"*");}}window.addEventListener("securitypolicyviolation",function(e){if(!post)return;post({type:${cspViolationType},bridgeToken:T,effectiveDirective:String(e.effectiveDirective||""),violatedDirective:String(e.violatedDirective||""),blockedURI:String(e.blockedURI||"")},"*");});window.addEventListener("message",function(e){if(severed||relayed)return;if(e.source!==inner.contentWindow||e.origin!=="null")return;var m=e.data;if(!m||typeof m!=="object"||m.type!==${handshakeType}||m.bridgeToken!==T)return;var port=e.ports&&e.ports[0];if(!port||!post)return;relayed=true;post({type:${handshakeType},bridgeToken:T},"*",[port]);});inner.addEventListener("load",function(){loadCount+=1;if(loadCount>1){sever();}});inner.setAttribute("sandbox","allow-scripts");inner.setAttribute("referrerpolicy","no-referrer");var title=${titleJson};if(title)inner.setAttribute("title",title);inner.srcdoc=${innerSrcDocJson};document.body.appendChild(inner);})();`;
+
+  return [
+    "<!DOCTYPE html><html><head>",
+    '<meta charset="utf-8">',
+    `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_HOST_CSP}">`,
+    '<meta name="referrer" content="no-referrer">',
+    "<style>html,body{margin:0;padding:0;width:100%;height:100%;overflow:hidden;background:transparent;}iframe{display:block;border:0;width:100%;height:100%;background:transparent;}</style>",
+    "</head><body>",
+    `<script>${script}</script>`,
+    "</body></html>",
+  ].join("");
 }
