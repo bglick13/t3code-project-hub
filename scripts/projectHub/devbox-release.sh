@@ -20,6 +20,9 @@ set -euo pipefail
 STATE_FORMAT=2
 # The oldest script install-tool accepts: earlier ones lack the lock and the pending marker.
 MIN_TOOL_FORMAT=2
+# Bump on every behavior change. install-tool only replaces the tool with a higher revision.
+# shellcheck disable=SC2034 # install_tool reads it from the script file
+TOOL_REVISION=1
 
 RELEASE_ROOT="$HOME/.t3/fork-releases"
 T3_HOME="$HOME/.t3"
@@ -68,8 +71,14 @@ http_ok() {
   curl -sf -o /dev/null --max-time "${2:-5}" "$1"
 }
 
+# A release is a real directory directly under RELEASE_ROOT whose entry point is a regular file
+# inside it. A symlinked entry point could load another release while argv names this one.
 release_complete() {
-  [ -f "$1/dist/bin.mjs" ] && [ -f "$1/dist/client/index.html" ] && [ -d "$1/node_modules" ]
+  local dir entry
+  dir="$(readlink -f "$1")" && [ "$(dirname "$dir")" = "$(readlink -f "$RELEASE_ROOT")" ] || return 1
+  entry="$dir/dist/bin.mjs"
+  [ -f "$entry" ] && [ ! -L "$entry" ] && [[ "$(readlink -f "$entry")" == "$dir"/* ]] &&
+    [ -f "$dir/dist/client/index.html" ] && [ -d "$dir/node_modules" ]
 }
 
 # True while $1 exists and is not a zombie (a zombie child still answers kill -0).
@@ -139,24 +148,35 @@ smoke_test() {
   echo "smoke test ok (port $SMOKE_PORT)"
 }
 
-script_format() {
+# script_var FILE NAME: the integer NAME=<n> in FILE, or 0 when absent.
+script_var() {
   local f
-  f="$(sed -n 's/^STATE_FORMAT=//p' "$1" 2>/dev/null | head -1)"
+  f="$(sed -n "s/^$2=//p" "$1" 2>/dev/null | head -1)"
   [[ "$f" =~ ^[0-9]+$ ]] && echo "$f" || echo 0
 }
 
 # Atomic (temp file + mv), so a running copy keeps its inode. Holds the upgrade/prune lock, so
-# the format check and the rename can't interleave with another install. Never downgrades.
+# the checks and the rename can't interleave with another install. Replaces the tool only with
+# a strictly higher TOOL_REVISION; identical bytes are a no-op.
 install_tool() {
   local src="$1"
   mkdir -p "$(dirname "$TOOL")"
   (
     flock -n 9 || die "another upgrade, prune, or tool install holds $LOCK"
-    want="$(script_format "$src")"
-    have="$(script_format "$TOOL")"
+    want="$(script_var "$src" STATE_FORMAT)"
+    have="$(script_var "$TOOL" STATE_FORMAT)"
+    want_rev="$(script_var "$src" TOOL_REVISION)"
+    have_rev="$(script_var "$TOOL" TOOL_REVISION)"
     [ "$want" -ge "$MIN_TOOL_FORMAT" ] ||
       die "refusing to install $src: state format $want (0 = none) is older than $MIN_TOOL_FORMAT"
+    [ "$want_rev" -ge 1 ] || die "refusing to install $src: it has no TOOL_REVISION"
     [ "$have" -le "$want" ] || die "not replacing $TOOL (state format $have) with $src (format $want)"
+    if [ -e "$TOOL" ] && cmp -s "$src" "$TOOL"; then
+      echo "$TOOL is already this revision ($want_rev)"
+      exit 0
+    fi
+    [ ! -e "$TOOL" ] || [ "$want_rev" -gt "$have_rev" ] ||
+      die "not replacing $TOOL (tool revision $have_rev) with $src (revision $want_rev): a changed script needs a higher TOOL_REVISION"
     tmp="$(mktemp "$TOOL.XXXXXX")"
     if cp "$src" "$tmp" && chmod 755 "$tmp" && mv -f "$tmp" "$TOOL"; then
       echo "installed $TOOL"
@@ -238,15 +258,16 @@ unit_prop() {
   systemctl --user show -p "$1" --value "$UNIT" 2>/dev/null || true
 }
 
-# The release pid $1 was launched from: its dist/bin.mjs argument, taken literally. The drop-in
-# makes that argument the release dir resolved at launch. Resolving it now would follow
-# `current` as it is at check time, so an unresolved `current/` path yields "" (unknown).
-serving_release() {
-  local arg
+# The entry point pid $1 loaded, or "" (unknown). Its dist/bin.mjs argument must name a release
+# dir directly (the drop-in resolves `current` at launch): `current/` would be re-resolved now.
+# That argument is then resolved fully; release_complete forbids a symlinked entry point, so
+# this is the regular file Node loaded.
+serving_entry() {
+  local arg dir
   arg="$(tr '\0' '\n' 2>/dev/null <"$PROC/$1/cmdline" | grep -m1 '/dist/bin\.mjs$' || true)"
-  arg="${arg%/dist/bin.mjs}"
-  if [ "$(dirname "$arg")" = "$(readlink -f "$RELEASE_ROOT")" ] && [[ "$(basename "$arg")" =~ $RELEASE_NAME_RE ]]; then
-    echo "$arg"
+  dir="${arg%/dist/bin.mjs}"
+  if [ "$(dirname "$dir")" = "$(readlink -f "$RELEASE_ROOT")" ] && [[ "$(basename "$dir")" =~ $RELEASE_NAME_RE ]]; then
+    readlink -f "$arg" 2>/dev/null || true
   fi
 }
 
@@ -256,11 +277,11 @@ invocation() {
 }
 
 # Healthy means: unit active in a new invocation (MainPID or start time differs from $1),
-# the :PORT listener is that MainPID, HTTP 200, and that process was launched from release $2
+# the :PORT listener is that MainPID, HTTP 200, and that process loaded $2/dist/bin.mjs
 # (unknown counts as different). A different listener is reported and left alone, whatever
 # state the unit is in (see the SSH-relaunch hazard in the runbook).
 health() {
-  local before="$1" expect="$2" i active main started listener release warned=""
+  local before="$1" expect="$2/dist/bin.mjs" i active main started listener entry warned=""
   for ((i = 1; i <= HEALTH_TRIES; i++)); do
     sleep "$HEALTH_INTERVAL"
     active="$(unit_prop ActiveState)"
@@ -279,12 +300,12 @@ health() {
     [ "$main $started" != "$before" ] || continue
     [ -n "$listener" ] && [ "$listener" = "$main" ] || continue
     http_ok "http://127.0.0.1:$PORT/" || continue
-    release="$(serving_release "$main")"
-    if [ "$release" != "$expect" ]; then
-      log "MainPID=$main runs ${release:-an unknown release (no resolved release dir in its argv; is $DROPIN loaded?)}, not $expect"
+    entry="$(serving_entry "$main")"
+    if [ "$entry" != "$expect" ]; then
+      log "MainPID=$main runs ${entry:-an unknown release (no resolved release dir in its argv; is $DROPIN loaded?)}, not $expect"
       return 1
     fi
-    log "healthy MainPID=$main on $expect after $i checks"
+    log "healthy MainPID=$main on $2 after $i checks"
     return 0
   done
   log "not healthy after $HEALTH_TRIES checks"
@@ -430,7 +451,9 @@ rollback() {
   set +e
   log "FAIL $1; rolling back to $OLD"
   write_pending rollback
-  if ! ln -sfn "$OLD" "$RELEASE_ROOT/current"; then
+  if ! release_complete "$OLD"; then
+    manual_recovery "ROLLBACK FAILED: $OLD is no longer a complete release, so nothing was relinked or restarted"
+  elif ! ln -sfn "$OLD" "$RELEASE_ROOT/current"; then
     manual_recovery "ROLLBACK FAILED: could not point current back at $OLD, so nothing was restarted"
   elif [ "$RESTARTED" -eq 0 ] && [ "$(invocation)" = "$BEFORE_FLIP" ]; then
     rm -f "$PENDING"
@@ -508,6 +531,10 @@ cmd_upgrade() {
   fi
   log "backup ok $BACKUP"
 
+  if ! release_complete "$NEW" || ! release_complete "$OLD"; then
+    log "FAIL $NEW or $OLD is no longer a complete release; nothing changed"
+    exit 1
+  fi
   # Line 1 stays the bare path, which is all older prune copies read.
   printf '%s\nformat=%s\n' "$OLD" "$STATE_FORMAT" >"$LAST_GOOD"
   write_pending flip
