@@ -148,7 +148,9 @@ cp "$2" "\${3#.backup }"`,
   writeExecutable(
     NodePath.join(stubs, "ln"),
     `[ -e "\${@: -2:1}/FAIL_LINK" ] && exit 1
-exec /bin/ln "$@"`,
+/bin/ln "$@" || exit
+[ -e ${s("after_ln_once")} ] && bash ${s("after_ln_once")} && rm ${s("after_ln_once")}
+exit 0`,
   );
 
   const env = {
@@ -365,12 +367,49 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       expect(host.calls()).toBe("");
     });
 
-    it("install-tool replaces the tool atomically but never with an older state format", () => {
+    it("install-tool replaces the tool only with a higher TOOL_REVISION, atomically", () => {
       const host = makeHost();
+      const source = NodeFS.readFileSync(SCRIPT, "utf8");
+      const revision = Number(/^TOOL_REVISION=(\d+)$/m.exec(source)![1]);
+      const copy = (name: string, text: string) => {
+        const file = NodePath.join(host.root, name);
+        NodeFS.writeFileSync(file, text);
+        return (args: Array<string>) => {
+          const result = NodeChildProcess.spawnSync("bash", [file, ...args], {
+            env: host.env,
+            encoding: "utf8",
+          });
+          return { code: result.status, stderr: result.stderr };
+        };
+      };
+      const withRevision = (n: number | null) =>
+        source.replace(/^TOOL_REVISION=.*\n/m, n === null ? "" : `TOOL_REVISION=${n}\n`);
+
       expect(host.run(["install-tool"]).code).toBe(0);
       const inode = NodeFS.statSync(host.tool).ino;
       expect(host.run(["install-tool"]).code).toBe(0);
+      expect(NodeFS.statSync(host.tool).ino).toBe(inode);
+
+      const sameRevision = copy("same.sh", `${source}# changed\n`)(["install-tool"]);
+      expect(sameRevision.code).toBe(1);
+      expect(sameRevision.stderr).toContain("needs a higher TOOL_REVISION");
+      expect(copy("none.sh", withRevision(null))(["install-tool"]).stderr).toContain(
+        "has no TOOL_REVISION",
+      );
+      expect(NodeFS.readFileSync(host.tool, "utf8")).toBe(source);
+
+      expect(copy("higher.sh", withRevision(revision + 1))(["install-tool"]).code).toBe(0);
       expect(NodeFS.statSync(host.tool).ino).not.toBe(inode);
+      const lower = host.run(["install-tool"]);
+      expect(lower.code).toBe(1);
+      expect(lower.stderr).toContain(`tool revision ${revision + 1}`);
+      expect(NodeFS.readFileSync(host.tool, "utf8")).toBe(withRevision(revision + 1));
+      expect(NodeFS.readdirSync(NodePath.dirname(host.tool))).toEqual(["devbox-release.sh"]);
+    });
+
+    it("install-tool never replaces a tool with a newer state format", () => {
+      const host = makeHost();
+      NodeFS.mkdirSync(NodePath.dirname(host.tool), { recursive: true });
       NodeFS.writeFileSync(host.tool, "STATE_FORMAT=99\n");
       const result = host.run(["install-tool"]);
       expect(result.code).toBe(1);
@@ -693,6 +732,120 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       expect(host.exists("pending-upgrade")).toBe(false);
     });
 
+    // R4 P1: a candidate whose entry point links to the old release would serve old under new's argv.
+    it("rejects a release whose entry point is a symlink before any flip or restart", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      const next = host.makeRelease(NEW);
+      const entry = NodePath.join(next, "dist/bin.mjs");
+      NodeFS.rmSync(entry);
+      NodeFS.symlinkSync(NodePath.join(old, "dist/bin.mjs"), entry);
+      host.run(["install-tool"]);
+
+      for (const args of [
+        ["upgrade", NEW],
+        ["upgrade", "--detached", NEW],
+      ]) {
+        const result = host.run(args);
+        expect(result.code, args.join(" ")).toBe(1);
+        expect(result.stderr).toContain(`release incomplete: ${next}`);
+      }
+      expect(host.calls()).toBe("");
+      expect(host.current()).toBe(old);
+      expect(host.exists("pending-upgrade")).toBe(false);
+
+      // A recorded rollback target with a symlinked entry point is never relinked either.
+      const marker = `old=${next}\nnew=${old}\nphase=restart\nformat=2\n`;
+      NodeFS.writeFileSync(NodePath.join(host.releaseRoot, "pending-upgrade"), marker);
+      const recover = host.run(["recover"]);
+      expect(recover.code).toBe(1);
+      expect(recover.stderr).toContain("recorded old release is missing or incomplete");
+      expect(host.read("pending-upgrade")).toBe(marker);
+      expect(host.calls()).toBe("");
+      expect(host.current()).toBe(old);
+
+      // Also an entry point that resolves outside its release, and a release outside the root.
+      NodeFS.rmSync(NodePath.join(host.releaseRoot, "pending-upgrade"));
+      NodeFS.rmSync(entry);
+      NodeFS.mkdirSync(NodePath.join(next, "dist/bin.mjs"));
+      expect(host.run(["upgrade", NEW]).stderr).toContain("release incomplete");
+      const outside = NodePath.join(host.root, NEW);
+      NodeFS.cpSync(old, outside, { recursive: true });
+      NodeFS.rmSync(next, { recursive: true });
+      NodeFS.symlinkSync(outside, next);
+      expect(host.run(["upgrade", NEW]).stderr).toContain("release must be a directory directly");
+
+      // A normal release passes.
+      NodeFS.rmSync(next);
+      host.makeRelease(NEW);
+      expect(host.run(["upgrade", NEW]).code).toBe(0);
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(0);
+      expect(host.status()).toContain(`DONE current=${next}`);
+    });
+
+    it("stage rejects deploy output whose entry point is a symlink", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      writeExecutable(
+        NodePath.join(host.home, ".local/share/vite-plus/bin/pnpm"),
+        `out="\${@: -1}"
+mkdir -p "$out/dist/client" "$out/node_modules"
+touch "$out/dist/client/index.html"
+ln -s ${JSON.stringify(NodePath.join(old, "dist/bin.mjs"))} "$out/dist/bin.mjs"`,
+      );
+      const checkout = NodePath.join(host.root, "t3code");
+      NodeFS.mkdirSync(checkout);
+      host.git(checkout, "init", "-q", "-b", "main");
+      host.git(checkout, "commit", "-q", "--allow-empty", "-m", "init");
+      host.git(checkout, "branch", "feat/project-hub");
+      host.git(checkout, "remote", "add", "fork", checkout);
+      const release = NodePath.join(host.root, "t3code-release");
+      host.git(checkout, "worktree", "add", "-q", "--detach", release);
+      const result = host.run(["stage", "--checkout", release]);
+      expect(result.code).toBe(1);
+      expect(result.stderr).toContain("deploy output incomplete");
+      expect(NodeFS.readdirSync(host.releaseRoot)).toEqual([OLD]);
+    });
+
+    it("verifies the entry point the serving argv resolves to, not just the argv", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      const next = host.makeRelease(NEW);
+      // After the flip, the candidate's entry point becomes a link into the old release.
+      host.flag(
+        "after_ln_once",
+        `rm ${JSON.stringify(`${next}/dist/bin.mjs`)} && /bin/ln -s ${JSON.stringify(`${old}/dist/bin.mjs`)} ${JSON.stringify(`${next}/dist/bin.mjs`)}`,
+      );
+      host.flag("cmdline_bin", NodePath.join(next, "dist/bin.mjs"));
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
+      const status = host.status();
+      expect(status).toContain(`runs ${old}/dist/bin.mjs, not ${next}/dist/bin.mjs`);
+      expect(status).not.toContain("DONE");
+      // The rollback restart's process really loads old's entry point, so that one verifies.
+      expect(status).toContain(`healthy MainPID=4244 on ${old}`);
+      expect(status).toContain("ROLLED BACK ok");
+    });
+
+    it("never relinks a rollback target whose entry point became a symlink", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      const next = host.makeRelease(NEW, { unhealthy: true });
+      host.flag(
+        "after_ln_once",
+        `rm ${JSON.stringify(`${old}/dist/bin.mjs`)} && /bin/ln -s ${JSON.stringify(`${next}/dist/bin.mjs`)} ${JSON.stringify(`${old}/dist/bin.mjs`)}`,
+      );
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
+      const status = host.status();
+      expect(status).toContain(`ROLLBACK FAILED: ${old} is no longer a complete release`);
+      expect(status).not.toContain("ROLLED BACK");
+      expect(host.calls().match(/ restart /g)).toHaveLength(1);
+      expect(host.current()).toBe(next);
+      expect(host.read("pending-upgrade")).toContain("phase=rollback");
+    });
+
     it("rolls back only when the restarted process runs the old release", () => {
       const host = makeHost();
       const old = host.makeRelease(OLD);
@@ -700,7 +853,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       const next = host.makeRelease(NEW, { unhealthy: true });
       host.flag("cmdline_bin", NodePath.join(next, "dist/bin.mjs"));
       expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
-      expect(host.status()).toContain(`runs ${next}, not ${old}`);
+      expect(host.status()).toContain(`runs ${next}/dist/bin.mjs, not ${old}/dist/bin.mjs`);
       expect(host.status()).toContain("ROLLBACK UNHEALTHY: manual recovery");
       expect(host.status()).not.toContain("ROLLED BACK ok");
       expect(host.exists("pending-upgrade")).toBe(true);
