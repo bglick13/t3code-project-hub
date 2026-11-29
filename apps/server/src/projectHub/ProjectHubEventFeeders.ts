@@ -13,11 +13,10 @@ import * as Context from "effect/Context";
 import type * as Digest from "effect/crypto/Digest";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
-import * as PubSub from "effect/PubSub";
+import * as Option from "effect/Option";
 import type * as Schema from "effect/Schema";
-import type * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
-import * as Stream from "effect/Stream";
+import * as SqlClient from "effect/sql/SqlClient";
 
 import { type PullRequestWatchChange } from "../orchestration-v2/pullRequestWatch.ts";
 import { type WebhookRequest } from "../scheduledTasks/webhookTemplate.ts";
@@ -26,8 +25,9 @@ import {
   visibleThreadPullRequests,
 } from "../sourceControl/threadPullRequests.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
-import { encodeJson, makeSha256Hasher } from "./projectHubUtils.ts";
+import { decodeJson, encodeJson, makeSha256Hasher, nowIso } from "./projectHubUtils.ts";
 
 export interface FeedResult {
   readonly enqueued: boolean;
@@ -747,7 +747,19 @@ export interface DevOpsFailureSignal {
   readonly occurredAt?: string | undefined;
 }
 
-const DEVOPS_FAILURE_PUBSUB_CAPACITY = 256;
+export type DevOpsIntakeHandler = (
+  signal: DevOpsFailureSignal,
+) => Effect.Effect<{ readonly handled: boolean }>;
+
+interface DevOpsIntakeRow {
+  readonly intake_key: string;
+  readonly project_id: string;
+  readonly signal_json: string;
+  readonly status: string;
+  readonly created_at: string;
+  readonly processed_at: string | null;
+}
+
 const GITHUB_FAILURE_CONCLUSIONS = new Set<string>([
   "failure",
   "timed_out",
@@ -1048,12 +1060,8 @@ export function extractDevOpsFailureFromWebhook(
 export class ProjectHubEventFeeders extends Context.Service<
   ProjectHubEventFeeders,
   {
-    readonly devOpsFailures: Stream.Stream<DevOpsFailureSignal>;
-    readonly subscribeDevOpsFailures: Effect.Effect<
-      Stream.Stream<DevOpsFailureSignal>,
-      never,
-      Scope.Scope
-    >;
+    readonly setDevOpsIntakeHandler: (handler: DevOpsIntakeHandler | null) => Effect.Effect<void>;
+    readonly drainPendingDevOpsIntake: (projectId?: ProjectId | undefined) => Effect.Effect<number>;
     readonly isEnabledFast: (projectId: ProjectId) => boolean;
     readonly onPullRequestWatchTransition: (
       input: PullRequestWatchTransitionInput,
@@ -1072,12 +1080,186 @@ export class ProjectHubEventFeeders extends Context.Service<
 const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
+  const dbOpt = yield* Effect.serviceOption(ProjectHubDb.ProjectHubDb);
   const sha256 = yield* makeSha256Hasher;
 
   const prLocks = new Map<string, KeyedMutexEntry>();
-  const devOpsFailuresPubSub = yield* PubSub.sliding<DevOpsFailureSignal>(
-    DEVOPS_FAILURE_PUBSUB_CAPACITY,
-  );
+  const intakeMutex = Semaphore.makeUnsafe(1);
+  let devOpsIntakeHandler: DevOpsIntakeHandler | null = null;
+
+  if (Option.isSome(dbOpt)) {
+    yield* dbOpt.value.sql`
+      CREATE TABLE IF NOT EXISTS project_hub_devops_intake (
+        intake_key TEXT PRIMARY KEY,
+        project_id TEXT NOT NULL,
+        signal_json TEXT NOT NULL,
+        status TEXT NOT NULL,
+        created_at TEXT NOT NULL,
+        processed_at TEXT
+      )
+    `.pipe(
+      Effect.provideService(SqlClient.SafeIntegers, false),
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("ProjectHubEventFeeders failed to initialize durable intake table", {
+              cause: Cause.pretty(cause),
+            }),
+      ),
+    );
+  }
+
+  const persistAndAdmitDevOpsSignal = Effect.fnUntraced(function* (
+    intakeKey: string,
+    signal: DevOpsFailureSignal,
+  ): Effect.fn.Return<{ readonly ok: boolean }> {
+    const now = yield* nowIso;
+    let alreadyProcessed = false;
+    if (Option.isSome(dbOpt)) {
+      const db = dbOpt.value;
+      const persisted = yield* Effect.gen(function* () {
+        yield* db.sql`
+          INSERT OR IGNORE INTO project_hub_devops_intake (
+            intake_key,
+            project_id,
+            signal_json,
+            status,
+            created_at,
+            processed_at
+          ) VALUES (
+            ${intakeKey},
+            ${signal.projectId},
+            ${encodeJson(signal)},
+            'pending',
+            ${now},
+            NULL
+          )
+        `;
+        const rows = yield* db.sql<{ readonly status: string }>`
+          SELECT status FROM project_hub_devops_intake
+          WHERE intake_key = ${intakeKey}
+          LIMIT 1
+        `;
+        return { ok: true as const, status: rows[0]?.status ?? "pending" };
+      }).pipe(
+        Effect.provideService(SqlClient.SafeIntegers, false),
+        Effect.catchCause((cause) =>
+          Cause.hasInterruptsOnly(cause)
+            ? Effect.interrupt
+            : Effect.logWarning("ProjectHubEventFeeders failed to persist DevOps intake row", {
+                projectId: signal.projectId,
+                intakeKey,
+                cause: Cause.pretty(cause),
+              }).pipe(Effect.as({ ok: false as const, status: "error" })),
+        ),
+      );
+      if (!persisted.ok) {
+        return { ok: false };
+      }
+      alreadyProcessed = persisted.status === "processed";
+    }
+
+    if (alreadyProcessed || devOpsIntakeHandler === null) {
+      return { ok: true };
+    }
+
+    const handler = devOpsIntakeHandler;
+    const outcome = yield* handler(signal).pipe(
+      Effect.catchCause((cause) =>
+        Cause.hasInterruptsOnly(cause)
+          ? Effect.interrupt
+          : Effect.logWarning("ProjectHubEventFeeders DevOps intake handler failed", {
+              projectId: signal.projectId,
+              intakeKey,
+              cause: Cause.pretty(cause),
+            }).pipe(Effect.as({ handled: false })),
+      ),
+    );
+    if (!outcome.handled) {
+      return { ok: false };
+    }
+
+    if (Option.isSome(dbOpt)) {
+      const completedAt = yield* nowIso;
+      yield* dbOpt.value.sql`
+        UPDATE project_hub_devops_intake
+        SET status = 'processed', processed_at = ${completedAt}
+        WHERE intake_key = ${intakeKey}
+      `.pipe(Effect.provideService(SqlClient.SafeIntegers, false), Effect.ignore);
+    }
+    return { ok: true };
+  });
+
+  const drainPendingDevOpsIntake: ProjectHubEventFeeders["Service"]["drainPendingDevOpsIntake"] =
+    Effect.fn("ProjectHubEventFeeders.drainPendingDevOpsIntake")(function* (projectId) {
+      if (Option.isNone(dbOpt) || devOpsIntakeHandler === null) {
+        return 0;
+      }
+      const db = dbOpt.value;
+      const handler = devOpsIntakeHandler;
+      return yield* intakeMutex.withPermits(1)(
+        Effect.gen(function* () {
+          const rows = yield* (
+            projectId !== undefined
+              ? db.sql<DevOpsIntakeRow>`
+                SELECT * FROM project_hub_devops_intake
+                WHERE status = 'pending' AND project_id = ${projectId}
+                ORDER BY created_at ASC
+              `
+              : db.sql<DevOpsIntakeRow>`
+                SELECT * FROM project_hub_devops_intake
+                WHERE status = 'pending'
+                ORDER BY created_at ASC
+              `
+          ).pipe(
+            Effect.provideService(SqlClient.SafeIntegers, false),
+            Effect.orElseSucceed(() => [] as ReadonlyArray<DevOpsIntakeRow>),
+          );
+
+          let drained = 0;
+          for (const row of rows) {
+            const parsedSignal = yield* Effect.try({
+              try: () => decodeJson<DevOpsFailureSignal>(row.signal_json),
+              catch: () => "invalid-intake-json" as const,
+            }).pipe(Effect.option);
+            if (Option.isNone(parsedSignal)) {
+              const badAt = yield* nowIso;
+              yield* db.sql`
+                UPDATE project_hub_devops_intake
+                SET status = 'processed', processed_at = ${badAt}
+                WHERE intake_key = ${row.intake_key}
+              `.pipe(Effect.provideService(SqlClient.SafeIntegers, false), Effect.ignore);
+              continue;
+            }
+            const signal = parsedSignal.value;
+            const outcome = yield* handler(signal).pipe(
+              Effect.catchCause((cause) =>
+                Cause.hasInterruptsOnly(cause)
+                  ? Effect.interrupt
+                  : Effect.succeed({ handled: false }),
+              ),
+            );
+            if (outcome.handled) {
+              const completedAt = yield* nowIso;
+              yield* db.sql`
+                UPDATE project_hub_devops_intake
+                SET status = 'processed', processed_at = ${completedAt}
+                WHERE intake_key = ${row.intake_key}
+              `.pipe(Effect.provideService(SqlClient.SafeIntegers, false), Effect.ignore);
+              drained += 1;
+            }
+          }
+          return drained;
+        }),
+      );
+    });
+
+  const setDevOpsIntakeHandler: ProjectHubEventFeeders["Service"]["setDevOpsIntakeHandler"] = (
+    handler,
+  ) =>
+    Effect.sync(() => {
+      devOpsIntakeHandler = handler;
+    });
 
   const withPrLock = <A>(
     projectId: ProjectId,
@@ -1284,6 +1466,16 @@ const make = Effect.gen(function* () {
               if (input.detail.state === "open") {
                 yield* recordIntermediateTrackState(input.projectId, prKey, "ended", "open");
               }
+              const failureSignal = extractDevOpsFailureFromPullRequestWatch(input);
+              if (failureSignal !== null) {
+                const admitted = yield* persistAndAdmitDevOpsSignal(
+                  `pr_watch:${input.projectId}:${prKey}:${stateSignature}`,
+                  failureSignal,
+                );
+                if (!admitted.ok) {
+                  return { enqueued: false, reason: "error" as const };
+                }
+              }
               const result = yield* enqueueTrackTransition({
                 projectId: input.projectId,
                 prKey,
@@ -1308,12 +1500,6 @@ const make = Effect.gen(function* () {
                   changes: input.changes.map(summarizeWatchChange),
                 },
               });
-              if (result.enqueued) {
-                const failureSignal = extractDevOpsFailureFromPullRequestWatch(input);
-                if (failureSignal !== null) {
-                  yield* PubSub.publish(devOpsFailuresPubSub, failureSignal);
-                }
-              }
               return result;
             }),
           );
@@ -1555,6 +1741,18 @@ const make = Effect.gen(function* () {
         const bodyBytes = new TextEncoder().encode(input.request.bodyText).byteLength;
         const source = input.source ?? (input.relayDeliveryId === undefined ? "direct" : "relay");
 
+        // Persist and admit DevOps failure signals BEFORE marking the webhook delivery as deduplicated.
+        const failureSignal = extractDevOpsFailureFromWebhook(input);
+        if (failureSignal !== null) {
+          const admitted = yield* persistAndAdmitDevOpsSignal(
+            `webhook:${input.projectId}:${dedupeKey}`,
+            failureSignal,
+          );
+          if (!admitted.ok) {
+            return { enqueued: false, reason: "error" as const, dedupeKey };
+          }
+        }
+
         const result = yield* enqueueGuarded({
           projectId: input.projectId,
           kind: "webhook_received",
@@ -1577,12 +1775,6 @@ const make = Effect.gen(function* () {
             ...(bodySummary === null ? {} : { body: bodySummary }),
           },
         });
-        if (result.enqueued) {
-          const failureSignal = extractDevOpsFailureFromWebhook(input);
-          if (failureSignal !== null) {
-            yield* PubSub.publish(devOpsFailuresPubSub, failureSignal);
-          }
-        }
         return result;
       }),
     );
@@ -1625,10 +1817,8 @@ const make = Effect.gen(function* () {
     });
 
   return ProjectHubEventFeeders.of({
-    devOpsFailures: Stream.fromPubSub(devOpsFailuresPubSub),
-    subscribeDevOpsFailures: PubSub.subscribe(devOpsFailuresPubSub).pipe(
-      Effect.map(Stream.fromSubscription),
-    ),
+    setDevOpsIntakeHandler,
+    drainPendingDevOpsIntake,
     isEnabledFast,
     onPullRequestWatchTransition,
     onPullRequestEnded,

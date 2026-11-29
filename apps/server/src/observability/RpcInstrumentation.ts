@@ -310,6 +310,9 @@ const RPC_AGGREGATES = {
   [WS_METHODS.projectHubDreamTrigger]: "projectHub",
   [WS_METHODS.projectHubDreamList]: "projectHub",
   [WS_METHODS.projectHubDreamRevert]: "projectHub",
+  [WS_METHODS.projectHubGetDevOpsPolicy]: "projectHub",
+  [WS_METHODS.projectHubUpdateDevOpsPolicy]: "projectHub",
+  [WS_METHODS.projectHubScheduleUpstreamWatchdog]: "projectHub",
 } as const satisfies Readonly<Record<WsRpcMethod, string>>;
 
 const RPC_SPAN_PREFIX = "ws.rpc";

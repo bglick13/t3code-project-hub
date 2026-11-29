@@ -2014,16 +2014,7 @@ const make = Effect.gen(function* () {
       .fireDueTimers(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
     if (Option.isSome(devOpsLoopsOpt)) {
-      const watchdogTimers = fired.filter((timer) =>
-        ProjectTimerService.isUpstreamSyncWatchdogTimer(timer),
-      );
-      if (watchdogTimers.length > 0) {
-        yield* Effect.forEach(
-          watchdogTimers,
-          (timer) => devOpsLoopsOpt.value.runWatchdogForTimer(timer, currentIso),
-          { discard: true },
-        );
-      }
+      yield* devOpsLoopsOpt.value.drainQueuedWatchdogRuns(currentIso).pipe(Effect.ignore);
     }
     const scheduledDreams = yield* dreamService
       .processQueuedDreams(currentIso)
@@ -5221,19 +5212,14 @@ const make = Effect.gen(function* () {
         );
       }
 
-      // 4. Event-driven DevOps Loops failure intake (opt-in + bounded concurrency in ProjectHubDevOpsLoops).
+      // 4. Reconcile any durable DevOps failure intake or queued upstream sync watchdog runs left pending across restarts.
       if (Option.isSome(devOpsLoopsOpt)) {
         const devOpsLoops = devOpsLoopsOpt.value;
-        const devOpsFailuresStream = yield* eventFeeders.subscribeDevOpsFailures;
         yield* forkParked(
-          devOpsFailuresStream.pipe(
-            Stream.mapEffect(
-              (signal) => devOpsLoops.ingestFailureSignal(signal).pipe(Effect.ignore),
-              { concurrency: 4 },
-            ),
-            Stream.runDrain,
-            Effect.ignoreCause,
-          ),
+          Effect.gen(function* () {
+            yield* devOpsLoops.reconcilePendingIntake().pipe(Effect.ignore);
+            yield* devOpsLoops.drainQueuedWatchdogRuns().pipe(Effect.ignore);
+          }),
         );
       }
 
@@ -5247,14 +5233,12 @@ const make = Effect.gen(function* () {
                 (projectId) => scheduleDreamDrain(projectId),
                 { discard: true },
               );
-              if (Option.isSome(devOpsLoopsOpt)) {
+              if (
+                Option.isSome(devOpsLoopsOpt) &&
+                fired.some((timer) => ProjectTimerService.isUpstreamSyncWatchdogTimer(timer))
+              ) {
                 const devOpsLoops = devOpsLoopsOpt.value;
-                const watchdogTimers = fired.filter((timer) =>
-                  ProjectTimerService.isUpstreamSyncWatchdogTimer(timer),
-                );
-                for (const timer of watchdogTimers) {
-                  yield* forkParked(devOpsLoops.runWatchdogForTimer(timer).pipe(Effect.asVoid));
-                }
+                yield* forkParked(devOpsLoops.drainQueuedWatchdogRuns().pipe(Effect.asVoid));
               }
             }),
           ),

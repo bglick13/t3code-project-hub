@@ -2619,6 +2619,16 @@ export const layerWsRpc = (
           ),
         [WS_METHODS.projectHubDreamRevert]: (input) =>
           projectHub.revertDreamRun(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubGetDevOpsPolicy]: (input) =>
+          projectHub
+            .getDevOpsPolicy(input.projectId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubUpdateDevOpsPolicy]: (input) =>
+          projectHub.updateDevOpsPolicy(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubScheduleUpstreamWatchdog]: (input) =>
+          projectHub
+            .scheduleUpstreamWatchdog(input)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.scheduledTasksSubscribe]: (_input) =>
           scheduledTasks.subscribeList().pipe(Stream.map(withVisibleWebhookUrls)),
         [WS_METHODS.scheduledTasksUpsert]: (input) => scheduledTasks.upsert(input),

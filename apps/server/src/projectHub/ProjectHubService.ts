@@ -35,15 +35,19 @@ import {
   type ProjectHubCatchUpMergedPrItem,
   type ProjectHubConfig,
   type ProjectHubCrossProjectMessageResult,
+  type ProjectHubDevOpsPolicy,
   type ProjectHubDirectoryEntry,
   type ProjectHubResetCircuitBreakerResult,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotateCoordinatorResult,
+  type ProjectHubScheduleUpstreamWatchdogInput,
+  type ProjectHubScheduleUpstreamWatchdogResult,
   type ProjectHubSnapshot,
   type ProjectHubSummary,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
+  type ProjectHubUpdateDevOpsPolicyInput,
   type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
   type ProjectInboxEvent,
@@ -299,6 +303,15 @@ export class ProjectHubService extends Context.Service<
     ) => Effect.Effect<ProjectHubTransferService.ProjectHubImportSummary, ProjectHubDomainError>;
     readonly dreams: ProjectDreamService.ProjectDreamService["Service"];
     readonly devOpsLoops: ProjectHubDevOpsLoops.ProjectHubDevOpsLoops["Service"] | null;
+    readonly getDevOpsPolicy: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectHubDevOpsPolicy, ProjectHubDomainError>;
+    readonly updateDevOpsPolicy: (
+      input: ProjectHubUpdateDevOpsPolicyInput,
+    ) => Effect.Effect<ProjectHubDevOpsPolicy, ProjectHubDomainError>;
+    readonly scheduleUpstreamWatchdog: (
+      input: ProjectHubScheduleUpstreamWatchdogInput,
+    ) => Effect.Effect<ProjectHubScheduleUpstreamWatchdogResult, ProjectHubDomainError>;
     readonly writeMemoryAsUser: (input: {
       readonly projectId: ProjectId;
       readonly relPath: string;
@@ -2517,6 +2530,27 @@ const make = Effect.gen(function* () {
     importBundle: transfer.importProjectHubBundle,
     dreams,
     devOpsLoops: Option.getOrNull(devOpsLoopsOpt),
+    getDevOpsPolicy: Effect.fn("ProjectHubService.getDevOpsPolicy")(function* (projectId) {
+      if (Option.isNone(devOpsLoopsOpt)) {
+        return yield* new ProjectHubNotEnabledError({ projectId });
+      }
+      return yield* devOpsLoopsOpt.value.getPolicy(projectId);
+    }),
+    updateDevOpsPolicy: Effect.fn("ProjectHubService.updateDevOpsPolicy")(function* (input) {
+      if (Option.isNone(devOpsLoopsOpt)) {
+        return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+      }
+      const { projectId, ...policy } = input;
+      return yield* devOpsLoopsOpt.value.setPolicy({ projectId, policy });
+    }),
+    scheduleUpstreamWatchdog: Effect.fn("ProjectHubService.scheduleUpstreamWatchdog")(
+      function* (input) {
+        if (Option.isNone(devOpsLoopsOpt)) {
+          return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+        }
+        return yield* devOpsLoopsOpt.value.scheduleWeeklyUpstreamSyncWatchdog(input);
+      },
+    ),
     writeMemoryAsUser: Effect.fn("ProjectHubService.writeMemoryAsUser")(function* (input) {
       const { revisionId: _revisionId, ...file } = yield* memory.write({
         ...input,
@@ -2804,6 +2838,9 @@ export const layerDisabled = Layer.succeed(
     importBundle: disabledFail,
     dreams: {} as ProjectDreamService.ProjectDreamService["Service"],
     devOpsLoops: null,
+    getDevOpsPolicy: disabledFail,
+    updateDevOpsPolicy: disabledFail,
+    scheduleUpstreamWatchdog: disabledFail,
     writeMemoryAsUser: disabledFail,
     revertMemoryAsUser: disabledFail,
     readMemory: disabledFail,

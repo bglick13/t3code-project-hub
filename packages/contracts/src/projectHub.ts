@@ -1556,6 +1556,100 @@ export const ProjectHubAcknowledgeVisitResult = Schema.Struct({
 });
 export type ProjectHubAcknowledgeVisitResult = typeof ProjectHubAcknowledgeVisitResult.Type;
 
+const DEVOPS_SAFE_GIT_REF_SEGMENT_PATTERN = /^[A-Za-z0-9][A-Za-z0-9._/-]{0,127}$/u;
+
+function isValidDevOpsGitRefSegment(value: string): boolean {
+  const trimmed = value.trim();
+  if (!DEVOPS_SAFE_GIT_REF_SEGMENT_PATTERN.test(trimmed)) return false;
+  if (trimmed.includes("..") || trimmed.includes("@{") || trimmed.endsWith(".lock")) return false;
+  return true;
+}
+
+const isDevOpsSafeGitRef = Schema.makeFilter(isValidDevOpsGitRefSegment, {
+  expected: "a valid git ref segment",
+});
+
+export const ProjectHubDevOpsSafeGitRef = TrimmedNonEmptyString.check(isDevOpsSafeGitRef);
+export type ProjectHubDevOpsSafeGitRef = typeof ProjectHubDevOpsSafeGitRef.Type;
+
+export const ProjectHubDevOpsMaxConcurrentLoops = Schema.Int.check(
+  Schema.isBetween({ minimum: 1, maximum: 5 }),
+);
+export type ProjectHubDevOpsMaxConcurrentLoops = typeof ProjectHubDevOpsMaxConcurrentLoops.Type;
+
+export const ProjectHubWatchdogTimeoutMs = Schema.Int.check(
+  Schema.isBetween({ minimum: 5_000, maximum: 300_000 }),
+);
+export type ProjectHubWatchdogTimeoutMs = typeof ProjectHubWatchdogTimeoutMs.Type;
+
+export const ProjectHubUpstreamSyncWatchdogConfig = Schema.Struct({
+  branch: ProjectHubDevOpsSafeGitRef,
+  upstreamRemote: ProjectHubDevOpsSafeGitRef,
+  upstreamBranch: ProjectHubDevOpsSafeGitRef,
+  fetchUpstream: Schema.Boolean,
+  timeoutMs: ProjectHubWatchdogTimeoutMs,
+});
+export type ProjectHubUpstreamSyncWatchdogConfig = typeof ProjectHubUpstreamSyncWatchdogConfig.Type;
+
+export const ProjectHubDevOpsPolicy = Schema.Struct({
+  enabled: Schema.Boolean,
+  autoTriggerFromWebhooks: Schema.Boolean,
+  autoTriggerFromPrChecks: Schema.Boolean,
+  watchdogEnabled: Schema.Boolean,
+  maxConcurrentLoops: ProjectHubDevOpsMaxConcurrentLoops,
+  defaultTargetEnvironmentId: Schema.NullOr(EnvironmentId),
+  upstreamSyncWatchdog: ProjectHubUpstreamSyncWatchdogConfig,
+});
+export type ProjectHubDevOpsPolicy = typeof ProjectHubDevOpsPolicy.Type;
+
+export const ProjectHubGetDevOpsPolicyInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubGetDevOpsPolicyInput = typeof ProjectHubGetDevOpsPolicyInput.Type;
+
+export const ProjectHubUpdateDevOpsPolicyInput = Schema.Struct({
+  projectId: ProjectId,
+  enabled: Schema.optional(Schema.Boolean),
+  autoTriggerFromWebhooks: Schema.optional(Schema.Boolean),
+  autoTriggerFromPrChecks: Schema.optional(Schema.Boolean),
+  watchdogEnabled: Schema.optional(Schema.Boolean),
+  maxConcurrentLoops: Schema.optional(ProjectHubDevOpsMaxConcurrentLoops),
+  defaultTargetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
+  upstreamSyncWatchdog: Schema.optional(
+    Schema.Struct({
+      branch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+      upstreamRemote: Schema.optional(ProjectHubDevOpsSafeGitRef),
+      upstreamBranch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+      fetchUpstream: Schema.optional(Schema.Boolean),
+      timeoutMs: Schema.optional(ProjectHubWatchdogTimeoutMs),
+    }),
+  ),
+});
+export type ProjectHubUpdateDevOpsPolicyInput = typeof ProjectHubUpdateDevOpsPolicyInput.Type;
+
+export const ProjectHubScheduleUpstreamWatchdogInput = Schema.Struct({
+  projectId: ProjectId,
+  title: Schema.optional(TrimmedNonEmptyString),
+  branch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+  upstreamRemote: Schema.optional(ProjectHubDevOpsSafeGitRef),
+  upstreamBranch: Schema.optional(ProjectHubDevOpsSafeGitRef),
+  fetchUpstream: Schema.optional(Schema.Boolean),
+  timeOfDay: Schema.optional(TrimmedNonEmptyString),
+  weekdays: Schema.optional(
+    Schema.Array(Schema.Int.check(Schema.isBetween({ minimum: 0, maximum: 6 }))),
+  ),
+  everyMs: Schema.optional(Schema.Int.check(Schema.isGreaterThanOrEqualTo(60_000))),
+});
+export type ProjectHubScheduleUpstreamWatchdogInput =
+  typeof ProjectHubScheduleUpstreamWatchdogInput.Type;
+
+export const ProjectHubScheduleUpstreamWatchdogResult = Schema.Struct({
+  timer: ProjectHubTimer,
+  created: Schema.Boolean,
+});
+export type ProjectHubScheduleUpstreamWatchdogResult =
+  typeof ProjectHubScheduleUpstreamWatchdogResult.Type;
+
 export class ProjectHubRequestError extends Schema.TaggedError<ProjectHubRequestError>()(
   "ProjectHubRequestError",
   {

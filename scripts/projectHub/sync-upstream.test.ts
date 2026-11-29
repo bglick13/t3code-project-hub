@@ -1686,6 +1686,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         });
         assert.equal(conflictRun.exitCode, 1);
         const conflictJson = JSON.parse(conflictRun.stdout.trim()) as {
+          readonly status: "clean" | "conflicts" | "error";
           readonly ok: boolean;
           readonly behind: number;
           readonly ahead: number;
@@ -1693,6 +1694,7 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
           readonly conflictingCommit: string | null;
           readonly upstreamCommits: ReadonlyArray<string>;
         };
+        assert.equal(conflictJson.status, "conflicts");
         assert.equal(conflictJson.ok, false);
         assert.equal(conflictJson.behind, 1);
         assert.equal(conflictJson.ahead, 2);
@@ -1704,6 +1706,39 @@ it.layer(NodeServices.layer)("projectHub/sync-upstream", (it) => {
         // Live checkout HEAD and status remain completely untouched.
         assert.equal((yield* git(["rev-parse", "HEAD"])).stdout.trim(), headBeforeConflict);
         assert.equal((yield* git(["status", "--porcelain"])).stdout.trim(), "");
+
+        // Dry-run WITH fetch enabled (no --no-fetch) MUST NOT touch live repo FETCH_HEAD or refs/remotes/origin/main!
+        const fetchHeadPath = path.join(repoDir, ".git", "FETCH_HEAD");
+        yield* fs.writeFileString(fetchHeadPath, "SENTINEL_FETCH_HEAD\n");
+        const originRefBefore = (yield* git([
+          "rev-parse",
+          "refs/remotes/origin/main",
+        ])).stdout.trim();
+
+        yield* fs.writeFileString(path.join(upstreamClone, "upstream-extra.txt"), "extra\n");
+        yield* git(["add", "upstream-extra.txt"], upstreamClone);
+        yield* git(["commit", "-m", "chore: extra upstream commit"], upstreamClone);
+        yield* git(["push", "origin", "main"], upstreamClone);
+
+        const fetchedDryRun = yield* runCommandCapture({
+          command: process.execPath,
+          args: [scriptPath, "--dry-run", "--json", "--repo-root", repoDir],
+          cwd: repoDir,
+        });
+        assert.equal(fetchedDryRun.exitCode, 1);
+        const fetchedJson = JSON.parse(fetchedDryRun.stdout.trim()) as {
+          readonly status: "clean" | "conflicts" | "error";
+          readonly behind: number;
+          readonly conflicts: ReadonlyArray<string>;
+        };
+        assert.equal(fetchedJson.status, "conflicts");
+        assert.equal(fetchedJson.behind, 2);
+        assert.deepStrictEqual(fetchedJson.conflicts, ["shared.txt"]);
+        assert.equal(yield* fs.readFileString(fetchHeadPath), "SENTINEL_FETCH_HEAD\n");
+        assert.equal(
+          (yield* git(["rev-parse", "refs/remotes/origin/main"])).stdout.trim(),
+          originRefBefore,
+        );
       }),
   );
 });
