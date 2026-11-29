@@ -18,10 +18,15 @@ UNIT="${HUB_UNIT:-t3code-project-hub.service}"
 PORT="${HUB_PORT:-3773}"
 SMOKE_PORT="${HUB_SMOKE_PORT:-3799}"
 REMOTE="${HUB_REMOTE:-fork}"
+# Polls until healthy; a unit that fails (crash loop, start limit) ends the wait early.
 HEALTH_TRIES="${HUB_HEALTH_TRIES:-60}"
 HEALTH_INTERVAL="${HUB_HEALTH_INTERVAL:-1}"
+KILL_AFTER="${HUB_KILL_AFTER:-10}"
+CGROUP_FILE="${HUB_CGROUP_FILE:-/proc/self/cgroup}"
 STATUS="$RELEASE_ROOT/last-upgrade.status"
-STAGE_DIR=""
+LOCK="$RELEASE_ROOT/.lock"
+PENDING="$RELEASE_ROOT/pending-upgrade"
+LAST_GOOD="$RELEASE_ROOT/last-known-good"
 SELF="$(readlink -f "${BASH_SOURCE[0]}")"
 RELEASE_NAME_RE='^[0-9a-f]{12}-[0-9]{14}$'
 
@@ -32,6 +37,13 @@ die() {
 
 [ -x "$NODE" ] || die "pinned Node runtime not found at $NODE (install it with vite-plus)"
 PATH="$(dirname "$NODE"):$VP_BIN:$PATH"
+
+# Shell-quoted words, so printed commands survive spaces and quotes in paths.
+quote() {
+  local out="" arg
+  for arg in "$@"; do out+="${out:+ }$(printf '%q' "$arg")"; done
+  printf '%s' "$out"
+}
 
 listener_pid() {
   ss -H -ltnp "sport = :$1" 2>/dev/null | grep -o 'pid=[0-9]*' | head -1 | cut -d= -f2 || true
@@ -45,38 +57,77 @@ release_complete() {
   [ -f "$1/dist/bin.mjs" ] && [ -f "$1/dist/client/index.html" ] && [ -d "$1/node_modules" ]
 }
 
-# Serve the release from a throwaway HOME on a spare loopback port and wait for HTTP 200.
+# True while $1 exists and is not a zombie (a zombie child still answers kill -0).
+running() {
+  local stat
+  stat="$(sed 's/.*) //' "/proc/$1/stat" 2>/dev/null)" || return 1
+  [ -n "$stat" ] && [ "${stat%% *}" != Z ]
+}
+
+# TERM, then KILL after KILL_AFTER seconds. Only ever called with a PID this script spawned.
+stop_child() {
+  local pid="$1" i
+  kill -TERM "$pid" 2>/dev/null || true
+  for ((i = 0; i < KILL_AFTER * 5; i++)); do
+    running "$pid" || break
+    sleep 0.2
+  done
+  if running "$pid"; then kill -KILL "$pid" 2>/dev/null || true; fi
+  wait "$pid" 2>/dev/null || true
+}
+
+SMOKE_PID=""
+SMOKE_HOME=""
+STAGE_DIR=""
+# shellcheck disable=SC2317 # runs from the EXIT trap
+cleanup_stage() {
+  if [ -n "$SMOKE_PID" ]; then stop_child "$SMOKE_PID"; fi
+  if [ -n "$SMOKE_HOME" ]; then rm -rf "$SMOKE_HOME"; fi
+  if [ -n "$STAGE_DIR" ]; then rm -rf "$STAGE_DIR"; fi
+  SMOKE_PID="" SMOKE_HOME="" STAGE_DIR=""
+}
+
+# Serve the release from a throwaway HOME on a spare loopback port and wait for HTTP 200
+# from a listener owned by the child we started.
 smoke_test() {
-  local dir="$1" home pid i ok=1
-  [ -z "$(listener_pid "$SMOKE_PORT")" ] || die "smoke port $SMOKE_PORT is already in use (set HUB_SMOKE_PORT)"
-  home="$(mktemp -d "${TMPDIR:-/tmp}/hub-smoke.XXXXXX")"
-  env -i HOME="$home" PATH="$PATH" NODE_ENV=production T3CODE_NO_BROWSER=true \
+  local dir="$1" i owner ok=1
+  owner="$(listener_pid "$SMOKE_PORT")"
+  [ -z "$owner" ] || die "smoke port $SMOKE_PORT is already held by pid $owner (set HUB_SMOKE_PORT)"
+  SMOKE_HOME="$(mktemp -d "${TMPDIR:-/tmp}/hub-smoke.XXXXXX")"
+  env -i HOME="$SMOKE_HOME" PATH="$PATH" NODE_ENV=production T3CODE_NO_BROWSER=true \
     "$NODE" "$dir/dist/bin.mjs" serve --no-browser --host 127.0.0.1 --port "$SMOKE_PORT" \
-    --base-dir "$home/.t3" >"$home/smoke.log" 2>&1 &
-  pid=$!
+    --base-dir "$SMOKE_HOME/.t3" >"$SMOKE_HOME/smoke.log" 2>&1 &
+  SMOKE_PID=$!
   for ((i = 1; i <= HEALTH_TRIES; i++)); do
     sleep "$HEALTH_INTERVAL"
-    kill -0 "$pid" 2>/dev/null || break
+    running "$SMOKE_PID" || break
+    owner="$(listener_pid "$SMOKE_PORT")"
+    [ -n "$owner" ] || continue
+    [ "$owner" = "$SMOKE_PID" ] || {
+      ok=2
+      break
+    }
     if http_ok "http://127.0.0.1:$SMOKE_PORT/"; then
       ok=0
       break
     fi
   done
-  kill "$pid" 2>/dev/null || true
-  wait "$pid" 2>/dev/null || true
   if [ "$ok" -ne 0 ]; then
-    tail -n 40 "$home/smoke.log" >&2 || true
-    rm -rf "$home"
+    tail -n 40 "$SMOKE_HOME/smoke.log" >&2 || true
+    [ "$ok" -ne 2 ] || die "smoke port $SMOKE_PORT is held by pid $owner, not the smoke server $SMOKE_PID"
     die "smoke test failed for $dir"
   fi
-  rm -rf "$home"
+  stop_child "$SMOKE_PID"
+  SMOKE_PID=""
+  rm -rf "$SMOKE_HOME"
+  SMOKE_HOME=""
   echo "smoke test ok (port $SMOKE_PORT)"
 }
 
 print_upgrade_command() {
   echo "When nothing is in flight and Ben has OK'd the restart, run:"
-  echo "  systemd-run --user --collect --unit=hub-upgrade-$(date +%s) --on-active=30s /bin/bash $1 upgrade --detached $2"
-  echo "Then follow: tail -f $STATUS"
+  echo "  $(quote systemd-run --user --collect "--unit=hub-upgrade-$(date +%s)" --on-active=30s /bin/bash "$1" upgrade --detached "$2")"
+  echo "Then follow: $(quote tail -f "$STATUS")"
 }
 
 cmd_stage() {
@@ -88,7 +139,7 @@ cmd_stage() {
       *) die "unknown stage argument: $1" ;;
     esac
   done
-  [ -d "$checkout" ] || die "build checkout $checkout is missing; create it once with: git -C ~/t3code worktree add --detach $checkout"
+  [ -d "$checkout" ] || die "build checkout $checkout is missing; create it once with: git -C ~/t3code worktree add --detach $(quote "$checkout")"
   checkout="$(readlink -f "$checkout")"
 
   local git_dir common_dir main_checkout
@@ -112,47 +163,79 @@ cmd_stage() {
   local release_id release_dir
   release_id="$(git -C "$checkout" rev-parse --short=12 HEAD)-$(date +%Y%m%d%H%M%S)"
   release_dir="$RELEASE_ROOT/$release_id"
-  STAGE_DIR="$RELEASE_ROOT/.stage-$release_id"
   mkdir -p "$RELEASE_ROOT"
-  trap 'rm -rf "$STAGE_DIR"' EXIT
+  trap cleanup_stage EXIT
+  trap 'exit 143' TERM
+  trap 'exit 130' INT
+  STAGE_DIR="$RELEASE_ROOT/.stage-$release_id"
   (cd "$checkout" && pnpm --filter t3 deploy --prod "$STAGE_DIR")
   release_complete "$STAGE_DIR" || die "deploy output incomplete in $STAGE_DIR"
   # The upgrade runs from the release's own copy so later checkouts can't change it mid-flight.
   cp "$SELF" "$STAGE_DIR/devbox-release.sh"
   smoke_test "$STAGE_DIR"
   mv "$STAGE_DIR" "$release_dir"
-  trap - EXIT
+  STAGE_DIR=""
   echo "staged $release_dir"
   print_upgrade_command "$release_dir/devbox-release.sh" "$release_dir"
 }
 
+# Logging must never abort an upgrade or skip its rollback.
 log() {
-  echo "$(date -u +%FT%TZ) $*" | tee -a "$STATUS"
+  local line
+  line="$(date -u +%FT%TZ 2>/dev/null || true) $*"
+  echo "$line" 2>/dev/null || true
+  echo "$line" 2>/dev/null >>"$STATUS" || true
 }
 
-# Healthy means: unit active, the :PORT listener is the unit's MainPID, and HTTP 200.
-# A different listener is reported and left alone (see the SSH-relaunch hazard in the runbook).
+unit_prop() {
+  systemctl --user show -p "$1" --value "$UNIT" 2>/dev/null || true
+}
+
+# Identifies one run of the unit's main process: "<MainPID> <ExecMainStartTimestampMonotonic>".
+invocation() {
+  echo "$(unit_prop MainPID) $(unit_prop ExecMainStartTimestampMonotonic)"
+}
+
+# Healthy means: unit active in a new invocation (MainPID or start time differs from $1),
+# the :PORT listener is that MainPID, and HTTP 200. A different listener is reported and
+# left alone, whatever state the unit is in (see the SSH-relaunch hazard in the runbook).
 health() {
-  local i active main listener warned=""
+  local before="$1" i active main started listener warned=""
   for ((i = 1; i <= HEALTH_TRIES; i++)); do
     sleep "$HEALTH_INTERVAL"
-    active="$(systemctl --user show -p ActiveState --value "$UNIT" 2>/dev/null || true)"
-    [ "$active" = active ] || continue
-    main="$(systemctl --user show -p MainPID --value "$UNIT" 2>/dev/null || true)"
+    active="$(unit_prop ActiveState)"
+    main="$(unit_prop MainPID)"
+    started="$(unit_prop ExecMainStartTimestampMonotonic)"
     listener="$(listener_pid "$PORT")"
-    [ -n "$listener" ] || continue
-    if [ "$listener" != "$main" ]; then
-      if [ "$warned" != "$listener" ]; then
-        log "WARN port $PORT is held by pid $listener ($(tr '\0' ' ' 2>/dev/null <"/proc/$listener/cmdline" || echo '?')), not $UNIT MainPID $main; not killing it"
-        warned="$listener"
-      fi
-      continue
+    if [ -n "$listener" ] && [ "$listener" != "$main" ] && [ "$warned" != "$listener" ]; then
+      log "WARN port $PORT is held by pid $listener ($(tr '\0' ' ' 2>/dev/null <"/proc/$listener/cmdline" || echo '?')), not $UNIT MainPID ${main:-?} (unit $active); not killing it"
+      warned="$listener"
     fi
+    if [ "$active" = failed ]; then
+      log "unit failed (Result=$(unit_prop Result)) after $i checks"
+      return 1
+    fi
+    [ "$active" = active ] || continue
+    [ "$main $started" != "$before" ] || continue
+    [ -n "$listener" ] && [ "$listener" = "$main" ] || continue
     http_ok "http://127.0.0.1:$PORT/" || continue
     log "healthy MainPID=$main after $i checks"
     return 0
   done
+  log "not healthy after $HEALTH_TRIES checks"
   return 1
+}
+
+# reset-failed first: it clears the start limit a crash-looping release may have used up.
+restart_and_check() {
+  local before
+  before="$(invocation)"
+  systemctl --user reset-failed "$UNIT" 2>/dev/null || true
+  if ! systemctl --user restart "$UNIT"; then
+    log "restart of $UNIT failed"
+    return 1
+  fi
+  health "$before"
 }
 
 tailscale_url() {
@@ -188,6 +271,73 @@ check_client_paths() {
   esac
 }
 
+# One upgrade or prune at a time; held until the process exits.
+take_lock() {
+  mkdir -p "$RELEASE_ROOT"
+  exec 9>>"$LOCK"
+  flock -n 9 || die "another upgrade or prune holds $LOCK"
+}
+
+pending_field() {
+  sed -n "s/^$1=//p" "$PENDING" 2>/dev/null | head -1
+}
+
+# With the lock held, a pending file means an earlier upgrade died before it finished.
+refuse_if_pending() {
+  [ -e "$PENDING" ] || return 0
+  local old new phase
+  old="$(pending_field old)"
+  new="$(pending_field new)"
+  phase="$(pending_field phase)"
+  cat >&2 <<EOF
+devbox-release: an earlier upgrade did not finish (phase=$phase, old=$old, new=$new).
+Its log is $STATUS. From an SSH shell (not a T3 Code agent), put the old release back:
+  $(quote ln -sfn "$old" "$RELEASE_ROOT/current")
+  $(quote systemctl --user reset-failed "$UNIT")
+  $(quote systemctl --user restart "$UNIT")
+Confirm the :$PORT listener is the unit's MainPID and HTTP answers, then clear the marker:
+  $(quote rm "$PENDING")
+EOF
+  exit 1
+}
+
+write_pending() {
+  printf 'old=%s\nnew=%s\nphase=%s\n' "$OLD" "$NEW" "$1" >"$PENDING.tmp" && mv -f "$PENDING.tmp" "$PENDING"
+}
+
+OLD=""
+NEW=""
+RESTARTED=0
+# Puts the old release back. Runs once, from failure or from a TERM/INT/ERR trap after the flip.
+rollback() {
+  trap - TERM INT ERR
+  set +e
+  log "FAIL $1; rolling back to $OLD"
+  write_pending rollback
+  ln -sfn "$OLD" "$RELEASE_ROOT/current"
+  if [ "$RESTARTED" -eq 0 ]; then
+    rm -f "$PENDING"
+    log "ROLLED BACK ok (before any restart)"
+  elif restart_and_check; then
+    rm -f "$PENDING"
+    log "ROLLED BACK ok (Hub DB may be at a newer schema; backup at $BACKUP)"
+  else
+    log "ROLLBACK UNHEALTHY: manual attention needed (backup at $BACKUP, marker $PENDING)"
+  fi
+  exit 1
+}
+
+# The restart kills every process the server spawned, including agent shells that inherit
+# INVOCATION_ID, so require the dedicated transient unit that print_upgrade_command names.
+require_upgrade_unit() {
+  local cgroup unit
+  cgroup="$(cat "$CGROUP_FILE" 2>/dev/null || true)"
+  unit="${cgroup##*/}"
+  [[ "$unit" == hub-upgrade-*.service && "$cgroup" != *"/$UNIT"* ]] ||
+    die "--detached must run in a systemd-run --unit=hub-upgrade-* service (this process is in ${unit:-an unknown cgroup})"
+}
+
+BACKUP=""
 cmd_upgrade() {
   local detached=0
   if [ "${1:-}" = "--detached" ]; then
@@ -195,73 +345,64 @@ cmd_upgrade() {
     shift
   fi
   [ $# -eq 1 ] || die "usage: upgrade [--detached] <release>"
-  local new old
+  [ "$detached" -eq 0 ] || require_upgrade_unit
+  take_lock
+  refuse_if_pending
   case "$1" in
-    /*) new="$1" ;;
-    *) new="$RELEASE_ROOT/$1" ;;
+    /*) NEW="$1" ;;
+    *) NEW="$RELEASE_ROOT/$1" ;;
   esac
-  new="$(readlink -f "$new" || true)"
-  [ -n "$new" ] && [ "$(dirname "$new")" = "$(readlink -f "$RELEASE_ROOT")" ] || die "release must be a directory directly under $RELEASE_ROOT: $1"
-  release_complete "$new" || die "release incomplete: $new"
-  old="$(readlink -f "$RELEASE_ROOT/current" || true)"
-  [ -n "$old" ] && release_complete "$old" || die "rollback target missing: current -> ${old:-?} (never delete the live release)"
-  [ "$old" != "$new" ] || die "$new is already current"
+  NEW="$(readlink -f "$NEW" || true)"
+  [ -n "$NEW" ] && [ "$(dirname "$NEW")" = "$(readlink -f "$RELEASE_ROOT")" ] || die "release must be a directory directly under $RELEASE_ROOT: $1"
+  release_complete "$NEW" || die "release incomplete: $NEW"
+  OLD="$(readlink -f "$RELEASE_ROOT/current" || true)"
+  [ -n "$OLD" ] && release_complete "$OLD" || die "rollback target missing: current -> ${OLD:-?} (never delete the live release)"
+  [ "$OLD" != "$NEW" ] || die "$NEW is already current"
 
   if [ "$detached" -eq 0 ]; then
-    echo "preflight ok: $old -> $new"
-    if [ -f "$new/devbox-release.sh" ]; then
-      print_upgrade_command "$new/devbox-release.sh" "$new"
+    echo "preflight ok: $OLD -> $NEW"
+    if [ -f "$NEW/devbox-release.sh" ]; then
+      print_upgrade_command "$NEW/devbox-release.sh" "$NEW"
     else
-      print_upgrade_command "$SELF" "$new"
+      print_upgrade_command "$SELF" "$NEW"
     fi
     return 0
   fi
-  # The restart kills every shell the server spawned, so only a systemd unit may run this.
-  [ -n "${INVOCATION_ID:-}" ] || die "--detached must run under systemd-run (it outlives the server it restarts)"
 
-  : >"$STATUS"
-  log "start old=$old new=$new"
-  local backup
-  backup="$RELEASE_ROOT/backups/project-hub-$(date +%Y%m%d%H%M%S)"
-  mkdir -p "$backup"
-  # Online backup via a read-only connection; never writes to the live DB or ~/.t3/userdata.
-  if ! sqlite3 -readonly "$T3_HOME/userdata/project-hub/project-hub.sqlite" ".backup '$backup/project-hub.sqlite'"; then
+  : >"$STATUS" || true
+  log "start old=$OLD new=$NEW"
+  BACKUP="$RELEASE_ROOT/backups/project-hub-$(date +%Y%m%d%H%M%S)"
+  mkdir -p "$BACKUP"
+  # Online backup via a read-only connection, written relative to the backup dir so no path
+  # is spliced into the dot-command. Never writes to the live DB or ~/.t3/userdata.
+  if ! (cd "$BACKUP" && sqlite3 -readonly "$T3_HOME/userdata/project-hub/project-hub.sqlite" ".backup project-hub.sqlite"); then
     log "FAIL backup"
     exit 1
   fi
   if [ -d "$T3_HOME/userdata/project-hub/projects" ]; then
-    cp -a "$T3_HOME/userdata/project-hub/projects" "$backup/projects" || {
+    cp -a "$T3_HOME/userdata/project-hub/projects" "$BACKUP/projects" || {
       log "FAIL backup of projects/"
       exit 1
     }
   fi
-  log "backup ok $backup"
+  log "backup ok $BACKUP"
 
-  ln -sfn "$new" "$RELEASE_ROOT/current"
-  systemctl --user restart "$UNIT" || log "WARN restart exited $?"
-  if health; then
-    check_client_paths
-    log "DONE current=$(readlink -f "$RELEASE_ROOT/current")"
-    exit 0
-  fi
+  printf '%s\n' "$OLD" >"$LAST_GOOD"
+  write_pending flip
+  set -o errtrace
+  trap 'rollback "interrupted"' TERM INT
+  trap 'rollback "error at line $LINENO"' ERR
+  ln -sfn "$NEW" "$RELEASE_ROOT/current"
+  write_pending restart
+  RESTARTED=1
+  if ! restart_and_check; then rollback "new release unhealthy"; fi
 
-  log "FAIL new release unhealthy; rolling back to $old"
-  ln -sfn "$old" "$RELEASE_ROOT/current"
-  systemctl --user restart "$UNIT" || log "WARN restart exited $?"
-  if health; then
-    log "ROLLED BACK ok (Hub DB may be at a newer schema; backup at $backup)"
-  else
-    log "ROLLBACK UNHEALTHY: manual attention needed (backup at $backup)"
-  fi
-  exit 1
-}
-
-release_names_newest_first() {
-  local dir name
-  for dir in "$1"/*/; do
-    name="$(basename "$dir")"
-    if [[ "$name" =~ $RELEASE_NAME_RE ]]; then echo "${name#*-} $name"; fi
-  done | sort -r | cut -d' ' -f2
+  trap - TERM INT ERR
+  rm -f "$PENDING"
+  log "healthy on $NEW; last-known-good stays $OLD"
+  check_client_paths
+  log "DONE current=$(readlink -f "$RELEASE_ROOT/current")"
+  exit 0
 }
 
 cmd_prune() {
@@ -272,24 +413,30 @@ cmd_prune() {
       *) die "unknown prune argument: $1" ;;
     esac
   done
-  [[ "$keep" =~ ^[1-9][0-9]*$ ]] || die "--keep must be at least 1 so a rollback target survives"
+  [[ "$keep" =~ ^[1-9][0-9]*$ ]] || die "--keep must be at least 1"
+  take_lock
+  refuse_if_pending
   local root current
   root="$(readlink -f "$RELEASE_ROOT")"
   current="$(readlink -f "$root/current" || true)"
   [ -n "$current" ] && [ -d "$current" ] || die "current does not resolve to a release; refusing to prune"
+  local -a protected=("$(basename "$current")")
+  if [ -f "$LAST_GOOD" ]; then protected+=("$(basename "$(head -1 "$LAST_GOOD")")"); fi
 
   local name kept=0
-  # Newest first by the timestamp suffix; the live release never counts and is never removed.
+  # Newest first by mtime; protected releases are always kept and don't count toward N.
   while read -r name; do
-    [ "$root/$name" != "$current" ] || continue
-    if [ "$kept" -lt "$keep" ]; then
+    [[ "$name" =~ $RELEASE_NAME_RE ]] || continue
+    if [[ " ${protected[*]} " == *" $name "* ]]; then
+      echo "keep $name (protected)"
+    elif [ "$kept" -lt "$keep" ]; then
       kept=$((kept + 1))
       echo "keep $name"
     else
       echo "remove $name"
       rm -rf "${root:?}/$name"
     fi
-  done < <(release_names_newest_first "$root")
+  done < <(find "$root" -mindepth 1 -maxdepth 1 -type d -printf '%T@ %f\n' | sort -rn | cut -d' ' -f2)
   echo "current $(basename "$current")"
 }
 

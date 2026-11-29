@@ -9,6 +9,7 @@ import { afterEach, describe, expect, it } from "vite-plus/test";
 const SCRIPT = NodePath.join(import.meta.dirname, "devbox-release.sh");
 const OLD = "aaaaaaaaaaaa-20261101000000";
 const NEW = "bbbbbbbbbbbb-20261102000000";
+const UNIT = "t3code-project-hub.service";
 
 const cleanups: Array<() => void> = [];
 afterEach(() => {
@@ -20,11 +21,22 @@ function writeExecutable(file: string, body: string) {
   NodeFS.writeFileSync(file, `#!/usr/bin/env bash\n${body}\n`, { mode: 0o755 });
 }
 
-// A fake devbox: $HOME, the pinned Node, vp/pnpm, and systemctl/ss/curl/sqlite3 stubs.
-function makeHost() {
+function isAlive(pid: number) {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch {
+    return false;
+  }
+}
+
+// A fake devbox: $HOME, the pinned Node, and host-command stubs driven by files in state/.
+// systemctl advances MainPID and start time on each restart; a CRASHLOOP release leaves the
+// unit failed and start-limited until reset-failed. `*_once` flags are removed when they fire.
+function makeHost(options: { homeName?: string } = {}) {
   const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "devbox-release-test-"));
   cleanups.push(() => NodeFS.rmSync(root, { recursive: true, force: true }));
-  const home = NodePath.join(root, "home");
+  const home = NodePath.join(root, options.homeName ?? "home");
   const stubs = NodePath.join(root, "stubs");
   const state = NodePath.join(root, "state");
   const releaseRoot = NodePath.join(home, ".t3/fork-releases");
@@ -34,50 +46,91 @@ function makeHost() {
   });
   NodeFS.writeFileSync(NodePath.join(home, ".t3/userdata/project-hub/project-hub.sqlite"), "db");
   NodeFS.writeFileSync(NodePath.join(state, "mainpid"), "4242");
-  NodeFS.writeFileSync(NodePath.join(state, "listenerpid"), "4242");
+  NodeFS.writeFileSync(NodePath.join(state, "startts"), "1000");
+  const cgroup = NodePath.join(state, "cgroup");
+  NodeFS.writeFileSync(
+    cgroup,
+    "0::/user.slice/user-1000.slice/user@1000.service/app.slice/hub-upgrade-1764400000.service\n",
+  );
 
   const calls = NodePath.join(state, "calls");
+  const s = (name: string) => JSON.stringify(NodePath.join(state, name));
+  const current = `"$(readlink -f ${JSON.stringify(NodePath.join(releaseRoot, "current"))})"`;
   writeExecutable(
     NodePath.join(home, ".local/share/vite-plus/js_runtime/node/26.13.1/bin/node"),
     `[ "$1" = -e ] && exec "${process.execPath}" "$@"
 case " $* " in
-  *" serve "*) exec sleep 30 ;;
+  *" serve "*)
+    echo $$ > ${s("smokepid")}
+    [ -e ${s("smoke_ignores_term")} ] && trap '' TERM
+    exec sleep 30 ;;
   *" connect status "*) echo '{"desired":true,"reachability":{"status":"reachable"}}' ;;
 esac`,
   );
   writeExecutable(
     NodePath.join(home, ".local/share/vite-plus/bin/vp"),
-    `echo "vp $*" >> "${calls}"`,
+    `echo "vp $*" >> ${JSON.stringify(calls)}`,
   );
   writeExecutable(
     NodePath.join(home, ".local/share/vite-plus/bin/pnpm"),
-    `echo "pnpm $*" >> "${calls}"
+    `echo "pnpm $*" >> ${JSON.stringify(calls)}
 out="\${@: -1}"
 mkdir -p "$out/dist/client" "$out/node_modules"
 touch "$out/dist/bin.mjs" "$out/dist/client/index.html"`,
   );
   writeExecutable(
     NodePath.join(stubs, "systemctl"),
-    `echo "systemctl $*" >> "${calls}"
+    `echo "systemctl $*" >> ${JSON.stringify(calls)}
+once() { [ -e ${JSON.stringify(state)}/"$1" ] && rm ${JSON.stringify(state)}/"$1"; }
 case "$*" in
-  *ActiveState*) echo active ;;
-  *MainPID*) cat "${state}/mainpid" ;;
+  *reset-failed*) rm -f ${s("limited")} ;;
+  *restart*)
+    once restart_fail_once && exit 1
+    [ -e ${s("limited")} ] && exit 1
+    once restart_noop_once && exit 0
+    echo $(( $(cat ${s("mainpid")}) + 1 )) > ${s("mainpid")}
+    echo $(( $(cat ${s("startts")}) + 1 )) > ${s("startts")}
+    [ -e ${current}/CRASHLOOP ] && touch ${s("limited")}
+    exit 0 ;;
+  *ActiveState*) [ -e ${s("limited")} ] && echo failed || echo active ;;
+  *MainPID*) [ -e ${s("limited")} ] && echo 0 || cat ${s("mainpid")} ;;
+  *ExecMainStartTimestampMonotonic*) cat ${s("startts")} ;;
+  *Result*) [ -e ${s("limited")} ] && echo start-limit-hit || echo success ;;
 esac`,
   );
   writeExecutable(
     NodePath.join(stubs, "ss"),
-    `case "$*" in *":3773"*) echo "LISTEN 0 511 0.0.0.0:3773 0.0.0.0:* users:((\\"node\\",pid=$(cat "${state}/listenerpid"),fd=23))" ;; esac`,
+    `line() { echo "LISTEN 0 511 127.0.0.1:$1 0.0.0.0:* users:((\\"node\\",pid=$2,fd=23))"; }
+case "$*" in
+  *":3773"*)
+    if [ -e ${s("listenerpid")} ]; then line 3773 "$(cat ${s("listenerpid")})"
+    elif [ ! -e ${s("limited")} ]; then line 3773 "$(cat ${s("mainpid")})"; fi ;;
+  *":3799"*)
+    [ -e ${s("smokepid")} ] || exit 0
+    if [ -e ${s("smokeowner")} ]; then line 3799 "$(cat ${s("smokeowner")})"
+    else line 3799 "$(cat ${s("smokepid")})"; fi ;;
+esac`,
   );
   writeExecutable(
     NodePath.join(stubs, "curl"),
     `url="\${@: -1}"
 case "$url" in
-  *127.0.0.1:3773*) [ ! -e "$(readlink -f "${releaseRoot}/current")/UNHEALTHY" ] ;;
+  *127.0.0.1:3773*)
+    [ -e ${s("term_on_health_once")} ] && rm ${s("term_on_health_once")} && kill -TERM $PPID
+    [ ! -e ${current}/UNHEALTHY ] ;;
+  *127.0.0.1:3799*) [ -e ${s("term_on_smoke")} ] && kill -TERM $PPID; exit 0 ;;
 esac`,
   );
+  // Writes to the relative destination in the cwd, like sqlite3's .backup does.
   writeExecutable(
     NodePath.join(stubs, "sqlite3"),
-    `dst="\${3#.backup \\'}"; cp "$2" "\${dst%\\'}"`,
+    `[ "$1" = -readonly ] && [ "\${3%% *}" = .backup ] || exit 2
+cp "$2" "\${3#.backup }"`,
+  );
+  writeExecutable(
+    NodePath.join(stubs, "ln"),
+    `[ -e "\${@: -2:1}/FAIL_LINK" ] && exit 1
+exec /bin/ln "$@"`,
   );
 
   const env = {
@@ -87,7 +140,7 @@ esac`,
     HUB_HEALTH_TRIES: "3",
     HUB_HEALTH_INTERVAL: "0",
     HUB_TAILSCALE_URL: "https://devbox.ts.test/",
-    INVOCATION_ID: "test",
+    HUB_CGROUP_FILE: cgroup,
     GIT_AUTHOR_NAME: "t",
     GIT_AUTHOR_EMAIL: "t@example.test",
     GIT_COMMITTER_NAME: "t",
@@ -102,13 +155,18 @@ esac`,
     return { code: result.status, stdout: result.stdout, stderr: result.stderr };
   };
 
-  const makeRelease = (name: string, options: { unhealthy?: boolean } = {}) => {
+  const makeRelease = (
+    name: string,
+    options: { unhealthy?: boolean; crashloop?: boolean; failLink?: boolean } = {},
+  ) => {
     const dir = NodePath.join(releaseRoot, name);
     NodeFS.mkdirSync(NodePath.join(dir, "dist/client"), { recursive: true });
     NodeFS.mkdirSync(NodePath.join(dir, "node_modules"), { recursive: true });
     NodeFS.writeFileSync(NodePath.join(dir, "dist/bin.mjs"), "");
     NodeFS.writeFileSync(NodePath.join(dir, "dist/client/index.html"), "");
     if (options.unhealthy) NodeFS.writeFileSync(NodePath.join(dir, "UNHEALTHY"), "");
+    if (options.crashloop) NodeFS.writeFileSync(NodePath.join(dir, "CRASHLOOP"), "");
+    if (options.failLink) NodeFS.writeFileSync(NodePath.join(dir, "FAIL_LINK"), "");
     return dir;
   };
 
@@ -128,19 +186,25 @@ esac`,
     root,
     home,
     state,
+    stubs,
     releaseRoot,
+    env,
     run,
     makeRelease,
     setCurrent,
     git,
+    flag: (name: string, value = "") => NodeFS.writeFileSync(NodePath.join(state, name), value),
+    exists: (relPath: string) => NodeFS.existsSync(NodePath.join(releaseRoot, relPath)),
     current: () => NodeFS.realpathSync(NodePath.join(releaseRoot, "current")),
     calls: () => (NodeFS.existsSync(calls) ? NodeFS.readFileSync(calls, "utf8") : ""),
     status: () => NodeFS.readFileSync(NodePath.join(releaseRoot, "last-upgrade.status"), "utf8"),
   };
 }
 
+type Host = ReturnType<typeof makeHost>;
+
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release.sh stage", () => {
-  function makeCheckouts(host: ReturnType<typeof makeHost>) {
+  function makeCheckouts(host: Host) {
     const main = NodePath.join(host.root, "t3code");
     NodeFS.mkdirSync(main);
     host.git(main, "init", "-q", "-b", "main");
@@ -155,6 +219,16 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     return { main, release };
   }
 
+  // The smoke child starts asynchronously, so give its listener time to appear.
+  const SMOKE_ENV = { HUB_HEALTH_TRIES: "200", HUB_HEALTH_INTERVAL: "0.05" };
+
+  const leftovers = (host: Host) => ({
+    smokeHomes: NodeFS.readdirSync(host.root).filter((name) => name.startsWith("hub-smoke.")),
+    stageDirs: NodeFS.existsSync(host.releaseRoot)
+      ? NodeFS.readdirSync(host.releaseRoot).filter((name) => name.startsWith(".stage-"))
+      : [],
+  });
+
   it("refuses to build in the main checkout", () => {
     const host = makeHost();
     const { main } = makeCheckouts(host);
@@ -167,7 +241,7 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
   it("builds in the linked worktree, smoke-tests, and moves the release into place", () => {
     const host = makeHost();
     const { release } = makeCheckouts(host);
-    const result = host.run(["stage", "--checkout", release]);
+    const result = host.run(["stage", "--checkout", release], SMOKE_ENV);
     expect(result.code, result.stderr).toBe(0);
     const releases = NodeFS.readdirSync(host.releaseRoot);
     expect(releases).toHaveLength(1);
@@ -180,11 +254,42 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     );
     expect(host.calls()).toContain("vp run --filter t3 build");
     expect(result.stdout).toContain("smoke test ok");
-    expect(result.stdout).toContain(`systemd-run --user --collect --unit=hub-upgrade-`);
+    expect(result.stdout).toMatch(/systemd-run --user --collect --unit=hub-upgrade-\d+ /);
     expect(result.stdout).toContain(
       `--on-active=30s /bin/bash ${dir}/devbox-release.sh upgrade --detached ${dir}`,
     );
     expect(host.calls()).not.toContain("systemctl");
+    const smokePid = Number(NodeFS.readFileSync(NodePath.join(host.state, "smokepid"), "utf8"));
+    expect(isAlive(smokePid)).toBe(false);
+    expect(leftovers(host)).toEqual({ smokeHomes: [], stageDirs: [] });
+  });
+
+  it("rejects HTTP from a listener that is not the smoke child, and cleans up", () => {
+    const host = makeHost();
+    const { release } = makeCheckouts(host);
+    host.flag("smokeowner", "999999");
+    const result = host.run(["stage", "--checkout", release], SMOKE_ENV);
+    expect(result.code).toBe(1);
+    expect(result.stderr).toMatch(/smoke port 3799 is held by pid 999999, not the smoke server/);
+    const smokePid = Number(NodeFS.readFileSync(NodePath.join(host.state, "smokepid"), "utf8"));
+    expect(isAlive(smokePid)).toBe(false);
+    expect(leftovers(host)).toEqual({ smokeHomes: [], stageDirs: [] });
+  });
+
+  it("on TERM, kills its smoke child (escalating to KILL) and removes its temp dirs", () => {
+    const host = makeHost();
+    const { release } = makeCheckouts(host);
+    host.flag("term_on_smoke");
+    host.flag("smoke_ignores_term");
+    const result = host.run(["stage", "--checkout", release], {
+      ...SMOKE_ENV,
+      HUB_KILL_AFTER: "1",
+    });
+    expect(result.code).toBe(143);
+    const smokePid = Number(NodeFS.readFileSync(NodePath.join(host.state, "smokepid"), "utf8"));
+    expect(isAlive(smokePid)).toBe(false);
+    expect(leftovers(host)).toEqual({ smokeHomes: [], stageDirs: [] });
+    expect(NodeFS.readdirSync(host.releaseRoot)).toEqual([]);
   });
 });
 
@@ -205,14 +310,54 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       expect(host.calls()).toBe("");
     });
 
-    it("refuses --detached outside a systemd unit", () => {
+    it("prints a command that survives spaces and quotes in paths, and backs up there", () => {
+      const host = makeHost({ homeName: "it's my home" });
+      const old = host.makeRelease(OLD);
+      const next = host.makeRelease(NEW);
+      host.setCurrent(old);
+      const printed = host.run(["upgrade", NEW]);
+      expect(printed.code, printed.stderr).toBe(0);
+      const line = printed.stdout.split("\n").find((l) => l.trimStart().startsWith("systemd-run"));
+      writeExecutable(NodePath.join(host.stubs, "systemd-run"), `printf '%s\\n' "$@"`);
+      const parsed = NodeChildProcess.spawnSync("bash", ["-c", line!], {
+        env: host.env,
+        encoding: "utf8",
+      });
+      expect(parsed.stdout.trimEnd().split("\n").slice(-4)).toEqual([
+        SCRIPT,
+        "upgrade",
+        "--detached",
+        next,
+      ]);
+
+      const result = host.run(["upgrade", "--detached", NEW]);
+      expect(result.code, result.stderr).toBe(0);
+      const [backup] = NodeFS.readdirSync(NodePath.join(host.releaseRoot, "backups"));
+      expect(
+        NodeFS.readFileSync(
+          NodePath.join(host.releaseRoot, "backups", backup!, "project-hub.sqlite"),
+          "utf8",
+        ),
+      ).toBe("db");
+    });
+
+    it("refuses --detached outside a hub-upgrade-* unit, even with an inherited INVOCATION_ID", () => {
       const host = makeHost();
       host.setCurrent(host.makeRelease(OLD));
       host.makeRelease(NEW);
-      const result = host.run(["upgrade", "--detached", NEW], { INVOCATION_ID: undefined });
-      expect(result.code).toBe(1);
-      expect(result.stderr).toContain("must run under systemd-run");
+      const cgroups = {
+        "agent shell":
+          "0::/user.slice/user-1000.slice/user@1000.service/app.slice/app-t3code.slice/t3code-claude-1.scope",
+        "server unit": `0::/user.slice/user-1000.slice/user@1000.service/app.slice/${UNIT}`,
+      };
+      for (const [label, cgroup] of Object.entries(cgroups)) {
+        host.flag("cgroup", `${cgroup}\n`);
+        const result = host.run(["upgrade", "--detached", NEW], { INVOCATION_ID: "inherited" });
+        expect(result.code, label).toBe(1);
+        expect(result.stderr, label).toContain("must run in a systemd-run --unit=hub-upgrade-*");
+      }
       expect(host.calls()).toBe("");
+      expect(host.exists("pending-upgrade")).toBe(false);
     });
 
     it("refuses when the rollback target is missing", () => {
@@ -230,78 +375,213 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")(
       expect(host.calls()).toBe("");
     });
 
-    it("backs up, flips current, and checks both client paths", () => {
+    it("backs up, records last-known-good, flips current, and checks both client paths", () => {
       const host = makeHost();
-      host.setCurrent(host.makeRelease(OLD));
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
       const next = host.makeRelease(NEW);
       const result = host.run(["upgrade", "--detached", NEW]);
-      expect(result.code).toBe(0);
+      expect(result.code, result.stderr).toBe(0);
       expect(host.current()).toBe(next);
-      expect(host.calls().match(/restart/g)).toHaveLength(1);
+      expect(host.calls().match(/ restart /g)).toHaveLength(1);
+      expect(host.calls()).toMatch(/reset-failed .*\n.*restart/);
       const [backup] = NodeFS.readdirSync(NodePath.join(host.releaseRoot, "backups"));
       const backupDir = NodePath.join(host.releaseRoot, "backups", backup!);
       expect(NodeFS.readFileSync(NodePath.join(backupDir, "project-hub.sqlite"), "utf8")).toBe(
         "db",
       );
       expect(NodeFS.existsSync(NodePath.join(backupDir, "projects/p1"))).toBe(true);
+      expect(NodeFS.readFileSync(NodePath.join(host.releaseRoot, "last-known-good"), "utf8")).toBe(
+        `${old}\n`,
+      );
+      expect(host.exists("pending-upgrade")).toBe(false);
       const status = host.status();
-      expect(status).toContain("healthy MainPID=4242");
+      expect(status).toContain("healthy MainPID=4243");
       expect(status).toContain("tailscale serve ok https://devbox.ts.test/");
       expect(status).toContain("t3 connect ok");
       expect(status).toContain(`DONE current=${next}`);
     });
 
-    it("rolls back when the new release is unhealthy", () => {
-      const host = makeHost();
-      const old = host.makeRelease(OLD);
-      host.setCurrent(old);
-      host.makeRelease(NEW, { unhealthy: true });
-      const result = host.run(["upgrade", "--detached", NEW]);
-      expect(result.code).toBe(1);
-      expect(host.current()).toBe(old);
-      expect(host.calls().match(/restart/g)).toHaveLength(2);
-      expect(host.status()).toContain("rolling back");
-      expect(host.status()).toContain("ROLLED BACK ok");
-    });
-
-    it("reports a foreign listener on the port and never kills it", () => {
+    it("rolls back when the restart fails while the old process stays healthy", () => {
       const host = makeHost();
       const old = host.makeRelease(OLD);
       host.setCurrent(old);
       host.makeRelease(NEW);
+      host.flag("restart_fail_once");
+      const result = host.run(["upgrade", "--detached", NEW]);
+      expect(result.code).toBe(1);
+      expect(host.current()).toBe(old);
+      const status = host.status();
+      expect(status).toContain(`restart of ${UNIT} failed`);
+      expect(status).not.toContain("DONE");
+      expect(status).toContain("ROLLED BACK ok");
+      expect(host.exists("pending-upgrade")).toBe(false);
+    });
+
+    it("rolls back when the restart succeeds but the old invocation is still the one serving", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW);
+      host.flag("restart_noop_once");
+      const result = host.run(["upgrade", "--detached", NEW]);
+      expect(result.code).toBe(1);
+      expect(host.current()).toBe(old);
+      expect(host.status()).not.toContain("DONE");
+      expect(host.status()).toContain("ROLLED BACK ok");
+    });
+
+    it("rolls back when the new release is unhealthy, even if the status log is unwritable", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW, { unhealthy: true });
+      NodeFS.mkdirSync(NodePath.join(host.releaseRoot, "last-upgrade.status"));
+      const result = host.run(["upgrade", "--detached", NEW]);
+      expect(result.code).toBe(1);
+      expect(host.current()).toBe(old);
+      expect(host.calls().match(/ restart /g)).toHaveLength(2);
+      expect(result.stdout).toContain("rolling back");
+      expect(result.stdout).toContain("ROLLED BACK ok");
+    });
+
+    it("clears a crash-looping release's start limit so the rollback can start", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW, { crashloop: true });
+      const result = host.run(["upgrade", "--detached", NEW], { HUB_HEALTH_TRIES: "60" });
+      expect(result.code).toBe(1);
+      expect(host.current()).toBe(old);
+      const status = host.status();
+      expect(status).toContain("unit failed (Result=start-limit-hit) after 1 checks");
+      expect(status).toContain("ROLLED BACK ok");
+      const systemctl = host
+        .calls()
+        .split("\n")
+        .filter((line) => / (reset-failed|restart) /.test(line));
+      expect(systemctl).toEqual([
+        `systemctl --user reset-failed ${UNIT}`,
+        `systemctl --user restart ${UNIT}`,
+        `systemctl --user reset-failed ${UNIT}`,
+        `systemctl --user restart ${UNIT}`,
+      ]);
+    });
+
+    it("rolls back when it is terminated after the flip", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW);
+      host.flag("term_on_health_once");
+      const result = host.run(["upgrade", "--detached", NEW]);
+      expect(result.code).toBe(1);
+      expect(host.current()).toBe(old);
+      expect(host.status()).toContain("FAIL interrupted; rolling back");
+      expect(host.status()).toContain("ROLLED BACK ok");
+      expect(host.status()).not.toContain("DONE");
+      expect(host.exists("pending-upgrade")).toBe(false);
+    });
+
+    it("rolls back when a command fails after the pending marker is written", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW, { failLink: true });
+      const result = host.run(["upgrade", "--detached", NEW]);
+      expect(result.code).toBe(1);
+      expect(host.current()).toBe(old);
+      expect(host.status()).toMatch(/FAIL error at line \d+; rolling back/);
+      expect(host.status()).toContain("ROLLED BACK ok (before any restart)");
+      expect(host.calls()).not.toContain("restart");
+    });
+
+    it("keeps the pending marker when rollback is unhealthy, then refuses with recovery steps", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD, { unhealthy: true });
+      host.setCurrent(old);
+      const next = host.makeRelease(NEW, { unhealthy: true });
+      expect(host.run(["upgrade", "--detached", NEW]).code).toBe(1);
+      expect(host.status()).toContain("ROLLBACK UNHEALTHY");
+      expect(host.exists("pending-upgrade")).toBe(true);
+
+      const pending = `phase=rollback, old=${old}, new=${next}`;
+      for (const args of [["upgrade", "--detached", NEW], ["upgrade", NEW], ["prune"]]) {
+        const result = host.run(args);
+        expect(result.code, args.join(" ")).toBe(1);
+        expect(result.stderr).toContain(pending);
+        expect(result.stderr).toContain(
+          `ln -sfn ${old} ${NodePath.join(host.releaseRoot, "current")}`,
+        );
+        expect(result.stderr).toContain(`systemctl --user reset-failed ${UNIT}`);
+        expect(result.stderr).toContain(`rm ${NodePath.join(host.releaseRoot, "pending-upgrade")}`);
+      }
+      expect(host.exists(NEW)).toBe(true);
+    });
+
+    it("reports a foreign listener even while the unit is failed, and never kills it", () => {
+      const host = makeHost();
+      const old = host.makeRelease(OLD);
+      host.setCurrent(old);
+      host.makeRelease(NEW, { crashloop: true });
       const foreign = NodeChildProcess.spawn("sleep", ["60"], { stdio: "ignore" });
       cleanups.push(() => foreign.kill());
-      NodeFS.writeFileSync(NodePath.join(host.state, "listenerpid"), String(foreign.pid));
+      host.flag("listenerpid", String(foreign.pid));
 
       const result = host.run(["upgrade", "--detached", NEW]);
       expect(result.code).toBe(1);
       const status = host.status();
-      expect(status).toContain(`held by pid ${foreign.pid} (sleep 60 )`);
-      expect(status).toContain("not killing it");
+      expect(status).toContain(
+        `held by pid ${foreign.pid} (sleep 60 ), not ${UNIT} MainPID 0 (unit failed); not killing it`,
+      );
       expect(status).toContain("ROLLBACK UNHEALTHY");
       expect(host.current()).toBe(old);
-      expect(() => process.kill(foreign.pid!, 0)).not.toThrow();
+      expect(isAlive(foreign.pid!)).toBe(true);
     });
   },
 );
 
 describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release.sh prune", () => {
-  it("keeps current plus the N newest other releases", () => {
+  // Timestamps in the names disagree with mtimes on purpose: pruning goes by mtime.
+  const names = [
+    "111111111111-20261104000000",
+    "222222222222-20261103000000",
+    "333333333333-20261102000000",
+    "444444444444-20261101000000",
+    "555555555555-20261105000000",
+  ];
+  function makeReleases(host: Host) {
+    names.forEach((name, index) => {
+      const dir = host.makeRelease(name);
+      const seconds = 1_793_000_000 + index * 86_400;
+      NodeFS.utimesSync(dir, seconds, seconds);
+    });
+  }
+
+  it("keeps current, last-known-good, and the N newest others by mtime", () => {
     const host = makeHost();
-    const names = [
-      "111111111111-20261101000000",
-      "222222222222-20261102000000",
-      "333333333333-20261103000000",
-      "000000000000-20261104000000",
-    ];
-    for (const name of names) host.makeRelease(name);
-    host.setCurrent(NodePath.join(host.releaseRoot, names[0]!));
+    makeReleases(host);
+    // An upgrade from an old release while two newer ones were staged.
+    host.setCurrent(NodePath.join(host.releaseRoot, names[1]!));
+    NodeFS.writeFileSync(
+      NodePath.join(host.releaseRoot, "last-known-good"),
+      `${NodePath.join(host.releaseRoot, names[0]!)}\n`,
+    );
     NodeFS.mkdirSync(NodePath.join(host.releaseRoot, ".stage-x"));
 
     const result = host.run(["prune"]);
-    expect(result.code).toBe(0);
+    expect(result.code, result.stderr).toBe(0);
     expect(NodeFS.readdirSync(host.releaseRoot).toSorted()).toEqual(
-      [".stage-x", names[0], names[2], names[3], "current"].toSorted(),
+      [
+        ".lock",
+        ".stage-x",
+        "current",
+        "last-known-good",
+        names[0],
+        names[1],
+        names[3],
+        names[4],
+      ].toSorted(),
     );
   });
 
@@ -312,6 +592,29 @@ describe.skipIf(HostProcess.Platform.defaultValue() !== "linux")("devbox-release
     expect(host.run(["prune"]).stderr).toContain("refusing to prune");
     host.setCurrent(NodePath.join(host.releaseRoot, OLD));
     expect(host.run(["prune", "--keep", "0"]).code).toBe(1);
-    expect(NodeFS.existsSync(NodePath.join(host.releaseRoot, OLD))).toBe(true);
+    expect(host.exists(OLD)).toBe(true);
+  });
+
+  it("refuses while another upgrade or prune holds the lock", async () => {
+    const host = makeHost();
+    makeReleases(host);
+    host.setCurrent(NodePath.join(host.releaseRoot, names[4]!));
+    const holder = NodeChildProcess.spawn(
+      "flock",
+      [NodePath.join(host.releaseRoot, ".lock"), "bash", "-c", "echo locked; exec sleep 30"],
+      { stdio: ["ignore", "pipe", "ignore"] },
+    );
+    cleanups.push(() => holder.kill());
+    await new Promise((resolve) => holder.stdout.once("data", resolve));
+
+    for (const args of [
+      ["prune", "--keep", "1"],
+      ["upgrade", names[0]!],
+    ]) {
+      const result = host.run(args);
+      expect(result.code, args.join(" ")).toBe(1);
+      expect(result.stderr).toContain("another upgrade or prune holds");
+    }
+    for (const name of names) expect(host.exists(name)).toBe(true);
   });
 });
