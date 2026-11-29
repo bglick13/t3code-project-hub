@@ -10,7 +10,7 @@ import {
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../../test/render";
+import { act, render } from "../../../test/render";
 import "../../index.css";
 
 const ENV_ID = EnvironmentId.make("env-artifacts");
@@ -71,6 +71,32 @@ function makeArtifactContent(version: 1 | 2): ProjectArtifactContent {
       createdAt: now,
     },
     content,
+  };
+}
+
+const RUNBOOK_ARTIFACT_ID = "art-runbook-2";
+const RUNBOOK_MARKDOWN = "# Deploy Runbook\n\nDrain workers before restarting the server.";
+
+function makeRunbookContent(): ProjectArtifactContent {
+  const base = makeArtifactContent(1);
+  return {
+    artifact: {
+      ...base.artifact,
+      id: RUNBOOK_ARTIFACT_ID,
+      slug: "deploy-runbook",
+      title: "Deploy Runbook",
+      summary: "Release steps",
+      pinned: false,
+      currentVersion: 1,
+    },
+    version: {
+      ...base.version,
+      id: "ver-runbook-1",
+      artifactId: RUNBOOK_ARTIFACT_ID,
+      sha256: "sha-runbook-1",
+      byteSize: RUNBOOK_MARKDOWN.length,
+    },
+    content: RUNBOOK_MARKDOWN,
   };
 }
 
@@ -204,6 +230,7 @@ let mockThreads: Array<ProjectArtifactCommentThread> = makeInitialThreads();
 const mockCreateComment = vi.fn();
 const mockReplyComment = vi.fn();
 const mockResolveComment = vi.fn();
+let createCommentGate: Promise<void> | null = null;
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
@@ -217,6 +244,15 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
     ) => {
       const label = command?.label ?? "";
       const input = payload?.input ?? {};
+      if (label.endsWith("artifact-read") && input.artifactIdOrSlug === RUNBOOK_ARTIFACT_ID) {
+        return { _tag: "Success", value: makeRunbookContent() };
+      }
+      if (label.endsWith("artifact-history") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
+        return { _tag: "Success", value: { versions: [makeRunbookContent().version] } };
+      }
+      if (label.endsWith("artifact-list-comments") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
+        return { _tag: "Success", value: { comments: [] } };
+      }
       if (label.endsWith("artifact-read")) {
         const version = input.version === 1 ? 1 : 2;
         return { _tag: "Success", value: makeArtifactContent(version) };
@@ -244,6 +280,7 @@ vi.mock(import("../../state/use-atom-command"), () => ({
       const input = payload.input;
       if (label.endsWith("artifact-create-comment")) {
         mockCreateComment(input);
+        if (createCommentGate !== null) await createCommentGate;
         const created: ProjectArtifactCommentThread = {
           anchor: {
             id: "anchor-new-4",
@@ -414,7 +451,7 @@ vi.mock(import("../../remoteOpen"), () => ({
 
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 
-function makeSnapshot(): ProjectHubSnapshot {
+function makeSnapshot(options?: { readonly includeRunbook?: boolean }): ProjectHubSnapshot {
   return {
     projectId: PROJECT_ID,
     config: {
@@ -450,7 +487,9 @@ function makeSnapshot(): ProjectHubSnapshot {
     tasks: [],
     recentPosts: [],
     memoryFiles: [],
-    artifacts: [makeArtifactContent(2).artifact],
+    artifacts: options?.includeRunbook
+      ? [makeArtifactContent(2).artifact, makeRunbookContent().artifact]
+      : [makeArtifactContent(2).artifact],
     timers: [],
     outbox: [],
     recentInbox: [],
@@ -529,8 +568,18 @@ it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen,
   )!;
   expect(overlayEl.getAttribute("role")).toBe("button");
   expect(overlayEl.getAttribute("tabindex")).toBe("0");
-  expect(overlayEl.getBoundingClientRect().width).toBeGreaterThan(0);
-  overlayEl.click();
+  const overlayRect = overlayEl.getBoundingClientRect();
+  expect(overlayRect.width).toBeGreaterThan(0);
+  const overlayPoint = {
+    x: overlayRect.left + overlayRect.width / 2,
+    y: overlayRect.top + overlayRect.height / 2,
+  };
+  // Overlays are visual only; the click lands on the highlighted Markdown text beneath.
+  const textUnderOverlay = document.elementFromPoint(overlayPoint.x, overlayPoint.y);
+  expect(textUnderOverlay).toBe(walParagraph);
+  textUnderOverlay!.dispatchEvent(
+    new MouseEvent("click", { bubbles: true, clientX: overlayPoint.x, clientY: overlayPoint.y }),
+  );
 
   expect(walParagraph!.firstChild).toBe(initialWalTextNode);
   expect(document.querySelectorAll("mark[data-artifact-comment-highlight]").length).toBe(0);
@@ -652,4 +701,71 @@ it("R1-3: clears an open v1 draft when switching from v1 to v2 so it cannot be s
     .toBeVisible();
   await expect.element(screen.getByLabelText("Inline comment text")).not.toBeInTheDocument();
   expect(mockCreateComment).not.toHaveBeenCalled();
+});
+
+it("R1-3: drops a delayed create response for artifact A after switching to artifact B, then merges it once on return", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  mockCreateComment.mockClear();
+  let releaseCreate!: () => void;
+  createCommentGate = new Promise<void>((resolve) => {
+    releaseCreate = resolve;
+  });
+
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByText("Event-driven push notifications replace polling."))
+      .toBeVisible();
+    const paragraph = Array.from(document.querySelectorAll("p")).find((el) =>
+      el.textContent?.includes("Event-driven push notifications replace polling."),
+    )!;
+    const textNode = paragraph.firstChild as Text;
+    const phraseStart = (textNode.nodeValue ?? "").indexOf("push notifications");
+    const range = document.createRange();
+    range.setStart(textNode, phraseStart);
+    range.setEnd(textNode, phraseStart + "push notifications".length);
+    window.getSelection()?.removeAllRanges();
+    window.getSelection()?.addRange(range);
+    paragraph.dispatchEvent(new MouseEvent("mouseup", { bubbles: true }));
+
+    await userEvent.click(screen.getByRole("button", { name: /Add inline comment on selection/i }));
+    await userEvent.type(screen.getByLabelText("Inline comment text"), "Late comment for A");
+    await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));
+    expect(mockCreateComment).toHaveBeenCalledTimes(1);
+
+    // Switch to artifact B while A's create is still in flight.
+    await userEvent.click(screen.getByRole("button", { name: /Deploy Runbook/i }));
+    await expect
+      .element(screen.getByText("Drain workers before restarting the server."))
+      .toBeVisible();
+
+    await act(async () => {
+      releaseCreate();
+      await createCommentGate;
+    });
+
+    expect(document.body.textContent).not.toContain("Late comment for A");
+    expect(document.querySelector('[data-artifact-comment-id="anchor-new-4"]')).toBeNull();
+
+    // Returning to A shows the server-created comment exactly once.
+    await userEvent.click(screen.getByRole("button", { name: /Architecture Spec/i }));
+    await expect.element(screen.getByText("Late comment for A")).toBeVisible();
+    expect(document.querySelectorAll('[data-artifact-comment-card="anchor-new-4"]')).toHaveLength(
+      1,
+    );
+  } finally {
+    createCommentGate = null;
+  }
 });

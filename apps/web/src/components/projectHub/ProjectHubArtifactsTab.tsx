@@ -52,6 +52,23 @@ interface PendingArtifactCommentDraft {
   readonly selector: ArtifactCommentAnchorSelector;
 }
 
+interface ArtifactCommentsState {
+  readonly artifactId: string | null;
+  readonly threads: ReadonlyArray<ProjectArtifactCommentThread>;
+  readonly activeAnchorId: string | null;
+}
+
+const NO_COMMENT_THREADS: ReadonlyArray<ProjectArtifactCommentThread> = [];
+
+function upsertArtifactCommentThread(
+  threads: ReadonlyArray<ProjectArtifactCommentThread>,
+  thread: ProjectArtifactCommentThread,
+): ReadonlyArray<ProjectArtifactCommentThread> {
+  const index = threads.findIndex((existing) => existing.anchor.id === thread.anchor.id);
+  if (index === -1) return [...threads, thread];
+  return threads.map((existing, i) => (i === index ? thread : existing));
+}
+
 const ARTIFACT_KINDS: ReadonlyArray<{
   readonly value: ProjectArtifactKind;
   readonly label: string;
@@ -112,14 +129,16 @@ export function ProjectHubArtifactsTab({
   const [pubContent, setPubContent] = useState("");
   const [publishing, setPublishing] = useState(false);
 
-  const [commentThreads, setCommentThreads] = useState<ReadonlyArray<ProjectArtifactCommentThread>>(
-    [],
-  );
+  // Keyed by the selection that loaded them so late responses for another artifact are dropped.
+  const [comments, setComments] = useState<ArtifactCommentsState>(() => ({
+    artifactId: null,
+    threads: NO_COMMENT_THREADS,
+    activeAnchorId: null,
+  }));
   const [loadingComments, setLoadingComments] = useState(false);
   const [showResolvedComments, setShowResolvedComments] = useState(false);
   const [showCommentsPane, setShowCommentsPane] = useState(true);
   const [narrowPaneView, setNarrowPaneView] = useState<"document" | "comments">("document");
-  const [activeCommentId, setActiveCommentId] = useState<string | null>(null);
   const [scrollTarget, setScrollTarget] = useState<{
     readonly threadId: string;
     readonly nonce: number;
@@ -178,6 +197,28 @@ export function ProjectHubArtifactsTab({
       ? null
       : (activeArtifacts.find((a) => a.id === selectedArtifactId) ?? null);
   const selectedIsMarkdown = (selectedMeta?.kind ?? loaded?.artifact.kind) === "markdown";
+  const commentsForSelection = comments.artifactId === selectedArtifactId ? comments : null;
+  const commentThreads = commentsForSelection?.threads ?? NO_COMMENT_THREADS;
+  const activeCommentId = commentsForSelection?.activeAnchorId ?? null;
+  const setActiveCommentId = (anchorId: string | null) => {
+    setComments((prev) =>
+      prev.activeAnchorId === anchorId ? prev : { ...prev, activeAnchorId: anchorId },
+    );
+  };
+  const mergeCommentThread = (
+    scopeArtifactId: string | null,
+    thread: ProjectArtifactCommentThread,
+    options?: { readonly activate?: boolean },
+  ) => {
+    setComments((prev) => {
+      if (scopeArtifactId === null || prev.artifactId !== scopeArtifactId) return prev;
+      return {
+        ...prev,
+        threads: upsertArtifactCommentThread(prev.threads, thread),
+        activeAnchorId: options?.activate ? thread.anchor.id : prev.activeAnchorId,
+      };
+    });
+  };
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
@@ -246,7 +287,12 @@ export function ProjectHubArtifactsTab({
       );
       if (cancelled) return;
       if (result._tag === "Success") {
-        setCommentThreads(result.value.comments);
+        const loadedThreads = result.value.comments;
+        setComments((prev) => ({
+          artifactId: selectedArtifactId,
+          threads: loadedThreads,
+          activeAnchorId: prev.artifactId === selectedArtifactId ? prev.activeAnchorId : null,
+        }));
       }
       setLoadingComments(false);
     })();
@@ -268,8 +314,7 @@ export function ProjectHubArtifactsTab({
     setSelectedArtifactId(artifactId);
     setSelectedVersion(null);
     setRawView(false);
-    setCommentThreads([]);
-    setActiveCommentId(null);
+    setComments({ artifactId, threads: NO_COMMENT_THREADS, activeAnchorId: null });
     setPendingDraft(null);
     setResolvedAnchors(new Map());
     setNarrowPaneView("document");
@@ -332,6 +377,7 @@ export function ProjectHubArtifactsTab({
       return false;
     }
     const draft = pendingDraft;
+    const scopeArtifactId = commentsForSelection?.artifactId ?? null;
     setSubmittingDraft(true);
     const result = await createArtifactComment({
       environmentId,
@@ -349,8 +395,7 @@ export function ProjectHubArtifactsTab({
     });
     setSubmittingDraft(false);
     if (result._tag === "Success") {
-      setCommentThreads((prev) => [...prev, result.value]);
-      setActiveCommentId(result.value.anchor.id);
+      mergeCommentThread(scopeArtifactId, result.value, { activate: true });
       setPendingDraft((prev) => (prev === draft ? null : prev));
       return true;
     }
@@ -363,6 +408,7 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleSubmitReply = async (anchorId: string, body: string): Promise<boolean> => {
+    const scopeArtifactId = commentsForSelection?.artifactId ?? null;
     setSubmittingReplyAnchorId(anchorId);
     const result = await replyArtifactComment({
       environmentId,
@@ -374,9 +420,7 @@ export function ProjectHubArtifactsTab({
     });
     setSubmittingReplyAnchorId(null);
     if (result._tag === "Success") {
-      setCommentThreads((prev) =>
-        prev.map((thread) => (thread.anchor.id === anchorId ? result.value : thread)),
-      );
+      mergeCommentThread(scopeArtifactId, result.value);
       return true;
     }
     toastManager.add({
@@ -388,6 +432,7 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleToggleResolve = async (anchorId: string, resolved: boolean): Promise<void> => {
+    const scopeArtifactId = commentsForSelection?.artifactId ?? null;
     setResolvingAnchorId(anchorId);
     const result = await resolveArtifactComment({
       environmentId,
@@ -399,9 +444,7 @@ export function ProjectHubArtifactsTab({
     });
     setResolvingAnchorId(null);
     if (result._tag === "Success") {
-      setCommentThreads((prev) =>
-        prev.map((thread) => (thread.anchor.id === anchorId ? result.value : thread)),
-      );
+      mergeCommentThread(scopeArtifactId, result.value);
     } else {
       toastManager.add({
         type: "error",

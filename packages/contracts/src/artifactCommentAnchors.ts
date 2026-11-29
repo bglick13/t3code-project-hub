@@ -27,171 +27,6 @@ const ARTIFACT_COMMENT_DEFAULT_CONTEXT_CHARS = 64;
 const MAX_CANDIDATE_OCCURRENCES = 500;
 const MIN_REPEATED_CONTEXT_SCORE = 0.2;
 const MIN_REPEATED_CONTEXT_MARGIN = 0.05;
-const MIN_EXACT_COMPOSITE_DUPLICATE_CONTEXT_CHARS = 16;
-
-const NAMED_HTML_ENTITY_CODEPOINTS: Readonly<Record<string, number>> = {
-  amp: 0x0026,
-  lt: 0x003c,
-  gt: 0x003e,
-  quot: 0x0022,
-  apos: 0x0027,
-  nbsp: 0x00a0,
-  mdash: 0x2014,
-  ndash: 0x2013,
-  hellip: 0x2026,
-  copy: 0x00a9,
-  reg: 0x00ae,
-  trade: 0x2122,
-  lsquo: 0x2018,
-  rsquo: 0x2019,
-  ldquo: 0x201c,
-  rdquo: 0x201d,
-  times: 0x00d7,
-  rarr: 0x2192,
-  larr: 0x2190,
-};
-
-export function decodeArtifactHtmlEntities(input: string): string {
-  if (!input.includes("&")) return input;
-  return input.replace(
-    /&(?:#x([0-9a-fA-F]+)|#(\d+)|([a-zA-Z][a-zA-Z0-9]+));/g,
-    (full, hex: string | undefined, dec: string | undefined, named: string | undefined) => {
-      if (hex !== undefined) {
-        const code = Number.parseInt(hex, 16);
-        if (
-          Number.isFinite(code) &&
-          code > 0 &&
-          code <= 0x10ffff &&
-          (code < 0xd800 || code > 0xdfff)
-        ) {
-          return String.fromCodePoint(code);
-        }
-        return full;
-      }
-      if (dec !== undefined) {
-        const code = Number.parseInt(dec, 10);
-        if (
-          Number.isFinite(code) &&
-          code > 0 &&
-          code <= 0x10ffff &&
-          (code < 0xd800 || code > 0xdfff)
-        ) {
-          return String.fromCodePoint(code);
-        }
-        return full;
-      }
-      if (named !== undefined) {
-        const codePoint = NAMED_HTML_ENTITY_CODEPOINTS[named.toLowerCase()];
-        if (codePoint !== undefined) {
-          return String.fromCodePoint(codePoint);
-        }
-      }
-      return full;
-    },
-  );
-}
-
-function stripNonCodeMarkdownSegment(segment: string): string {
-  let out = segment
-    .replace(/\r\n?/g, "\n")
-    // Reference link definitions and horizontal rules produce no rendered text.
-    .replace(/^[ \t]{0,3}\[[^\]]+\]:[ \t]+\S.*$/gm, "")
-    .replace(/^[ \t]{0,3}(?:[-*_][ \t]*){3,}$/gm, "")
-    // Table separator rows.
-    .replace(/^[ \t]*\|?(?:[ \t]*:?-{3,}:?[ \t]*\|)+[ \t]*:?-{3,}:?[ \t]*\|?[ \t]*$/gm, "")
-    // ATX headings, blockquotes, task lists, unordered/ordered list markers.
-    .replace(/^[ \t]{0,3}#{1,6}[ \t]+(.*?)(?:[ \t]+#+[ \t]*)?$/gm, "$1")
-    .replace(/^[ \t]*(?:>[ \t]?)+/gm, "")
-    .replace(/^[ \t]*[-*+][ \t]+\[[ xX]\][ \t]+/gm, "")
-    .replace(/^[ \t]*[-*+][ \t]+/gm, "")
-    .replace(/^[ \t]*\d+[.)][ \t]+/gm, "")
-    // Images, inline links, reference links, autolinks.
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\[[^\]]*\]/g, "$1")
-    .replace(/<((?:https?:\/\/|mailto:)[^>]+)>/g, "$1")
-    // HTML comments and inline HTML tags.
-    .replace(/<!--[\s\S]*?-->/g, "")
-    .replace(/<\/?[a-zA-Z][a-zA-Z0-9-]*(?:\s+[^<>]*)?\/?>/g, "")
-    // Strikethrough and emphasis (preserve underscores inside snake_case words).
-    .replace(/~~([^~]+)~~/g, "$1")
-    .replace(/\*\*\*([\s\S]+?)\*\*\*/g, "$1")
-    .replace(/(^|[^\w])___([\s\S]+?)___(?=$|[^\w])/g, "$1$2")
-    .replace(/\*\*([\s\S]+?)\*\*/g, "$1")
-    .replace(/(^|[^\w])__([\s\S]+?)__(?=$|[^\w])/g, "$1$2")
-    .replace(/\*([^*\n]+)\*/g, "$1")
-    .replace(/(^|[^\w])_([^_\n]+)_(?=$|[^\w])/g, "$1$2")
-    // Table cell pipe delimiters.
-    .replace(/^[ \t]*\|/gm, "")
-    .replace(/\|[ \t]*$/gm, "")
-    .replace(/[ \t]*\|[ \t]*/g, " ")
-    // CommonMark backslash escapes of ASCII punctuation.
-    .replace(/\\([\\`*_{}[\]()#+\-.!~|&<>])/g, "$1");
-
-  out = decodeArtifactHtmlEntities(out);
-  return out;
-}
-
-/**
- * Projects raw Markdown into rendered plain text matching what the web DOM
- * produces (stripping Markdown syntax and decoding HTML entities outside code
- * spans/fences while keeping literal code contents intact).
- */
-export function projectMarkdownToAnchorText(markdown: string): string {
-  if (markdown.length === 0) return "";
-  const normalized = markdown.replace(/\r\n?/g, "\n");
-  const out: Array<string> = [];
-  let cursor = 0;
-
-  // Split out fenced code blocks first so their contents stay verbatim.
-  const fenceRegex =
-    /(?:^|\n)[ \t]{0,3}(`{3,}|~{3,})[^\n]*\n([\s\S]*?)(?:\n[ \t]{0,3}\1[ \t]*(?=\n|$)|$)/g;
-  for (const match of normalized.matchAll(fenceRegex)) {
-    const matchIndex = match.index ?? 0;
-    const prefixNewline = normalized[matchIndex] === "\n" ? 1 : 0;
-    const blockStart = matchIndex + prefixNewline;
-    if (blockStart > cursor) {
-      out.push(projectInlineMarkdownChunk(normalized.slice(cursor, blockStart)));
-    }
-    if (prefixNewline === 1) {
-      out.push("\n");
-    }
-    out.push(match[2] ?? "");
-    cursor = matchIndex + match[0].length;
-  }
-
-  if (cursor < normalized.length) {
-    out.push(projectInlineMarkdownChunk(normalized.slice(cursor)));
-  }
-
-  return out.join("");
-}
-
-function projectInlineMarkdownChunk(chunk: string): string {
-  if (!chunk.includes("`")) {
-    return stripNonCodeMarkdownSegment(chunk);
-  }
-  const out: Array<string> = [];
-  let cursor = 0;
-  // CommonMark inline code spans: matching backtick runs preserve inner text verbatim.
-  const codeSpanRegex = /(`+)([\s\S]*?)\1/g;
-  for (const match of chunk.matchAll(codeSpanRegex)) {
-    const start = match.index ?? 0;
-    if (start > cursor) {
-      out.push(stripNonCodeMarkdownSegment(chunk.slice(cursor, start)));
-    }
-    let code = match[2] ?? "";
-    if (code.length >= 2 && code.startsWith(" ") && code.endsWith(" ") && /[^ ]/.test(code)) {
-      code = code.slice(1, -1);
-    }
-    out.push(code);
-    cursor = start + match[0].length;
-  }
-  if (cursor < chunk.length) {
-    out.push(stripNonCodeMarkdownSegment(chunk.slice(cursor)));
-  }
-  return out.join("");
-}
 
 export function extractArtifactCommentAnchorSelector(
   text: string,
@@ -472,32 +307,21 @@ export function reanchorArtifactComment(
   }
 
   // Tier 2: exact prefixContext + quote + suffixContext match anywhere in the document.
+  // Identical copies carry no discriminating evidence, so a tie detaches instead of
+  // falling back to proximity.
   if (prefixContext.length > 0 || suffixContext.length > 0) {
     const composite = `${prefixContext}${quote}${suffixContext}`;
-    const compositePositions = findAllOccurrences(targetText, composite);
-    if (
-      compositePositions.length === 1 ||
-      (compositePositions.length > 1 &&
-        prefixContext.trim().length + suffixContext.trim().length >=
-          MIN_EXACT_COMPOSITE_DUPLICATE_CONTEXT_CHARS)
-    ) {
-      let bestPos = compositePositions[0]!;
-      let bestDist = Math.abs(bestPos + prefixContext.length - originalStart);
-      for (let i = 1; i < compositePositions.length; i += 1) {
-        const candidatePos = compositePositions[i]!;
-        const dist = Math.abs(candidatePos + prefixContext.length - originalStart);
-        if (dist < bestDist) {
-          bestPos = candidatePos;
-          bestDist = dist;
-        }
-      }
-      const matchedStart = bestPos + prefixContext.length;
-      const matchedEnd = matchedStart + quote.length;
+    const compositePositions = findAllOccurrences(targetText, composite, 2);
+    if (compositePositions.length > 1) {
+      return detached;
+    }
+    if (compositePositions.length === 1) {
+      const matchedStart = compositePositions[0]! + prefixContext.length;
       return {
         status: "anchored",
         matchKind: "exact_context",
         startOffset: matchedStart,
-        endOffset: matchedEnd,
+        endOffset: matchedStart + quote.length,
         matchedText: quote,
         score: 0.98,
       };

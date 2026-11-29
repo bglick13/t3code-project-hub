@@ -599,6 +599,10 @@
       "types": "./src/markdownLinks.ts",
       "import": "./src/markdownLinks.ts"
     },
+    "./artifactCommentText": {
+      "types": "./src/artifactCommentText.ts",
+      "import": "./src/artifactCommentText.ts"
+    },
     "./fileLinks": {
       "types": "./src/fileLinks.ts",
       "import": "./src/fileLinks.ts"

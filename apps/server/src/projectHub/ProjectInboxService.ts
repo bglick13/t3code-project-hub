@@ -599,6 +599,8 @@ export class ProjectInboxService extends Context.Service<
       readonly hopDepth?: number | undefined;
       readonly callerLimits?: PeerCallerLimits | null | undefined;
       readonly enforceCallerLimits?: boolean | undefined;
+      /** Refuse the claim once the post's artifact-comment routing outcome is persisted. */
+      readonly fenceArtifactCommentOutcome?: boolean | undefined;
     }) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly reservePeerDelivery: (input: {
       readonly projectId: ProjectId;
@@ -1840,6 +1842,9 @@ const make = Effect.gen(function* () {
             },
       );
       const now = yield* nowIso;
+      // Evaluated in the same statement as the insert, so a claim can never land after a
+      // concurrent route committed its outcome (e.g. Coordinator fallback) and dropped its claim.
+      const fenceOutcome = input.fenceArtifactCommentOutcome === true;
       const inserted = yield* db.sql<{ readonly id: string }>`
         INSERT OR IGNORE INTO hub_inbox_events (
           id,
@@ -1854,7 +1859,8 @@ const make = Effect.gen(function* () {
           coalesced_into_batch_id,
           created_at,
           processed_at
-        ) VALUES (
+        )
+        SELECT
           ${markerId},
           ${input.projectId},
           ${kind},
@@ -1867,7 +1873,15 @@ const make = Effect.gen(function* () {
           ${WORKER_DELIVERY_MARKER_BATCH_ID},
           ${now},
           NULL
-        )
+        WHERE ${fenceOutcome ? 1 : 0} = 0
+          OR NOT EXISTS (
+            SELECT 1
+            FROM hub_inbox_events
+            WHERE id = ${artifactCommentRouteMarkerId(input.projectId, input.postId)}
+              AND project_id = ${input.projectId}
+              AND coalesced_into_batch_id = ${WORKER_DELIVERY_MARKER_BATCH_ID}
+              AND status = 'completed'
+          )
         RETURNING id
       `.pipe(
         Effect.mapError(

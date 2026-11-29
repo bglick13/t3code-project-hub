@@ -75,6 +75,27 @@ describe("projectHubArtifactComments (mobile)", () => {
     expect(resolved.status).toBe("anchored");
   });
 
+  it("anchors quotes with accented, currency, and astral characters rendered from named references", () => {
+    const markdown =
+      "# Menu\n\nThe **Caf&eacute;** charges 4 &euro; for cr&egrave;me br&ucirc;l&eacute;e &#x1F36E;.";
+    // Exactly what the web DOM records for this Markdown.
+    const rendered = "Menu\n\nThe Café charges 4 € for crème brûlée 🍮.";
+    const quote = "Café charges 4 € for crème brûlée 🍮";
+    const start = rendered.indexOf(quote);
+    const thread = makeThread({ id: "a-unicode", quote, startOffset: start });
+    const resolved = resolveMobileArtifactCommentAnchor(markdown, {
+      ...thread.anchor,
+      prefixContext: rendered.slice(0, start),
+      suffixContext: rendered.slice(start + quote.length),
+    });
+    expect(resolved).toMatchObject({
+      status: "anchored",
+      matchKind: "exact_offset",
+      startOffset: start,
+      matchedText: quote,
+    });
+  });
+
   it("partitions open/resolved counts, hides resolved by default, and sorts anchored before detached", () => {
     const markdown = "First paragraph about caching.\n\nSecond paragraph about retries.";
     const threads = [

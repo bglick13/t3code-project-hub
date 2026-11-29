@@ -1,9 +1,7 @@
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  decodeArtifactHtmlEntities,
   extractArtifactCommentAnchorSelector,
-  projectMarkdownToAnchorText,
   reanchorArtifactComment,
 } from "./artifactCommentAnchors.ts";
 
@@ -211,25 +209,20 @@ describe("artifactCommentAnchors", () => {
     expect(resolved.matchKind).toBe("detached");
   });
 
-  it("projects Markdown to rendered anchor text while decoding HTML entities outside code", () => {
-    expect(
-      decodeArtifactHtmlEntities("R&amp;D &lt;team&gt; &quot;A&quot; &#39;B&#39; &#x27;C&#x27;"),
-    ).toBe(`R&D <team> "A" 'B' 'C'`);
+  it("detaches when the full original context appears verbatim more than once instead of picking the nearer copy", () => {
+    const passage =
+      "Workers claim leases before mutating tasks. Expired leases return the task to ready.";
+    const v1 = passage;
+    const quote = "Expired leases";
+    const start = v1.indexOf(quote);
+    const selector = extractArtifactCommentAnchorSelector(v1, start, start + quote.length);
+    expect(selector).not.toBeNull();
+    expect(`${selector!.prefixContext}${quote}${selector!.suffixContext}`).toBe(passage);
 
-    const md = [
-      "# R&amp;D Roadmap",
-      "",
-      "1. Verify **R&amp;D** budgets &lt; $50k &mdash; it&#39;s ~~draft~~ ready.",
-      "- [x] Keep inline code `R&amp;D` literal.",
-      "",
-      "```ts",
-      "const label = 'R&amp;D';",
-      "```",
-    ].join("\n");
-    const projected = projectMarkdownToAnchorText(md);
-    expect(projected).toContain("R&D Roadmap");
-    expect(projected).toContain("Verify R&D budgets < $50k — it's draft ready.");
-    expect(projected).toContain("Keep inline code R&amp;D literal.");
-    expect(projected).toContain("const label = 'R&amp;D';");
+    // A new introduction shifts offsets, then the entire original passage is duplicated.
+    const v2 = ["A new introduction paragraph.", passage, passage].join("\n\n");
+    const resolved = reanchorArtifactComment(v2, selector!);
+    expect(resolved.status).toBe("detached");
+    expect(resolved.matchKind).toBe("detached");
   });
 });

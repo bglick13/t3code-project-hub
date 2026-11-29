@@ -1,14 +1,10 @@
 import {
   type ProjectArtifactCommentAnchor,
   type ProjectArtifactCommentThread,
-  projectMarkdownToAnchorText,
   reanchorArtifactComment,
   type ResolvedArtifactCommentAnchor,
 } from "@t3tools/contracts";
-
-export function stripMarkdownForAnchorCheck(markdown: string): string {
-  return projectMarkdownToAnchorText(markdown);
-}
+import { projectMarkdownToAnchorText } from "@t3tools/shared/artifactCommentText";
 
 export function resolveMobileArtifactCommentAnchor(
   markdown: string,
