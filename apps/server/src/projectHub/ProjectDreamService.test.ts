@@ -26,6 +26,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
 import * as Schema from "effect/Schema";
@@ -33,11 +34,13 @@ import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
+import * as ProjectService from "../project/ProjectService.ts";
 import * as TextGeneration from "../textGeneration/TextGeneration.ts";
 import * as TextGenerators from "../textGeneration/TextGenerators.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCoordinatorRotationService from "./ProjectCoordinatorRotationService.ts";
+import * as ProjectDreamCodeDrift from "./ProjectDreamCodeDrift.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -5546,7 +5549,7 @@ it("Friction #8: DreamConsolidationOutputSchema produces an OpenAI/Codex strict-
 
   assertOpenAiStrictJsonSchema(jsonSchema);
   expect(jsonSchema.type).toBe("object");
-  expect(jsonSchema.required).toEqual(["summary", "updates"]);
+  expect(jsonSchema.required).toEqual(["summary", "updates", "proposedTasks"]);
   expect(jsonSchema.properties.updates.items.required).toEqual([
     "relPath",
     "content",
@@ -5585,6 +5588,7 @@ it.effect(
               reason: null,
             },
           ],
+          proposedTasks: null,
         });
 
         const capturedPrompts: Array<string> = [];
@@ -5740,6 +5744,839 @@ it.effect(
           expect(run.errorMessage!.endsWith("...")).toBe(true);
           expect(run.errorMessage!.length).toBeLessThanOrEqual(500);
         }).pipe(Effect.provide(stackLong));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it("T-306: preserves Open User Requests across dropped, truncated, fenced, indented, and budget-capped updates while allowing intact updates", () => {
+  const prevWithFences = [
+    "# Project Memory Index",
+    "",
+    "```md",
+    "## Open User Requests",
+    "- Fake heading inside a code fence must be ignored.",
+    "```",
+    "",
+    "    ## Open User Requests",
+    "    - 4-space indented code block heading must be ignored.",
+    "",
+    "   ## Open User Requests (Pinned Across Rotations) ##",
+    "- [P0] Ship Dreaming v2 with zero DB migrations.",
+    "~~~md",
+    "## Not a section boundary inside tilde fence",
+    "~~~",
+    "### Sub-notes",
+    "- Keep minimal 10-locale i18n diffs.",
+    "",
+    "## Next Section",
+    "- Unrelated note.",
+  ].join("\n");
+
+  const extracted = ProjectDreamService.extractOpenUserRequestsBlock(prevWithFences);
+  expect(extracted).not.toBeNull();
+  expect(extracted!.body).toContain("[P0] Ship Dreaming v2 with zero DB migrations.");
+  expect(extracted!.body).toContain("## Not a section boundary inside tilde fence");
+  expect(extracted!.body).toContain("Keep minimal 10-locale i18n diffs.");
+  expect(extracted!.body).not.toContain("Fake heading inside a code fence");
+  expect(extracted!.body).not.toContain("4-space indented code block heading");
+  expect(extracted!.body).not.toContain("Unrelated note.");
+
+  // 1. Missing heading -> restored verbatim.
+  const dropped = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    prevWithFences,
+    "# Project Memory Index\n\n## Key Files\n- `decisions.md`\n",
+  );
+  expect(dropped.preserved).toBe(true);
+  expect(dropped.content).toContain(extracted!.fullSection);
+
+  // 2. Truncated heading (empty body or truncation suffix or strict prefix) -> restored verbatim.
+  const emptySection = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    prevWithFences,
+    "# Project Memory Index\n\n## Open User Requests\n\n## Key Files\n- `decisions.md`\n",
+  );
+  expect(emptySection.preserved).toBe(true);
+  expect(emptySection.content).toContain("[P0] Ship Dreaming v2 with zero DB migrations.");
+
+  const truncatedMarker = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    prevWithFences,
+    "# Project Memory Index\n\n## Open User Requests\n- [P0] Ship Dreaming v2...\n...[truncated]\n",
+  );
+  expect(truncatedMarker.preserved).toBe(true);
+  expect(truncatedMarker.content).toContain("Keep minimal 10-locale i18n diffs.");
+
+  const simplePrev = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- Request A",
+    "- Request B",
+  ].join("\n");
+  const strictPrefix = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    simplePrev,
+    "# Project Memory Index\n\n## Open User Requests\n- Request A\n",
+  );
+  expect(strictPrefix.preserved).toBe(true);
+  expect(strictPrefix.content).toContain("- Request B");
+
+  // 3. Intact update -> kept intact without reverting to old content.
+  const intactUpdate = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    simplePrev,
+    "# Project Memory Index\n\n## Open User Requests\n- Request A\n- Request B (verified)\n- Request C\n",
+  );
+  expect(intactUpdate.preserved).toBe(false);
+  expect(intactUpdate.content).toContain("- Request B (verified)");
+  expect(intactUpdate.content).toContain("- Request C");
+
+  // 4. Budget enforcement never truncates the pinned Open User Requests section.
+  const largeIndex = `# Project Memory Index\n\n## Notes\n${"- Long note line about architecture.\n".repeat(40)}`;
+  const budgeted = ProjectDreamService.enforceMemoryIndexBudgetPreservingOpenRequests(
+    simplePrev,
+    largeIndex,
+    ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+  );
+  expect(budgeted.preserved).toBe(true);
+  expect(budgeted.content).toContain("## Open User Requests\n- Request A\n- Request B");
+  expect(budgeted.content.length).toBeLessThanOrEqual(
+    ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+  );
+});
+
+it.effect(
+  "T-306: Dream run enforces Open User Requests invariant end-to-end when executor drops the section",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-dream-preserve-requests-",
+        });
+        const stack = ProjectHubLayer.layerTest(
+          rootDir,
+          undefined,
+          undefined,
+          Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Rewrote memory index without Open User Requests.",
+                updates: [
+                  {
+                    relPath: "MEMORY.md",
+                    content: "# Project Memory Index\n\n## Key Files\n- `decisions.md`\n",
+                  },
+                ],
+              }),
+          }),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const projectId = ProjectId.make("proj-dream-preserve-requests");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "MEMORY.md",
+            content: [
+              "# Project Memory Index",
+              "",
+              "## Key Files",
+              "- `decisions.md`",
+              "",
+              "## Open User Requests",
+              "- Keep zero-migration invariant on ProjectHubDb.",
+              "- Surface stale paths in Morning Brief.",
+            ].join("\n"),
+            actorKind: "coordinator",
+          });
+
+          const run = yield* hub.triggerDream({ projectId });
+          expect(run.status).toBe("completed");
+          expect(run.diagnostics?.preservedOpenUserRequests).toBe(true);
+
+          const afterMemory = yield* memory.read(projectId, "MEMORY.md");
+          expect(afterMemory.content).toContain("## Open User Requests");
+          expect(afterMemory.content).toContain("Keep zero-migration invariant on ProjectHubDb.");
+          expect(afterMemory.content).toContain("Surface stale paths in Morning Brief.");
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306: read-only code-drift checker detects missing repo paths, ignores non-repo noise, blocks symlink escapes, and surfaces drift in prompt, summary, and digest",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const workspaceRoot = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-drift-workspace-",
+        });
+        const outsideDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-drift-outside-",
+        });
+        const outsideSecret = path.join(outsideDir, "secret.txt");
+        yield* nodeFs.writeFileString(outsideSecret, "do-not-expose");
+
+        // Create real workspace files and an escaping symlink + an internal valid symlink.
+        yield* nodeFs.makeDirectory(path.join(workspaceRoot, "apps/server/src/projectHub"), {
+          recursive: true,
+        });
+        yield* nodeFs.makeDirectory(path.join(workspaceRoot, "docs/internals"), {
+          recursive: true,
+        });
+        yield* nodeFs.writeFileString(
+          path.join(workspaceRoot, "apps/server/src/projectHub/RealService.ts"),
+          "export const ok = true;\n",
+        );
+        yield* nodeFs.writeFileString(
+          path.join(workspaceRoot, "docs/internals/01_arch.md"),
+          "# Arch\n",
+        );
+        yield* nodeFs.symlink(
+          path.join(workspaceRoot, "docs/internals/01_arch.md"),
+          path.join(workspaceRoot, "docs/arch-alias.md"),
+        );
+        yield* nodeFs.symlink(outsideSecret, path.join(workspaceRoot, "docs/escape-file.md"));
+        yield* nodeFs.symlink(outsideDir, path.join(workspaceRoot, "docs/escape-dir"));
+
+        // Direct extraction unit checks.
+        const extracted = ProjectDreamCodeDrift.extractWorkspacePathCitations(
+          [
+            "See `apps/server/src/projectHub/RealService.ts:42` and [missing](packages/contracts/src/removed.ts#L10-L20).",
+            "Ignore `https://github.com/t3/code/blob/main/apps/server/src/foo.ts`, `apps/server/src/*.ts`, `apps/server/src/<name>.ts`, `path/to/example.ts`, `local/remote`, `topics/arch.md`, `decisions/2026-11-28.md`.",
+            "```ts",
+            "// `apps/server/src/InsideCodeFence.ts` should be ignored",
+            "```",
+          ].join("\n"),
+        );
+        expect(extracted).toEqual([
+          "apps/server/src/projectHub/RealService.ts",
+          "packages/contracts/src/removed.ts",
+        ]);
+
+        // Direct containment checks.
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(
+            workspaceRoot,
+            "apps/server/src/projectHub/RealService.ts",
+          ),
+        ).toEqual({ status: "exists" });
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(
+            workspaceRoot,
+            "docs/arch-alias.md",
+          ),
+        ).toEqual({ status: "exists" });
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(
+            workspaceRoot,
+            "packages/contracts/src/removed.ts",
+          ),
+        ).toEqual({ status: "missing" });
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(
+            workspaceRoot,
+            "docs/escape-file.md",
+          ),
+        ).toEqual({ status: "escaped" });
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(
+            workspaceRoot,
+            "docs/escape-dir/secret.txt",
+          ),
+        ).toEqual({ status: "escaped" });
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(
+            workspaceRoot,
+            "../../etc/passwd",
+          ),
+        ).toEqual({ status: "invalid" });
+        expect(
+          yield* ProjectDreamCodeDrift.verifyWorkspaceRelativePath(workspaceRoot, "/etc/passwd"),
+        ).toEqual({ status: "invalid" });
+
+        // End-to-end Dream run with ProjectService providing workspaceRoot.
+        const hubRoot = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-drift-hub-",
+        });
+        const projectId = ProjectId.make("proj-dream-drift");
+        const capturedInputs: Array<ProjectDreamService.ProjectDreamInput> = [];
+
+        const mockProjectService = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              id === projectId
+                ? Option.some({
+                    id,
+                    title: "Drift Test",
+                    workspaceRoot,
+                    trackedFolders: [],
+                    scripts: [],
+                    createdAt: "2026-11-28T00:00:00.000Z" as never,
+                    updatedAt: "2026-11-28T00:00:00.000Z" as never,
+                    deletedAt: null,
+                  } as never)
+                : Option.none(),
+            ),
+        });
+
+        const stack = ProjectHubLayer.layerTest(
+          hubRoot,
+          undefined,
+          undefined,
+          Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: (input) =>
+              Effect.sync(() => {
+                capturedInputs.push(input);
+                return {
+                  summary: "Heuristic fallback run completed.",
+                  updates: [],
+                };
+              }),
+          }),
+        ).pipe(
+          Layer.provide(mockProjectService),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "MEMORY.md",
+            content: [
+              "# Project Memory Index",
+              "- Valid: `apps/server/src/projectHub/RealService.ts`",
+              "- Valid alias: `docs/arch-alias.md`",
+              "- Missing: `apps/server/src/projectHub/DeletedService.ts`",
+              "- Escape: `docs/escape-file.md`",
+            ].join("\n"),
+            actorKind: "coordinator",
+          });
+          yield* memory.write({
+            projectId,
+            relPath: "decisions.md",
+            content: "# Decisions\n- Migrated `scripts/retired-tool.sh`.\n",
+            actorKind: "coordinator",
+          });
+
+          const run = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+            nowIso: "2026-11-28T03:00:00.000Z",
+          });
+          expect(run.status).toBe("completed");
+
+          // Input prompt payload received exact stale/escaped paths (never the external target!).
+          expect(capturedInputs).toHaveLength(1);
+          const inputDriftPaths = (capturedInputs[0]?.codeDriftFindings ?? []).map(
+            (f) => f.citedPath,
+          );
+          expect(inputDriftPaths).toEqual([
+            "apps/server/src/projectHub/DeletedService.ts",
+            "docs/escape-file.md",
+            "scripts/retired-tool.sh",
+          ]);
+          expect(run.summary).not.toContain(outsideSecret);
+          expect(run.summary).toContain("apps/server/src/projectHub/DeletedService.ts");
+          expect(run.diagnostics?.codeDriftCount).toBe(3);
+          expect(run.diagnostics?.codeDriftPaths).toEqual(inputDriftPaths);
+
+          // Morning Brief digest Outbox message surfaces the stale paths too.
+          const outboxMessages = yield* outbox.list(projectId);
+          expect(outboxMessages).toHaveLength(1);
+          expect(outboxMessages[0]?.level).toBe("digest");
+          expect(outboxMessages[0]?.title).toBe("Nightly Dream Brief");
+          expect(outboxMessages[0]?.body).toContain("apps/server/src/projectHub/DeletedService.ts");
+          expect(outboxMessages[0]?.body).not.toContain(outsideSecret);
+
+          // Persisted diagnostics survive listRuns hydration.
+          const listed = yield* dreams.listRuns(projectId);
+          expect(listed[0]?.diagnostics?.codeDriftCount).toBe(3);
+          expect(listed[0]?.diagnostics?.codeDriftPaths).toEqual(inputDriftPaths);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306: Nightly/Morning Brief digests stay silent on quiet runs, wait quietly during T-311 Quiet Hours, deduplicate per day, and surface in Catch-Up Brief",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-brief-quiet-hours-",
+        });
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+          const projectId = ProjectId.make("proj-dream-brief");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            attentionPolicy: {
+              mode: "balanced",
+              digestIntervalMinutes: 60,
+              dedupeWindowMinutes: 60,
+              quietHours: {
+                enabled: true,
+                startHour: 22,
+                endHour: 7,
+                timezone: "UTC",
+              },
+            },
+          });
+
+          // 1. Quiet Dream run (no tasks/episodic/artifacts/drift) emits ZERO outbox messages.
+          yield* TestClock.setTime(Date.parse("2026-11-28T02:30:00.000Z"));
+          const quietRun = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+          });
+          expect(quietRun.status).toBe("completed");
+          expect(quietRun.changedPaths).toEqual([]);
+          expect(quietRun.diagnostics?.briefOutboxMessageId).toBeNull();
+          expect(yield* outbox.list(projectId)).toHaveLength(0);
+
+          // 2. Meaningful 03:00 overnight scheduled Dream emits a single pending digest deferred to 07:00 UTC.
+          yield* TestClock.setTime(Date.parse("2026-11-28T02:45:00.000Z"));
+          const task = yield* board.createTask({
+            projectId,
+            title: "Ship overnight benchmark pipeline",
+          });
+          const claimed = yield* board.claimTask({ projectId, taskId: task.id });
+          yield* board.completeTask({
+            projectId,
+            taskId: task.id,
+            leaseToken: claimed!.leaseToken,
+            resultSummary: "Benchmarks ran with 0 regressions.",
+          });
+
+          yield* TestClock.setTime(Date.parse("2026-11-28T03:00:00.000Z"));
+          const overnightRun = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+          });
+          expect(overnightRun.status).toBe("completed");
+          expect(overnightRun.changedPaths.length).toBeGreaterThan(0);
+          expect(overnightRun.diagnostics?.briefOutboxMessageId).not.toBeNull();
+
+          const afterFirst = yield* outbox.list(projectId);
+          expect(afterFirst).toHaveLength(1);
+          expect(afterFirst[0]?.level).toBe("digest");
+          expect(afterFirst[0]?.status).toBe("pending");
+          expect(afterFirst[0]?.title).toBe("Nightly Dream Brief");
+          expect(afterFirst[0]?.deliverAfter).toBe("2026-11-28T07:00:00.000Z");
+          expect(afterFirst[0]?.dedupeKey).toBe("dream:brief:2026-11-28");
+
+          // 3. Second Dream run on the same night while first brief is pending is deduplicated (suppressed, zero nag).
+          yield* TestClock.setTime(Date.parse("2026-11-28T03:15:00.000Z"));
+          const task2 = yield* board.createTask({
+            projectId,
+            title: "Second overnight cleanup",
+          });
+          const claimed2 = yield* board.claimTask({ projectId, taskId: task2.id });
+          yield* board.completeTask({
+            projectId,
+            taskId: task2.id,
+            leaseToken: claimed2!.leaseToken,
+            resultSummary: "Cleaned temp artifacts.",
+          });
+
+          yield* TestClock.setTime(Date.parse("2026-11-28T03:30:00.000Z"));
+          const repeatRun = yield* dreams.triggerDream({
+            projectId,
+            trigger: "idle",
+          });
+          expect(repeatRun.status).toBe("completed");
+          expect(repeatRun.diagnostics?.briefOutboxMessageId).toBeNull();
+
+          const allOutbox = yield* outbox.list(projectId);
+          const pendingDigests = allOutbox.filter((m) => m.status === "pending");
+          const suppressedDigests = allOutbox.filter((m) => m.status === "suppressed");
+          expect(pendingDigests).toHaveLength(1);
+          expect(suppressedDigests).toHaveLength(1);
+
+          // 4. At 07:30 UTC (after Quiet Hours end), flushing delivers the single Nightly Dream Brief cleanly.
+          yield* TestClock.setTime(Date.parse("2026-11-28T07:30:00.000Z"));
+          const flushed = yield* outbox.flushPendingDigests("2026-11-28T07:30:00.000Z", projectId);
+          expect(flushed.deliveredDigestBatches).toBe(1);
+          expect(flushed.deliveredMessages).toHaveLength(1);
+          expect(flushed.deliveredMessages[0]?.title).toBe("Nightly Dream Brief");
+          expect(flushed.deliveredMessages[0]?.status).toBe("delivered");
+
+          // 5. Verify T-311 acknowledgeUserVisit surfaces a pending Dream brief inside Catch-Up Brief.
+          yield* hub.updateConfig({
+            projectId,
+            attentionPolicy: {
+              dndEnabled: true,
+              dndPausedUntil: null,
+            },
+          });
+          yield* TestClock.setTime(Date.parse("2026-11-29T03:00:00.000Z"));
+          const task3 = yield* board.createTask({
+            projectId,
+            title: "Morning polish under DND",
+          });
+          const claimed3 = yield* board.claimTask({ projectId, taskId: task3.id });
+          yield* board.completeTask({
+            projectId,
+            taskId: task3.id,
+            leaseToken: claimed3!.leaseToken,
+            resultSummary: "Polished badges.",
+          });
+          yield* TestClock.setTime(Date.parse("2026-11-29T03:10:00.000Z"));
+          const dndRun = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+          });
+          expect(dndRun.status).toBe("completed");
+
+          yield* TestClock.setTime(Date.parse("2026-11-29T08:00:00.000Z"));
+          const visit = yield* hub.acknowledgeUserVisit({ projectId });
+          expect(visit.wasSuppressed).toBe(true);
+          expect(visit.brief).not.toBeNull();
+          expect(
+            visit.brief!.unreadOutbox.some((item) => item.title === "Nightly Dream Brief"),
+          ).toBe(true);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306: weekly episodic rollups condense daily logs older than 7 days without deleting raw history and revert cleanly",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-weekly-rollup-",
+        });
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          const projectId = ProjectId.make("proj-dream-weekly");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          // Two daily files from 2026-W46 (> 7 days before 2026-11-28) and one recent daily file (< 7 days).
+          yield* memory.write({
+            projectId,
+            relPath: "episodic/2026-11-10.md",
+            content: "# 2026-11-10\n- Shipped initial SQLite WAL layer.\n",
+            actorKind: "coordinator",
+          });
+          yield* memory.write({
+            projectId,
+            relPath: "episodic/2026-11-12.md",
+            content: "# 2026-11-12\n- Benchmarked memory search latency.\n",
+            actorKind: "coordinator",
+          });
+          yield* memory.write({
+            projectId,
+            relPath: "episodic/2026-11-25.md",
+            content: "# 2026-11-25\n- Recent log stays unrolled.\n",
+            actorKind: "coordinator",
+          });
+
+          const run1 = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+            nowIso: "2026-11-28T03:00:00.000Z",
+          });
+          expect(run1.status).toBe("completed");
+          expect(run1.diagnostics?.weeklyRollupPaths).toEqual(["episodic/weekly/2026-W46.md"]);
+          expect(run1.changedPaths).toContain("episodic/weekly/2026-W46.md");
+
+          const weeklyFile = yield* memory.read(projectId, "episodic/weekly/2026-W46.md");
+          expect(weeklyFile.content).toContain("Weekly Episodic Rollup (2026-W46)");
+          expect(weeklyFile.content).toContain("Shipped initial SQLite WAL layer.");
+          expect(weeklyFile.content).toContain("Benchmarked memory search latency.");
+          expect(weeklyFile.content).not.toContain("Recent log stays unrolled.");
+
+          // Raw daily files are NEVER deleted!
+          expect((yield* memory.read(projectId, "episodic/2026-11-10.md")).content).toContain(
+            "Shipped initial SQLite WAL layer.",
+          );
+          expect((yield* memory.read(projectId, "episodic/2026-11-12.md")).content).toContain(
+            "Benchmarked memory search latency.",
+          );
+
+          // Second run with no changes is idempotent (does not rewrite the weekly rollup).
+          const run2 = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+            nowIso: "2026-11-28T04:00:00.000Z",
+          });
+          expect(run2.status).toBe("completed");
+          expect(run2.diagnostics?.weeklyRollupPaths).toEqual([]);
+
+          // Reverting run1 removes the created weekly rollup cleanly while preserving raw daily files.
+          const reverted = yield* dreams.revertDreamRun({ projectId, dreamRunId: run1.id });
+          expect(reverted.status).toBe("reverted");
+          const filesAfterRevert = yield* memory.list(projectId);
+          expect(
+            filesAfterRevert.some((file) => file.relPath === "episodic/weekly/2026-W46.md"),
+          ).toBe(false);
+          expect(filesAfterRevert.some((file) => file.relPath === "episodic/2026-11-10.md")).toBe(
+            true,
+          );
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306: Dream task proposals are capped at 3, deduplicated against open/canceled dream tasks, created in waiting status with zero auto-claim and zero Coordinator wake",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-proposed-tasks-",
+        });
+        const dispatchedPrompts: Array<{ projectId: string; prompt: string }> = [];
+        const stack = ProjectHubLayer.layerTest(
+          rootDir,
+          Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+            wakeCoordinator: ({ projectId, prompt }) =>
+              Effect.sync(() => {
+                dispatchedPrompts.push({ projectId, prompt });
+                return { runId: RunId.make(`run-${dispatchedPrompts.length}`) };
+              }),
+          }),
+          undefined,
+          Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Identified candidate follow-up improvements.",
+                updates: [],
+                proposedTasks: [
+                  {
+                    title: "Existing Open Task!",
+                    description: "Duplicates an existing ready task by slug.",
+                  },
+                  {
+                    title: "Audit memory retention policy",
+                    description: "Review episodic retention limits.",
+                    labels: ["area=memory"],
+                  },
+                  {
+                    title: "audit memory retention policy",
+                    description: "Duplicate inside the same Dream batch.",
+                  },
+                  {
+                    title: "Add benchmark regression check",
+                    description: "Verify latency bounds.",
+                  },
+                  {
+                    title: "Document dream diagnostics",
+                    description: "Keep runbook up to date.",
+                  },
+                  {
+                    title: "Fourth task beyond cap",
+                    description: "Must be skipped by MAX_PROPOSED_TASKS_PER_RUN = 3.",
+                  },
+                ],
+              }),
+          }),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+
+          const projectId = ProjectId.make("proj-dream-proposals");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          // Seed an existing open task whose slug collides with "Existing Open Task!".
+          const existingOpen = yield* board.createTask({
+            projectId,
+            title: "existing open task",
+          });
+          // Claim existingOpen so we can also test claimTask() won't auto-claim dream proposals.
+          yield* board.claimTask({ projectId, taskId: existingOpen.id });
+
+          const run1 = yield* dreams.triggerDream({
+            projectId,
+            trigger: "idle",
+            nowIso: "2026-11-28T10:00:00.000Z",
+          });
+          expect(run1.status).toBe("completed");
+          expect(run1.diagnostics?.proposedTaskCount).toBe(3);
+
+          const tasks = yield* board.listTasks(projectId);
+          const proposed = tasks.filter((task) =>
+            task.labels.includes(ProjectDreamService.DREAM_PROPOSED_TASK_LABEL),
+          );
+          expect(proposed.map((task) => task.title)).toEqual([
+            "Audit memory retention policy",
+            "Add benchmark regression check",
+            "Document dream diagnostics",
+          ]);
+          for (const task of proposed) {
+            expect(task.status).toBe("waiting");
+            expect(task.priority).toBe(ProjectDreamService.DREAM_PROPOSED_TASK_PRIORITY);
+            expect(task.labels).toContain("proposed-by=dream");
+          }
+
+          // Workers calling claimTask() MUST NOT auto-claim waiting Dream proposals.
+          expect(yield* board.claimTask({ projectId })).toBeNull();
+          // Zero Coordinator wakes and zero urgent alerts!
+          expect(dispatchedPrompts).toHaveLength(0);
+          const urgentOutbox = (yield* outbox.list(projectId)).filter((m) => m.level === "urgent");
+          expect(urgentOutbox).toHaveLength(0);
+
+          // Cancel one proposed task and rerun Dream: canceled Dream proposals must NOT be re-suggested!
+          yield* board.updateTask({
+            projectId,
+            taskId: proposed[0]!.id,
+            status: "canceled",
+            force: true,
+          });
+          const run2 = yield* dreams.triggerDream({
+            projectId,
+            trigger: "idle",
+            nowIso: "2026-11-28T12:00:00.000Z",
+          });
+          // Only "Fourth task beyond cap" is newly eligible; the 3 prior slugs (including canceled) stay deduped!
+          expect(run2.diagnostics?.proposedTaskCount).toBe(1);
+          const allProposed = (yield* board.listTasks(projectId)).filter((task) =>
+            task.labels.includes(ProjectDreamService.DREAM_PROPOSED_TASK_LABEL),
+          );
+          expect(allProposed.map((task) => task.title)).toContain("Fourth task beyond cap");
+          expect(
+            allProposed.filter((task) => task.title === "Audit memory retention policy"),
+          ).toHaveLength(1);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306: failed Dream runs redact secrets and record actionable structured error diagnostics hydrated via listRuns",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-error-diagnostics-",
+        });
+        const selection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.3-codex",
+        };
+
+        // Direct classifier coverage across categories.
+        expect(
+          ProjectDreamService.classifyDreamErrorDiagnostic(
+            "dream.executor.llm: 401 Unauthorized invalid api_key",
+            selection,
+          )?.category,
+        ).toBe("auth");
+        expect(
+          ProjectDreamService.classifyDreamErrorDiagnostic(
+            "dream.executor.llm: Invalid schema for response_format",
+            selection,
+          )?.category,
+        ).toBe("schema");
+        expect(
+          ProjectDreamService.classifyDreamErrorDiagnostic(
+            "dream.executor.llm: Request timed out after 30s",
+            selection,
+          )?.category,
+        ).toBe("timeout");
+        expect(
+          ProjectDreamService.classifyDreamErrorDiagnostic(
+            "dream.executor.llm: 429 rate limit exceeded",
+            selection,
+          )?.category,
+        ).toBe("rate_limit");
+        expect(
+          ProjectDreamService.classifyDreamErrorDiagnostic(
+            "dream.executor.llm: model 'gpt-legacy' not found (404)",
+            selection,
+          )?.category,
+        ).toBe("model_unavailable");
+        expect(
+          ProjectDreamService.classifyDreamErrorDiagnostic(
+            "dream.executor.llm: OpenAI is off. Turn it on in Settings → Providers.",
+            selection,
+          )?.category,
+        ).toBe("provider_unavailable");
+
+        // Secret redaction check on live failed Dream run.
+        const mockAuthFailure = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: (() =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generatePrContent",
+                detail:
+                  "401 Unauthorized with Authorization: Bearer super_secret_token_999 and api_key=sk-proj-secretvalue1234567890",
+              }),
+            )) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockAuthFailure),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const projectId = ProjectId.make("proj-dream-secret-redact");
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: selection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          const failedRun = yield* hub.triggerDream({ projectId });
+          expect(failedRun.status).toBe("failed");
+          expect(failedRun.errorMessage).not.toContain("super_secret_token_999");
+          expect(failedRun.errorMessage).not.toContain("sk-proj-secretvalue1234567890");
+          expect(failedRun.errorMessage).toContain("[REDACTED]");
+          expect(failedRun.diagnostics?.error).toEqual({
+            provider: "codex",
+            model: "gpt-5.3-codex",
+            stage: "llm_generation",
+            category: "auth",
+            hint: "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.",
+          });
+
+          const listed = yield* dreams.listRuns(projectId);
+          expect(listed[0]?.diagnostics?.error).toEqual(failedRun.diagnostics?.error);
+        }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );

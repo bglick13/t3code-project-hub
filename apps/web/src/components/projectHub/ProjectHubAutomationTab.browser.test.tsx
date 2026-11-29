@@ -874,3 +874,97 @@ it("emits minimal field-only quietHours patches from Automation when editing a s
     },
   });
 });
+
+it("surfaces T-306 Dream code-drift counts, stale paths, rollups, proposals, and actionable error diagnostics", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const baseSnapshot = makeSnapshot();
+  const snapshotWithDiagnostics: ProjectHubSnapshot = {
+    ...baseSnapshot,
+    recentDreamRuns: [
+      {
+        id: "dream-run-drift-1",
+        projectId: PROJECT_ID,
+        trigger: "scheduled",
+        status: "completed",
+        modelSelection: null,
+        summary: "Consolidated memory and detected stale paths.",
+        changedPaths: ["MEMORY.md", "episodic/weekly/2026-W46.md"],
+        revisionIds: ["rev-after-2"],
+        revisions: [],
+        errorMessage: null,
+        diagnostics: {
+          codeDriftCount: 2,
+          codeDriftPaths: ["apps/server/src/deleted.ts", "docs/stale.md"],
+          weeklyRollupPaths: ["episodic/weekly/2026-W46.md"],
+          proposedTaskCount: 1,
+          preservedOpenUserRequests: true,
+          briefOutboxMessageId: "outbox-brief-1",
+          error: null,
+        },
+        startedAt: "2026-11-28T03:00:00.000Z",
+        completedAt: "2026-11-28T03:00:05.000Z",
+        revertedAt: null,
+      },
+      {
+        id: "dream-run-fail-2",
+        projectId: PROJECT_ID,
+        trigger: "manual",
+        status: "failed",
+        modelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.3-codex",
+        },
+        summary: "",
+        changedPaths: [],
+        revisionIds: [],
+        revisions: [],
+        errorMessage: "dream.executor.llm: 401 Unauthorized",
+        diagnostics: {
+          codeDriftCount: 0,
+          codeDriftPaths: [],
+          weeklyRollupPaths: [],
+          proposedTaskCount: 0,
+          preservedOpenUserRequests: false,
+          briefOutboxMessageId: null,
+          error: {
+            provider: "codex",
+            model: "gpt-5.3-codex",
+            stage: "llm_generation",
+            category: "auth",
+            hint: "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.",
+          },
+        },
+        startedAt: "2026-11-28T02:00:00.000Z",
+        completedAt: "2026-11-28T02:00:02.000Z",
+        revertedAt: null,
+      },
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshotWithDiagnostics}
+    />,
+  );
+
+  // Latest run summary badges + stale paths render cleanly.
+  expect(screen.getByText("2 stale paths").elements().length).toBeGreaterThanOrEqual(2);
+  await expect.element(screen.getByText("1 weekly rollup")).toBeVisible();
+  await expect.element(screen.getByText("1 proposed task")).toBeVisible();
+  await expect.element(screen.getByText("Stale paths:")).toBeVisible();
+  await expect.element(screen.getByText("apps/server/src/deleted.ts")).toBeVisible();
+  await expect.element(screen.getByText("docs/stale.md")).toBeVisible();
+
+  // Failed run surfaces structured error diagnostics (category, stage, provider/model, hint).
+  const failedCard = screen.container.querySelector('[data-dream-run-id="dream-run-fail-2"]');
+  expect(failedCard).not.toBeNull();
+  const errorBox = failedCard?.querySelector('[data-dream-error-diagnostic="auth"]');
+  expect(errorBox).not.toBeNull();
+  expect(errorBox?.textContent).toContain("llm_generation");
+  expect(errorBox?.textContent).toContain("codex/gpt-5.3-codex");
+  expect(errorBox?.textContent).toContain("Authentication failed.");
+});

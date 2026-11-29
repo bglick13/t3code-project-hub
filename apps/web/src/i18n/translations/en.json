@@ -3239,7 +3239,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "on the computer that opened this page"]
+      "c": [
+        " ",
+        "on the computer that opened this page"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3251,7 +3254,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· whoever runs it gets this access"]
+      "c": [
+        " ",
+        "· whoever runs it gets this access"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
@@ -14229,5 +14235,9 @@
     },
     ")"
   ],
-  "60d0910408f3ff44": "Document"
+  "60d0910408f3ff44": "Document",
+  "8e4820f07760d57d": "{count, plural, one {{count} stale path} other {{count} stale paths}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} weekly rollup} other {{count} weekly rollups}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} proposed task} other {{count} proposed tasks}}",
+  "c76c9b97d57b0961": "Stale paths:"
 }

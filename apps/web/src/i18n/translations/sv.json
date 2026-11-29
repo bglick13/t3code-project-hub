@@ -3239,7 +3239,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "på datorn som öppnade den här sidan"]
+      "c": [
+        " ",
+        "på datorn som öppnade den här sidan"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3251,7 +3254,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· den som kör den får den här åtkomsten"]
+      "c": [
+        " ",
+        "· den som kör den får den här åtkomsten"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -14220,5 +14226,9 @@
     },
     ")"
   ],
-  "60d0910408f3ff44": "Dokument"
+  "60d0910408f3ff44": "Dokument",
+  "8e4820f07760d57d": "{count, plural, one {{count} inaktuell sökväg} other {{count} inaktuella sökvägar}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} veckosammanfattning} other {{count} veckosammanfattningar}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} föreslagen uppgift} other {{count} föreslagna uppgifter}}",
+  "c76c9b97d57b0961": "Inaktuella sökvägar:"
 }

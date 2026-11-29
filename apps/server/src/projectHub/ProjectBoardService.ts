@@ -259,6 +259,7 @@ export class ProjectBoardService extends Context.Service<
       readonly labels?: ReadonlyArray<string> | undefined;
       readonly dependsOn?: ReadonlyArray<string> | undefined;
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
+      readonly initialStatus?: "waiting" | "ready" | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
       readonly onInTransaction?: (
         task: ProjectBoardTask,
@@ -817,7 +818,8 @@ const make = Effect.gen(function* () {
     }
 
     const hasIncompleteDep = dependsOn.some((depId) => depRows.get(depId)?.status !== "completed");
-    const status: ProjectBoardTaskStatus = hasIncompleteDep ? "waiting" : "ready";
+    const status: ProjectBoardTaskStatus =
+      hasIncompleteDep || input.initialStatus === "waiting" ? "waiting" : "ready";
     const id = yield* nextUuid();
     const now = yield* nowIso;
     const priority = Math.max(0, Math.min(input.priority ?? 50, 1000));

@@ -3239,7 +3239,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "no computador que abriu esta página"]
+      "c": [
+        " ",
+        "no computador que abriu esta página"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3251,7 +3254,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quem executar recebe este acesso"]
+      "c": [
+        " ",
+        "· quem executar recebe este acesso"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Aprove apenas um login que você acabou de iniciar.",
@@ -14213,5 +14219,9 @@
     },
     ")"
   ],
-  "60d0910408f3ff44": "Documento"
+  "60d0910408f3ff44": "Documento",
+  "8e4820f07760d57d": "{count, plural, one {{count} caminho desatualizado} other {{count} caminhos desatualizados}}",
+  "bcfbe60621b1b5f4": "{count, plural, one {{count} resumo semanal} other {{count} resumos semanais}}",
+  "f0f60bcd2b706d32": "{count, plural, one {{count} tarefa proposta} other {{count} tarefas propostas}}",
+  "c76c9b97d57b0961": "Caminhos desatualizados:"
 }
