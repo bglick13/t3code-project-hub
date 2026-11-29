@@ -10,7 +10,12 @@ import type {
   ProjectId,
   ThreadId,
 } from "@t3tools/contracts";
-import { T, useGT, useMessages } from "gt-react-native";
+import {
+  parseDeclaredStudioJsonSources,
+  selectStudioJsonArtifacts,
+  summarizeStudioBoardTasks,
+} from "@t3tools/shared/artifactStudio";
+import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
 
@@ -333,9 +338,16 @@ export function ProjectHubArtifactsTab(props: {
     const selectedMeta =
       activeArtifacts.find((artifact) => artifact.id === selectedArtifactId) ?? loaded?.artifact;
     const isMarkdown = (loaded?.artifact.kind ?? selectedMeta?.kind) === "markdown";
+    const isHtml = (loaded?.artifact.kind ?? selectedMeta?.kind) === "html";
     const isJson = (loaded?.artifact.kind ?? selectedMeta?.kind) === "json";
     const activeVersion =
       selectedVersion ?? loaded?.version.version ?? selectedMeta?.currentVersion ?? null;
+    const studioDeclaredSlugs =
+      isHtml && loaded ? parseDeclaredStudioJsonSources(loaded.content) : [];
+    const studioSelection = isHtml
+      ? selectStudioJsonArtifacts(snapshot.artifacts, studioDeclaredSlugs)
+      : { selected: [], missing: [] };
+    const boardSummary = isHtml ? summarizeStudioBoardTasks(snapshot.tasks) : null;
 
     return (
       <View className="flex-1 bg-screen">
@@ -353,7 +365,7 @@ export function ProjectHubArtifactsTab(props: {
             }}
           />
           <View className="flex-row items-center gap-1.5">
-            {isMarkdown ? (
+            {isMarkdown || isHtml ? (
               <Chip
                 label={rawView ? gt("Preview") : gt("Raw")}
                 icon={rawView ? "eye" : "chevron.left.forwardslash.chevron.right"}
@@ -386,6 +398,13 @@ export function ProjectHubArtifactsTab(props: {
                     {artifactKindLabel(selectedMeta.kind, resolveMessage)}
                   </Text>
                 </View>
+                {selectedMeta.kind === "html" ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                      <T>Studio</T>
+                    </Text>
+                  </View>
+                ) : null}
                 <View className="rounded-full bg-subtle px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
                     {gt("v{version}", {
@@ -465,6 +484,97 @@ export function ProjectHubArtifactsTab(props: {
                     markdown={loaded.content}
                     onOpenThreadLink={props.onOpenThread}
                   />
+                ) : isHtml && !rawView ? (
+                  <View className="gap-3">
+                    <View className="flex-row flex-wrap items-center justify-between gap-2">
+                      <View className="flex-row items-center gap-1.5">
+                        <View className="rounded-full bg-update px-2 py-0.5">
+                          <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                            <T>Artifact Studio</T>
+                          </Text>
+                        </View>
+                        <Text textRole="caption" className="font-mono text-foreground-muted">
+                          {`r${snapshot.revision}`}
+                        </Text>
+                      </View>
+                      <Chip
+                        label={gt("View HTML source")}
+                        icon="chevron.left.forwardslash.chevron.right"
+                        size="small"
+                        onPress={() => setRawView(true)}
+                      />
+                    </View>
+
+                    <Text textRole="footnote" className="text-foreground-muted">
+                      <T>
+                        Interactive HTML dashboards run in the sandboxed web and desktop Artifact
+                        Studio. Live Board metrics and bound JSON datasets are summarized below.
+                      </T>
+                    </Text>
+
+                    {boardSummary ? (
+                      <View className="gap-1.5 rounded-xl border border-border-subtle bg-subtle/40 p-3">
+                        <Text textRole="label" className="font-t3-semibold text-foreground">
+                          <T>Live Board State</T>
+                        </Text>
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>
+                            <Var>{boardSummary.total}</Var> total ·{" "}
+                            <Var>{boardSummary.completed}</Var> completed ·{" "}
+                            <Var>{boardSummary.claimed}</Var> active · <Var>{boardSummary.ready}</Var>{" "}
+                            ready · <Var>{boardSummary.blocked}</Var> blocked
+                          </T>
+                        </Text>
+                      </View>
+                    ) : null}
+
+                    <View className="gap-2">
+                      <Text textRole="label" className="font-t3-semibold text-foreground">
+                        {gt("Bound JSON Sources ({count})", {
+                          count: studioSelection.selected.length,
+                        })}
+                      </Text>
+                      {studioSelection.selected.length === 0 ? (
+                        <Text textRole="caption" className="text-foreground-muted">
+                          <T>No JSON artifacts bound yet.</T>
+                        </Text>
+                      ) : (
+                        studioSelection.selected.map((jsonArtifact) => (
+                          <Pressable
+                            key={jsonArtifact.id}
+                            accessibilityRole="button"
+                            accessibilityLabel={gt("Open JSON dataset {title}", {
+                              title: jsonArtifact.title,
+                            })}
+                            onPress={() => handleSelectArtifact(jsonArtifact.id)}
+                            className="flex-row items-center justify-between gap-2 rounded-xl border border-border-subtle bg-subtle/40 px-3 py-2.5 active:opacity-75"
+                          >
+                            <View className="min-w-0 flex-1 gap-0.5">
+                              <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                                {jsonArtifact.title}
+                              </Text>
+                              <Text textRole="caption" className="font-mono text-foreground-muted">
+                                {`${jsonArtifact.slug} · v${jsonArtifact.currentVersion}`}
+                              </Text>
+                            </View>
+                            <SymbolView
+                              name="chevron.right"
+                              size={14}
+                              tintColorClassName="accent-icon-muted"
+                            />
+                          </Pressable>
+                        ))
+                      )}
+
+                      {studioSelection.missing.length > 0 ? (
+                        <Text textRole="caption" className="text-warning-foreground">
+                          {gt("Missing declared datasets: {slugs}", {
+                            slugs: studioSelection.missing.join(", "),
+                          })}
+                        </Text>
+                      ) : null}
+                    </View>
+                  </View>
                 ) : (
                   <ScrollView horizontal showsHorizontalScrollIndicator>
                     <Text textRole="caption" selectable className="font-mono text-foreground">
@@ -743,6 +853,13 @@ export function ProjectHubArtifactsTab(props: {
                     {artifactKindLabel(artifact.kind, resolveMessage)}
                   </Text>
                 </View>
+                {artifact.kind === "html" ? (
+                  <View className="rounded-full bg-subtle px-2 py-0.5">
+                    <Text textRole="micro" className="font-t3-semibold text-foreground-secondary">
+                      <T>Studio</T>
+                    </Text>
+                  </View>
+                ) : null}
                 <View className="rounded-full bg-subtle px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
                     {gt("v{version}", { version: artifact.currentVersion })}

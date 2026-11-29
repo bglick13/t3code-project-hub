@@ -14250,5 +14250,64 @@
   "d665131e5c883824": "A memória foi alterada simultaneamente durante a consolidação. Execute Consolidar agora novamente para aplicar na revisão mais recente.",
   "25a16ffb550b215f": "O Dream propôs um caminho de memória inválido e reverteu as alterações com segurança.",
   "282ebdb8e818cc19": "A execução foi interrompida antes da conclusão e as gravações parciais foram revertidas. Clique em Consolidar agora para executar novamente.",
-  "f1252195d7092e7f": "A consolidação falhou antes de confirmar. Verifique os detalhes do erro ou mude para o modo determinístico."
+  "f1252195d7092e7f": "A consolidação falhou antes de confirmar. Verifique os detalhes do erro ou mude para o modo determinístico.",
+  "3bae03ae47213925": "Não é possível abrir uma thread fora deste projeto",
+  "e48d573abd588b06": "Você não tem permissão para criar tarefas no quadro",
+  "1cb135ab45958292": "Tarefa #{seq} criada: {title}",
+  "ef6d0d2d9665f1c8": "{count, plural, one {{count} fonte JSON} other {{count} fontes JSON}} · {tasks} tarefas",
+  "9ecec2571f71906d": "Ausente: {slugs}",
+  "9458dab870e60e36": "{count, plural, one {{count} aviso de conjunto de dados} other {{count} avisos de conjuntos de dados}}",
+  "c61b2a832ed4cc78": "Atualizar dados do painel",
+  "033f47552810b18b": "Prioridade {priority}",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "c3c150be176aa9a8": [
+    "Quadro ao vivo (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " tarefas)"
+  ],
+  "06d0a9ac0d36003b": "Atualizando...",
+  "03c5b06df6960e79": "Atualizar dados",
+  "68ecf1c0cddc04d9": "Criar tarefa no quadro a partir do painel?",
+  "4ba893f5b4c2db8f": [
+    "O artefato interativo ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " solicitou a criação de uma nova tarefa neste quadro do Project Hub. Revise os detalhes abaixo antes de confirmar."
+  ],
+  "af68a75e4c3bf703": "Falha ao criar o conjunto de dados de exemplo",
+  "a70f936db73ec16e": "{title} criado com conjunto de dados de exemplo",
+  "b35de1927d39beeb": "{title} criado",
+  "10edd7832c3a0adf": "Falha ao criar o painel",
+  "55c41d773cf2bddc": "Criar conjunto de dados JSON de exemplo se ausente",
+  "cd086d9d785a300e": "Modelos do Studio",
+  "37e595b9273936d3": "Modelos do Artifact Studio",
+  "d1cb790d04cae1c6": "Publique um painel HTML isolado conectado ao vivo às tarefas do quadro e aos artefatos JSON versionados deste Project Hub.",
+  "4d97a29b44b12c4e": "Criar o conjunto de dados JSON de exemplo associado se ainda não existir",
+  "59e80e9164dbaea1": "Nova versão",
+  "b1fd0df3ff2e7dca": "Usar modelo",
+  "a6bebd1a466197f0": "existente",
+  "a1abb8049934d6ad": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de exemplo"
+  ],
+  "baf877e87cbb22ca": "Rastreador de Experimentos e Ablações de ML",
+  "ee1cec63d22aea4c": "Compare ganhos em relação à linha de base, jobs de GPU no cluster, progresso por etapas e ETAs com navegação direta para threads.",
+  "41a235fe97eee0bd": "ML e Evals",
+  "977cafb6a50f3681": "Painel de Prontidão de Release e Testes",
+  "79c60a128bb8c597": "Acompanhe a conclusão de marcos do quadro, listas de verificação, bloqueios ativos e criação confirmada de tarefas de acompanhamento.",
+  "28dc6c374e072782": "Release",
+  "054bd62f4d3b33c5": "Explorador de Arquitetura e DAG de Tarefas",
+  "32ac1f9171d4010a": "Explore tarefas do quadro agrupadas em ondas topológicas de dependência com inspeção anterior/posterior e links de workers.",
+  "bae8862cc18de109": "DAG do Quadro"
 }

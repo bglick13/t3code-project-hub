@@ -14257,5 +14257,64 @@
   "d665131e5c883824": "Minnet ändrades samtidigt under konsolideringen. Kör Dream nu igen för att tillämpa på den senaste revisionen.",
   "25a16ffb550b215f": "Dream föreslog en ogiltig minnessökväg och återställde ändringarna säkert.",
   "282ebdb8e818cc19": "Körningen avbröts innan den slutfördes och delvisa skrivningar återställdes. Klicka på Kör Dream nu för att köra igen.",
-  "f1252195d7092e7f": "Konsolideringen misslyckades innan den sparades. Granska feldetaljerna eller byt till deterministiskt läge."
+  "f1252195d7092e7f": "Konsolideringen misslyckades innan den sparades. Granska feldetaljerna eller byt till deterministiskt läge.",
+  "3bae03ae47213925": "Kan inte öppna tråd utanför detta projekt",
+  "e48d573abd588b06": "Du har inte behörighet att skapa taveluppgifter",
+  "1cb135ab45958292": "Skapade uppgift #{seq}: {title}",
+  "ef6d0d2d9665f1c8": "{count, plural, one {{count} JSON-källa} other {{count} JSON-källor}} · {tasks} uppgifter",
+  "9ecec2571f71906d": "Saknas: {slugs}",
+  "9458dab870e60e36": "{count, plural, one {{count} datamängdsvarning} other {{count} datamängdsvarningar}}",
+  "c61b2a832ed4cc78": "Uppdatera instrumentpanelens data",
+  "033f47552810b18b": "Prioritet {priority}",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "c3c150be176aa9a8": [
+    "Livetavla (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " uppgifter)"
+  ],
+  "06d0a9ac0d36003b": "Uppdaterar...",
+  "03c5b06df6960e79": "Uppdatera data",
+  "68ecf1c0cddc04d9": "Skapa taveluppgift från instrumentpanelen?",
+  "4ba893f5b4c2db8f": [
+    "Den interaktiva artefakten ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " begärde att skapa en ny uppgift på denna Project Hub-tavla. Granska detaljerna nedan innan du bekräftar."
+  ],
+  "af68a75e4c3bf703": "Kunde inte skapa exempeldatamängd",
+  "a70f936db73ec16e": "Skapade {title} med exempeldatamängd",
+  "b35de1927d39beeb": "Skapade {title}",
+  "10edd7832c3a0adf": "Kunde inte skapa instrumentpanel",
+  "55c41d773cf2bddc": "Skapa exempel-JSON-datamängd om den saknas",
+  "cd086d9d785a300e": "Studiomallar",
+  "37e595b9273936d3": "Artifact Studio-mallar",
+  "d1cb790d04cae1c6": "Publicera en isolerad HTML-instrumentpanel kopplad i realtid till taveluppgifter och versionshanterade JSON-artefakter i denna Project Hub.",
+  "4d97a29b44b12c4e": "Skapa tillhörande exempel-JSON-datamängd när den inte redan finns",
+  "59e80e9164dbaea1": "Ny version",
+  "b1fd0df3ff2e7dca": "Använd mall",
+  "a6bebd1a466197f0": "befintlig",
+  "a1abb8049934d6ad": [
+    "exempel-",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "baf877e87cbb22ca": "ML-experiment- och ablationsspårare",
+  "ee1cec63d22aea4c": "Jämför baslinje mot kandidater, kluster-GPU-jobb, stegframsteg och beräknad tid med direkt trådnavigering.",
+  "41a235fe97eee0bd": "ML & utvärdering",
+  "977cafb6a50f3681": "Instrumentpanel för release- och testberedskap",
+  "79c60a128bb8c597": "Följ milstolpar i realtid, verifieringschecklistor, aktiva blockerare och bekräftat skapande av uppföljningsuppgifter.",
+  "28dc6c374e072782": "Release",
+  "054bd62f4d3b33c5": "Arkitektur- och uppgifts-DAG-utforskare",
+  "32ac1f9171d4010a": "Utforska taveluppgifter grupperade i topologiska beroendevågor med uppströms-/nedströmsinspektion och worker-länkar.",
+  "bae8862cc18de109": "Tavel-DAG"
 }

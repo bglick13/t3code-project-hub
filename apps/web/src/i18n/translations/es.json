@@ -14245,5 +14245,64 @@
   "d665131e5c883824": "La memoria cambió simultáneamente durante la consolidación. Vuelve a pulsar Consolidar ahora para aplicar sobre la revisión más reciente.",
   "25a16ffb550b215f": "Dream propuso una ruta de memoria no válida y revirtió los cambios de forma segura.",
   "282ebdb8e818cc19": "La ejecución se interrumpió antes de completarse y se revirtieron las escrituras parciales. Ejecuta Consolidar ahora para volver a intentarlo.",
-  "f1252195d7092e7f": "La consolidación falló antes de confirmar los cambios. Revisa el detalle del error o cambia al modo determinista."
+  "f1252195d7092e7f": "La consolidación falló antes de confirmar los cambios. Revisa el detalle del error o cambia al modo determinista.",
+  "3bae03ae47213925": "No se puede abrir un hilo fuera de este proyecto",
+  "e48d573abd588b06": "No tienes permiso para crear tareas en el tablero",
+  "1cb135ab45958292": "Tarea #{seq} creada: {title}",
+  "ef6d0d2d9665f1c8": "{count, plural, one {{count} fuente JSON} other {{count} fuentes JSON}} · {tasks} tareas",
+  "9ecec2571f71906d": "Faltan: {slugs}",
+  "9458dab870e60e36": "{count, plural, one {{count} advertencia de conjunto de datos} other {{count} advertencias de conjuntos de datos}}",
+  "c61b2a832ed4cc78": "Actualizar datos del panel",
+  "033f47552810b18b": "Prioridad {priority}",
+  "7fdb288e74123d8c": "Artifact Studio",
+  "c3c150be176aa9a8": [
+    "Tablero en vivo (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " tareas)"
+  ],
+  "06d0a9ac0d36003b": "Actualizando...",
+  "03c5b06df6960e79": "Actualizar datos",
+  "68ecf1c0cddc04d9": "¿Crear tarea en el tablero desde el panel?",
+  "4ba893f5b4c2db8f": [
+    "El artefacto interactivo ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " solicitó crear una nueva tarea en el tablero de este Project Hub. Revisa los detalles antes de confirmar."
+  ],
+  "af68a75e4c3bf703": "Error al crear el conjunto de datos de ejemplo",
+  "a70f936db73ec16e": "{title} creado con conjunto de datos de ejemplo",
+  "b35de1927d39beeb": "{title} creado",
+  "10edd7832c3a0adf": "Error al crear el panel",
+  "55c41d773cf2bddc": "Crear conjunto JSON de ejemplo si falta",
+  "cd086d9d785a300e": "Plantillas de Studio",
+  "37e595b9273936d3": "Plantillas de Artifact Studio",
+  "d1cb790d04cae1c6": "Publica un panel HTML interactivo y aislado conectado en vivo a las tareas del tablero y los artefactos JSON versionados de este Project Hub.",
+  "4d97a29b44b12c4e": "Crear el conjunto JSON de ejemplo asociado si aún no existe",
+  "59e80e9164dbaea1": "Nueva versión",
+  "b1fd0df3ff2e7dca": "Usar plantilla",
+  "a6bebd1a466197f0": "existente",
+  "a1abb8049934d6ad": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ejemplo"
+  ],
+  "baf877e87cbb22ca": "Seguimiento de experimentos y ablaciones ML",
+  "ee1cec63d22aea4c": "Compara mejoras frente a la línea base, trabajos de GPU en clúster, progreso por pasos y tiempos estimados con navegación directa a hilos.",
+  "41a235fe97eee0bd": "ML y Evals",
+  "977cafb6a50f3681": "Panel de preparación de lanzamiento y pruebas",
+  "79c60a128bb8c597": "Sigue el avance de hitos del tablero, listas de verificación, bloqueos activos y creación confirmada de tareas de seguimiento.",
+  "28dc6c374e072782": "Lanzamiento",
+  "054bd62f4d3b33c5": "Explorador de arquitectura y DAG de tareas",
+  "32ac1f9171d4010a": "Explora las tareas del tablero agrupadas en oleadas de dependencias con inspección ascendente/descendente y enlaces a workers.",
+  "bae8862cc18de109": "DAG del tablero"
 }
