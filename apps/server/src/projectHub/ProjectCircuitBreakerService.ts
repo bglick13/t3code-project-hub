@@ -83,15 +83,30 @@ export function formatBreakerCooldownDuration(remainingMs: number): string {
   return minutes === 0 ? `${hours}h` : `${hours}h ${minutes}m`;
 }
 
-export type CircuitBreakerResumeHandler = (projectId: ProjectId) => Effect.Effect<boolean>;
+export function computeHourlyCooldownUntilMs(
+  wakeTimestamps: ReadonlyArray<number>,
+  maxWakesPerHour: number,
+  nowMs: number,
+): number | null {
+  const limit = Math.max(1, Math.floor(maxWakesPerHour));
+  if (wakeTimestamps.length < limit) return null;
+  const sorted = [...wakeTimestamps].toSorted((a, b) => a - b);
+  const releasingWakeMs = sorted[sorted.length - limit]!;
+  return Math.max(nowMs + 1, releasingWakeMs + WAKE_WINDOW_MS);
+}
+
+export type CircuitBreakerResumeHandler = (
+  projectId: ProjectId,
+  options?: { readonly delayMs?: number },
+) => Effect.Effect<boolean>;
 
 interface ProjectBreakerRecord {
   wakeTimestamps: number[];
   consecutiveFailures: number;
-  tightLoopKey: string | null;
-  tightLoopTimestamps: number[];
+  tightLoopTimestampsByKey: Map<string, number[]>;
   guardTripReason: "tight_loop" | "consecutive_failures" | null;
   guardCooldownUntilMs: number | null;
+  trippedRapidWakesCount: number;
 }
 
 export class ProjectCircuitBreakerService extends Context.Service<
@@ -137,21 +152,23 @@ const make = Effect.gen(function* () {
       record.guardCooldownUntilMs = null;
       record.guardTripReason = null;
       record.consecutiveFailures = 0;
-      record.tightLoopKey = null;
-      record.tightLoopTimestamps = [];
+      record.tightLoopTimestampsByKey.clear();
+      record.trippedRapidWakesCount = 0;
     } else {
-      record.tightLoopTimestamps = record.tightLoopTimestamps.filter(
-        (ts) => nowMs - ts < TIGHT_LOOP_WINDOW_MS,
-      );
-      if (record.tightLoopTimestamps.length === 0) {
-        record.tightLoopKey = null;
+      for (const [key, timestamps] of record.tightLoopTimestampsByKey) {
+        const pruned = timestamps.filter((ts) => nowMs - ts < TIGHT_LOOP_WINDOW_MS);
+        if (pruned.length === 0) {
+          record.tightLoopTimestampsByKey.delete(key);
+        } else {
+          record.tightLoopTimestampsByKey.set(key, pruned);
+        }
       }
     }
 
     if (
       record.wakeTimestamps.length === 0 &&
       record.consecutiveFailures === 0 &&
-      record.tightLoopTimestamps.length === 0 &&
+      record.tightLoopTimestampsByKey.size === 0 &&
       record.guardCooldownUntilMs === null
     ) {
       records.delete(projectId);
@@ -167,11 +184,11 @@ const make = Effect.gen(function* () {
   ): CircuitBreakerCheckResult => {
     const record = pruneRecord(projectId, nowMs);
     const wakesInWindow = record?.wakeTimestamps.length ?? 0;
-    const hourlyTripped = wakesInWindow >= maxWakesPerHour;
     const hourlyCooldownUntilMs =
-      hourlyTripped && record !== null && record.wakeTimestamps.length > 0
-        ? Math.max(nowMs + 1, Math.min(...record.wakeTimestamps) + WAKE_WINDOW_MS)
+      record !== null
+        ? computeHourlyCooldownUntilMs(record.wakeTimestamps, maxWakesPerHour, nowMs)
         : null;
+    const hourlyTripped = hourlyCooldownUntilMs !== null;
 
     const guardTripped =
       record !== null &&
@@ -191,11 +208,19 @@ const make = Effect.gen(function* () {
         ? ("hourly_budget" as const)
         : null;
 
-    const rawRapidCount = record?.tightLoopTimestamps.length ?? 0;
+    let liveRapidWakes = 0;
+    if (record !== null) {
+      for (const [key, timestamps] of record.tightLoopTimestampsByKey) {
+        const count = timestamps.length;
+        if ((key === "churn" || count >= 2) && count > liveRapidWakes) {
+          liveRapidWakes = count;
+        }
+      }
+    }
     const rapidWakesInWindow =
-      record !== null && (record.tightLoopKey === "churn" || rawRapidCount >= 2)
-        ? rawRapidCount
-        : 0;
+      guardTripped && record.guardTripReason === "tight_loop"
+        ? Math.max(liveRapidWakes, record.trippedRapidWakesCount)
+        : liveRapidWakes;
 
     const state: ProjectHubCircuitBreakerState = {
       wakesInWindow,
@@ -224,20 +249,25 @@ const make = Effect.gen(function* () {
     if (record.wakeTimestamps.length > 0) {
       consider(Math.min(...record.wakeTimestamps) + WAKE_WINDOW_MS);
     }
-    if (record.tightLoopTimestamps.length > 0) {
-      consider(Math.min(...record.tightLoopTimestamps) + TIGHT_LOOP_WINDOW_MS);
+    for (const timestamps of record.tightLoopTimestampsByKey.values()) {
+      if (timestamps.length > 0) {
+        consider(Math.min(...timestamps) + TIGHT_LOOP_WINDOW_MS);
+      }
     }
     consider(record.guardCooldownUntilMs);
     return nextMs;
   };
 
-  // Publishes circuit_breaker change signals as rolling-window wake timestamps and guard cooldowns age out.
+  // Publishes circuit_breaker change signals as rolling-window wake timestamps and guard cooldowns age out,
+  // and resumes any queued runtime drain once a trip naturally clears.
   const scheduleExpiryWatcher = (projectId: ProjectId): Effect.Effect<void> => {
     const watchLoop = Effect.gen(function* () {
       while (true) {
         const nowMs = yield* nowEpochMs;
-        const record = pruneRecord(projectId, nowMs);
-        if (record === null) {
+        const maxWakesBefore = configService.getMaxWakesPerHourSync(projectId);
+        const beforeState = evaluateState(projectId, nowMs, maxWakesBefore);
+        const record = records.get(projectId);
+        if (record === undefined) {
           return;
         }
         const nextMs = nextExpiryEpochMs(record);
@@ -247,7 +277,15 @@ const make = Effect.gen(function* () {
         const delayMs = Math.max(1, nextMs - nowMs);
         yield* Effect.sleep(Duration.millis(delayMs));
         const afterMs = yield* nowEpochMs;
-        pruneRecord(projectId, afterMs);
+        const maxWakesAfter = configService.getMaxWakesPerHourSync(projectId);
+        const afterState = evaluateState(projectId, afterMs, maxWakesAfter);
+        if (
+          beforeState.state.tripped &&
+          !afterState.state.tripped &&
+          activeResumeHandler !== null
+        ) {
+          yield* activeResumeHandler(projectId).pipe(Effect.ignore);
+        }
         yield* configService.notifyChange({ projectId, area: "circuit_breaker" });
       }
     }).pipe(Effect.ignoreCause);
@@ -288,10 +326,10 @@ const make = Effect.gen(function* () {
       record = {
         wakeTimestamps: [],
         consecutiveFailures: 0,
-        tightLoopKey: null,
-        tightLoopTimestamps: [],
+        tightLoopTimestampsByKey: new Map(),
         guardTripReason: null,
         guardCooldownUntilMs: null,
+        trippedRapidWakesCount: 0,
       };
       records.set(projectId, record);
     }
@@ -311,22 +349,20 @@ const make = Effect.gen(function* () {
       record.consecutiveFailures = 0;
       const tightLoopKey = options?.tightLoopKey?.trim() ?? "";
       if (tightLoopKey.length > 0) {
-        if (record.tightLoopKey === tightLoopKey) {
-          record.tightLoopTimestamps.push(nowMs);
-        } else {
-          record.tightLoopKey = tightLoopKey;
-          record.tightLoopTimestamps = [nowMs];
-        }
-        if (record.tightLoopTimestamps.length >= TIGHT_LOOP_THRESHOLD) {
+        const timestamps = record.tightLoopTimestampsByKey.get(tightLoopKey) ?? [];
+        timestamps.push(nowMs);
+        record.tightLoopTimestampsByKey.set(tightLoopKey, timestamps);
+        if (timestamps.length >= TIGHT_LOOP_THRESHOLD) {
           record.guardTripReason = "tight_loop";
+          record.trippedRapidWakesCount = Math.max(
+            record.trippedRapidWakesCount,
+            timestamps.length,
+          );
           record.guardCooldownUntilMs = Math.max(
             record.guardCooldownUntilMs ?? 0,
             nowMs + TIGHT_LOOP_COOLDOWN_MS,
           );
         }
-      } else {
-        record.tightLoopKey = null;
-        record.tightLoopTimestamps = [];
       }
     }
 
@@ -340,8 +376,14 @@ const make = Effect.gen(function* () {
     const nowMs = yield* nowEpochMs;
     const maxWakesPerHour = configService.getMaxWakesPerHourSync(projectId);
     const checked = evaluateState(projectId, nowMs, maxWakesPerHour);
-    if (!checked.state.tripped && activeResumeHandler !== null) {
-      yield* activeResumeHandler(projectId).pipe(Effect.ignore);
+    if (activeResumeHandler !== null) {
+      if (!checked.state.tripped) {
+        yield* activeResumeHandler(projectId).pipe(Effect.ignore);
+      } else if (checked.cooldownRemainingMs !== null) {
+        yield* activeResumeHandler(projectId, { delayMs: checked.cooldownRemainingMs }).pipe(
+          Effect.ignore,
+        );
+      }
     }
     yield* configService.notifyChange({ projectId, area: "circuit_breaker" });
   });

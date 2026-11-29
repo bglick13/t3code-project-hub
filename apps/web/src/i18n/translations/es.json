@@ -13950,7 +13950,7 @@
   "2318c789571868d5": "Protección contra bucles",
   "8909311009492cdf": "Fallos consecutivos",
   "25fef3f6a083f905": "Guardar límite",
-  "693a142ed16df12e": [
+  "5f1a932f7ac2a6b8": [
     "Pausado por protección contra bucles (",
     {
       "i": 1,
@@ -13971,7 +13971,7 @@
     },
     ")."
   ],
-  "e25dc0dc6f6a8a39": [
+  "c113f2a0e5356b30": [
     "Pausado por protección contra bucles (",
     {
       "i": 1,
@@ -13980,7 +13980,7 @@
     },
     " activaciones repetidas rápidas)."
   ],
-  "0fddb2fcb60bcd0d": [
+  "b7a0f5a4e923f8a5": [
     "Pausado tras ",
     {
       "i": 1,

@@ -57,7 +57,7 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
   };
 });
 
-import { render } from "../../../test/render";
+import { fakeTimers, render } from "../../../test/render";
 import "../../index.css";
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { parseProjectHubTab } from "./projectHubUtils";
@@ -694,4 +694,82 @@ it("renders consecutive wake failure trip reason and exact auto-resume ETA", asy
   expect(breakerSection.textContent).toContain("Consecutive failures");
   expect(breakerSection.textContent).toContain("5 consecutive wake failures");
   expect(breakerSection.textContent).toContain("Auto-resumes in");
+});
+
+it("displays live remaining cooldown time on an hour-old Automation tab and never shows 0 rapid repeated wakes", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const startMs = Date.parse("2026-11-28T15:00:00.000Z");
+  using _timers = fakeTimers({ now: startMs });
+
+  const base = makeSnapshot();
+  const healthySnapshot: ProjectHubSnapshot = {
+    ...base,
+    circuitBreaker: {
+      wakesInWindow: 3,
+      maxWakesPerHour: 50,
+      tripped: false,
+      cooldownUntil: null,
+      tripReason: null,
+      consecutiveFailures: 0,
+      rapidWakesInWindow: 0,
+    },
+  };
+
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={healthySnapshot}
+    />,
+    { container },
+  );
+
+  const breakerSection = screen.container.querySelector<HTMLElement>(
+    '[data-automation-section="circuit-breaker"]',
+  )!;
+  expect(breakerSection.textContent).toContain("Healthy");
+
+  // Leave the Automation tab open for 1 full hour before a 5-minute tight-loop guard trips.
+  await vi.advanceTimersByTimeAsync(60 * 60_000);
+
+  const trippedLaterSnapshot: ProjectHubSnapshot = {
+    ...base,
+    circuitBreaker: {
+      wakesInWindow: 8,
+      maxWakesPerHour: 50,
+      tripped: true,
+      cooldownUntil: new Date(startMs + 65 * 60_000).toISOString(),
+      tripReason: "tight_loop",
+      consecutiveFailures: 0,
+      // Even if a snapshot reports 0 rapid wakes while tripped, UI must never display "0 rapid repeated wakes".
+      rapidWakesInWindow: 0,
+    },
+  };
+  await screen.rerender(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={trippedLaterSnapshot}
+    />,
+  );
+
+  expect(breakerSection.textContent).toContain("Tripped (Paused)");
+  expect(breakerSection.textContent).toContain("5 rapid repeated wakes");
+  expect(breakerSection.textContent).not.toContain("0 rapid repeated wakes");
+  expect(breakerSection.textContent).toContain("Auto-resumes in 5m");
+  expect(breakerSection.textContent).not.toContain("1h 5m");
+
+  // Live countdown ticks down as time passes.
+  await vi.advanceTimersByTimeAsync(60_000);
+  expect(breakerSection.textContent).toContain("Auto-resumes in 4m");
+
+  // Cooldown elapses -> automatically flips back to Healthy.
+  await vi.advanceTimersByTimeAsync(4 * 60_000);
+  expect(breakerSection.textContent).toContain("Healthy");
+  expect(breakerSection.textContent).not.toContain("Tripped (Paused)");
 });

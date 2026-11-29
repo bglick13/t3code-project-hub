@@ -344,6 +344,7 @@ export class ProjectBoardService extends Context.Service<
     >;
     readonly listLeasesExpiringBefore: (
       cutoffIso: string,
+      notExpiredAsOfIso?: string | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectBoardTask>, ProjectHubStorageError>;
     readonly heartbeatLease: (input: {
       readonly projectId: ProjectId;
@@ -897,25 +898,19 @@ const make = Effect.gen(function* () {
     return task;
   });
 
-  const assertLeaseValid = (row: TaskRow, leaseToken: string | undefined, nowMs: number) => {
+  const validateLeaseClaim = (
+    row: TaskRow,
+    leaseToken: string | undefined,
+    nowMs: number,
+  ): string | null => {
     if (leaseToken === undefined || row.lease_token !== leaseToken) {
-      return Effect.fail(
-        new ProjectHubClaimLostError({
-          taskId: row.id,
-          reason: "lease token does not match the active claim",
-        }),
-      );
+      return "lease token does not match the active claim";
     }
     const expiresMs = row.lease_expires_at === null ? null : parseIsoEpochMs(row.lease_expires_at);
-    if (expiresMs !== null && expiresMs <= nowMs) {
-      return Effect.fail(
-        new ProjectHubClaimLostError({
-          taskId: row.id,
-          reason: "lease has already expired",
-        }),
-      );
+    if (expiresMs === null || expiresMs <= nowMs) {
+      return "lease has already expired";
     }
-    return Effect.void;
+    return null;
   };
 
   const updateTask: ProjectBoardService["Service"]["updateTask"] = Effect.fn(
@@ -1234,124 +1229,266 @@ const make = Effect.gen(function* () {
   const renewLease: ProjectBoardService["Service"]["renewLease"] = Effect.fn(
     "ProjectBoardService.renewLease",
   )(function* (input) {
-    const rows = yield* db.sql<TaskRow>`
-      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.renewLease.lookup", cause }),
-      ),
-    );
-    const existing = rows[0];
-    if (existing === undefined) {
+    const outcome = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const nowMs = yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
+          const rows = yield* db.sql<TaskRow>`
+            SELECT * FROM hub_tasks
+            WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+            LIMIT 1
+          `;
+          const existing = rows[0];
+          if (existing === undefined) {
+            return { _tag: "not_found" as const };
+          }
+          if (existing.status !== "claimed") {
+            return {
+              _tag: "claim_lost" as const,
+              reason: `task status is '${existing.status}', not 'claimed'`,
+            };
+          }
+          const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
+          if (leaseError !== null) {
+            return { _tag: "claim_lost" as const, reason: leaseError };
+          }
+          const leaseExpiresAt = isoFromEpochMs(nowMs + clampLeaseMs(input.leaseMs));
+          const updatedRows = yield* db.sql<TaskRow>`
+            UPDATE hub_tasks SET
+              lease_expires_at = ${leaseExpiresAt},
+              updated_at = ${currentIso}
+            WHERE project_id = ${input.projectId}
+              AND id = ${existing.id}
+              AND status = 'claimed'
+              AND lease_token = ${input.leaseToken}
+              AND lease_expires_at IS NOT NULL
+              AND lease_expires_at > ${currentIso}
+            RETURNING *
+          `;
+          const updatedRow = updatedRows[0];
+          if (updatedRow === undefined) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: "task claim changed concurrently before renewal could be applied",
+            };
+          }
+          const task = yield* hydrateTaskRow(updatedRow);
+          return { _tag: "renewed" as const, task, leaseExpiresAt };
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.renewLeaseTx", cause }),
+        ),
+      );
+
+    if (outcome._tag === "not_found") {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
-    const nowMs = yield* nowEpochMs;
-    if (existing.status !== "claimed") {
+    if (outcome._tag === "claim_lost") {
       return yield* new ProjectHubClaimLostError({
-        taskId: existing.id,
-        reason: `task status is '${existing.status}', not 'claimed'`,
+        taskId: input.taskId,
+        reason: outcome.reason,
       });
     }
-    yield* assertLeaseValid(existing, input.leaseToken, nowMs);
-    const leaseExpiresAt = isoFromEpochMs(nowMs + clampLeaseMs(input.leaseMs));
-    const currentIso = isoFromEpochMs(nowMs);
-    yield* db.sql`
-      UPDATE hub_tasks SET lease_expires_at = ${leaseExpiresAt}, updated_at = ${currentIso}
-      WHERE id = ${existing.id} AND lease_token = ${input.leaseToken}
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.renewLease.save", cause }),
-      ),
-    );
-    const task = yield* getTask(input.projectId, existing.id);
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
-    return { task, leaseToken: input.leaseToken, leaseExpiresAt };
+    return {
+      task: outcome.task,
+      leaseToken: input.leaseToken,
+      leaseExpiresAt: outcome.leaseExpiresAt,
+    };
   });
 
   const releaseLease: ProjectBoardService["Service"]["releaseLease"] = Effect.fn(
     "ProjectBoardService.releaseLease",
   )(function* (input) {
-    const rows = yield* db.sql<TaskRow>`
-      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.releaseLease.lookup", cause }),
-      ),
-    );
-    const existing = rows[0];
-    if (existing === undefined) {
+    const force = input.force === true;
+    const outcome = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const nowMs = yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
+          const rows = yield* db.sql<TaskRow>`
+            SELECT * FROM hub_tasks
+            WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+            LIMIT 1
+          `;
+          const existing = rows[0];
+          if (existing === undefined) {
+            return { _tag: "not_found" as const };
+          }
+          if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
+            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
+            if (leaseError !== null) {
+              return { _tag: "claim_lost" as const, reason: leaseError };
+            }
+          }
+          const updatedRows = force
+            ? yield* db.sql<TaskRow>`
+                UPDATE hub_tasks SET
+                  status = 'ready',
+                  claimed_by_thread_id = NULL,
+                  lease_token = NULL,
+                  lease_expires_at = NULL,
+                  updated_at = ${currentIso}
+                WHERE project_id = ${input.projectId} AND id = ${existing.id}
+                RETURNING *
+              `
+            : input.leaseToken !== undefined
+              ? yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    status = 'ready',
+                    claimed_by_thread_id = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND status = 'claimed'
+                    AND lease_token = ${input.leaseToken}
+                    AND lease_expires_at IS NOT NULL
+                    AND lease_expires_at > ${currentIso}
+                  RETURNING *
+                `
+              : yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    status = 'ready',
+                    claimed_by_thread_id = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND status != 'claimed'
+                  RETURNING *
+                `;
+          const updatedRow = updatedRows[0];
+          if (updatedRow === undefined) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: "task claim changed concurrently before release could be applied",
+            };
+          }
+          const task = yield* hydrateTaskRow(updatedRow);
+          return { _tag: "released" as const, task };
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.releaseLeaseTx", cause }),
+        ),
+      );
+
+    if (outcome._tag === "not_found") {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
-    const nowMs = yield* nowEpochMs;
-    if ((existing.status === "claimed" || input.leaseToken !== undefined) && input.force !== true) {
-      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    if (outcome._tag === "claim_lost") {
+      return yield* new ProjectHubClaimLostError({
+        taskId: input.taskId,
+        reason: outcome.reason,
+      });
     }
-    const currentIso = isoFromEpochMs(nowMs);
-    yield* db.sql`
-      UPDATE hub_tasks SET
-        status = 'ready',
-        claimed_by_thread_id = NULL,
-        lease_token = NULL,
-        lease_expires_at = NULL,
-        updated_at = ${currentIso}
-      WHERE id = ${existing.id}
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.releaseLease.save", cause }),
-      ),
-    );
-    const task = yield* getTask(input.projectId, existing.id);
-    yield* emitEvent({ type: "task_ready", projectId: input.projectId, task });
+    yield* emitEvent({ type: "task_ready", projectId: input.projectId, task: outcome.task });
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
-    return task;
+    return outcome.task;
   });
 
   const completeTask: ProjectBoardService["Service"]["completeTask"] = Effect.fn(
     "ProjectBoardService.completeTask",
   )(function* (input) {
-    const rows = yield* db.sql<TaskRow>`
-      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.completeTask.lookup", cause }),
-      ),
-    );
-    const existing = rows[0];
-    if (existing === undefined) {
-      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
-    }
-    const nowMs = yield* nowEpochMs;
-    if ((existing.status === "claimed" || input.leaseToken !== undefined) && input.force !== true) {
-      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
-    }
-    const currentIso = isoFromEpochMs(nowMs);
-    const resultSummary = input.resultSummary ?? existing.result_summary;
-    const resultArtifactIds =
-      input.resultArtifactIds === undefined
-        ? decodeJson<ReadonlyArray<string>>(existing.result_artifact_ids_json)
-        : Array.from(new Set(input.resultArtifactIds));
-    const linkedPrUrl =
-      input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
-    const linkedBranch =
-      input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
-
-    const unblockedIds = yield* db.sql
+    const force = input.force === true;
+    const outcome = yield* db.sql
       .withTransaction(
         Effect.gen(function* () {
-          yield* db.sql`
-            UPDATE hub_tasks SET
-              status = 'completed',
-              claimed_by_thread_id = NULL,
-              lease_token = NULL,
-              lease_expires_at = NULL,
-              result_summary = ${resultSummary},
-              result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
-              linked_pr_url = ${linkedPrUrl},
-              linked_branch = ${linkedBranch},
-              updated_at = ${currentIso},
-              completed_at = ${currentIso}
-            WHERE id = ${existing.id}
+          const nowMs = yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
+          const rows = yield* db.sql<TaskRow>`
+            SELECT * FROM hub_tasks
+            WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+            LIMIT 1
           `;
+          const existing = rows[0];
+          if (existing === undefined) {
+            return { _tag: "not_found" as const };
+          }
+          if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
+            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
+            if (leaseError !== null) {
+              return { _tag: "claim_lost" as const, reason: leaseError };
+            }
+          }
+          const resultSummary = input.resultSummary ?? existing.result_summary;
+          const resultArtifactIds =
+            input.resultArtifactIds === undefined
+              ? decodeJson<ReadonlyArray<string>>(existing.result_artifact_ids_json)
+              : Array.from(new Set(input.resultArtifactIds));
+          const linkedPrUrl =
+            input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
+          const linkedBranch =
+            input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
+
+          const updatedRows = force
+            ? yield* db.sql<TaskRow>`
+                UPDATE hub_tasks SET
+                  status = 'completed',
+                  claimed_by_thread_id = NULL,
+                  lease_token = NULL,
+                  lease_expires_at = NULL,
+                  result_summary = ${resultSummary},
+                  result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
+                  linked_pr_url = ${linkedPrUrl},
+                  linked_branch = ${linkedBranch},
+                  updated_at = ${currentIso},
+                  completed_at = ${currentIso}
+                WHERE project_id = ${input.projectId} AND id = ${existing.id}
+                RETURNING *
+              `
+            : input.leaseToken !== undefined
+              ? yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    status = 'completed',
+                    claimed_by_thread_id = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    result_summary = ${resultSummary},
+                    result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
+                    linked_pr_url = ${linkedPrUrl},
+                    linked_branch = ${linkedBranch},
+                    updated_at = ${currentIso},
+                    completed_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND status = 'claimed'
+                    AND lease_token = ${input.leaseToken}
+                    AND lease_expires_at IS NOT NULL
+                    AND lease_expires_at > ${currentIso}
+                  RETURNING *
+                `
+              : yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    status = 'completed',
+                    claimed_by_thread_id = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    result_summary = ${resultSummary},
+                    result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
+                    linked_pr_url = ${linkedPrUrl},
+                    linked_branch = ${linkedBranch},
+                    updated_at = ${currentIso},
+                    completed_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND status != 'claimed'
+                  RETURNING *
+                `;
+          const updatedRow = updatedRows[0];
+          if (updatedRow === undefined) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: "task claim changed concurrently before completion could be applied",
+            };
+          }
 
           const dependentRows = yield* db.sql<{ readonly task_id: string }>`
             SELECT d.task_id
@@ -1375,7 +1512,8 @@ const make = Effect.gen(function* () {
               promoted.push(dep.task_id);
             }
           }
-          return promoted;
+          const task = yield* hydrateTaskRow(updatedRow);
+          return { _tag: "completed" as const, task, unblockedIds: promoted };
         }),
       )
       .pipe(
@@ -1384,16 +1522,25 @@ const make = Effect.gen(function* () {
         ),
       );
 
-    const task = yield* getTask(input.projectId, existing.id);
+    if (outcome._tag === "not_found") {
+      return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
+    }
+    if (outcome._tag === "claim_lost") {
+      return yield* new ProjectHubClaimLostError({
+        taskId: input.taskId,
+        reason: outcome.reason,
+      });
+    }
+
     const unblockedTasks: ProjectBoardTask[] = [];
-    for (const id of unblockedIds) {
+    for (const id of outcome.unblockedIds) {
       unblockedTasks.push(yield* getTask(input.projectId, id));
     }
 
     yield* emitEvent({
       type: "task_completed",
       projectId: input.projectId,
-      task,
+      task: outcome.task,
       unblockedTasks,
     });
     for (const unblocked of unblockedTasks) {
@@ -1401,78 +1548,148 @@ const make = Effect.gen(function* () {
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
 
-    return { task, unblockedTasks };
+    return { task: outcome.task, unblockedTasks };
   });
 
   const failTask: ProjectBoardService["Service"]["failTask"] = Effect.fn(
     "ProjectBoardService.failTask",
   )(function* (input) {
-    const rows = yield* db.sql<TaskRow>`
-      SELECT * FROM hub_tasks WHERE project_id = ${input.projectId} AND id = ${input.taskId} LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.failTask.lookup", cause }),
-      ),
-    );
-    const existing = rows[0];
-    if (existing === undefined) {
+    const force = input.force === true;
+    const nextStatus: ProjectBoardTaskStatus = input.blocked === true ? "blocked" : "failed";
+    const outcome = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const nowMs = yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
+          const rows = yield* db.sql<TaskRow>`
+            SELECT * FROM hub_tasks
+            WHERE project_id = ${input.projectId} AND id = ${input.taskId}
+            LIMIT 1
+          `;
+          const existing = rows[0];
+          if (existing === undefined) {
+            return { _tag: "not_found" as const };
+          }
+          if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
+            const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
+            if (leaseError !== null) {
+              return { _tag: "claim_lost" as const, reason: leaseError };
+            }
+          }
+          const resultSummary = input.resultSummary ?? existing.result_summary;
+          const updatedRows = force
+            ? yield* db.sql<TaskRow>`
+                UPDATE hub_tasks SET
+                  status = ${nextStatus},
+                  claimed_by_thread_id = NULL,
+                  lease_token = NULL,
+                  lease_expires_at = NULL,
+                  result_summary = ${resultSummary},
+                  updated_at = ${currentIso}
+                WHERE project_id = ${input.projectId} AND id = ${existing.id}
+                RETURNING *
+              `
+            : input.leaseToken !== undefined
+              ? yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    status = ${nextStatus},
+                    claimed_by_thread_id = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    result_summary = ${resultSummary},
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND status = 'claimed'
+                    AND lease_token = ${input.leaseToken}
+                    AND lease_expires_at IS NOT NULL
+                    AND lease_expires_at > ${currentIso}
+                  RETURNING *
+                `
+              : yield* db.sql<TaskRow>`
+                  UPDATE hub_tasks SET
+                    status = ${nextStatus},
+                    claimed_by_thread_id = NULL,
+                    lease_token = NULL,
+                    lease_expires_at = NULL,
+                    result_summary = ${resultSummary},
+                    updated_at = ${currentIso}
+                  WHERE project_id = ${input.projectId}
+                    AND id = ${existing.id}
+                    AND status != 'claimed'
+                  RETURNING *
+                `;
+          const updatedRow = updatedRows[0];
+          if (updatedRow === undefined) {
+            return {
+              _tag: "claim_lost" as const,
+              reason: "task claim changed concurrently before failure update could be applied",
+            };
+          }
+          const task = yield* hydrateTaskRow(updatedRow);
+          return { _tag: "failed" as const, task };
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.failTaskTx", cause }),
+        ),
+      );
+
+    if (outcome._tag === "not_found") {
       return yield* new ProjectHubNotFoundError({ entity: "BoardTask", id: input.taskId });
     }
-    const nowMs = yield* nowEpochMs;
-    if ((existing.status === "claimed" || input.leaseToken !== undefined) && input.force !== true) {
-      yield* assertLeaseValid(existing, input.leaseToken, nowMs);
+    if (outcome._tag === "claim_lost") {
+      return yield* new ProjectHubClaimLostError({
+        taskId: input.taskId,
+        reason: outcome.reason,
+      });
     }
-    const nextStatus: ProjectBoardTaskStatus = input.blocked === true ? "blocked" : "failed";
-    const currentIso = isoFromEpochMs(nowMs);
-    yield* db.sql`
-      UPDATE hub_tasks SET
-        status = ${nextStatus},
-        claimed_by_thread_id = NULL,
-        lease_token = NULL,
-        lease_expires_at = NULL,
-        result_summary = ${input.resultSummary ?? existing.result_summary},
-        updated_at = ${currentIso}
-      WHERE id = ${existing.id}
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.failTask.save", cause }),
-      ),
-    );
-    const task = yield* getTask(input.projectId, existing.id);
     yield* emitEvent({
       type: nextStatus === "blocked" ? "task_blocked" : "task_failed",
       projectId: input.projectId,
-      task,
+      task: outcome.task,
     });
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
-    return task;
+    return outcome.task;
   });
 
   const listLeasesExpiringBefore: ProjectBoardService["Service"]["listLeasesExpiringBefore"] =
-    Effect.fn("ProjectBoardService.listLeasesExpiringBefore")(function* (cutoffIso) {
-      const rows = yield* db.sql<TaskRow>`
+    Effect.fn("ProjectBoardService.listLeasesExpiringBefore")(
+      function* (cutoffIso, notExpiredAsOfIso) {
+        const floorMs =
+          notExpiredAsOfIso !== undefined
+            ? (parseIsoEpochMs(notExpiredAsOfIso) ?? (yield* nowEpochMs))
+            : yield* nowEpochMs;
+        const floorIso = isoFromEpochMs(floorMs);
+        const parsedCutoffMs = parseIsoEpochMs(cutoffIso);
+        const normalizedCutoffIso =
+          parsedCutoffMs !== null ? isoFromEpochMs(parsedCutoffMs) : cutoffIso;
+        const rows = yield* db.sql<TaskRow>`
         SELECT * FROM hub_tasks
         WHERE status = 'claimed'
           AND lease_expires_at IS NOT NULL
-          AND lease_expires_at <= ${cutoffIso}
+          AND lease_expires_at > ${floorIso}
+          AND lease_expires_at <= ${normalizedCutoffIso}
         ORDER BY lease_expires_at ASC
       `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "board.listLeasesExpiringBefore", cause }),
-        ),
-      );
-      const depsMap = yield* loadDepsMap(rows.map((row) => row.id)).pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({
-              operation: "board.listLeasesExpiringBefore.deps",
-              cause,
-            }),
-        ),
-      );
-      return rows.map((row) => decodeTask(row, depsMap.get(row.id) ?? []));
-    });
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "board.listLeasesExpiringBefore", cause }),
+          ),
+        );
+        const depsMap = yield* loadDepsMap(rows.map((row) => row.id)).pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "board.listLeasesExpiringBefore.deps",
+                cause,
+              }),
+          ),
+        );
+        return rows.map((row) => decodeTask(row, depsMap.get(row.id) ?? []));
+      },
+    );
 
   const heartbeatLease: ProjectBoardService["Service"]["heartbeatLease"] = Effect.fn(
     "ProjectBoardService.heartbeatLease",
@@ -1481,15 +1698,20 @@ const make = Effect.gen(function* () {
       input.nowIso !== undefined
         ? (parseIsoEpochMs(input.nowIso) ?? (yield* nowEpochMs))
         : yield* nowEpochMs;
-    const currentIso = input.nowIso ?? isoFromEpochMs(nowMs);
+    const currentIso = isoFromEpochMs(nowMs);
     const nextExpiresMs = nowMs + clampLeaseMs(input.leaseMs);
     const expectedExpiresMs = parseIsoEpochMs(input.expectedLeaseExpiresAt);
-    if (expectedExpiresMs !== null && nextExpiresMs <= expectedExpiresMs) {
+    if (
+      expectedExpiresMs === null ||
+      expectedExpiresMs <= nowMs ||
+      nextExpiresMs <= expectedExpiresMs
+    ) {
       return null;
     }
     const nextLeaseExpiresAt = isoFromEpochMs(nextExpiresMs);
 
-    // Preserves lease_token so an actively running worker retains ownership mid-turn.
+    // Preserves lease_token so an actively running worker retains ownership mid-turn,
+    // while refusing to revive any lease that is already at or past currentIso.
     const updatedRows = yield* db.sql<TaskRow>`
       UPDATE hub_tasks SET
         lease_expires_at = ${nextLeaseExpiresAt},
@@ -1499,6 +1721,7 @@ const make = Effect.gen(function* () {
         AND status = 'claimed'
         AND claimed_by_thread_id = ${input.expectedThreadId}
         AND lease_expires_at = ${input.expectedLeaseExpiresAt}
+        AND lease_expires_at > ${currentIso}
       RETURNING *
     `.pipe(
       Effect.mapError(
@@ -1521,7 +1744,11 @@ const make = Effect.gen(function* () {
   const sweepExpiredLeases: ProjectBoardService["Service"]["sweepExpiredLeases"] = Effect.fn(
     "ProjectBoardService.sweepExpiredLeases",
   )(function* (overrideNowIso) {
-    const currentIso = overrideNowIso ?? (yield* nowIso);
+    const nowMs =
+      overrideNowIso !== undefined
+        ? (parseIsoEpochMs(overrideNowIso) ?? (yield* nowEpochMs))
+        : yield* nowEpochMs;
+    const currentIso = isoFromEpochMs(nowMs);
     const expiredRows = yield* db.sql<TaskRow>`
       SELECT * FROM hub_tasks
       WHERE status = 'claimed'
@@ -1543,7 +1770,13 @@ const make = Effect.gen(function* () {
           lease_token = NULL,
           lease_expires_at = NULL,
           updated_at = ${currentIso}
-        WHERE id = ${row.id} AND status = 'claimed' AND lease_token = ${row.lease_token}
+        WHERE project_id = ${row.project_id}
+          AND id = ${row.id}
+          AND status = 'claimed'
+          AND lease_token = ${row.lease_token}
+          AND lease_expires_at IS NOT NULL
+          AND lease_expires_at = ${row.lease_expires_at}
+          AND lease_expires_at <= ${currentIso}
         RETURNING *
       `.pipe(
         Effect.mapError(

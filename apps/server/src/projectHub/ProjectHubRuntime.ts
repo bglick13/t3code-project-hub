@@ -1056,7 +1056,9 @@ const formatCircuitBreakerAlert = (
       : `Auto-resumes in ${remainingLabel}, or click Reset & Resume in the Automation tab to resume immediately.`;
   if (state.tripReason === "consecutive_failures") {
     const failures =
-      state.consecutiveFailures ?? ProjectCircuitBreakerService.CONSECUTIVE_FAILURE_THRESHOLD;
+      state.consecutiveFailures !== undefined && state.consecutiveFailures > 0
+        ? state.consecutiveFailures
+        : ProjectCircuitBreakerService.CONSECUTIVE_FAILURE_THRESHOLD;
     return {
       title: "Project Coordinator paused after repeated wake failures",
       body: `Paused after ${failures} consecutive coordinator wake failures. ${resumeSuffix}`,
@@ -1064,7 +1066,9 @@ const formatCircuitBreakerAlert = (
   }
   if (state.tripReason === "tight_loop") {
     const rapidCount =
-      state.rapidWakesInWindow ?? ProjectCircuitBreakerService.TIGHT_LOOP_THRESHOLD;
+      state.rapidWakesInWindow !== undefined && state.rapidWakesInWindow > 0
+        ? state.rapidWakesInWindow
+        : ProjectCircuitBreakerService.TIGHT_LOOP_THRESHOLD;
     return {
       title: "Project Coordinator paused by tight-loop guard",
       body: `Detected ${rapidCount} rapid repeated coordinator wakes within 3m. ${resumeSuffix}`,
@@ -1263,11 +1267,12 @@ const make = Effect.gen(function* () {
     );
     wakeTimestamps.set(projectId, history);
     const limit = maxWakesPerHour ?? MAX_WAKES_PER_HOUR;
-    const tripped = history.length >= limit;
-    const cooldownUntilMs =
-      tripped && history.length > 0
-        ? Math.max(nowMs + 1, Math.min(...history) + WAKE_WINDOW_MS)
-        : null;
+    const cooldownUntilMs = ProjectCircuitBreakerService.computeHourlyCooldownUntilMs(
+      history,
+      limit,
+      nowMs,
+    );
+    const tripped = cooldownUntilMs !== null;
     return {
       state: {
         wakesInWindow: history.length,
@@ -1647,6 +1652,7 @@ const make = Effect.gen(function* () {
             const { prompt, includedEventIds, omittedEventIds } =
               formatInboxBatchPrompt(eligibleEvents);
             const includedIdSet = new Set(includedEventIds);
+            const includedEvents = eligibleEvents.filter((event) => includedIdSet.has(event.id));
             const includedLimits = eventsWithLimits
               .filter(({ event, limit }) => limit !== null && includedIdSet.has(event.id))
               .map(({ limit }) => limit!);
@@ -1680,7 +1686,7 @@ const make = Effect.gen(function* () {
 
             if (result.ok) {
               const tightLoopKey =
-                ProjectCircuitBreakerService.classifyInboxBatchTightLoopKey(eligibleEvents);
+                ProjectCircuitBreakerService.classifyInboxBatchTightLoopKey(includedEvents);
               yield* recordWake(projectId, yield* nowEpochMs, {
                 failed: false,
                 tightLoopKey,
@@ -1839,7 +1845,7 @@ const make = Effect.gen(function* () {
       overrideNowIso !== undefined
         ? (parseIsoEpochMs(overrideNowIso) ?? (yield* nowEpochMs))
         : yield* nowEpochMs;
-    const currentIso = overrideNowIso ?? isoFromEpochMs(nowMs);
+    const currentIso = isoFromEpochMs(nowMs);
     const heartbeatCutoffIso = isoFromEpochMs(nowMs + LEASE_HEARTBEAT_MARGIN_MS);
 
     const localEnvironmentId = Option.isSome(serverEnvironmentOpt)
@@ -1847,12 +1853,14 @@ const make = Effect.gen(function* () {
       : null;
 
     const approaching = yield* boardService
-      .listLeasesExpiringBefore(heartbeatCutoffIso)
+      .listLeasesExpiringBefore(heartbeatCutoffIso, currentIso)
       .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>));
 
     const heartbeated: Array<ProjectBoardTask> = [];
     for (const task of approaching) {
       if (task.claimedByThreadId === null || task.leaseExpiresAt === null) continue;
+      const leaseExpiresMs = parseIsoEpochMs(task.leaseExpiresAt);
+      if (leaseExpiresMs === null || leaseExpiresMs <= nowMs) continue;
       if (isRemoteEnvironment(task.targetEnvironmentId, localEnvironmentId)) {
         // Remote workers execute on another environment; skip local shell inspection so
         // remote/offline leases expire cleanly on schedule without blocking on peer RPCs.
@@ -3588,10 +3596,13 @@ const make = Effect.gen(function* () {
         rescheduleRequested: boolean;
         urgentPending: boolean;
         breakerResetPending: boolean;
+        breakerShortenDelayMs: number | null;
         requestedDelayMs: number | null;
         isBreakerWait: boolean;
         sleepWait: {
-          readonly wake: Deferred.Deferred<"urgent" | "shorter" | "breaker_reset">;
+          readonly wake: Deferred.Deferred<
+            "urgent" | "shorter" | "breaker_reset" | "breaker_shorter"
+          >;
           readonly deadlineMs: number;
         } | null;
       }
@@ -3668,6 +3679,7 @@ const make = Effect.gen(function* () {
           rescheduleRequested: false,
           urgentPending: isUrgent,
           breakerResetPending: false,
+          breakerShortenDelayMs: null,
           requestedDelayMs: null,
           isBreakerWait: isBreakerWaitRequest,
           sleepWait: null,
@@ -3681,21 +3693,40 @@ const make = Effect.gen(function* () {
           while (true) {
             if (state.breakerResetPending) {
               state.breakerResetPending = false;
+              state.breakerShortenDelayMs = null;
               isBreakerWait = false;
               nextDelayMs = 0;
             }
             state.isBreakerWait = isBreakerWait;
             let sleepDelayMs = nextDelayMs;
+            if (isBreakerWait && state.breakerShortenDelayMs !== null) {
+              sleepDelayMs = Math.min(sleepDelayMs, state.breakerShortenDelayMs);
+              state.breakerShortenDelayMs = null;
+            }
             while (
               sleepDelayMs > 0 &&
               !state.breakerResetPending &&
               (isBreakerWait || !state.urgentPending)
             ) {
-              const wake = yield* Deferred.make<"urgent" | "shorter" | "breaker_reset">();
+              if (isBreakerWait && state.breakerShortenDelayMs !== null) {
+                sleepDelayMs = Math.min(sleepDelayMs, state.breakerShortenDelayMs);
+                state.breakerShortenDelayMs = null;
+                if (sleepDelayMs <= 0) break;
+              }
+              const wake = yield* Deferred.make<
+                "urgent" | "shorter" | "breaker_reset" | "breaker_shorter"
+              >();
               const deadlineMs = (yield* nowEpochMs) + sleepDelayMs;
               state.sleepWait = { wake, deadlineMs };
-              if (state.breakerResetPending || (!isBreakerWait && state.urgentPending)) {
+              if (
+                state.breakerResetPending ||
+                (isBreakerWait && state.breakerShortenDelayMs !== null) ||
+                (!isBreakerWait && state.urgentPending)
+              ) {
                 state.sleepWait = null;
+                if (isBreakerWait && state.breakerShortenDelayMs !== null) {
+                  continue;
+                }
                 break;
               }
               const wakeReason = yield* Effect.raceFirst(
@@ -3712,7 +3743,17 @@ const make = Effect.gen(function* () {
               );
               if (wakeReason === "breaker_reset") {
                 state.breakerResetPending = false;
+                state.breakerShortenDelayMs = null;
                 isBreakerWait = false;
+                break;
+              }
+              if (wakeReason === "breaker_shorter" && isBreakerWait) {
+                const updatedDelayMs = state.breakerShortenDelayMs;
+                state.breakerShortenDelayMs = null;
+                if (updatedDelayMs !== null && updatedDelayMs > 0) {
+                  sleepDelayMs = updatedDelayMs;
+                  continue;
+                }
                 break;
               }
               if (wakeReason === "shorter" && !isBreakerWait && !state.urgentPending) {
@@ -3727,6 +3768,7 @@ const make = Effect.gen(function* () {
             }
 
             state.breakerResetPending = false;
+            state.breakerShortenDelayMs = null;
             state.isBreakerWait = false;
             state.urgentPending = false;
             state.requestedDelayMs = null;
@@ -3895,10 +3937,39 @@ const make = Effect.gen(function* () {
       activeScheduleWorkerDeliveryRecovery = triggerWorkerDeliveryRecovery;
       if (Option.isSome(circuitBreakerOpt)) {
         yield* circuitBreakerOpt.value.registerResumeHandler(
-          Effect.fn("ProjectHubRuntime.resumeAfterBreakerReset")(function* (projectId) {
+          Effect.fn("ProjectHubRuntime.resumeAfterBreakerReset")(function* (projectId, options) {
+            const shortenDelayMs =
+              options?.delayMs !== undefined && options.delayMs > 0
+                ? Math.max(1, Math.floor(options.delayMs))
+                : null;
             const existing = drainStates.get(projectId);
+            if (shortenDelayMs !== null) {
+              if (existing !== undefined) {
+                if (existing.isBreakerWait && existing.sleepWait !== null) {
+                  const nowMs = yield* nowEpochMs;
+                  if (nowMs + shortenDelayMs < existing.sleepWait.deadlineMs) {
+                    existing.breakerShortenDelayMs =
+                      existing.breakerShortenDelayMs === null
+                        ? shortenDelayMs
+                        : Math.min(existing.breakerShortenDelayMs, shortenDelayMs);
+                    yield* Deferred.succeed(existing.sleepWait.wake, "breaker_shorter").pipe(
+                      Effect.ignore,
+                    );
+                    return true;
+                  }
+                  return false;
+                }
+                existing.breakerShortenDelayMs =
+                  existing.breakerShortenDelayMs === null
+                    ? shortenDelayMs
+                    : Math.min(existing.breakerShortenDelayMs, shortenDelayMs);
+                return true;
+              }
+              return false;
+            }
             if (existing !== undefined) {
               existing.breakerResetPending = true;
+              existing.breakerShortenDelayMs = null;
               existing.rescheduleRequested = true;
               existing.urgentPending = true;
               existing.requestedDelayMs = 0;
