@@ -332,7 +332,16 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       dedupeKey: "cutover-ready",
       relatedTaskId: task2.id,
       relatedArtifactId: specV1.artifact.id,
+      options: [
+        { id: "go", label: "Cut over now", recommended: true },
+        { id: "wait", label: "Wait a day" },
+      ],
     });
+    yield* db.sql`
+      UPDATE hub_outbox_messages
+      SET answer_option_id = 'wait', answered_at = '2026-11-28T06:00:00.000Z'
+      WHERE id = ${urgentAlert.id}
+    `;
     const deferredDigest = yield* outbox.publish({
       projectId,
       level: "digest",
@@ -546,6 +555,8 @@ it.effect(
           const migratedUrgent = destOutbox.find((m) => m.id === exported.seeded.urgentAlert.id);
           expect(migratedUrgent?.status).toBe("delivered");
           expect(migratedUrgent?.dedupeKey).toBe("cutover-ready");
+          expect(migratedUrgent?.options?.map((option) => option.id)).toEqual(["go", "wait"]);
+          expect(migratedUrgent?.answer).toMatchObject({ optionId: "wait", label: "Wait a day" });
 
           // Pending + reset-from-processing inbox events preserved; completed excluded.
           const destInbox = yield* inbox.listRecent(destProjectId, 20);

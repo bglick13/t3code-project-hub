@@ -70,7 +70,9 @@ interface OutboxRow {
 
 const isOutboxOptions = Schema.is(Schema.Array(ProjectOutboxOption));
 
-const decodeOptions = (raw: string | null | undefined): ReadonlyArray<ProjectOutboxOption> => {
+export const decodeOutboxOptions = (
+  raw: string | null | undefined,
+): ReadonlyArray<ProjectOutboxOption> => {
   if (raw == null) return [];
   try {
     const parsed: unknown = decodeJson(raw);
@@ -103,7 +105,7 @@ const systemMessageId = (producer: string, projectId: ProjectId, key: string): s
   `system:${producer}:${projectId}:${key}`;
 
 const decodeQuestion = (row: OutboxRow): Pick<ProjectOutboxMessage, "options" | "answer"> => {
-  const options = decodeOptions(row.options_json);
+  const options = decodeOutboxOptions(row.options_json);
   if (options.length === 0) return {};
   const chosen = options.find((option) => option.id === row.answer_option_id);
   return {
@@ -857,7 +859,7 @@ const make = Effect.gen(function* () {
             id: input.messageId,
           });
         }
-        const options = decodeOptions(row.options_json);
+        const options = decodeOutboxOptions(row.options_json);
         const chosen = options.find((option) => option.id === input.optionId);
         if (chosen === undefined) {
           return yield* new ProjectHubValidationError({

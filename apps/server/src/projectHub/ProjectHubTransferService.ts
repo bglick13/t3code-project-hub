@@ -29,6 +29,7 @@ import {
   ProjectInboxEventSourceType,
   ProjectInboxEventStatus,
   ProjectOutboxLevel,
+  ProjectOutboxOption,
   ProjectOutboxStatus,
   RunId,
   ThreadId,
@@ -55,6 +56,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
+import { decodeOutboxOptions } from "./ProjectOutboxService.ts";
 import {
   ProjectHubConflictError,
   ProjectHubNotFoundError,
@@ -265,6 +267,9 @@ const ProjectHubBundleOutboxMessage = Schema.Struct({
   status: ProjectOutboxStatus,
   deliverAfter: Schema.optional(Schema.NullOr(IsoDateTime)),
   digestBatchId: Schema.optional(Schema.NullOr(Schema.String)),
+  options: Schema.optional(Schema.Array(ProjectOutboxOption)),
+  answerOptionId: Schema.optional(Schema.NullOr(Schema.String)),
+  answeredAt: Schema.optional(Schema.NullOr(IsoDateTime)),
   createdAt: IsoDateTime,
   deliveredAt: Schema.NullOr(IsoDateTime),
   readAt: Schema.NullOr(IsoDateTime),
@@ -555,6 +560,9 @@ interface OutboxRow {
   readonly status: ProjectHubBundleOutboxMessage["status"];
   readonly deliver_after?: string | null;
   readonly digest_batch_id?: string | null;
+  readonly options_json?: string | null;
+  readonly answer_option_id?: string | null;
+  readonly answered_at?: string | null;
   readonly created_at: string;
   readonly delivered_at: string | null;
   readonly read_at: string | null;
@@ -626,6 +634,7 @@ interface HubSchemaCapabilities {
   readonly taskHasReviewRound: boolean;
   readonly outboxHasDeliverAfter: boolean;
   readonly outboxHasDigestBatchId: boolean;
+  readonly outboxHasOptions: boolean;
   readonly hasDreamRunsTable: boolean;
   readonly hasArtifactCommentAnchorsTable: boolean;
   readonly hasArtifactCommentRepliesTable: boolean;
@@ -1454,6 +1463,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     taskHasReviewRound: taskCols.has("review_round"),
     outboxHasDeliverAfter: outboxCols.has("deliver_after"),
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
+    outboxHasOptions: outboxCols.has("options_json"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
     hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
     hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
@@ -2894,6 +2904,13 @@ const make = Effect.gen(function* () {
           status: row.status,
           ...(schema.outboxHasDeliverAfter ? { deliverAfter: row.deliver_after ?? null } : {}),
           ...(schema.outboxHasDigestBatchId ? { digestBatchId: row.digest_batch_id ?? null } : {}),
+          ...(row.options_json == null
+            ? {}
+            : {
+                options: decodeOutboxOptions(row.options_json),
+                answerOptionId: row.answer_option_id ?? null,
+                answeredAt: row.answered_at ?? null,
+              }),
           createdAt: row.created_at,
           deliveredAt: row.delivered_at,
           readAt: row.read_at,
@@ -3705,6 +3722,13 @@ const make = Effect.gen(function* () {
                   }
                   if (destSchema.outboxHasDigestBatchId) {
                     outboxColumns.push(["digest_batch_id", msg.digestBatchId ?? null]);
+                  }
+                  if (destSchema.outboxHasOptions && msg.options !== undefined) {
+                    outboxColumns.push(
+                      ["options_json", encodeJson(msg.options)],
+                      ["answer_option_id", msg.answerOptionId ?? null],
+                      ["answered_at", msg.answeredAt ?? null],
+                    );
                   }
                   yield* insertDynamicRow(db.sql, "hub_outbox_messages", outboxColumns);
                 }
