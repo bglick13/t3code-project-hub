@@ -7176,13 +7176,51 @@ it("T-306 Round 2 (#1): rejects pinned Open User Requests wrapped inside tilde o
     "   ````",
   ].join("\n");
 
-  for (const candidate of [tildeFencedCandidate, backtickFencedCandidate]) {
+  const orderedListNestedFenceCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "1. Archived requests:",
+    "    ```md",
+    "    - [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "    - [ ] Surface stale code paths in Morning Brief.",
+    "    - [ ] Keep 10-locale i18n diffs minimal.",
+    "    ```",
+  ].join("\n");
+
+  const indentedCodeCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "",
+    "    - [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "    - [ ] Surface stale code paths in Morning Brief.",
+    "    - [ ] Keep 10-locale i18n diffs minimal.",
+  ].join("\n");
+
+  const blockquoteCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "> - [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "> - [ ] Surface stale code paths in Morning Brief.",
+    "> - [ ] Keep 10-locale i18n diffs minimal.",
+  ].join("\n");
+
+  for (const candidate of [
+    tildeFencedCandidate,
+    backtickFencedCandidate,
+    orderedListNestedFenceCandidate,
+    indentedCodeCandidate,
+    blockquoteCandidate,
+  ]) {
     const preserved = ProjectDreamService.preserveOpenUserRequestsInMemory(prev, candidate);
     expect(preserved.preserved).toBe(true);
     const preservedBlock = ProjectDreamService.extractOpenUserRequestsBlock(preserved.content);
     expect(preservedBlock).not.toBeNull();
     expect(preservedBlock!.body).not.toContain("~~~");
     expect(preservedBlock!.body).not.toContain("````");
+    expect(preservedBlock!.body).not.toContain("```");
     expect(preservedBlock!.body).toBe(
       [
         "- [ ] Keep zero-migration invariant on ProjectHubDb.",
@@ -7201,6 +7239,7 @@ it("T-306 Round 2 (#1): rejects pinned Open User Requests wrapped inside tilde o
     expect(budgetedBlock).not.toBeNull();
     expect(budgetedBlock!.body).not.toContain("~~~");
     expect(budgetedBlock!.body).not.toContain("````");
+    expect(budgetedBlock!.body).not.toContain("```");
     expect(budgetedBlock!.body).toBe(
       [
         "- [ ] Keep zero-migration invariant on ProjectHubDb.",
@@ -7339,11 +7378,27 @@ it.effect(
             failedRun.errorMessage,
           );
 
+          // Flattened single-line Authorization / Proxy-Authorization headers with trailing
+          // components (Digest, AWS SigV4, partially redacted legacy rows) must redact in full.
+          const flattenedDigest = ProjectDreamService.redactSecretsFromErrorText(
+            'HTTP 401 failed: Authorization: Digest username="alice", realm="api", nonce="nonce_secret_1", response="resp_secret_2"',
+          );
+          expect(flattenedDigest).toBe("HTTP 401 failed: Authorization: [REDACTED]");
+          const flattenedSigV4 = ProjectDreamService.redactSecretsFromErrorText(
+            "HTTP 403 failed: Proxy-Authorization: AWS4-HMAC-SHA256 Credential=AKIA1234567890123456/20261128/us-east-1/s3/aws4_request, SignedHeaders=host, Signature=sig_secret_3",
+          );
+          expect(flattenedSigV4).toBe("HTTP 403 failed: Proxy-Authorization: [REDACTED]");
+          const legacyPartiallyRedacted = ProjectDreamService.redactSecretsFromErrorText(
+            'HTTP 401 failed: Authorization: [REDACTED] realm="api", response="legacy_tail_secret_4"',
+          );
+          expect(legacyPartiallyRedacted).toBe("HTTP 401 failed: Authorization: [REDACTED]");
+
           // Historical SQLite rows (both raw multi-value JSON/headers and escaped nested JSON)
           // must also be structurally redacted on read via listRuns.
           const legacyMultiValueError = [
             '401 failed {"set-cookie": ["sid=hist_secret1; HttpOnly", "csrf=hist_secret2"], "credential": {"nested": {"raw": "hist_nested_secret3"}}}',
             "Set-Cookie: sid=hist_hdr1; Path=/; HttpOnly, csrf=hist_hdr2; Secure",
+            'HTTP 401 flattened Authorization: Digest username="alice", response="hist_digest_secret4"',
           ].join("\n");
           const legacyEscapedError =
             '401 failed {"body": "{\\"set-cookie\\": [\\"sid=esc_secret1; HttpOnly\\", \\"csrf=esc_secret2\\"], \\"credential\\": {\\"raw\\": \\"esc_nested3\\"}}", "status": 401}';
@@ -7392,12 +7447,14 @@ it.effect(
             "hist_nested_secret3",
             "hist_hdr1",
             "hist_hdr2",
+            "hist_digest_secret4",
           ]) {
             expect(hist1?.errorMessage).not.toContain(secret);
           }
           expect(hist1?.errorMessage).toContain('"set-cookie": "[REDACTED]"');
           expect(hist1?.errorMessage).toContain('"credential": "[REDACTED]"');
           expect(hist1?.errorMessage).toContain("Set-Cookie: [REDACTED]");
+          expect(hist1?.errorMessage).toContain("Authorization: [REDACTED]");
 
           const hist2 = listed.find((run) => run.id === "dream-legacy-structured-2");
           expect(hist2).toBeDefined();
@@ -7445,18 +7502,21 @@ it.effect(
         yield* runGit(["config", "user.name", "Dream Test"]);
 
         yield* nodeFs.writeFileString(path.join(gitRepo, "bootstrap.js"), "console.log('boot');\n");
+        yield* nodeFs.writeFileString(path.join(gitRepo, "Justfile"), "build:\n\techo ok\n");
+        yield* nodeFs.writeFileString(path.join(gitRepo, "Procfile"), "web: node index.js\n");
         yield* nodeFs.writeFileString(
           path.join(gitRepo, "still-here.ts"),
           "export const ok = true;\n",
         );
         yield* runGit(["add", "."]);
-        yield* runGit(["commit", "-m", "add bootstrap.js and still-here.ts"]);
+        yield* runGit(["commit", "-m", "add root files"]);
 
-        // Remove bootstrap.js in a subsequent commit so it is absent from HEAD.
-        yield* runGit(["rm", "bootstrap.js"]);
-        yield* runGit(["commit", "-m", "remove bootstrap.js"]);
+        // Remove bootstrap.js and extensionless Justfile in a subsequent commit.
+        yield* runGit(["rm", "bootstrap.js", "Justfile"]);
+        yield* runGit(["commit", "-m", "remove bootstrap.js and Justfile"]);
 
-        // 1. Bare root filename citation (`bootstrap.js`) -> verified via Git history and flagged!
+        // 1. Bare root filename citations (`bootstrap.js` and extensionless `Justfile`) ->
+        // verified via Git history and flagged, while live `Procfile` and prose tokens stay clean!
         const bareFindings = yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
           workspaceRoot: gitRepo,
           memoryFiles: [
@@ -7464,13 +7524,17 @@ it.effect(
               relPath: "MEMORY.md",
               content: [
                 "# Project Memory Index",
-                "- Entrypoint was `bootstrap.js` and live helper is `still-here.ts`.",
-                "- Non-existent prose/hostnames/memory files must NOT false-positive: `never-committed.js`, `MEMORY.md`, `decisions.md`, `app.t3.codes`, `Effect.gen`, `process.env`.",
+                "- Entrypoint was `bootstrap.js`, task runner was `Justfile`, live runner is `Procfile`, and live helper is `still-here.ts`.",
+                "- Non-existent prose/hostnames/memory files must NOT false-positive: `never-committed.js`, `status`, `MEMORY.md`, `decisions.md`, `app.t3.codes`, `Effect.gen`, `process.env`.",
               ].join("\n"),
             },
           ],
         });
         expect(bareFindings).toEqual([
+          {
+            citedPath: "Justfile",
+            memoryRelPaths: ["MEMORY.md"],
+          },
           {
             citedPath: "bootstrap.js",
             memoryRelPaths: ["MEMORY.md"],

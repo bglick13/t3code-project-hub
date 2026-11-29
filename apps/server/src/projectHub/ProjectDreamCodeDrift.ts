@@ -9,7 +9,8 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 
 const MAX_CHECKED_CITATIONS = 100;
-const MAX_GIT_HISTORY_ROOT_CHECKS = 25;
+const MAX_GIT_HISTORY_ROOT_CHECKS = 100;
+const MAX_GIT_HISTORY_FALLBACK_CHECKS = 25;
 const MAX_DRIFT_FINDINGS = 20;
 const MAX_CANDIDATE_PATH_LENGTH = 260;
 const GIT_COMMAND_TIMEOUT = Duration.seconds(5);
@@ -211,7 +212,10 @@ type ExtractedCitationKind =
   | "multi_segment"
   | "known_root_file"
   | "explicit_dot_slash_root"
-  | "bare_root_file";
+  | "bare_root_file"
+  | "bare_root_untyped";
+
+const BARE_ROOT_UNTYPED_PATTERN = /^[A-Za-z._][A-Za-z0-9._+-]{1,}$/;
 
 interface ExtractedCitation {
   readonly path: string;
@@ -314,6 +318,9 @@ const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
     ) {
       return { path: segments[0]!, kind: "bare_root_file" };
     }
+    if (BARE_ROOT_UNTYPED_PATTERN.test(segments[0]!) && !/^\d/.test(firstLower)) {
+      return { path: segments[0]!, kind: "bare_root_untyped" };
+    }
     return null;
   }
 
@@ -342,11 +349,13 @@ const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
 const citationKindPriority = (kind: ExtractedCitationKind): number => {
   switch (kind) {
     case "explicit_dot_slash_root":
-      return 3;
+      return 4;
     case "known_root_file":
     case "multi_segment":
-      return 2;
+      return 3;
     case "bare_root_file":
+      return 2;
+    case "bare_root_untyped":
       return 1;
   }
 };
@@ -414,7 +423,9 @@ const extractWorkspacePathCitationEntries = (
 };
 
 export const extractWorkspacePathCitations = (markdown: string): ReadonlyArray<string> =>
-  extractWorkspacePathCitationEntries(markdown).map((entry) => entry.path);
+  extractWorkspacePathCitationEntries(markdown)
+    .filter((entry) => entry.kind !== "bare_root_untyped")
+    .map((entry) => entry.path);
 
 const validateRelativeSegments = (relPath: string): ReadonlyArray<string> | null => {
   const trimmed = relPath.trim();
@@ -665,11 +676,56 @@ const wasCommittedInGitHistory = Effect.fn("ProjectDreamCodeDrift.wasCommittedIn
       "1",
       "--format=%H",
       "--",
-      citedPath,
+      `:(literal)${citedPath}`,
     ]);
     return result !== null && result.exitCode === 0 && result.stdout.trim().length > 0;
   },
 );
+
+const findPreviouslyCommittedPathsInGitHistory = Effect.fn(
+  "ProjectDreamCodeDrift.findPreviouslyCommittedPathsInGitHistory",
+)(function* (
+  spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+  canonicalRoot: string,
+  prefix: string,
+  citedPaths: ReadonlyArray<string>,
+) {
+  const committed = new Set<string>();
+  if (citedPaths.length === 0) {
+    return committed as ReadonlySet<string>;
+  }
+  const pathspecs = citedPaths.map((citedPath) => `:(literal)${citedPath}`);
+  const batchResult = yield* runGitReadOnly(spawner, canonicalRoot, [
+    "log",
+    "--no-renames",
+    "--diff-filter=A",
+    "--format=",
+    "--name-only",
+    "-z",
+    "--",
+    ...pathspecs,
+  ]);
+  if (batchResult !== null && batchResult.exitCode === 0) {
+    const candidateSet = new Set(citedPaths);
+    for (const rawEntry of batchResult.stdout.split("\0")) {
+      const entry = rawEntry.trim();
+      if (entry.length === 0) continue;
+      const relative =
+        prefix.length > 0 && entry.startsWith(prefix) ? entry.slice(prefix.length) : entry;
+      if (candidateSet.has(relative)) {
+        committed.add(relative);
+      }
+    }
+    return committed as ReadonlySet<string>;
+  }
+  for (const citedPath of citedPaths.slice(0, MAX_GIT_HISTORY_FALLBACK_CHECKS)) {
+    const existed = yield* wasCommittedInGitHistory(spawner, canonicalRoot, citedPath);
+    if (existed) {
+      committed.add(citedPath);
+    }
+  }
+  return committed as ReadonlySet<string>;
+});
 
 export const detectProjectMemoryCodeDrift = Effect.fn(
   "ProjectDreamCodeDrift.detectProjectMemoryCodeDrift",
@@ -710,10 +766,13 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         );
 
   const memoryPathsByCitation = new Map<string, Set<string>>();
-  const bareRootHistoryCandidates = new Map<string, Set<string>>();
+  const bareRootHistoryCandidates = new Map<
+    string,
+    { kind: "bare_root_file" | "bare_root_untyped"; sources: Set<string> }
+  >();
   const recordUnconditionalCitation = (citedPath: string, memoryRelPath: string) => {
-    const priorHistorySources = bareRootHistoryCandidates.get(citedPath);
-    if (priorHistorySources !== undefined) {
+    const priorHistoryEntry = bareRootHistoryCandidates.get(citedPath);
+    if (priorHistoryEntry !== undefined) {
       bareRootHistoryCandidates.delete(citedPath);
     }
     let sources = memoryPathsByCitation.get(citedPath);
@@ -724,8 +783,8 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
       sources = new Set<string>();
       memoryPathsByCitation.set(citedPath, sources);
     }
-    if (priorHistorySources !== undefined) {
-      for (const relPath of priorHistorySources) {
+    if (priorHistoryEntry !== undefined) {
+      for (const relPath of priorHistoryEntry.sources) {
         sources.add(relPath);
       }
     }
@@ -755,22 +814,32 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         continue;
       }
       if (gitContext.kind === "git_head") {
-        let historySources = bareRootHistoryCandidates.get(citedPath);
-        if (historySources === undefined) {
-          if (bareRootHistoryCandidates.size >= MAX_GIT_HISTORY_ROOT_CHECKS) {
-            continue;
+        const existingHistory = bareRootHistoryCandidates.get(citedPath);
+        if (existingHistory !== undefined) {
+          if (citation.kind === "bare_root_file") {
+            existingHistory.kind = "bare_root_file";
           }
-          historySources = new Set<string>();
-          bareRootHistoryCandidates.set(citedPath, historySources);
+          existingHistory.sources.add(file.relPath);
+          continue;
         }
-        historySources.add(file.relPath);
+        bareRootHistoryCandidates.set(citedPath, {
+          kind: citation.kind,
+          sources: new Set([file.relPath]),
+        });
       }
     }
   }
 
   const findings: Array<ProjectDreamCodeDriftFinding> = [];
   const sortedCitations = Array.from(memoryPathsByCitation.keys()).toSorted();
-  const sortedHistoryCandidates = Array.from(bareRootHistoryCandidates.keys()).toSorted();
+  const sortedHistoryCandidates = Array.from(bareRootHistoryCandidates.entries())
+    .toSorted(([pathA, entryA], [pathB, entryB]) => {
+      const priorityDiff = citationKindPriority(entryB.kind) - citationKindPriority(entryA.kind);
+      if (priorityDiff !== 0) return priorityDiff;
+      return pathA < pathB ? -1 : pathA > pathB ? 1 : 0;
+    })
+    .slice(0, MAX_GIT_HISTORY_ROOT_CHECKS)
+    .map(([citedPath]) => citedPath);
   if (sortedCitations.length === 0 && sortedHistoryCandidates.length === 0) {
     return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
@@ -795,18 +864,23 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         });
       }
     }
-    for (const citedPath of sortedHistoryCandidates) {
+    const missingHistoryCandidates = sortedHistoryCandidates.filter((citedPath) =>
+      missingInHead.has(citedPath),
+    );
+    const previouslyCommitted = yield* findPreviouslyCommittedPathsInGitHistory(
+      spawnerOpt.value,
+      canonicalRoot,
+      gitContext.prefix,
+      missingHistoryCandidates,
+    );
+    for (const citedPath of missingHistoryCandidates) {
       if (findings.length >= MAX_DRIFT_FINDINGS) break;
-      if (!missingInHead.has(citedPath)) continue;
-      const previouslyCommitted = yield* wasCommittedInGitHistory(
-        spawnerOpt.value,
-        canonicalRoot,
-        citedPath,
-      );
-      if (previouslyCommitted) {
+      if (previouslyCommitted.has(citedPath)) {
         findings.push({
           citedPath,
-          memoryRelPaths: Array.from(bareRootHistoryCandidates.get(citedPath) ?? []).toSorted(),
+          memoryRelPaths: Array.from(
+            bareRootHistoryCandidates.get(citedPath)?.sources ?? [],
+          ).toSorted(),
         });
       }
     }
