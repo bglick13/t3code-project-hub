@@ -1,6 +1,8 @@
 import { resetProjectHubCatchUpStoreForTests } from "@t3tools/client-runtime/project-hub-catch-up";
 import {
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   ProjectId,
@@ -243,7 +245,9 @@ function makeSnapshot(projectId: ProjectId, enabled: boolean): ProjectHubSnapsho
             lastRotatedAt: null,
             rotationCount: 0,
           },
+          reviewPolicy: DEFAULT_PROJECT_HUB_REVIEW_POLICY,
           allowCrossProjectMessages: true,
+          maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
           inboxCoalesceMs: 1000,
           createdAt: now,
           updatedAt: now,
@@ -324,7 +328,9 @@ function makeCatchUpSnapshot(): ProjectHubSnapshot {
         lastRotatedAt: null,
         rotationCount: 0,
       },
+      reviewPolicy: DEFAULT_PROJECT_HUB_REVIEW_POLICY,
       allowCrossProjectMessages: true,
+      maxWakesPerHour: DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
       inboxCoalesceMs: 5_000,
       createdAt: now,
       updatedAt: now,

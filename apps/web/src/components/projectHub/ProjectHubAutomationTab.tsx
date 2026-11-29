@@ -12,7 +12,6 @@ import {
   type ModelSelection,
   type ProjectDreamRun,
   type ProjectHubAttentionMode,
-  type ProjectHubAttentionPolicy,
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCircuitBreakerState,
   type ProjectHubDreamConfig,
@@ -39,7 +38,7 @@ import {
   ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useState } from "react";
 
 import { useNowAfter } from "../../hooks/useDeadline";
 import { useNowSecond } from "../../hooks/useNowSecond";

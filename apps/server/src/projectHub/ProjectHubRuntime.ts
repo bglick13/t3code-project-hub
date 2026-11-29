@@ -6,6 +6,8 @@ import {
   linkOriginIsFenced,
   MAX_CROSS_PROJECT_HOP_COUNT,
   MessageId,
+  type NodeId,
+  type OrchestrationV2ContextTransfer,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2Run,
   type OrchestrationV2StoredEvent,
