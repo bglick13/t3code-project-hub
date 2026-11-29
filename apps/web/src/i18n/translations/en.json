@@ -3237,7 +3237,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "on the computer that opened this page"]
+      "c": [
+        " ",
+        "on the computer that opened this page"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3249,7 +3252,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· whoever runs it gets this access"]
+      "c": [
+        " ",
+        "· whoever runs it gets this access"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Only approve a sign-in you just started.",
@@ -14146,5 +14152,7 @@
   "91ace52ae45ffc63": "Live data is off",
   "d6540a8ac0185199": "Lets artifact dashboards receive project data. Artifact scripts may be able to send that data over the network via WebRTC; only enable for artifacts you trust.",
   "bc1fd1b1b583679a": "Live data in artifacts",
-  "1405d6b1627576b9": "project hub artifact studio dashboard live data board json webrtc trust"
+  "1405d6b1627576b9": "project hub artifact studio dashboard live data board json webrtc trust",
+  "009e9fbd67152248": "An unofficial fork based on the {upstream} source code. Not affiliated with {company}.",
+  "b916f97f0ee9024f": "Uses the {relay} relay run by {company}. {product} is not affiliated with {shortCompany}."
 }

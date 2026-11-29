@@ -81,7 +81,7 @@ describe("resolveMobileAppConfig", () => {
     expect(fakeProcessEnv.EXPO_NO_TYPESCRIPT_SETUP).toBe("1");
     expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_PERSONAL_OVERLAY).toBe("1");
     expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_APP_NAME).toBe("Project Hub");
-    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME).toBe("project-hub");
+    expect(fakeProcessEnv.EXPO_PUBLIC_T3_WIDGET_URL_SCHEME).toBe("projecthub");
 
     const extra = config.extra as {
       readonly personalOverlay: boolean;

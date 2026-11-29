@@ -6126,5 +6126,7 @@
     },
     " ",
     "bloqueadas"
-  ]
+  ],
+  "009e9fbd67152248": "Um fork não oficial baseado no código-fonte do {upstream}. Sem afiliação com a {company}.",
+  "b916f97f0ee9024f": "Usa o relay do {relay} operado pela {company}. O {product} não tem afiliação com a {shortCompany}."
 }

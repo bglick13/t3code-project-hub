@@ -6102,5 +6102,7 @@
       "k": "_gt_value_5",
       "v": "v"
     }
-  ]
+  ],
+  "009e9fbd67152248": "{upstream} のソースコードをもとにした非公式フォークです。{company} とは関係ありません。",
+  "b916f97f0ee9024f": "{company} が運営する {relay} リレーを使用します。{product} は {shortCompany} とは関係ありません。"
 }

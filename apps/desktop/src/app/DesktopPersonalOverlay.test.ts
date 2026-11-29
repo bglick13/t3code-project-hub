@@ -102,6 +102,30 @@ describe("DesktopPersonalOverlay", () => {
           );
         }
 
+        // A rebranded replacement shares upstream state but keeps its own name and app-link scheme.
+        assert.deepStrictEqual(
+          readPackagedPersonalOverlaySync("/app.asar", () =>
+            JSON.stringify({
+              name: "t3code",
+              t3codePersonalOverlay: {
+                mode: "replace",
+                productName: "B3 Project Hub",
+                urlScheme: "projecthub",
+                disableAutoUpdate: true,
+              },
+            }),
+          ),
+          {
+            _tag: "Valid",
+            overlay: {
+              mode: "replace",
+              productName: "B3 Project Hub",
+              urlScheme: "projecthub",
+              disableAutoUpdate: true,
+            },
+          },
+        );
+
         // No overlay baked -> Absent
         assert.deepStrictEqual(
           readPackagedPersonalOverlaySync("/app.asar", () => JSON.stringify({ name: "t3code" })),
@@ -166,6 +190,7 @@ describe("DesktopPersonalOverlay", () => {
             t3codePersonalOverlay: {
               mode: "replace",
               productName: "T3 Project Hub",
+              userDataDir: "t3code-project-hub",
               disableAutoUpdate: true,
             },
           }),

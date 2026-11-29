@@ -3238,7 +3238,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "auf dem Computer, der diese Seite geöffnet hat"]
+      "c": [
+        " ",
+        "auf dem Computer, der diese Seite geöffnet hat"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3250,7 +3253,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· wer es ausführt, erhält diesen Zugriff"]
+      "c": [
+        " ",
+        "· wer es ausführt, erhält diesen Zugriff"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Genehmige nur eine Anmeldung, die du gerade selbst gestartet hast.",
@@ -14130,5 +14136,7 @@
   "91ace52ae45ffc63": "Live-Daten sind aus",
   "d6540a8ac0185199": "Erlaubt Artefakt-Dashboards, Projektdaten zu empfangen. Artefakt-Skripte könnten diese Daten per WebRTC über das Netzwerk senden; aktiviere es nur für Artefakte, denen du vertraust.",
   "bc1fd1b1b583679a": "Live-Daten in Artefakten",
-  "1405d6b1627576b9": "project hub artefakt studio dashboard live daten board json webrtc vertrauen"
+  "1405d6b1627576b9": "project hub artefakt studio dashboard live daten board json webrtc vertrauen",
+  "009e9fbd67152248": "Ein inoffizieller Fork auf Basis des Quellcodes von {upstream}. Nicht mit {company} verbunden.",
+  "b916f97f0ee9024f": "Verwendet das {relay}-Relay, betrieben von {company}. {product} ist nicht mit {shortCompany} verbunden."
 }

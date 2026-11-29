@@ -6138,5 +6138,7 @@
       "v": "v"
     },
     " blocked"
-  ]
+  ],
+  "009e9fbd67152248": "An unofficial fork based on the {upstream} source code. Not affiliated with {company}.",
+  "b916f97f0ee9024f": "Uses the {relay} relay run by {company}. {product} is not affiliated with {shortCompany}."
 }

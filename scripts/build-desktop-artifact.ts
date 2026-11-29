@@ -2925,8 +2925,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: personalOverlay?.productName ?? "T3 Code",
-          schemes: personalOverlay?.urlScheme
-            ? [personalOverlay.urlScheme]
+          schemes: personalOverlay?.urlSchemes
+            ? [...personalOverlay.urlSchemes]
             : ["t3code", "t3code-dev"],
         },
         {
@@ -2980,8 +2980,8 @@ export const createBuildConfig = Effect.fn("createBuildConfig")(function* (
       protocols: [
         {
           name: personalOverlay?.productName ?? "T3 Code",
-          schemes: personalOverlay?.urlScheme
-            ? [personalOverlay.urlScheme]
+          schemes: personalOverlay?.urlSchemes
+            ? [...personalOverlay.urlSchemes]
             : ["t3code", "t3code-dev"],
         },
       ],

@@ -24,7 +24,7 @@ export const DEFAULT_WIDGET_APP_IDENTITY: WidgetAppIdentity = {
 };
 
 const DEFAULT_PERSONAL_WIDGET_APP_NAME = "Project Hub";
-const DEFAULT_PERSONAL_WIDGET_URL_SCHEME = "project-hub";
+const DEFAULT_PERSONAL_WIDGET_URL_SCHEME = "projecthub";
 
 function isTruthyOverlayFlag(value: string | undefined): boolean {
   const normalized = value?.trim().toLowerCase();

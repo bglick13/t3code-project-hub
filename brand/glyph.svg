@@ -1,0 +1,15 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024" width="1024" height="1024">
+  <!-- The hub glyph on transparent (Android foreground/monochrome/notification, splash, wordmark).
+       The hub centre is a hole, so whatever sits behind the glyph shows through it. -->
+  <g transform="translate(512 512) translate(-512 -500)">
+    <g stroke="#FFFFFF" stroke-width="28" stroke-linecap="round">
+      <line x1="512" y1="414" x2="512" y2="292"/>
+      <line x1="612.4" y1="588" x2="718" y2="649"/>
+      <line x1="411.6" y1="588" x2="306" y2="649"/>
+    </g>
+    <circle cx="306" cy="649" r="64" fill="#FFFFFF"/>
+    <circle cx="718" cy="649" r="64" fill="#FFFFFF"/>
+    <circle cx="512" cy="292" r="64" fill="#FBBF24" stroke="#FFFFFF" stroke-width="16"/>
+    <path fill="#FFFFFF" fill-rule="evenodd" d="M396 530a116 116 0 1 0 232 0a116 116 0 1 0 -232 0ZM460 530a52 52 0 1 0 104 0a52 52 0 1 0 -104 0Z"/>
+  </g>
+</svg>

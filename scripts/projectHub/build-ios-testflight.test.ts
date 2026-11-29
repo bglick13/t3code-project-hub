@@ -320,7 +320,7 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           asc,
         });
         assert.include(summary, "com.example.projecthub");
-        assert.include(summary, "project-hub://");
+        assert.include(summary, "projecthub://");
       }),
   );
 

@@ -6133,5 +6133,7 @@
     },
     " ",
     "blockiert"
-  ]
+  ],
+  "009e9fbd67152248": "Ein inoffizieller Fork auf Basis des Quellcodes von {upstream}. Nicht mit {company} verbunden.",
+  "b916f97f0ee9024f": "Verwendet das {relay}-Relay, betrieben von {company}. {product} ist nicht mit {shortCompany} verbunden."
 }

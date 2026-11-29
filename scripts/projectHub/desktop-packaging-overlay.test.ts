@@ -46,6 +46,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         productName: PERSONAL_COEXIST_PRODUCT_NAME,
         artifactName: "T3-Project-Hub-${version}-${arch}.${ext}",
         urlScheme: PERSONAL_COEXIST_URL_SCHEME,
+        urlSchemes: [PERSONAL_COEXIST_URL_SCHEME],
         disableAutoUpdate: true,
         runtimeOverlay: {
           mode: "coexist",
@@ -487,5 +488,102 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
         );
         assert.equal(guardedPersonalConfig.publish, null);
       }),
+  );
+
+  it.effect("builds a rebranded replace overlay that shares upstream state", () =>
+    Effect.gen(function* () {
+      const replaceEnv = {
+        T3CODE_DESKTOP_COEXIST: "0",
+        T3CODE_DESKTOP_APP_ID: "com.bglick13.projecthub",
+        T3CODE_DESKTOP_PRODUCT_NAME: "B3 Project Hub",
+        T3CODE_DESKTOP_URL_SCHEME: "projecthub",
+        T3CODE_DESKTOP_EXTRA_URL_SCHEMES: "t3code",
+        T3CODE_DESKTOP_DISABLE_AUTO_UPDATE: "1",
+      };
+      const overlay = resolvePersonalDesktopBuildOverlay(replaceEnv);
+      assert.deepStrictEqual(overlay, {
+        mode: "replace",
+        appId: "com.bglick13.projecthub",
+        productName: "B3 Project Hub",
+        artifactName: "B3-Project-Hub-${version}-${arch}.${ext}",
+        urlScheme: "projecthub",
+        urlSchemes: ["projecthub", "t3code"],
+        disableAutoUpdate: true,
+        runtimeOverlay: {
+          mode: "replace",
+          productName: "B3 Project Hub",
+          urlScheme: "projecthub",
+          disableAutoUpdate: true,
+        },
+      });
+
+      assert.throws(
+        () =>
+          resolvePersonalDesktopBuildOverlay({
+            ...replaceEnv,
+            T3CODE_DESKTOP_USER_DATA_DIR: "projecthub",
+          }),
+        /shares upstream state/,
+      );
+      assert.throws(
+        () =>
+          resolvePersonalDesktopBuildOverlay({
+            ...replaceEnv,
+            T3CODE_DESKTOP_APP_ID: "com.t3tools.t3code",
+          }),
+        /official bundle identifier/,
+      );
+      assert.throws(
+        () =>
+          resolvePersonalDesktopBuildOverlay({
+            ...replaceEnv,
+            T3CODE_DESKTOP_PRODUCT_NAME: "T3 Code (Nightly)",
+          }),
+        /official product name/,
+      );
+      assert.throws(
+        () =>
+          resolvePersonalDesktopBuildOverlay({
+            ...replaceEnv,
+            T3CODE_DESKTOP_URL_SCHEME: undefined,
+          }),
+        /needs T3CODE_DESKTOP_URL_SCHEME/,
+      );
+      // An isolated build must not claim upstream's scheme, even as an extra one.
+      assert.throws(
+        () =>
+          resolvePersonalDesktopBuildOverlay({
+            ...replaceEnv,
+            T3CODE_DESKTOP_COEXIST: "1",
+            T3CODE_DESKTOP_USER_DATA_DIR: "projecthub",
+            T3CODE_DESKTOP_DEFAULT_BASE_DIR: "~/.projecthub",
+          }),
+        /cannot claim official URL scheme "t3code"/,
+      );
+
+      const config = yield* createBuildConfig(
+        "mac",
+        "dmg",
+        "0.1.13",
+        false,
+        false,
+        undefined,
+        undefined,
+        false,
+        "arm64",
+        overlay,
+      ).pipe(Effect.provide(ConfigProvider.layer(ConfigProvider.fromEnv({ env: {} }))));
+      assert.deepStrictEqual(
+        (
+          config.mac as {
+            readonly protocols: ReadonlyArray<{
+              readonly name: string;
+              readonly schemes: ReadonlyArray<string>;
+            }>;
+          }
+        ).protocols[0],
+        { name: "B3 Project Hub", schemes: ["projecthub", "t3code"] },
+      );
+    }),
   );
 });

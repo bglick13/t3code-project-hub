@@ -24,6 +24,7 @@ import {
   deregisterManagedRelayEnvironmentCommand,
   useManagedRelayEnvironments,
 } from "./managedRelayState";
+import { ConnectRelayNotice } from "../settings/forkNotice";
 
 const linkedAtFormatter = new Intl.DateTimeFormat(undefined, { dateStyle: "medium" });
 
@@ -243,6 +244,7 @@ export function T3ConnectProfilePage() {
       <Text className="px-6 pt-6 text-xs leading-normal text-clerk-foreground-muted">
         <T>Connections on this device are managed in Settings.</T>
       </Text>
+      <ConnectRelayNotice className="px-6 pt-2 text-xs leading-normal text-clerk-foreground-muted" />
     </ScrollView>
   );
 }

@@ -6111,5 +6111,7 @@
       "k": "_gt_value_5",
       "v": "v"
     }
-  ]
+  ],
+  "009e9fbd67152248": "基于 {upstream} 源代码的非官方分支，与 {company} 无关。",
+  "b916f97f0ee9024f": "使用由 {company} 运营的 {relay} 中继。{product} 与 {shortCompany} 无关。"
 }

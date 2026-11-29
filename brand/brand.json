@@ -1,0 +1,158 @@
+{
+  "displayName": "B3 Project Hub",
+  "shortName": "Project Hub",
+  "upstreamName": "T3 Code",
+  "notice": "An unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.",
+  "connectLabel": "Uses the T3 Connect relay run by T3 Tools, Inc. B3 Project Hub is not affiliated with T3 Tools.",
+  "urls": {
+    "repository": "https://github.com/bglick13/project-hub",
+    "releases": "https://github.com/bglick13/project-hub/releases"
+  },
+  "localeVariants": {
+    "de": [["T3-Code", "{{displayNameHyphenated}}"]]
+  },
+  "scopes": [
+    "apps/web/src/**",
+    "apps/web/index.html",
+    "apps/web/public/manifest.webmanifest",
+    "apps/web/vite.config.ts",
+    "apps/mobile/src/**",
+    "apps/mobile/app.config.ts",
+    "apps/desktop/src/**",
+    "packages/client-runtime/src/**",
+    "packages/shared/src/**",
+    "apps/server/src/**",
+    "packages/provider-*/src/**",
+    "scripts/build-desktop-artifact.ts"
+  ],
+  "exclude": [
+    "**/*.test.*",
+    "**/__tests__/**",
+    "**/fixtures/**",
+    "**/*.fixture.*",
+    "**/testkit/**",
+    "**/*.testkit.*",
+    "**/translations/**",
+    "**/forkNotice.*",
+    "apps/server/src/policy/**",
+    "apps/server/src/vcs/**",
+    "apps/desktop/src/app/DesktopUserData.ts",
+    "apps/desktop/src/app/DesktopLegacyLocalStorage.ts",
+    "apps/desktop/src/app/DesktopPersonalOverlay.ts"
+  ],
+  "modelFacing": [
+    "apps/server/src/mcp/**",
+    "apps/server/src/textGeneration/**",
+    "apps/server/src/triage/**",
+    "apps/server/src/device/AgentDeviceShim.ts",
+    "apps/server/src/provider/CodexDeveloperInstructions.ts",
+    "apps/server/src/orchestration-v2/pullRequestWatch.ts",
+    "apps/server/src/orchestration-v2/PullRequestWatchReactor.ts",
+    "apps/server/src/orchestration-v2/ContextHandoffService.ts",
+    "apps/server/src/orchestration-v2/RestartContinuation.ts",
+    "packages/provider-core/src/server/orchestrationInstructions.ts",
+    "packages/provider-core/src/server/runtimeInstructions.ts",
+    "packages/provider-core/src/server/textGenerationPrompts.ts",
+    "packages/provider-core/src/server/attachmentPrompt.ts",
+    "packages/provider-pi/src/server/mcpExtensionSource.ts",
+    "packages/shared/src/triagePrompt.ts",
+    "packages/shared/src/themeCss.ts"
+  ],
+  "protect": [
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
+    },
+    {
+      "file": "apps/server/src/provider/CodexProvider.ts",
+      "text": "CODEX_CLIENT_NAME = \"T3 Code\""
+    },
+    {
+      "file": "apps/server/src/provider/CodexChatGptAuth.ts",
+      "text": "agent_name_hint: \"T3 Code\""
+    },
+    {
+      "file": "apps/server/src/provider/acp/AntigravityAcpSupport.ts",
+      "text": "clientInfo: { name: \"t3-code\", title: \"T3 Code\""
+    },
+    {
+      "file": "packages/provider-muse/src/server/sdk.ts",
+      "text": "clientInfo: { name: \"t3_code\", title: \"T3 Code\""
+    }
+  ],
+  "sentinels": [
+    { "file": "apps/desktop/src/electron/ElectronProtocol.ts", "text": "\"t3code\"" },
+    { "file": "apps/server/src/mcp/McpHttpServer.ts", "text": "\"t3-code\"" },
+    { "file": "apps/server/src/mcp/McpHttpServer.ts", "text": "name: \"T3 Code\"" },
+    {
+      "file": "apps/server/src/peer/PeerLinks.ts",
+      "text": "LINK_CLIENT_NAME_PREFIX = \"T3 Code · \""
+    },
+    { "file": "apps/server/src/vcs/GitVcsDriver.ts", "text": "\"T3 Code\"" },
+    {
+      "file": "packages/provider-core/src/server/runtimeInstructions.ts",
+      "text": "you are running in T3 Code"
+    }
+  ],
+  "patches": [
+    {
+      "file": "apps/web/src/components/sidebar/SidebarChrome.tsx",
+      "find": "{\"Code\"}",
+      "replace": "{\"{{shortName}}\"}"
+    },
+    {
+      "file": "apps/web/src/components/ui/standalone-page.tsx",
+      "find": ">Code</span>",
+      "replace": ">{{shortName}}</span>"
+    },
+    {
+      "file": "apps/mobile/src/components/CompactBrandTitle.tsx",
+      "find": "const WORDMARK_SUFFIX = \"Code\";",
+      "replace": "const WORDMARK_SUFFIX = \"{{shortName}}\";"
+    },
+    {
+      "file": "apps/web/public/manifest.webmanifest",
+      "find": "\"short_name\": \"T3 Code\"",
+      "replace": "\"short_name\": \"{{shortName}}\""
+    },
+    {
+      "file": "apps/web/src/branding.ts",
+      "find": "\"https://t3.codes/download\"",
+      "replace": "\"{{urls.releases}}\""
+    },
+    {
+      "file": "apps/web/src/branding.ts",
+      "find": "\"https://t3.codes/mobile\"",
+      "replace": "\"{{urls.releases}}\""
+    },
+    {
+      "file": "scripts/build-desktop-artifact.ts",
+      "find": "maintainer: \"T3 Tools <hello@t3.codes>\"",
+      "replace": "maintainer: \"bglick13\""
+    },
+    {
+      "file": "scripts/build-desktop-artifact.ts",
+      "find": "author: \"T3 Tools\"",
+      "replace": "author: \"bglick13\""
+    }
+  ],
+  "flavors": {
+    "personal": {
+      "desktop": {
+        "mode": "replace",
+        "appId": "com.bglick13.projecthub",
+        "urlSchemes": ["projecthub", "t3code"]
+      },
+      "mobile": { "scheme": "projecthub" }
+    },
+    "public": {
+      "desktop": {
+        "mode": "coexist",
+        "appId": "com.bglick13.projecthub",
+        "urlSchemes": ["projecthub"],
+        "userDataDir": "projecthub",
+        "defaultBaseDir": "~/.projecthub"
+      }
+    }
+  }
+}

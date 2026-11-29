@@ -1,0 +1,25 @@
+<?xml version="1.0"?>
+<svg xmlns="http://www.w3.org/2000/svg" width="1280" height="864" viewBox="0 0 640 432">
+  <defs>
+    <linearGradient id="bg" x1="0" y1="0" x2="1" y2="1">
+      <stop offset="0" stop-color="#EEF0FB"/>
+      <stop offset="1" stop-color="#E6F4F2"/>
+    </linearGradient>
+    <linearGradient id="band" x1="0" y1="0" x2="1" y2="0">
+      <stop offset="0" stop-color="#4F46E5" stop-opacity=".10"/>
+      <stop offset="1" stop-color="#0D9488" stop-opacity=".14"/>
+    </linearGradient>
+  </defs>
+  <rect width="640" height="432" fill="url(#bg)"/>
+  <path d="M-60 300C113 246 223 292 367 266S553 236 707 274" stroke="url(#band)" stroke-width="110" fill="none" stroke-linecap="round"/>
+  <!-- B3 Project Hub glyph (brand/glyph.svg). -->
+  <svg x="32" y="22" width="22" height="20" viewBox="242 228 540 485">
+    <path d="M512 414V292M612.4 588L718 649M411.6 588L306 649" fill="none" stroke="#3A3F8F" stroke-width="28" stroke-linecap="round"/>
+    <path fill="#3A3F8F" fill-rule="evenodd" d="M242 649a64 64 0 1 0 128 0a64 64 0 1 0 -128 0ZM654 649a64 64 0 1 0 128 0a64 64 0 1 0 -128 0ZM448 292a64 64 0 1 0 128 0a64 64 0 1 0 -128 0ZM396 530a116 116 0 1 0 232 0a116 116 0 1 0 -232 0ZM460 530a52 52 0 1 0 104 0a52 52 0 1 0 -104 0Z"/>
+  </svg>
+  <text x="62" y="38" fill="#303034" font-family="Helvetica" font-size="13" font-weight="700">{{displayName}}</text>
+  <text x="320" y="104" fill="#303034" font-family="Helvetica" font-size="23" font-weight="700" text-anchor="middle">Drag {{displayName}} into Applications.</text>
+  <path d="M270 204Q320 179 370 204M358 190L370 204L351 209" stroke="#505057" stroke-width="2.2" fill="none" stroke-linecap="round" stroke-linejoin="round"/>
+  <text x="320" y="367" fill="#626269" font-family="Helvetica" font-size="12" font-weight="400" text-anchor="middle">Once copied, open it from Applications.</text>
+  <text x="320" y="392" fill="#8A8A92" font-family="Helvetica" font-size="10" font-weight="400" text-anchor="middle">{{notice}}</text>
+</svg>

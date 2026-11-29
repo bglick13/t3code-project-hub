@@ -72,6 +72,7 @@ import {
 } from "../ServerUpdateAction";
 import { CloudEnvironmentConnectRows } from "../cloud/CloudEnvironmentConnectList";
 import { useT3ConnectAuthPrompt } from "../clerk/useT3ConnectAuthPrompt";
+import { ConnectRelayNotice } from "./forkNotice";
 
 type SavedBackendListRowProps = {
   environment: EnvironmentPresentation;
@@ -885,11 +886,14 @@ export function CloudLinkRow({
     );
   }
   return (
-    <ConfiguredCloudLinkRow
-      environmentId={environmentId}
-      canManageRelay={canManageRelay}
-      connectDeviceApproval={connectDeviceApproval}
-    />
+    <>
+      <ConfiguredCloudLinkRow
+        environmentId={environmentId}
+        canManageRelay={canManageRelay}
+        connectDeviceApproval={connectDeviceApproval}
+      />
+      <ConnectRelayNotice />
+    </>
   );
 }
 

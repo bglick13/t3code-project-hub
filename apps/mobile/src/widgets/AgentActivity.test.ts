@@ -281,7 +281,7 @@ describe("AgentActivity", () => {
         personalOverlay: "1",
       }),
     ).toEqual({
-      urlScheme: "project-hub",
+      urlScheme: "projecthub",
       appName: "Project Hub",
       showBrandLogo: false,
     });
