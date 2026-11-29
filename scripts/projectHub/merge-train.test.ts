@@ -241,9 +241,85 @@ describe("merge-train pure helpers", () => {
     expect(
       evaluateMergeTrainRemoteSafety({
         remote: "fork",
+        pushUrls: ["https::https://github.com/pingdotgg/t3code.git"],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
+        pushUrls: ["ext::git-upload-pack /tmp/repo"],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
+        pushUrls: ["http://github.com/bglick13/t3code-project-hub.git"],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
+        pushUrls: ["ftp://example.com/bglick13/t3code-project-hub.git"],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
+        pushUrls: ["https://www.github.com/pingdotgg/t3code.git"],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
+        pushUrls: ["fork-alias:repo.git"],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
+        pushUrls: [
+          "https://github.com/bglick13/t3code-project-hub.git",
+          "https://github.com/bglick13/t3code-mirror.git",
+        ],
+      }).ok,
+    ).toBe(false);
+
+    expect(
+      evaluateMergeTrainRemoteSafety({
+        remote: "fork",
         pushUrls: ["https://github.com/bglick13/t3code-project-hub.git"],
       }),
-    ).toEqual({ ok: true, errors: [] });
+    ).toEqual({
+      ok: true,
+      errors: [],
+      verifiedPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
+    });
+
+    for (const allowedUrl of [
+      "ssh://git@ssh.github.com:443/bglick13/t3code-project-hub.git",
+      "git://github.com/bglick13/t3code-project-hub.git",
+      "file:///tmp/fork.git",
+      "git@github.com:bglick13/t3code-project-hub.git",
+      "/var/tmp/fork.git",
+      "../fork.git",
+    ]) {
+      expect(
+        evaluateMergeTrainRemoteSafety({
+          remote: "fork",
+          pushUrls: [allowedUrl],
+        }),
+      ).toEqual({
+        ok: true,
+        errors: [],
+        verifiedPushUrl: allowedUrl,
+      });
+    }
   });
 
   it("sanitizes check environment and resolves sibling worktree parent outside /tmp", () => {
@@ -279,12 +355,38 @@ describe("merge-train pure helpers", () => {
         worktreePath: "/Users/dev/worktrees/t3code/.t3-merge-train-x/worktree",
         candidateOid: "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
         targetOid: "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+        verifiedPushUrl: "https://github.com/bglick13/t3code-project-hub.git",
       },
     );
     expect(planned.map((step) => step.command)).toContain("vp");
     expect(planned.some((step) => step.args.includes("i18n:check"))).toBe(true);
-    expect(planned.some((step) => step.args.includes("check:changed"))).toBe(true);
-    expect(planned.some((step) => step.args.includes("--ff-only"))).toBe(true);
+    expect(
+      planned.some(
+        (step) =>
+          step.command === "vp" &&
+          step.args[0] === "run" &&
+          step.args[1] === "check:changed" &&
+          step.args[2] === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      ),
+    ).toBe(true);
+    expect(
+      planned.some(
+        (step) =>
+          step.command === "git" &&
+          step.args[0] === "update-ref" &&
+          step.args[1] === "refs/heads/feat/project-hub" &&
+          step.args[3] === "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb",
+      ),
+    ).toBe(true);
+    expect(
+      planned.some(
+        (step) =>
+          step.command === "git" &&
+          step.args[0] === "push" &&
+          step.args.includes("https://github.com/bglick13/t3code-project-hub.git") &&
+          step.args.includes("<verified-sha>:refs/heads/feat/project-hub"),
+      ),
+    ).toBe(true);
   });
 });
 
@@ -561,10 +663,10 @@ describe("merge-train git integration", () => {
           expect(path.dirname(path.dirname(result.worktreePath!))).toBe(realSandbox);
           expect(yield* fs.exists(path.dirname(result.worktreePath!))).toBe(false);
 
-          // Both vp checks ran with sanitized env and TMPDIR=/tmp.
+          // Both vp checks ran with sanitized env, TMPDIR=/tmp, and explicit base target OID for check:changed.
           expect(recordedVp.map((call) => call.args)).toEqual([
             ["run", "i18n:check"],
-            ["run", "check:changed"],
+            ["run", "check:changed", preMergeTargetOid],
           ]);
           for (const call of recordedVp) {
             expect(call.env.TMPDIR).toBe("/tmp");
@@ -754,7 +856,8 @@ describe("merge-train git integration", () => {
             { runVpCheck: stubPassingVp(recordedVp, { "check:changed": 1 }) },
           );
           expect(checkFailResult.ok).toBe(false);
-          expect(checkFailResult.errors.join("\n")).toContain("check:changed failed");
+          expect(checkFailResult.errors.join("\n")).toContain("vp run check:changed");
+          expect(checkFailResult.errors.join("\n")).toContain("failed in isolated worktree");
           expect(checkFailResult.worktreeCleanedUp).toBe(false);
           expect(yield* fs.exists(checkFailResult.worktreePath!)).toBe(true);
           expect(yield* runGitOk(repoDir, ["rev-parse", "HEAD"])).toBe(initialHead);
@@ -765,6 +868,403 @@ describe("merge-train git integration", () => {
             "--force",
             checkFailResult.worktreePath!,
           ]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "Finding 1: refuses remote-helper push URLs and blocks concurrent remote tampering before push",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/remote-helper-check"]);
+          yield* fs.writeFileString(path.join(repoDir, "safe.txt"), "safe\n");
+          yield* runGitOk(repoDir, ["add", "safe.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: safe commit"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // Remote-helper URL syntax targeting upstream must fail closed before any mutation.
+          yield* runGitOk(repoDir, [
+            "remote",
+            "set-url",
+            "--push",
+            "fork",
+            "https::https://github.com/pingdotgg/t3code.git",
+          ]);
+          const helperRefused = yield* runMergeTrain({
+            branch: "t3/remote-helper-check",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: false,
+            skipI18n: true,
+            dryRun: false,
+            allowDirtyTarget: false,
+            keepWorktree: false,
+          });
+          expect(helperRefused.ok).toBe(false);
+          expect(helperRefused.errors.join("\n")).toContain("remote-helper");
+
+          // Restore valid fork push URL, then tamper with remote right before push.
+          yield* runGitOk(repoDir, ["remote", "set-url", "--push", "fork", bareForkDir]);
+          const initialForkHead = yield* runGitOk(bareForkDir, [
+            "rev-parse",
+            `refs/heads/${targetBranch}`,
+          ]);
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const tamperedResult = yield* runMergeTrain(
+            {
+              branch: "t3/remote-helper-check",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp),
+              onBeforePush: () =>
+                runGitOk(repoDir, [
+                  "remote",
+                  "set-url",
+                  "--push",
+                  "fork",
+                  "https://github.com/pingdotgg/t3code.git",
+                ]).pipe(Effect.asVoid),
+            },
+          );
+          expect(tamperedResult.ok).toBe(false);
+          expect(tamperedResult.pushed).toBe(false);
+          expect(tamperedResult.errors.join("\n")).toContain("pingdotgg/t3code");
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            initialForkHead,
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "Finding 2: binds push to exact verifiedSha even if target branch advances before push",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/verified-oid-push"]);
+          yield* fs.writeFileString(path.join(repoDir, "verified.txt"), "verified\n");
+          yield* runGitOk(repoDir, ["add", "verified.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: verified change"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          let unverifiedSneakOid = "";
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const result = yield* runMergeTrain(
+            {
+              branch: "t3/verified-oid-push",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp),
+              onBeforePush: () =>
+                Effect.gen(function* () {
+                  // Simulate an unverified commit landing on target right after local update and before push.
+                  yield* fs.writeFileString(path.join(repoDir, "sneak.txt"), "unverified\n");
+                  yield* runGitOk(repoDir, ["add", "sneak.txt"]);
+                  yield* runGitOk(repoDir, ["commit", "-m", "chore: unverified concurrent commit"]);
+                  unverifiedSneakOid = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+                }),
+            },
+          );
+
+          expect(result.ok).toBe(true);
+          expect(result.pushed).toBe(true);
+          expect(unverifiedSneakOid).toBeTruthy();
+          expect(unverifiedSneakOid).not.toBe(result.verifiedSha);
+          // Remote must receive ONLY exact verifiedSha, never the unverified concurrent commit!
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            result.verifiedSha,
+          );
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "Finding 4: retrying after a failed push still pushes the already fast-forwarded target OID",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, bareForkDir, targetBranch } = yield* createTestGitFixture();
+          const initialForkHead = yield* runGitOk(bareForkDir, [
+            "rev-parse",
+            `refs/heads/${targetBranch}`,
+          ]);
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/retry-push"]);
+          yield* fs.writeFileString(path.join(repoDir, "retry.txt"), "retry push\n");
+          yield* runGitOk(repoDir, ["add", "retry.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: commit needing push retry"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // Force first push to fail via a pre-receive hook on the bare fork remote.
+          const preReceiveHook = path.join(bareForkDir, "hooks", "pre-receive");
+          yield* fs.writeFileString(
+            preReceiveHook,
+            "#!/bin/sh\necho 'transient push error' >&2\nexit 1\n",
+          );
+          yield* fs.chmod(preReceiveHook, 0o755);
+
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const firstRun = yield* runMergeTrain(
+            {
+              branch: "t3/retry-push",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp) },
+          );
+          expect(firstRun.ok).toBe(false);
+          expect(firstRun.pushed).toBe(false);
+          expect(firstRun.verifiedSha).toBeTruthy();
+          expect(yield* runGitOk(repoDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            firstRun.verifiedSha,
+          );
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            initialForkHead,
+          );
+
+          // Remove the failing hook and retry the same branch: must push even though locally already merged!
+          yield* fs.remove(preReceiveHook);
+          const retryRun = yield* runMergeTrain(
+            {
+              branch: "t3/retry-push",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: false,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            { runVpCheck: stubPassingVp(recordedVp) },
+          );
+          expect(retryRun.ok).toBe(true);
+          expect(retryRun.alreadyUpToDate).toBe(true);
+          expect(retryRun.pushed).toBe(true);
+          expect(retryRun.verifiedSha).toBe(firstRun.verifiedSha);
+          expect(yield* runGitOk(bareForkDir, ["rev-parse", `refs/heads/${targetBranch}`])).toBe(
+            firstRun.verifiedSha,
+          );
+
+          // Third run after remote is already synced is a clean no-op with pushed: false.
+          const thirdRun = yield* runMergeTrain({
+            branch: "t3/retry-push",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: false,
+            skipI18n: true,
+            dryRun: false,
+            allowDirtyTarget: false,
+            keepWorktree: false,
+          });
+          expect(thirdRun.ok).toBe(true);
+          expect(thirdRun.alreadyUpToDate).toBe(true);
+          expect(thirdRun.pushed).toBe(false);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "Finding 5: cleans up failed worktree add registrations and reports real removal outcomes",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, targetBranch } = yield* createTestGitFixture();
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/worktree-cleanup"]);
+          yield* fs.writeFileString(path.join(repoDir, "wt.txt"), "worktree cleanup\n");
+          yield* runGitOk(repoDir, ["add", "wt.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: worktree cleanup test"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // 1. Failing post-checkout hook makes `git worktree add` fail AFTER registering the worktree.
+          const postCheckoutHook = path.join(repoDir, ".git", "hooks", "post-checkout");
+          yield* fs.writeFileString(postCheckoutHook, "#!/bin/sh\nexit 1\n");
+          yield* fs.chmod(postCheckoutHook, 0o755);
+
+          const addFailResult = yield* runMergeTrain({
+            branch: "t3/worktree-cleanup",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: false,
+            allowDirtyTarget: false,
+            keepWorktree: false,
+          });
+          expect(addFailResult.ok).toBe(false);
+          expect(addFailResult.worktreeCleanedUp).toBe(true);
+          expect(yield* fs.exists(path.dirname(addFailResult.worktreePath!))).toBe(false);
+          const worktreeListAfterHookFail = yield* runGitOk(repoDir, [
+            "worktree",
+            "list",
+            "--porcelain",
+          ]);
+          expect(worktreeListAfterHookFail).not.toContain(addFailResult.worktreePath!);
+
+          // 2. If worktree removal is blocked (locked worktree), worktreeCleanedUp must be false!
+          yield* fs.remove(postCheckoutHook);
+          let lockedWorktreePath = "";
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const lockFailResult = yield* runMergeTrain(
+            {
+              branch: "t3/worktree-cleanup",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: (input) =>
+                Effect.gen(function* () {
+                  lockedWorktreePath = input.worktreePath;
+                  yield* runGitOk(repoDir, ["worktree", "lock", input.worktreePath]);
+                  return yield* stubPassingVp(recordedVp, { "check:changed": 1 })(input);
+                }),
+            },
+          );
+          expect(lockFailResult.ok).toBe(false);
+          expect(lockFailResult.worktreeCleanedUp).toBe(false);
+          const worktreeListWhileLocked = yield* runGitOk(repoDir, [
+            "worktree",
+            "list",
+            "--porcelain",
+          ]);
+          expect(worktreeListWhileLocked).toContain(lockedWorktreePath);
+          // Unlock and prune so sandbox teardown stays spotless.
+          yield* runGitOk(repoDir, ["worktree", "unlock", lockedWorktreePath]);
+          yield* runGitOk(repoDir, ["worktree", "prune"]);
+        }),
+      ).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect(
+    "Finding 6: detects untracked files even with status.showUntrackedFiles=no and fails closed on status errors",
+    () =>
+      Effect.scoped(
+        Effect.gen(function* () {
+          const fs = yield* FileSystem.FileSystem;
+          const path = yield* Path.Path;
+          const { repoDir, targetBranch } = yield* createTestGitFixture();
+
+          yield* runGitOk(repoDir, ["checkout", "-b", "t3/status-hardening"]);
+          yield* fs.writeFileString(path.join(repoDir, "hardening.txt"), "status check\n");
+          yield* runGitOk(repoDir, ["add", "hardening.txt"]);
+          yield* runGitOk(repoDir, ["commit", "-m", "feat: status hardening"]);
+          yield* runGitOk(repoDir, ["checkout", targetBranch]);
+
+          // Even when user git config hides untracked files, merge-train must still detect them.
+          yield* runGitOk(repoDir, ["config", "status.showUntrackedFiles", "no"]);
+          yield* fs.writeFileString(path.join(repoDir, "hidden-untracked.tmp"), "dirty\n");
+
+          const hiddenUntrackedResult = yield* runMergeTrain({
+            branch: "t3/status-hardening",
+            target: targetBranch,
+            remote: "fork",
+            repo: repoDir,
+            skipPush: true,
+            skipI18n: true,
+            dryRun: true,
+            allowDirtyTarget: false,
+            keepWorktree: false,
+          });
+          expect(hiddenUntrackedResult.ok).toBe(false);
+          expect(hiddenUntrackedResult.errors.join("\n")).toContain("uncommitted changes");
+
+          // Clean up untracked file, then break git status during post-check to prove fail-closed.
+          yield* fs.remove(path.join(repoDir, "hidden-untracked.tmp"));
+          const initialHead = yield* runGitOk(repoDir, ["rev-parse", "HEAD"]);
+          const recordedVp: Array<{
+            readonly worktreePath: string;
+            readonly args: ReadonlyArray<string>;
+            readonly env: Readonly<Record<string, string>>;
+          }> = [];
+          const brokenStatusResult = yield* runMergeTrain(
+            {
+              branch: "t3/status-hardening",
+              target: targetBranch,
+              remote: "fork",
+              repo: repoDir,
+              skipPush: true,
+              skipI18n: true,
+              dryRun: false,
+              allowDirtyTarget: false,
+              keepWorktree: false,
+            },
+            {
+              runVpCheck: stubPassingVp(recordedVp),
+              onBeforeMerge: () =>
+                runGitOk(repoDir, [
+                  "config",
+                  "core.worktree",
+                  path.join(repoDir, "does-not-exist-worktree"),
+                ]).pipe(Effect.asVoid),
+            },
+          );
+          expect(brokenStatusResult.ok).toBe(false);
+          expect(brokenStatusResult.errors.join("\n")).toContain(
+            "Failed to inspect target repository cleanliness",
+          );
+          yield* runGitOk(repoDir, ["config", "--unset", "core.worktree"]);
+          expect(yield* runGitOk(repoDir, ["rev-parse", "HEAD"])).toBe(initialHead);
         }),
       ).pipe(Effect.provide(NodeServices.layer)),
   );

@@ -2,6 +2,7 @@ import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   EnvironmentId,
   ProjectHubSnapshot,
   ProjectId,
@@ -2837,6 +2838,147 @@ it.effect(
             expect(yield* fs.exists(db.projectDir(destProjectId))).toBe(false);
           }
         }).pipe(Effect.provide(makeIsolatedEnv(destBadRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "T-301 R1 Finding #7: omits default reviewPolicy and reviewRound=0 so untouched exports remain v8-decoder checksum compatible",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-v8-compat-src-" });
+        const sourceProjectId = ProjectId.make("project-v8-compat-src");
+
+        // Simulated v8 transfer bundle schema predating T-301 (no config.reviewPolicy or tasks[].reviewRound).
+        // Effect Schema strips unknown properties on decode, matching how a v8 server verifies bundleSha256.
+        const V8BundleConfigSchema = Schema.Struct({
+          enabled: Schema.Boolean,
+          goal: Schema.String,
+          sourceCoordinatorThreadId: Schema.NullOr(Schema.String),
+          coordinatorModelSelection: Schema.NullOr(Schema.Json),
+          workerModelPreferences: Schema.Json,
+          attentionPolicy: Schema.Json,
+          dreamConfig: Schema.Json,
+          rotationConfig: Schema.optional(Schema.NullOr(Schema.Json)),
+          allowCrossProjectMessages: Schema.optional(Schema.Boolean),
+          inboxCoalesceMs: Schema.Number,
+          createdAt: Schema.String,
+          updatedAt: Schema.String,
+        });
+        const V8BundleTaskSchema = Schema.Struct({
+          id: Schema.String,
+          channelId: Schema.String,
+          seq: Schema.Number,
+          title: Schema.String,
+          description: Schema.String,
+          status: Schema.String,
+          priority: Schema.Number,
+          labels: Schema.Array(Schema.String),
+          claimedByThreadId: Schema.NullOr(Schema.String),
+          leaseExpiresAt: Schema.NullOr(Schema.String),
+          resultSummary: Schema.NullOr(Schema.String),
+          resultArtifactIds: Schema.Array(Schema.String),
+          linkedPrUrl: Schema.NullOr(Schema.String),
+          linkedBranch: Schema.NullOr(Schema.String),
+          targetEnvironmentId: Schema.optional(Schema.NullOr(Schema.String)),
+          createdByThreadId: Schema.NullOr(Schema.String),
+          createdAt: Schema.String,
+          updatedAt: Schema.String,
+          completedAt: Schema.NullOr(Schema.String),
+        });
+        const V8BundleSchema = Schema.Struct({
+          formatVersion: Schema.Literal(1),
+          exportedAt: Schema.String,
+          sourceProjectId: Schema.String,
+          bundleSha256: Schema.String,
+          payload: Schema.Struct({
+            config: V8BundleConfigSchema,
+            memoryFiles: Schema.Array(Schema.Json),
+            memoryRevisions: Schema.Array(Schema.Json),
+            artifacts: Schema.Array(Schema.Json),
+            artifactVersions: Schema.Array(Schema.Json),
+            channels: Schema.Array(Schema.Json),
+            tasks: Schema.Array(V8BundleTaskSchema),
+            taskDeps: Schema.Array(Schema.Json),
+            posts: Schema.Array(Schema.Json),
+            timers: Schema.Array(Schema.Json),
+            outboxMessages: Schema.Array(Schema.Json),
+            inboxEvents: Schema.optional(Schema.Array(Schema.Json)),
+            dreamRuns: Schema.optional(Schema.Array(Schema.Json)),
+          }),
+        });
+        const decodeV8Bundle = Schema.decodeUnknownEffect(V8BundleSchema);
+
+        const assertV8Compatible = (exported: ProjectHubTransferService.ProjectHubTransferBundle) =>
+          Effect.gen(function* () {
+            const rawJson = JSON.parse(JSON.stringify(exported)) as unknown;
+            const decodedV8 = yield* decodeV8Bundle(rawJson);
+            const recomputedV8Sha = yield* computeCanonicalEnvelopeSha256({
+              formatVersion: decodedV8.formatVersion,
+              exportedAt: decodedV8.exportedAt,
+              sourceProjectId: decodedV8.sourceProjectId,
+              payload: decodedV8.payload,
+            });
+            expect(recomputedV8Sha).toBe(exported.bundleSha256);
+          });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+
+          yield* hub.enable({
+            projectId: sourceProjectId,
+            goal: "Default hub v8 compatibility check",
+          });
+          yield* board.createTask({
+            projectId: sourceProjectId,
+            title: "Task at default reviewRound 0",
+          });
+
+          // 1. Untouched hub (review_policy_json IS NULL, review_round = 0): fields omitted and v8 checksum matches.
+          const untouchedExport = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          expect("reviewPolicy" in untouchedExport.payload.config).toBe(false);
+          expect(untouchedExport.payload.tasks).toHaveLength(1);
+          expect("reviewRound" in untouchedExport.payload.tasks[0]!).toBe(false);
+          yield* assertV8Compatible(untouchedExport);
+
+          // 2. Explicitly writing DEFAULT_PROJECT_HUB_REVIEW_POLICY still omits reviewPolicy and stays v8-compatible.
+          yield* config.updateExisting({
+            projectId: sourceProjectId,
+            reviewPolicy: { ...DEFAULT_PROJECT_HUB_REVIEW_POLICY },
+          });
+          const explicitDefaultExport = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          expect("reviewPolicy" in explicitDefaultExport.payload.config).toBe(false);
+          yield* assertV8Compatible(explicitDefaultExport);
+
+          // 3. Non-default reviewPolicy and reviewRound > 0 ARE emitted when actually used.
+          yield* config.updateExisting({
+            projectId: sourceProjectId,
+            reviewPolicy: { maxRounds: 2, escalateUnresolvedP1: false },
+          });
+          const claim = yield* board.claimTask({
+            projectId: sourceProjectId,
+            taskId: untouchedExport.payload.tasks[0]!.id,
+            claimedByThreadId: ThreadId.make("thread:worker-v8"),
+            leaseMs: 60_000,
+          });
+          yield* board.updateTask({
+            projectId: sourceProjectId,
+            taskId: untouchedExport.payload.tasks[0]!.id,
+            leaseToken: claim!.leaseToken,
+            reviewRound: 2,
+          });
+          const customExport = yield* transfer.exportProjectHubBundle(sourceProjectId);
+          expect(customExport.payload.config.reviewPolicy).toEqual({
+            maxRounds: 2,
+            escalateUnresolvedP1: false,
+          });
+          expect(customExport.payload.tasks[0]!.reviewRound).toBe(2);
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

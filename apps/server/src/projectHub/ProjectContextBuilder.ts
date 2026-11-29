@@ -290,19 +290,17 @@ export class ProjectContextBuilder extends Context.Service<
 const formatReviewPolicyGuidance = (policy: ProjectHubReviewPolicy): string => {
   const maxRounds = policy.maxRounds;
   const escalation = policy.escalateUnresolvedP1
-    ? "escalate unresolved P1 via `attention` Outbox"
-    : "record unresolved P1 in `#reviews`";
+    ? "escalate unresolved P1s via `attention` Outbox"
+    : "record unresolved P1s in `#reviews`";
   const roundRules =
     maxRounds === 1
-      ? "R1 full P1/P2"
+      ? "R1: fix concrete P1/P2 findings."
       : maxRounds === 2
-        ? "R1 full P1/P2; R2 blocker verification only"
+        ? "R1: fix concrete P1/P2 findings. R2: blocker verification only; non-blockers/nits may be declined with written rationale in `#reviews`."
         : maxRounds === 3
-          ? "R1 full P1/P2; R2 P1+regressions only; R3 blocker verification only"
-          : maxRounds === 4
-            ? "R1–2 full P1/P2; R3 P1+regressions only; R4 blocker verification only"
-            : `R1–2 full P1/P2; R3–${maxRounds - 1} P1+regressions only; R${maxRounds} blocker verification only`;
-  return `### Review Policy (max ${maxRounds} rounds)\nTrack \`reviewRound\` on Board tasks. ${roundRules}. Beyond R${maxRounds}: ${escalation}; decline non-blocking nits/extreme edge cases with written rationale in \`#reviews\`.`;
+          ? "R1: fix concrete P1/P2 findings. R2–R3: focus on P1s/blockers/regressions (R3 blocker verification); non-blockers/nits may be declined with written rationale in `#reviews`."
+          : `R1–R2: fix concrete P1/P2 findings. R3–R${maxRounds}: focus on P1s/blockers/regressions (R${maxRounds} blocker verification); non-blockers/nits may be declined with written rationale in \`#reviews\`.`;
+  return `### Review Policy (max ${maxRounds} rounds)\nTrack \`reviewRound\` on Board tasks. ${roundRules} Beyond R${maxRounds}: stop iterating and ${escalation} (or decline remaining non-blockers with written rationale in \`#reviews\`).`;
 };
 
 const buildSiblingWorkersSection = (
