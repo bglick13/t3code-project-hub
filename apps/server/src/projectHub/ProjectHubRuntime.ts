@@ -21,6 +21,7 @@ import {
   type ThreadId,
 } from "@t3tools/contracts";
 import { delegatedTaskProgress } from "@t3tools/provider-core/server/subagentProjection";
+import { delegatedTaskRuns } from "../orchestration-v2/RestartBackgroundNote.ts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
@@ -3278,9 +3279,43 @@ const make = Effect.gen(function* () {
     ) {
       return false;
     }
-    const delegatedTaskId =
-      input.run.delegatedTaskId ??
-      (input.shell.forkedFrom?.type === "node" ? input.shell.forkedFrom.nodeId : undefined);
+    const child = yield* input.projectionStore
+      .getThreadRecords(
+        input.shell.id,
+        ["contextTransfers", "runs", "messages", "subagents", "providerThreads"],
+        { messageRoles: ["user"] },
+      )
+      .pipe(Effect.orElseSucceed(() => null));
+    const rawRuns = child?.runs ?? [];
+    const syncedRuns = rawRuns.some((candidate) => candidate.id === input.run.id)
+      ? rawRuns.map((candidate) => (candidate.id === input.run.id ? input.run : candidate))
+      : [...rawRuns, input.run];
+    const childMessages = child?.messages ?? [];
+
+    let delegatedTaskId = input.run.delegatedTaskId;
+    if (delegatedTaskId === undefined) {
+      // Match Orchestrator V2 native finalization: an untagged grandchild-completion wake
+      // belongs to the tagged follow-up task whose run spawned the grandchild.
+      const taggedTaskIds = new Set<NodeId>();
+      for (const candidate of syncedRuns) {
+        if (candidate.delegatedTaskId !== undefined) {
+          taggedTaskIds.add(candidate.delegatedTaskId);
+        }
+      }
+      for (const candidateTaskId of taggedTaskIds) {
+        const owned = delegatedTaskRuns(
+          { runs: syncedRuns, messages: childMessages },
+          candidateTaskId,
+        );
+        if (owned.some((candidate) => candidate.id === input.run.id)) {
+          delegatedTaskId = candidateTaskId;
+          break;
+        }
+      }
+    }
+    if (delegatedTaskId === undefined && input.shell.forkedFrom?.type === "node") {
+      delegatedTaskId = input.shell.forkedFrom.nodeId;
+    }
     if (delegatedTaskId === undefined) {
       return false;
     }
@@ -3298,13 +3333,6 @@ const make = Effect.gen(function* () {
     if (task === undefined) {
       return false;
     }
-    const child = yield* input.projectionStore
-      .getThreadRecords(
-        input.shell.id,
-        ["contextTransfers", "runs", "messages", "subagents", "providerThreads"],
-        { messageRoles: ["user"] },
-      )
-      .pipe(Effect.orElseSucceed(() => null));
     const hasResultTransfer =
       child?.contextTransfers.some(
         (transfer) =>
@@ -3332,18 +3360,13 @@ const make = Effect.gen(function* () {
     }
     // Still open: suppress only when this exact run is the final result run that
     // Orchestrator V2's finalizeAppOwnedSubagent is about to deliver natively.
-    const rawRuns = child.runs ?? [];
-    const syncedRuns = rawRuns.some((candidate) => candidate.id === input.run.id)
-      ? rawRuns.map((candidate) => (candidate.id === input.run.id ? input.run : candidate))
-      : [...rawRuns, input.run];
-    const candidateRuns =
-      input.run.delegatedTaskId === task.id
-        ? syncedRuns.filter((candidate) => candidate.delegatedTaskId === task.id)
-        : syncedRuns;
+    const candidateRuns = syncedRuns.some((candidate) => candidate.delegatedTaskId === task.id)
+      ? delegatedTaskRuns({ runs: syncedRuns, messages: childMessages }, task.id)
+      : syncedRuns;
     const progress = delegatedTaskProgress(
       {
         runs: candidateRuns,
-        messages: child.messages ?? [],
+        messages: childMessages,
         subagents: child.subagents ?? [],
         providerThreads: child.providerThreads ?? [],
       },

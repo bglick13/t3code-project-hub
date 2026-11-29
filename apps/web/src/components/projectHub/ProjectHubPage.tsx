@@ -496,10 +496,18 @@ function ProjectHubSplitWorkspace({
   return (
     <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
       <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 lg:hidden">
-        <span className="flex items-center gap-1.5 truncate text-xs font-medium text-foreground">
-          <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
-          <span className="truncate">{projectName}</span>
-        </span>
+        <div className="flex min-w-0 flex-1 items-center gap-1.5">
+          <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-foreground">
+            <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
+            <span className="truncate">{projectName}</span>
+          </span>
+          <ProjectHubEnvironmentSwitcher
+            currentEnvironmentId={environmentId}
+            currentProjectId={projectId}
+            options={environmentOptions}
+            onSelect={onSelectEnvironment}
+          />
+        </div>
         <ToggleGroup
           value={[mobilePane]}
           onValueChange={(next) => {
@@ -542,12 +550,14 @@ function ProjectHubSplitWorkspace({
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
 
-          <ProjectHubEnvironmentSwitcher
-            currentEnvironmentId={environmentId}
-            currentProjectId={projectId}
-            options={environmentOptions}
-            onSelect={onSelectEnvironment}
-          />
+          <div className="hidden lg:contents">
+            <ProjectHubEnvironmentSwitcher
+              currentEnvironmentId={environmentId}
+              currentProjectId={projectId}
+              options={environmentOptions}
+              onSelect={onSelectEnvironment}
+            />
+          </div>
 
           <div className="flex shrink-0 items-center gap-1">
             <Button
