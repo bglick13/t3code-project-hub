@@ -404,7 +404,10 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
       expect(ctx).toContain("Autonomous self-hosting loop");
       expect(ctx).toContain("### Review Policy (max 4 rounds)");
       expect(ctx).toContain(
-        "R1–2 full P1/P2; R3 P1+regressions only; R4 blocker verification only",
+        "R1–R2: fix concrete P1/P2 findings. R3–R4: focus on P1s/blockers/regressions (R4 blocker verification); non-blockers/nits may be declined with written rationale in `#reviews`.",
+      );
+      expect(ctx).toContain(
+        "Beyond R4: stop iterating and escalate unresolved P1s via `attention` Outbox (or decline remaining non-blockers with written rationale in `#reviews`).",
       );
       expect(ctx).not.toContain("Preferred Worker Models");
 
@@ -418,7 +421,12 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
         threadId: coordinatorThreadId,
       });
       expect(customReviewCtx).toContain("### Review Policy (max 3 rounds)");
-      expect(customReviewCtx).toContain("record unresolved P1 in `#reviews`");
+      expect(customReviewCtx).toContain(
+        "R2–R3: focus on P1s/blockers/regressions (R3 blocker verification); non-blockers/nits may be declined with written rationale in `#reviews`.",
+      );
+      expect(customReviewCtx).toContain(
+        "Beyond R3: stop iterating and record unresolved P1s in `#reviews`",
+      );
       expect(customReviewCtx.length).toBeLessThanOrEqual(3_800);
       yield* config.updateExisting({
         projectId,

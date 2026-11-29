@@ -77,6 +77,7 @@ export interface MergeTrainRemoteSafetyInput {
 export interface MergeTrainRemoteSafetyReport {
   readonly ok: boolean;
   readonly errors: ReadonlyArray<string>;
+  readonly verifiedPushUrl?: string;
 }
 
 export interface MergeTrainResult {
@@ -113,10 +114,26 @@ export interface RunMergeTrainOverrides {
     PlatformError.PlatformError,
     ChildProcessSpawner.ChildProcessSpawner
   >;
+  readonly onBeforePush?: () => Effect.Effect<
+    void,
+    PlatformError.PlatformError,
+    ChildProcessSpawner.ChildProcessSpawner
+  >;
 }
 
 const DEFAULT_TARGET_BRANCH = "feat/project-hub";
 const DEFAULT_REMOTE_NAME = "fork";
+
+const SAFE_PUSH_URL_SCHEMES: ReadonlySet<string> = new Set(["https:", "ssh:", "git:", "file:"]);
+const GITHUB_HOSTS: ReadonlySet<string> = new Set([
+  "github.com",
+  "ssh.github.com",
+  "www.github.com",
+]);
+const REPO_SEGMENT_PATTERN = /^[A-Za-z0-9._-]+$/u;
+const GIT_REMOTE_HELPER_PREFIX_PATTERN = /^[A-Za-z0-9+.-]+::/u;
+const WINDOWS_DRIVE_PATH_PATTERN = /^[A-Za-z]:[\\/]/u;
+const SCP_STYLE_URL_PATTERN = /^([A-Za-z0-9._][A-Za-z0-9._-]*)@([A-Za-z0-9.-]+):([^\s:][^\s]*)$/u;
 
 export function normalizeRepoRelativePath(rawPath: string): string {
   const posix = rawPath.trim().replaceAll("\\", "/");
@@ -161,6 +178,194 @@ export function buildMergeTrainCheckEnv(
   };
 }
 
+function parseStrictGitHubOwnerRepo(rawPath: string): string | undefined {
+  let decoded = rawPath;
+  try {
+    decoded = decodeURIComponent(rawPath);
+  } catch {
+    return undefined;
+  }
+  const segments = decoded
+    .split("/")
+    .map((segment) => segment.trim())
+    .filter((segment) => segment.length > 0);
+  if (segments.length !== 2) return undefined;
+  const owner = segments[0]!;
+  const repo = segments[1]!.replace(/\.git$/iu, "");
+  if (
+    !owner ||
+    !repo ||
+    owner === "." ||
+    owner === ".." ||
+    repo === "." ||
+    repo === ".." ||
+    !REPO_SEGMENT_PATTERN.test(owner) ||
+    !REPO_SEGMENT_PATTERN.test(repo)
+  ) {
+    return undefined;
+  }
+  return `${owner}/${repo}`.toLowerCase();
+}
+
+function validatePushDestinationUrl(
+  rawUrl: string,
+  remote: string,
+): { readonly ok: true } | { readonly ok: false; readonly reason: string } {
+  const trimmed = rawUrl.trim();
+  if (trimmed.length === 0) {
+    return { ok: false, reason: `Push URL on remote "${remote}" cannot be empty.` };
+  }
+  if (/[\0\r\n]/u.test(trimmed)) {
+    return {
+      ok: false,
+      reason: `Refusing push URL with control characters on remote "${remote}".`,
+    };
+  }
+  if (GIT_REMOTE_HELPER_PREFIX_PATTERN.test(trimmed)) {
+    return {
+      ok: false,
+      reason: `Refusing Git remote-helper transport on remote "${remote}" (${trimmed}). Use a direct https://, ssh://, git://, file://, SCP-style git@host:owner/repo, or local filesystem destination.`,
+    };
+  }
+
+  if (trimmed.includes("://")) {
+    if (!/^[A-Za-z][A-Za-z0-9+.-]*:\/\//u.test(trimmed)) {
+      return {
+        ok: false,
+        reason: `Refusing unrecognized push URL transport on remote "${remote}" (${trimmed}).`,
+      };
+    }
+    let parsed: URL;
+    try {
+      parsed = new URL(trimmed);
+    } catch {
+      return {
+        ok: false,
+        reason: `Refusing malformed push URL on remote "${remote}" (${trimmed}).`,
+      };
+    }
+    const scheme = parsed.protocol.toLowerCase();
+    if (!SAFE_PUSH_URL_SCHEMES.has(scheme)) {
+      return {
+        ok: false,
+        reason: `Refusing unsupported push URL scheme "${parsed.protocol}" on remote "${remote}" (${trimmed}). Allowed schemes: https://, ssh://, git://, file://.`,
+      };
+    }
+    if (scheme === "file:") {
+      const host = parsed.hostname.toLowerCase();
+      if (host !== "" && host !== "localhost") {
+        return {
+          ok: false,
+          reason: `Refusing remote-host file:// push URL on remote "${remote}" (${trimmed}).`,
+        };
+      }
+      if (parsed.pathname.length === 0 || parsed.pathname === "/") {
+        return {
+          ok: false,
+          reason: `Refusing empty file:// push URL on remote "${remote}" (${trimmed}).`,
+        };
+      }
+      return { ok: true };
+    }
+    if (/\s/u.test(trimmed) || parsed.hostname.length === 0 || parsed.pathname.length <= 1) {
+      return {
+        ok: false,
+        reason: `Refusing malformed push URL on remote "${remote}" (${trimmed}).`,
+      };
+    }
+    if (isUpstreamRepositoryUrl(trimmed)) {
+      return {
+        ok: false,
+        reason: `Refusing to push to upstream repository ${UPSTREAM_REPO_SLUG} via remote "${remote}" (${trimmed}).`,
+      };
+    }
+    const hostname = parsed.hostname.toLowerCase().replace(/\.$/u, "");
+    if (GITHUB_HOSTS.has(hostname)) {
+      const slug = parseStrictGitHubOwnerRepo(parsed.pathname);
+      if (slug === UPSTREAM_REPO_SLUG) {
+        return {
+          ok: false,
+          reason: `Refusing to push to upstream repository ${UPSTREAM_REPO_SLUG} via remote "${remote}" (${trimmed}).`,
+        };
+      }
+      if (!slug) {
+        return {
+          ok: false,
+          reason: `Refusing unrecognized GitHub repository path on remote "${remote}" (${trimmed}).`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  if (trimmed.includes("::")) {
+    return {
+      ok: false,
+      reason: `Refusing Git remote-helper syntax on remote "${remote}" (${trimmed}).`,
+    };
+  }
+
+  if (
+    trimmed.startsWith("/") ||
+    trimmed.startsWith("./") ||
+    trimmed.startsWith("../") ||
+    WINDOWS_DRIVE_PATH_PATTERN.test(trimmed)
+  ) {
+    if (trimmed === "/" || trimmed === "." || trimmed === "..") {
+      return {
+        ok: false,
+        reason: `Refusing invalid local filesystem push path on remote "${remote}" (${trimmed}).`,
+      };
+    }
+    return { ok: true };
+  }
+
+  const scpMatch = SCP_STYLE_URL_PATTERN.exec(trimmed);
+  if (scpMatch) {
+    const hostname = scpMatch[2]!.toLowerCase().replace(/\.$/u, "");
+    const repoPath = scpMatch[3]!;
+    if (
+      hostname.length === 0 ||
+      hostname.startsWith(".") ||
+      hostname.includes("..") ||
+      repoPath.startsWith("//") ||
+      repoPath.split("/").some((segment) => segment === "..")
+    ) {
+      return {
+        ok: false,
+        reason: `Refusing malformed SCP-style push URL on remote "${remote}" (${trimmed}).`,
+      };
+    }
+    if (isUpstreamRepositoryUrl(trimmed)) {
+      return {
+        ok: false,
+        reason: `Refusing to push to upstream repository ${UPSTREAM_REPO_SLUG} via remote "${remote}" (${trimmed}).`,
+      };
+    }
+    if (GITHUB_HOSTS.has(hostname)) {
+      const slug = parseStrictGitHubOwnerRepo(repoPath);
+      if (slug === UPSTREAM_REPO_SLUG) {
+        return {
+          ok: false,
+          reason: `Refusing to push to upstream repository ${UPSTREAM_REPO_SLUG} via remote "${remote}" (${trimmed}).`,
+        };
+      }
+      if (!slug) {
+        return {
+          ok: false,
+          reason: `Refusing unrecognized GitHub repository path on remote "${remote}" (${trimmed}).`,
+        };
+      }
+    }
+    return { ok: true };
+  }
+
+  return {
+    ok: false,
+    reason: `Refusing unrecognized push URL transport on remote "${remote}" (${trimmed}). Expected https://, ssh://, git://, file://, SCP-style git@host:owner/repo, or an explicit local filesystem path.`,
+  };
+}
+
 export function evaluateMergeTrainRemoteSafety(
   input: MergeTrainRemoteSafetyInput,
 ): MergeTrainRemoteSafetyReport {
@@ -187,13 +392,16 @@ export function evaluateMergeTrainRemoteSafety(
     errors.push(
       `Push remote "${remote}" has no configured push URL. Configure the remote or pass --skip-push.`,
     );
+  } else if (pushUrls.length > 1) {
+    errors.push(
+      `Push remote "${remote}" must have exactly one verified push URL (found ${pushUrls.length}: ${JSON.stringify(pushUrls)}). Configure a single push destination or pass --skip-push.`,
+    );
   }
 
   for (const pushUrl of pushUrls) {
-    if (isUpstreamRepositoryUrl(pushUrl)) {
-      errors.push(
-        `Refusing to push to upstream repository ${UPSTREAM_REPO_SLUG} via remote "${remote}" (${pushUrl}).`,
-      );
+    const validated = validatePushDestinationUrl(pushUrl, remote);
+    if (!validated.ok) {
+      errors.push(validated.reason);
     }
     for (const rule of findMatchingUrlRewriteRules(pushUrl, urlRewriteRules)) {
       const rewrittenUrl = `${rule.base}${pushUrl.slice(rule.prefix.length)}`;
@@ -202,8 +410,10 @@ export function evaluateMergeTrainRemoteSafety(
           `Git config rule url.${rule.base}.${rule.kind}=${JSON.stringify(rule.prefix)} rewrites push URL "${pushUrl}" on remote "${remote}" to upstream ${UPSTREAM_REPO_SLUG} ("${rewrittenUrl}").`,
         );
       } else {
+        const rewrittenCheck = validatePushDestinationUrl(rewrittenUrl, remote);
+        const detail = rewrittenCheck.ok ? "" : ` (${rewrittenCheck.reason})`;
         errors.push(
-          `Git config rule url.${rule.base}.${rule.kind}=${JSON.stringify(rule.prefix)} matches push URL "${pushUrl}" on remote "${remote}" (would rewrite to "${rewrittenUrl}"). Remove or narrow that rewrite rule before pushing.`,
+          `Git config rule url.${rule.base}.${rule.kind}=${JSON.stringify(rule.prefix)} matches push URL "${pushUrl}" on remote "${remote}" (would rewrite to "${rewrittenUrl}")${detail}. Remove or narrow that rewrite rule before pushing.`,
         );
       }
     }
@@ -212,6 +422,7 @@ export function evaluateMergeTrainRemoteSafety(
   return {
     ok: errors.length === 0,
     errors,
+    ...(errors.length === 0 && pushUrls[0] !== undefined ? { verifiedPushUrl: pushUrls[0] } : {}),
   };
 }
 
@@ -350,9 +561,12 @@ export function planMergeTrainCommands(
     readonly candidateOid: string;
     readonly targetOid: string;
     readonly verifiedShaPlaceholder?: string;
+    readonly verifiedPushUrl?: string;
   },
 ): ReadonlyArray<PlannedCommand> {
   const verifiedSha = context.verifiedShaPlaceholder ?? "<verified-sha>";
+  const targetRef = `refs/heads/${options.target}`;
+  const pushDestination = context.verifiedPushUrl ?? options.remote;
   const checkSetEnv = { TMPDIR: "/tmp" } as const;
   const commands: Array<PlannedCommand> = [
     {
@@ -371,6 +585,7 @@ export function planMergeTrainCommands(
       args: [
         "-C",
         context.worktreePath,
+        "--no-optional-locks",
         "diff",
         "--name-only",
         "-z",
@@ -381,7 +596,14 @@ export function planMergeTrainCommands(
     {
       label: "Check whitespace and conflict markers",
       command: "git",
-      args: ["-C", context.worktreePath, "diff", "--check", `${context.targetOid}..HEAD`],
+      args: [
+        "-C",
+        context.worktreePath,
+        "--no-optional-locks",
+        "diff",
+        "--check",
+        `${context.targetOid}..HEAD`,
+      ],
     },
   ];
 
@@ -397,34 +619,34 @@ export function planMergeTrainCommands(
 
   commands.push(
     {
-      label: "Verify changed files",
+      label: `Verify changed files against ${context.targetOid.slice(0, 12)}`,
       command: "vp",
-      args: ["run", "check:changed"],
+      args: ["run", "check:changed", context.targetOid],
       unsetEnv: SENSITIVE_CHECK_ENV_VARS,
       setEnv: checkSetEnv,
     },
     {
       label: `Re-verify ${options.target} HEAD unchanged (TOCTOU guard)`,
       command: "git",
-      args: ["rev-parse", "--verify", `refs/heads/${options.target}^{commit}`],
+      args: ["--no-optional-locks", "rev-parse", "--verify", `${targetRef}^{commit}`],
     },
     {
-      label: `Fast-forward ${options.target} atomically`,
+      label: `Advance ${targetRef} atomically from ${context.targetOid.slice(0, 12)}`,
       command: "git",
-      args: ["merge", "--ff-only", verifiedSha],
+      args: ["update-ref", targetRef, verifiedSha, context.targetOid],
+    },
+    {
+      label: `Fast-forward ${options.target} index and working tree`,
+      command: "git",
+      args: ["read-tree", "-m", "-u", context.targetOid, verifiedSha],
     },
   );
 
   if (!options.skipPush) {
     commands.push({
-      label: `Push ${options.target} to ${options.remote}`,
+      label: `Push verified OID to ${options.remote}/${options.target}`,
       command: "git",
-      args: [
-        "push",
-        "--no-follow-tags",
-        options.remote,
-        `refs/heads/${options.target}:refs/heads/${options.target}`,
-      ],
+      args: ["push", "--no-follow-tags", pushDestination, `${verifiedSha}:${targetRef}`],
     });
   }
 
@@ -447,13 +669,31 @@ function parseNonEmptyLines(result: CommandResult): ReadonlyArray<string> {
     .filter((line) => line.length > 0);
 }
 
+function parseRemoteBranchOid(stdout: string, targetBranch: string): string | undefined {
+  const expectedRef = `refs/heads/${targetBranch}`;
+  for (const rawLine of stdout.split(/\r?\n/u)) {
+    const line = rawLine.trim();
+    if (line.length === 0) continue;
+    const [oid, ref] = line.split(/\s+/u);
+    if (oid && ref === expectedRef) {
+      return oid;
+    }
+  }
+  return undefined;
+}
+
 const detectInProgressGitOperation = Effect.fn("projectHub.mergeTrain.detectInProgressGitOp")(
   function* (repoRoot: string) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
     const active: Array<string> = [];
     for (const marker of IN_PROGRESS_GIT_MARKERS) {
-      const markerResult = yield* runGitCapture(repoRoot, ["rev-parse", "--git-path", marker]);
+      const markerResult = yield* runGitCapture(repoRoot, [
+        "--no-optional-locks",
+        "rev-parse",
+        "--git-path",
+        marker,
+      ]);
       if (markerResult.exitCode !== 0) continue;
       const rawMarkerPath = markerResult.stdout.trim();
       if (rawMarkerPath.length === 0) continue;
@@ -466,12 +706,184 @@ const detectInProgressGitOperation = Effect.fn("projectHub.mergeTrain.detectInPr
   },
 );
 
+const inspectWorkingTreeDirtiness = Effect.fn("projectHub.mergeTrain.inspectWorkingTreeDirtiness")(
+  function* (repoRoot: string) {
+    const statusResult = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
+      "status",
+      "--porcelain=v1",
+      "--untracked-files=all",
+      "--ignore-submodules=none",
+    ]);
+    if (statusResult.exitCode !== 0) {
+      return {
+        ok: false as const,
+        error: `Failed to inspect target repository cleanliness: ${statusResult.stderr.trim() || `git status exited ${statusResult.exitCode}`}`,
+      };
+    }
+    const dirtyLines = statusResult.stdout
+      .split(/\r?\n/u)
+      .map((line) => line.trimEnd())
+      .filter((line) => line.length > 0);
+    return {
+      ok: true as const,
+      dirtyLines,
+    };
+  },
+);
+
+const resolveAndVerifyPushDestination = Effect.fn("projectHub.mergeTrain.resolvePushDestination")(
+  function* (repoRoot: string, remote: string, expectedPushUrl?: string) {
+    const [remotePushResult, urlRewritesResult] = yield* Effect.all(
+      [
+        runGitCapture(repoRoot, [
+          "--no-optional-locks",
+          "remote",
+          "get-url",
+          "--push",
+          "--all",
+          remote,
+        ]),
+        runGitCapture(repoRoot, [
+          "--no-optional-locks",
+          "config",
+          "--null",
+          "--get-regexp",
+          "^url\\..*\\.(push)?insteadOf$",
+        ]),
+      ],
+      { concurrency: 2 },
+    );
+    const urlRewriteRules =
+      urlRewritesResult.exitCode === 0 ? parseGitUrlRewriteRules(urlRewritesResult.stdout) : [];
+    const urlRewriteInspectionError =
+      urlRewritesResult.exitCode === 0 || urlRewritesResult.exitCode === 1
+        ? undefined
+        : urlRewritesResult.stderr.trim() ||
+          `git config --null --get-regexp failed (exit ${urlRewritesResult.exitCode}).`;
+    const pushUrls = remotePushResult.exitCode === 0 ? parseNonEmptyLines(remotePushResult) : [];
+    const remoteSafety = evaluateMergeTrainRemoteSafety({
+      remote,
+      pushUrls,
+      urlRewriteRules,
+      ...(urlRewriteInspectionError ? { urlRewriteInspectionError } : {}),
+    });
+    if (!remoteSafety.ok || !remoteSafety.verifiedPushUrl) {
+      const errors =
+        remotePushResult.exitCode !== 0 && remotePushResult.stderr.trim().length > 0
+          ? [
+              ...remoteSafety.errors,
+              `git remote get-url --push --all ${remote} failed: ${remotePushResult.stderr.trim()}`,
+            ]
+          : remoteSafety.errors;
+      return { ok: false as const, errors };
+    }
+    if (expectedPushUrl !== undefined && remoteSafety.verifiedPushUrl !== expectedPushUrl) {
+      return {
+        ok: false as const,
+        errors: [
+          `TOCTOU abort: push destination for remote "${remote}" changed before push (expected "${expectedPushUrl}", found "${remoteSafety.verifiedPushUrl}"). Refusing to push.`,
+        ],
+      };
+    }
+    return {
+      ok: true as const,
+      verifiedPushUrl: remoteSafety.verifiedPushUrl,
+    };
+  },
+);
+
+const pushVerifiedOid = Effect.fn("projectHub.mergeTrain.pushVerifiedOid")(function* (
+  repoRoot: string,
+  remote: string,
+  targetBranch: string,
+  verifiedSha: string,
+  expectedPushUrl: string,
+) {
+  const verifiedDest = yield* resolveAndVerifyPushDestination(repoRoot, remote, expectedPushUrl);
+  if (!verifiedDest.ok) {
+    return {
+      ok: false as const,
+      errors: verifiedDest.errors,
+    };
+  }
+  const targetRef = `refs/heads/${targetBranch}`;
+  const pushResult = yield* runGitCapture(repoRoot, [
+    "push",
+    "--no-follow-tags",
+    verifiedDest.verifiedPushUrl,
+    `${verifiedSha}:${targetRef}`,
+  ]);
+  if (pushResult.exitCode !== 0) {
+    return {
+      ok: false as const,
+      errors: [
+        `git push of ${verifiedSha.slice(0, 12)} to "${remote}" (${verifiedDest.verifiedPushUrl}) failed: ${pushResult.stderr.trim() || pushResult.stdout.trim()}`,
+      ],
+    };
+  }
+  const trackingRef = `refs/remotes/${remote}/${targetBranch}`;
+  const validTrackingRef = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
+    "check-ref-format",
+    trackingRef,
+  ]);
+  if (validTrackingRef.exitCode === 0) {
+    yield* runGitCapture(repoRoot, ["update-ref", trackingRef, verifiedSha]).pipe(Effect.ignore);
+  }
+  return { ok: true as const };
+});
+
+const isWorktreeRegistered = Effect.fn("projectHub.mergeTrain.isWorktreeRegistered")(function* (
+  repoRoot: string,
+  targetWorktreePath: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const listResult = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
+    "worktree",
+    "list",
+    "--porcelain",
+  ]);
+  if (listResult.exitCode !== 0) {
+    return {
+      ok: false as const,
+      registered: true,
+      error: listResult.stderr.trim() || `git worktree list exited ${listResult.exitCode}`,
+    };
+  }
+  const normalizedTarget = path.resolve(targetWorktreePath);
+  const realTarget = yield* fs
+    .realPath(normalizedTarget)
+    .pipe(Effect.orElseSucceed(() => normalizedTarget));
+  for (const rawLine of listResult.stdout.split(/\r?\n/u)) {
+    if (!rawLine.startsWith("worktree ")) continue;
+    const entryPath = rawLine.slice("worktree ".length).trim();
+    if (entryPath.length === 0) continue;
+    const normalizedEntry = path.resolve(entryPath);
+    const realEntry = yield* fs
+      .realPath(normalizedEntry)
+      .pipe(Effect.orElseSucceed(() => normalizedEntry));
+    if (
+      normalizedEntry === normalizedTarget ||
+      normalizedEntry === realTarget ||
+      realEntry === normalizedTarget ||
+      realEntry === realTarget
+    ) {
+      return { ok: true as const, registered: true };
+    }
+  }
+  return { ok: true as const, registered: false };
+});
+
 const resolveCandidateOid = Effect.fn("projectHub.mergeTrain.resolveCandidateOid")(function* (
   repoRoot: string,
   options: Pick<MergeTrainOptions, "branch" | "commit">,
 ) {
   if (options.commit !== undefined) {
     const result = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
       "rev-parse",
       "--verify",
       `${options.commit}^{commit}`,
@@ -487,6 +899,7 @@ const resolveCandidateOid = Effect.fn("projectHub.mergeTrain.resolveCandidateOid
 
   const branchName = options.branch!;
   const localRefResult = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
     "rev-parse",
     "--verify",
     `refs/heads/${branchName}^{commit}`,
@@ -496,6 +909,7 @@ const resolveCandidateOid = Effect.fn("projectHub.mergeTrain.resolveCandidateOid
   }
 
   const fallbackResult = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
     "rev-parse",
     "--verify",
     `${branchName}^{commit}`,
@@ -512,6 +926,7 @@ const resolveCandidateOid = Effect.fn("projectHub.mergeTrain.resolveCandidateOid
 const auditDiffProtectedPaths = Effect.fn("projectHub.mergeTrain.auditDiffProtectedPaths")(
   function* (cwd: string, revRange: string) {
     const diffResult = yield* runGitCapture(cwd, [
+      "--no-optional-locks",
       "diff",
       "--name-only",
       "-z",
@@ -587,8 +1002,14 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     } satisfies MergeTrainResult;
   });
 
+  const targetRef = `refs/heads/${options.target}`;
+
   // 1. Resolve target git repository root.
-  const topLevelResult = yield* runGitCapture(requestedRepoDir, ["rev-parse", "--show-toplevel"]);
+  const topLevelResult = yield* runGitCapture(requestedRepoDir, [
+    "--no-optional-locks",
+    "rev-parse",
+    "--show-toplevel",
+  ]);
   if (topLevelResult.exitCode !== 0 || topLevelResult.stdout.trim().length === 0) {
     return yield* fail([
       `Directory "${requestedRepoDir}" is not inside a git worktree: ${topLevelResult.stderr.trim() || "git rev-parse --show-toplevel failed"}`,
@@ -610,79 +1031,52 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     );
   }
 
-  const headBranchResult = yield* runGitCapture(repoRoot, [
+  const headRefResult = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
     "symbolic-ref",
     "--quiet",
-    "--short",
     "HEAD",
   ]);
-  const currentBranch = headBranchResult.exitCode === 0 ? headBranchResult.stdout.trim() : "";
-  if (currentBranch !== options.target) {
+  const currentHeadRef = headRefResult.exitCode === 0 ? headRefResult.stdout.trim() : "";
+  if (currentHeadRef !== targetRef) {
     return yield* fail(
       [
-        `Target repository "${repoRoot}" must be checked out on branch "${options.target}" (currently ${currentBranch ? `"${currentBranch}"` : "detached HEAD"}).`,
+        `Target repository "${repoRoot}" must be checked out on branch "${options.target}" (currently ${currentHeadRef ? `"${currentHeadRef}"` : "detached HEAD"}).`,
       ],
       { repoRoot },
     );
   }
 
-  const statusResult = yield* runGitCapture(repoRoot, ["status", "--porcelain"]);
-  if (statusResult.exitCode !== 0) {
-    return yield* fail(
-      [
-        `Failed to inspect target repository cleanliness: ${statusResult.stderr.trim() || `git status exited ${statusResult.exitCode}`}`,
-      ],
-      { repoRoot },
-    );
+  const preflightDirtiness = yield* inspectWorkingTreeDirtiness(repoRoot);
+  if (!preflightDirtiness.ok) {
+    return yield* fail([preflightDirtiness.error], { repoRoot });
   }
-  const dirtyLines = parseNonEmptyLines(statusResult);
-  if (dirtyLines.length > 0 && !options.allowDirtyTarget) {
-    const sample = dirtyLines.slice(0, 5).join("; ");
+  if (preflightDirtiness.dirtyLines.length > 0 && !options.allowDirtyTarget) {
+    const sample = preflightDirtiness.dirtyLines.slice(0, 5).join("; ");
     return yield* fail(
       [
-        `Target checkout "${repoRoot}" has uncommitted changes (${dirtyLines.length} path(s): ${sample}). Clean or stash changes, or pass --allow-dirty-target.`,
+        `Target checkout "${repoRoot}" has uncommitted changes (${preflightDirtiness.dirtyLines.length} path(s): ${sample}). Clean or stash changes, or pass --allow-dirty-target.`,
       ],
       { repoRoot },
     );
   }
 
   // 3. Verify remote safety BEFORE mutating anything (unless --skip-push).
+  let verifiedPushUrl: string | undefined;
   if (!options.skipPush) {
-    const [remotePushResult, urlRewritesResult] = yield* Effect.all(
-      [
-        runGitCapture(repoRoot, ["remote", "get-url", "--push", "--all", options.remote]),
-        runGitCapture(repoRoot, [
-          "config",
-          "--null",
-          "--get-regexp",
-          "^url\\..*\\.(push)?insteadOf$",
-        ]),
-      ],
-      { concurrency: 2 },
-    );
-    const urlRewriteRules =
-      urlRewritesResult.exitCode === 0 ? parseGitUrlRewriteRules(urlRewritesResult.stdout) : [];
-    const urlRewriteInspectionError =
-      urlRewritesResult.exitCode === 0 || urlRewritesResult.exitCode === 1
-        ? undefined
-        : urlRewritesResult.stderr.trim() ||
-          `git config --null --get-regexp failed (exit ${urlRewritesResult.exitCode}).`;
-    const remoteSafety = evaluateMergeTrainRemoteSafety({
-      remote: options.remote,
-      pushUrls: parseNonEmptyLines(remotePushResult),
-      urlRewriteRules,
-      ...(urlRewriteInspectionError ? { urlRewriteInspectionError } : {}),
-    });
-    if (!remoteSafety.ok) {
-      return yield* fail(remoteSafety.errors, { repoRoot });
+    const resolvedPush = yield* resolveAndVerifyPushDestination(repoRoot, options.remote);
+    if (!resolvedPush.ok) {
+      return yield* fail(resolvedPush.errors, { repoRoot });
     }
+    verifiedPushUrl = resolvedPush.verifiedPushUrl;
   }
 
   // 4. Resolve target HEAD and candidate commit OIDs.
   const targetOidResult = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
     "rev-parse",
     "--verify",
-    `refs/heads/${options.target}^{commit}`,
+    `${targetRef}^{commit}`,
   ]);
   if (targetOidResult.exitCode !== 0 || targetOidResult.stdout.trim().length === 0) {
     return yield* fail(
@@ -716,6 +1110,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
 
   // Check if candidate is already contained in target.
   const ancestorCheck = yield* runGitCapture(repoRoot, [
+    "--no-optional-locks",
     "merge-base",
     "--is-ancestor",
     candidateOid,
@@ -731,6 +1126,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       worktreePath: previewWorktreePath,
       candidateOid,
       targetOid: initialTargetOid,
+      ...(verifiedPushUrl !== undefined ? { verifiedPushUrl } : {}),
     });
 
     yield* Console.log("Merge-train dry-run validated (zero mutations performed):");
@@ -738,12 +1134,14 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     yield* Console.log(`  Target:    ${options.target} (${initialTargetOid.slice(0, 12)})`);
     yield* Console.log(`  Candidate: ${candidateRef} (${candidateOid.slice(0, 12)})`);
     yield* Console.log(
-      `  Push:      ${options.skipPush ? "skipped (--skip-push)" : `${options.remote}/${options.target}`}`,
+      `  Push:      ${options.skipPush ? "skipped (--skip-push)" : `${options.remote}/${options.target} (${verifiedPushUrl})`}`,
     );
     yield* Console.log("  Protected: clean (0 protected paths touched)");
     if (alreadyUpToDate) {
       yield* Console.log(
-        `  Status:    Candidate is already an ancestor of ${options.target}; live run would be a no-op.`,
+        options.skipPush
+          ? `  Status:    Candidate is already an ancestor of ${options.target}; live run would be a no-op.`
+          : `  Status:    Candidate is already an ancestor of ${options.target}; live run would skip rebase/merge and ensure ${options.remote}/${options.target} is pushed.`,
       );
     }
     yield* Console.log("Execution plan:");
@@ -767,8 +1165,110 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
   }
 
   if (alreadyUpToDate) {
+    if (options.skipPush) {
+      yield* Console.log(
+        `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) is already contained in "${options.target}" (${initialTargetOid.slice(0, 12)}). Nothing to merge.`,
+      );
+      return {
+        ok: true,
+        dryRun: false,
+        alreadyUpToDate: true,
+        repoRoot,
+        targetBranch: options.target,
+        candidateRef,
+        initialTargetOid,
+        candidateOid,
+        verifiedSha: initialTargetOid,
+        pushed: false,
+        touchedProtectedPaths: [],
+        errors: [],
+      } satisfies MergeTrainResult;
+    }
+
+    if (overrides?.onBeforePush) {
+      yield* overrides.onBeforePush();
+    }
+
+    const reVerifiedPush = yield* resolveAndVerifyPushDestination(
+      repoRoot,
+      options.remote,
+      verifiedPushUrl,
+    );
+    if (!reVerifiedPush.ok) {
+      return yield* fail(reVerifiedPush.errors, {
+        repoRoot,
+        alreadyUpToDate: true,
+        initialTargetOid,
+        candidateOid,
+        verifiedSha: initialTargetOid,
+        pushed: false,
+      });
+    }
+
+    const lsRemoteResult = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
+      "ls-remote",
+      "--heads",
+      reVerifiedPush.verifiedPushUrl,
+      targetRef,
+    ]);
+    if (lsRemoteResult.exitCode !== 0) {
+      return yield* fail(
+        [
+          `Candidate "${candidateRef}" is already in "${options.target}" (${initialTargetOid.slice(0, 12)}), but failed to inspect remote "${options.remote}" (${reVerifiedPush.verifiedPushUrl}): ${lsRemoteResult.stderr.trim() || lsRemoteResult.stdout.trim() || `git ls-remote exited ${lsRemoteResult.exitCode}`}`,
+        ],
+        {
+          repoRoot,
+          alreadyUpToDate: true,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha: initialTargetOid,
+          pushed: false,
+        },
+      );
+    }
+
+    const remoteTargetOid = parseRemoteBranchOid(lsRemoteResult.stdout, options.target);
+    if (remoteTargetOid === initialTargetOid) {
+      yield* Console.log(
+        `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) is already contained in "${options.target}" and synced on ${options.remote}/${options.target} (${initialTargetOid.slice(0, 12)}).`,
+      );
+      return {
+        ok: true,
+        dryRun: false,
+        alreadyUpToDate: true,
+        repoRoot,
+        targetBranch: options.target,
+        candidateRef,
+        initialTargetOid,
+        candidateOid,
+        verifiedSha: initialTargetOid,
+        pushed: false,
+        touchedProtectedPaths: [],
+        errors: [],
+      } satisfies MergeTrainResult;
+    }
+
+    const pushOutcome = yield* pushVerifiedOid(
+      repoRoot,
+      options.remote,
+      options.target,
+      initialTargetOid,
+      reVerifiedPush.verifiedPushUrl,
+    );
+    if (!pushOutcome.ok) {
+      return yield* fail(pushOutcome.errors, {
+        repoRoot,
+        alreadyUpToDate: true,
+        initialTargetOid,
+        candidateOid,
+        verifiedSha: initialTargetOid,
+        pushed: false,
+      });
+    }
+
     yield* Console.log(
-      `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) is already contained in "${options.target}" (${initialTargetOid.slice(0, 12)}). Nothing to merge.`,
+      `Candidate "${candidateRef}" (${candidateOid.slice(0, 12)}) was already contained in "${options.target}"; pushed ${initialTargetOid.slice(0, 12)} to ${options.remote}/${options.target}.`,
     );
     return {
       ok: true,
@@ -780,7 +1280,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       initialTargetOid,
       candidateOid,
       verifiedSha: initialTargetOid,
-      pushed: false,
+      pushed: true,
       touchedProtectedPaths: [],
       errors: [],
     } satisfies MergeTrainResult;
@@ -793,7 +1293,6 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     prefix: ".t3-merge-train-",
   });
   const worktreePath = path.join(tempWorktreeContainer, "worktree");
-  let worktreeAdded = false;
   let worktreeCleanedUp = false;
 
   const cleanupWorktree = Effect.gen(function* () {
@@ -801,7 +1300,14 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       yield* Console.log(`Keeping isolated worktree at ${worktreePath} (--keep-worktree).`);
       return;
     }
-    if (worktreeAdded) {
+    const worktreeExistsBefore = yield* fs
+      .exists(worktreePath)
+      .pipe(Effect.orElseSucceed(() => true));
+    const registrationBefore = yield* isWorktreeRegistered(repoRoot, worktreePath).pipe(
+      Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
+    );
+
+    if (worktreeExistsBefore) {
       const worktreeInProgress = yield* detectInProgressGitOperation(worktreePath).pipe(
         Effect.orElseSucceed(() => [] as ReadonlyArray<string>),
       );
@@ -810,13 +1316,59 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       ) {
         yield* runGitCapture(worktreePath, ["rebase", "--abort"]).pipe(Effect.ignore);
       }
-      yield* runGitCapture(repoRoot, ["worktree", "remove", "--force", worktreePath]).pipe(
-        Effect.ignore,
+    }
+
+    let removeCommandFailed = false;
+    if (worktreeExistsBefore || registrationBefore.registered || !registrationBefore.ok) {
+      const removeResult = yield* runGitCapture(repoRoot, [
+        "worktree",
+        "remove",
+        "--force",
+        worktreePath,
+      ]).pipe(
+        Effect.orElseSucceed(() => ({
+          exitCode: 1,
+          stdout: "",
+          stderr: "git worktree remove failed to spawn",
+        })),
       );
+      if (removeResult.exitCode !== 0) {
+        removeCommandFailed = true;
+      }
       yield* runGitCapture(repoRoot, ["worktree", "prune"]).pipe(Effect.ignore);
     }
-    yield* fs.remove(tempWorktreeContainer, { recursive: true, force: true }).pipe(Effect.ignore);
-    worktreeCleanedUp = true;
+
+    const containerExistsMid = yield* fs
+      .exists(tempWorktreeContainer)
+      .pipe(Effect.orElseSucceed(() => true));
+    if (containerExistsMid) {
+      yield* fs.remove(tempWorktreeContainer, { recursive: true, force: true }).pipe(Effect.ignore);
+    }
+
+    if (removeCommandFailed) {
+      yield* runGitCapture(repoRoot, ["worktree", "prune"]).pipe(Effect.ignore);
+    }
+
+    const [containerExistsAfter, worktreeExistsAfter, registrationAfter] = yield* Effect.all(
+      [
+        fs.exists(tempWorktreeContainer).pipe(Effect.orElseSucceed(() => true)),
+        fs.exists(worktreePath).pipe(Effect.orElseSucceed(() => true)),
+        isWorktreeRegistered(repoRoot, worktreePath).pipe(
+          Effect.orElseSucceed(() => ({ ok: false as const, registered: true, error: "unknown" })),
+        ),
+      ],
+      { concurrency: 3 },
+    );
+    worktreeCleanedUp =
+      !containerExistsAfter &&
+      !worktreeExistsAfter &&
+      registrationAfter.ok &&
+      !registrationAfter.registered;
+    if (!worktreeCleanedUp) {
+      yield* Console.error(
+        `merge-train: Failed to completely clean up isolated worktree "${worktreePath}" (containerExists=${containerExistsAfter}, worktreeExists=${worktreeExistsAfter}, registered=${registrationAfter.registered}).`,
+      );
+    }
   });
 
   const executeInIsolatedWorktree = Effect.gen(function* () {
@@ -835,7 +1387,6 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
         { repoRoot, initialTargetOid, candidateOid, worktreePath },
       );
     }
-    worktreeAdded = true;
 
     // 8. Rebase candidate onto target HEAD inside isolated worktree.
     const rebaseResult = yield* runGitCapture(worktreePath, [
@@ -845,6 +1396,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     ]);
     if (rebaseResult.exitCode !== 0) {
       const conflictListResult = yield* runGitCapture(worktreePath, [
+        "--no-optional-locks",
         "diff",
         "--name-only",
         "--diff-filter=U",
@@ -870,7 +1422,11 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       );
     }
 
-    const verifiedShaResult = yield* runGitCapture(worktreePath, ["rev-parse", "HEAD"]);
+    const verifiedShaResult = yield* runGitCapture(worktreePath, [
+      "--no-optional-locks",
+      "rev-parse",
+      "HEAD",
+    ]);
     if (verifiedShaResult.exitCode !== 0 || verifiedShaResult.stdout.trim().length === 0) {
       return yield* fail(
         [
@@ -899,6 +1455,7 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
 
     // 10. Run git diff --check <target>..HEAD inside isolated worktree.
     const diffCheckResult = yield* runGitCapture(worktreePath, [
+      "--no-optional-locks",
       "diff",
       "--check",
       `${initialTargetOid}..HEAD`,
@@ -959,47 +1516,55 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
 
     const checkChangedResult = yield* runVpStepInWorktree(
       worktreePath,
-      ["run", "check:changed"],
+      ["run", "check:changed", initialTargetOid],
       checkEnv,
       overrides,
     );
     if (checkChangedResult.exitCode !== 0) {
       return yield* fail(
         [
-          `vp run check:changed failed in isolated worktree: ${checkChangedResult.stderr.trim() || checkChangedResult.stdout.trim()}`,
+          `vp run check:changed ${initialTargetOid.slice(0, 12)} failed in isolated worktree: ${checkChangedResult.stderr.trim() || checkChangedResult.stdout.trim()}`,
         ],
         { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
       );
     }
 
-    // 12. TOCTOU re-verification before atomic fast-forward merge.
+    // 12. TOCTOU re-verification before atomic fast-forward landing.
     if (overrides?.onBeforeMerge) {
       yield* overrides.onBeforeMerge();
     }
 
-    const postBranchResult = yield* runGitCapture(repoRoot, [
+    const postHeadRefResult = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
       "symbolic-ref",
       "--quiet",
-      "--short",
       "HEAD",
     ]);
-    const postBranch = postBranchResult.exitCode === 0 ? postBranchResult.stdout.trim() : "";
-    if (postBranch !== options.target) {
+    const postHeadRef = postHeadRefResult.exitCode === 0 ? postHeadRefResult.stdout.trim() : "";
+    if (postHeadRef !== targetRef) {
       return yield* fail(
         [
-          `Target repository switched branches while checks ran (expected "${options.target}", found ${postBranch ? `"${postBranch}"` : "detached HEAD"}). Aborting merge.`,
+          `Target repository switched branches while checks ran (expected "${targetRef}", found ${postHeadRef ? `"${postHeadRef}"` : "detached HEAD"}). Aborting merge.`,
         ],
         { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
       );
     }
 
     if (!options.allowDirtyTarget) {
-      const postStatusResult = yield* runGitCapture(repoRoot, ["status", "--porcelain"]);
-      const postDirty = parseNonEmptyLines(postStatusResult);
-      if (postDirty.length > 0) {
+      const postDirtiness = yield* inspectWorkingTreeDirtiness(repoRoot);
+      if (!postDirtiness.ok) {
+        return yield* fail([postDirtiness.error], {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+        });
+      }
+      if (postDirtiness.dirtyLines.length > 0) {
         return yield* fail(
           [
-            `Target checkout became dirty while checks ran (${postDirty.length} path(s)). Aborting merge.`,
+            `Target checkout became dirty while checks ran (${postDirtiness.dirtyLines.length} path(s)). Aborting merge.`,
           ],
           { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
         );
@@ -1007,9 +1572,10 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
     }
 
     const postTargetOidResult = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
       "rev-parse",
       "--verify",
-      `refs/heads/${options.target}^{commit}`,
+      `${targetRef}^{commit}`,
     ]);
     const currentTargetOid =
       postTargetOidResult.exitCode === 0 ? postTargetOidResult.stdout.trim() : "";
@@ -1022,30 +1588,119 @@ export const runMergeTrain = Effect.fn("projectHub.mergeTrain.run")(function* (
       );
     }
 
-    // 13. Perform atomic --ff-only merge in target repo.
-    const mergeResult = yield* runGitCapture(repoRoot, ["merge", "--ff-only", verifiedSha]);
-    if (mergeResult.exitCode !== 0) {
+    if (!options.skipPush) {
+      const preMergePushCheck = yield* resolveAndVerifyPushDestination(
+        repoRoot,
+        options.remote,
+        verifiedPushUrl,
+      );
+      if (!preMergePushCheck.ok) {
+        return yield* fail(preMergePushCheck.errors, {
+          repoRoot,
+          initialTargetOid,
+          candidateOid,
+          verifiedSha,
+          worktreePath,
+        });
+      }
+    }
+
+    // 13. Atomically advance named target ref bound to initialTargetOid, then update index + worktree.
+    const dryReadTreeResult = yield* runGitCapture(repoRoot, [
+      "read-tree",
+      "-m",
+      "-u",
+      "-n",
+      initialTargetOid,
+      verifiedSha,
+    ]);
+    if (dryReadTreeResult.exitCode !== 0) {
       return yield* fail(
         [
-          `git merge --ff-only ${verifiedSha} failed: ${mergeResult.stderr.trim() || mergeResult.stdout.trim()}`,
+          `Target working tree cannot cleanly fast-forward from ${initialTargetOid.slice(0, 12)} to ${verifiedSha.slice(0, 12)}: ${dryReadTreeResult.stderr.trim() || dryReadTreeResult.stdout.trim()}`,
         ],
         { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
       );
     }
 
-    // 14. Push to fork remote unless --skip-push.
+    const updateRefResult = yield* runGitCapture(repoRoot, [
+      "update-ref",
+      "-m",
+      `merge-train: fast-forward ${options.target} to ${verifiedSha.slice(0, 12)}`,
+      targetRef,
+      verifiedSha,
+      initialTargetOid,
+    ]);
+    if (updateRefResult.exitCode !== 0) {
+      return yield* fail(
+        [
+          `TOCTOU abort: atomic ref update of ${targetRef} from ${initialTargetOid.slice(0, 12)} to ${verifiedSha.slice(0, 12)} failed: ${updateRefResult.stderr.trim() || updateRefResult.stdout.trim()}`,
+        ],
+        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+      );
+    }
+
+    const rollbackTargetRef = runGitCapture(repoRoot, [
+      "update-ref",
+      "-m",
+      `merge-train: rollback ${options.target} to ${initialTargetOid.slice(0, 12)}`,
+      targetRef,
+      initialTargetOid,
+      verifiedSha,
+    ]).pipe(Effect.ignore);
+
+    const postUpdateHeadResult = yield* runGitCapture(repoRoot, [
+      "--no-optional-locks",
+      "symbolic-ref",
+      "--quiet",
+      "HEAD",
+    ]);
+    const postUpdateHead =
+      postUpdateHeadResult.exitCode === 0 ? postUpdateHeadResult.stdout.trim() : "";
+    if (postUpdateHead !== targetRef) {
+      yield* rollbackTargetRef;
+      return yield* fail(
+        [
+          `Target repository switched branches during atomic update (expected "${targetRef}", found ${postUpdateHead ? `"${postUpdateHead}"` : "detached HEAD"}). Rolled back ${targetRef}.`,
+        ],
+        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+      );
+    }
+
+    const applyReadTreeResult = yield* runGitCapture(repoRoot, [
+      "read-tree",
+      "-m",
+      "-u",
+      initialTargetOid,
+      verifiedSha,
+    ]);
+    if (applyReadTreeResult.exitCode !== 0) {
+      yield* rollbackTargetRef;
+      return yield* fail(
+        [
+          `Failed to update target index and working tree to ${verifiedSha.slice(0, 12)} (rolled back ${targetRef}): ${applyReadTreeResult.stderr.trim() || applyReadTreeResult.stdout.trim()}`,
+        ],
+        { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath },
+      );
+    }
+
+    // 14. Push exact verified OID directly to verified fork destination unless --skip-push.
     let pushed = false;
     if (!options.skipPush) {
-      const pushResult = yield* runGitCapture(repoRoot, [
-        "push",
-        "--no-follow-tags",
+      if (overrides?.onBeforePush) {
+        yield* overrides.onBeforePush();
+      }
+      const pushOutcome = yield* pushVerifiedOid(
+        repoRoot,
         options.remote,
-        `refs/heads/${options.target}:refs/heads/${options.target}`,
-      ]);
-      if (pushResult.exitCode !== 0) {
+        options.target,
+        verifiedSha,
+        verifiedPushUrl!,
+      );
+      if (!pushOutcome.ok) {
         return yield* fail(
           [
-            `Merged locally to ${verifiedSha.slice(0, 12)}, but git push to "${options.remote}" failed: ${pushResult.stderr.trim() || pushResult.stdout.trim()}`,
+            `Merged locally to ${verifiedSha.slice(0, 12)}, but push failed: ${pushOutcome.errors.join("; ")}`,
           ],
           { repoRoot, initialTargetOid, candidateOid, verifiedSha, worktreePath, pushed: false },
         );

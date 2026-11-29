@@ -4,6 +4,7 @@ import * as NodeFS from "node:fs";
 import {
   CommandId,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
   IsoDateTime,
   ModelSelection,
   NonNegativeInt,
@@ -1368,6 +1369,10 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
   } satisfies HubSchemaCapabilities;
 });
 
+const isDefaultReviewPolicy = (policy: ProjectHubReviewPolicy): boolean =>
+  policy.maxRounds === DEFAULT_PROJECT_HUB_REVIEW_POLICY.maxRounds &&
+  policy.escalateUnresolvedP1 === DEFAULT_PROJECT_HUB_REVIEW_POLICY.escalateUnresolvedP1;
+
 const findMissingDestinationSchemaFeatures = (
   destSchema: HubSchemaCapabilities,
   prepared: PreparedTransferBundle,
@@ -1391,7 +1396,8 @@ const findMissingDestinationSchemaFeatures = (
   if (
     !destSchema.projectHasReviewPolicy &&
     payload.config.reviewPolicy !== undefined &&
-    payload.config.reviewPolicy !== null
+    payload.config.reviewPolicy !== null &&
+    !isDefaultReviewPolicy(payload.config.reviewPolicy)
   ) {
     missing.push("hub_projects.review_policy_json");
   }
@@ -2464,19 +2470,24 @@ const make = Effect.gen(function* () {
             : decodeJson<Schema.Json>(projectRow.rotation_config_json)
           : undefined;
       const decodedReviewPolicy = (() => {
-        if (!schema.projectHasReviewPolicy || projectRow.review_policy_json === undefined) {
+        if (
+          !schema.projectHasReviewPolicy ||
+          projectRow.review_policy_json === undefined ||
+          projectRow.review_policy_json === null
+        ) {
           return undefined;
-        }
-        if (projectRow.review_policy_json === null) {
-          return null;
         }
         try {
           const decoded = decodeReviewPolicyOption(
             decodeJson<unknown>(projectRow.review_policy_json),
           );
-          return Option.isSome(decoded) ? decoded.value : null;
+          // Omit default reviewPolicy so untouched exports stay bit-for-bit v8-compatible.
+          if (Option.isNone(decoded) || isDefaultReviewPolicy(decoded.value)) {
+            return undefined;
+          }
+          return decoded.value;
         } catch {
-          return null;
+          return undefined;
         }
       })();
 
@@ -2556,12 +2567,12 @@ const make = Effect.gen(function* () {
           ...(schema.taskHasTargetEnvironmentId
             ? { targetEnvironmentId: row.target_environment_id ?? null }
             : {}),
-          ...(schema.taskHasReviewRound
+          ...(schema.taskHasReviewRound &&
+          typeof row.review_round === "number" &&
+          Number.isFinite(row.review_round) &&
+          Math.trunc(row.review_round) > 0
             ? {
-                reviewRound:
-                  typeof row.review_round === "number" && Number.isFinite(row.review_round)
-                    ? Math.max(0, Math.trunc(row.review_round))
-                    : 0,
+                reviewRound: Math.trunc(row.review_round),
               }
             : {}),
           createdByThreadId: row.created_by_thread_id as ThreadId | null,
