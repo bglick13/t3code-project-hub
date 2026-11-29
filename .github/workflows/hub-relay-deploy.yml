@@ -1,0 +1,97 @@
+name: Hub Relay Deploy
+
+# Fork-only deploy of infra/relay, as Alchemy stage prod, to the B3 Project Hub
+# accounts (#52). Upstream's deploy-relay.yml stays untouched and disabled on
+# the fork. Manual dispatch from trunk only. plan is the default and changes
+# nothing but Alchemy's own state store. Every credential lives in the
+# relay-prod environment.
+
+on:
+  workflow_dispatch:
+    inputs:
+      mode:
+        description: plan previews the changes (a first run also bootstraps Alchemy's state store); deploy applies them.
+        type: choice
+        default: plan
+        options:
+          - plan
+          - deploy
+      force:
+        description: Redeploy every resource, including ones with no detected changes (deploy only).
+        type: boolean
+        default: false
+
+permissions: {}
+
+concurrency:
+  group: hub-relay-prod
+  cancel-in-progress: false
+
+jobs:
+  relay:
+    name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} relay (prod)
+    # A run from another branch would hand that branch's code the prod credentials.
+    if: github.ref == 'refs/heads/feat/project-hub'
+    runs-on: ubuntu-24.04
+    # A first deploy waits for PlanetScale to provision the database.
+    timeout-minutes: 30
+    permissions:
+      contents: read
+    environment:
+      name: relay-prod
+    env:
+      CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
+      PLANETSCALE_ORGANIZATION: ${{ vars.PLANETSCALE_ORGANIZATION }}
+      AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
+      RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
+      RELAY_TUNNEL_ZONE_NAME: ${{ vars.RELAY_TUNNEL_ZONE_NAME }}
+      CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+      CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
+      APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
+      APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
+      APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}
+      APNS_BUNDLE_ID: ${{ vars.APNS_BUNDLE_ID }}
+      # Single-node PS-5 instead of upstream's HA PS-160. Replicas are fixed at
+      # creation: changing them later makes Alchemy replace the database.
+      RELAY_DB_CLUSTER_SIZE: PS_5
+      RELAY_DB_REPLICAS: "0"
+      ALCHEMY_TELEMETRY_DISABLED: "1"
+    steps:
+      - name: Checkout
+        uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
+        with:
+          sparse-checkout: |
+            /*
+            !/.repos/
+          sparse-checkout-cone-mode: false
+
+      - name: Setup dependencies
+        uses: ./.github/actions/setup-ci-deps
+        with:
+          install-args: --filter=t3code-relay...
+
+      - name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} relay stage prod
+        env:
+          MODE: ${{ inputs.mode }}
+          FORCE: ${{ inputs.force }}
+          # PublishClientConfig writes the client env here instead of the
+          # repo-root .env; nothing on the runner reads it.
+          T3CODE_RELAY_CLIENT_CONFIG_ENV: ${{ runner.temp }}/relay-client-config.env
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          PLANETSCALE_API_TOKEN_ID: ${{ secrets.PLANETSCALE_API_TOKEN_ID }}
+          PLANETSCALE_API_TOKEN: ${{ secrets.PLANETSCALE_API_TOKEN }}
+          AXIOM_TOKEN: ${{ secrets.AXIOM_TOKEN }}
+          CLERK_SECRET_KEY: ${{ secrets.CLERK_SECRET_KEY }}
+          APNS_PRIVATE_KEY: ${{ secrets.APNS_PRIVATE_KEY }}
+        working-directory: infra/relay
+        run: |
+          set -euo pipefail
+          # --yes also lets CI bootstrap or upgrade Alchemy's state store Worker,
+          # which `alchemy plan` refuses to do; --dry-run stops after the plan.
+          args=(deploy --stage prod --yes --no-input)
+          if [[ "$MODE" != deploy ]]; then
+            args+=(--dry-run)
+          elif [[ "$FORCE" == true ]]; then
+            args+=(--force)
+          fi
+          vp exec alchemy "${args[@]}"
