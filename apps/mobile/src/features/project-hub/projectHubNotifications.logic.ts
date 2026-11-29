@@ -30,6 +30,7 @@ export interface MobileProjectHubUrgentDelivery {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly alert: MobileProjectHubOutboxAlert;
+  readonly overflow?: boolean;
 }
 
 export interface MobileProjectHubGateObservation {
@@ -169,12 +170,14 @@ export function buildProjectHubUrgentNotificationContent(input: {
   readonly projectId: ProjectId;
   readonly projectTitle: string;
   readonly alert: MobileProjectHubOutboxAlert;
+  readonly overflow?: boolean;
   readonly resolveMessage?: MessageResolver;
 }) {
   const resolve = input.resolveMessage ?? m;
   const trimmedProjectTitle = input.projectTitle.trim();
-  const title =
-    trimmedProjectTitle.length > 0
+  const title = input.overflow
+    ? trimmedProjectTitle || String(input.projectId)
+    : trimmedProjectTitle.length > 0
       ? `${trimmedProjectTitle}: ${input.alert.title}`
       : input.alert.title;
   const trimmedBody = input.alert.body.trim();
@@ -241,6 +244,7 @@ export function createMobileProjectHubNotificationGate() {
           environmentId,
           projectId: entry.projectId,
           alert,
+          ...(entry.overflow ? { overflow: true } : {}),
         });
       }
       return { toNotify, toDismissIdentifiers: retired.map(identifierOf) };
@@ -323,6 +327,7 @@ export function startProjectHubNotificationCoordinator(
       projectId: delivery.projectId,
       projectTitle: source.resolveProjectTitle(delivery.environmentId, delivery.projectId),
       alert: delivery.alert,
+      ...(delivery.overflow ? { overflow: true } : {}),
       ...(source.resolveMessage ? { resolveMessage: source.resolveMessage } : {}),
     });
 

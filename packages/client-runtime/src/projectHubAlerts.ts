@@ -13,12 +13,14 @@ export interface ProjectHubAlertEntry {
   readonly projectId: ProjectId;
   readonly level: ProjectHubAlertLevel;
   readonly alert: ProjectOutboxUrgentAlert;
+  /** Stands in for unread alerts of this level the server did not preview; `alert` is synthetic. */
+  readonly overflow: boolean;
 }
 
 export interface ProjectHubAlertObservation {
   /** Alerts delivered since this client last looked; notify these. */
   readonly fresh: ReadonlyArray<ProjectHubAlertEntry>;
-  /** Previously visible alerts that were read, answered, or disabled; clear these. */
+  /** Alerts this client can no longer confirm unread; clear these. */
   readonly retired: ReadonlyArray<ProjectHubAlertEntry>;
 }
 
@@ -29,10 +31,11 @@ interface AlertPosition {
 }
 
 interface EnvironmentAlertState {
-  watermarkMs: number | null;
-  seenAtWatermark: Set<string>;
+  /** Preview keys per Hub from its last enabled summary. */
+  readonly seen: Map<ProjectId, ReadonlySet<string>>;
   /** Oldest preview of a list the server truncated; anything at or below it was hidden, not new. */
   readonly floors: Map<string, AlertPosition>;
+  readonly unreadCounts: Map<string, number>;
   active: Map<string, ProjectHubAlertEntry>;
 }
 
@@ -71,9 +74,9 @@ const summaryLists = (summary: ProjectHubSummary) =>
   ] as const;
 
 /**
- * New means delivered after the watermark, or at it with an unseen ID: a quiet-hours release
- * keeps its old insert order under a fresh delivery time, so insert order cannot break ties.
- * A disconnect keeps the cursor so the reconnect catches up.
+ * New means its Hub's last summary did not preview it, so timestamps never suppress across Hubs.
+ * An alert clears once it leaves the preview (early beats stale); one overflow entry per list
+ * stands in for unread alerts that may hide past the cap. A disconnect keeps what was seen.
  */
 export function createProjectHubAlertTracker() {
   const stateByEnvironment = new Map<EnvironmentId, EnvironmentAlertState>();
@@ -85,77 +88,89 @@ export function createProjectHubAlertTracker() {
     ): ProjectHubAlertObservation {
       const existing = stateByEnvironment.get(environmentId);
       const state: EnvironmentAlertState = existing ?? {
-        watermarkMs: null,
-        seenAtWatermark: new Set(),
+        seen: new Map(),
         floors: new Map(),
+        unreadCounts: new Map(),
         active: new Map(),
-      };
-      const isNew = (key: string, at: AlertPosition, floor: AlertPosition | undefined) => {
-        if (floor !== undefined && compareServerOrder(at, floor) <= 0) return false;
-        if (state.watermarkMs === null || at.ms > state.watermarkMs) return true;
-        return at.ms === state.watermarkMs && !state.seenAtWatermark.has(key);
       };
 
       const fresh: Array<ProjectHubAlertEntry> = [];
       const nextActive = new Map<string, ProjectHubAlertEntry>();
-      const oldestPreviewByList = new Map<string, AlertPosition>();
-      let nextWatermarkMs = state.watermarkMs;
-      let keysAtNextWatermark: Array<string> = [];
 
       for (const summary of summaries) {
         if (!summary.enabled) continue;
+        const { projectId } = summary;
+        const seen = state.seen.get(projectId) ?? new Set<string>();
+        const previewed = new Set<string>();
         for (const { level, alerts, unreadCount } of summaryLists(summary)) {
-          const listKey = `${summary.projectId}:${level}`;
+          const listKey = `${projectId}:${level}`;
           const floor = state.floors.get(listKey);
-          let oldest: AlertPosition | undefined;
+          let oldest: { at: AlertPosition; fresh: boolean } | undefined;
+          let freshInList = 0;
           for (const alert of alerts) {
-            const key = projectHubAlertKey(summary.projectId, alert.id);
+            const key = projectHubAlertKey(projectId, alert.id);
             if (nextActive.has(key)) continue;
             const entry: ProjectHubAlertEntry = {
               environmentId,
               key,
-              projectId: summary.projectId,
+              projectId,
               level,
               alert,
+              overflow: false,
             };
             const at = position(alert);
+            const isFresh =
+              existing !== undefined &&
+              !seen.has(key) &&
+              (floor === undefined || compareServerOrder(at, floor) > 0);
             nextActive.set(key, entry);
-            if (existing !== undefined && isNew(key, at, floor)) fresh.push(entry);
-            if (oldest === undefined || compareServerOrder(at, oldest) < 0) oldest = at;
-            if (nextWatermarkMs === null || at.ms > nextWatermarkMs) {
-              nextWatermarkMs = at.ms;
-              keysAtNextWatermark = [key];
-            } else if (at.ms === nextWatermarkMs) {
-              keysAtNextWatermark.push(key);
+            previewed.add(key);
+            if (isFresh) {
+              fresh.push(entry);
+              freshInList += 1;
+            }
+            if (oldest === undefined || compareServerOrder(at, oldest.at) < 0) {
+              oldest = { at, fresh: isFresh };
             }
           }
-          if (oldest !== undefined && unreadCount > alerts.length) {
-            oldestPreviewByList.set(listKey, oldest);
-            if (floor === undefined || compareServerOrder(oldest, floor) > 0) {
-              state.floors.set(listKey, oldest);
-            }
+
+          const previousCount = state.unreadCounts.get(listKey);
+          state.unreadCounts.set(listKey, unreadCount);
+          if (oldest === undefined || unreadCount <= alerts.length) continue;
+          if (floor === undefined || compareServerOrder(oldest.at, floor) > 0) {
+            state.floors.set(listKey, oldest.at);
+          }
+          const overflowKey = projectHubAlertKey(projectId, `overflow:${level}`);
+          const previousOverflow = state.active.get(overflowKey);
+          const newest = alerts.reduce((a, b) =>
+            compareServerOrder(position(a), position(b)) >= 0 ? a : b,
+          );
+          const overflow: ProjectHubAlertEntry = {
+            environmentId,
+            key: overflowKey,
+            projectId,
+            level,
+            alert: { ...newest, id: `overflow:${level}`, title: "", body: "" },
+            overflow: true,
+          };
+          // The window turned over at once, or the count grew by more than what is previewed.
+          const mayHideNew =
+            existing !== undefined &&
+            (oldest.fresh ||
+              (previousCount !== undefined && unreadCount - previousCount > freshInList));
+          if (mayHideNew) {
+            nextActive.set(overflowKey, overflow);
+            fresh.push(overflow);
+          } else if (previousOverflow !== undefined) {
+            nextActive.set(overflowKey, previousOverflow);
           }
         }
+        state.seen.set(projectId, previewed);
       }
 
-      const retired: Array<ProjectHubAlertEntry> = [];
-      for (const [key, entry] of state.active) {
-        if (nextActive.has(key)) continue;
-        const oldest = oldestPreviewByList.get(`${entry.projectId}:${entry.level}`);
-        // Still unread, just pushed past the server's preview cap by newer alerts.
-        if (oldest !== undefined && compareServerOrder(position(entry.alert), oldest) < 0) {
-          nextActive.set(key, entry);
-        } else {
-          retired.push(entry);
-        }
-      }
-
-      if (nextWatermarkMs !== state.watermarkMs) {
-        state.seenAtWatermark = new Set(keysAtNextWatermark);
-        state.watermarkMs = nextWatermarkMs;
-      } else {
-        for (const key of keysAtNextWatermark) state.seenAtWatermark.add(key);
-      }
+      const retired = [...state.active].flatMap(([key, entry]) =>
+        nextActive.has(key) ? [] : [entry],
+      );
       state.active = nextActive;
       stateByEnvironment.set(environmentId, state);
       return { fresh, retired };
@@ -165,7 +180,7 @@ export function createProjectHubAlertTracker() {
       return stateByEnvironment.get(environmentId)?.active.has(key) ?? false;
     },
 
-    /** Forgets what is on screen for an environment but keeps its cursor for the reconnect. */
+    /** Forgets what is on screen for an environment but keeps what it saw for the reconnect. */
     disconnect(environmentId: EnvironmentId): ReadonlyArray<ProjectHubAlertEntry> {
       const state = stateByEnvironment.get(environmentId);
       if (!state) return [];

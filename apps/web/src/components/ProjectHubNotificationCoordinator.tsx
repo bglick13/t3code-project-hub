@@ -137,10 +137,16 @@ export function startProjectHubNotifications(
     }
   };
 
-  const present = ({ environmentId, projectId, alert, level }: ProjectHubUrgentDelivery) => {
+  const present = ({
+    environmentId,
+    projectId,
+    alert,
+    level,
+    overflow,
+  }: ProjectHubUrgentDelivery) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const projectTitle = resolveProjectTitle(environmentId, projectId);
-    const headline = `${projectTitle}: ${alert.title}`;
+    const headline = overflow ? projectTitle : `${projectTitle}: ${alert.title}`;
     const isUrgent = level === "urgent";
     const body =
       alert.body || (isUrgent ? m(msg("Urgent project alert")) : m(msg("Needs attention")));
@@ -166,6 +172,8 @@ export function startProjectHubNotifications(
 
     const looking = document.visibilityState === "visible" && document.hasFocus();
     if (inAppNotificationsEnabled && looking && !isViewingProjectHub(environmentId, projectId)) {
+      const replaced = openToasts.get(tag);
+      if (replaced) toastManager.close(replaced.toastId);
       const toastId: ToastId = toastManager.add({
         onRemove: (): void => forgetToast(tag, toastId),
         type: isUrgent ? "error" : "warning",

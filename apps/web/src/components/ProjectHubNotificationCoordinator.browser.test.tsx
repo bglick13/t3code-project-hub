@@ -583,6 +583,32 @@ it("closes an alert once another device reads or answers its message, leaving ot
   publish([question("q2", 2)]);
   expect(state.closeToast).toHaveBeenCalledWith("toast-answered");
   expect(second!.close).not.toHaveBeenCalled();
+
+  // A release past the preview cap pushes q2 out and adds one overflow notification for the rest.
+  hasFocus.mockReturnValue(false);
+  TestNotification.sent = [];
+  const released = Array.from({ length: 10 }, (_, idx) => ({
+    ...question(`r${idx}`, 9),
+    seq: 10 + idx,
+  }));
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({
+      summaries: [
+        {
+          ...makeSummary(projectId, []),
+          attentionUnreadCount: 12,
+          unreadAttentionOutbox: released,
+        },
+      ],
+    }),
+  );
+  expect(second!.close).toHaveBeenCalledTimes(1);
+  expect(TestNotification.sent).toHaveLength(11);
+  expect(TestNotification.sent.at(-1)).toMatchObject({
+    title: "proj-hub",
+    options: { body: "Needs attention" },
+  });
 });
 
 it("closes active notifications and toasts when a saved environment transitions to disconnected while keeping its catalog ID", () => {

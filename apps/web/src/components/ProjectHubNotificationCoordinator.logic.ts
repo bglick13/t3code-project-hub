@@ -19,6 +19,7 @@ export interface ProjectHubUrgentDelivery {
   readonly projectId: ProjectId;
   readonly alert: ProjectOutboxUrgentAlert;
   readonly level: ProjectHubAlertLevel;
+  readonly overflow: boolean;
 }
 
 export interface ProjectHubUrgentObservation {
@@ -47,11 +48,13 @@ export function createProjectHubUrgentNotificationGate() {
     projectId,
     alert,
     level,
+    overflow,
   }: ProjectHubAlertEntry): ProjectHubUrgentDelivery => ({
     environmentId,
     projectId,
     alert,
     level,
+    overflow,
   });
 
   return {

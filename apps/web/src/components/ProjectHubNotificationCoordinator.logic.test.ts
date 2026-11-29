@@ -170,14 +170,16 @@ describe("createProjectHubUrgentNotificationGate", () => {
       return makeAlert(`msg-${seq}`, `Alert ${seq}`, ts, seq);
     });
 
-    // Initial snapshot carries top 10 (msg-11 .. msg-2).
-    expect(gate.observe(ENV_A, [makeSummary(alerts.slice(0, 10))]).delivered).toEqual([]);
+    // Initial snapshot previews the newest 10 of 11 unread (msg-11 .. msg-2).
+    expect(
+      gate.observe(ENV_A, [makeSummary(alerts.slice(0, 10), true, PROJ_1, 11)]).delivered,
+    ).toEqual([]);
 
     // User acknowledges msg-11 -> top-10 window slides to msg-10 .. msg-1.
-    // msg-1 is older than watermark (msg-11) and must NOT be replayed as new.
+    // msg-1 sat below the truncated window and must NOT be replayed as new.
     expect(gate.observe(ENV_A, [makeSummary(alerts.slice(1, 11))]).delivered).toEqual([]);
 
-    // Truly new alerts arriving in DESC order both fire once, advancing the watermark.
+    // Truly new alerts arriving in DESC order both fire once.
     const msg12 = makeAlert("msg-12", "Alert 12", new Date(baseMs + 12 * 60_000).toISOString(), 12);
     const msg13 = makeAlert("msg-13", "Alert 13", new Date(baseMs + 13 * 60_000).toISOString(), 13);
     const fresh = gate.observe(ENV_A, [
@@ -281,7 +283,7 @@ describe("createProjectHubUrgentNotificationGate", () => {
     expect(afterReconnect.retired).toEqual([]);
   });
 
-  it("retires an alert once it is read, but not when newer attention alerts push it past the preview cap", () => {
+  it("clears an alert once it is read or rotates out of the preview, since it can no longer be confirmed unread", () => {
     const gate = createProjectHubUrgentNotificationGate();
     const at = (minute: number) => `2026-11-28T01:${String(minute).padStart(2, "0")}:00.000Z`;
     const question = (n: number) => makeAlert(`q${n}`, `Question ${n}`, at(n), n);
@@ -293,22 +295,30 @@ describe("createProjectHubUrgentNotificationGate", () => {
     gate.observe(ENV_A, [attention([])]);
     gate.observe(ENV_A, [attention([question(1), question(2)])]);
 
-    const read = gate.observe(ENV_A, [attention([question(2)])]);
-    expect(read.retired.map((d) => d.alert.id)).toEqual(["q1"]);
+    // Ten newer questions arrive one at a time and push q1 and q2 out of the preview.
+    const retired: Array<string> = [];
+    for (let n = 3; n <= 12; n += 1) {
+      const window = Array.from({ length: Math.min(n, 10) }, (_, idx) => question(n - idx));
+      const step = gate.observe(ENV_A, [attention(window, n)]);
+      expect(step.delivered.map((d) => d.alert.id)).toEqual([`q${n}`]);
+      retired.push(...step.retired.map((d) => d.alert.id));
+    }
+    // Neither can be confirmed unread any more, so answering one elsewhere leaves no stale alert.
+    expect(retired).toEqual(["q1", "q2"]);
 
-    // Ten newer questions push q2 out of the preview window while it stays unread.
-    const newer = Array.from({ length: 10 }, (_, idx) => question(idx + 3));
-    const pushed = gate.observe(ENV_A, [attention(newer, 11)]);
-    expect(pushed.delivered).toHaveLength(10);
-    expect(pushed.retired).toEqual([]);
+    // Answering q2 elsewhere changes only the count; the visible window and alerts stay as they are.
+    const newest = Array.from({ length: 10 }, (_, idx) => question(12 - idx));
+    const answered = gate.observe(ENV_A, [attention(newest, 11)]);
+    expect(answered.delivered).toEqual([]);
+    expect(answered.retired).toEqual([]);
 
-    // Answering q12 slides q2 back into view: still not new, and nothing else is retired.
-    const slid = gate.observe(ENV_A, [attention([question(2), ...newer.slice(0, 9)])]);
+    // Reading q12 slides q1 back into view: not new, and only q12 retires.
+    const slid = gate.observe(ENV_A, [attention([...newest.slice(1), question(1)])]);
     expect(slid.delivered).toEqual([]);
     expect(slid.retired.map((d) => d.alert.id)).toEqual(["q12"]);
   });
 
-  it("never fires an attention alert hidden below a truncated window released in one instant", () => {
+  it("raises one overflow alert when a quiet-hours release exceeds the preview, without replaying hidden ones", () => {
     const gate = createProjectHubUrgentNotificationGate();
     const releasedAt = "2026-11-28T07:00:00.000Z";
     const released = Array.from({ length: 12 }, (_, idx) =>
@@ -322,9 +332,58 @@ describe("createProjectHubUrgentNotificationGate", () => {
     gate.observe(ENV_A, [attention([], 0)]);
 
     // The server previews the newest 10 of the 12 released questions.
-    expect(gate.observe(ENV_A, [attention(released.slice(2), 12)]).delivered).toHaveLength(10);
-    // Reading q12 exposes q2, which was hidden rather than delivered after the user looked.
-    expect(gate.observe(ENV_A, [attention(released.slice(1, 11), 11)]).delivered).toEqual([]);
+    const release = gate.observe(ENV_A, [attention(released.slice(2), 12)]).delivered;
+    expect(release.filter((d) => !d.overflow)).toHaveLength(10);
+    expect(release.filter((d) => d.overflow).map((d) => [d.projectId, d.level])).toEqual([
+      [PROJ_1, "attention"],
+    ]);
+
+    // Reading q12 exposes q2, which the overflow alert already covered.
+    const exposed = gate.observe(ENV_A, [attention(released.slice(1, 11), 11)]);
+    expect(exposed.delivered).toEqual([]);
+    expect(exposed.retired.map((d) => d.alert.id)).toEqual(["q12"]);
+
+    // Once nothing is hidden, the overflow alert clears.
+    const caughtUp = gate.observe(ENV_A, [attention(released.slice(0, 10), 10)]);
+    expect(caughtUp.delivered).toEqual([]);
+    expect(caughtUp.retired.map((d) => d.overflow)).toEqual([false, true]);
+  });
+
+  it("raises an overflow alert when the unread count grows past what the preview shows", () => {
+    const gate = createProjectHubUrgentNotificationGate();
+    const at = (minute: number) => `2026-11-28T01:${String(minute).padStart(2, "0")}:00.000Z`;
+    const window = Array.from({ length: 10 }, (_, idx) =>
+      makeAlert(`q${20 - idx}`, "Q", at(20 - idx), 20 - idx),
+    );
+    const attention = (count: number) => ({
+      ...makeSummary([]),
+      attentionUnreadCount: count,
+      unreadAttentionOutbox: window,
+    });
+    gate.observe(ENV_A, [attention(11)]);
+
+    // A late producer delivered an alert stamped older than the whole preview.
+    const late = gate.observe(ENV_A, [attention(12)]).delivered;
+    expect(late.map((d) => d.overflow)).toEqual([true]);
+  });
+
+  it("never lets activity in one Hub suppress a newer alert in another Hub", () => {
+    const gate = createProjectHubUrgentNotificationGate();
+    const PROJ_2 = ProjectId.make("proj-2");
+    gate.observe(ENV_A, [makeSummary([]), makeSummary([], true, PROJ_2)]);
+
+    const hubB = makeAlert("msg-b", "Hub B", "2026-11-28T01:05:00.000Z", 1);
+    expect(
+      gate.observe(ENV_A, [makeSummary([]), makeSummary([hubB], true, PROJ_2)]).delivered,
+    ).toHaveLength(1);
+
+    // Hub A's watchdog stamped its alert before Hub B delivered, then published it.
+    const hubA = makeAlert("msg-a", "Hub A", "2026-11-28T01:00:00.000Z", 2);
+    const delivered = gate.observe(ENV_A, [
+      { ...makeSummary([]), attentionUnreadCount: 1, unreadAttentionOutbox: [hubA] },
+      makeSummary([hubB], true, PROJ_2),
+    ]).delivered;
+    expect(delivered.map((d) => [d.projectId, d.alert.id])).toEqual([[PROJ_1, "msg-a"]]);
   });
 
   it("ignores disabled projects and produces compact notification tags", () => {

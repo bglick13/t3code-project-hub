@@ -201,7 +201,7 @@ describe("createMobileProjectHubNotificationGate", () => {
     expect(released.toNotify.map((entry) => entry.alert.id)).toEqual(["q1"]);
   });
 
-  it("keeps an unread attention notification that newer alerts push past the preview cap", () => {
+  it("dismisses a notification it can no longer confirm unread, and covers hidden alerts with one overflow notification", () => {
     const gate = createMobileProjectHubNotificationGate();
     const question = (n: number) =>
       makeAlert(`q${n}`, {
@@ -216,11 +216,26 @@ describe("createMobileProjectHubNotificationGate", () => {
     gate.observe(ENV_A, [attention([], 0)]);
     gate.observe(ENV_A, [attention([question(1)], 1)]);
 
+    // A reconnect or release delivers ten at once, pushing q1 out of the preview.
     const newer = Array.from({ length: 10 }, (_, idx) => question(idx + 2));
     const pushed = gate.observe(ENV_A, [attention(newer, 11)]);
-    expect(pushed.toNotify).toHaveLength(10);
-    expect(pushed.toDismissIdentifiers).toEqual([]);
-    expect(gate.isAlertActive(ENV_A, `${PROJ_1}:q1`)).toBe(true);
+    expect(pushed.toNotify.filter((d) => !d.overflow)).toHaveLength(10);
+    expect(pushed.toNotify.filter((d) => d.overflow).map((d) => d.projectId)).toEqual([PROJ_1]);
+    expect(pushed.toDismissIdentifiers).toEqual([
+      projectHubNotificationIdentifier(ENV_A, PROJ_1, "q1"),
+    ]);
+    expect(gate.isAlertActive(ENV_A, `${PROJ_1}:q1`)).toBe(false);
+
+    const overflow = pushed.toNotify.find((d) => d.overflow)!;
+    const payload = buildProjectHubUrgentNotificationContent({
+      environmentId: ENV_A,
+      projectId: PROJ_1,
+      projectTitle: "Devbox Hub",
+      alert: overflow.alert,
+      overflow: true,
+    });
+    expect([payload.title, payload.body]).toEqual(["Devbox Hub", "Attention"]);
+    expect(payload.identifier).toBe(overflow.identifier);
   });
 
   it("formats local notification payloads pointing to Project Hub Overview tab", () => {
