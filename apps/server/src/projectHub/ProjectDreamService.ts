@@ -29,6 +29,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
@@ -68,6 +69,7 @@ const WEEKLY_ROLLUP_MIN_AGE_MS = 7 * 86_400_000;
 const MAX_WEEKLY_ROLLUPS_PER_RUN = 4;
 const MAX_WEEKLY_DAY_EXCERPT_CHARS = 500;
 const MAX_DREAM_BRIEF_BODY_CHARS = 900;
+const DREAM_BRIEF_DEDUPE_WINDOW_MINUTES = 24 * 60;
 const MAX_PROPOSED_TASK_TITLE_CHARS = 160;
 const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const MAX_EPISODIC_FILES = 20;
@@ -441,6 +443,105 @@ export const extractOpenUserRequestsBlock = (
   };
 };
 
+const findUnclosedFence = (
+  markdown: string,
+): { readonly char: "`" | "~"; readonly length: number } | null => {
+  let inFence = false;
+  let fenceChar: "`" | "~" | null = null;
+  let fenceLength = 0;
+
+  for (const line of markdown.split(/\r?\n/)) {
+    const fenceMatch = /^ {0,3}(`{3,}|~{3,})(.*)$/.exec(line);
+    if (fenceMatch === null) continue;
+    const marker = fenceMatch[1]!;
+    const rest = fenceMatch[2] ?? "";
+    const char = marker[0] as "`" | "~";
+    if (!inFence) {
+      if (char !== "`" || !rest.includes("`")) {
+        inFence = true;
+        fenceChar = char;
+        fenceLength = marker.length;
+      }
+    } else if (fenceChar === char && marker.length >= fenceLength && rest.trim().length === 0) {
+      inFence = false;
+      fenceChar = null;
+      fenceLength = 0;
+    }
+  }
+
+  return inFence && fenceChar !== null ? { char: fenceChar, length: fenceLength } : null;
+};
+
+const closeUnclosedFence = (markdown: string): string => {
+  const unclosed = findUnclosedFence(markdown);
+  if (unclosed === null) return markdown;
+  const trimmed = markdown.trimEnd();
+  const closingFence = unclosed.char.repeat(unclosed.length);
+  return trimmed.length === 0 ? closingFence : `${trimmed}\n${closingFence}`;
+};
+
+const extractPinnedBodyLines = (body: string): ReadonlyArray<string> =>
+  body
+    .split(/\r?\n/)
+    .map((line) => line.trim())
+    .filter((line) => line.length > 0);
+
+const isPinnedLinePreserved = (previousLine: string, candidateLine: string): boolean => {
+  if (candidateLine === previousLine) return true;
+  if (!candidateLine.startsWith(previousLine)) return false;
+  const nextChar = candidateLine.charAt(previousLine.length);
+  return /^[\s([-–—:;,.]/.test(nextChar);
+};
+
+const areAllPinnedLinesPreserved = (
+  previous: OpenUserRequestsBlock,
+  candidate: OpenUserRequestsBlock | null,
+): boolean => {
+  if (candidate === null || candidate.body.length === 0) return false;
+  const prevLines = extractPinnedBodyLines(previous.body);
+  if (prevLines.length === 0) return true;
+  const candidateLines = extractPinnedBodyLines(candidate.body);
+  const used = new Set<number>();
+  for (const prevLine of prevLines) {
+    const matchIdx = candidateLines.findIndex(
+      (line, idx) => !used.has(idx) && isPinnedLinePreserved(prevLine, line),
+    );
+    if (matchIdx === -1) return false;
+    used.add(matchIdx);
+  }
+  return true;
+};
+
+const capOtherContentSafeForPinnedAppend = (otherContent: string, budget: number): string => {
+  if (budget <= 0 || otherContent.trim().length === 0) return "";
+  let capped = enforceMemoryIndexBudget(otherContent, budget).trimEnd();
+  let unclosed = findUnclosedFence(capped);
+  if (unclosed === null) return capped;
+
+  for (let attempt = 0; attempt < 3 && unclosed !== null; attempt += 1) {
+    const closingFence = unclosed.char.repeat(unclosed.length);
+    const reducedBudget = budget - (closingFence.length + 1);
+    if (reducedBudget <= 0) {
+      return "";
+    }
+    capped = enforceMemoryIndexBudget(otherContent, reducedBudget).trimEnd();
+    const nextUnclosed = findUnclosedFence(capped);
+    if (nextUnclosed === null) {
+      return capped;
+    }
+    if (nextUnclosed.length <= unclosed.length) {
+      const closed = `${capped}\n${nextUnclosed.char.repeat(nextUnclosed.length)}`;
+      return closed.length <= budget ? closed : "";
+    }
+    unclosed = nextUnclosed;
+  }
+
+  const finalUnclosed = findUnclosedFence(capped);
+  if (finalUnclosed === null) return capped;
+  const closed = `${capped}\n${finalUnclosed.char.repeat(finalUnclosed.length)}`;
+  return closed.length <= budget ? closed : "";
+};
+
 const isOpenUserRequestsTruncated = (
   previous: OpenUserRequestsBlock,
   next: OpenUserRequestsBlock,
@@ -451,6 +552,9 @@ const isOpenUserRequestsTruncated = (
     return true;
   }
   if (next.body.length < previous.body.length && previous.body.startsWith(next.body)) {
+    return true;
+  }
+  if (!areAllPinnedLinesPreserved(previous, next)) {
     return true;
   }
   return false;
@@ -467,12 +571,16 @@ export const preserveOpenUserRequestsInMemory = (
 
   const nextBlock = extractOpenUserRequestsBlock(nextMemory);
   if (nextBlock === null) {
-    const trimmedNext = nextMemory.trimEnd();
+    const closedNext = closeUnclosedFence(nextMemory.trimEnd());
     const merged =
-      trimmedNext.length === 0
+      closedNext.length === 0
         ? `${previousBlock.fullSection}\n`
-        : `${trimmedNext}\n\n${previousBlock.fullSection}\n`;
-    return { content: merged, preserved: true };
+        : `${closedNext}\n\n${previousBlock.fullSection}\n`;
+    const verified = areAllPinnedLinesPreserved(
+      previousBlock,
+      extractOpenUserRequestsBlock(merged),
+    );
+    return { content: merged, preserved: verified };
   }
 
   if (isOpenUserRequestsTruncated(previousBlock, nextBlock)) {
@@ -482,7 +590,12 @@ export const preserveOpenUserRequestsInMemory = (
     const rebuilt = [...before, ...previousBlock.fullSection.split("\n"), ...after]
       .join("\n")
       .trimEnd();
-    return { content: `${rebuilt}\n`, preserved: true };
+    const candidate = `${rebuilt}\n`;
+    const verified = areAllPinnedLinesPreserved(
+      previousBlock,
+      extractOpenUserRequestsBlock(candidate),
+    );
+    return { content: candidate, preserved: verified };
   }
 
   return { content: nextMemory, preserved: false };
@@ -493,51 +606,69 @@ export const enforceMemoryIndexBudgetPreservingOpenRequests = (
   nextMemory: string,
   maxChars: number,
 ): { readonly content: string; readonly preserved: boolean } => {
+  const previousBlock = extractOpenUserRequestsBlock(previousMemory);
+  const hasPreviousPinned = previousBlock !== null && previousBlock.body.length > 0;
   const { content: protectedContent, preserved: restoredSection } =
     preserveOpenUserRequestsInMemory(previousMemory, nextMemory);
   const trimmed = protectedContent.trim();
   if (trimmed.length === 0) {
-    return { content: "", preserved: restoredSection };
+    return { content: "", preserved: false };
   }
+
+  let finalContent: string;
+  let preserved = restoredSection;
+
   if (trimmed.length + 1 <= maxChars) {
-    return { content: `${trimmed}\n`, preserved: restoredSection };
+    finalContent = `${trimmed}\n`;
+  } else {
+    const activeBlock = extractOpenUserRequestsBlock(protectedContent);
+    if (activeBlock === null || activeBlock.body.length === 0) {
+      finalContent = enforceMemoryIndexBudget(protectedContent, maxChars);
+    } else {
+      const lines = protectedContent.split(/\r?\n/);
+      const otherLines = [
+        ...lines.slice(0, activeBlock.startLine),
+        ...lines.slice(activeBlock.endLine),
+      ];
+      const otherContent = otherLines.join("\n").trim();
+      const pinnedSection = activeBlock.fullSection;
+      const remainingForOther = maxChars - pinnedSection.length - 3;
+
+      if (remainingForOther <= 0 || otherContent.length === 0) {
+        finalContent = `${pinnedSection}\n`;
+        preserved = true;
+      } else {
+        const cappedOther = capOtherContentSafeForPinnedAppend(otherContent, remainingForOther);
+        finalContent =
+          cappedOther.length === 0 ? `${pinnedSection}\n` : `${cappedOther}\n\n${pinnedSection}\n`;
+        preserved = true;
+      }
+    }
   }
 
-  const activeBlock = extractOpenUserRequestsBlock(protectedContent);
-  if (activeBlock === null || activeBlock.body.length === 0) {
+  if (hasPreviousPinned) {
+    let finalBlock = extractOpenUserRequestsBlock(finalContent);
+    if (!areAllPinnedLinesPreserved(previousBlock, finalBlock)) {
+      const pinnedSection = previousBlock.fullSection;
+      const remainingForOther = maxChars - pinnedSection.length - 3;
+      const strippedOther = closeUnclosedFence(finalContent.trimEnd());
+      const cappedOther =
+        remainingForOther > 0
+          ? capOtherContentSafeForPinnedAppend(strippedOther, remainingForOther)
+          : "";
+      finalContent =
+        cappedOther.length === 0 ? `${pinnedSection}\n` : `${cappedOther}\n\n${pinnedSection}\n`;
+      finalBlock = extractOpenUserRequestsBlock(finalContent);
+      preserved = true;
+    }
+    const verified = areAllPinnedLinesPreserved(previousBlock, finalBlock);
     return {
-      content: enforceMemoryIndexBudget(protectedContent, maxChars),
-      preserved: restoredSection,
+      content: finalContent,
+      preserved: preserved && verified,
     };
   }
 
-  const lines = protectedContent.split(/\r?\n/);
-  const otherLines = [
-    ...lines.slice(0, activeBlock.startLine),
-    ...lines.slice(activeBlock.endLine),
-  ];
-  const otherContent = otherLines.join("\n").trim();
-  const pinnedSection = activeBlock.fullSection;
-  const remainingForOther = maxChars - pinnedSection.length - 3;
-
-  if (remainingForOther <= 0 || otherContent.length === 0) {
-    return {
-      content: `${pinnedSection}\n`,
-      preserved: true,
-    };
-  }
-
-  const cappedOther = enforceMemoryIndexBudget(otherContent, remainingForOther).trimEnd();
-  if (cappedOther.length === 0) {
-    return {
-      content: `${pinnedSection}\n`,
-      preserved: true,
-    };
-  }
-  return {
-    content: `${cappedOther}\n\n${pinnedSection}\n`,
-    preserved: true,
-  };
+  return { content: finalContent, preserved };
 };
 
 const DAILY_EPISODIC_PATH_PATTERN = /^episodic\/(\d{4})-(\d{2})-(\d{2})\.md$/i;
@@ -604,7 +735,6 @@ const condenseDailyEpisodicBody = (content: string): string => {
 const buildWeeklyEpisodicRollupUpdates = (input: {
   readonly currentMemoryFiles: ReadonlyArray<ProjectMemoryFile>;
   readonly watermarkAt: string;
-  readonly existingUpdateFoldedPaths?: ReadonlySet<string> | undefined;
 }): ReadonlyArray<ProjectDreamMemoryUpdate> => {
   const watermarkMs = parseIsoEpochMs(input.watermarkAt);
   if (watermarkMs === null) return [];
@@ -639,9 +769,6 @@ const buildWeeklyEpisodicRollupUpdates = (input: {
     if (updates.length >= MAX_WEEKLY_ROLLUPS_PER_RUN) break;
     const targetRelPath = `episodic/weekly/${weekKey}.md`;
     const foldedTarget = ProjectMemoryService.foldMemoryRelPath(targetRelPath);
-    if (input.existingUpdateFoldedPaths?.has(foldedTarget)) {
-      continue;
-    }
 
     const entries = (groupedByWeek.get(weekKey) ?? []).toSorted((a, b) =>
       a.dateStr.localeCompare(b.dateStr),
@@ -763,10 +890,14 @@ const isInstructionsRelPath = (rawPath: string): boolean => {
   return ProjectMemoryService.foldMemoryRelPath(cleaned) === "instructions.md";
 };
 
+const isWeeklyEpisodicRelPath = (foldedRelPath: string): boolean =>
+  foldedRelPath === "episodic/weekly" || foldedRelPath.startsWith("episodic/weekly/");
+
 const canonicalizeDreamRelPath = (
   rawPath: string,
 ): Effect.Effect<
   | { readonly kind: "blocked_instructions" }
+  | { readonly kind: "blocked_weekly_rollup" }
   | { readonly kind: "allowed"; readonly relPath: string },
   ProjectHubValidationError
 > => {
@@ -779,6 +910,9 @@ const canonicalizeDreamRelPath = (
       const folded = ProjectMemoryService.foldMemoryRelPath(normalized);
       if (folded === "instructions.md") {
         return { kind: "blocked_instructions" } as const;
+      }
+      if (isWeeklyEpisodicRelPath(folded)) {
+        return { kind: "blocked_weekly_rollup" } as const;
       }
       if (folded === "memory.md") {
         return { kind: "allowed", relPath: "MEMORY.md" } as const;
@@ -806,7 +940,7 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
     "",
     "Strict rules:",
     `- Keep \`MEMORY.md\` strictly under ${input.memoryIndexBudgetChars} characters. It is a lean pointer index linking to \`decisions.md\` and \`topics/*.md\`.`,
-    "- NEVER modify `INSTRUCTIONS.md`.",
+    "- NEVER modify `INSTRUCTIONS.md` or write under `episodic/weekly/` (weekly rollups are managed automatically).",
     "- NEVER drop or truncate any existing `## Open User Requests` (or `## Open User Requests (Pinned Across Rotations)`) section in `MEMORY.md`.",
     "- Record durable architectural/product decisions in `decisions.md` and deeper subject notes in `topics/*.md`.",
     "- If stale workspace paths are listed under Detected Code Drift, update or prune those pointers cleanly.",
@@ -1144,20 +1278,46 @@ const MAX_ERROR_MESSAGE_CHARS = 500;
 const ANSI_ESCAPE_RE = new RegExp(`${String.fromCharCode(27)}\\[[0-9;?]*[ -/]*[@-~]`, "g");
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
-const BEARER_SECRET_RE = /\bBearer\s+[A-Za-z0-9._~+/=-]{8,}/gi;
-const API_KEY_PREFIX_RE = /\b(?:sk|pk)-(?:proj-|ant-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
+const BEARER_SECRET_RE = /\b(Bearer|Basic)\s+[A-Za-z0-9._~+/=-]{8,}/gi;
+const JWT_SECRET_RE = /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\b/g;
+const API_KEY_PREFIX_RE = /\b(?:sk|pk|rk)-(?:proj-|ant-|api\d*-|live-|test-)?[A-Za-z0-9_-]{12,}\b/g;
 const GITHUB_TOKEN_RE = /\b(?:ghp|gho|ghu|ghs|ghr|github_pat)_[A-Za-z0-9_]{12,}\b/g;
 const SLACK_TOKEN_RE = /\bxox[baprs]-[A-Za-z0-9-]{10,}\b/g;
-const KEY_VALUE_SECRET_RE =
-  /\b(api[_-]?key|access[_-]?token|refresh[_-]?token|auth[_-]?token|secret[_-]?key|password|authorization)\s*([=:])\s*(?:"[^"]*"|'[^']*'|[^\s,;})]+)/gi;
+const GOOGLE_API_KEY_RE = /\bAIza[0-9A-Za-z_-]{35}\b/g;
+const AWS_ACCESS_KEY_RE = /\b(?:AKIA|ASIA)[0-9A-Z]{16}\b/g;
+const URL_CREDENTIAL_RE = /([a-zA-Z][a-zA-Z0-9+.-]*:\/\/)([^/\s:@]+:[^/\s@]+)@/g;
+
+const SECRET_KEY_NAMES =
+  "(?:x[-_])?api[-_]?key|access[-_]?token|refresh[-_]?token|auth[-_]?token|id[-_]?token|session[-_]?token|bearer[-_]?token|client[-_]?secret|secret[-_]?key|private[-_]?key|token|secret|password|passwd|authorization|cookie|set[-_]?cookie";
+
+const ESCAPED_QUOTED_KEY_VALUE_SECRET_RE = new RegExp(
+  `(\\\\["'])(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)(?:\\\\"(?:\\\\\\\\.|[^"\\\\])*\\\\"|\\\\'(?:\\\\\\\\.|[^'\\\\])*\\\\'|[^\\s,;})\\]]+)`,
+  "gi",
+);
+
+const QUOTED_KEY_VALUE_SECRET_RE = new RegExp(
+  `(["'])(${SECRET_KEY_NAMES})\\1(\\s*:\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|[^\\s,;})\\]]+)`,
+  "gi",
+);
+
+const UNQUOTED_KEY_VALUE_SECRET_RE = new RegExp(
+  `\\b(${SECRET_KEY_NAMES})(\\s*[=:]\\s*)(?:"(?:\\\\.|[^"\\\\])*"|'(?:\\\\.|[^'\\\\])*'|(?:Bearer|Basic|Token)\\s+[^\\s,;})&]+|[^\\s,;})\\]&]+)`,
+  "gi",
+);
 
 const redactSecretsFromErrorText = (raw: string): string =>
   raw
-    .replace(BEARER_SECRET_RE, "Bearer [REDACTED]")
+    .replace(ESCAPED_QUOTED_KEY_VALUE_SECRET_RE, '$1$2$1$3\\"[REDACTED]\\"')
+    .replace(QUOTED_KEY_VALUE_SECRET_RE, '$1$2$1$3"[REDACTED]"')
+    .replace(UNQUOTED_KEY_VALUE_SECRET_RE, "$1$2[REDACTED]")
+    .replace(BEARER_SECRET_RE, "$1 [REDACTED]")
+    .replace(JWT_SECRET_RE, "[REDACTED]")
     .replace(API_KEY_PREFIX_RE, "[REDACTED]")
     .replace(GITHUB_TOKEN_RE, "[REDACTED]")
     .replace(SLACK_TOKEN_RE, "[REDACTED]")
-    .replace(KEY_VALUE_SECRET_RE, "$1$2[REDACTED]");
+    .replace(GOOGLE_API_KEY_RE, "[REDACTED]")
+    .replace(AWS_ACCESS_KEY_RE, "[REDACTED]")
+    .replace(URL_CREDENTIAL_RE, "$1[REDACTED]@");
 
 const sanitizeErrorText = (raw: string): string =>
   redactSecretsFromErrorText(raw.replace(ANSI_ESCAPE_RE, "")).replace(/\s+/g, " ").trim();
@@ -1397,6 +1557,7 @@ const make = Effect.gen(function* () {
   const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
   const fsOpt = yield* Effect.serviceOption(FileSystem.FileSystem);
   const pathOpt = yield* Effect.serviceOption(Path.Path);
+  const spawnerOpt = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
   const nextUuid = yield* makeUuidGenerator;
   const sha256Hex = yield* makeSha256Hasher;
 
@@ -1422,14 +1583,20 @@ const make = Effect.gen(function* () {
     if (workspaceRoot === null || Option.isNone(fsOpt) || Option.isNone(pathOpt)) {
       return [] as ReadonlyArray<ProjectDreamCodeDriftFinding>;
     }
-    return yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
+    const baseEffect = ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
       workspaceRoot,
       memoryFiles,
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fsOpt.value),
       Effect.provideService(Path.Path, pathOpt.value),
-      Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectDreamCodeDriftFinding>),
     );
+    return yield* (
+      Option.isSome(spawnerOpt)
+        ? baseEffect.pipe(
+            Effect.provideService(ChildProcessSpawner.ChildProcessSpawner, spawnerOpt.value),
+          )
+        : baseEffect
+    ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectDreamCodeDriftFinding>));
   });
 
   const parseAuditDiagnostics = (payloadJson: string): ProjectDreamRunDiagnostics | null => {
@@ -1558,10 +1725,12 @@ const make = Effect.gen(function* () {
     const statusOpt = decodeDreamRunStatusOption(row.status);
     const status = Option.isSome(statusOpt) ? statusOpt.value : "failed";
     const modelSelection = parseDreamModelSelection(row.model_selection_json);
+    const sanitizedErrorMessage =
+      row.error_message === null ? null : truncateErrorMessage(row.error_message);
     const derivedDiagnostics: ProjectDreamRunDiagnostics | undefined =
       persistedDiagnostics != null
         ? persistedDiagnostics
-        : status === "failed" && row.error_message !== null
+        : status === "failed" && sanitizedErrorMessage !== null
           ? {
               codeDriftCount: 0,
               codeDriftPaths: [],
@@ -1569,7 +1738,7 @@ const make = Effect.gen(function* () {
               proposedTaskCount: 0,
               preservedOpenUserRequests: false,
               briefOutboxMessageId: null,
-              error: classifyDreamErrorDiagnostic(row.error_message, modelSelection),
+              error: classifyDreamErrorDiagnostic(sanitizedErrorMessage, modelSelection),
             }
           : undefined;
     const run: ProjectDreamRun = {
@@ -1582,7 +1751,7 @@ const make = Effect.gen(function* () {
       changedPaths: parseDreamChangedPaths(row.changed_paths_json),
       revisionIds: revisions.map((entry) => entry.revisionId),
       revisions,
-      errorMessage: row.error_message,
+      errorMessage: sanitizedErrorMessage,
       ...(derivedDiagnostics !== undefined ? { diagnostics: derivedDiagnostics } : {}),
       startedAt: row.started_at,
       completedAt: row.completed_at,
@@ -1820,13 +1989,17 @@ const make = Effect.gen(function* () {
         ),
       );
       const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
+      const recoveredErrorMessage =
+        row.error_message === null
+          ? "Interrupted by server restart"
+          : truncateErrorMessage(row.error_message);
       const updated = yield* db.sql<{ readonly id: string }>`
         UPDATE hub_dream_runs
         SET
           status = 'failed',
           changed_paths_json = ${encodeJson(remainingPaths)},
           revisions_json = ${encodeJson(remainingRevisions)},
-          error_message = COALESCE(error_message, 'Interrupted by server restart'),
+          error_message = ${recoveredErrorMessage},
           completed_at = COALESCE(completed_at, ${recoveredAt})
         WHERE id = ${run.id} AND status = 'running'
         RETURNING id
@@ -2204,6 +2377,7 @@ const make = Effect.gen(function* () {
             );
             const remainingPaths = remainingRevisions.map((entry) => entry.relPath);
             const failedAt = input.nowIso ?? (yield* nowIso);
+            const sanitizedErrorMessage = truncateErrorMessage(errorMessage);
             const failureDiagnostics: ProjectDreamRunDiagnostics = {
               codeDriftCount: preDreamCodeDrift.length,
               codeDriftPaths: preDreamCodeDrift.map((finding) => finding.citedPath),
@@ -2211,7 +2385,7 @@ const make = Effect.gen(function* () {
               proposedTaskCount: 0,
               preservedOpenUserRequests: false,
               briefOutboxMessageId: null,
-              error: classifyDreamErrorDiagnostic(errorMessage, modelSelection),
+              error: classifyDreamErrorDiagnostic(sanitizedErrorMessage, modelSelection),
             };
             yield* db.sql`
               UPDATE hub_dream_runs
@@ -2220,7 +2394,7 @@ const make = Effect.gen(function* () {
                 summary = '',
                 changed_paths_json = ${encodeJson(remainingPaths)},
                 revisions_json = ${encodeJson(remainingRevisions)},
-                error_message = ${errorMessage},
+                error_message = ${sanitizedErrorMessage},
                 completed_at = ${failedAt}
               WHERE id = ${dreamRunId}
             `.pipe(
@@ -2240,7 +2414,7 @@ const make = Effect.gen(function* () {
               changedPaths: remainingPaths,
               revisionIds: remainingRevisions.map((entry) => entry.revisionId),
               revisions: remainingRevisions,
-              errorMessage,
+              errorMessage: sanitizedErrorMessage,
               diagnostics: failureDiagnostics,
               startedAt,
               completedAt: failedAt,
@@ -2374,7 +2548,12 @@ const make = Effect.gen(function* () {
           if (!checked.ok) {
             return yield* persistFailure(formatDreamErrorMessage(checked.error));
           }
-          if (checked.value.kind === "blocked_instructions") continue;
+          if (
+            checked.value.kind === "blocked_instructions" ||
+            checked.value.kind === "blocked_weekly_rollup"
+          ) {
+            continue;
+          }
           const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
           const canonicalRelPath = existingPathByFolded.get(folded) ?? checked.value.relPath;
           dedupedUpdates.set(folded, {
@@ -2386,7 +2565,6 @@ const make = Effect.gen(function* () {
         const weeklyRollupUpdates = buildWeeklyEpisodicRollupUpdates({
           currentMemoryFiles,
           watermarkAt,
-          existingUpdateFoldedPaths: new Set(dedupedUpdates.keys()),
         });
         const plannedWeeklyFoldedPaths = new Set<string>();
         for (const rollupUpdate of weeklyRollupUpdates) {
@@ -2411,17 +2589,22 @@ const make = Effect.gen(function* () {
           let finalContent = update.content;
           if (relPath === "MEMORY.md") {
             const previousMemory = currentContentByPath.get("MEMORY.md");
+            const previousOpenRequests = extractOpenUserRequestsBlock(previousMemory);
             const protectedMemory = enforceMemoryIndexBudgetPreservingOpenRequests(
               previousMemory,
               update.content,
               MEMORY_INDEX_BUDGET_CHARS,
             );
             finalContent = protectedMemory.content;
-            if (
-              protectedMemory.preserved ||
-              (extractOpenUserRequestsBlock(previousMemory) !== null &&
-                extractOpenUserRequestsBlock(finalContent) !== null)
-            ) {
+            if (previousOpenRequests !== null && previousOpenRequests.body.length > 0) {
+              const finalOpenRequests = extractOpenUserRequestsBlock(finalContent);
+              if (!areAllPinnedLinesPreserved(previousOpenRequests, finalOpenRequests)) {
+                return yield* persistFailure(
+                  "memory.write: Failed to preserve pinned Open User Requests section in MEMORY.md",
+                );
+              }
+              preservedOpenUserRequests = true;
+            } else if (protectedMemory.preserved) {
               preservedOpenUserRequests = true;
             }
           }
@@ -2508,8 +2691,7 @@ const make = Effect.gen(function* () {
           changedPaths.push(written.relPath);
           updatedContentByPath.set(written.relPath, finalContent);
           if (
-            plannedWeeklyFoldedPaths.has(ProjectMemoryService.foldMemoryRelPath(written.relPath)) ||
-            ProjectMemoryService.foldMemoryRelPath(written.relPath).startsWith("episodic/weekly/")
+            plannedWeeklyFoldedPaths.has(ProjectMemoryService.foldMemoryRelPath(written.relPath))
           ) {
             weeklyRollupPaths.push(written.relPath);
           }
@@ -2539,94 +2721,6 @@ const make = Effect.gen(function* () {
             ? yield* detectCodeDriftSafe(workspaceRoot, postDreamMemoryFiles)
             : preDreamCodeDrift;
 
-        // Create bounded, strictly deduplicated zero-nag proposed tasks in `waiting` status
-        // so workers never auto-claim them and Coordinator is never woken.
-        const candidateProposals: Array<ProjectDreamProposedTask> = [
-          ...(executionResult.output.proposedTasks ?? []),
-        ];
-        if (postDreamCodeDrift.length > 0) {
-          const alreadyHasDriftProposal = candidateProposals.some((candidate) => {
-            const slug = normalizeProposedTaskSlug(candidate.title);
-            const hasDriftLabel = (candidate.labels ?? []).some(
-              (label) => label.trim().toLowerCase() === "code-drift",
-            );
-            return hasDriftLabel || slug.includes("stale") || slug.includes("drift");
-          });
-          if (!alreadyHasDriftProposal) {
-            const driftTask = buildCodeDriftProposedTask(postDreamCodeDrift);
-            if (driftTask !== null) {
-              candidateProposals.push(driftTask);
-            }
-          }
-        }
-
-        const createdProposedTasks: Array<ProjectBoardTask> = [];
-        if (candidateProposals.length > 0) {
-          const existingTasks = yield* boardService
-            .listTasks(input.projectId)
-            .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>));
-          const blockedSlugs = new Set<string>();
-          for (const task of existingTasks) {
-            const isOpen =
-              task.status === "waiting" ||
-              task.status === "ready" ||
-              task.status === "claimed" ||
-              task.status === "blocked";
-            const isDreamProposed = task.labels.includes(DREAM_PROPOSED_TASK_LABEL);
-            if (isOpen || isDreamProposed) {
-              const slug = normalizeProposedTaskSlug(task.title);
-              if (slug.length > 0) {
-                blockedSlugs.add(slug);
-              }
-            }
-          }
-
-          for (const proposal of candidateProposals) {
-            if (createdProposedTasks.length >= MAX_PROPOSED_TASKS_PER_RUN) break;
-            const title = proposal.title.trim().slice(0, MAX_PROPOSED_TASK_TITLE_CHARS);
-            const slug = normalizeProposedTaskSlug(title);
-            if (title.length === 0 || slug.length === 0 || blockedSlugs.has(slug)) {
-              continue;
-            }
-            blockedSlugs.add(slug);
-            const labels = Array.from(
-              new Set([
-                DREAM_PROPOSED_TASK_LABEL,
-                ...(proposal.labels ?? [])
-                  .map((label) => label.trim())
-                  .filter((label) => label.length > 0 && label.length <= 48),
-              ]),
-            ).slice(0, 6);
-            const description = (proposal.description ?? "")
-              .trim()
-              .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS);
-
-            const created = yield* boardService
-              .createTask({
-                projectId: input.projectId,
-                title,
-                description,
-                priority: DREAM_PROPOSED_TASK_PRIORITY,
-                labels,
-                initialStatus: "waiting",
-              })
-              .pipe(
-                Effect.asSome,
-                Effect.catch((error) =>
-                  Effect.logWarning("ProjectDreamService skipped proposed task creation", {
-                    projectId: input.projectId,
-                    dreamRunId,
-                    title,
-                    error: error.message,
-                  }).pipe(Effect.as(Option.none<ProjectBoardTask>())),
-                ),
-              );
-            if (Option.isSome(created)) {
-              createdProposedTasks.push(created.value);
-            }
-          }
-        }
-
         const completedAt = input.nowIso ?? (yield* nowIso);
         const summaryParts: Array<string> = [
           executionResult.output.summary.trim() || "Memory consolidation completed.",
@@ -2649,14 +2743,11 @@ const make = Effect.gen(function* () {
             );
           }
         }
-        if (createdProposedTasks.length > 0) {
-          summaryParts.push(
-            `Proposed ${createdProposedTasks.length} follow-up task(s) (${createdProposedTasks.map((t) => `#${t.seq}`).join(", ")}).`,
-          );
-        }
-        const summary = summaryParts.join(" ");
+        let summary = summaryParts.join(" ");
         const revisionIds = appliedRevisions.map((entry) => entry.revisionId);
 
+        // Commit the Dream run completion record durably BEFORE creating Board proposals so an
+        // interrupted or failed Dream run rollback can never leave orphaned suggestions behind.
         yield* Effect.uninterruptible(
           db.sql`
             UPDATE hub_dream_runs
@@ -2681,6 +2772,130 @@ const make = Effect.gen(function* () {
 
         // Advance lastDreamAt to the input-gather watermark atomically so concurrent config edits stick.
         yield* configService.setDreamLastRunAt(input.projectId, watermarkAt);
+
+        // Create bounded, strictly deduplicated zero-nag proposed tasks in `waiting` status
+        // so workers never auto-claim them and Coordinator is never woken.
+        // Fail closed when listing existing Board tasks fails so dedupe is never bypassed.
+        const candidateProposals: Array<ProjectDreamProposedTask> = [
+          ...(executionResult.output.proposedTasks ?? []),
+        ];
+        if (postDreamCodeDrift.length > 0) {
+          const alreadyHasDriftProposal = candidateProposals.some((candidate) => {
+            const slug = normalizeProposedTaskSlug(candidate.title);
+            const hasDriftLabel = (candidate.labels ?? []).some(
+              (label) => label.trim().toLowerCase() === "code-drift",
+            );
+            return hasDriftLabel || slug.includes("stale") || slug.includes("drift");
+          });
+          if (!alreadyHasDriftProposal) {
+            const driftTask = buildCodeDriftProposedTask(postDreamCodeDrift);
+            if (driftTask !== null) {
+              candidateProposals.push(driftTask);
+            }
+          }
+        }
+
+        const createdProposedTasks: Array<ProjectBoardTask> = [];
+        if (candidateProposals.length > 0) {
+          const existingTasksOpt = yield* boardService.listTasks(input.projectId).pipe(
+            Effect.asSome,
+            Effect.catch((error) =>
+              Effect.logWarning(
+                "ProjectDreamService skipped proposed task creation because board task lookup failed",
+                {
+                  projectId: input.projectId,
+                  dreamRunId,
+                  error: error.message,
+                },
+              ).pipe(Effect.as(Option.none<ReadonlyArray<ProjectBoardTask>>())),
+            ),
+          );
+          if (Option.isSome(existingTasksOpt)) {
+            const blockedSlugs = new Set<string>();
+            for (const task of existingTasksOpt.value) {
+              const isOpen =
+                task.status === "waiting" ||
+                task.status === "ready" ||
+                task.status === "claimed" ||
+                task.status === "blocked";
+              const isDreamProposed = task.labels.includes(DREAM_PROPOSED_TASK_LABEL);
+              if (isOpen || isDreamProposed) {
+                const slug = normalizeProposedTaskSlug(task.title);
+                if (slug.length > 0) {
+                  blockedSlugs.add(slug);
+                }
+              }
+            }
+
+            for (const proposal of candidateProposals) {
+              if (createdProposedTasks.length >= MAX_PROPOSED_TASKS_PER_RUN) break;
+              const title = proposal.title.trim().slice(0, MAX_PROPOSED_TASK_TITLE_CHARS);
+              const slug = normalizeProposedTaskSlug(title);
+              if (title.length === 0 || slug.length === 0 || blockedSlugs.has(slug)) {
+                continue;
+              }
+              blockedSlugs.add(slug);
+              const labels = Array.from(
+                new Set([
+                  DREAM_PROPOSED_TASK_LABEL,
+                  ...(proposal.labels ?? [])
+                    .map((label) => label.trim())
+                    .filter((label) => label.length > 0 && label.length <= 48),
+                ]),
+              ).slice(0, 6);
+              const description = (proposal.description ?? "")
+                .trim()
+                .slice(0, MAX_PROPOSED_TASK_DESCRIPTION_CHARS);
+
+              const created = yield* boardService
+                .createTask({
+                  projectId: input.projectId,
+                  title,
+                  description,
+                  priority: DREAM_PROPOSED_TASK_PRIORITY,
+                  labels,
+                  initialStatus: "waiting",
+                })
+                .pipe(
+                  Effect.asSome,
+                  Effect.catch((error) =>
+                    Effect.logWarning("ProjectDreamService skipped proposed task creation", {
+                      projectId: input.projectId,
+                      dreamRunId,
+                      title,
+                      error: error.message,
+                    }).pipe(Effect.as(Option.none<ProjectBoardTask>())),
+                  ),
+                );
+              if (Option.isSome(created)) {
+                createdProposedTasks.push(created.value);
+              }
+            }
+          }
+        }
+
+        if (createdProposedTasks.length > 0) {
+          summaryParts.push(
+            `Proposed ${createdProposedTasks.length} follow-up task(s) (${createdProposedTasks.map((t) => `#${t.seq}`).join(", ")}).`,
+          );
+          summary = summaryParts.join(" ");
+          yield* db.sql`
+            UPDATE hub_dream_runs
+            SET summary = ${summary}
+            WHERE id = ${dreamRunId} AND status = 'completed'
+          `.pipe(
+            Effect.catch((error) =>
+              Effect.logWarning(
+                "ProjectDreamService failed to append proposed task summary to completed run",
+                {
+                  projectId: input.projectId,
+                  dreamRunId,
+                  error: String(error),
+                },
+              ),
+            ),
+          );
+        }
 
         // Emit a bounded `digest` Morning/Nightly Brief only when meaningful findings occurred.
         // Quiet runs stay completely silent; Quiet Hours / DND suppression is enforced by ProjectOutboxService.
@@ -2709,6 +2924,9 @@ const make = Effect.gen(function* () {
               title: brief.title,
               body: brief.body,
               dedupeKey: `dream:brief:${dayKey}`,
+              dedupeWindowMinutes: DREAM_BRIEF_DEDUPE_WINDOW_MINUTES,
+              coalescePending: true,
+              coalesceBodyMaxChars: MAX_DREAM_BRIEF_BODY_CHARS,
               nowIso: completedAt,
             })
             .pipe(

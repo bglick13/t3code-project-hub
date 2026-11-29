@@ -959,12 +959,18 @@ it("surfaces T-306 Dream code-drift counts, stale paths, rollups, proposals, and
   await expect.element(screen.getByText("apps/server/src/deleted.ts")).toBeVisible();
   await expect.element(screen.getByText("docs/stale.md")).toBeVisible();
 
-  // Failed run surfaces structured error diagnostics (category, stage, provider/model, hint).
+  // Failed run surfaces localized structured error diagnostics (category, stage, provider/model, hint).
   const failedCard = screen.container.querySelector('[data-dream-run-id="dream-run-fail-2"]');
   expect(failedCard).not.toBeNull();
-  const errorBox = failedCard?.querySelector('[data-dream-error-diagnostic="auth"]');
+  const errorBox = failedCard?.querySelector(
+    '[data-dream-error-diagnostic="auth"][data-dream-error-stage="llm_generation"]',
+  );
   expect(errorBox).not.toBeNull();
-  expect(errorBox?.textContent).toContain("llm_generation");
+  expect(errorBox?.textContent).toContain("Authentication");
+  expect(errorBox?.textContent).toContain("Model generation");
+  expect(errorBox?.textContent).not.toContain("llm_generation");
   expect(errorBox?.textContent).toContain("codex/gpt-5.3-codex");
-  expect(errorBox?.textContent).toContain("Authentication failed.");
+  expect(errorBox?.textContent).toContain(
+    "Authentication failed. Re-authenticate or check API credentials in Settings -> Providers.",
+  );
 });

@@ -1668,3 +1668,103 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "T-306: coalescePending updates pending digest body with latest findings and custom dedupeWindowMinutes suppresses post-60m same-day repeats",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-outbox-coalesce-daily-",
+        });
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+          const projectId = ProjectId.make("proj-outbox-coalesce");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            attentionPolicy: {
+              mode: "balanced",
+              digestIntervalMinutes: 60,
+              dedupeWindowMinutes: 60,
+              quietHours: { enabled: true, startHour: 22, endHour: 7, timezone: "UTC" },
+            },
+          });
+
+          const first = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Nightly Dream Brief",
+            body: "Run 1 finding: updated decisions.md",
+            dedupeKey: "dream:brief:2026-11-28",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+            nowIso: "2026-11-28T03:00:00.000Z",
+          });
+          expect(first.status).toBe("pending");
+
+          const coalesced = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Dream Brief",
+            body: "Run 2 finding: detected stale path apps/server/src/old.ts",
+            dedupeKey: "dream:brief:2026-11-28",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+            nowIso: "2026-11-28T03:30:00.000Z",
+          });
+          expect(coalesced.id).toBe(first.id);
+          expect(coalesced.status).toBe("pending");
+          expect(coalesced.title).toBe("Nightly Dream Brief");
+          expect(coalesced.body).toContain("Run 1 finding: updated decisions.md");
+          expect(coalesced.body).toContain(
+            "Run 2 finding: detected stale path apps/server/src/old.ts",
+          );
+          expect(yield* outbox.list(projectId)).toHaveLength(1);
+
+          // Deliver after quiet hours end at 07:30 UTC.
+          const flushed = yield* outbox.flushPendingDigests("2026-11-28T07:30:00.000Z", projectId);
+          expect(flushed.deliveredMessages).toHaveLength(1);
+          expect(flushed.deliveredMessages[0]?.body).toContain("Run 2 finding:");
+
+          // 3 hours later (> 60m policy dedupeWindowMinutes) on the same UTC date -> still suppressed!
+          const sameDayRepeat = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Dream Brief",
+            body: "Run 3 finding: later same day",
+            dedupeKey: "dream:brief:2026-11-28",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+            nowIso: "2026-11-28T10:30:00.000Z",
+          });
+          expect(sameDayRepeat.status).toBe("suppressed");
+
+          // Next day with new day key -> allowed cleanly.
+          const nextDay = yield* outbox.publish({
+            projectId,
+            level: "digest",
+            title: "Nightly Dream Brief",
+            body: "Next day finding",
+            dedupeKey: "dream:brief:2026-11-29",
+            dedupeWindowMinutes: 24 * 60,
+            coalescePending: true,
+            coalesceBodyMaxChars: 900,
+            nowIso: "2026-11-29T03:00:00.000Z",
+          });
+          expect(nextDay.status).toBe("pending");
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

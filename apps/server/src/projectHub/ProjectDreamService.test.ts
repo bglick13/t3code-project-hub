@@ -17,6 +17,7 @@ import {
 } from "@t3tools/contracts";
 import { toJsonSchemaObject } from "@t3tools/provider-core/server/textGenerationUtils";
 import * as Cause from "effect/Cause";
+import * as Context from "effect/Context";
 import * as Digest from "effect/crypto/Digest";
 import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as Deferred from "effect/Deferred";
@@ -29,6 +30,8 @@ import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import * as PlatformError from "effect/PlatformError";
+import * as ChildProcess from "effect/process/ChildProcess";
+import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Schema from "effect/Schema";
 import * as TestClock from "effect/testing/TestClock";
 import { vi } from "vite-plus/test";
@@ -6183,7 +6186,8 @@ it.effect(
           expect(afterFirst[0]?.deliverAfter).toBe("2026-11-28T07:00:00.000Z");
           expect(afterFirst[0]?.dedupeKey).toBe("dream:brief:2026-11-28");
 
-          // 3. Second Dream run on the same night while first brief is pending is deduplicated (suppressed, zero nag).
+          // 3. Second Dream run on the same night while first brief is pending coalesces new findings
+          // into the existing pending brief instead of dropping them or emitting a second brief.
           yield* TestClock.setTime(Date.parse("2026-11-28T03:15:00.000Z"));
           const task2 = yield* board.createTask({
             projectId,
@@ -6203,15 +6207,17 @@ it.effect(
             trigger: "idle",
           });
           expect(repeatRun.status).toBe("completed");
-          expect(repeatRun.diagnostics?.briefOutboxMessageId).toBeNull();
+          expect(repeatRun.diagnostics?.briefOutboxMessageId).toBe(afterFirst[0]?.id);
 
           const allOutbox = yield* outbox.list(projectId);
           const pendingDigests = allOutbox.filter((m) => m.status === "pending");
           const suppressedDigests = allOutbox.filter((m) => m.status === "suppressed");
           expect(pendingDigests).toHaveLength(1);
-          expect(suppressedDigests).toHaveLength(1);
+          expect(suppressedDigests).toHaveLength(0);
+          expect(pendingDigests[0]?.id).toBe(afterFirst[0]?.id);
+          expect(pendingDigests[0]?.body).toContain("1 completed task(s)");
 
-          // 4. At 07:30 UTC (after Quiet Hours end), flushing delivers the single Nightly Dream Brief cleanly.
+          // 4. At 07:30 UTC (after Quiet Hours end), flushing delivers the single coalesced brief cleanly.
           yield* TestClock.setTime(Date.parse("2026-11-28T07:30:00.000Z"));
           const flushed = yield* outbox.flushPendingDigests("2026-11-28T07:30:00.000Z", projectId);
           expect(flushed.deliveredDigestBatches).toBe(1);
@@ -6219,7 +6225,32 @@ it.effect(
           expect(flushed.deliveredMessages[0]?.title).toBe("Nightly Dream Brief");
           expect(flushed.deliveredMessages[0]?.status).toBe("delivered");
 
-          // 5. Verify T-311 acknowledgeUserVisit surfaces a pending Dream brief inside Catch-Up Brief.
+          // 4b. A third Dream run > 60 minutes later on the SAME UTC date is suppressed (full-day dedupe).
+          yield* TestClock.setTime(Date.parse("2026-11-28T10:15:00.000Z"));
+          const taskSameDayLate = yield* board.createTask({
+            projectId,
+            title: "Late morning same-day task",
+          });
+          const claimedLate = yield* board.claimTask({ projectId, taskId: taskSameDayLate.id });
+          yield* board.completeTask({
+            projectId,
+            taskId: taskSameDayLate.id,
+            leaseToken: claimedLate!.leaseToken,
+            resultSummary: "Same-day follow-up completed.",
+          });
+          yield* TestClock.setTime(Date.parse("2026-11-28T10:30:00.000Z"));
+          const lateSameDayRun = yield* dreams.triggerDream({
+            projectId,
+            trigger: "idle",
+          });
+          expect(lateSameDayRun.status).toBe("completed");
+          expect(lateSameDayRun.diagnostics?.briefOutboxMessageId).toBeNull();
+          const afterLateRun = yield* outbox.list(projectId);
+          expect(afterLateRun.filter((m) => m.status === "delivered")).toHaveLength(1);
+          expect(afterLateRun.filter((m) => m.status === "pending")).toHaveLength(0);
+          expect(afterLateRun.filter((m) => m.status === "suppressed")).toHaveLength(1);
+
+          // 5. Verify T-311 acknowledgeUserVisit surfaces coalesced pending Dream brief inside Catch-Up Brief.
           yield* hub.updateConfig({
             projectId,
             attentionPolicy: {
@@ -6246,13 +6277,37 @@ it.effect(
           });
           expect(dndRun.status).toBe("completed");
 
+          yield* TestClock.setTime(Date.parse("2026-11-29T04:00:00.000Z"));
+          const task4 = yield* board.createTask({
+            projectId,
+            title: "Second DND milestone",
+          });
+          const claimed4 = yield* board.claimTask({ projectId, taskId: task4.id });
+          yield* board.completeTask({
+            projectId,
+            taskId: task4.id,
+            leaseToken: claimed4!.leaseToken,
+            resultSummary: "Added second DND update.",
+          });
+          yield* TestClock.setTime(Date.parse("2026-11-29T04:10:00.000Z"));
+          const dndRun2 = yield* dreams.triggerDream({
+            projectId,
+            trigger: "idle",
+          });
+          expect(dndRun2.status).toBe("completed");
+          expect(dndRun2.diagnostics?.briefOutboxMessageId).toBe(
+            dndRun.diagnostics?.briefOutboxMessageId,
+          );
+
           yield* TestClock.setTime(Date.parse("2026-11-29T08:00:00.000Z"));
           const visit = yield* hub.acknowledgeUserVisit({ projectId });
           expect(visit.wasSuppressed).toBe(true);
           expect(visit.brief).not.toBeNull();
-          expect(
-            visit.brief!.unreadOutbox.some((item) => item.title === "Nightly Dream Brief"),
-          ).toBe(true);
+          const dreamBriefs = visit.brief!.unreadOutbox.filter(
+            (item) => item.title === "Nightly Dream Brief",
+          );
+          expect(dreamBriefs).toHaveLength(1);
+          expect(dreamBriefs[0]?.body).toContain("Memory updated");
         }).pipe(Effect.provide(stack));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
@@ -6577,6 +6632,508 @@ it.effect(
           const listed = yield* dreams.listRuns(projectId);
           expect(listed[0]?.diagnostics?.error).toEqual(failedRun.diagnostics?.error);
         }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it("T-306 Round 1 (#1): repairs rewritten Open User Requests checklists that drop items and closes unclosed fences before appending under budget", () => {
+  const prev = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "- [ ] Surface stale code paths in Morning Brief.",
+    "- [ ] Keep 10-locale i18n diffs minimal.",
+  ].join("\n");
+
+  // 1. Rewritten checklist drops the middle item while adding longer new items (not a prefix!).
+  const rewrittenDroppingMiddle = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "- [ ] Keep 10-locale i18n diffs minimal.",
+    "- [ ] Brand new expanded checklist item that makes the body strictly longer than before.",
+  ].join("\n");
+  const repairedChecklist = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    prev,
+    rewrittenDroppingMiddle,
+  );
+  expect(repairedChecklist.preserved).toBe(true);
+  const extractedChecklist = ProjectDreamService.extractOpenUserRequestsBlock(
+    repairedChecklist.content,
+  );
+  expect(extractedChecklist).not.toBeNull();
+  expect(extractedChecklist!.body).toContain("Keep zero-migration invariant on ProjectHubDb.");
+  expect(extractedChecklist!.body).toContain("Surface stale code paths in Morning Brief.");
+  expect(extractedChecklist!.body).toContain("Keep 10-locale i18n diffs minimal.");
+
+  // 2. Unclosed backtick fence in consolidated body must be closed before appending pinned section.
+  const unclosedBacktick = [
+    "# Project Memory Index",
+    "",
+    "```ts",
+    "const brokenFenceWithoutClose = true;",
+    "## Open User Requests",
+    "- swallowed inside fence",
+  ].join("\n");
+  const fixedBacktick = ProjectDreamService.enforceMemoryIndexBudgetPreservingOpenRequests(
+    prev,
+    unclosedBacktick,
+    ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+  );
+  expect(fixedBacktick.preserved).toBe(true);
+  const extractedAfterBacktick = ProjectDreamService.extractOpenUserRequestsBlock(
+    fixedBacktick.content,
+  );
+  expect(extractedAfterBacktick).not.toBeNull();
+  expect(extractedAfterBacktick!.body).toContain("Surface stale code paths in Morning Brief.");
+
+  // 3. Budget cap cutting through an otherwise-valid tilde code fence must close the fence so the
+  // appended pinned section stays extractable and within budget.
+  const largeWithTildeFence = [
+    "# Project Memory Index",
+    "",
+    "~~~~md",
+    ...Array.from({ length: 40 }, (_, i) => `Long fenced line ${i}: ${"x".repeat(35)}`),
+    "~~~~",
+  ].join("\n");
+  const fixedBudgetFence = ProjectDreamService.enforceMemoryIndexBudgetPreservingOpenRequests(
+    prev,
+    largeWithTildeFence,
+    ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+  );
+  expect(fixedBudgetFence.preserved).toBe(true);
+  expect(fixedBudgetFence.content.length).toBeLessThanOrEqual(
+    ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+  );
+  const extractedAfterBudget = ProjectDreamService.extractOpenUserRequestsBlock(
+    fixedBudgetFence.content,
+  );
+  expect(extractedAfterBudget).not.toBeNull();
+  expect(extractedAfterBudget!.body).toContain("Keep zero-migration invariant on ProjectHubDb.");
+  expect(extractedAfterBudget!.body).toContain("Surface stale code paths in Morning Brief.");
+  expect(extractedAfterBudget!.body).toContain("Keep 10-locale i18n diffs minimal.");
+});
+
+it.effect(
+  "T-306 Round 1 (#2): redacts JSON-quoted credentials on write and sanitizes legacy unsanitized error_message rows on read",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-json-secret-redact-",
+        });
+        const selection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.3-codex",
+        };
+        const mockJsonSecretFailure = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: (() =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generatePrContent",
+                detail:
+                  '401 Unauthorized {"api_key": "json_secret_111", "apiKey": "camel_secret_222", "token": "tok_secret_333", "access_token": "acc_secret_444", "authorization": "Bearer bearer_secret_555", "password": "pw_secret_666", "secret": "raw_secret_777"}',
+              }),
+            )) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockJsonSecretFailure),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const projectId = ProjectId.make("proj-dream-json-secrets");
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: selection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          const failedRun = yield* hub.triggerDream({ projectId });
+          expect(failedRun.status).toBe("failed");
+          for (const leaked of [
+            "json_secret_111",
+            "camel_secret_222",
+            "tok_secret_333",
+            "acc_secret_444",
+            "bearer_secret_555",
+            "pw_secret_666",
+            "raw_secret_777",
+          ]) {
+            expect(failedRun.errorMessage).not.toContain(leaked);
+          }
+          expect(failedRun.errorMessage).toContain("[REDACTED]");
+
+          // Insert a legacy unsanitized row directly in SQLite and verify listRuns sanitizes it on read.
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message, started_at, completed_at, reverted_at
+            ) VALUES (
+              'dream-legacy-secret-row',
+              ${projectId},
+              'manual',
+              'failed',
+              NULL,
+              '',
+              '[]',
+              '[]',
+              '401 failed {"apiKey": "legacy_leaked_key_999", "access_token": "legacy_acc_888"}',
+              '2026-11-28T01:00:00.000Z',
+              '2026-11-28T01:00:01.000Z',
+              NULL
+            )
+          `;
+
+          const listed = yield* dreams.listRuns(projectId, 10);
+          const legacyRun = listed.find((run) => run.id === "dream-legacy-secret-row");
+          expect(legacyRun).toBeDefined();
+          expect(legacyRun?.errorMessage).not.toContain("legacy_leaked_key_999");
+          expect(legacyRun?.errorMessage).not.toContain("legacy_acc_888");
+          expect(legacyRun?.errorMessage).toContain("[REDACTED]");
+          expect(legacyRun?.diagnostics?.error?.category).toBe("auth");
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306 Round 1 (#3): Git HEAD code-drift ignores untracked files, avoids false positives on local deletions, checks root-level repo files, and filters arbitrary-root links",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const gitRepo = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-git-head-drift-",
+        });
+
+        const runGit = (args: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const child = yield* spawner.spawn(
+                ChildProcess.make("git", ["-C", gitRepo, ...args], {
+                  shell: false,
+                  stdin: "ignore",
+                  stdout: "ignore",
+                  stderr: "ignore",
+                }),
+              );
+              const code = yield* child.exitCode;
+              expect(Number(code)).toBe(0);
+            }),
+          );
+
+        yield* runGit(["init"]);
+        yield* runGit(["config", "user.email", "dream-test@example.com"]);
+        yield* runGit(["config", "user.name", "Dream Test"]);
+
+        // Committed files in HEAD (including root-level repo files).
+        yield* nodeFs.makeDirectory(path.join(gitRepo, "apps/server/src"), { recursive: true });
+        yield* nodeFs.writeFileString(path.join(gitRepo, "AGENTS.md"), "# Agents\n");
+        yield* nodeFs.writeFileString(path.join(gitRepo, "README.md"), "# Readme\n");
+        yield* nodeFs.writeFileString(path.join(gitRepo, "package.json"), "{}\n");
+        yield* nodeFs.writeFileString(
+          path.join(gitRepo, "apps/server/src/CommittedService.ts"),
+          "export const v = 1;\n",
+        );
+        yield* runGit(["add", "."]);
+        yield* runGit(["commit", "-m", "initial commit"]);
+
+        // 1. Delete a committed file locally on disk (uncommitted deletion) -> MUST NOT be a false positive!
+        yield* nodeFs.remove(path.join(gitRepo, "apps/server/src/CommittedService.ts"));
+        yield* nodeFs.remove(path.join(gitRepo, "README.md"));
+
+        // 2. Create an untracked file on disk (not in HEAD) -> MUST NOT hide a stale citation!
+        yield* nodeFs.writeFileString(
+          path.join(gitRepo, "apps/server/src/UntrackedOnly.ts"),
+          "export const untracked = true;\n",
+        );
+
+        const findings = yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
+          workspaceRoot: gitRepo,
+          memoryFiles: [
+            {
+              relPath: "MEMORY.md",
+              content: [
+                "# Project Memory Index",
+                "- Memory internal refs must be ignored: `INSTRUCTIONS.md`, `decisions.md`, `MEMORY.md`.",
+                "- Committed root files (exist in HEAD even if README.md deleted locally): `AGENTS.md`, `README.md`, `package.json`.",
+                "- Missing root files (not in HEAD): `TRADEMARK.md`, [Security](SECURITY.md#reporting).",
+                "- Committed nested file deleted locally (exists in HEAD): `apps/server/src/CommittedService.ts`.",
+                "- Untracked file only on disk (missing in HEAD): `apps/server/src/UntrackedOnly.ts`.",
+                "- Non-repo / arbitrary-root links & identifiers must be ignored: `Effect.gen`, `app.t3.codes`, [ext](github.com/org/repo.ts), [noise](arbitrary-root/guide.md), `@t3tools/contracts/src/foo.ts`.",
+              ].join("\n"),
+            },
+          ],
+        });
+
+        expect(findings.map((finding) => finding.citedPath)).toEqual([
+          "SECURITY.md",
+          "TRADEMARK.md",
+          "apps/server/src/UntrackedOnly.ts",
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306 Round 1 (#5): reserves episodic/weekly/ namespace exclusively for the deterministic bounded rollup writer",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-weekly-namespace-",
+        });
+        const stack = ProjectHubLayer.layerTest(
+          rootDir,
+          undefined,
+          undefined,
+          Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Attempted to write custom weekly rollups beyond cap.",
+                updates: [
+                  // Model tries to preempt canonical 2026-W46 rollup (mixed case) and write 5 extra weekly files.
+                  {
+                    relPath: "EPISODIC/WEEKLY/2026-W46.md",
+                    content: "# Model forged rollup\n",
+                  },
+                  { relPath: "episodic/weekly/2026-W01.md", content: "# Forged 1\n" },
+                  { relPath: "episodic/weekly/2026-W02.md", content: "# Forged 2\n" },
+                  { relPath: "episodic/weekly/2026-W03.md", content: "# Forged 3\n" },
+                  { relPath: "episodic/weekly/2026-W04.md", content: "# Forged 4\n" },
+                  { relPath: "episodic/weekly/2026-W05.md", content: "# Forged 5\n" },
+                  {
+                    relPath: "decisions.md",
+                    content: "# Decisions\n- Legitimate model update.\n",
+                  },
+                ],
+              }),
+          }),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const memory = yield* ProjectMemoryService.ProjectMemoryService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const projectId = ProjectId.make("proj-dream-weekly-reserved");
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* memory.write({
+            projectId,
+            relPath: "episodic/2026-11-10.md",
+            content: "# 2026-11-10\n- Canonical daily note for W46.\n",
+            actorKind: "coordinator",
+          });
+
+          const run = yield* dreams.triggerDream({
+            projectId,
+            trigger: "scheduled",
+            nowIso: "2026-11-28T03:00:00.000Z",
+          });
+          expect(run.status).toBe("completed");
+          expect(run.diagnostics?.weeklyRollupPaths).toEqual(["episodic/weekly/2026-W46.md"]);
+          expect(run.changedPaths).toContain("decisions.md");
+          expect(run.changedPaths).toContain("episodic/weekly/2026-W46.md");
+          expect(run.changedPaths).not.toContain("episodic/weekly/2026-W01.md");
+
+          const w46 = yield* memory.read(projectId, "episodic/weekly/2026-W46.md");
+          expect(w46.content).toContain("Weekly Episodic Rollup (2026-W46)");
+          expect(w46.content).toContain("Canonical daily note for W46.");
+          expect(w46.content).not.toContain("Model forged rollup");
+
+          const allFiles = yield* memory.list(projectId);
+          const weeklyFiles = allFiles.filter((file) =>
+            file.relPath.toLowerCase().startsWith("episodic/weekly/"),
+          );
+          expect(weeklyFiles.map((file) => file.relPath)).toEqual(["episodic/weekly/2026-W46.md"]);
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306 Round 1 (#6): fails closed when board task lookup fails and never leaves orphaned proposals if Dream completion fails",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+
+        // Part A: Board listTasks failure during proposal dedupe fails closed (skips proposal creation).
+        const rootDirLookup = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-proposal-lookup-fail-",
+        });
+        const baseStackA = ProjectHubLayer.layerTest(
+          rootDirLookup,
+          undefined,
+          undefined,
+          Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Proposed a follow-up task.",
+                updates: [],
+                proposedTasks: [
+                  {
+                    title: "Existing open task that must not be duplicated",
+                    description: "Should be skipped when board lookup fails.",
+                  },
+                ],
+              }),
+          }),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const realBoard = yield* ProjectBoardService.ProjectBoardService;
+          const projectId = ProjectId.make("proj-dream-lookup-fail");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* realBoard.createTask({
+            projectId,
+            title: "Existing open task that must not be duplicated",
+          });
+
+          let listCalls = 0;
+          const failingBoard = ProjectBoardService.ProjectBoardService.of({
+            ...realBoard,
+            listTasks: (pid, filter) => {
+              listCalls += 1;
+              // Call 1 gathers completed tasks (filter.status === "completed"); call 2 is proposal dedupe (no filter).
+              if (filter === undefined) {
+                return Effect.fail(
+                  new ProjectHubStorageError({
+                    operation: "board.listTasks",
+                    cause: new Error("simulated board lookup failure"),
+                  }),
+                );
+              }
+              return realBoard.listTasks(pid, filter);
+            },
+          });
+
+          const dreamCtx = yield* Layer.build(
+            Layer.fresh(ProjectDreamService.layer).pipe(
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(ProjectBoardService.ProjectBoardService, failingBoard),
+                  Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+                    consolidate: () =>
+                      Effect.succeed({
+                        summary: "Proposed a follow-up task.",
+                        updates: [],
+                        proposedTasks: [
+                          {
+                            title: "Existing open task that must not be duplicated",
+                            description: "Should be skipped when board lookup fails.",
+                          },
+                        ],
+                      }),
+                  }),
+                ),
+              ),
+            ),
+          );
+          const dreams = Context.get(dreamCtx, ProjectDreamService.ProjectDreamService);
+
+          const run = yield* dreams.triggerDream({
+            projectId,
+            trigger: "manual",
+            nowIso: "2026-11-28T10:00:00.000Z",
+          });
+          expect(listCalls).toBe(2);
+          expect(run.status).toBe("completed");
+          expect(run.diagnostics?.proposedTaskCount).toBe(0);
+
+          const tasksAfter = yield* realBoard.listTasks(projectId);
+          expect(
+            tasksAfter.filter((task) =>
+              task.labels.includes(ProjectDreamService.DREAM_PROPOSED_TASK_LABEL),
+            ),
+          ).toHaveLength(0);
+          expect(tasksAfter).toHaveLength(1);
+        }).pipe(Effect.provide(baseStackA));
+
+        // Part B: If hub_dream_runs completion fails, rollback marks run failed with ZERO orphaned proposals.
+        const rootDirCommit = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-proposal-commit-fail-",
+        });
+        const stackB = ProjectHubLayer.layerTest(
+          rootDirCommit,
+          undefined,
+          undefined,
+          Layer.succeed(ProjectDreamService.ProjectDreamExecutor, {
+            consolidate: () =>
+              Effect.succeed({
+                summary: "Updates and proposed tasks.",
+                updates: [
+                  {
+                    relPath: "decisions.md",
+                    content: "# Decisions\n- Transient update before completion failure.\n",
+                  },
+                ],
+                proposedTasks: [
+                  {
+                    title: "Orphan candidate task",
+                    description: "Must never be created when dream completion fails.",
+                  },
+                ],
+              }),
+          }),
+        ).pipe(Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const projectId = ProjectId.make("proj-dream-commit-fail");
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+          // Inject a SQLite trigger that aborts marking any Dream run as completed.
+          yield* db.sql`
+            CREATE TRIGGER abort_dream_complete
+            BEFORE UPDATE OF status ON hub_dream_runs
+            WHEN NEW.status = 'completed'
+            BEGIN
+              SELECT RAISE(ABORT, 'simulated dream completion commit failure');
+            END
+          `;
+
+          const failedExit = yield* dreams
+            .triggerDream({
+              projectId,
+              trigger: "manual",
+              nowIso: "2026-11-28T11:00:00.000Z",
+            })
+            .pipe(Effect.exit);
+          expect(Exit.isFailure(failedExit)).toBe(true);
+
+          // Run rolled back to failed, and ZERO proposed-by=dream tasks exist on the Board!
+          const runs = yield* dreams.listRuns(projectId);
+          expect(runs[0]?.status).toBe("failed");
+          const boardTasks = yield* board.listTasks(projectId);
+          expect(
+            boardTasks.filter((task) =>
+              task.labels.includes(ProjectDreamService.DREAM_PROPOSED_TASK_LABEL),
+            ),
+          ).toHaveLength(0);
+        }).pipe(Effect.provide(stackB));
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
