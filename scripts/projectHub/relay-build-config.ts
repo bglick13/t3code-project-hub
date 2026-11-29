@@ -23,12 +23,15 @@
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 
+import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+
 import {
   isT3ClerkPublishableKey,
   isT3RelayUrl,
   clerkPublishableKeyHost,
   OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
   T3_CONNECT_ENV_VARS,
+  validateSelfHostedClerkKey,
   validateSelfHostedRelayUrl,
 } from "./fork-safety.ts";
 
@@ -121,10 +124,20 @@ export function resolveRelayBuildConfig(input: {
       if (example) env[key] = example;
       else errors.push(`.env.example has no ${key}, so the T3 Connect config is incomplete.`);
     }
-    if (env.T3CODE_RELAY_URL !== undefined && !isT3RelayUrl(env.T3CODE_RELAY_URL)) {
-      errors.push(
-        `.env.example's T3CODE_RELAY_URL (${env.T3CODE_RELAY_URL}) is not T3's relay, so it cannot be the T3 Connect config.`,
-      );
+    const exampleRelay = env.T3CODE_RELAY_URL;
+    if (exampleRelay !== undefined && isSingleLine(exampleRelay)) {
+      const origin = normalizeSecureRelayUrl(exampleRelay);
+      if (!isT3RelayUrl(exampleRelay)) {
+        errors.push(
+          `.env.example's T3CODE_RELAY_URL (${exampleRelay}) is not T3's relay, so it cannot be the T3 Connect config.`,
+        );
+      } else if (origin === null) {
+        errors.push(
+          `.env.example's T3CODE_RELAY_URL (${exampleRelay}) is not an https origin, so the clients would discard it.`,
+        );
+      } else {
+        env.T3CODE_RELAY_URL = origin;
+      }
     }
     let clerkKey = value(input.vars, "CLERK_PUBLISHABLE_KEY");
     let clerkSource = "CLERK_PUBLISHABLE_KEY";
@@ -169,13 +182,8 @@ export function resolveRelayBuildConfig(input: {
     }
     const clerkKey = env.T3CODE_CLERK_PUBLISHABLE_KEY;
     if (clerkKey !== undefined && isSingleLine(clerkKey)) {
-      if (clerkPublishableKeyHost(clerkKey) === undefined) {
-        errors.push("HUB_CLERK_PUBLISHABLE_KEY is not a Clerk publishable key.");
-      } else if (isT3ClerkPublishableKey(clerkKey, t3ClerkKeys)) {
-        errors.push(
-          "HUB_CLERK_PUBLISHABLE_KEY is T3's Clerk instance. Use our relay's Clerk application, or leave every HUB_* unset to stay on T3 Connect.",
-        );
-      }
+      const clerk = validateSelfHostedClerkKey(clerkKey, t3ClerkKeys);
+      if (!clerk.ok) errors.push(`HUB_CLERK_PUBLISHABLE_KEY ${clerk.error}`);
     }
     const clientId = env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID;
     if (clientId !== undefined && t3OAuthClients.includes(clientId)) {

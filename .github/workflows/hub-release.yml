@@ -260,7 +260,8 @@ jobs:
 
       # The relay config is pinned below, but re-running all jobs re-runs this job and re-reads
       # the variables. An earlier attempt's TestFlight build may be reused as VALID, so a changed
-      # config would split this release across two relays.
+      # config would split this release across two relays. Once this fails, every later attempt
+      # re-runs this job too, so only a new run recovers.
       - name: Refuse to re-plan a publish after iOS ran
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.publish == 'true' && github.run_attempt != '1'
         env:
@@ -271,7 +272,7 @@ jobs:
             ran="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
               --jq '.jobs[] | select(.name == "iOS TestFlight" and .conclusion != null and .conclusion != "skipped") | .conclusion')"
             if [[ -n "$ran" ]]; then
-              echo "::error::Attempt $attempt already ran iOS TestFlight, and re-running every job would re-resolve the relay config it used. Re-run only the failed jobs, which reuse this run's pinned config, or start a new run."
+              echo "::error::Attempt $attempt already ran iOS TestFlight, and re-planning would re-resolve the relay config it used. This run can no longer recover: re-running its failed jobs re-runs this job, which fails the same way. Start a new run, which gets a new build number. Next time, re-run only the failed jobs, which keeps Plan's pinned config."
               exit 1
             fi
           done
@@ -930,6 +931,12 @@ jobs:
           for value in "$T3CODE_RELAY_URL" "$T3CODE_CLERK_PUBLISHABLE_KEY"; do
             check "web client" "$value" "$root/client"
           done
+          # A short template name could match any text, so require it as a string literal.
+          template="$T3CODE_CLERK_JWT_TEMPLATE"
+          if [[ -z "$template" ]] || ! grep -rqaF -e "\"$template\"" -e "'$template'" -e "\`$template\`" "$root/client"; then
+            echo "::error::The archive's web client does not embed the pinned ${HUB_RELAY_MODE} Clerk JWT template ($template)."
+            exit 1
+          fi
           echo "- Linux ${{ matrix.arch }} relay: \`$T3CODE_RELAY_URL\` (${HUB_RELAY_MODE}) in the executable and web client" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload CLI archive

@@ -3,6 +3,7 @@ import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
+import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 
 export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
@@ -53,18 +54,19 @@ export function isT3RelayUrl(
   return extraRelayUrls.some((url) => url !== undefined && urlHost(url) === host);
 }
 
-/** The Clerk Frontend API host a publishable key encodes (`pk_<env>_<base64(host + "$")>`). */
+/**
+ * The Clerk Frontend API host a publishable key encodes (`pk_<env>_<base64(host + "$")>`),
+ * decoded with the clients' own parser so a port, case or trailing dot cannot hide T3's host.
+ */
 export function clerkPublishableKeyHost(key: string): string | undefined {
-  const match = /^pk_(?:live|test)_([A-Za-z0-9+/]+={0,2})$/u.exec(key.trim());
-  if (!match) return undefined;
-  let decoded: string;
+  const trimmed = key.trim();
+  if (!/^pk_(?:live|test)_[A-Za-z0-9+/]+={0,2}$/u.test(trimmed)) return undefined;
+  let host: string;
   try {
-    decoded = atob(match[1]!);
+    host = canonicalHost(clerkFrontendApiHostnameFromPublishableKey(trimmed));
   } catch {
     return undefined;
   }
-  if (!decoded.endsWith("$")) return undefined;
-  const host = canonicalHost(decoded.slice(0, -1));
   return /^[a-z0-9-]+(?:\.[a-z0-9-]+)+$/u.test(host) ? host : undefined;
 }
 
@@ -76,6 +78,20 @@ export function isT3ClerkPublishableKey(
   if (host === undefined) return false;
   if (host === OFFICIAL_T3_CLERK_FRONTEND_API) return true;
   return extraKeys.some((other) => other !== undefined && clerkPublishableKeyHost(other) === host);
+}
+
+/** A self-hosted relay's Clerk key must decode to a Frontend API host, and not to T3's. */
+export function validateSelfHostedClerkKey(
+  key: string,
+  extraT3Keys: ReadonlyArray<string | undefined> = [],
+): { readonly ok: true } | { readonly ok: false; readonly error: string } {
+  if (clerkPublishableKeyHost(key) === undefined) {
+    return { ok: false, error: "is not a Clerk publishable key." };
+  }
+  if (isT3ClerkPublishableKey(key, extraT3Keys)) {
+    return { ok: false, error: "is T3's Clerk instance. Use our relay's Clerk application." };
+  }
+  return { ok: true };
 }
 
 /** A self-hosted relay must be an https origin the clients accept, and not T3's relay. */

@@ -1363,12 +1363,24 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.equal(problems.length, 1, relay);
         assert.include(problems[0], "needs T3CODE_RELAY_URL to be a self-hosted relay");
       }
-      const t3Clerk = keepCloudConfigProblems({
-        ...ours,
-        T3CODE_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsudDMuY29kZXMk",
-      });
-      assert.equal(t3Clerk.length, 1);
-      assert.include(t3Clerk[0], "T3's Clerk key");
+      for (const frontendApi of [
+        "clerk.t3.codes",
+        "clerk.t3.codes:443",
+        "CLERK.T3.CODES",
+        "clerk.t3.codes.",
+      ]) {
+        const t3Clerk = keepCloudConfigProblems({
+          ...ours,
+          T3CODE_CLERK_PUBLISHABLE_KEY: `pk_live_${btoa(`${frontendApi}$`)}`,
+        });
+        assert.equal(t3Clerk.length, 1, frontendApi);
+        assert.include(t3Clerk[0], "is T3's Clerk instance", frontendApi);
+      }
+      for (const key of ["", "pk_live_notbase64!", `pk_live_${btoa("clerk.example.dev/x$")}`]) {
+        const invalid = keepCloudConfigProblems({ ...ours, T3CODE_CLERK_PUBLISHABLE_KEY: key });
+        assert.equal(invalid.length, 1, key);
+        assert.include(invalid[0], "is not a Clerk publishable key", key);
+      }
     }),
   );
 });

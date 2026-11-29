@@ -131,7 +131,12 @@ describe("resolveRelayBuildConfig", () => {
   });
 
   it("rejects T3's Clerk instance and OAuth client in HUB_*, however the key is spelled", () => {
-    for (const key of [T3_KEY, clerkKey("CLERK.T3.CODES"), clerkKey("clerk.t3.codes.")]) {
+    for (const key of [
+      T3_KEY,
+      clerkKey("CLERK.T3.CODES"),
+      clerkKey("clerk.t3.codes."),
+      clerkKey("clerk.t3.codes:443"),
+    ]) {
       expect(
         personalDesktop({ ...HUB, HUB_CLERK_PUBLISHABLE_KEY: key }).errors.join("\n"),
       ).toContain("is T3's Clerk instance");
@@ -147,6 +152,39 @@ describe("resolveRelayBuildConfig", () => {
         HUB_CLERK_CLI_OAUTH_CLIENT_ID: envExample.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID!,
       }).errors.join("\n"),
     ).toContain("is T3's OAuth client");
+  });
+
+  it("exports .env.example's relay as a canonical origin, or fails", () => {
+    for (const config of [
+      publicDesktop(T3_CLERK_VAR, {
+        ...envExample,
+        T3CODE_RELAY_URL: "https://Relay.T3.codes:443/",
+      }),
+      resolveRelayBuildConfig({
+        flavor: "personal",
+        target: "desktop",
+        vars: {},
+        envExample: { ...envExample, T3CODE_RELAY_URL: "https://relay.t3.codes/" },
+      }),
+    ]) {
+      expect(config.errors).toEqual([]);
+      expect(config.env.T3CODE_RELAY_URL).toBe("https://relay.t3.codes");
+    }
+    for (const relay of ["https://relay.t3.codes/path", "http://relay.t3.codes"]) {
+      const example = { ...envExample, T3CODE_RELAY_URL: relay };
+      for (const config of [
+        publicDesktop(T3_CLERK_VAR, example),
+        resolveRelayBuildConfig({
+          flavor: "personal",
+          target: "desktop",
+          vars: {},
+          envExample: example,
+        }),
+      ]) {
+        expect(config.errors.join("\n"), relay).toContain("is not an https origin");
+        expect(config.env).toEqual({});
+      }
+    }
   });
 
   it("rejects our Clerk key on the T3 Connect path", () => {

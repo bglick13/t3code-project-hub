@@ -32,13 +32,13 @@ import {
   evaluateRemoteSafety,
   formatPlannedCommand,
   inspectGitRemotes,
-  isT3ClerkPublishableKey,
   resolveRepoRoot,
   runCommandCapture,
   runGitCapture,
   SENSITIVE_CHECK_ENV_VARS,
   shellQuote,
   type PlannedCommand,
+  validateSelfHostedClerkKey,
   validateSelfHostedRelayUrl,
 } from "./fork-safety.ts";
 import {
@@ -1378,11 +1378,9 @@ export function keepCloudConfigProblems(
       `--keep-cloud-config needs T3CODE_RELAY_URL to be a self-hosted relay: ${relay.error} Ping's relay only signs APNs push for Ping's Apple Team ID (${DEFAULT_APPLE_TEAM_ID}). Omit --keep-cloud-config for Tailscale direct pairing.`,
     );
   }
-  const clerkKey = env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim();
-  if (clerkKey && isT3ClerkPublishableKey(clerkKey)) {
-    problems.push(
-      "--keep-cloud-config cannot use T3's Clerk key (T3CODE_CLERK_PUBLISHABLE_KEY) with a self-hosted relay. Use your relay's Clerk application.",
-    );
+  const clerk = validateSelfHostedClerkKey(env.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "");
+  if (!clerk.ok) {
+    problems.push(`--keep-cloud-config: T3CODE_CLERK_PUBLISHABLE_KEY ${clerk.error}`);
   }
   return problems;
 }
