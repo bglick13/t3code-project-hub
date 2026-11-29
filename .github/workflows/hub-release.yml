@@ -75,6 +75,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
       ios_build: ${{ steps.plan.outputs.ios_build }}
+      update_feed: ${{ steps.plan.outputs.update_feed }}
       desktop: ${{ steps.plan.outputs.desktop }}
       ios: ${{ steps.plan.outputs.ios }}
       linux: ${{ steps.plan.outputs.linux }}
@@ -100,7 +101,7 @@ jobs:
           DISPATCH_CHANNEL: ${{ inputs.channel }}
           DISPATCH_PUBLISH: ${{ inputs.publish }}
           DISPATCH_TARGETS: ${{ inputs.targets }}
-          # Space-separated GitHub Actions check names that must be green on trunk
+          # GitHub Actions check names, one per line, that must be green on trunk
           # HEAD before a scheduled nightly builds. Unset means no scheduled nightly.
           NIGHTLY_REQUIRED_CHECKS: ${{ vars.NIGHTLY_REQUIRED_CHECKS }}
         run: |
@@ -172,8 +173,25 @@ jobs:
             version="${base}-nightly.$(date -u -d "$created" +%Y%m%d).${GITHUB_RUN_NUMBER}"
           fi
           tag="v$version"
-          # CFBundleVersion only has to increase; a rerun reuses it and checks App Store Connect.
-          ios_build="$(date -u -d "$created" +%Y%m%d%H%M)"
+          # CFBundleVersion: YYMMDDHHMM then the 5-digit run number. Run numbers are shared by
+          # both channels and grow with creation time, so builds are unique and ordered, and
+          # 15 digits outrank the earlier 12-digit YYYYMMDDHHMM builds. A rerun reuses it.
+          if (( GITHUB_RUN_NUMBER > 99999 )); then
+            echo "::error::Run number $GITHUB_RUN_NUMBER no longer fits the iOS build number's 5 digits."
+            exit 1
+          fi
+          ios_build="$(date -u -d "$created" +%y%m%d%H%M)$(printf '%05d' "$GITHUB_RUN_NUMBER")"
+
+          # electron-updater reads GitHub releases unauthenticated, so a private repo's feed
+          # 404s on every check. Personal builds ship with updates off until the repo is public.
+          case "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private')" in
+            false) update_feed=true ;;
+            true) update_feed=false ;;
+            *)
+              echo "::error::Could not tell whether $GITHUB_REPOSITORY is private."
+              exit 1
+              ;;
+          esac
 
           if [[ "$publish" == "true" ]]; then
             if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.html_url' 2>/dev/null; then
@@ -197,7 +215,11 @@ jobs:
               echo "::notice::Skipping the nightly: set vars.NIGHTLY_REQUIRED_CHECKS to the checks that define green."
               run=false
             else
-              for check in $NIGHTLY_REQUIRED_CHECKS; do
+              while IFS= read -r check; do
+                check="${check%$'\r'}"
+                check="$(sed -E 's/^[[:space:]]+|[[:space:]]+$//g' <<< "$check")"
+                [[ -n "$check" ]] || continue
+                checked=$(( ${checked:-0} + 1 ))
                 # 15368 is the GitHub Actions app, so another app cannot satisfy a check by name.
                 conclusion="$(gh api -X GET "repos/$GITHUB_REPOSITORY/commits/$sha/check-runs" \
                   -f check_name="$check" -f app_id=15368 -f filter=latest -f per_page=100 \
@@ -206,7 +228,11 @@ jobs:
                   echo "::notice::Skipping the nightly: required check \"$check\" is $conclusion on $sha."
                   run=false
                 fi
-              done
+              done <<< "$NIGHTLY_REQUIRED_CHECKS"
+              if [[ "${checked:-0}" -eq 0 ]]; then
+                echo "::notice::Skipping the nightly: vars.NIGHTLY_REQUIRED_CHECKS names no check."
+                run=false
+              fi
             fi
           fi
 
@@ -219,6 +245,7 @@ jobs:
             echo "tag=$tag"
             echo "publish=$publish"
             echo "ios_build=$ios_build"
+            echo "update_feed=$update_feed"
             echo "desktop=$(want desktop)"
             echo "ios=$(want ios)"
             echo "linux=$(want linux)"
@@ -227,6 +254,7 @@ jobs:
             echo "### $channel $version"
             echo "- commit: \`$sha\`"
             echo "- publish: \`$publish\`, targets: \`$targets\`, run: \`$run\`"
+            echo "- personal desktop auto-update: \`$update_feed\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
   # The server bundle, web client and Electron main, built once per flavor from
@@ -358,12 +386,15 @@ jobs:
             grep -E '^T3CODE_CLERK_PUBLISHABLE_KEY=' .env.example >> "$GITHUB_ENV"
           fi
 
-      # Personal builds follow this repository's releases; public builds stay
-      # feedless until #43 decides their distribution.
+      # Personal builds follow this repository's releases once the repo is public
+      # (plan's update_feed); until then they ship with updates off, like public
+      # builds, which stay feedless until #43 decides their distribution.
       - name: Load brand overlay env
+        env:
+          UPDATE_FEED: ${{ needs.plan.outputs.update_feed }}
         run: |
           eval "$(node scripts/projectHub/brand-overlay.ts env --flavor "${{ matrix.flavor }}")"
-          if [[ "${{ matrix.flavor }}" == "personal" ]]; then
+          if [[ "${{ matrix.flavor }}" == "personal" && "$UPDATE_FEED" == "true" ]]; then
             export T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=0
             export T3CODE_DESKTOP_UPDATE_REPOSITORY="$GITHUB_REPOSITORY"
           fi
@@ -474,6 +505,8 @@ jobs:
           if-no-files-found: ignore
 
       - name: Collect release assets
+        env:
+          UPDATE_FEED: ${{ needs.plan.outputs.update_feed }}
         run: |
           set -euo pipefail
           shopt -s nullglob extglob
@@ -483,7 +516,14 @@ jobs:
             cp "$file" release-publish/
           done
           ls -la release-publish
-          if [[ "${{ matrix.flavor }}" == "personal" ]]; then
+          if [[ "${{ matrix.flavor }}" != "personal" || "$UPDATE_FEED" != "true" ]]; then
+            # No updater reads this build, so no feed may ship with it.
+            feeds=(release-publish/*.yml)
+            if (( ${#feeds[@]} > 0 )); then
+              echo "::error::Auto-update is off for this build, but it produced ${feeds[*]}."
+              exit 1
+            fi
+          else
             feed=latest-mac.yml
             if [[ "${{ needs.plan.outputs.channel }}" == "nightly" ]]; then feed=nightly-mac.yml; fi
             if [[ ! -f "release-publish/$feed" ]]; then
@@ -618,8 +658,9 @@ jobs:
           build_number="$BUILD_NUMBER"
           echo "- iOS $marketing_version ($build_number)" >> "$GITHUB_STEP_SUMMARY"
           # An earlier attempt of this run may already have uploaded this build number.
+          # Only a VALID build counts as done; anything else could be in flight or broken.
           if [[ "$PUBLISH" == "true" && "$GITHUB_RUN_ATTEMPT" != "1" ]]; then
-            uploaded="$(node - "$key_path" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER" "$IOS_BUNDLE_ID" "$marketing_version" "$build_number" <<'JS'
+            state="$(node - "$key_path" "$APPLE_API_KEY_ID" "$APPLE_API_ISSUER" "$IOS_BUNDLE_ID" "$marketing_version" "$build_number" <<'JS'
           const crypto = require("node:crypto");
           const fs = require("node:fs");
           const [keyPath, keyId, issuer, bundleId, version, build] = process.argv.slice(2);
@@ -637,15 +678,25 @@ jobs:
             const [app] = await get(`/v1/apps?filter[bundleId]=${encodeURIComponent(bundleId)}&limit=1`);
             if (!app) throw new Error(`No App Store Connect app has bundle ID ${bundleId}`);
             const builds = await get(`/v1/builds?filter[app]=${app.id}&filter[preReleaseVersion.version]=${version}&filter[version]=${build}&limit=1`);
-            console.log(builds.length > 0 ? "true" : "false");
+            console.log(builds[0]?.attributes?.processingState ?? "MISSING");
           })().catch((error) => { console.error(error.message); process.exit(1); });
           JS
             )"
-            if [[ "$uploaded" == "true" ]]; then
-              echo "::notice::TestFlight already has $marketing_version ($build_number) from an earlier attempt; not uploading it again."
-              echo "- iOS upload: already done by an earlier attempt" >> "$GITHUB_STEP_SUMMARY"
-              exit 0
-            fi
+            case "$state" in
+              VALID)
+                echo "::notice::TestFlight already has a valid $marketing_version ($build_number) from an earlier attempt; not uploading it again."
+                echo "- iOS upload: valid build from an earlier attempt" >> "$GITHUB_STEP_SUMMARY"
+                exit 0
+                ;;
+              PROCESSING | MISSING)
+                echo "::error::App Store Connect shows $marketing_version ($build_number) as ${state/#MISSING/not listed yet}. An earlier attempt may still be uploading or processing it, so this attempt will not upload it again. Retry later. If no earlier attempt reached the upload, start a new run, which gets a new build number."
+                exit 1
+                ;;
+              *)
+                echo "::error::App Store Connect marked $marketing_version ($build_number) $state. Start a new run, which gets a new build number."
+                exit 1
+                ;;
+            esac
           fi
           args=(
             --mode xcodebuild
@@ -874,7 +925,7 @@ jobs:
               echo
               echo "Nightly prerelease."
               if [[ "$PUBLISH" == "true" && "$IOS_RESULT" == "success" ]]; then
-                echo "The TestFlight build from this run is in the Project Hub app's TestFlight feed."
+                echo "The TestFlight build from this run was accepted by App Store Connect."
               fi
             fi
           } > release-bundle/notes.md
@@ -928,29 +979,69 @@ jobs:
           path: release-bundle
 
       # Created as a draft so no updater sees the release until every asset is attached.
-      - name: Upload to a draft release
+      # Binaries from REF never go out under a tag or a draft target naming another
+      # commit: both are checked before uploading and again before publishing.
+      - name: Upload and publish
         run: |
           set -euo pipefail
-          shopt -s nullglob
+          shopt -s nullglob inherit_errexit
           assets=(release-bundle/assets/*)
-          state="$(gh release view "$TAG" --json isDraft --jq 'if .isDraft then "draft" else "published" end' 2>/dev/null || echo none)"
+
+          # Every release with this tag, drafts included, in one JSON array.
+          releases() { gh api --paginate "repos/$GH_REPO/releases?per_page=100" | jq -s 'add // []'; }
+          # "<type> <sha>" for refs/tags/$TAG with annotated tags peeled, or nothing if no tag.
+          tag_object() {
+            local object
+            object="$(gh api "repos/$GH_REPO/git/matching-refs/tags/$TAG" \
+              | jq -r --arg ref "refs/tags/$TAG" '.[] | select(.ref == $ref) | "\(.object.type) \(.object.sha)"')"
+            for _ in 1 2 3 4 5; do
+              [[ "$object" == "tag "* ]] || break
+              object="$(gh api "repos/$GH_REPO/git/tags/${object#tag }" | jq -r '"\(.object.type) \(.object.sha)"')"
+            done
+            echo "$object"
+          }
+          check_target() {
+            local object draft_target
+            object="$(tag_object)"
+            if [[ -n "$object" && "$object" != "commit $REF" ]]; then
+              echo "::error::Tag $TAG resolves to $object, not commit $REF, which this run built."
+              exit 1
+            fi
+            if [[ -z "$object" && "$state" == "draft" ]]; then
+              # With no tag yet, publishing tags the draft's target, which must be REF itself.
+              draft_target="$(jq -r --arg tag "$TAG" '.[] | select(.tag_name == $tag) | .target_commitish' <<< "$all")"
+              if [[ "$draft_target" != "$REF" ]]; then
+                echo "::error::The $TAG draft targets $draft_target, not $REF, which this run built."
+                exit 1
+              fi
+            fi
+          }
+
+          all="$(releases)"
+          state="$(jq -r --arg tag "$TAG" '[.[] | select(.tag_name == $tag)]
+            | if length == 0 then "none" elif length > 1 then "ambiguous"
+              elif .[0].draft then "draft" else "published" end' <<< "$all")"
           case "$state" in
             published)
               echo "::notice::$TAG is already published; leaving it untouched."
-              echo "SKIP_PUBLISH=true" >> "$GITHUB_ENV"
               exit 0
               ;;
-            draft)
-              echo "Resuming the draft for $TAG."
-              gh release upload "$TAG" "${assets[@]}" --clobber
-              gh release edit "$TAG" --notes-file release-bundle/notes.md
-              ;;
-            none)
-              flags=(--draft --title "B3 Project Hub $TAG" --notes-file release-bundle/notes.md --generate-notes)
-              if [[ "$CHANNEL" == "stable" ]]; then flags+=(--verify-tag); else flags+=(--target "$REF" --prerelease); fi
-              gh release create "$TAG" "${flags[@]}" "${assets[@]}"
+            ambiguous)
+              echo "::error::More than one release uses $TAG; delete the extra drafts and retry."
+              exit 1
               ;;
           esac
+          check_target
+          if [[ "$state" == "draft" ]]; then
+            echo "Resuming the draft for $TAG."
+            gh release upload "$TAG" "${assets[@]}" --clobber
+            gh release edit "$TAG" --notes-file release-bundle/notes.md
+          else
+            flags=(--draft --title "B3 Project Hub $TAG" --notes-file release-bundle/notes.md --generate-notes)
+            if [[ "$CHANNEL" == "stable" ]]; then flags+=(--verify-tag); else flags+=(--target "$REF" --prerelease); fi
+            gh release create "$TAG" "${flags[@]}" "${assets[@]}"
+            state=draft
+          fi
           expected="$(for asset in "${assets[@]}"; do basename "$asset"; done | sort)"
           actual="$(gh release view "$TAG" --json assets --jq '.assets[].name' | sort)"
           if [[ "$expected" != "$actual" ]]; then
@@ -959,11 +1050,27 @@ jobs:
             exit 1
           fi
 
-      - name: Make the release visible
-        if: env.SKIP_PUBLISH != 'true'
-        run: |
-          if [[ "$CHANNEL" == "stable" ]]; then
-            gh release edit "$TAG" --draft=false --latest
-          else
+          all="$(releases)"
+          check_target
+          if [[ "$CHANNEL" != "stable" ]]; then
             gh release edit "$TAG" --draft=false --prerelease --latest=false
+            exit 0
           fi
+          # A retried older stable must not take the latest marker from a newer one, so it
+          # publishes unmarked; failing instead would strand a release TestFlight already has.
+          newest="$(jq -r --arg tag "$TAG" '
+            def key: capture("^v(?<a>[0-9]+)\\.(?<b>[0-9]+)\\.(?<c>[0-9]+)-hub\\.(?<n>[0-9]+)$") | [.a, .b, .c, .n | tonumber];
+            ([.[] | select((.draft | not) and (.prerelease | not) and .tag_name != $tag) | .tag_name | key] | max) as $top
+            | ($tag | key) as $mine
+            | if $top == null or $mine > $top then "true" else "false" end' <<< "$all")"
+          case "$newest" in
+            true) gh release edit "$TAG" --draft=false --latest ;;
+            false)
+              echo "::notice::A newer stable than $TAG is published, so $TAG is published without the latest marker."
+              gh release edit "$TAG" --draft=false --latest=false
+              ;;
+            *)
+              echo "::error::Could not compare $TAG with the published stable releases."
+              exit 1
+              ;;
+          esac
