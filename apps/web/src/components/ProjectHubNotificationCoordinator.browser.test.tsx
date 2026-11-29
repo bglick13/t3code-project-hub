@@ -522,6 +522,69 @@ it("presents attention alerts as desktop notifications and warning toasts", () =
   });
 });
 
+it("closes an alert once another device reads or answers its message, leaving other unread alerts open", () => {
+  using stack = new DisposableStack();
+  TestNotification.sent = [];
+  state.mode = "notifications";
+  state.inApp = true;
+  state.navigate.mockReset();
+  state.toast.mockReset();
+  state.toast.mockReturnValue("toast-answered");
+  state.closeToast.mockReset();
+  state.badgeClearListeners.clear();
+
+  const hasFocus = vi.spyOn(document, "hasFocus").mockReturnValue(false);
+  stack.defer(() => hasFocus.mockRestore());
+  stack.use(stubGlobal("Notification", TestNotification));
+
+  const registry = AtomRegistry.make();
+  const envId = EnvironmentId.make("environment:local:mac");
+  const projectId = ProjectId.make("proj-hub");
+  registry.set(environmentIdsAtom, [envId]);
+  registry.set(connectedEnvironmentIdsAtom, [envId]);
+  registry.set(
+    summariesAtom(envId),
+    AsyncResult.success({ summaries: [makeSummary(projectId, [])] }),
+  );
+
+  const { router } = createTestRouter();
+  stack.defer(startProjectHubNotifications(registry, router));
+
+  const question = (id: string, minute: number) => ({
+    id,
+    seq: minute,
+    title: `Question ${id}`,
+    body: "Pick one",
+    createdAt: `2026-11-28T13:0${minute}:00.000Z`,
+    deliveredAt: `2026-11-28T13:0${minute}:00.000Z`,
+  });
+  const publish = (alerts: ProjectHubSummary["unreadUrgentOutbox"]) =>
+    registry.set(
+      summariesAtom(envId),
+      AsyncResult.success({
+        summaries: [{ ...makeSummary(projectId, []), unreadAttentionOutbox: alerts }],
+      }),
+    );
+
+  publish([question("q1", 1), question("q2", 2)]);
+  expect(TestNotification.sent).toHaveLength(2);
+  const [first, second] = TestNotification.sent;
+
+  // q1 is answered on the phone, so the next summary drops it.
+  publish([question("q2", 2)]);
+  expect(first!.close).toHaveBeenCalledTimes(1);
+  expect(second!.close).not.toHaveBeenCalled();
+
+  hasFocus.mockReturnValue(true);
+  publish([question("q2", 2), question("q3", 3)]);
+  expect(state.toast).toHaveBeenCalledTimes(1);
+
+  // q3 is marked read elsewhere while its toast is still up.
+  publish([question("q2", 2)]);
+  expect(state.closeToast).toHaveBeenCalledWith("toast-answered");
+  expect(second!.close).not.toHaveBeenCalled();
+});
+
 it("closes active notifications and toasts when a saved environment transitions to disconnected while keeping its catalog ID", () => {
   using stack = new DisposableStack();
   TestNotification.sent = [];

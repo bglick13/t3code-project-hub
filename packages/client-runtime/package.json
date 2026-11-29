@@ -103,6 +103,10 @@
       "types": "./src/projectHubCatchUp.ts",
       "default": "./src/projectHubCatchUp.ts"
     },
+    "./project-hub-alerts": {
+      "types": "./src/projectHubAlerts.ts",
+      "default": "./src/projectHubAlerts.ts"
+    },
     "./project-hub-outbox-questions": {
       "types": "./src/projectHubOutboxQuestions.ts",
       "default": "./src/projectHubOutboxQuestions.ts"

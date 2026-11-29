@@ -1,3 +1,8 @@
+import {
+  createProjectHubAlertTracker,
+  projectHubAlertKey,
+  type ProjectHubAlertEntry,
+} from "@t3tools/client-runtime/project-hub-alerts";
 import type {
   EnvironmentId,
   ProjectHubSummary,
@@ -30,12 +35,6 @@ export interface MobileProjectHubUrgentDelivery {
 export interface MobileProjectHubGateObservation {
   readonly toNotify: ReadonlyArray<MobileProjectHubUrgentDelivery>;
   readonly toDismissIdentifiers: ReadonlyArray<string>;
-}
-
-export interface MobileProjectHubWatermark {
-  readonly deliveredAtMs: number;
-  readonly seq: number | null;
-  readonly id: string;
 }
 
 export interface ExpoNotificationsModuleLike {
@@ -147,58 +146,8 @@ export interface ProjectHubNotificationCoordinatorSource {
   readonly resolveMessage?: MessageResolver;
 }
 
-interface EnvironmentAlertTrackingState {
-  watermark: MobileProjectHubWatermark | null;
-  activeIdentifiersByAlertKey: Map<string, string>;
-}
-
-function summaryAlerts(summary: ProjectHubSummary): ReadonlyArray<MobileProjectHubOutboxAlert> {
-  return [
-    ...(summary.unreadUrgentOutbox as ReadonlyArray<MobileProjectHubOutboxAlert>),
-    ...(summary.unreadAttentionOutbox ?? []).map((alert) => ({
-      ...alert,
-      level: "attention" as const,
-    })),
-  ];
-}
-
 function isNotifiableLevel(level: ProjectOutboxLevel | undefined): boolean {
   return level === undefined || level === "urgent" || level === "attention";
-}
-
-function parseAlertTimestampMs(alert: ProjectOutboxUrgentAlert): number {
-  if (alert.deliveredAt !== null) {
-    const deliveredMs = Date.parse(alert.deliveredAt);
-    if (Number.isFinite(deliveredMs)) return deliveredMs;
-  }
-  const createdMs = Date.parse(alert.createdAt);
-  return Number.isFinite(createdMs) ? createdMs : 0;
-}
-
-function alertWatermark(alert: ProjectOutboxUrgentAlert): MobileProjectHubWatermark {
-  return {
-    deliveredAtMs: parseAlertTimestampMs(alert),
-    seq: typeof alert.seq === "number" && Number.isFinite(alert.seq) ? alert.seq : null,
-    id: alert.id,
-  };
-}
-
-function compareWatermarks(a: MobileProjectHubWatermark, b: MobileProjectHubWatermark): number {
-  if (a.deliveredAtMs !== b.deliveredAtMs) {
-    return a.deliveredAtMs - b.deliveredAtMs;
-  }
-  if (a.seq !== null && b.seq !== null && a.seq !== b.seq) {
-    return a.seq - b.seq;
-  }
-  return a.id < b.id ? -1 : a.id > b.id ? 1 : 0;
-}
-
-function projectHubAlertKey(
-  environmentId: EnvironmentId,
-  projectId: ProjectId,
-  alertId: string,
-): string {
-  return `${environmentId}:${projectId}:${alertId}`;
 }
 
 export function projectHubNotificationIdentifier(
@@ -270,97 +219,43 @@ export function resolveSupportedConnectedProjectHubEnvironments(
   );
 }
 
-/**
- * Mirrors web's `ProjectHubNotificationCoordinator` monotonic watermark gate with per-alert ID
- * deduplication plus active-notification tracking so acknowledged or disconnected alerts dismiss.
- */
+/** Adapts the shared alert tracker to Expo notification identifiers. */
 export function createMobileProjectHubNotificationGate() {
-  const stateByEnvironment = new Map<EnvironmentId, EnvironmentAlertTrackingState>();
-  const deliveredAlertKeys = new Set<string>();
+  const tracker = createProjectHubAlertTracker();
+  const identifierOf = (entry: ProjectHubAlertEntry): string =>
+    projectHubNotificationIdentifier(entry.environmentId, entry.projectId, entry.alert.id);
 
   return {
     observe(
       environmentId: EnvironmentId,
       summaries: ReadonlyArray<ProjectHubSummary>,
     ): MobileProjectHubGateObservation {
-      const existing = stateByEnvironment.get(environmentId);
-      const isInitial = existing === undefined;
-      const prevWatermark = existing?.watermark ?? null;
-      const prevActive = existing?.activeIdentifiersByAlertKey ?? new Map<string, string>();
-
-      let nextWatermark = prevWatermark;
-      const nextActive = new Map<string, string>();
+      const { fresh, retired } = tracker.observe(environmentId, summaries);
       const toNotify: Array<MobileProjectHubUrgentDelivery> = [];
-
-      for (const summary of summaries) {
-        if (!summary.enabled) continue;
-        for (const alert of summaryAlerts(summary)) {
-          if (!isNotifiableLevel(alert.level)) continue;
-          const alertKey = projectHubAlertKey(environmentId, summary.projectId, alert.id);
-          const identifier = projectHubNotificationIdentifier(
-            environmentId,
-            summary.projectId,
-            alert.id,
-          );
-          const cursor = alertWatermark(alert);
-          nextActive.set(alertKey, identifier);
-
-          if (!isInitial && !deliveredAlertKeys.has(alertKey)) {
-            const isNew = prevWatermark === null || compareWatermarks(cursor, prevWatermark) > 0;
-            if (isNew) {
-              deliveredAlertKeys.add(alertKey);
-              toNotify.push({
-                identifier,
-                environmentId,
-                projectId: summary.projectId,
-                alert,
-              });
-            }
-          }
-
-          if (nextWatermark === null || compareWatermarks(cursor, nextWatermark) > 0) {
-            nextWatermark = cursor;
-          }
-        }
+      for (const entry of fresh) {
+        const alert: MobileProjectHubOutboxAlert =
+          entry.level === "attention" ? { ...entry.alert, level: "attention" } : entry.alert;
+        if (!isNotifiableLevel(alert.level)) continue;
+        toNotify.push({
+          identifier: identifierOf(entry),
+          environmentId,
+          projectId: entry.projectId,
+          alert,
+        });
       }
-
-      const toDismissIdentifiers: Array<string> = [];
-      for (const [alertKey, identifier] of prevActive) {
-        if (!nextActive.has(alertKey)) {
-          toDismissIdentifiers.push(identifier);
-        }
-      }
-
-      stateByEnvironment.set(environmentId, {
-        watermark: nextWatermark,
-        activeIdentifiersByAlertKey: nextActive,
-      });
-
-      return { toNotify, toDismissIdentifiers };
+      return { toNotify, toDismissIdentifiers: retired.map(identifierOf) };
     },
 
     isAlertActive(environmentId: EnvironmentId, alertKey: string): boolean {
-      return (
-        stateByEnvironment.get(environmentId)?.activeIdentifiersByAlertKey.has(alertKey) ?? false
-      );
+      return tracker.isActive(environmentId, alertKey);
     },
 
     disconnectEnvironment(environmentId: EnvironmentId): ReadonlyArray<string> {
-      const existing = stateByEnvironment.get(environmentId);
-      if (!existing) return [];
-      const identifiers = [...existing.activeIdentifiersByAlertKey.values()];
-      stateByEnvironment.delete(environmentId);
-      return identifiers;
+      return tracker.disconnect(environmentId).map(identifierOf);
     },
 
     clear(): ReadonlyArray<string> {
-      const identifiers: Array<string> = [];
-      for (const entry of stateByEnvironment.values()) {
-        identifiers.push(...entry.activeIdentifiersByAlertKey.values());
-      }
-      stateByEnvironment.clear();
-      deliveredAlertKeys.clear();
-      return identifiers;
+      return tracker.clear().map(identifierOf);
     },
   };
 }
@@ -407,11 +302,7 @@ export function startProjectHubNotificationCoordinator(
     delivery: MobileProjectHubUrgentDelivery,
     subscriptionGeneration: number,
   ): Promise<void> => {
-    const alertKey = projectHubAlertKey(
-      delivery.environmentId,
-      delivery.projectId,
-      delivery.alert.id,
-    );
+    const alertKey = projectHubAlertKey(delivery.projectId, delivery.alert.id);
     if (!isDeliveryStillValid(delivery.environmentId, subscriptionGeneration, alertKey)) return;
 
     let permitted = false;

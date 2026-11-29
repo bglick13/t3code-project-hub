@@ -102,7 +102,17 @@ export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
   dedupeWindowMinutes: DEFAULT_DEDUPE_WINDOW_MINUTES,
 };
 
+const MAX_ALERT_TITLE_PREVIEW_CHARS = 160;
 const MAX_URGENT_BODY_PREVIEW_CHARS = 500;
+// Hub summaries are resent on every Hub change, so attention previews stay a fixed size per Hub.
+// Clients get the exact count beside them and treat older unread rows as hidden, not read.
+const MAX_ATTENTION_ALERT_PREVIEWS = 10;
+
+// Counts code points like SQLite's substr, so a cut never leaves half a surrogate pair.
+const clipPreview = (text: string, maxChars: number): string => {
+  const chars = Array.from(text);
+  return chars.length > maxChars ? `${chars.slice(0, maxChars).join("")}…` : text;
+};
 
 const VALID_ATTENTION_MODES: ReadonlySet<string> = new Set<ProjectHubAttentionMode>([
   "quiet",
@@ -1727,10 +1737,26 @@ const make = Effect.gen(function* () {
       )
     ) {
       const alertRows = yield* sql<HubAlertOutboxRow>`
-        SELECT rowid AS seq, id, project_id, level, title, body, created_at, delivered_at
-        FROM hub_outbox_messages
-        WHERE status = 'delivered' AND level IN ('attention', 'urgent')
-        ORDER BY COALESCE(delivered_at, created_at) ASC, rowid ASC
+        SELECT seq, id, project_id, level, title, body, created_at, delivered_at
+        FROM (
+          SELECT
+            rowid AS seq,
+            id,
+            project_id,
+            level,
+            substr(title, 1, ${MAX_ALERT_TITLE_PREVIEW_CHARS + 1}) AS title,
+            substr(body, 1, ${MAX_URGENT_BODY_PREVIEW_CHARS + 1}) AS body,
+            created_at,
+            delivered_at,
+            ROW_NUMBER() OVER (
+              PARTITION BY project_id, level
+              ORDER BY COALESCE(delivered_at, created_at) DESC, rowid DESC
+            ) AS newest_rank
+          FROM hub_outbox_messages
+          WHERE status = 'delivered' AND level IN ('attention', 'urgent')
+        )
+        WHERE level = 'urgent' OR newest_rank <= ${MAX_ATTENTION_ALERT_PREVIEWS}
+        ORDER BY COALESCE(delivered_at, created_at) ASC, seq ASC
       `.pipe(
         Effect.mapError(
           (cause) =>
@@ -1743,11 +1769,8 @@ const make = Effect.gen(function* () {
         list.push({
           id: alertRow.id,
           seq: Number(alertRow.seq),
-          title: alertRow.title,
-          body:
-            alertRow.body.length > MAX_URGENT_BODY_PREVIEW_CHARS
-              ? `${alertRow.body.slice(0, MAX_URGENT_BODY_PREVIEW_CHARS)}…`
-              : alertRow.body,
+          title: clipPreview(alertRow.title, MAX_ALERT_TITLE_PREVIEW_CHARS),
+          body: clipPreview(alertRow.body, MAX_URGENT_BODY_PREVIEW_CHARS),
           createdAt: alertRow.created_at,
           deliveredAt: alertRow.delivered_at,
         });
@@ -1763,6 +1786,7 @@ const make = Effect.gen(function* () {
       unreadOutboxCount: Number(row.unread_outbox_count),
       urgentUnreadCount: Number(row.urgent_unread_count),
       unreadUrgentOutbox: urgentByProject.get(row.project_id) ?? [],
+      attentionUnreadCount: Number(row.attention_unread_count),
       unreadAttentionOutbox: attentionByProject.get(row.project_id) ?? [],
       readyTaskCount: Number(row.ready_task_count),
       claimedTaskCount: Number(row.claimed_task_count),

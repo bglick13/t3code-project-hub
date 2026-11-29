@@ -26,8 +26,9 @@ import { toastManager } from "./ui/toast";
 
 /**
  * Watches Project Hub summaries across connected environments and surfaces newly delivered
- * `urgent` outbox messages via in-app toasts, notification sound, and native desktop/web
- * Notifications (deduped per message ID across reconnects).
+ * `urgent` and `attention` outbox messages via in-app toasts, notification sound, and native
+ * desktop/web Notifications (deduped per message ID across reconnects). An alert closes once its
+ * message is read or answered anywhere.
  */
 export function startProjectHubNotifications(
   registry: AtomRegistry.AtomRegistry,
@@ -49,19 +50,12 @@ export function startProjectHubNotifications(
     {
       readonly environmentId: EnvironmentId;
       readonly projectId: ProjectId;
-      readonly toastIds: Array<ToastId>;
+      readonly toastId: ToastId;
     }
   >();
 
-  const hubKey = (environmentId: EnvironmentId, projectId: ProjectId): string =>
-    JSON.stringify([environmentId, projectId]);
-
-  const forgetToast = (key: string, toastId: ToastId) => {
-    const entry = openToasts.get(key);
-    if (!entry) return;
-    const remaining = entry.toastIds.filter((id) => id !== toastId);
-    if (remaining.length === 0) openToasts.delete(key);
-    else openToasts.set(key, { ...entry, toastIds: remaining });
+  const forgetToast = (tag: string, toastId: ToastId) => {
+    if (openToasts.get(tag)?.toastId === toastId) openToasts.delete(tag);
   };
 
   const closeToasts = (
@@ -70,10 +64,10 @@ export function startProjectHubNotifications(
       readonly projectId: ProjectId;
     }) => boolean,
   ) => {
-    for (const [key, entry] of openToasts) {
+    for (const [tag, entry] of openToasts) {
       if (!shouldClose(entry)) continue;
-      for (const toastId of entry.toastIds) toastManager.close(toastId);
-      openToasts.delete(key);
+      toastManager.close(entry.toastId);
+      openToasts.delete(tag);
     }
   };
 
@@ -129,6 +123,20 @@ export function startProjectHubNotifications(
     closeOpenNotifications(matchesActive);
   };
 
+  const retire = ({ environmentId, alert }: ProjectHubUrgentDelivery) => {
+    const tag = projectHubOutboxNotificationTag(environmentId, alert.id);
+    const toast = openToasts.get(tag);
+    if (toast) {
+      toastManager.close(toast.toastId);
+      openToasts.delete(tag);
+    }
+    const notification = openNotifications.get(tag);
+    if (notification) {
+      notification.notification.close();
+      openNotifications.delete(tag);
+    }
+  };
+
   const present = ({ environmentId, projectId, alert, level }: ProjectHubUrgentDelivery) => {
     const { notificationMode: mode, inAppNotificationsEnabled } = getClientSettings();
     const projectTitle = resolveProjectTitle(environmentId, projectId);
@@ -136,6 +144,7 @@ export function startProjectHubNotifications(
     const isUrgent = level === "urgent";
     const body =
       alert.body || (isUrgent ? m(msg("Urgent project alert")) : m(msg("Needs attention")));
+    const tag = projectHubOutboxNotificationTag(environmentId, alert.id);
     const openHubOutbox = () => {
       requestProjectHubTabFocus(registry, {
         environmentId,
@@ -157,9 +166,8 @@ export function startProjectHubNotifications(
 
     const looking = document.visibilityState === "visible" && document.hasFocus();
     if (inAppNotificationsEnabled && looking && !isViewingProjectHub(environmentId, projectId)) {
-      const toastKey = hubKey(environmentId, projectId);
       const toastId: ToastId = toastManager.add({
-        onRemove: (): void => forgetToast(toastKey, toastId),
+        onRemove: (): void => forgetToast(tag, toastId),
         type: isUrgent ? "error" : "warning",
         title: headline,
         description: body,
@@ -181,12 +189,7 @@ export function startProjectHubNotifications(
           },
         },
       });
-      const existingToastEntry = openToasts.get(toastKey);
-      openToasts.set(toastKey, {
-        environmentId,
-        projectId,
-        toastIds: [...(existingToastEntry?.toastIds ?? []), toastId],
-      });
+      openToasts.set(tag, { environmentId, projectId, toastId });
       return;
     }
 
@@ -199,7 +202,6 @@ export function startProjectHubNotifications(
       return;
     }
 
-    const tag = projectHubOutboxNotificationTag(environmentId, alert.id);
     try {
       openNotifications.get(tag)?.notification.close();
       const notification = new Notification(headline, {
@@ -232,10 +234,9 @@ export function startProjectHubNotifications(
       (result) => {
         const snapshot = AsyncResult.getOrElse(result, () => null);
         if (snapshot === null) return;
-        const newlyDelivered = gate.observe(environmentId, snapshot.summaries);
-        for (const delivery of newlyDelivered) {
-          present(delivery);
-        }
+        const { delivered, retired } = gate.observe(environmentId, snapshot.summaries);
+        for (const delivery of retired) retire(delivery);
+        for (const delivery of delivered) present(delivery);
       },
       { immediate: true },
     );
@@ -258,6 +259,7 @@ export function startProjectHubNotifications(
       if (activeIds.has(environmentId)) continue;
       unsubscribe();
       watched.delete(environmentId);
+      gate.disconnect(environmentId);
     }
     for (const environmentId of connectedIds) {
       if (!watched.has(environmentId)) {

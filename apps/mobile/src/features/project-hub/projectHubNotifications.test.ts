@@ -164,14 +164,63 @@ describe("createMobileProjectHubNotificationGate", () => {
 
     const disconnected = gate.disconnectEnvironment(ENV_A);
     expect(disconnected).toEqual([projectHubNotificationIdentifier(ENV_A, PROJ_1, "a2")]);
+  });
 
+  it("notifies alerts delivered while disconnected, but not ones it already showed", () => {
+    const gate = createMobileProjectHubNotificationGate();
+    const seen = makeAlert("a1", { seq: 1, deliveredAt: "2026-11-28T10:01:00.000Z" });
+    gate.observe(ENV_A, [makeSummary(PROJ_1, [])]);
+    expect(gate.observe(ENV_A, [makeSummary(PROJ_1, [seen])]).toNotify).toHaveLength(1);
+
+    gate.disconnectEnvironment(ENV_A);
     const afterReconnect = gate.observe(ENV_A, [
-      makeSummary(PROJ_1, [
-        makeAlert("a2", { seq: 2, deliveredAt: "2026-11-28T10:02:00.000Z" }),
-        makeAlert("a3", { seq: 3, deliveredAt: "2026-11-28T10:04:00.000Z" }),
-      ]),
+      {
+        ...makeSummary(PROJ_1, [seen]),
+        unreadAttentionOutbox: [
+          makeAlert("q1", { seq: 2, deliveredAt: "2026-11-28T10:04:00.000Z" }),
+        ],
+      },
     ]);
-    expect(afterReconnect.toNotify).toEqual([]);
+    expect(afterReconnect.toNotify.map((entry) => entry.alert.id)).toEqual(["q1"]);
+    expect(afterReconnect.toDismissIdentifiers).toEqual([]);
+  });
+
+  it("notifies a quiet-hours release that shares its delivery time with an urgent alert already seen", () => {
+    const gate = createMobileProjectHubNotificationGate();
+    const releasedAt = "2026-11-28T07:00:00.000Z";
+    const urgent = makeAlert("u2", { seq: 2, deliveredAt: releasedAt });
+    gate.observe(ENV_A, [makeSummary(PROJ_1, [])]);
+    expect(gate.observe(ENV_A, [makeSummary(PROJ_1, [urgent])]).toNotify).toHaveLength(1);
+
+    const released = gate.observe(ENV_A, [
+      {
+        ...makeSummary(PROJ_1, [urgent]),
+        unreadAttentionOutbox: [makeAlert("q1", { seq: 1, deliveredAt: releasedAt })],
+      },
+    ]);
+    expect(released.toNotify.map((entry) => entry.alert.id)).toEqual(["q1"]);
+  });
+
+  it("keeps an unread attention notification that newer alerts push past the preview cap", () => {
+    const gate = createMobileProjectHubNotificationGate();
+    const question = (n: number) =>
+      makeAlert(`q${n}`, {
+        seq: n,
+        deliveredAt: `2026-11-28T10:${String(n).padStart(2, "0")}:00.000Z`,
+      });
+    const attention = (alerts: ReadonlyArray<MobileProjectHubOutboxAlert>, count: number) => ({
+      ...makeSummary(PROJ_1, []),
+      attentionUnreadCount: count,
+      unreadAttentionOutbox: alerts,
+    });
+    gate.observe(ENV_A, [attention([], 0)]);
+    gate.observe(ENV_A, [attention([question(1)], 1)]);
+
+    const newer = Array.from({ length: 10 }, (_, idx) => question(idx + 2));
+    const pushed = gate.observe(ENV_A, [attention(newer, 11)]);
+    expect(pushed.toNotify).toHaveLength(10);
+    expect(pushed.toDismissIdentifiers).toEqual([]);
+    expect(gate.isAlertActive(ENV_A, `${PROJ_1}:q1`)).toBe(true);
   });
 
   it("formats local notification payloads pointing to Project Hub Overview tab", () => {

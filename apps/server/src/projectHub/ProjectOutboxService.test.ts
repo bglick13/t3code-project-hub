@@ -1043,6 +1043,96 @@ it.effect(
 );
 
 it.effect(
+  "listSummaries previews only the newest 10 attention alerts per Hub, clipped, with an exact count",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-attention-cap");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const publishedIds: Array<string> = [];
+      for (let i = 1; i <= 15; i += 1) {
+        const second = String(i).padStart(2, "0");
+        const message = yield* outbox.publish({
+          projectId,
+          level: "attention",
+          title: `Question ${i} ${"t".repeat(300)}`,
+          body: "😀".repeat(800),
+          nowIso: `2026-11-27T12:00:${second}.000Z`,
+        });
+        expect(message.status).toBe("delivered");
+        publishedIds.push(message.id);
+      }
+      const urgent = yield* outbox.publish({
+        projectId,
+        level: "urgent",
+        title: "Deploy failed",
+        body: "Rollback",
+        nowIso: "2026-11-27T12:01:00.000Z",
+      });
+
+      const summary = (yield* config.listSummaries()).find((item) => item.projectId === projectId);
+      expect(summary?.attentionUnreadCount).toBe(15);
+      expect(summary?.unreadAttentionOutbox?.map((alert) => alert.id)).toEqual(
+        publishedIds.slice(5),
+      );
+      const preview = summary?.unreadAttentionOutbox?.[0];
+      expect(Array.from(preview?.title ?? "")).toHaveLength(161);
+      expect(preview?.title.endsWith("…")).toBe(true);
+      expect(preview?.body).toBe(`${"😀".repeat(500)}…`);
+      expect(summary?.unreadUrgentOutbox.map((alert) => alert.id)).toEqual([urgent.id]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("attention-cap"))),
+);
+
+it.effect(
+  "answering an attention question clears it from Hub summaries, and revising it does not bring it back",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+      const projectId = ProjectId.make("proj-attention-answered");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      const question = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Ship or hold?",
+        body: "",
+        options: [
+          { id: "ship", label: "Ship" },
+          { id: "hold", label: "Hold" },
+        ],
+      });
+      const attentionIds = Effect.map(config.listSummaries(), (summaries) => {
+        const summary = summaries.find((item) => item.projectId === projectId);
+        return {
+          count: summary?.attentionUnreadCount,
+          ids: summary?.unreadAttentionOutbox?.map((alert) => alert.id),
+        };
+      });
+      expect(yield* attentionIds).toEqual({ count: 1, ids: [question.id] });
+
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "ship" });
+      expect(yield* attentionIds).toEqual({ count: 0, ids: [] });
+
+      yield* outbox.answer({ projectId, messageId: question.id, optionId: "hold" });
+      expect(yield* attentionIds).toEqual({ count: 0, ids: [] });
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("attention-answered"))),
+);
+
+it.effect(
   "acknowledgeUserVisit auto-pauses overnight quiet hours, builds bounded catch-up brief, is idempotent, and supports one-click re-enable",
   () =>
     Effect.gen(function* () {
