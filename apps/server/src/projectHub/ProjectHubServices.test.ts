@@ -8692,3 +8692,409 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "never revives an already-expired claim via heartbeat (including at exact expiry boundary or after startup)",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-no-revive-expired-",
+        });
+        const projectId = ProjectId.make("proj-no-revive-expired");
+        const localEnvId = EnvironmentId.make("env-local-no-revive");
+        const activeWorkerId = ThreadId.make("thread-worker-stale-active");
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.succeed(
+                threadId === activeWorkerId
+                  ? ({
+                      id: activeWorkerId,
+                      projectId,
+                      status: "running",
+                      activeRunId: RunId.make("run-active-stale-1"),
+                      activityRunStatus: "running",
+                      deletedAt: null,
+                      archivedAt: null,
+                      settledOverride: null,
+                      settledAt: null,
+                    } as unknown as OrchestrationV2ThreadShell)
+                  : null,
+              ),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+        const serverEnvLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(localEnvId),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const envLayer = ProjectHubLayer.layerTest(path.join(rootDir, "hub")).pipe(
+          Layer.provide(Layer.mergeAll(threadManagementLayer, serverEnvLayer)),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const board = yield* ProjectBoardService.ProjectBoardService;
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+            yield* hub.enable({
+              projectId,
+              goal: "Verify expired leases are never revived by heartbeat",
+              createCoordinatorThread: false,
+            });
+
+            const taskExact = yield* board.createTask({
+              projectId,
+              title: "Expires at exact nowIso boundary",
+            });
+            const taskPast = yield* board.createTask({
+              projectId,
+              title: "Already expired before startup sweep",
+            });
+
+            const claimExact = yield* board.claimTask({
+              projectId,
+              taskId: taskExact.id,
+              claimedByThreadId: activeWorkerId,
+              localEnvironmentId: localEnvId,
+              leaseMs: 10 * 60_000,
+            });
+            const claimPast = yield* board.claimTask({
+              projectId,
+              taskId: taskPast.id,
+              claimedByThreadId: activeWorkerId,
+              localEnvironmentId: localEnvId,
+              leaseMs: 5 * 60_000,
+            });
+            expect(claimExact).not.toBeNull();
+            expect(claimPast).not.toBeNull();
+
+            // Advance 10 minutes without running periodic sweeps (simulating downtime / restart):
+            // taskExact is at exact boundary (lease_expires_at === nowIso), taskPast is 5m past expiry.
+            yield* TestClock.adjust("10 minutes");
+            const nowMs = Date.parse(claimExact!.leaseExpiresAt);
+            const nowIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs));
+            const cutoffIso = DateTime.formatIso(DateTime.makeUnsafe(nowMs + 5 * 60_000));
+
+            const approaching = yield* board.listLeasesExpiringBefore(cutoffIso, nowIso);
+            expect(approaching).toHaveLength(0);
+
+            const directExact = yield* board.heartbeatLease({
+              projectId,
+              taskId: taskExact.id,
+              expectedThreadId: activeWorkerId,
+              expectedLeaseExpiresAt: claimExact!.leaseExpiresAt,
+              nowIso,
+            });
+            expect(directExact).toBeNull();
+
+            const directPast = yield* board.heartbeatLease({
+              projectId,
+              taskId: taskPast.id,
+              expectedThreadId: activeWorkerId,
+              expectedLeaseExpiresAt: claimPast!.leaseExpiresAt,
+              nowIso,
+            });
+            expect(directPast).toBeNull();
+
+            // Runtime sweep must expire both tasks rather than reviving either one.
+            const sweepResult = yield* runtime.sweepOnce(nowIso);
+            expect(sweepResult.heartbeatedLeases).toBe(0);
+            expect(sweepResult.expiredLeases).toBe(2);
+
+            expect((yield* board.getTask(projectId, taskExact.id)).status).toBe("ready");
+            expect((yield* board.getTask(projectId, taskPast.id)).status).toBe("ready");
+          }),
+        ).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "sweepExpiredLeases does not undo a concurrent heartbeat or renewal that extended lease_expires_at",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-sweep-heartbeat-race-",
+        });
+        const projectId = ProjectId.make("proj-sweep-race");
+        const workerId = ThreadId.make("thread-worker-race");
+
+        let renewedExpiryIso = "";
+        let raceInjected = false;
+        const baseDbLayer = ProjectHubDb.layerAtDir(path.join(rootDir, "hub")).pipe(
+          Layer.provide(NodeServices.layer),
+        );
+        const racingDbLayer = Layer.effect(
+          ProjectHubDb.ProjectHubDb,
+          Effect.gen(function* () {
+            const inner = yield* ProjectHubDb.ProjectHubDb;
+            const wrappedSql = Object.assign(
+              ((strings: TemplateStringsArray, ...params: ReadonlyArray<unknown>) => {
+                const queryText = strings.join("?");
+                const query = inner.sql(strings, ...params);
+                if (
+                  !raceInjected &&
+                  renewedExpiryIso.length > 0 &&
+                  queryText.includes("SELECT * FROM hub_tasks") &&
+                  queryText.includes("lease_expires_at <=")
+                ) {
+                  return query.pipe(
+                    Effect.tap((rows) => {
+                      if (!Array.isArray(rows) || rows.length === 0) return Effect.void;
+                      raceInjected = true;
+                      const first = rows[0] as { readonly id: string };
+                      // Simulate concurrent heartbeat/renewal extending lease_expires_at while preserving lease_token.
+                      return inner.sql`
+                        UPDATE hub_tasks
+                        SET lease_expires_at = ${renewedExpiryIso}
+                        WHERE id = ${first.id}
+                      `.pipe(Effect.asVoid);
+                    }),
+                  );
+                }
+                return query;
+              }) as typeof inner.sql,
+              inner.sql,
+            );
+            return { ...inner, sql: wrappedSql };
+          }),
+        ).pipe(Layer.provide(baseDbLayer));
+
+        const configLayer = ProjectHubConfigService.layer.pipe(Layer.provideMerge(racingDbLayer));
+        const boardLayer = ProjectBoardService.layer.pipe(
+          Layer.provideMerge(configLayer),
+          Layer.provide(NodeCrypto.layer),
+        );
+
+        yield* Effect.gen(function* () {
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+
+          yield* config.upsert({ projectId, goal: "Test sweep vs concurrent heartbeat race" });
+          yield* board.seedDefaultChannels(projectId);
+
+          const expiredEvents: Array<string> = [];
+          yield* board.events.pipe(
+            Stream.runForEach((event) =>
+              event.type === "lease_expired"
+                ? Effect.sync(() => {
+                    expiredEvents.push(event.task.id);
+                  })
+                : Effect.void,
+            ),
+            Effect.forkScoped,
+          );
+          yield* Effect.yieldNow;
+
+          const task = yield* board.createTask({
+            projectId,
+            title: "Concurrently heartbeated task",
+          });
+          const claim = yield* board.claimTask({
+            projectId,
+            taskId: task.id,
+            claimedByThreadId: workerId,
+            leaseMs: 10 * 60_000,
+          });
+          expect(claim).not.toBeNull();
+
+          const sweepNowMs = Date.parse(claim!.leaseExpiresAt);
+          const sweepNowIso = DateTime.formatIso(DateTime.makeUnsafe(sweepNowMs));
+          renewedExpiryIso = DateTime.formatIso(DateTime.makeUnsafe(sweepNowMs + 25 * 60_000));
+
+          const recovered = yield* board.sweepExpiredLeases(sweepNowIso);
+          expect(raceInjected).toBe(true);
+          expect(recovered).toHaveLength(0);
+          expect(expiredEvents).toHaveLength(0);
+
+          const after = yield* board.getTask(projectId, task.id);
+          expect(after.status).toBe("claimed");
+          expect(after.claimedByThreadId).toBe(workerId);
+          expect(after.leaseExpiresAt).toBe(renewedExpiryIso);
+
+          const posts = yield* board.listPosts(projectId, { taskId: task.id });
+          expect(posts.filter((p) => p.kind === "system_event")).toHaveLength(0);
+        }).pipe(Effect.provide(boardLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "atomically validates lease token and expiry inside terminal writes (completeTask, releaseLease, failTask, renewLease) without overwriting newer claims or promoting dependents",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+
+        const projectId = ProjectId.make("proj-terminal-lease-race");
+        const worker1 = ThreadId.make("thread-worker-1");
+        const worker2 = ThreadId.make("thread-worker-2");
+        yield* config.upsert({ projectId, goal: "Atomic terminal lease validation" });
+        yield* board.seedDefaultChannels(projectId);
+
+        const emittedEvents: Array<string> = [];
+        yield* board.events.pipe(
+          Stream.runForEach((event) =>
+            Effect.sync(() => {
+              emittedEvents.push(`${event.type}:${"task" in event ? event.task.id : ""}`);
+            }),
+          ),
+          Effect.forkScoped,
+        );
+        yield* Effect.yieldNow;
+
+        // 1. Queued completeTask loses claim while waiting on SQLite writer lock -> fails with claim_lost
+        //    and MUST NOT overwrite Worker 2's claim or promote waiting dependent task.
+        const parentTask = yield* board.createTask({ projectId, title: "Parent task" });
+        const dependentTask = yield* board.createTask({
+          projectId,
+          title: "Waiting dependent",
+          dependsOn: [parentTask.id],
+        });
+        expect(dependentTask.status).toBe("waiting");
+
+        const claim1 = yield* board.claimTask({
+          projectId,
+          taskId: parentTask.id,
+          claimedByThreadId: worker1,
+          leaseMs: 1_000,
+        });
+        expect(claim1).not.toBeNull();
+        emittedEvents.length = 0;
+
+        const lockAcquired = yield* Deferred.make<void>();
+        const releaseLock = yield* Deferred.make<void>();
+        const lockHolder = yield* Effect.forkChild(
+          db.sql.withTransaction(
+            Effect.gen(function* () {
+              yield* db.sql`SELECT 1`;
+              yield* Deferred.succeed(lockAcquired, undefined);
+              yield* Deferred.await(releaseLock);
+              // Simulate Worker 2 taking ownership with a fresh token & future expiry before lock releases.
+              yield* db.sql`
+                UPDATE hub_tasks SET
+                  status = 'claimed',
+                  claimed_by_thread_id = ${worker2},
+                  lease_token = 'worker-2-fresh-token',
+                  lease_expires_at = ${DateTime.formatIso(DateTime.makeUnsafe(Date.parse(claim1!.leaseExpiresAt) + 60_000))}
+                WHERE id = ${parentTask.id}
+              `;
+            }),
+          ),
+          { startImmediately: true },
+        );
+        yield* Deferred.await(lockAcquired);
+
+        const staleCompleteFiber = yield* Effect.forkChild(
+          board.completeTask({
+            projectId,
+            taskId: parentTask.id,
+            leaseToken: claim1!.leaseToken,
+            resultSummary: "Stale worker 1 completion",
+          }),
+          { startImmediately: true },
+        );
+        const staleReleaseFiber = yield* Effect.forkChild(
+          board.releaseLease({
+            projectId,
+            taskId: parentTask.id,
+            leaseToken: claim1!.leaseToken,
+          }),
+          { startImmediately: true },
+        );
+        const staleFailFiber = yield* Effect.forkChild(
+          board.failTask({
+            projectId,
+            taskId: parentTask.id,
+            leaseToken: claim1!.leaseToken,
+            resultSummary: "Stale worker 1 failure",
+          }),
+          { startImmediately: true },
+        );
+        const staleRenewFiber = yield* Effect.forkChild(
+          board.renewLease({
+            projectId,
+            taskId: parentTask.id,
+            leaseToken: claim1!.leaseToken,
+          }),
+          { startImmediately: true },
+        );
+
+        yield* Deferred.succeed(releaseLock, undefined);
+        yield* Fiber.join(lockHolder);
+
+        const completeErr = yield* Fiber.join(staleCompleteFiber).pipe(Effect.flip);
+        const releaseErr = yield* Fiber.join(staleReleaseFiber).pipe(Effect.flip);
+        const failErr = yield* Fiber.join(staleFailFiber).pipe(Effect.flip);
+        const renewErr = yield* Fiber.join(staleRenewFiber).pipe(Effect.flip);
+        expect(completeErr._tag).toBe("ProjectHubClaimLostError");
+        expect(releaseErr._tag).toBe("ProjectHubClaimLostError");
+        expect(failErr._tag).toBe("ProjectHubClaimLostError");
+        expect(renewErr._tag).toBe("ProjectHubClaimLostError");
+
+        // Worker 2's claim is untouched, dependent remains waiting, and no completion/failure/ready events fired.
+        const parentAfter = yield* board.getTask(projectId, parentTask.id);
+        expect(parentAfter.status).toBe("claimed");
+        expect(parentAfter.claimedByThreadId).toBe(worker2);
+        const depAfter = yield* board.getTask(projectId, dependentTask.id);
+        expect(depAfter.status).toBe("waiting");
+        expect(emittedEvents).toHaveLength(0);
+
+        // 2. Queued completeTask whose lease expires while waiting on SQLite writer lock also fails with claim_lost.
+        const expiryTask = yield* board.createTask({ projectId, title: "Expiring task" });
+        const expiryClaim = yield* board.claimTask({
+          projectId,
+          taskId: expiryTask.id,
+          claimedByThreadId: worker1,
+          leaseMs: 1_000,
+        });
+        expect(expiryClaim).not.toBeNull();
+
+        const lock2Acquired = yield* Deferred.make<void>();
+        const releaseLock2 = yield* Deferred.make<void>();
+        const lockHolder2 = yield* Effect.forkChild(
+          db.sql.withTransaction(
+            Effect.gen(function* () {
+              yield* db.sql`SELECT 1`;
+              yield* Deferred.succeed(lock2Acquired, undefined);
+              yield* Deferred.await(releaseLock2);
+            }),
+          ),
+          { startImmediately: true },
+        );
+        yield* Deferred.await(lock2Acquired);
+
+        const lateCompleteFiber = yield* Effect.forkChild(
+          board.completeTask({
+            projectId,
+            taskId: expiryTask.id,
+            leaseToken: expiryClaim!.leaseToken,
+          }),
+          { startImmediately: true },
+        );
+        yield* TestClock.adjust("2 seconds");
+        yield* Deferred.succeed(releaseLock2, undefined);
+        yield* Fiber.join(lockHolder2);
+
+        const lateErr = yield* Fiber.join(lateCompleteFiber).pipe(Effect.flip);
+        expect(lateErr._tag).toBe("ProjectHubClaimLostError");
+        expect(lateErr.message).toContain("expired");
+        expect((yield* board.getTask(projectId, expiryTask.id)).status).toBe("claimed");
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("board-terminal-lease-race"))),
+    ),
+);

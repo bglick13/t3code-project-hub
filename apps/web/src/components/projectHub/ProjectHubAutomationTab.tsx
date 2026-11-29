@@ -10,6 +10,7 @@ import {
   type ProjectDreamRun,
   type ProjectHubAttentionMode,
   type ProjectHubAttentionPolicy,
+  type ProjectHubCircuitBreakerState,
   type ProjectHubDreamConfig,
   type ProjectHubSnapshot,
   type ProjectHubTimerKind,
@@ -34,8 +35,10 @@ import {
   ShieldCheckIcon,
   Trash2Icon,
 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useState } from "react";
 
+import { useNowAfter } from "../../hooks/useDeadline";
+import { useNowSecond } from "../../hooks/useNowSecond";
 import { useEnvironmentSettings } from "../../hooks/useSettings";
 import { getCustomModelOptionsByInstance } from "../../modelSelection";
 import {
@@ -206,6 +209,66 @@ function parseBoundedInt(raw: string, min: number, max: number): number | null {
   return parsed;
 }
 
+function CircuitBreakerTrippedNotice({
+  breaker,
+  statusNowMs,
+}: {
+  readonly breaker: ProjectHubCircuitBreakerState;
+  readonly statusNowMs: number;
+}) {
+  const tickNowMs = useNowSecond();
+  const breakerAutoResumeEta = formatCircuitBreakerAutoResumeEta(
+    breaker.cooldownUntil,
+    Math.max(statusNowMs, tickNowMs),
+  );
+  const displayedRapidWakes =
+    breaker.rapidWakesInWindow !== undefined && breaker.rapidWakesInWindow > 0
+      ? breaker.rapidWakesInWindow
+      : 5;
+  const displayedConsecutiveFailures =
+    breaker.consecutiveFailures !== undefined && breaker.consecutiveFailures > 0
+      ? breaker.consecutiveFailures
+      : 5;
+
+  return (
+    <p className="pt-1 text-xs text-destructive-foreground">
+      {breaker.tripReason === "tight_loop" ? (
+        breakerAutoResumeEta !== null ? (
+          <T>
+            Paused by tight-loop guard (<Var>{displayedRapidWakes}</Var> rapid repeated wakes).
+            Auto-resumes in <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+            <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
+          </T>
+        ) : (
+          <T>
+            Paused by tight-loop guard (<Var>{displayedRapidWakes}</Var> rapid repeated wakes).
+          </T>
+        )
+      ) : breaker.tripReason === "consecutive_failures" ? (
+        breakerAutoResumeEta !== null ? (
+          <T>
+            Paused after <Var>{displayedConsecutiveFailures}</Var> consecutive wake failures.
+            Auto-resumes in <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+            <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
+          </T>
+        ) : (
+          <T>
+            Paused after <Var>{displayedConsecutiveFailures}</Var> consecutive wake failures.
+          </T>
+        )
+      ) : breakerAutoResumeEta !== null ? (
+        <T>
+          Autonomous wakeups are paused. Auto-resumes in{" "}
+          <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
+          <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
+        </T>
+      ) : (
+        <T>Autonomous wakeups are paused until the hourly window cools down.</T>
+      )}
+    </p>
+  );
+}
+
 export function ProjectHubAutomationTab({
   environmentId,
   projectId,
@@ -280,11 +343,12 @@ export function ProjectHubAutomationTab({
       : null);
 
   const [resettingBreaker, setResettingBreaker] = useState(false);
-  const [breakerNowMs, setBreakerNowMs] = useState(() => Date.now());
-  const breakerTripped = isCircuitBreakerActivelyTripped(breaker, breakerNowMs);
-  const breakerAutoResumeEta = breakerTripped
-    ? formatCircuitBreakerAutoResumeEta(breaker.cooldownUntil, breakerNowMs)
-    : null;
+  const breakerCooldownMs =
+    breaker.tripped && breaker.cooldownUntil !== null ? Date.parse(breaker.cooldownUntil) : null;
+  const validBreakerCooldownMs =
+    breakerCooldownMs !== null && Number.isFinite(breakerCooldownMs) ? breakerCooldownMs : null;
+  const breakerStatusNowMs = useNowAfter(validBreakerCooldownMs);
+  const breakerTripped = isCircuitBreakerActivelyTripped(breaker, breakerStatusNowMs);
 
   const serverMaxWakes = config?.maxWakesPerHour ?? breaker.maxWakesPerHour;
   const [syncedMaxWakes, setSyncedMaxWakes] = useState(serverMaxWakes);
@@ -298,22 +362,6 @@ export function ProjectHubAutomationTab({
 
   const parsedMaxWakes = parseMaxWakesPerHourDraft(maxWakesDraft);
   const maxWakesDirty = parsedMaxWakes !== null ? parsedMaxWakes !== serverMaxWakes : true;
-
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- one-shot window.setTimeout clears paused UI state when cooldownUntil elapses
-  useEffect(() => {
-    if (!breaker.tripped || breaker.cooldownUntil === null) return;
-    const cooldownMs = Date.parse(breaker.cooldownUntil);
-    if (!Number.isFinite(cooldownMs)) return;
-    const remainingMs = cooldownMs - Date.now();
-    if (remainingMs > 2_147_483_647) return;
-    const timeoutId = window.setTimeout(
-      () => {
-        setBreakerNowMs(Date.now());
-      },
-      Math.max(0, remainingMs) + 50,
-    );
-    return () => window.clearTimeout(timeoutId);
-  }, [breaker.tripped, breaker.cooldownUntil]);
 
   const serverAttention = config?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
   const serverAttentionKey = serializeAttentionPolicy(serverAttention);
@@ -897,45 +945,7 @@ export function ProjectHubAutomationTab({
                   />
                 </div>
                 {breakerTripped ? (
-                  <p className="pt-1 text-xs text-destructive-foreground">
-                    {breaker.tripReason === "tight_loop" ? (
-                      breakerAutoResumeEta !== null ? (
-                        <T>
-                          Paused by tight-loop guard (<Var>{breaker.rapidWakesInWindow ?? 5}</Var>{" "}
-                          rapid repeated wakes). Auto-resumes in{" "}
-                          <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
-                          <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
-                        </T>
-                      ) : (
-                        <T>
-                          Paused by tight-loop guard (<Var>{breaker.rapidWakesInWindow ?? 5}</Var>{" "}
-                          rapid repeated wakes).
-                        </T>
-                      )
-                    ) : breaker.tripReason === "consecutive_failures" ? (
-                      breakerAutoResumeEta !== null ? (
-                        <T>
-                          Paused after <Var>{breaker.consecutiveFailures ?? 5}</Var> consecutive
-                          wake failures. Auto-resumes in{" "}
-                          <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
-                          <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
-                        </T>
-                      ) : (
-                        <T>
-                          Paused after <Var>{breaker.consecutiveFailures ?? 5}</Var> consecutive
-                          wake failures.
-                        </T>
-                      )
-                    ) : breakerAutoResumeEta !== null ? (
-                      <T>
-                        Autonomous wakeups are paused. Auto-resumes in{" "}
-                        <Var>{breakerAutoResumeEta.remainingLabel}</Var> (at{" "}
-                        <Var>{breakerAutoResumeEta.exactTimeLabel}</Var>).
-                      </T>
-                    ) : (
-                      <T>Autonomous wakeups are paused until the hourly window cools down.</T>
-                    )}
-                  </p>
+                  <CircuitBreakerTrippedNotice breaker={breaker} statusNowMs={breakerStatusNowMs} />
                 ) : (
                   <p className="pt-1 text-xs text-muted-foreground">
                     <T>
