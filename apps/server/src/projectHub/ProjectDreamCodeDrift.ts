@@ -9,6 +9,7 @@ import * as ChildProcessSpawner from "effect/process/ChildProcessSpawner";
 import * as Stream from "effect/Stream";
 
 const MAX_CHECKED_CITATIONS = 100;
+const MAX_GIT_HISTORY_ROOT_CHECKS = 25;
 const MAX_DRIFT_FINDINGS = 20;
 const MAX_CANDIDATE_PATH_LENGTH = 260;
 const GIT_COMMAND_TIMEOUT = Duration.seconds(5);
@@ -91,6 +92,99 @@ const MEMORY_INTERNAL_FILES: ReadonlySet<string> = new Set([
   "instructions.md",
   "memory.md",
 ]);
+const RECOGNIZED_ROOT_FILE_EXTENSIONS: ReadonlySet<string> = new Set([
+  "astro",
+  "bash",
+  "bat",
+  "c",
+  "cc",
+  "cfg",
+  "cjs",
+  "clj",
+  "cljs",
+  "cmake",
+  "cmd",
+  "conf",
+  "cpp",
+  "cs",
+  "css",
+  "cts",
+  "cxx",
+  "dart",
+  "env",
+  "erl",
+  "ex",
+  "exs",
+  "fish",
+  "fs",
+  "go",
+  "gql",
+  "gradle",
+  "graphql",
+  "h",
+  "hcl",
+  "hh",
+  "hpp",
+  "hrl",
+  "hs",
+  "htm",
+  "html",
+  "ini",
+  "java",
+  "js",
+  "json",
+  "json5",
+  "jsonc",
+  "jsx",
+  "kt",
+  "kts",
+  "less",
+  "lock",
+  "lua",
+  "m",
+  "md",
+  "mdx",
+  "mjs",
+  "mk",
+  "ml",
+  "mli",
+  "mm",
+  "mts",
+  "nim",
+  "nix",
+  "php",
+  "pl",
+  "plist",
+  "pm",
+  "podspec",
+  "prisma",
+  "properties",
+  "proto",
+  "ps1",
+  "py",
+  "r",
+  "rb",
+  "rs",
+  "sass",
+  "scala",
+  "scss",
+  "sh",
+  "sql",
+  "svelte",
+  "swift",
+  "tf",
+  "tfvars",
+  "toml",
+  "ts",
+  "tsx",
+  "txt",
+  "vue",
+  "xml",
+  "yaml",
+  "yml",
+  "zig",
+  "zsh",
+]);
 const PLACEHOLDER_FIRST_SEGMENTS: ReadonlySet<string> = new Set([
   "example",
   "foo",
@@ -113,6 +207,23 @@ const LINE_SUFFIX_PATTERN = /(?::\d+(?::\d+)?|#[^\s]*)$/;
 const INLINE_CODE_SPAN_PATTERN = /`([^`\r\n]+)`/g;
 const MARKDOWN_LINK_PATTERN = /\]\(([^)\r\n]+)\)/g;
 
+type ExtractedCitationKind =
+  | "multi_segment"
+  | "known_root_file"
+  | "explicit_dot_slash_root"
+  | "bare_root_file";
+
+interface ExtractedCitation {
+  readonly path: string;
+  readonly kind: ExtractedCitationKind;
+}
+
+const hasRecognizedRootFileExtension = (fileName: string): boolean => {
+  const lastDot = fileName.lastIndexOf(".");
+  if (lastDot <= 0 || lastDot >= fileName.length - 1) return false;
+  return RECOGNIZED_ROOT_FILE_EXTENSIONS.has(fileName.slice(lastDot + 1).toLowerCase());
+};
+
 export type WorkspacePathCheckResult =
   | { readonly status: "exists" }
   | { readonly status: "missing" }
@@ -133,7 +244,7 @@ const isCodeDriftTargetMemoryPath = (relPath: string): boolean => {
 const isWithinRoot = (candidate: string, canonicalRoot: string, sep: string): boolean =>
   candidate === canonicalRoot || candidate.startsWith(`${canonicalRoot}${sep}`);
 
-const normalizeCandidateCitation = (raw: string): string | null => {
+const normalizeCandidateCitation = (raw: string): ExtractedCitation | null => {
   let candidate = raw.trim();
   if (candidate.length === 0 || candidate.length > MAX_CANDIDATE_PATH_LENGTH) {
     return null;
@@ -190,15 +301,18 @@ const normalizeCandidateCitation = (raw: string): string | null => {
     ) {
       return null;
     }
+    if (hadDotSlashPrefix) {
+      return { path: segments[0]!, kind: "explicit_dot_slash_root" };
+    }
     if (KNOWN_REPO_ROOT_FILES.has(firstLower)) {
-      return segments[0]!;
+      return { path: segments[0]!, kind: "known_root_file" };
     }
     if (
-      hadDotSlashPrefix &&
       SINGLE_SEGMENT_FILE_EXTENSION_PATTERN.test(segments[0]!) &&
-      !/^\d/.test(firstLower)
+      !/^\d/.test(firstLower) &&
+      hasRecognizedRootFileExtension(segments[0]!)
     ) {
-      return segments[0]!;
+      return { path: segments[0]!, kind: "bare_root_file" };
     }
     return null;
   }
@@ -217,18 +331,41 @@ const normalizeCandidateCitation = (raw: string): string | null => {
 
   const normalized = segments.join("/");
   if (KNOWN_REPO_ROOT_DIRS.has(firstLower)) {
-    return normalized;
+    return { path: normalized, kind: "multi_segment" };
   }
   if (FILE_EXTENSION_PATTERN.test(normalized) && !/^\d/.test(firstLower)) {
-    return normalized;
+    return { path: normalized, kind: "multi_segment" };
   }
   return null;
 };
 
-export const extractWorkspacePathCitations = (markdown: string): ReadonlyArray<string> => {
+const citationKindPriority = (kind: ExtractedCitationKind): number => {
+  switch (kind) {
+    case "explicit_dot_slash_root":
+      return 3;
+    case "known_root_file":
+    case "multi_segment":
+      return 2;
+    case "bare_root_file":
+      return 1;
+  }
+};
+
+const extractWorkspacePathCitationEntries = (
+  markdown: string,
+): ReadonlyArray<ExtractedCitation> => {
   if (markdown.trim().length === 0) return [];
   const lines = markdown.split(/\r?\n/);
-  const found = new Set<string>();
+  const found = new Map<string, ExtractedCitationKind>();
+  const record = (citation: ExtractedCitation) => {
+    const existing = found.get(citation.path);
+    if (
+      existing === undefined ||
+      citationKindPriority(citation.kind) > citationKindPriority(existing)
+    ) {
+      found.set(citation.path, citation.kind);
+    }
+  };
   let inFence = false;
   let fenceChar: "`" | "~" | null = null;
   let fenceLength = 0;
@@ -257,7 +394,7 @@ export const extractWorkspacePathCitations = (markdown: string): ReadonlyArray<s
     for (const match of line.matchAll(INLINE_CODE_SPAN_PATTERN)) {
       const normalized = normalizeCandidateCitation(match[1] ?? "");
       if (normalized !== null) {
-        found.add(normalized);
+        record(normalized);
       }
     }
 
@@ -266,13 +403,18 @@ export const extractWorkspacePathCitations = (markdown: string): ReadonlyArray<s
       const targetWithoutTitle = rawTarget.split(/\s+/)[0] ?? "";
       const normalized = normalizeCandidateCitation(targetWithoutTitle);
       if (normalized !== null) {
-        found.add(normalized);
+        record(normalized);
       }
     }
   }
 
-  return Array.from(found).toSorted();
+  return Array.from(found.entries())
+    .toSorted(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
+    .map(([path, kind]) => ({ path, kind }));
 };
+
+export const extractWorkspacePathCitations = (markdown: string): ReadonlyArray<string> =>
+  extractWorkspacePathCitationEntries(markdown).map((entry) => entry.path);
 
 const validateRelativeSegments = (relPath: string): ReadonlyArray<string> | null => {
   const trimmed = relPath.trim();
@@ -511,6 +653,24 @@ const checkGitHeadPaths = Effect.fn("ProjectDreamCodeDrift.checkGitHeadPaths")(f
   return missing as ReadonlySet<string> | null;
 });
 
+const wasCommittedInGitHistory = Effect.fn("ProjectDreamCodeDrift.wasCommittedInGitHistory")(
+  function* (
+    spawner: ChildProcessSpawner.ChildProcessSpawner["Service"],
+    canonicalRoot: string,
+    citedPath: string,
+  ) {
+    const result = yield* runGitReadOnly(spawner, canonicalRoot, [
+      "log",
+      "-n",
+      "1",
+      "--format=%H",
+      "--",
+      citedPath,
+    ]);
+    return result !== null && result.exitCode === 0 && result.stdout.trim().length > 0;
+  },
+);
+
 export const detectProjectMemoryCodeDrift = Effect.fn(
   "ProjectDreamCodeDrift.detectProjectMemoryCodeDrift",
 )(function* (input: {
@@ -550,43 +710,78 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         );
 
   const memoryPathsByCitation = new Map<string, Set<string>>();
+  const bareRootHistoryCandidates = new Map<string, Set<string>>();
+  const recordUnconditionalCitation = (citedPath: string, memoryRelPath: string) => {
+    const priorHistorySources = bareRootHistoryCandidates.get(citedPath);
+    if (priorHistorySources !== undefined) {
+      bareRootHistoryCandidates.delete(citedPath);
+    }
+    let sources = memoryPathsByCitation.get(citedPath);
+    if (sources === undefined) {
+      if (memoryPathsByCitation.size >= MAX_CHECKED_CITATIONS) {
+        return;
+      }
+      sources = new Set<string>();
+      memoryPathsByCitation.set(citedPath, sources);
+    }
+    if (priorHistorySources !== undefined) {
+      for (const relPath of priorHistorySources) {
+        sources.add(relPath);
+      }
+    }
+    sources.add(memoryRelPath);
+  };
+
   for (const file of input.memoryFiles) {
     if (!isCodeDriftTargetMemoryPath(file.relPath)) continue;
-    const citations = extractWorkspacePathCitations(file.content);
-    for (const citedPath of citations) {
-      const isMultiSegment = citedPath.includes("/");
+    const citations = extractWorkspacePathCitationEntries(file.content);
+    for (const citation of citations) {
+      const citedPath = citation.path;
       const firstSegment = citedPath.split("/")[0]?.toLowerCase() ?? "";
-      if (isMultiSegment) {
+      if (citation.kind === "multi_segment") {
         if (!KNOWN_REPO_ROOT_DIRS.has(firstSegment) && !topLevelEntries.has(firstSegment)) {
           continue;
         }
-      } else if (!KNOWN_REPO_ROOT_FILES.has(firstSegment) && !topLevelEntries.has(firstSegment)) {
+        recordUnconditionalCitation(citedPath, file.relPath);
         continue;
       }
-      let sources = memoryPathsByCitation.get(citedPath);
-      if (sources === undefined) {
-        if (memoryPathsByCitation.size >= MAX_CHECKED_CITATIONS) {
-          continue;
-        }
-        sources = new Set<string>();
-        memoryPathsByCitation.set(citedPath, sources);
+      if (
+        citation.kind === "explicit_dot_slash_root" ||
+        citation.kind === "known_root_file" ||
+        topLevelEntries.has(firstSegment) ||
+        memoryPathsByCitation.has(citedPath)
+      ) {
+        recordUnconditionalCitation(citedPath, file.relPath);
+        continue;
       }
-      sources.add(file.relPath);
+      if (gitContext.kind === "git_head") {
+        let historySources = bareRootHistoryCandidates.get(citedPath);
+        if (historySources === undefined) {
+          if (bareRootHistoryCandidates.size >= MAX_GIT_HISTORY_ROOT_CHECKS) {
+            continue;
+          }
+          historySources = new Set<string>();
+          bareRootHistoryCandidates.set(citedPath, historySources);
+        }
+        historySources.add(file.relPath);
+      }
     }
   }
 
   const findings: Array<ProjectDreamCodeDriftFinding> = [];
   const sortedCitations = Array.from(memoryPathsByCitation.keys()).toSorted();
-  if (sortedCitations.length === 0) {
+  const sortedHistoryCandidates = Array.from(bareRootHistoryCandidates.keys()).toSorted();
+  if (sortedCitations.length === 0 && sortedHistoryCandidates.length === 0) {
     return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
 
   if (gitContext.kind === "git_head" && Option.isSome(spawnerOpt)) {
+    const allHeadCandidates = [...sortedCitations, ...sortedHistoryCandidates];
     const missingInHead = yield* checkGitHeadPaths(
       spawnerOpt.value,
       canonicalRoot,
       gitContext.prefix,
-      sortedCitations,
+      allHeadCandidates,
     );
     if (missingInHead === null) {
       return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
@@ -600,6 +795,22 @@ export const detectProjectMemoryCodeDrift = Effect.fn(
         });
       }
     }
+    for (const citedPath of sortedHistoryCandidates) {
+      if (findings.length >= MAX_DRIFT_FINDINGS) break;
+      if (!missingInHead.has(citedPath)) continue;
+      const previouslyCommitted = yield* wasCommittedInGitHistory(
+        spawnerOpt.value,
+        canonicalRoot,
+        citedPath,
+      );
+      if (previouslyCommitted) {
+        findings.push({
+          citedPath,
+          memoryRelPaths: Array.from(bareRootHistoryCandidates.get(citedPath) ?? []).toSorted(),
+        });
+      }
+    }
+    findings.sort((a, b) => (a.citedPath < b.citedPath ? -1 : a.citedPath > b.citedPath ? 1 : 0));
     return findings as ReadonlyArray<ProjectDreamCodeDriftFinding>;
   }
 

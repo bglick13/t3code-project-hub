@@ -7136,3 +7136,370 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it("T-306 Round 2 (#1): rejects pinned Open User Requests wrapped inside tilde or backtick code fences and restores real rendered checklist items", () => {
+  const prev = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "- [ ] Surface stale code paths in Morning Brief.",
+    "- [ ] Keep 10-locale i18n diffs minimal.",
+  ].join("\n");
+
+  const tildeFencedCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Summary",
+    "- Consolidated notes.",
+    "",
+    "## Open User Requests",
+    "~~~md",
+    "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "- [ ] Surface stale code paths in Morning Brief.",
+    "- [ ] Keep 10-locale i18n diffs minimal.",
+    "~~~",
+  ].join("\n");
+
+  const backtickFencedCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Summary",
+    "- Consolidated notes.",
+    "",
+    "## Open User Requests",
+    "   ````markdown",
+    "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+    "- [ ] Surface stale code paths in Morning Brief.",
+    "- [ ] Keep 10-locale i18n diffs minimal.",
+    "   ````",
+  ].join("\n");
+
+  for (const candidate of [tildeFencedCandidate, backtickFencedCandidate]) {
+    const preserved = ProjectDreamService.preserveOpenUserRequestsInMemory(prev, candidate);
+    expect(preserved.preserved).toBe(true);
+    const preservedBlock = ProjectDreamService.extractOpenUserRequestsBlock(preserved.content);
+    expect(preservedBlock).not.toBeNull();
+    expect(preservedBlock!.body).not.toContain("~~~");
+    expect(preservedBlock!.body).not.toContain("````");
+    expect(preservedBlock!.body).toBe(
+      [
+        "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+        "- [ ] Surface stale code paths in Morning Brief.",
+        "- [ ] Keep 10-locale i18n diffs minimal.",
+      ].join("\n"),
+    );
+
+    const budgeted = ProjectDreamService.enforceMemoryIndexBudgetPreservingOpenRequests(
+      prev,
+      candidate,
+      ProjectDreamService.MEMORY_INDEX_BUDGET_CHARS,
+    );
+    expect(budgeted.preserved).toBe(true);
+    const budgetedBlock = ProjectDreamService.extractOpenUserRequestsBlock(budgeted.content);
+    expect(budgetedBlock).not.toBeNull();
+    expect(budgetedBlock!.body).not.toContain("~~~");
+    expect(budgetedBlock!.body).not.toContain("````");
+    expect(budgetedBlock!.body).toBe(
+      [
+        "- [ ] Keep zero-migration invariant on ProjectHubDb.",
+        "- [ ] Surface stale code paths in Morning Brief.",
+        "- [ ] Keep 10-locale i18n diffs minimal.",
+      ].join("\n"),
+    );
+  }
+
+  // Original containing a legitimate fenced snippet: keeping fenced context passes; un-fencing or
+  // wrapping the outer checklist item restores original verbatim.
+  const prevWithSnippet = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- [ ] Preserve exact CLI invocation:",
+    "```bash",
+    "vp run check:changed",
+    "```",
+  ].join("\n");
+
+  const intactWithSnippet = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- [ ] Preserve exact CLI invocation: (still active)",
+    "```bash",
+    "vp run check:changed",
+    "```",
+  ].join("\n");
+  expect(
+    ProjectDreamService.preserveOpenUserRequestsInMemory(prevWithSnippet, intactWithSnippet)
+      .preserved,
+  ).toBe(false);
+
+  const unfencedSnippetCandidate = [
+    "# Project Memory Index",
+    "",
+    "## Open User Requests",
+    "- [ ] Preserve exact CLI invocation:",
+    "vp run check:changed",
+  ].join("\n");
+  const restoredSnippet = ProjectDreamService.preserveOpenUserRequestsInMemory(
+    prevWithSnippet,
+    unfencedSnippetCandidate,
+  );
+  expect(restoredSnippet.preserved).toBe(true);
+  expect(restoredSnippet.content).toContain("```bash\nvp run check:changed\n```");
+});
+
+it.effect(
+  "T-306 Round 2 (#2): structurally redacts multi-value credential arrays, HTTP headers, and nested JSON credential objects on both write and historical read",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const rootDir = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-structured-secret-redact-",
+        });
+        const selection: ModelSelection = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-5.3-codex",
+        };
+        const rawLiveError = [
+          '401 Unauthorized {"set-cookie": ["sid=secret1; HttpOnly", "csrf=secret2"], "credential": {"clientId": "cid_live_1", "nested": {"raw": "nested_secret_live_2"}}, "session": {"id": "sess_live_3", "tokens": ["tok_live_a", "tok_live_b"]}, "status": 401}',
+          "Set-Cookie: sid=hdr_secret_1; Path=/; HttpOnly, csrf=hdr_secret_2; Secure",
+          "Cookie: sid=hdr_cookie_1; csrf=hdr_cookie_2",
+          "Authorization: Bearer hdr_bearer_secret_3 extra_sig",
+          "X-Api-Key: hdr_xapikey_secret_4",
+        ].join("\n");
+
+        const mockStructuredSecretFailure = Layer.mock(TextGeneration.TextGeneration)({
+          runStructured: (() =>
+            Effect.fail(
+              new TextGenerationError({
+                operation: "generatePrContent",
+                detail: rawLiveError,
+              }),
+            )) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+        });
+
+        const stack = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(mockStructuredSecretFailure),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const dreams = yield* ProjectDreamService.ProjectDreamService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const projectId = ProjectId.make("proj-dream-structured-secrets");
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({
+            projectId,
+            dreamConfig: {
+              enabled: true,
+              modelSelection: selection,
+              idleMinutes: 30,
+              minEvents: 1,
+              lastDreamAt: null,
+            },
+          });
+
+          const failedRun = yield* hub.triggerDream({ projectId });
+          expect(failedRun.status).toBe("failed");
+          const leakedLiveSecrets = [
+            "secret1",
+            "secret2",
+            "cid_live_1",
+            "nested_secret_live_2",
+            "sess_live_3",
+            "tok_live_a",
+            "tok_live_b",
+            "hdr_secret_1",
+            "hdr_secret_2",
+            "hdr_cookie_1",
+            "hdr_cookie_2",
+            "hdr_bearer_secret_3",
+            "extra_sig",
+            "hdr_xapikey_secret_4",
+          ];
+          for (const secret of leakedLiveSecrets) {
+            expect(failedRun.errorMessage).not.toContain(secret);
+          }
+          expect(failedRun.errorMessage).toContain('"set-cookie": "[REDACTED]"');
+          expect(failedRun.errorMessage).toContain('"credential": "[REDACTED]"');
+          expect(failedRun.errorMessage).toContain('"session": "[REDACTED]"');
+          expect(failedRun.errorMessage).toContain('"status": 401');
+          expect(failedRun.errorMessage).toContain("Set-Cookie: [REDACTED]");
+          expect(failedRun.errorMessage).toContain("Cookie: [REDACTED]");
+          expect(failedRun.errorMessage).toContain("Authorization: [REDACTED]");
+          expect(failedRun.errorMessage).toContain("X-Api-Key: [REDACTED]");
+          expect(failedRun.errorMessage).not.toContain("[REDACTED]]");
+          expect(ProjectDreamService.redactSecretsFromErrorText(failedRun.errorMessage!)).toBe(
+            failedRun.errorMessage,
+          );
+
+          // Historical SQLite rows (both raw multi-value JSON/headers and escaped nested JSON)
+          // must also be structurally redacted on read via listRuns.
+          const legacyMultiValueError = [
+            '401 failed {"set-cookie": ["sid=hist_secret1; HttpOnly", "csrf=hist_secret2"], "credential": {"nested": {"raw": "hist_nested_secret3"}}}',
+            "Set-Cookie: sid=hist_hdr1; Path=/; HttpOnly, csrf=hist_hdr2; Secure",
+          ].join("\n");
+          const legacyEscapedError =
+            '401 failed {"body": "{\\"set-cookie\\": [\\"sid=esc_secret1; HttpOnly\\", \\"csrf=esc_secret2\\"], \\"credential\\": {\\"raw\\": \\"esc_nested3\\"}}", "status": 401}';
+
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (
+              id, project_id, trigger, status, model_selection_json, summary,
+              changed_paths_json, revisions_json, error_message, started_at, completed_at, reverted_at
+            ) VALUES
+              (
+                'dream-legacy-structured-1',
+                ${projectId},
+                'manual',
+                'failed',
+                NULL,
+                '',
+                '[]',
+                '[]',
+                ${legacyMultiValueError},
+                '2026-11-28T01:00:00.000Z',
+                '2026-11-28T01:00:01.000Z',
+                NULL
+              ),
+              (
+                'dream-legacy-structured-2',
+                ${projectId},
+                'manual',
+                'failed',
+                NULL,
+                '',
+                '[]',
+                '[]',
+                ${legacyEscapedError},
+                '2026-11-28T01:05:00.000Z',
+                '2026-11-28T01:05:01.000Z',
+                NULL
+              )
+          `;
+
+          const listed = yield* dreams.listRuns(projectId, 10);
+          const hist1 = listed.find((run) => run.id === "dream-legacy-structured-1");
+          expect(hist1).toBeDefined();
+          for (const secret of [
+            "hist_secret1",
+            "hist_secret2",
+            "hist_nested_secret3",
+            "hist_hdr1",
+            "hist_hdr2",
+          ]) {
+            expect(hist1?.errorMessage).not.toContain(secret);
+          }
+          expect(hist1?.errorMessage).toContain('"set-cookie": "[REDACTED]"');
+          expect(hist1?.errorMessage).toContain('"credential": "[REDACTED]"');
+          expect(hist1?.errorMessage).toContain("Set-Cookie: [REDACTED]");
+
+          const hist2 = listed.find((run) => run.id === "dream-legacy-structured-2");
+          expect(hist2).toBeDefined();
+          for (const secret of ["esc_secret1", "esc_secret2", "esc_nested3"]) {
+            expect(hist2?.errorMessage).not.toContain(secret);
+          }
+          expect(hist2?.errorMessage).toContain('\\"set-cookie\\": \\"[REDACTED]\\"');
+          expect(hist2?.errorMessage).toContain('\\"credential\\": \\"[REDACTED]\\"');
+          expect(hist2?.errorMessage).toContain('"status": 401');
+        }).pipe(Effect.provide(stack));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
+  "T-306 Round 2 (#3): detects removed non-allowlisted root files via both bare filename (Git history) and explicit ./ root-relative citation without prose false positives",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const nodeFs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const gitRepo = yield* nodeFs.makeTempDirectoryScoped({
+          prefix: "t3-dream-removed-root-file-",
+        });
+
+        const runGit = (args: ReadonlyArray<string>) =>
+          Effect.scoped(
+            Effect.gen(function* () {
+              const child = yield* spawner.spawn(
+                ChildProcess.make("git", ["-C", gitRepo, ...args], {
+                  shell: false,
+                  stdin: "ignore",
+                  stdout: "ignore",
+                  stderr: "ignore",
+                }),
+              );
+              const code = yield* child.exitCode;
+              expect(Number(code)).toBe(0);
+            }),
+          );
+
+        yield* runGit(["init"]);
+        yield* runGit(["config", "user.email", "dream-test@example.com"]);
+        yield* runGit(["config", "user.name", "Dream Test"]);
+
+        yield* nodeFs.writeFileString(path.join(gitRepo, "bootstrap.js"), "console.log('boot');\n");
+        yield* nodeFs.writeFileString(
+          path.join(gitRepo, "still-here.ts"),
+          "export const ok = true;\n",
+        );
+        yield* runGit(["add", "."]);
+        yield* runGit(["commit", "-m", "add bootstrap.js and still-here.ts"]);
+
+        // Remove bootstrap.js in a subsequent commit so it is absent from HEAD.
+        yield* runGit(["rm", "bootstrap.js"]);
+        yield* runGit(["commit", "-m", "remove bootstrap.js"]);
+
+        // 1. Bare root filename citation (`bootstrap.js`) -> verified via Git history and flagged!
+        const bareFindings = yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
+          workspaceRoot: gitRepo,
+          memoryFiles: [
+            {
+              relPath: "MEMORY.md",
+              content: [
+                "# Project Memory Index",
+                "- Entrypoint was `bootstrap.js` and live helper is `still-here.ts`.",
+                "- Non-existent prose/hostnames/memory files must NOT false-positive: `never-committed.js`, `MEMORY.md`, `decisions.md`, `app.t3.codes`, `Effect.gen`, `process.env`.",
+              ].join("\n"),
+            },
+          ],
+        });
+        expect(bareFindings).toEqual([
+          {
+            citedPath: "bootstrap.js",
+            memoryRelPaths: ["MEMORY.md"],
+          },
+        ]);
+
+        // 2. Explicit `./bootstrap.js` and `./never-committed.js` -> checked unconditionally!
+        const dotSlashFindings = yield* ProjectDreamCodeDrift.detectProjectMemoryCodeDrift({
+          workspaceRoot: gitRepo,
+          memoryFiles: [
+            {
+              relPath: "decisions.md",
+              content: [
+                "# Decisions",
+                "- Removed root entrypoint `./bootstrap.js`.",
+                "- Explicit root path `./never-committed.js` and live `./still-here.ts`.",
+              ].join("\n"),
+            },
+          ],
+        });
+        expect(dotSlashFindings).toEqual([
+          {
+            citedPath: "bootstrap.js",
+            memoryRelPaths: ["decisions.md"],
+          },
+          {
+            citedPath: "never-committed.js",
+            memoryRelPaths: ["decisions.md"],
+          },
+        ]);
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
