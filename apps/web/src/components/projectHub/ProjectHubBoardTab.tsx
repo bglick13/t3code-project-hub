@@ -147,9 +147,12 @@ export function ProjectHubBoardTab({
   const [searchQuery, setSearchQuery] = useState("");
   const [labelFilter, setLabelFilter] = useState<string | null>(null);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
+  const [scopedHistoryRetryNonce, setScopedHistoryRetryNonce] = useState(0);
   const [scopedHistory, setScopedHistory] = useState<{
     readonly scopeKey: string;
-    readonly posts: ReadonlyArray<ProjectBoardPost>;
+    readonly requestKey: string;
+    readonly posts: ReadonlyArray<ProjectBoardPost> | null;
+    readonly error: string | null;
   } | null>(null);
 
   const [showChannelForm, setShowChannelForm] = useState(false);
@@ -244,13 +247,14 @@ export function ProjectHubBoardTab({
         ? JSON.stringify([environmentId, projectId, "channel", scopedChannelId])
         : null;
   const activeHistoryRequestKey =
-    scopedScopeKey === null ? null : JSON.stringify([scopedScopeKey, snapshot.revision]);
+    scopedScopeKey === null ? null : JSON.stringify([scopedScopeKey, scopedHistoryRetryNonce]);
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history beyond the snapshot's latest 100 posts for web/mobile parity.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history once per scope (or manual retry) and aborts superseded reads.
   useEffect(() => {
     if (scopedScopeKey === null || activeHistoryRequestKey === null) return;
-    let cancelled = false;
+    const controller = new AbortController();
     const scopeKey = scopedScopeKey;
+    const requestKey = activeHistoryRequestKey;
 
     void (async () => {
       const result = await runAtomCommand(
@@ -265,16 +269,28 @@ export function ProjectHubBoardTab({
             limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
           },
         },
-        { reportFailure: false },
+        { reportFailure: false, signal: controller.signal },
       );
-      if (cancelled) return;
+      if (controller.signal.aborted) return;
       if (result._tag === "Success") {
-        setScopedHistory({ scopeKey, posts: result.value.posts });
+        setScopedHistory({
+          scopeKey,
+          requestKey,
+          posts: result.value.posts,
+          error: null,
+        });
+      } else {
+        setScopedHistory({
+          scopeKey,
+          requestKey,
+          posts: null,
+          error: formatEnvironmentQueryError(result.cause),
+        });
       }
     })();
 
     return () => {
-      cancelled = true;
+      controller.abort();
     };
   }, [
     registry,
@@ -285,6 +301,16 @@ export function ProjectHubBoardTab({
     scopedScopeKey,
     activeHistoryRequestKey,
   ]);
+
+  const scopedHistorySettled =
+    activeHistoryRequestKey === null || scopedHistory?.requestKey === activeHistoryRequestKey;
+  const scopedHistoryLoading = activeHistoryRequestKey !== null && !scopedHistorySettled;
+  const scopedHistoryError =
+    scopedScopeKey !== null &&
+    scopedHistory?.scopeKey === scopedScopeKey &&
+    scopedHistory.requestKey === activeHistoryRequestKey
+      ? scopedHistory.error
+      : null;
 
   const scopedPosts = mergeScopedBoardPosts({
     snapshotPosts: snapshot.recentPosts,
@@ -990,21 +1016,42 @@ export function ProjectHubBoardTab({
 
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex min-w-0 flex-col gap-2.5 p-4">
-              {filteredPosts.length === 0 ? (
-                <div className="flex flex-col items-center gap-2 py-8 text-center">
-                  <p className="text-xs text-muted-foreground">
-                    {boardFilter.hasSearchQuery ? (
-                      <T>No posts match your search.</T>
-                    ) : (
-                      <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
-                    )}
-                  </p>
-                  {boardFilter.hasSearchQuery ? (
-                    <Button size="xs" variant="outline" onClick={handleClearFilters}>
-                      <T>Clear filters</T>
-                    </Button>
-                  ) : null}
+              {scopedHistoryError !== null ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                >
+                  <span className="min-w-0 flex-1 wrap-anywhere">{scopedHistoryError}</span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    onClick={() => setScopedHistoryRetryNonce((nonce) => nonce + 1)}
+                  >
+                    <T>Retry</T>
+                  </Button>
                 </div>
+              ) : null}
+              {filteredPosts.length === 0 ? (
+                scopedHistoryLoading ? (
+                  <p className="py-8 text-center text-xs text-muted-foreground">
+                    <T>Loading...</T>
+                  </p>
+                ) : scopedHistoryError !== null ? null : (
+                  <div className="flex flex-col items-center gap-2 py-8 text-center">
+                    <p className="text-xs text-muted-foreground">
+                      {boardFilter.hasSearchQuery ? (
+                        <T>No posts match your search.</T>
+                      ) : (
+                        <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
+                      )}
+                    </p>
+                    {boardFilter.hasSearchQuery ? (
+                      <Button size="xs" variant="outline" onClick={handleClearFilters}>
+                        <T>Clear filters</T>
+                      </Button>
+                    ) : null}
+                  </div>
+                )
               ) : (
                 filteredPosts.map((post) => {
                   const postChannel = channelById.get(post.channelId);
