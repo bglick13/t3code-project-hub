@@ -83,6 +83,8 @@ export interface HardenedGitResult {
   readonly stderr: string;
   readonly timedOut: boolean;
   readonly signal: NodeJS.Signals | null;
+  /** Output past the capture bound was dropped; callers that need the full list must fail closed. */
+  readonly stdoutTruncated: boolean;
 }
 
 function truncateDetail(value: string, maxChars: number = MAX_DETAIL_CHARS): string {
@@ -91,29 +93,42 @@ function truncateDetail(value: string, maxChars: number = MAX_DETAIL_CHARS): str
   return `${trimmed.slice(0, Math.max(0, maxChars - 3))}...`;
 }
 
-const collectBoundedText = <E>(stream: Stream.Stream<Uint8Array, E>): Effect.Effect<string, E> =>
+const collectBoundedText = <E>(
+  stream: Stream.Stream<Uint8Array, E>,
+): Effect.Effect<{ readonly text: string; readonly truncated: boolean }, E> =>
   Stream.runFold(
     stream,
-    () => ({ chunks: [] as Array<Uint8Array>, bytes: 0 }),
+    () => ({ chunks: [] as Array<Uint8Array>, bytes: 0, truncated: false }),
     (acc, chunk) => {
-      if (acc.bytes >= MAX_CAPTURED_BYTES) return acc;
+      if (acc.bytes >= MAX_CAPTURED_BYTES) {
+        if (chunk.byteLength > 0) acc.truncated = true;
+        return acc;
+      }
       const remaining = MAX_CAPTURED_BYTES - acc.bytes;
       const slice = chunk.byteLength <= remaining ? chunk : chunk.subarray(0, remaining);
+      if (slice.byteLength < chunk.byteLength) acc.truncated = true;
       acc.chunks.push(slice);
       acc.bytes += slice.byteLength;
       return acc;
     },
   ).pipe(
-    Effect.map(({ chunks }) => {
+    Effect.map(({ chunks, truncated }) => {
       const decoder = new TextDecoder();
-      let out = "";
+      let text = "";
       for (const chunk of chunks) {
-        out += decoder.decode(chunk, { stream: true });
+        text += decoder.decode(chunk, { stream: true });
       }
-      out += decoder.decode();
-      return out;
+      text += decoder.decode();
+      return { text, truncated };
     }),
   );
+
+/** Splits `git ... -z` output; a truncated capture drops its trailing partial entry. */
+export function splitNulDelimitedPaths(stdout: string, truncated: boolean): Array<string> {
+  const entries = stdout.split("\0");
+  if (truncated) entries.pop();
+  return entries.filter((entry) => entry.length > 0);
+}
 
 export const runHardenedGit = Effect.fn("UpstreamSyncDryRun.runHardenedGit")(function* (
   options: HardenedGitOptions,
@@ -140,10 +155,11 @@ export const runHardenedGit = Effect.fn("UpstreamSyncDryRun.runHardenedGit")(fun
       );
       return {
         exitCode: Number(exitCode),
-        stdout,
-        stderr,
+        stdout: stdout.text,
+        stderr: stderr.text,
         timedOut: false,
         signal: null as NodeJS.Signals | null,
+        stdoutTruncated: stdout.truncated,
       } satisfies HardenedGitResult;
     }),
   ).pipe(
@@ -155,6 +171,7 @@ export const runHardenedGit = Effect.fn("UpstreamSyncDryRun.runHardenedGit")(fun
         stderr: cause instanceof Error ? cause.message : String(cause),
         timedOut: false,
         signal: null,
+        stdoutTruncated: false,
       }),
     ),
   );
@@ -166,6 +183,7 @@ export const runHardenedGit = Effect.fn("UpstreamSyncDryRun.runHardenedGit")(fun
       stderr: `git ${options.args[0] ?? ""} timed out after ${timeoutMs}ms.`,
       timedOut: true,
       signal: "SIGTERM",
+      stdoutTruncated: false,
     } satisfies HardenedGitResult;
   }
   return outcome.value;
@@ -185,6 +203,8 @@ export const UpstreamSyncDryRunReport = Schema.Struct({
   ahead: Schema.Number,
   conflicts: Schema.Array(Schema.String),
   conflictingCommit: Schema.optional(Schema.NullOr(Schema.String)),
+  // The conflict list hit the capture bound, so unlisted paths may include protected ones.
+  conflictsTruncated: Schema.optional(Schema.Boolean),
   upstreamCommits: Schema.optional(Schema.Array(Schema.String)),
   remoteSafetyOk: Schema.Boolean,
   remoteSafetyWarnings: Schema.optional(Schema.Array(Schema.String)),
@@ -299,6 +319,7 @@ export const runUpstreamSyncDryRun = Effect.fn("UpstreamSyncDryRun.runUpstreamSy
           stderr: `Upstream sync dry-run timed out after ${timeoutMs}ms.`,
           timedOut: true,
           signal: "SIGTERM" as NodeJS.Signals,
+          stdoutTruncated: false,
         } satisfies HardenedGitResult;
       }
       return yield* runHardenedGit({ cwd, args, timeoutMs: remaining });
@@ -685,17 +706,17 @@ export const runUpstreamSyncDryRun = Effect.fn("UpstreamSyncDryRun.runUpstreamSy
               detail: null,
             };
           } else {
+            // NUL-delimited output is never C-quoted, so paths compare verbatim against policy.
             const conflictRes = yield* gitStep(rehearsalDir, [
               "diff",
               "--name-only",
+              "-z",
               "--diff-filter=U",
             ]);
+            const conflictsTruncated = conflictRes.exitCode === 0 && conflictRes.stdoutTruncated;
             const conflicts =
               conflictRes.exitCode === 0
-                ? conflictRes.stdout
-                    .split(/\r?\n/u)
-                    .map((line) => line.trim())
-                    .filter(Boolean)
+                ? splitNulDelimitedPaths(conflictRes.stdout, conflictRes.stdoutTruncated)
                 : [];
             if (conflicts.length > 0) {
               const conflictingCommitRes = yield* gitStep(rehearsalDir, [
@@ -719,6 +740,7 @@ export const runUpstreamSyncDryRun = Effect.fn("UpstreamSyncDryRun.runUpstreamSy
                 ahead: counts.ahead,
                 conflicts,
                 conflictingCommit,
+                ...(conflictsTruncated ? { conflictsTruncated: true } : {}),
                 upstreamCommits,
                 ...safetyFields,
                 elapsedMs: yield* elapsedNow(),

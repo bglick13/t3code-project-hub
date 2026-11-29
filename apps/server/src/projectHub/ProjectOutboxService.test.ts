@@ -1917,7 +1917,7 @@ it.effect(
         title: "Approval needed: fix #1",
         body: "First urgent alert",
         dedupeKey: "devops-loop:abc123:urgent:approval",
-        permanentDedupe: true,
+        permanentDedupe: { producer: "devops-loops" },
         nowIso: "2026-11-01T00:00:00.000Z",
       });
       expect(first.status).toBe("delivered");
@@ -1929,7 +1929,7 @@ it.effect(
         title: "Approval needed: fix #1 (replayed)",
         body: "Should not insert a second urgent alert",
         dedupeKey: "devops-loop:abc123:urgent:approval",
-        permanentDedupe: true,
+        permanentDedupe: { producer: "devops-loops" },
         nowIso: "2026-11-15T00:00:00.000Z",
       });
       expect(replay.id).toBe(first.id);
@@ -1942,4 +1942,74 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("permanent-dedupe"))),
+);
+
+it.effect("ordinary publishes never occupy or replace a system producer's durable identity", () =>
+  Effect.gen(function* () {
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+
+    const projectId = ProjectId.make("proj-outbox-system-identity");
+    yield* config.upsert({ projectId, enabled: true, goal: "System identity isolation" });
+    const key = "devops-loop:abc123:urgent:approval";
+
+    // A Coordinator-authored row squats on the same key first, and is then dismissed.
+    const squatter = yield* outbox.publish({
+      projectId,
+      level: "silent",
+      title: "Squatter",
+      body: "Ordinary row with a system-looking key",
+      dedupeKey: key,
+    });
+    yield* outbox.dismiss(projectId, squatter.id);
+
+    const urgent = yield* outbox.publish({
+      projectId,
+      level: "urgent",
+      title: "Approval needed",
+      body: "Verified candidate fix",
+      dedupeKey: key,
+      permanentDedupe: { producer: "devops-loops" },
+    });
+    expect(urgent.id).not.toBe(squatter.id);
+    expect(urgent.level).toBe("urgent");
+    expect(urgent.status).toBe("delivered");
+    expect(urgent.dedupeKey).toBe(key);
+
+    // A caller spelling out the reserved namespace is escaped, not matched.
+    const spoof = yield* outbox.publish({
+      projectId,
+      level: "silent",
+      title: "Spoof",
+      body: "Tries the stored system key",
+      dedupeKey: `t3-system:devops-loops/${key}`,
+    });
+    expect(spoof.id).not.toBe(urgent.id);
+
+    const replay = yield* outbox.publish({
+      projectId,
+      level: "urgent",
+      title: "Approval needed (replayed)",
+      body: "Replay",
+      dedupeKey: key,
+      permanentDedupe: { producer: "devops-loops" },
+    });
+    expect(replay.id).toBe(urgent.id);
+
+    // Another producer's identity with the same logical key is distinct.
+    const otherProducer = yield* outbox.publish({
+      projectId,
+      level: "silent",
+      title: "Watchdog",
+      body: "Different producer",
+      dedupeKey: key,
+      permanentDedupe: { producer: "upstream-sync-watchdog" },
+    });
+    expect(otherProducer.id).not.toBe(urgent.id);
+    expect(yield* outbox.urgentUnreadCount(projectId)).toBe(1);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("system-identity"))),
 );

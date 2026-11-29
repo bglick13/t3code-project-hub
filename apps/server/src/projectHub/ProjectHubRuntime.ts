@@ -5147,6 +5147,34 @@ const make = Effect.gen(function* () {
                 return;
               }
               if (status !== "completed" && status !== "failed") return;
+              // A DevOps stage worker that settles without completing its task fails it, so the
+              // loop reports instead of waiting. A usage-limit failure or a queued follow-up run
+              // may still complete the task.
+              if (Option.isSome(devOpsLoopsOpt)) {
+                yield* devOpsLoopsOpt.value
+                  .reconcileStageWorkerOutcome({
+                    projectId: shell.projectId,
+                    threadId: event.threadId,
+                    runStatus: status,
+                    workerSettled:
+                      shell.lastErrorClass === "usage_limit"
+                        ? Effect.succeed(false)
+                        : Effect.suspend(() =>
+                            projectionStore.getThreadRecords(event.threadId, ["runs"]),
+                          ).pipe(
+                            Effect.map(
+                              (records) =>
+                                !records.runs.some(
+                                  (run) =>
+                                    run.id !== event.payload.id &&
+                                    !ThreadManagementService.isTerminalRunStatus(run.status),
+                                ),
+                            ),
+                            Effect.orElseSucceed(() => false),
+                          ),
+                  })
+                  .pipe(Effect.ignore);
+              }
               // Peer-only alerts should not wake the Coordinator when the triggered worker turn
               // finishes or fails (explicit @coordinator mentions or task updates still wake it).
               const isPeerOnlyRun = yield* Effect.gen(function* () {
@@ -5213,14 +5241,24 @@ const make = Effect.gen(function* () {
       }
 
       // 4. Reconcile any durable DevOps failure intake or queued upstream sync watchdog runs left pending across restarts.
+      let watchdogDrainInFlight = false;
+      const scheduleWatchdogDrain: Effect.Effect<void, never, Scope.Scope> = Effect.suspend(() => {
+        if (Option.isNone(devOpsLoopsOpt) || watchdogDrainInFlight) return Effect.void;
+        watchdogDrainInFlight = true;
+        return forkParked(
+          devOpsLoopsOpt.value.drainQueuedWatchdogRuns().pipe(
+            Effect.ignore,
+            Effect.ensuring(
+              Effect.sync(() => {
+                watchdogDrainInFlight = false;
+              }),
+            ),
+          ),
+        ).pipe(Effect.asVoid);
+      });
       if (Option.isSome(devOpsLoopsOpt)) {
-        const devOpsLoops = devOpsLoopsOpt.value;
-        yield* forkParked(
-          Effect.gen(function* () {
-            yield* devOpsLoops.reconcilePendingIntake().pipe(Effect.ignore);
-            yield* devOpsLoops.drainQueuedWatchdogRuns().pipe(Effect.ignore);
-          }),
-        );
+        yield* forkParked(devOpsLoopsOpt.value.reconcilePendingIntake().pipe(Effect.ignore));
+        yield* scheduleWatchdogDrain;
       }
 
       // 5. Periodic Timer ticker (never blocks on dream/watchdog execution), Lease expiry, Outbox flusher, Coordinator rotation & Idle Dream sweepers.
@@ -5233,13 +5271,8 @@ const make = Effect.gen(function* () {
                 (projectId) => scheduleDreamDrain(projectId),
                 { discard: true },
               );
-              if (
-                Option.isSome(devOpsLoopsOpt) &&
-                fired.some((timer) => ProjectTimerService.isUpstreamSyncWatchdogTimer(timer))
-              ) {
-                const devOpsLoops = devOpsLoopsOpt.value;
-                yield* forkParked(devOpsLoops.drainQueuedWatchdogRuns().pipe(Effect.asVoid));
-              }
+              // Every tick drains, so a period left queued by a failed read or run is retried.
+              yield* scheduleWatchdogDrain;
             }),
           ),
           Effect.ignore,
