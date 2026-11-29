@@ -80,11 +80,13 @@ jobs:
       linux: ${{ steps.plan.outputs.linux }}
     steps:
       # github.sha is fixed for the whole run, so every attempt builds the same commit.
+      # Credentials stay persisted in every checkout here: removing them walks the
+      # vendored .repos gitlinks, which have no .gitmodules URL, and fails the job.
+      # Every job but publish holds a read-only token.
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           fetch-depth: 0
-          persist-credentials: false
           sparse-checkout: |
             /*
             !/.repos/
@@ -830,7 +832,6 @@ jobs:
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
           ref: ${{ needs.plan.outputs.ref }}
-          persist-credentials: false
           sparse-checkout: |
             apps/desktop/package.json
             brand/
