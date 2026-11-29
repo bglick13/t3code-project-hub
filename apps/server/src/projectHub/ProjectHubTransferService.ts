@@ -310,10 +310,11 @@ export type ProjectHubTransferBundle = typeof ProjectHubTransferBundleSchema.Typ
 export interface ProjectHubExportOptions {
   /**
    * Optional destination schema compatibility target.
-   * Passing `8` omits v9 review-convergence fields (`config.reviewPolicy`, `tasks[].reviewRound`)
-   * before computing `bundleSha256` so an older v8 server binary can verify and import the bundle.
+   * Passing `8` omits v9/v10 fields (`config.maxWakesPerHour`, `config.reviewPolicy`,
+   * `tasks[].reviewRound`) and passing `9` omits v10 review-convergence fields before
+   * computing `bundleSha256` so older server binaries can verify and import the bundle.
    */
-  readonly targetSchemaVersion?: 8 | 9 | undefined;
+  readonly targetSchemaVersion?: 8 | 9 | 10 | undefined;
 }
 
 export interface ProjectHubImportOptions {
@@ -2190,14 +2191,16 @@ const make = Effect.gen(function* () {
       if (
         targetSchemaVersion !== undefined &&
         targetSchemaVersion !== 8 &&
-        targetSchemaVersion !== 9
+        targetSchemaVersion !== 9 &&
+        targetSchemaVersion !== 10
       ) {
         return yield* new ProjectHubValidationError({
           field: "targetSchemaVersion",
-          reason: "must be 8 or 9",
+          reason: "must be 8, 9, or 10",
         });
       }
-      const omitV9ReviewFields = targetSchemaVersion === 8;
+      const omitV9MaxWakesField = targetSchemaVersion === 8;
+      const omitV10ReviewFields = targetSchemaVersion === 8 || targetSchemaVersion === 9;
 
       yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
 
@@ -2495,7 +2498,7 @@ const make = Effect.gen(function* () {
           : undefined;
       const decodedReviewPolicy = (() => {
         if (
-          omitV9ReviewFields ||
+          omitV10ReviewFields ||
           !schema.projectHasReviewPolicy ||
           projectRow.review_policy_json === undefined ||
           projectRow.review_policy_json === null
@@ -2514,6 +2517,22 @@ const make = Effect.gen(function* () {
         } catch {
           return undefined;
         }
+      })();
+      const exportedMaxWakesPerHour = (() => {
+        if (
+          omitV9MaxWakesField ||
+          !schema.projectHasMaxWakesPerHour ||
+          projectRow.max_wakes_per_hour === undefined ||
+          projectRow.max_wakes_per_hour === null
+        ) {
+          return undefined;
+        }
+        const normalized = ProjectHubConfigService.normalizeMaxWakesPerHour(
+          Number(projectRow.max_wakes_per_hour),
+          DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+        );
+        // Omit default maxWakesPerHour so untouched exports stay bit-for-bit v8-compatible.
+        return normalized === DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR ? undefined : normalized;
       })();
 
       const payload: ProjectHubBundlePayload = {
@@ -2537,16 +2556,9 @@ const make = Effect.gen(function* () {
           projectRow.allow_cross_project_messages !== null
             ? { allowCrossProjectMessages: projectRow.allow_cross_project_messages !== 0 }
             : {}),
-          ...(schema.projectHasMaxWakesPerHour &&
-          projectRow.max_wakes_per_hour !== undefined &&
-          projectRow.max_wakes_per_hour !== null
-            ? {
-                maxWakesPerHour: ProjectHubConfigService.normalizeMaxWakesPerHour(
-                  Number(projectRow.max_wakes_per_hour),
-                  DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
-                ),
-              }
-            : {}),
+          ...(exportedMaxWakesPerHour === undefined
+            ? {}
+            : { maxWakesPerHour: exportedMaxWakesPerHour }),
           inboxCoalesceMs: Number(projectRow.inbox_coalesce_ms),
           createdAt: projectRow.created_at,
           updatedAt: projectRow.updated_at,
@@ -2592,7 +2604,7 @@ const make = Effect.gen(function* () {
           ...(schema.taskHasTargetEnvironmentId
             ? { targetEnvironmentId: row.target_environment_id ?? null }
             : {}),
-          ...(!omitV9ReviewFields &&
+          ...(!omitV10ReviewFields &&
           schema.taskHasReviewRound &&
           typeof row.review_round === "number" &&
           Number.isFinite(row.review_round) &&
