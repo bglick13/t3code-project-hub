@@ -86,7 +86,7 @@ jobs:
           fi
           env_path="repos/$GITHUB_REPOSITORY/environments/$RELAY_ENVIRONMENT"
           custom_only="$(gh api "$env_path" --jq '.deployment_branch_policy == {protected_branches: false, custom_branch_policies: true}')"
-          trunk_only="$(gh api "$env_path/deployment-branch-policies" --jq "[.branch_policies[] | {name, type: (.type // \"branch\")}] == [{name: \"$TRUNK\", type: \"branch\"}]")"
+          trunk_only="$(gh api "$env_path/deployment-branch-policies" --jq "[.branch_policies[] | {name, type}] == [{name: \"$TRUNK\", type: \"branch\"}]")"
           if [[ "$custom_only" != true || "$trunk_only" != true ]]; then
             echo "::error::$RELAY_ENVIRONMENT must allow deployments from exactly the $TRUNK branch and no tags."
             exit 1
@@ -120,6 +120,15 @@ jobs:
             echo "::error::RELAY_CLERK_PUBLISHABLE_KEY matches T3's Clerk key (the CLERK_PUBLISHABLE_KEY var or .env.example). Set it to the relay's own Clerk instance, and don't define CLERK_PUBLISHABLE_KEY in relay-prod."
             exit 1
           fi
+          # A Clerk publishable key is pk_(live|test)_ + base64("<frontend-api-host>$").
+          clerk_host=""
+          if [[ "$CLERK_PUBLISHABLE_KEY" =~ ^pk_(live|test)_([A-Za-z0-9+/=]+)$ ]]; then
+            clerk_host="$(printf '%s' "${BASH_REMATCH[2]}" | base64 -d 2>/dev/null || true)"
+          fi
+          if [[ ! "$clerk_host" =~ ^[a-z0-9.-]+\.[a-z]{2,}\$$ ]]; then
+            echo "::error::RELAY_CLERK_PUBLISHABLE_KEY is not a valid Clerk publishable key (expected pk_live_/pk_test_ + base64 of the Frontend API host)."
+            exit 1
+          fi
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
@@ -142,6 +151,24 @@ jobs:
         working-directory: infra/relay
         run: |
           set -euo pipefail
+          # An unset secret reaches Alchemy as "", which can plan cleanly and deploy a broken relay.
+          missing=()
+          for name in CLOUDFLARE_API_TOKEN PLANETSCALE_API_TOKEN_ID PLANETSCALE_API_TOKEN AXIOM_TOKEN \
+            CLERK_SECRET_KEY APNS_PRIVATE_KEY; do
+            [[ -n "${!name//[[:space:]]/}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::relay-prod is missing secrets: ${missing[*]}"
+            exit 1
+          fi
+          if [[ "$CLERK_SECRET_KEY" != sk_live_* && "$CLERK_SECRET_KEY" != sk_test_* ]]; then
+            echo "::error::CLERK_SECRET_KEY is not a Clerk secret key (sk_live_/sk_test_)."
+            exit 1
+          fi
+          if [[ "$APNS_PRIVATE_KEY" != *"-----BEGIN PRIVATE KEY-----"* || "$APNS_PRIVATE_KEY" != *"-----END PRIVATE KEY-----"* ]]; then
+            echo "::error::APNS_PRIVATE_KEY must be the full .p8 contents (BEGIN/END PRIVATE KEY)."
+            exit 1
+          fi
           # --yes also lets CI bootstrap or upgrade Alchemy's state store Worker,
           # which `alchemy plan` refuses to do; --dry-run stops after the plan.
           args=(deploy --stage prod --yes --no-input)
