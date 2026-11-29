@@ -27,6 +27,7 @@ import {
   parseBuildIosTestFlightArgs,
   parseEasBuildIdFromJson,
   planIosTestFlightCommands,
+  pushEntitlementProblems,
   runBuildIosTestFlight,
   sanitizeXcodeName,
   validateAscCredentials,
@@ -34,6 +35,7 @@ import {
   validateIosOutputDir,
   validatePersonalAscAppId,
   validatePersonalIconPath,
+  verifyArchivedPushEntitlements,
   verifySingleExportedIpa,
 } from "./build-ios-testflight.ts";
 import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
@@ -85,7 +87,14 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         assert.equal(parsed.options.upload, true);
         assert.equal(parsed.options.uploadMethod, "altool");
         assert.equal(parsed.options.dryRun, true);
+        assert.equal(parsed.options.requirePushEntitlements, false);
       }
+
+      const withEntitlements = parseBuildIosTestFlightArgs(["--require-push-entitlements"]);
+      assert.equal(
+        withEntitlements.kind === "options" && withEntitlements.options.requirePushEntitlements,
+        true,
+      );
 
       assert.equal(parseBuildIosTestFlightArgs(["--mode", "invalid"]).kind, "error");
       assert.equal(parseBuildIosTestFlightArgs(["--upload-method", "ftp"]).kind, "error");
@@ -454,6 +463,37 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
         if (prebuildUpload.kind !== "options") return;
         assert.equal(
           yield* runBuildIosTestFlight(prebuildUpload.options, repoRoot, { homeDir: fakeHome }),
+          1,
+        );
+
+        // --require-push-entitlements checks the xcodebuild archive, so other modes reject it.
+        const prebuildArgs = [
+          "--mode",
+          "prebuild-only",
+          "--bundle-id",
+          "com.example.projecthub",
+          "--team-id",
+          "AB12CD34EF",
+          "--output-dir",
+          outDir,
+          "--dry-run",
+        ];
+        const prebuildOk = parseBuildIosTestFlightArgs(prebuildArgs);
+        const prebuildEntitlements = parseBuildIosTestFlightArgs([
+          ...prebuildArgs,
+          "--require-push-entitlements",
+        ]);
+        assert.equal(prebuildOk.kind, "options");
+        assert.equal(prebuildEntitlements.kind, "options");
+        if (prebuildOk.kind !== "options" || prebuildEntitlements.kind !== "options") return;
+        assert.equal(
+          yield* runBuildIosTestFlight(prebuildOk.options, repoRoot, { homeDir: fakeHome }),
+          0,
+        );
+        assert.equal(
+          yield* runBuildIosTestFlight(prebuildEntitlements.options, repoRoot, {
+            homeDir: fakeHome,
+          }),
           1,
         );
 
@@ -1201,5 +1241,52 @@ it.layer(NodeServices.layer)("projectHub/build-ios-testflight", (it) => {
           );
         }
       }),
+  );
+
+  it.effect("requires aps-environment and the App Group in the archived entitlements", () =>
+    Effect.gen(function* () {
+      const group = "group.com.bglick13.projecthub";
+      assert.deepEqual(
+        pushEntitlementProblems(
+          {
+            "aps-environment": "production",
+            "com.apple.security.application-groups": [group],
+          },
+          group,
+        ),
+        [],
+      );
+
+      const missingPush = pushEntitlementProblems(
+        { "com.apple.security.application-groups": [group] },
+        group,
+      );
+      assert.equal(missingPush.length, 1);
+      assert.include(missingPush[0], "aps-environment");
+
+      const wrongGroup = pushEntitlementProblems(
+        {
+          "aps-environment": "development",
+          "com.apple.security.application-groups": ["group.com.t3tools.t3code"],
+        },
+        group,
+      );
+      assert.equal(wrongGroup.length, 1);
+      assert.include(wrongGroup[0], `(group.com.t3tools.t3code) do not include ${group}`);
+
+      assert.equal(pushEntitlementProblems(undefined, group).length, 2);
+      assert.equal(pushEntitlementProblems({ "aps-environment": "" }, group).length, 2);
+
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmp = yield* fs.makeTempDirectoryScoped({ prefix: "t3-ios-entitlements-test-" });
+      const archivePath = path.join(tmp, "Project Hub.xcarchive");
+      yield* fs.makeDirectory(path.join(archivePath, "Products", "Applications"), {
+        recursive: true,
+      });
+      const empty = yield* verifyArchivedPushEntitlements({ archivePath, appGroupId: group });
+      assert.equal(empty.length, 1);
+      assert.include(empty[0], "Expected exactly one .app");
+    }),
   );
 });

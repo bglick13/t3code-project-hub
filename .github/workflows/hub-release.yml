@@ -289,24 +289,17 @@ jobs:
       - name: Verify brand overlay
         run: node scripts/projectHub/brand-overlay.ts verify --worktree .
 
-      # T3 Connect stays on. The Clerk key comes from the repository variable, as in
-      # upstream's release.yml; a public build refuses to fall back to .env.example's.
-      - name: Load T3 Connect public config
+      # Public: T3 Connect, with T3's Clerk key from CLERK_PUBLISHABLE_KEY (no .env.example
+      # fallback). Personal: our relay when every HUB_* var is set, else T3 Connect as before.
+      # Partial HUB_* config fails. See scripts/projectHub/relay-build-config.ts.
+      - name: Load relay config
         env:
           CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-          FLAVOR: ${{ matrix.flavor }}
-        run: |
-          set -euo pipefail
-          grep -E '^T3CODE_(CLERK_JWT_TEMPLATE|CLERK_CLI_OAUTH_CLIENT_ID|RELAY_URL)=' .env.example >> "$GITHUB_ENV"
-          if [[ -n "$CLERK_PUBLISHABLE_KEY" ]]; then
-            echo "T3CODE_CLERK_PUBLISHABLE_KEY=$CLERK_PUBLISHABLE_KEY" >> "$GITHUB_ENV"
-          elif [[ "$FLAVOR" == "public" ]]; then
-            echo "::error::The public build needs the CLERK_PUBLISHABLE_KEY repository variable (Settings > Secrets and variables > Actions > Variables)."
-            exit 1
-          else
-            echo "::warning::CLERK_PUBLISHABLE_KEY is unset, so the personal build uses .env.example's key."
-            grep -E '^T3CODE_CLERK_PUBLISHABLE_KEY=' .env.example >> "$GITHUB_ENV"
-          fi
+          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
+          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
+          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
+          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+        run: node scripts/projectHub/relay-build-config.ts --flavor "${{ matrix.flavor }}" --target desktop --github-env "$GITHUB_ENV"
 
       - name: Load brand overlay env
         run: |
@@ -367,24 +360,17 @@ jobs:
       - name: Apply brand overlay
         run: node scripts/projectHub/brand-overlay.ts apply --flavor "${{ matrix.flavor }}" --worktree . --in-place
 
-      # T3 Connect stays on. The Clerk key comes from the repository variable, as in
-      # upstream's release.yml; a public build refuses to fall back to .env.example's.
-      - name: Load T3 Connect public config
+      # Public: T3 Connect, with T3's Clerk key from CLERK_PUBLISHABLE_KEY (no .env.example
+      # fallback). Personal: our relay when every HUB_* var is set, else T3 Connect as before.
+      # Partial HUB_* config fails. See scripts/projectHub/relay-build-config.ts.
+      - name: Load relay config
         env:
           CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
-          FLAVOR: ${{ matrix.flavor }}
-        run: |
-          set -euo pipefail
-          grep -E '^T3CODE_(CLERK_JWT_TEMPLATE|CLERK_CLI_OAUTH_CLIENT_ID|RELAY_URL)=' .env.example >> "$GITHUB_ENV"
-          if [[ -n "$CLERK_PUBLISHABLE_KEY" ]]; then
-            echo "T3CODE_CLERK_PUBLISHABLE_KEY=$CLERK_PUBLISHABLE_KEY" >> "$GITHUB_ENV"
-          elif [[ "$FLAVOR" == "public" ]]; then
-            echo "::error::The public build needs the CLERK_PUBLISHABLE_KEY repository variable (Settings > Secrets and variables > Actions > Variables)."
-            exit 1
-          else
-            echo "::warning::CLERK_PUBLISHABLE_KEY is unset, so the personal build uses .env.example's key."
-            grep -E '^T3CODE_CLERK_PUBLISHABLE_KEY=' .env.example >> "$GITHUB_ENV"
-          fi
+          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
+          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
+          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
+          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+        run: node scripts/projectHub/relay-build-config.ts --flavor "${{ matrix.flavor }}" --target desktop --github-env "$GITHUB_ENV"
 
       # Personal builds follow this repository's releases once the repo is public
       # (plan's update_feed); until then they ship with updates off, like public
@@ -635,6 +621,19 @@ jobs:
           echo "IOS_SIGNING_KEYCHAIN=$keychain" >> "$GITHUB_ENV"
           echo "- signing: imported distribution certificate" >> "$GITHUB_STEP_SUMMARY"
 
+      # Our relay when every HUB_* var is set: the build keeps its cloud config and must be
+      # signed for push. Otherwise cloud config is stripped (Tailscale-direct, no push), as
+      # before; T3's relay cannot push to this bundle ID. Partial HUB_* config fails.
+      - name: Load relay config
+        env:
+          HUB_RELAY_URL: ${{ vars.HUB_RELAY_URL }}
+          HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
+          HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
+          HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+          # Only to reject T3's key in HUB_CLERK_PUBLISHABLE_KEY; never baked into iOS.
+          CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+        run: node scripts/projectHub/relay-build-config.ts --flavor personal --target ios --github-env "$GITHUB_ENV"
+
       - name: Build and upload
         env:
           APPLE_API_KEY: ${{ secrets.APPLE_API_KEY }}
@@ -712,11 +711,17 @@ jobs:
           if [[ "$PUBLISH" == "true" ]]; then
             args+=(--upload)
           fi
+          if [[ "${HUB_RELAY_MODE:-}" == "hub" ]]; then
+            args+=(--keep-cloud-config --require-push-entitlements)
+            echo "- iOS relay: \`$T3CODE_RELAY_URL\` (push entitlements required)" >> "$GITHUB_STEP_SUMMARY"
+          else
+            echo "- iOS relay: none (cloud config stripped)" >> "$GITHUB_STEP_SUMMARY"
+          fi
           # xcodebuild's output is far past what a step log keeps, so keep it in a file.
           log="$RUNNER_TEMP/ios-build.log"
           status=0
           node scripts/projectHub/build-ios-testflight.ts "${args[@]}" > "$log" 2>&1 || status=$?
-          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^  (mode|bundleId|version/build|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
+          grep -E '^==> |error: |\*\* [A-Z ]+ (FAILED|SUCCEEDED) \*\*|failed with exit code|^Resolved Personal|^Archived app is signed|^  (mode|bundleId|version/build|cloudConfig|upload):' "$log" | grep -v 'warning: ' | tail -n 150 || true
           if [[ "$status" -ne 0 ]]; then
             echo "::group::Last 200 lines"
             tail -n 200 "$log"

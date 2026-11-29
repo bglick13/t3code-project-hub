@@ -6,7 +6,9 @@ import * as HostProcess from "@t3tools/shared/HostProcess";
 import * as Console from "effect/Console";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
+import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Schema from "effect/Schema";
 
 import {
   DEFAULT_APPLE_TEAM_ID,
@@ -71,6 +73,7 @@ export interface BuildIosTestFlightOptions {
   readonly ascApiKeyId: string | undefined;
   readonly ascApiIssuerId: string | undefined;
   readonly keepCloudConfig: boolean;
+  readonly requirePushEntitlements: boolean;
   readonly forkRemote: string;
   readonly upstreamRemote: string;
   readonly dryRun: boolean;
@@ -184,6 +187,7 @@ const DEFAULT_OPTIONS: BuildIosTestFlightOptions = {
   ascApiKeyId: undefined,
   ascApiIssuerId: undefined,
   keepCloudConfig: false,
+  requirePushEntitlements: false,
   forkRemote: "fork",
   upstreamRemote: "origin",
   dryRun: false,
@@ -227,6 +231,7 @@ export function formatBuildIosTestFlightHelp(): string {
     "  --asc-api-key-id <id>      App Store Connect API Key ID (or ASC_API_KEY_ID).",
     "  --asc-api-issuer-id <uuid> App Store Connect API Issuer UUID (or ASC_API_ISSUER_ID).",
     "  --keep-cloud-config        Keep custom (non-official) relay/Clerk env vars instead of Tailscale-only mode.",
+    "  --require-push-entitlements Fail before export/upload unless the archived app is signed with aps-environment and its App Group (xcodebuild mode).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
     "  --dry-run                  Validate everything and print exact commands with zero side effects.",
@@ -274,6 +279,7 @@ export function parseBuildIosTestFlightArgs(
   let ascApiKeyId = DEFAULT_OPTIONS.ascApiKeyId;
   let ascApiIssuerId = DEFAULT_OPTIONS.ascApiIssuerId;
   let keepCloudConfig = DEFAULT_OPTIONS.keepCloudConfig;
+  let requirePushEntitlements = DEFAULT_OPTIONS.requirePushEntitlements;
   let forkRemote = DEFAULT_OPTIONS.forkRemote;
   let upstreamRemote = DEFAULT_OPTIONS.upstreamRemote;
   let dryRun = DEFAULT_OPTIONS.dryRun;
@@ -300,6 +306,10 @@ export function parseBuildIosTestFlightArgs(
     }
     if (arg === "--keep-cloud-config") {
       keepCloudConfig = true;
+      continue;
+    }
+    if (arg === "--require-push-entitlements") {
+      requirePushEntitlements = true;
       continue;
     }
     if (arg === "--eas-env-configured") {
@@ -437,6 +447,7 @@ export function parseBuildIosTestFlightArgs(
       ascApiKeyId,
       ascApiIssuerId,
       keepCloudConfig,
+      requirePushEntitlements,
       forkRemote,
       upstreamRemote,
       dryRun,
@@ -1353,6 +1364,84 @@ export const verifySingleExportedIpa = Effect.fn("projectHub.verifySingleExporte
   },
 );
 
+const decodeEntitlementsJson = Schema.decodeUnknownOption(Schema.fromJsonString(Schema.Unknown));
+
+export function pushEntitlementProblems(
+  entitlements: unknown,
+  appGroupId: string,
+): ReadonlyArray<string> {
+  const record =
+    typeof entitlements === "object" && entitlements !== null && !Array.isArray(entitlements)
+      ? (entitlements as Record<string, unknown>)
+      : {};
+  const problems: Array<string> = [];
+  const apsEnvironment = record["aps-environment"];
+  if (typeof apsEnvironment !== "string" || apsEnvironment.length === 0) {
+    problems.push(
+      "The archived app is not signed with aps-environment, so it cannot receive push or Live Activity updates. Enable Push Notifications on the App ID.",
+    );
+  }
+  const groups = record["com.apple.security.application-groups"];
+  if (!Array.isArray(groups) || !groups.includes(appGroupId)) {
+    problems.push(
+      `The archived app's App Groups (${Array.isArray(groups) && groups.length > 0 ? groups.join(", ") : "none"}) do not include ${appGroupId}. Register the group and assign it to the App ID.`,
+    );
+  }
+  return problems;
+}
+
+/** The archive is signed before export or upload, so a missing capability fails before TestFlight. */
+export const verifyArchivedPushEntitlements = Effect.fn(
+  "projectHub.verifyArchivedPushEntitlements",
+)(function* (input: { readonly archivePath: string; readonly appGroupId: string }) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const applicationsDir = path.join(input.archivePath, "Products", "Applications");
+  const apps = (yield* fs
+    .readDirectory(applicationsDir)
+    .pipe(Effect.orElseSucceed(() => [] as string[]))).filter((entry) => entry.endsWith(".app"));
+  if (apps.length !== 1) {
+    return [
+      `Expected exactly one .app in "${applicationsDir}", found ${apps.length}.`,
+    ] as ReadonlyArray<string>;
+  }
+  const appPath = path.join(applicationsDir, apps[0]!);
+
+  const codesign = yield* runCommandCapture({
+    command: "codesign",
+    args: ["-d", "--entitlements", "-", "--xml", appPath],
+    cwd: input.archivePath,
+  });
+  if (codesign.exitCode !== 0 || codesign.stdout.trim().length === 0) {
+    return [
+      `codesign could not read the entitlements of "${appPath}" (exit ${codesign.exitCode}): ${codesign.stderr.trim() || "no output"}`,
+    ] as ReadonlyArray<string>;
+  }
+
+  const scratch = yield* fs.makeTempDirectory({ prefix: "t3-ios-entitlements-" });
+  return yield* Effect.gen(function* () {
+    const plistPath = path.join(scratch, "entitlements.plist");
+    yield* fs.writeFileString(plistPath, codesign.stdout);
+    const plutil = yield* runCommandCapture({
+      command: "plutil",
+      args: ["-convert", "json", "-o", "-", plistPath],
+      cwd: scratch,
+    });
+    if (plutil.exitCode !== 0) {
+      return [
+        `plutil could not parse the entitlements of "${appPath}": ${plutil.stderr.trim() || plutil.stdout.trim()}`,
+      ] as ReadonlyArray<string>;
+    }
+    const entitlements = decodeEntitlementsJson(plutil.stdout);
+    if (Option.isNone(entitlements)) {
+      return [`plutil printed invalid JSON for "${appPath}".`] as ReadonlyArray<string>;
+    }
+    return pushEntitlementProblems(entitlements.value, input.appGroupId);
+  }).pipe(
+    Effect.ensuring(fs.remove(scratch, { recursive: true, force: true }).pipe(Effect.ignore)),
+  );
+});
+
 export function formatPersonalEasSubmitConfig(input: {
   readonly identity: ResolvedMobileAppIdentity;
   readonly ascAppId: string;
@@ -1767,6 +1856,9 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       "--upload is not supported with --mode prebuild-only. Use --mode xcodebuild, --mode eas-local, or --mode eas-cloud.",
     );
   }
+  if (options.requirePushEntitlements && options.mode !== "xcodebuild") {
+    errors.push("--require-push-entitlements is only supported with --mode xcodebuild.");
+  }
 
   const statusResult = yield* runGitCapture(repoRoot, [
     "--no-optional-locks",
@@ -2169,6 +2261,24 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       }
       const result = yield* runStep(effectiveStep);
       if (result.exitCode !== 0) return result.exitCode;
+      if (
+        options.requirePushEntitlements &&
+        step.command === "xcodebuild" &&
+        step.args.at(-1) === "archive"
+      ) {
+        yield* Console.log("\n==> Verify archived push entitlements");
+        const problems = yield* verifyArchivedPushEntitlements({
+          archivePath: step.args[step.args.indexOf("-archivePath") + 1]!,
+          appGroupId: identity.sharingAppGroupId,
+        });
+        if (problems.length > 0) {
+          for (const problem of problems) yield* Console.error(`error: ${problem}`);
+          return 1;
+        }
+        yield* Console.log(
+          `Archived app is signed with aps-environment and ${identity.sharingAppGroupId}.`,
+        );
+      }
     }
   } else if (options.mode === "eas-cloud" && options.upload) {
     const buildResult = yield* runStep(plannedSteps[0]!);
