@@ -911,6 +911,39 @@ it.effect(
     }).pipe(Effect.provide(makeTestEnv("board-lease-update"))),
 );
 
+it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const board = yield* ProjectBoardService.ProjectBoardService;
+    const projectId = ProjectId.make("proj-board-fail-if-open");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const failIfOpen = (taskId: string) =>
+      Effect.exit(
+        board.failTask({ projectId, taskId, force: true, onlyIfOpen: true, resultSummary: "late" }),
+      );
+
+    const claimed = yield* board.createTask({ projectId, title: "Claimed by its worker" });
+    yield* board.claimTask({
+      projectId,
+      taskId: claimed.id,
+      claimedByThreadId: ThreadId.make("worker"),
+      leaseMs: 60_000,
+    });
+    expect(Exit.isSuccess(yield* failIfOpen(claimed.id))).toBe(true);
+    // A second settle path finds it failed, so only one task_failed is emitted.
+    expect(Exit.isFailure(yield* failIfOpen(claimed.id))).toBe(true);
+
+    const completed = yield* board.createTask({ projectId, title: "Completed meanwhile" });
+    yield* board.completeTask({ projectId, taskId: completed.id, force: true });
+    expect(Exit.isFailure(yield* failIfOpen(completed.id))).toBe(true);
+    expect((yield* board.getTask(projectId, completed.id)).status).toBe("completed");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("board-fail-if-open"))),
+);
+
 it.effect(
   "board service updateTask rejects a lease that expires while queued behind another SQLite write",
   () =>

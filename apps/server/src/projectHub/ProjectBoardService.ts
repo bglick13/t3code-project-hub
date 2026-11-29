@@ -349,6 +349,8 @@ export class ProjectBoardService extends Context.Service<
       readonly taskId: string;
       readonly leaseToken?: string | undefined;
       readonly force?: boolean | undefined;
+      /** With `force`, fails with `ProjectHubClaimLostError` instead of overwriting a settled task. */
+      readonly onlyIfOpen?: boolean | undefined;
       readonly resultSummary?: string | undefined;
       readonly blocked?: boolean | undefined;
     }) => Effect.Effect<
@@ -1613,7 +1615,12 @@ const make = Effect.gen(function* () {
                   lease_expires_at = NULL,
                   result_summary = ${resultSummary},
                   updated_at = ${currentIso}
-                WHERE project_id = ${input.projectId} AND id = ${existing.id}
+                WHERE project_id = ${input.projectId}
+                  AND id = ${existing.id}
+                  AND (
+                    ${input.onlyIfOpen === true ? 1 : 0} = 0
+                    OR status NOT IN ('completed', 'failed', 'canceled')
+                  )
                 RETURNING *
               `
             : input.leaseToken !== undefined

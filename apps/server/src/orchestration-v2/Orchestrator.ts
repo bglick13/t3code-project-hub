@@ -17632,8 +17632,24 @@ const makeOrchestrator = Effect.fn("orchestrationV2.Orchestrator.layer")(functio
     cancelDelegatedTask,
     delegatedTaskResultPending,
     restartContinuationPending: Effect.fn("OrchestratorV2.restartContinuationPending")(
-      function (run) {
-        return awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
+      function* (run) {
+        // The run reactor schedules this start retry only after the terminal event fans out, so a
+        // waiter reading first would see no retry. Scheduling is idempotent by effect id, and a
+        // run this recent cannot have had its settled retry pruned and so revived.
+        if (
+          run.status === "failed" &&
+          run.restartContinuationOfRunId !== undefined &&
+          run.completedAt !== null &&
+          DateTime.isGreaterThan(
+            run.completedAt,
+            DateTime.subtractDuration(yield* DateTime.now, EffectOutbox.SETTLED_EFFECT_RETENTION),
+          )
+        ) {
+          yield* threadDispatch
+            .withLock(run.threadId, retryContinuationStart(run.threadId, run.id))
+            .pipe(Effect.ignore);
+        }
+        return yield* awaitsRestartContinuation(run).pipe(Effect.orElseSucceed(() => false));
       },
     ),
     awaitRestartContinuation: Effect.fn("OrchestratorV2.awaitRestartContinuation")(function (run) {

@@ -5,6 +5,7 @@ import {
   AuthOrchestrationOperateScope,
   CLIENT_GUARDED_RPC_SCOPES,
   EnvironmentId,
+  type OrchestrationV2DomainEvent,
   ProjectId,
   ProviderInstanceId,
   RunId,
@@ -19,6 +20,7 @@ import * as Fiber from "effect/Fiber";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
+import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as SqlClient from "effect/sql/SqlClient";
@@ -39,6 +41,7 @@ import * as ProjectHubDevOpsLoops from "./ProjectHubDevOpsLoops.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 import * as ProjectHubEventFeeders from "./ProjectHubEventFeeders.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
+import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
 import * as ProjectHubWorkflowBridge from "./ProjectHubWorkflowBridge.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
@@ -1904,14 +1907,17 @@ const makeRecordingThreadLaunch = (
           }),
   });
 
-type MockRun = { readonly id: string; readonly status: string; readonly ordinal?: number };
+type MockRun = { readonly id: string; readonly status: string };
 // Persisted worker runs per thread; a thread absent from the map has no shell.
-const makeMockProjectionStore = (runs: Map<string, ReadonlyArray<MockRun>>) =>
+const makeMockProjectionStore = (
+  runs: Map<string, ReadonlyArray<MockRun>>,
+  projectId?: ProjectId,
+) =>
   Layer.mock(ProjectionStore.ProjectionStoreV2)({
     getThreadShell: (threadId) =>
       Effect.succeed(
         runs.has(threadId)
-          ? ({ deletedAt: null, lastErrorClass: null } as unknown as NonNullable<
+          ? ({ projectId, deletedAt: null, lastErrorClass: null } as unknown as NonNullable<
               Effect.Success<
                 ReturnType<ProjectionStore.ProjectionStoreV2["Service"]["getThreadShell"]>
               >
@@ -2422,8 +2428,16 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
     // Run ids whose `provider-runtime.continue` effect is still pending in the outbox.
     const pendingContinuations = new Map<string, Deferred.Deferred<void>>();
     const awaiting = yield* Queue.unbounded<string>();
+    // A lookup of a run id in here blocks until the test answers it.
+    const heldLookups = new Map<string, Deferred.Deferred<boolean>>();
+    const lookingUp = yield* Queue.unbounded<string>();
     const orchestratorLayer = Layer.mock(Orchestrator.OrchestratorV2)({
-      restartContinuationPending: (run) => Effect.sync(() => pendingContinuations.has(run.id)),
+      restartContinuationPending: (run) => {
+        const held = heldLookups.get(run.id);
+        return held === undefined
+          ? Effect.sync(() => pendingContinuations.has(run.id))
+          : Queue.offer(lookingUp, run.id).pipe(Effect.andThen(Deferred.await(held)));
+      },
       awaitRestartContinuation: (run) => {
         const settled = pendingContinuations.get(run.id);
         return settled === undefined
@@ -2436,7 +2450,7 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
       Layer.provide(
         makeRecordingThreadLaunch(launched, {
           onLaunched: (threadId) =>
-            workerRuns.set(threadId, [{ id: `run-${threadId}`, ordinal: 1, status: "running" }]),
+            workerRuns.set(threadId, [{ id: `run-${threadId}`, status: "running" }]),
         }),
       ),
       Layer.provide(mockLocalEnvironment),
@@ -2462,9 +2476,11 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
         .pipe(Effect.forkScoped);
       const diagnose = yield* Queue.take(waiters);
       const worker = ThreadId.make(`thread-stage-${launched.length}`);
-      const cut = { id: "run-cut", ordinal: 1, status: "cancelled" };
+      const cut = { id: "run-cut", status: "cancelled" };
+      // A message queued and cancelled behind the cut run; upstream continues the cut run.
+      const cancelledQueued = { id: "run-cancelled-queued", status: "cancelled" };
       const cutContinued = yield* Deferred.make<void>();
-      workerRuns.set(worker, [cut]);
+      workerRuns.set(worker, [cut, cancelledQueued]);
       pendingContinuations.set(cut.id, cutContinued);
 
       // Which comes first: the check waiting on a continuation, or the check finishing.
@@ -2489,33 +2505,139 @@ it.effect("a stage worker a restart cut waits for its continuation instead of fa
       assert.notEqual((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
 
       // The continuation starts a new run, so the worker is still working its task.
-      workerRuns.set(worker, [cut, { id: "run-continued", ordinal: 2, status: "running" }]);
+      workerRuns.set(worker, [cut, cancelledQueued, { id: "run-continued", status: "running" }]);
       pendingContinuations.delete(cut.id);
       yield* Deferred.succeed(cutContinued, undefined);
       assert.isFalse(yield* Fiber.join(reactorCheck));
       yield* Fiber.join(startupCheck);
       assert.notEqual((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
 
-      // A later restart cuts the continuation and then declines to continue it again.
-      const recut = { id: "run-continued", ordinal: 2, status: "cancelled" };
-      const recutDeclined = yield* Deferred.make<void>();
-      workerRuns.set(worker, [cut, recut]);
-      pendingContinuations.set(recut.id, recutDeclined);
-      const declinedCheck = yield* devOps
+      // A later restart cuts the continuation, and its next continuation starts a run and settles
+      // between the check's run read and its pending lookup.
+      const recut = { id: "run-continued", status: "cancelled" };
+      const lookupAnswer = yield* Deferred.make<boolean>();
+      workerRuns.set(worker, [cut, cancelledQueued, recut]);
+      heldLookups.set(recut.id, lookupAnswer);
+      const staleCheck = yield* devOps
         .reconcileStageWorkerOutcome({
           projectId,
           threadId: worker,
           settledRunId: RunId.make(recut.id),
         })
         .pipe(Effect.forkScoped);
-      assert.equal(yield* waitsOrSettles(declinedCheck), recut.id);
-      pendingContinuations.delete(recut.id);
+      assert.equal(yield* Queue.take(lookingUp), recut.id);
+      const resumed = { id: "run-resumed", status: "running" };
+      workerRuns.set(worker, [cut, cancelledQueued, recut, resumed]);
+      heldLookups.delete(recut.id);
+      yield* Deferred.succeed(lookupAnswer, false);
+      assert.isFalse(yield* Fiber.join(staleCheck));
+      assert.notEqual((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
+
+      // Then a restart cuts that run and declines to continue it again.
+      const resumedCut = { id: resumed.id, status: "cancelled" };
+      const recutDeclined = yield* Deferred.make<void>();
+      workerRuns.set(worker, [cut, cancelledQueued, recut, resumedCut]);
+      pendingContinuations.set(resumedCut.id, recutDeclined);
+      const declinedCheck = yield* devOps
+        .reconcileStageWorkerOutcome({
+          projectId,
+          threadId: worker,
+          settledRunId: RunId.make(resumedCut.id),
+        })
+        .pipe(Effect.forkScoped);
+      assert.equal(yield* waitsOrSettles(declinedCheck), resumedCut.id);
+      pendingContinuations.delete(resumedCut.id);
       yield* Deferred.succeed(recutDeclined, undefined);
       assert.isTrue(yield* Fiber.join(declinedCheck));
       assert.equal((yield* board.getTask(projectId, diagnose.taskId)).status, "failed");
       const settled = yield* Fiber.join(loop);
       assert.equal(settled.result?.outcome, "diagnose_failed");
       expect(settled.result?.reason ?? "").toContain("without completing");
+    }).pipe(Effect.provide(hubLayer));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect("the run listener settles one stage worker while another waits on its continuation", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-restart-listener-" });
+    const projectId = ProjectId.make("proj-devops-restart-listener");
+    const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+    const workerRuns = new Map<string, ReadonlyArray<MockRun>>();
+    const pendingContinuations = new Map<string, Deferred.Deferred<void>>();
+    const awaiting = yield* Queue.unbounded<string>();
+    // Replays to the runtime's listener however late it subscribes.
+    const domainEvents = yield* PubSub.unbounded<OrchestrationV2DomainEvent>({ replay: 16 });
+    const orchestratorLayer = Layer.mock(Orchestrator.OrchestratorV2)({
+      streamDomainEvents: Stream.fromPubSub(domainEvents),
+      restartContinuationPending: (run) => Effect.sync(() => pendingContinuations.has(run.id)),
+      awaitRestartContinuation: (run) => {
+        const settled = pendingContinuations.get(run.id);
+        return settled === undefined
+          ? Effect.void
+          : Queue.offer(awaiting, run.id).pipe(Effect.andThen(Deferred.await(settled)));
+      },
+    });
+    const hubLayer = layerTestPinned(tmpDir).pipe(
+      Layer.provide(makeMockProjectService(projectId, tmpDir)),
+      Layer.provide(
+        makeRecordingThreadLaunch(launched, {
+          onLaunched: (threadId) =>
+            workerRuns.set(threadId, [{ id: `run-${threadId}`, status: "running" }]),
+        }),
+      ),
+      Layer.provide(mockLocalEnvironment),
+      Layer.provide(makeMockProjectionStore(workerRuns, projectId)),
+      Layer.provide(orchestratorLayer),
+    );
+
+    yield* Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+      yield* config.upsert({ projectId, enabled: true, goal: "Restart listener" });
+      yield* devOps.setPolicy({ projectId, policy: { enabled: true, maxConcurrentLoops: 5 } });
+      const waiters = yield* watchWaiters();
+      const startLoop = (failureName: string, projectedStatus: string) =>
+        Effect.gen(function* () {
+          const loop = yield* devOps
+            .triggerFailureRemediation({
+              projectId,
+              source: "manual",
+              failureName,
+              awaitCompletion: true,
+            })
+            .pipe(Effect.forkScoped);
+          const diagnose = yield* Queue.take(waiters);
+          const worker = ThreadId.make(`thread-stage-${launched.length}`);
+          const cut = RunId.make(`run-cut-${failureName}`);
+          workerRuns.set(worker, [{ id: cut, status: projectedStatus }]);
+          return { loop, taskId: diagnose.taskId, worker, cut };
+        });
+      const continued = yield* startLoop("continued", "cancelled");
+      // Its projection still shows the run as running, so only its terminal event settles it,
+      // never the runtime's startup sweep.
+      const declined = yield* startLoop("declined", "running");
+      const continuationDeclined = yield* Deferred.make<void>();
+      pendingContinuations.set(continued.cut, continuationDeclined);
+      yield* (yield* ProjectHubRuntime.ProjectHubRuntime).start();
+
+      for (const { worker, cut } of [continued, declined]) {
+        yield* PubSub.publish(domainEvents, {
+          type: "run.updated",
+          threadId: worker,
+          payload: { id: cut, status: "cancelled" },
+        } as unknown as OrchestrationV2DomainEvent);
+      }
+      assert.equal(yield* Queue.take(awaiting), continued.cut);
+      // The second worker's terminal event is not stuck behind the first worker's wait.
+      const settled = yield* Fiber.join(declined.loop);
+      assert.equal(settled.result?.outcome, "diagnose_failed");
+      assert.notEqual((yield* board.getTask(projectId, continued.taskId)).status, "failed");
+
+      pendingContinuations.delete(continued.cut);
+      yield* Deferred.succeed(continuationDeclined, undefined);
+      assert.equal((yield* Fiber.join(continued.loop)).result?.outcome, "diagnose_failed");
     }).pipe(Effect.provide(hubLayer));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

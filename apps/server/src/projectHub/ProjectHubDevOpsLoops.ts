@@ -1475,6 +1475,7 @@ const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(f
 }) {
   if (Option.isNone(input.store)) return false;
   const store = input.store.value;
+  let runsWithoutContinuation: string | undefined;
   while (true) {
     const shell = yield* store
       .getThreadShell(input.threadId)
@@ -1494,12 +1495,19 @@ const settleStageWorker = Effect.fn("ProjectHubDevOpsLoops.settleStageWorker")(f
         ));
     if (!settled) return false;
     if (shell.deletedAt !== null || records === null || Option.isNone(input.orchestrator)) break;
+    // A continuation commits its new run before settling, so runs unchanged since a lookup that
+    // found none pending mean no continuation is coming.
+    const runs = records.runs.map((run) => `${run.id}:${run.status}`).join(",");
+    if (runs === runsWithoutContinuation) break;
     // A restart cancels the worker's run and continues it as a new run once the server is up.
-    const latest = records.runs.reduce((left, right) =>
-      right.ordinal >= left.ordinal ? right : left,
-    );
-    if (!(yield* input.orchestrator.value.restartContinuationPending(latest))) break;
-    yield* input.orchestrator.value.awaitRestartContinuation(latest);
+    // Upstream may continue any run, not only the latest, so check them all.
+    const orchestrator = input.orchestrator.value;
+    const pending = yield* Effect.findFirst(records.runs, orchestrator.restartContinuationPending);
+    if (Option.isSome(pending)) {
+      yield* orchestrator.awaitRestartContinuation(pending.value);
+    } else {
+      runsWithoutContinuation = runs;
+    }
   }
   return yield* withHubSql(
     failStageTaskIfOpen(
@@ -1678,26 +1686,21 @@ const failStageTaskIfOpen = Effect.fn("ProjectHubDevOpsLoops.failStageTaskIfOpen
   taskId: string,
   reason: string,
 ) {
-  const task = yield* board
-    .getTask(projectId, taskId)
-    .pipe(Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) }));
-  if (task === null || ProjectHubWorkflowBridge.isTerminalBoardTaskStatus(task.status)) {
-    return false;
-  }
-  yield* board
+  return yield* board
     .failTask({
       projectId,
       taskId,
       force: true,
+      onlyIfOpen: true,
       resultSummary: truncate(reason, MAX_SUMMARY_CHARS),
     })
     .pipe(
+      Effect.as(true),
       Effect.catchTags({
-        ProjectHubNotFoundError: () => Effect.void,
-        ProjectHubClaimLostError: () => Effect.void,
+        ProjectHubNotFoundError: () => Effect.succeed(false),
+        ProjectHubClaimLostError: () => Effect.succeed(false),
       }),
     );
-  return true;
 });
 
 const verifyCandidateFixActivity = Effect.fn("ProjectHubDevOpsLoops.activity.verifyCandidateFix")(
