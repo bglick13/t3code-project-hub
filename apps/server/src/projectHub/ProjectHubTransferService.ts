@@ -307,6 +307,15 @@ const ProjectHubTransferBundleSchema = Schema.Struct({
 });
 export type ProjectHubTransferBundle = typeof ProjectHubTransferBundleSchema.Type;
 
+export interface ProjectHubExportOptions {
+  /**
+   * Optional destination schema compatibility target.
+   * Passing `8` omits v9 review-convergence fields (`config.reviewPolicy`, `tasks[].reviewRound`)
+   * before computing `bundleSha256` so an older v8 server binary can verify and import the bundle.
+   */
+  readonly targetSchemaVersion?: 8 | 9 | undefined;
+}
+
 export interface ProjectHubImportOptions {
   readonly overwrite?: boolean | undefined;
   readonly allowLossyDowngrade?: boolean | undefined;
@@ -2081,6 +2090,7 @@ export class ProjectHubTransferService extends Context.Service<
   {
     readonly exportProjectHubBundle: (
       projectId: ProjectId,
+      options?: ProjectHubExportOptions,
     ) => Effect.Effect<
       ProjectHubTransferBundle,
       | ProjectHubNotFoundError
@@ -2099,6 +2109,7 @@ export class ProjectHubTransferService extends Context.Service<
     readonly exportProjectHubBundleToFile: (
       projectId: ProjectId,
       outFile: string,
+      options?: ProjectHubExportOptions,
     ) => Effect.Effect<
       {
         readonly outFile: string;
@@ -2174,7 +2185,20 @@ const make = Effect.gen(function* () {
   });
 
   const exportProjectHubBundle: ProjectHubTransferService["Service"]["exportProjectHubBundle"] =
-    Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(function* (projectId) {
+    Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(function* (projectId, options) {
+      const targetSchemaVersion = options?.targetSchemaVersion;
+      if (
+        targetSchemaVersion !== undefined &&
+        targetSchemaVersion !== 8 &&
+        targetSchemaVersion !== 9
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "targetSchemaVersion",
+          reason: "must be 8 or 9",
+        });
+      }
+      const omitV9ReviewFields = targetSchemaVersion === 8;
+
       yield* assertSafeHubRoot(fs, path, db.rootDir, "hubRoot");
 
       // Read all SQLite tables inside a single deferred read transaction for point-in-time consistency.
@@ -2471,6 +2495,7 @@ const make = Effect.gen(function* () {
           : undefined;
       const decodedReviewPolicy = (() => {
         if (
+          omitV9ReviewFields ||
           !schema.projectHasReviewPolicy ||
           projectRow.review_policy_json === undefined ||
           projectRow.review_policy_json === null
@@ -2567,7 +2592,8 @@ const make = Effect.gen(function* () {
           ...(schema.taskHasTargetEnvironmentId
             ? { targetEnvironmentId: row.target_environment_id ?? null }
             : {}),
-          ...(schema.taskHasReviewRound &&
+          ...(!omitV9ReviewFields &&
+          schema.taskHasReviewRound &&
           typeof row.review_round === "number" &&
           Number.isFinite(row.review_round) &&
           Math.trunc(row.review_round) > 0
@@ -2724,9 +2750,16 @@ const make = Effect.gen(function* () {
           prepared,
         );
         if (precheckMissingSchema.length > 0 && !allowLossyDowngrade) {
+          const hasV9ReviewFields = precheckMissingSchema.some(
+            (entry) =>
+              entry === "hub_projects.review_policy_json" || entry === "hub_tasks.review_round",
+          );
+          const v8ExportHint = hasV9ReviewFields
+            ? "; if importing with an older v8 server binary, re-export with targetSchemaVersion=8 (--target-schema-version 8)"
+            : "";
           return yield* new ProjectHubValidationError({
             field: "schema",
-            reason: `destination Project Hub database is missing required schema tables/columns for data in this bundle (${precheckMissingSchema.join(", ")}); upgrade the destination server or pass allowLossyDowngrade (--allow-lossy-downgrade) to drop those fields`,
+            reason: `destination Project Hub database is missing required schema tables/columns for data in this bundle (${precheckMissingSchema.join(", ")}); upgrade the destination server or pass allowLossyDowngrade (--allow-lossy-downgrade) on this server to drop those fields${v8ExportHint}`,
           });
         }
 
@@ -2966,9 +2999,17 @@ const make = Effect.gen(function* () {
                 const destSchema = yield* inspectHubSchema(db.sql);
                 const missingSchema = findMissingDestinationSchemaFeatures(destSchema, prepared);
                 if (missingSchema.length > 0 && !allowLossyDowngrade) {
+                  const hasV9ReviewFields = missingSchema.some(
+                    (entry) =>
+                      entry === "hub_projects.review_policy_json" ||
+                      entry === "hub_tasks.review_round",
+                  );
+                  const v8ExportHint = hasV9ReviewFields
+                    ? "; if importing with an older v8 server binary, re-export with targetSchemaVersion=8 (--target-schema-version 8)"
+                    : "";
                   return yield* new ProjectHubValidationError({
                     field: "schema",
-                    reason: `destination Project Hub database is missing required schema tables/columns for data in this bundle (${missingSchema.join(", ")}); upgrade the destination server or pass allowLossyDowngrade (--allow-lossy-downgrade) to drop those fields`,
+                    reason: `destination Project Hub database is missing required schema tables/columns for data in this bundle (${missingSchema.join(", ")}); upgrade the destination server or pass allowLossyDowngrade (--allow-lossy-downgrade) on this server to drop those fields${v8ExportHint}`,
                   });
                 }
 
@@ -3709,9 +3750,9 @@ const make = Effect.gen(function* () {
 
   const exportProjectHubBundleToFile: ProjectHubTransferService["Service"]["exportProjectHubBundleToFile"] =
     Effect.fn("ProjectHubTransferService.exportProjectHubBundleToFile")(
-      function* (projectId, outFile) {
+      function* (projectId, outFile, options) {
         const resolvedOutFile = path.resolve(outFile);
-        const bundle = yield* exportProjectHubBundle(projectId);
+        const bundle = yield* exportProjectHubBundle(projectId, options);
         const encoded = yield* encodeBundlePrettyJson(bundle).pipe(
           Effect.mapError(
             (cause) =>

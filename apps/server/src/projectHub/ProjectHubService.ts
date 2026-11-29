@@ -248,6 +248,7 @@ export class ProjectHubService extends Context.Service<
     readonly transfer: ProjectHubTransferService.ProjectHubTransferService["Service"];
     readonly exportBundle: (
       projectId: ProjectId,
+      options?: ProjectHubTransferService.ProjectHubExportOptions,
     ) => Effect.Effect<ProjectHubTransferService.ProjectHubTransferBundle, ProjectHubDomainError>;
     readonly importBundle: (
       targetProjectId: ProjectId,
