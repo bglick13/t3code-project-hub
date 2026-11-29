@@ -2988,15 +2988,21 @@ it.effect(
           expect("reviewRound" in v8DowngradeExport.payload.tasks[0]!).toBe(false);
           yield* assertV8Compatible(v8DowngradeExport);
 
-          // 5. Explicit targetSchemaVersion: 9 retains full v9 review metadata; unsupported values fail closed.
-          const v9ExplicitExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+          // 5. Explicit targetSchemaVersion: 9 omits v10 review metadata while targetSchemaVersion: 10 retains it; unsupported values fail closed.
+          const v9DowngradeExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
             targetSchemaVersion: 9,
           });
-          expect(v9ExplicitExport.payload.config.reviewPolicy).toEqual({
+          expect("reviewPolicy" in v9DowngradeExport.payload.config).toBe(false);
+          expect("reviewRound" in v9DowngradeExport.payload.tasks[0]!).toBe(false);
+
+          const v10ExplicitExport = yield* transfer.exportProjectHubBundle(sourceProjectId, {
+            targetSchemaVersion: 10,
+          });
+          expect(v10ExplicitExport.payload.config.reviewPolicy).toEqual({
             maxRounds: 2,
             escalateUnresolvedP1: false,
           });
-          expect(v9ExplicitExport.payload.tasks[0]!.reviewRound).toBe(2);
+          expect(v10ExplicitExport.payload.tasks[0]!.reviewRound).toBe(2);
 
           const invalidTargetExit = yield* Effect.exit(
             transfer.exportProjectHubBundle(sourceProjectId, {
