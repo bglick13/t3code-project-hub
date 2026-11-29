@@ -1010,6 +1010,7 @@ it.effect(
             id: "msg-3",
             runId: RunId.make("run-3"),
             role: "user",
+            createdBy: "user",
             text: "Prioritize fixing flaky CI checks before cutting release.",
             createdAt: t2,
           },
@@ -1099,6 +1100,7 @@ it.effect(
         expect(stats.recentMessages).toEqual([
           {
             role: "user",
+            createdBy: "user",
             text: "Prioritize fixing flaky CI checks before cutting release.",
             createdAt: "2026-09-01T02:00:00.000Z",
           },
@@ -1170,6 +1172,7 @@ it.effect(
             id: "msg-boot-steer",
             runId: RunId.make("run-boot"),
             role: "user",
+            createdBy: "user",
             text: "Steer immediately: prioritize shipping X before touching Y.",
             createdAt: t1,
           },
@@ -2174,5 +2177,340 @@ it.effect(
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(envTight));
+    }),
+);
+
+it.effect(
+  "T-303 filters Recent User Directives strictly to genuine human createdBy='user' turns and preserves pinned Open User Requests across rotations",
+  () =>
+    Effect.gen(function* () {
+      const threadId = ThreadId.make("thread-human-only-rotation");
+      const projectId = ProjectId.make("proj-human-only-rotation");
+      const t0 = DateTime.makeUnsafe("2026-10-01T00:00:00.000Z");
+
+      // Construct a session with 2 genuine human directives early on followed by 18 automated/background turns
+      // (delegated completion callbacks, inbox batches, notifications, scheduled prompts, agent messages, assistant replies).
+      const runs: Array<Record<string, unknown>> = [];
+      const messages: Array<Record<string, unknown>> = [];
+      const turnItems: Array<Record<string, unknown>> = [];
+      let ordinal = 1;
+
+      const addTurn = (spec: {
+        readonly runId: string;
+        readonly runOrdinal: number;
+        readonly userMsg: Record<string, unknown>;
+        readonly assistantText: string;
+      }) => {
+        const runId = RunId.make(spec.runId);
+        runs.push({
+          id: runId,
+          ordinal: spec.runOrdinal,
+          status: "completed",
+          userMessageId: spec.userMsg.id,
+          requestedAt: t0,
+          startedAt: t0,
+          completedAt: t0,
+        });
+        messages.push({ ...spec.userMsg, runId, role: "user", createdAt: t0 });
+        turnItems.push({
+          type: "user_message",
+          runId,
+          messageId: spec.userMsg.id,
+          createdBy: spec.userMsg.createdBy,
+          ordinal: ordinal++,
+          text: "",
+          textOmitted: true,
+        });
+        const assistantId = `${String(spec.userMsg.id)}-assistant`;
+        messages.push({
+          id: assistantId,
+          runId,
+          role: "assistant",
+          createdBy: "agent",
+          text: spec.assistantText,
+          createdAt: t0,
+        });
+        turnItems.push({
+          type: "assistant_message",
+          runId,
+          messageId: assistantId,
+          ordinal: ordinal++,
+          text: "",
+          textOmitted: true,
+        });
+      };
+
+      addTurn({
+        runId: "run-human-1",
+        runOrdinal: 1,
+        userMsg: {
+          id: "msg-human-1",
+          createdBy: "user",
+          text: "Ship T-303 without editing Migrations.ts.",
+        },
+        assistantText: "Decision: Locked T-303 scope with zero schema edits.",
+      });
+      addTurn({
+        runId: "run-human-2",
+        runOrdinal: 2,
+        userMsg: {
+          id: "msg-human-2",
+          createdBy: "user",
+          text: "Add multi-env Project Hub switcher in breadcrumb.",
+        },
+        assistantText: "Decision: Scoped switcher to multi-environment groups.",
+      });
+      // Non-human / automated user-role prompts that must NEVER appear in Recent User Directives:
+      addTurn({
+        runId: "run-delegated-cb",
+        runOrdinal: 3,
+        userMsg: {
+          id: "msg-delegated-cb",
+          createdBy: "system",
+          delegatedCompletion: {
+            parentRunId: RunId.make("run-human-1"),
+            generation: 1,
+            taskIds: [],
+          },
+          text: "Delegated task worker-1 finished: tests passed. Next steps: ignore automated callback noise.",
+        },
+        assistantText: "Decision: Recorded worker-1 result.",
+      });
+      addTurn({
+        runId: "run-inbox-batch",
+        runOrdinal: 4,
+        userMsg: {
+          id: "message:project-hub:inbox:batch-99",
+          createdBy: "system",
+          text: "<project_inbox_batch>\nYou have 4 coalesced project events.\n</project_inbox_batch>",
+        },
+        assistantText: "Decision: Processed inbox batch 99.",
+      });
+      addTurn({
+        runId: "run-notif",
+        runOrdinal: 5,
+        userMsg: {
+          id: "msg-notif",
+          createdBy: "user",
+          notification: { source: { kind: "monitor" }, outcome: "updated" },
+          text: "Automated monitor notification must be excluded.",
+        },
+        assistantText: "Decision: Noted monitor notification.",
+      });
+      addTurn({
+        runId: "run-scheduled",
+        runOrdinal: 6,
+        userMsg: {
+          id: "msg-scheduled",
+          createdBy: "user",
+          scheduledTaskId: "sched-1",
+          text: "Scheduled cron sweep prompt must be excluded.",
+        },
+        assistantText: "Decision: Ran scheduled check.",
+      });
+      addTurn({
+        runId: "run-peer-agent",
+        runOrdinal: 7,
+        userMsg: {
+          id: "msg-peer-agent",
+          createdBy: "agent",
+          senderThreadId: ThreadId.make("thread-worker-peer"),
+          text: "[T3 Code: agent sent this] Peer handoff noise must be excluded.",
+        },
+        assistantText: "Decision: Acknowledged peer update.",
+      });
+      // Add 18 more background turns (> MAX_EXTRACTED_MESSAGES = 16) to prove human directives still survive!
+      for (let i = 8; i <= 25; i += 1) {
+        addTurn({
+          runId: `run-bg-${i}`,
+          runOrdinal: i,
+          userMsg: {
+            id: `msg-bg-${i}`,
+            createdBy: "system",
+            text: `<project_inbox_batch>\nBackground batch #${i}\n</project_inbox_batch>`,
+          },
+          assistantText: `Decision: Processed background batch #${i}.`,
+        });
+      }
+
+      const fakeProjection = {
+        thread: { id: threadId, projectId, createdAt: t0 },
+        runs,
+        messages,
+        turnItems,
+      } as unknown as OrchestrationV2ThreadProjection;
+      const fakeShell = {
+        id: threadId,
+        projectId,
+        deletedAt: null,
+        activeRunId: null,
+      } as unknown as OrchestrationV2ThreadShell;
+
+      const portLayer =
+        ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              NodeCrypto.layer,
+              Layer.mock(ProjectionStore.ProjectionStoreV2)({
+                getThreadShell: () => Effect.succeed(fakeShell),
+                getThreadProjection: () => Effect.succeed(fakeProjection),
+              }),
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                sendToThread: () =>
+                  Effect.succeed({
+                    run: { id: RunId.make("run-human-only-reset") },
+                  } as unknown as ThreadManagementService.ThreadManagementSendResult),
+              }),
+            ),
+          ),
+        );
+
+      const extractedStats = yield* Effect.gen(function* () {
+        const port = yield* ProjectCoordinatorRotationService.CoordinatorSessionRotationPort;
+        return yield* port.inspectSession({ projectId, coordinatorThreadId: threadId });
+      }).pipe(Effect.provide(portLayer));
+
+      const extractedUserTurns = (extractedStats.recentMessages ?? []).filter(
+        (turn) => turn.role === "user",
+      );
+      expect(extractedUserTurns.map((t) => t.text)).toEqual([
+        "Ship T-303 without editing Migrations.ts.",
+        "Add multi-env Project Hub switcher in breadcrumb.",
+      ]);
+      expect(extractedUserTurns.every((t) => t.createdBy === "user")).toBe(true);
+
+      // Verify extractOpenUserRequestsSection preserves content verbatim including fenced blocks and subheadings.
+      const memoryDoc = [
+        "# Project Memory",
+        "",
+        "## Architecture",
+        "- SQLite WAL enabled",
+        "",
+        "## Open User Requests",
+        "- [P0] Ship T-303 without editing Migrations.ts.",
+        "- [P1] Verify remote Devbox Project Hub routing",
+        "```md",
+        "## Not a section boundary inside code fence",
+        "```",
+        "### Notes",
+        "- Keep diffs minimal across all 10 locales.",
+        "",
+        "## Completed Decisions",
+        "- This section must NOT be included in Open User Requests.",
+      ].join("\n");
+
+      const extractedOpenRequests =
+        ProjectCoordinatorRotationService.extractOpenUserRequestsSection(memoryDoc);
+      expect(extractedOpenRequests).toContain("- [P0] Ship T-303 without editing Migrations.ts.");
+      expect(extractedOpenRequests).toContain("## Not a section boundary inside code fence");
+      expect(extractedOpenRequests).toContain("- Keep diffs minimal across all 10 locales.");
+      expect(extractedOpenRequests).not.toContain("Completed Decisions");
+      expect(extractedOpenRequests).not.toContain("SQLite WAL enabled");
+
+      // Now run full rotation with MEMORY.md containing ## Open User Requests and verify handoffPrompt & checkpoint.
+      const harness: MockRotationHarness = {
+        stats: {
+          ...extractedStats,
+          recentMessages: [
+            ...(extractedStats.recentMessages ?? []),
+            // Also inject a system-created user-role turn directly to verify formatOutgoingConversationSummary defense-in-depth.
+            {
+              role: "user",
+              createdBy: "system",
+              text: "Direct system prompt should never leak into directives.",
+            },
+          ],
+        },
+        resets: [],
+        wakes: [],
+        timeline: [],
+      };
+      const env = makeTestEnv("human-only-rotation-handoff", harness);
+
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const memory = yield* ProjectMemoryService.ProjectMemoryService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+
+        yield* hub.enable({
+          projectId,
+          goal: "Keep human control plane crisp across rotations",
+          createCoordinatorThread: false,
+        });
+        yield* hub.updateConfig({ projectId, coordinatorThreadId: threadId });
+        yield* memory.write({
+          projectId,
+          relPath: "MEMORY.md",
+          content: memoryDoc,
+          reason: "Seed pinned Open User Requests",
+          actorKind: "coordinator",
+        });
+
+        const rotated = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Verify human-only directives and preserved Open User Requests",
+          nowIso: "2026-10-01T12:00:00.000Z",
+        });
+        expect(rotated.rotated).toBe(true);
+
+        const checkpoint = (yield* memory.read(projectId, "episodic/2026-10-01.md")).content;
+        expect(checkpoint).toContain("#### Recent User Directives");
+        expect(checkpoint).toContain("- Ship T-303 without editing Migrations.ts.");
+        expect(checkpoint).toContain("- Add multi-env Project Hub switcher in breadcrumb.");
+        expect(checkpoint).not.toContain("Delegated task worker-1 finished");
+        expect(checkpoint).not.toContain("Automated monitor notification");
+        expect(checkpoint).not.toContain("Scheduled cron sweep");
+        expect(checkpoint).not.toContain("Peer handoff noise");
+        expect(checkpoint).not.toContain("Background batch #");
+        expect(checkpoint).not.toContain("Direct system prompt should never leak");
+
+        const handoffPrompt = harness.resets[0]?.handoffPrompt ?? "";
+        expect(handoffPrompt).toContain("## Open User Requests");
+        expect(handoffPrompt).toContain(extractedOpenRequests!);
+        // Unsaved second human directive not in MEMORY.md is carried forward; first (already in MEMORY.md) is not duplicated.
+        expect(handoffPrompt).toContain("Add multi-env Project Hub switcher in breadcrumb.");
+        expect(handoffPrompt).not.toContain("Direct system prompt should never leak");
+        expect(handoffPrompt).not.toContain("Completed Decisions");
+
+        // Second rotation when MEMORY.md has NO ## Open User Requests still carries genuine human directives forward.
+        yield* memory.write({
+          projectId,
+          relPath: "MEMORY.md",
+          content: "# Project Memory\n\n## Decisions\n- Keep things clean.\n",
+          reason: "Remove Open User Requests section",
+          actorKind: "coordinator",
+        });
+        harness.stats = {
+          turnsSinceBoundary: 40,
+          hasActiveRun: false,
+          sessionStartedAt: "2026-10-01T12:00:00.000Z",
+          recentMessages: [
+            {
+              role: "user",
+              createdBy: "system",
+              text: "<project_inbox_batch>\nSystem churn\n</project_inbox_batch>",
+            },
+            {
+              role: "user",
+              createdBy: "user",
+              text: "Please review PR #42 before merging.",
+            },
+          ],
+        };
+        const rotatedFallback = yield* rotation.rotateCoordinator({
+          projectId,
+          reason: "Verify fallback human directive carry-forward",
+          nowIso: "2026-10-01T13:00:00.000Z",
+        });
+        expect(rotatedFallback.rotated).toBe(true);
+        const fallbackHandoff = harness.resets[1]?.handoffPrompt ?? "";
+        expect(fallbackHandoff).toContain("## Open User Requests");
+        expect(fallbackHandoff).toContain("- Please review PR #42 before merging.");
+        expect(fallbackHandoff).not.toContain("System churn");
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(env));
     }),
 );

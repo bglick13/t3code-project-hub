@@ -13904,5 +13904,8 @@
   "8e3b26d205dccfef": "de {source}",
   "f5599ce6a21cf157": "Permitir mensajes entre proyectos",
   "808bb8e79e3049b3": "Permite que los coordinadores de otros proyectos publiquen actualizaciones y despierten al coordinador de este proyecto.",
-  "a135af0f1efda8de": "Entre proyectos"
+  "a135af0f1efda8de": "Entre proyectos",
+  "77173c8dde70b639": "Cambiar entorno de Project Hub ({environment})",
+  "49da2792f2b53c7f": "Activado",
+  "9d4a7760af6b1cc1": "No activado"
 }

@@ -1,5 +1,6 @@
 import type {
   EnvironmentId,
+  ProjectId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
 } from "@t3tools/contracts";
@@ -257,36 +258,105 @@ export function buildSidebarProjectPickerEntries(input: {
   return [preferred, ...entries.filter((entry) => entry !== preferred)];
 }
 
+export interface ProjectHubEnvironmentOption {
+  readonly environmentId: EnvironmentId;
+  readonly projectId: ProjectId;
+  readonly environmentLabel: string;
+  readonly hubEnabled: boolean;
+}
+
 export function resolveSidebarProjectHubTarget(input: {
   readonly group: SidebarProjectSnapshot;
   readonly preferredProjectRef: ScopedProjectRef | null;
   readonly hasProjectHubCapability: (environmentId: EnvironmentId) => boolean;
+  readonly hasEnabledProjectHub?: (projectRef: ScopedProjectRef) => boolean;
 }): ScopedProjectRef | null {
   const hubMembers = input.group.memberProjects.filter(
     (member) =>
       isPickableProjectMember(member) && input.hasProjectHubCapability(member.environmentId),
   );
   if (hubMembers.length === 0) return null;
+  const enabledHubMembers = input.hasEnabledProjectHub
+    ? hubMembers.filter((member) =>
+        input.hasEnabledProjectHub!({
+          environmentId: member.environmentId,
+          projectId: member.id,
+        }),
+      )
+    : [];
+  const candidateMembers = enabledHubMembers.length > 0 ? enabledHubMembers : hubMembers;
+  const candidateEnvironmentIds = new Set(candidateMembers.map((member) => member.environmentId));
+  const candidateMemberRefs = input.group.memberProjectRefs.filter((ref) =>
+    candidateEnvironmentIds.has(ref.environmentId),
+  );
   const defaultHubMember =
-    hubMembers.find(
+    candidateMembers.find(
       (member) =>
         member.environmentId === input.group.environmentId && member.id === input.group.id,
-    ) ?? selectGroupDefaultProject(hubMembers)!;
-  const hubMemberRefs = input.group.memberProjectRefs.filter((ref) =>
-    input.hasProjectHubCapability(ref.environmentId),
-  );
+    ) ?? selectGroupDefaultProject(candidateMembers)!;
   const [entry] = buildSidebarProjectPickerEntries({
     groups: [
       {
         ...input.group,
         environmentId: defaultHubMember.environmentId,
         id: defaultHubMember.id,
-        memberProjects: hubMembers,
-        memberProjectRefs: hubMemberRefs,
+        memberProjects: candidateMembers,
+        memberProjectRefs: candidateMemberRefs,
       },
     ],
     preferredProjectRef: input.preferredProjectRef,
   });
   const target = entry?.targetProject ?? defaultHubMember;
   return { environmentId: target.environmentId, projectId: target.id };
+}
+
+export function resolveProjectHubEnvironmentOptions(input: {
+  readonly group: SidebarProjectSnapshot | null;
+  readonly currentEnvironmentId: EnvironmentId;
+  readonly currentProjectId: ProjectId;
+  readonly hasProjectHubCapability: (environmentId: EnvironmentId) => boolean;
+  readonly hasEnabledProjectHub: (projectRef: ScopedProjectRef) => boolean;
+  readonly resolveEnvironmentLabel: (environmentId: EnvironmentId) => string | null;
+}): ReadonlyArray<ProjectHubEnvironmentOption> {
+  if (input.group === null) return [];
+  const membersByEnvironment = new Map<EnvironmentId, SidebarProjectGroupMember[]>();
+  for (const member of input.group.memberProjects) {
+    const isCurrent =
+      member.environmentId === input.currentEnvironmentId && member.id === input.currentProjectId;
+    if (!isCurrent && !isPickableProjectMember(member)) continue;
+    if (!isCurrent && !input.hasProjectHubCapability(member.environmentId)) continue;
+    const list = membersByEnvironment.get(member.environmentId);
+    if (list) list.push(member);
+    else membersByEnvironment.set(member.environmentId, [member]);
+  }
+  if (membersByEnvironment.size <= 1) return [];
+
+  const options: ProjectHubEnvironmentOption[] = [];
+  for (const [envId, members] of membersByEnvironment) {
+    const chosen =
+      (envId === input.currentEnvironmentId
+        ? members.find((member) => member.id === input.currentProjectId)
+        : undefined) ??
+      selectGroupDefaultProject(
+        members.filter((member) =>
+          input.hasEnabledProjectHub({
+            environmentId: member.environmentId,
+            projectId: member.id,
+          }),
+        ),
+      ) ??
+      selectGroupDefaultProject(members) ??
+      members[0]!;
+    options.push({
+      environmentId: chosen.environmentId,
+      projectId: chosen.id,
+      environmentLabel:
+        chosen.environmentLabel ?? input.resolveEnvironmentLabel(chosen.environmentId) ?? envId,
+      hubEnabled: input.hasEnabledProjectHub({
+        environmentId: chosen.environmentId,
+        projectId: chosen.id,
+      }),
+    });
+  }
+  return options;
 }

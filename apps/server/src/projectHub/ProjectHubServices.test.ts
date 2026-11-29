@@ -7925,3 +7925,415 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "T-303 suppresses duplicate Coordinator wakes for failed direct-child delegated runs while still routing non-direct workers and later manual child runs",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-t303-direct-child-failed");
+        const projectId = ProjectId.make("proj-t303-direct-child");
+        const coordinatorThreadId = ThreadId.make("thread-t303-coord");
+        const childThreadId = ThreadId.make("thread-t303-direct-child");
+        const unrelatedWorkerThreadId = ThreadId.make("thread-t303-worker");
+        const delegatedNodeId = NodeId.make("node-t303-delegated-1");
+        const failedDelegatedRunId = RunId.make("run-t303-delegated-failed");
+        const manualFailedRunId = RunId.make("run-t303-manual-failed");
+        const workerFailedRunId = RunId.make("run-t303-worker-failed");
+        const now = DateTime.makeUnsafe("2026-10-15T00:00:00.000Z");
+
+        const domainPubSub = yield* PubSub.unbounded<OrchestrationV2DomainEvent>();
+        const flushSentinelThreadId = ThreadId.make("thread-t303-flush-sentinel");
+        let flushGate: Deferred.Deferred<void> | null = null;
+        const flushReactor = (tag: string) =>
+          Effect.gen(function* () {
+            const gate = yield* Deferred.make<void>();
+            flushGate = gate;
+            yield* PubSub.publish(domainPubSub, {
+              id: `flush-${tag}`,
+              type: "run.updated",
+              threadId: flushSentinelThreadId,
+              runId: RunId.make(`run-flush-${tag}`),
+              occurredAt: now,
+              payload: {
+                id: RunId.make(`run-flush-${tag}`),
+                threadId: flushSentinelThreadId,
+                status: "completed",
+              },
+            } as unknown as OrchestrationV2DomainEvent);
+            yield* Deferred.await(gate);
+          });
+
+        const mockOrchestrator = Layer.mock(Orchestrator.OrchestratorV2)({
+          streamDomainEvents: Stream.fromPubSub(domainPubSub),
+        });
+
+        const makeRun = (
+          id: RunId,
+          threadId: ThreadId,
+          ordinal: number,
+          status: "completed" | "failed",
+        ): OrchestrationV2Run => ({
+          id,
+          threadId,
+          ordinal,
+          providerInstanceId: ProviderInstanceId.make("codex"),
+          modelSelection: {
+            instanceId: ProviderInstanceId.make("codex"),
+            model: "gpt-6.2-sol",
+          },
+          providerThreadId: null,
+          userMessageId: MessageId.make(`msg-${id}`),
+          rootNodeId: null,
+          activeAttemptId: null,
+          status,
+          requestedAt: now,
+          startedAt: now,
+          completedAt: now,
+          checkpointId: null,
+          contextHandoffId: null,
+        });
+
+        let taskResult: string | null = null;
+        let taskStatus: OrchestrationV2Subagent["status"] = "running";
+        let childTransfers: Array<OrchestrationV2ContextTransfer> = [];
+        let childRuns: Array<OrchestrationV2Run> = [];
+
+        const mockProjectionStore = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: (threadId) => {
+            if (threadId === flushSentinelThreadId) {
+              const gate = flushGate;
+              flushGate = null;
+              return (gate !== null ? Deferred.succeed(gate, undefined) : Effect.void).pipe(
+                Effect.as(null),
+              );
+            }
+            if (threadId === childThreadId) {
+              return Effect.succeed({
+                id: childThreadId,
+                projectId,
+                title: "Direct delegated child",
+                deletedAt: null,
+                lineage: {
+                  parentThreadId: coordinatorThreadId,
+                  relationshipToParent: "subagent",
+                  rootThreadId: coordinatorThreadId,
+                },
+                forkedFrom: { type: "node", nodeId: delegatedNodeId },
+              } as unknown as OrchestrationV2ThreadShell);
+            }
+            if (threadId === unrelatedWorkerThreadId) {
+              return Effect.succeed({
+                id: unrelatedWorkerThreadId,
+                projectId,
+                title: "Independent project worker",
+                deletedAt: null,
+                lineage: {
+                  parentThreadId: null,
+                  relationshipToParent: null,
+                  rootThreadId: unrelatedWorkerThreadId,
+                },
+                forkedFrom: null,
+              } as unknown as OrchestrationV2ThreadShell);
+            }
+            return Effect.succeed(null);
+          },
+          getThreadRecords: ((threadId: ThreadId) => {
+            if (threadId === coordinatorThreadId) {
+              return Effect.succeed({
+                subagents: [
+                  {
+                    id: delegatedNodeId,
+                    threadId: coordinatorThreadId,
+                    runId: RunId.make("run-parent-1"),
+                    parentNodeId: NodeId.make("node-parent-root"),
+                    origin: "app_owned",
+                    createdBy: "agent",
+                    driver: ProviderDriverKind.make("codex"),
+                    providerInstanceId: ProviderInstanceId.make("codex"),
+                    providerThreadId: null,
+                    childThreadId,
+                    nativeTaskRef: null,
+                    prompt: "Run delegated build",
+                    title: "Delegated child",
+                    model: "gpt-6.2-sol",
+                    status: taskStatus,
+                    result: taskResult,
+                    startedAt: now,
+                    completedAt: taskResult === null ? null : now,
+                    updatedAt: now,
+                  } satisfies OrchestrationV2Subagent,
+                ],
+                contextTransfers: [],
+                runs: [],
+                messages: [],
+                providerThreads: [],
+              });
+            }
+            if (threadId === childThreadId) {
+              return Effect.succeed({
+                contextTransfers: childTransfers,
+                runs: childRuns,
+                messages: [],
+                subagents: [],
+                providerThreads: [],
+              });
+            }
+            return Effect.succeed({
+              subagents: [],
+              contextTransfers: [],
+              runs: [],
+              messages: [],
+              providerThreads: [],
+            });
+          }) as ProjectionStore.ProjectionStoreV2["Service"]["getThreadRecords"],
+        });
+
+        const workerWake = yield* Deferred.make<string>();
+        const manualWake = yield* Deferred.make<string>();
+        const wakePrompts: Array<string> = [];
+        const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              wakePrompts.push(prompt);
+              if (prompt.includes(workerFailedRunId)) {
+                yield* Deferred.succeed(workerWake, prompt);
+              }
+              if (prompt.includes(manualFailedRunId)) {
+                yield* Deferred.succeed(manualWake, prompt);
+              }
+              return { runId: RunId.make(`coord-run-${wakePrompts.length}`) };
+            }),
+        });
+
+        const baseEnv = ProjectHubLayer.layerTest(rootDir, dispatcher).pipe(
+          Layer.provideMerge(mockOrchestrator),
+          Layer.provideMerge(mockProjectionStore),
+        );
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 0,
+          });
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          // 1. Direct-child delegated run FAILS while task is open (pre-finalization) -> MUST be suppressed!
+          const failedDelegatedRun = makeRun(failedDelegatedRunId, childThreadId, 1, "failed");
+          childRuns = [failedDelegatedRun];
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-direct-fail-open",
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: failedDelegatedRunId,
+            occurredAt: now,
+            payload: failedDelegatedRun,
+          } as OrchestrationV2DomainEvent);
+
+          yield* flushReactor("direct-fail-open");
+          expect(yield* inbox.listRecent(projectId, 10)).toEqual([]);
+          expect(wakePrompts).toHaveLength(0);
+
+          // 2. Same direct-child delegated failure AFTER Orchestrator V2 finalizes subagent_result -> ALSO suppressed!
+          taskStatus = "failed";
+          taskResult = "Simulated worker failure";
+          childTransfers = [
+            {
+              id: ContextTransferId.make("ct-t303-fail-1"),
+              type: "subagent_result",
+              sourceThreadId: childThreadId,
+              targetThreadId: coordinatorThreadId,
+              sourcePoint: { threadId: childThreadId, runId: failedDelegatedRunId },
+              basePoint: null,
+              sourceProviderInstanceId: ProviderInstanceId.make("codex"),
+              targetProviderInstanceId: ProviderInstanceId.make("codex"),
+              targetRunId: RunId.make("run-parent-1"),
+              status: "consumed",
+              resolution: null,
+              createdBy: "system",
+              error: null,
+              createdAt: now,
+              updatedAt: now,
+              consumedAt: now,
+            },
+          ];
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-direct-fail-finalized",
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: failedDelegatedRunId,
+            occurredAt: now,
+            payload: failedDelegatedRun,
+          } as OrchestrationV2DomainEvent);
+
+          yield* flushReactor("direct-fail-finalized");
+          expect(yield* inbox.listRecent(projectId, 10)).toEqual([]);
+          expect(wakePrompts).toHaveLength(0);
+
+          // 3. Non-direct project worker thread failing -> MUST still enqueue thread_failed!
+          const workerFailedRun = makeRun(workerFailedRunId, unrelatedWorkerThreadId, 1, "failed");
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-worker-fail",
+            type: "run.updated",
+            threadId: unrelatedWorkerThreadId,
+            runId: workerFailedRunId,
+            occurredAt: now,
+            payload: workerFailedRun,
+          } as OrchestrationV2DomainEvent);
+
+          const workerPrompt = yield* Deferred.await(workerWake);
+          expect(workerPrompt).toContain("thread_failed");
+          expect(workerPrompt).toContain(workerFailedRunId);
+
+          // 4. Subsequent manual user run failing on the same direct-child thread -> MUST enqueue thread_failed!
+          const manualFailedRun = makeRun(manualFailedRunId, childThreadId, 2, "failed");
+          childRuns = [failedDelegatedRun, manualFailedRun];
+          yield* PubSub.publish(domainPubSub, {
+            id: "ev-manual-child-fail",
+            type: "run.updated",
+            threadId: childThreadId,
+            runId: manualFailedRunId,
+            occurredAt: now,
+            payload: manualFailedRun,
+          } as OrchestrationV2DomainEvent);
+
+          const manualPrompt = yield* Deferred.await(manualWake);
+          expect(manualPrompt).toContain("thread_failed");
+          expect(manualPrompt).toContain(manualFailedRunId);
+          expect(manualPrompt).not.toContain(failedDelegatedRunId);
+
+          const recordedRunIds = (yield* inbox.listRecent(projectId, 10)).map(
+            (e) => (e.payload as { runId?: string }).runId,
+          );
+          expect(recordedRunIds).toContain(workerFailedRunId);
+          expect(recordedRunIds).toContain(manualFailedRunId);
+          expect(recordedRunIds).not.toContain(failedDelegatedRunId);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(baseEnv));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);
+
+it.effect(
+  "T-303 prioritizes human @coordinator posts ahead of background inbox events and injects compact inline-vs-delegate rubric into Coordinator context",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-t303-human-priority");
+        const projectId = ProjectId.make("proj-t303-priority");
+        const coordinatorThreadId = ThreadId.make("thread-t303-priority-coord");
+        const workerThreadId = ThreadId.make("thread-t303-priority-worker");
+
+        const wakeReceived = yield* Deferred.make<string>();
+        const wakes: Array<string> = [];
+        const dispatcher = Layer.succeed(ProjectHubRuntime.ProjectHubCoordinatorDispatcher, {
+          wakeCoordinator: ({ prompt }) =>
+            Effect.gen(function* () {
+              wakes.push(prompt);
+              yield* Deferred.succeed(wakeReceived, prompt).pipe(Effect.ignore);
+              return { runId: RunId.make(`priority-run-${wakes.length}`) };
+            }),
+        });
+
+        const env = ProjectHubLayer.layerTest(rootDir, dispatcher);
+
+        yield* Effect.gen(function* () {
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          const fs = yield* FileSystem.FileSystem;
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const board = yield* ProjectBoardService.ProjectBoardService;
+          const inbox = yield* ProjectInboxService.ProjectInboxService;
+          const contextBuilder = yield* ProjectContextBuilder.ProjectContextBuilder;
+          const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+          yield* hub.enable({
+            projectId,
+            goal: "Human-first control plane",
+            createCoordinatorThread: false,
+          });
+          // Long coalesce window (60s) proves a human @coordinator post wakes immediately!
+          yield* config.updateExisting({
+            projectId,
+            coordinatorThreadId,
+            inboxCoalesceMs: 60_000,
+          });
+
+          // Verify Coordinator turn context includes compact inline-vs-delegate rubric within 3,800-char cap.
+          const coordCtx = yield* contextBuilder.buildTurnContext({
+            projectId,
+            threadId: coordinatorThreadId,
+          });
+          expect(coordCtx).toContain("Routing rubric:");
+          expect(coordCtx).toContain("inline");
+          expect(coordCtx).toContain('isolation: "worktree"');
+          expect(coordCtx).toContain("## Open User Requests");
+          expect(coordCtx.length).toBeLessThanOrEqual(3_800);
+
+          // Worker thread context must NOT carry Coordinator-only routing rubric.
+          const workerCtx = yield* contextBuilder.buildTurnContext({
+            projectId,
+            threadId: workerThreadId,
+          });
+          expect(workerCtx).not.toContain("Routing rubric:");
+
+          yield* runtime.start();
+          yield* Effect.yieldNow;
+
+          // Enqueue background events first (would wait 60s on coalesce window).
+          yield* inbox.enqueue({
+            projectId,
+            kind: "thread_completed",
+            sourceType: "thread",
+            sourceId: "bg-worker-1",
+            priority: 40,
+            payload: { note: "background-thread-done" },
+          });
+          yield* inbox.enqueue({
+            projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: "bg-task-1",
+            priority: 30,
+            payload: { note: "background-task-done" },
+          });
+
+          // Human @coordinator Board post preempts the 60s coalesce sleep and leads the batch prompt!
+          const channels = yield* board.listChannels(projectId);
+          yield* board.post({
+            projectId,
+            channelId: channels[0]!.id,
+            authorKind: "user",
+            authorLabel: "Founder",
+            kind: "question",
+            body: "@coordinator please prioritize shipping T-303 now",
+            mentions: ["coordinator"],
+          });
+
+          const prompt = yield* Deferred.await(wakeReceived);
+          expect(prompt).toContain("Priority: handle direct human messages");
+          const humanIdx = prompt.indexOf("please prioritize shipping T-303 now");
+          const taskIdx = prompt.indexOf("background-task-done");
+          const threadIdx = prompt.indexOf("background-thread-done");
+          expect(humanIdx).toBeGreaterThan(-1);
+          expect(taskIdx).toBeGreaterThan(humanIdx);
+          expect(threadIdx).toBeGreaterThan(taskIdx);
+
+          yield* fs.remove(db.rootDir, { recursive: true, force: true });
+        }).pipe(Effect.provide(env));
+      }).pipe(Effect.provide(NodeServices.layer)),
+    ),
+);

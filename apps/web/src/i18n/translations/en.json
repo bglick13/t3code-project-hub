@@ -13917,5 +13917,8 @@
   "8e3b26d205dccfef": "from {source}",
   "f5599ce6a21cf157": "Allow cross-project messages",
   "808bb8e79e3049b3": "Let Coordinators from other projects post updates and wake this project's Coordinator.",
-  "a135af0f1efda8de": "Cross-project"
+  "a135af0f1efda8de": "Cross-project",
+  "77173c8dde70b639": "Switch Project Hub environment ({environment})",
+  "49da2792f2b53c7f": "Enabled",
+  "9d4a7760af6b1cc1": "Not enabled"
 }

@@ -13909,5 +13909,8 @@
   "8e3b26d205dccfef": "von {source}",
   "f5599ce6a21cf157": "Projektübergreifende Nachrichten zulassen",
   "808bb8e79e3049b3": "Ermöglicht Koordinatoren anderer Projekte, Updates zu posten und den Koordinator dieses Projekts aufzuwecken.",
-  "a135af0f1efda8de": "Projektübergreifend"
+  "a135af0f1efda8de": "Projektübergreifend",
+  "77173c8dde70b639": "Project Hub-Umgebung wechseln ({environment})",
+  "49da2792f2b53c7f": "Aktiviert",
+  "9d4a7760af6b1cc1": "Nicht aktiviert"
 }
