@@ -3239,10 +3239,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "på datorn som öppnade den här sidan"
-      ]
+      "c": [" ", "på datorn som öppnade den här sidan"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3254,10 +3251,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· den som kör den får den här åtkomsten"
-      ]
+      "c": [" ", "· den som kör den får den här åtkomsten"]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -14319,5 +14313,6 @@
   "bae8862cc18de109": "Tavel-DAG",
   "fbf6c3ade6a107e0": "Slug för tillhörande datamängd används redan",
   "a1a4455b32cb76cb": "Artefakten {slug} finns redan som {kind}. Byt namn på eller ta bort den innan du skapar en JSON-exempeldatamängd.",
+  "e6ecded1467aa2b7": "Artefakten {slug} är arkiverad. Återställ eller byt namn på den innan du skapar en JSON-exempeldatamängd.",
   "adea2e124cbffe29": "används av {kind}"
 }

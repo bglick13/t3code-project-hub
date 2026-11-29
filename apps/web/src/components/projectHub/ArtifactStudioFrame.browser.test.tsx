@@ -208,6 +208,7 @@ vi.mock(import("../../hooks/useHtmlRenderTheme"), () => ({
 
 import { ArtifactStudioFrame } from "./ArtifactStudioFrame";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
+import { toastManager } from "../ui/toast";
 import {
   ARTIFACT_STUDIO_CSP_VIOLATION_MESSAGE_TYPE,
   MAX_STUDIO_JSON_ARTIFACT_BYTES,
@@ -947,6 +948,109 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
     }
   });
 
+  it("withholds live data until child frames are script-locked and WebRTC is unreachable from every realm", async () => {
+    resetTestState();
+    const htmlMeta = makeArtifactMeta({
+      id: "art-webrtc",
+      slug: "webrtc-exfil",
+      title: "WebRTC Exfiltration Probe",
+      kind: "html",
+    });
+    // Each child posts to the artifact document, which forwards to the test page.
+    const html = `<!doctype html>
+<html>
+<head></head>
+<body>
+  <script>
+    var report = {
+      dataDuringParse: window.__T3_ARTIFACT_DATA__ === undefined || window.__T3_ARTIFACT_DATA__ === null,
+      rtcDuringParse: typeof RTCPeerConnection,
+      bootstrapVisible: Array.prototype.some.call(document.scripts, function (s) {
+        return s !== document.currentScript && s.textContent.indexOf("t3:artifact-handshake") >= 0;
+      }),
+      childMessages: []
+    };
+    window.addEventListener("message", function (e) {
+      if (e.data && e.data.type === "test:child") report.childMessages.push(e.data.from + ":" + e.data.rtc);
+    });
+    var childScript = function (from) {
+      return "<script>var r;try{new RTCPeerConnection();r='constructed';}catch(e){r='blocked';}" +
+        "window.addEventListener('message',function(){parent.postMessage({type:'test:child',from:'" + from + "-with-data',rtc:r},'*');});" +
+        "parent.postMessage({type:'test:child',from:'" + from + "',rtc:r},'*');<\\/script>";
+    };
+    var early = document.createElement("iframe");
+    early.srcdoc = childScript("early");
+    document.body.appendChild(early);
+    var shadowHost = document.createElement("div");
+    document.body.appendChild(shadowHost);
+    var hidden = document.createElement("iframe");
+    hidden.srcdoc = childScript("shadow");
+    shadowHost.attachShadow({ mode: "closed" }).appendChild(hidden);
+
+    window.__T3_ARTIFACT_STUDIO__.onData(function (data) {
+      report.rtcWithData = typeof RTCPeerConnection;
+      report.webkitRtcWithData = typeof webkitRTCPeerConnection;
+      early.contentWindow.postMessage(data, "*");
+      hidden.contentWindow.postMessage(data, "*");
+      var blank = document.createElement("iframe");
+      document.body.appendChild(blank);
+      try {
+        report.blankChildRtc = typeof blank.contentWindow.RTCPeerConnection;
+      } catch (err) {
+        report.blankChildRtc = err.name;
+      }
+      var late = document.createElement("iframe");
+      late.onload = function () {
+        window.parent.parent.postMessage({ type: "test:webrtc-report", report: report }, "*");
+      };
+      late.srcdoc = childScript("late");
+      document.body.appendChild(late);
+    });
+  </script>
+</body>
+</html>`;
+
+    let report: {
+      dataDuringParse: boolean;
+      rtcDuringParse: string;
+      bootstrapVisible: boolean;
+      childMessages: string[];
+      rtcWithData: string;
+      webkitRtcWithData: string;
+      blankChildRtc: string;
+    } | null = null;
+    const onMessage = (event: MessageEvent) => {
+      if (event.data?.type === "test:webrtc-report") report = event.data.report;
+    };
+    window.addEventListener("message", onMessage);
+
+    try {
+      await using _screen = await render(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({ revision: 1, artifacts: [htmlMeta] })}
+          loaded={makeLoadedContent(htmlMeta, html, 1)}
+        />,
+      );
+
+      await vi.waitFor(() => {
+        expect(report).not.toBeNull();
+      });
+      expect(report!.dataDuringParse).toBe(true);
+      expect(report!.rtcDuringParse).toBe("undefined");
+      expect(report!.bootstrapVisible).toBe(false);
+      expect(report!.rtcWithData).toBe("undefined");
+      expect(report!.webkitRtcWithData).toBe("undefined");
+      expect(report!.blankChildRtc).toBe("SecurityError");
+      // Children created before lockdown are torn down; none created after may run script.
+      expect(report!.childMessages.filter((m) => m.endsWith("-with-data:constructed"))).toEqual([]);
+      expect(report!.childMessages.filter((m) => m.startsWith("late"))).toEqual([]);
+    } finally {
+      window.removeEventListener("message", onMessage);
+    }
+  });
+
   it("rejects missing/wrong bridgeToken intents and severs live data & intents after inner document reload", async () => {
     resetTestState();
     const htmlMeta = makeArtifactMeta({
@@ -1519,6 +1623,50 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
       mockArtifactPublish.mock.calls.some((call) => call[0].slug === "ml-experiment-tracker"),
     ).toBe(false);
     expect(collisionScreen.container.textContent).not.toContain("ml-experiment-tracker");
+    await collisionScreen.unmount();
+
+    // 3. An archived JSON artifact at the slug is returned untouched; the picker must not bind it.
+    resetTestState();
+    const archivedJson = {
+      ...makeArtifactMeta({
+        id: "art-archived-json",
+        slug: "ml-experiments-data",
+        title: "Archived dataset",
+        kind: "json",
+        mimeType: "application/json",
+      }),
+      archivedAt: NOW,
+    };
+    mockArtifactPublish.mockImplementation(async (input) => {
+      if (input.slug === "ml-experiments-data" && input.createIfAbsent) {
+        return { _tag: "Success", value: makeLoadedContent(archivedJson, "{}", 1) };
+      }
+      return makeNotFoundFailure(input.slug);
+    });
+
+    await using archivedScreen = await render(
+      <ProjectHubArtifactsTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/workspace/t3code"
+        snapshot={makeSnapshot({ artifacts: [archivedJson] })}
+      />,
+    );
+
+    const toastSpy = vi.spyOn(toastManager, "add");
+    await userEvent.click(page.getByRole("button", { name: "Studio Templates" }));
+    await userEvent.click(page.getByRole("button", { name: "Use Template" }).first());
+
+    await vi.waitFor(() => {
+      expect(toastSpy).toHaveBeenCalledWith(
+        expect.objectContaining({ title: "Companion dataset slug is already in use" }),
+      );
+    });
+    toastSpy.mockRestore();
+    expect(
+      mockArtifactPublish.mock.calls.some((call) => call[0].slug === "ml-experiment-tracker"),
+    ).toBe(false);
+    expect(archivedScreen.container.textContent).not.toContain("ml-experiment-tracker");
   });
 
   it("keeps 256 KB cumulative batch-budget exclusions scoped to the active dashboard so switching dashboards loads shared datasets cleanly", async () => {

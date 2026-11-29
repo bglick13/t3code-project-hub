@@ -503,7 +503,6 @@ export function ArtifactStudioFrame({
     const bridgeToken = createArtifactStudioBridgeToken();
     const innerSrcDoc = buildArtifactStudioSrcDoc({
       html: loaded.content,
-      initialData: payload,
       theme,
       bridgeToken,
     });
@@ -522,7 +521,6 @@ export function ArtifactStudioFrame({
     const bridgeToken = createArtifactStudioBridgeToken();
     const innerSrcDoc = buildArtifactStudioSrcDoc({
       html: loaded.content,
-      initialData: payload,
       theme,
       bridgeToken,
     });

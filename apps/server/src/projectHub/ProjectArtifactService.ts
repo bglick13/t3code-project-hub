@@ -531,11 +531,7 @@ const make = Effect.gen(function* () {
           `;
           const existing = existingRows[0];
 
-          if (
-            input.createIfAbsent === true &&
-            existing !== undefined &&
-            existing.archived_at === null
-          ) {
+          if (input.createIfAbsent === true && existing !== undefined) {
             const existingVersionRows = yield* db.sql<ArtifactVersionRow>`
               SELECT * FROM hub_artifact_versions
               WHERE artifact_id = ${existing.id} AND version = ${Number(existing.current_version)}

@@ -134,18 +134,6 @@ function makeSnapshot(overrides: Partial<ProjectHubSnapshot> = {}): ProjectHubSn
 
 describe("artifactStudioBridge", () => {
   it("emits hardened CSP and bootstrap strictly at byte 0 before any untrusted artifact bytes", () => {
-    const snapshot = makeSnapshot();
-    const initialData = buildArtifactStudioPayload({
-      environmentId: ENV_ID,
-      snapshot,
-      artifact: { id: "art-html", slug: "dash", title: "Dash", version: 1 },
-      declaredSlugs: [],
-      selectedJsonArtifacts: [],
-      missingSlugs: [],
-      jsonEntriesByKey: new Map(),
-      nowIso: NOW,
-    });
-
     const expectedPrefix = `<!DOCTYPE html><html><head><meta charset="utf-8"><meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}"><meta name="referrer" content="no-referrer">`;
     const adversarialInputs = [
       "<!doctype html><html><!-- <head>fake</head> --><head><title>Test</title><script>console.log(1)</script></head><body>Hi</body></html>",
@@ -155,7 +143,7 @@ describe("artifactStudioBridge", () => {
     ];
 
     for (const html of adversarialInputs) {
-      const srcDoc = buildArtifactStudioSrcDoc({ html, initialData });
+      const srcDoc = buildArtifactStudioSrcDoc({ html });
       expect(srcDoc.startsWith(expectedPrefix)).toBe(true);
 
       const cspIndex = srcDoc.indexOf(
@@ -185,6 +173,7 @@ describe("artifactStudioBridge", () => {
     expect(ARTIFACT_STUDIO_CSP).toContain("connect-src 'none'");
     expect(ARTIFACT_STUDIO_CSP).toContain("object-src 'none'");
     expect(ARTIFACT_STUDIO_CSP).toContain("frame-src 'none'");
+    expect(ARTIFACT_STUDIO_CSP).toContain("webrtc 'block'");
   });
 
   it("escapes closing script tags, HTML comments, and U+2028/U+2029 line terminators", () => {
@@ -202,22 +191,8 @@ describe("artifactStudioBridge", () => {
     expect(escaped).not.toContain("\u2029");
     expect(JSON.parse(escaped)).toEqual(hostile);
 
-    const snapshot = makeSnapshot({
-      tasks: [makeTask({ title: "</script><img src=x onerror=alert(1)>" })],
-    });
-    const payload = buildArtifactStudioPayload({
-      environmentId: ENV_ID,
-      snapshot,
-      artifact: { id: "art-1", slug: "x", title: "X", version: 1 },
-      declaredSlugs: [],
-      selectedJsonArtifacts: [],
-      missingSlugs: [],
-      jsonEntriesByKey: new Map(),
-      nowIso: NOW,
-    });
     const srcDoc = buildArtifactStudioSrcDoc({
       html: "<!doctype html><html><head></head><body>ok</body></html>",
-      initialData: payload,
       bridgeToken: "tok-</script><script>alert(1)</script>",
     });
 
@@ -624,16 +599,6 @@ describe("artifactStudioBridge", () => {
     const bridgeToken = createArtifactStudioBridgeToken();
     const innerSrcDoc = buildArtifactStudioSrcDoc({
       html: "<!doctype html><html><body></script><script>alert(1)</script></body></html>",
-      initialData: buildArtifactStudioPayload({
-        environmentId: ENV_ID,
-        snapshot: makeSnapshot(),
-        artifact: { id: "art-1", slug: "dash", title: "Dash", version: 1 },
-        declaredSlugs: [],
-        selectedJsonArtifacts: [],
-        missingSlugs: [],
-        jsonEntriesByKey: new Map(),
-        nowIso: NOW,
-      }),
       bridgeToken,
     });
 

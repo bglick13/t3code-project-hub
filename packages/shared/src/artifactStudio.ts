@@ -23,7 +23,9 @@ export const ARTIFACT_STUDIO_HOST_CSP =
   "default-src 'none'; frame-src 'none'; child-src 'none'; connect-src 'none'; base-uri 'none'; form-action 'none'; object-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'";
 
 export const ARTIFACT_STUDIO_CSP =
-  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:";
+  "default-src 'none'; base-uri 'none'; form-action 'none'; connect-src 'none'; object-src 'none'; frame-src 'none'; script-src 'unsafe-inline'; style-src 'unsafe-inline'; img-src data: blob:; font-src data:; webrtc 'block'";
+
+const ARTIFACT_STUDIO_LOCKDOWN_CSP = "script-src 'none'; webrtc 'block'";
 
 export const MAX_STUDIO_JSON_SOURCES = 8;
 export const MAX_STUDIO_JSON_ARTIFACT_BYTES = 128 * 1024;
@@ -708,19 +710,19 @@ function buildArtifactStudioThemeCss(theme: ArtifactStudioTheme): string {
   return `:root:root{${declarations.join("")}}`;
 }
 
-function buildStudioBootstrapScript(
-  initialData: ArtifactStudioDataPayload,
-  bridgeToken: string,
-): string {
-  const initialJson = escapeJsonForInlineScript(initialData);
+// Chromium ignores CSP for WebRTC and srcdoc children get fresh realms, so data waits for lockDown:
+// RTC globals deleted, `script-src 'none'` for new children, root re-attached to reload earlier
+// children under it. The bridge token is hidden from the artifact; any failed step means no bridge.
+function buildStudioBootstrapScript(bridgeToken: string): string {
   const tokenJson = escapeJsonForInlineScript(bridgeToken);
   const handshakeType = escapeJsonForInlineScript(ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE);
   const dataType = escapeJsonForInlineScript(ARTIFACT_STUDIO_DATA_MESSAGE_TYPE);
   const themeType = escapeJsonForInlineScript(ARTIFACT_STUDIO_THEME_MESSAGE_TYPE);
   const intentType = escapeJsonForInlineScript(ARTIFACT_STUDIO_INTENT_MESSAGE_TYPE);
   const intentResultType = escapeJsonForInlineScript(ARTIFACT_STUDIO_INTENT_RESULT_MESSAGE_TYPE);
+  const lockCsp = escapeJsonForInlineScript(ARTIFACT_STUDIO_LOCKDOWN_CSP);
 
-  return `(function(){var D=${initialJson};var T=${tokenJson};var L=[];var P=window.parent;var post=P&&P!==window?P.postMessage.bind(P):null;var port=null;function applyTheme(t){var s=document.getElementById("t3-studio-theme");if(!s||!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root:root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}";}function handleHostMessage(m){if(!m||typeof m!=="object"||m.bridgeToken!==T)return;if(m.type===${dataType}&&m.data&&typeof m.data==="object"){D=m.data;window.__T3_ARTIFACT_DATA__=D;for(var i=0;i<L.length;i++){try{L[i](D,m.revision);}catch(err){}}}else if(m.type===${themeType}&&m.theme){applyTheme(m.theme);}else if(m.type===${intentResultType}){var r={type:m.type,action:m.action,ok:m.ok};if(m.requestId!==undefined)r.requestId=m.requestId;if(m.error!==undefined)r.error=m.error;if(m.task!==undefined)r.task=m.task;window.postMessage(r,"*");}}if(post&&typeof MessageChannel==="function"){var ch=new MessageChannel();port=ch.port1;port.onmessage=function(e){handleHostMessage(e.data);};post({type:${handshakeType},bridgeToken:T},"*",[ch.port2]);}window.__T3_ARTIFACT_DATA__=D;var api=Object.freeze({getData:function(){return D;},onData:function(fn){if(typeof fn!=="function")return function(){};L.push(fn);return function(){var i=L.indexOf(fn);if(i>=0)L.splice(i,1);};},sendIntent:function(action,payload,requestId){if(!port)return;var msg={type:${intentType},bridgeToken:T,action:action};if(payload!==undefined)msg.payload=payload;if(requestId!==undefined)msg.requestId=requestId;port.postMessage(msg);}});try{Object.defineProperty(window,"__T3_ARTIFACT_STUDIO__",{value:api,writable:false,configurable:false});}catch(err){window.__T3_ARTIFACT_STUDIO__=api;}})();`;
+  return `(function(){var T=${tokenJson};var D=null;var L=[];var port=null;var doc=document;var me=doc.currentScript;if(me&&me.parentNode)me.parentNode.removeChild(me);Object.getOwnPropertyNames(window).forEach(function(n){if(/^(webkit|moz)?RTC/.test(n)){try{delete window[n];}catch(err){}}});var P=window.parent;var post=P&&P!==window?P.postMessage.bind(P):null;var MC=window.MessageChannel;var create=Document.prototype.createElement;var append=Node.prototype.appendChild;var insertBefore=Node.prototype.insertBefore;var removeChild=Node.prototype.removeChild;var setAttr=Element.prototype.setAttribute;var setText=Object.getOwnPropertyDescriptor(Node.prototype,"textContent").set;var getRoot=Object.getOwnPropertyDescriptor(Document.prototype,"documentElement").get;var rand=new Uint32Array(2);crypto.getRandomValues(rand);var probeKey="__t3_lock_"+rand[0].toString(36)+rand[1].toString(36);function lockDown(){try{var root=getRoot.call(doc);if(!root)return false;var head=create.call(doc,"head");var meta=create.call(doc,"meta");setAttr.call(meta,"http-equiv","Content-Security-Policy");setAttr.call(meta,"content",${lockCsp});append.call(head,meta);insertBefore.call(root,head,root.firstChild);removeChild.call(doc,root);append.call(doc,root);var probe=create.call(doc,"script");setText.call(probe,"window."+probeKey+"=1");append.call(head,probe);removeChild.call(head,probe);if(window[probeKey]===1)return false;return !Object.getOwnPropertyNames(window).some(function(n){return /^(webkit|moz)?RTC/.test(n);});}catch(err){return false;}}function applyTheme(t){var s=doc.getElementById("t3-studio-theme");if(!s||!t||typeof t!=="object"||!t.variables||typeof t.variables!=="object")return;var c=":root:root{color-scheme:"+(t.appearance==="light"?"light":"dark")+";";for(var k in t.variables){if(/^--[a-z0-9-]+$/.test(k))c+=k+":"+String(t.variables[k]).replace(/[;{}<>]/g,"")+";";}s.textContent=c+"}";}function handleHostMessage(m){if(!m||typeof m!=="object"||m.bridgeToken!==T)return;if(m.type===${dataType}&&m.data&&typeof m.data==="object"){D=m.data;window.__T3_ARTIFACT_DATA__=D;for(var i=0;i<L.length;i++){try{L[i](D,m.revision);}catch(err){}}}else if(m.type===${themeType}&&m.theme){applyTheme(m.theme);}else if(m.type===${intentResultType}){var r={type:m.type,action:m.action,ok:m.ok};if(m.requestId!==undefined)r.requestId=m.requestId;if(m.error!==undefined)r.error=m.error;if(m.task!==undefined)r.task=m.task;window.postMessage(r,"*");}}doc.addEventListener("DOMContentLoaded",function(){if(!post||typeof MC!=="function"||!lockDown())return;var ch=new MC();port=ch.port1;port.onmessage=function(e){handleHostMessage(e.data);};post({type:${handshakeType},bridgeToken:T},"*",[ch.port2]);},{once:true});var api=Object.freeze({getData:function(){return D;},onData:function(fn){if(typeof fn!=="function")return function(){};L.push(fn);return function(){var i=L.indexOf(fn);if(i>=0)L.splice(i,1);};},sendIntent:function(action,payload,requestId){if(!port)return;var msg={type:${intentType},bridgeToken:T,action:action};if(payload!==undefined)msg.payload=payload;if(requestId!==undefined)msg.requestId=requestId;port.postMessage(msg);}});try{Object.defineProperty(window,"__T3_ARTIFACT_STUDIO__",{value:api,writable:false,configurable:false});}catch(err){window.__T3_ARTIFACT_STUDIO__=api;}})();`;
 }
 
 // Only strip standard opening document tags at byte 0 so untrusted markup can never precede CSP.
@@ -743,15 +745,15 @@ function stripLeadingDocumentPreamble(html: string): string {
 
 /**
  * Wraps an HTML artifact document with a strict Content-Security-Policy meta tag at byte 0,
- * live theme variables, and the `window.__T3_ARTIFACT_DATA__` / MessageChannel bootstrap script.
+ * live theme variables, and the lockdown + MessageChannel bootstrap script. Live data is never
+ * embedded in the document; it arrives over the port once the bootstrap has locked the frame down.
  */
 export function buildArtifactStudioSrcDoc(input: {
   readonly html: string;
-  readonly initialData: ArtifactStudioDataPayload;
   readonly theme?: ArtifactStudioTheme;
   readonly bridgeToken?: string;
 }): string {
-  const { html, initialData, theme } = input;
+  const { html, theme } = input;
   const bridgeToken = input.bridgeToken ?? createArtifactStudioBridgeToken();
   const themeCss = theme ? buildArtifactStudioThemeCss(theme) : "";
 
@@ -761,7 +763,7 @@ export function buildArtifactStudioSrcDoc(input: {
     `<meta http-equiv="Content-Security-Policy" content="${ARTIFACT_STUDIO_CSP}">`,
     '<meta name="referrer" content="no-referrer">',
     `<style id="t3-studio-theme">${themeCss}</style>`,
-    `<script>${buildStudioBootstrapScript(initialData, bridgeToken)}</script>`,
+    `<script>${buildStudioBootstrapScript(bridgeToken)}</script>`,
   ].join("");
 
   return `${trustedPrefix}${stripLeadingDocumentPreamble(html)}`;

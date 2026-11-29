@@ -3239,10 +3239,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "sur l’ordinateur qui a ouvert cette page"
-      ]
+      "c": [" ", "sur l’ordinateur qui a ouvert cette page"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3254,10 +3251,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quiconque l’exécute obtient cet accès"
-      ]
+      "c": [" ", "· quiconque l’exécute obtient cet accès"]
     }
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
@@ -14312,5 +14306,6 @@
   "bae8862cc18de109": "DAG du tableau",
   "fbf6c3ade6a107e0": "Le slug du jeu de données associé est déjà utilisé",
   "a1a4455b32cb76cb": "L'artefact {slug} existe déjà en tant que {kind}. Renommez-le ou supprimez-le avant de créer un jeu de données JSON d'exemple.",
+  "e6ecded1467aa2b7": "L'artefact {slug} est archivé. Restaurez-le ou renommez-le avant de créer un jeu de données JSON d'exemple.",
   "adea2e124cbffe29": "utilisé par {kind}"
 }

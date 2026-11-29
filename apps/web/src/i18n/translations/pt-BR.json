@@ -3239,10 +3239,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "no computador que abriu esta página"
-      ]
+      "c": [" ", "no computador que abriu esta página"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3254,10 +3251,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quem executar recebe este acesso"
-      ]
+      "c": [" ", "· quem executar recebe este acesso"]
     }
   ],
   "c54cc9c75db9dc58": "Aprove apenas um login que você acabou de iniciar.",
@@ -14312,5 +14306,6 @@
   "bae8862cc18de109": "DAG do Quadro",
   "fbf6c3ade6a107e0": "O slug do conjunto de dados complementar já está em uso",
   "a1a4455b32cb76cb": "O artefato {slug} já existe como {kind}. Renomeie ou remova-o antes de criar um conjunto de dados JSON de exemplo.",
+  "e6ecded1467aa2b7": "O artefato {slug} está arquivado. Restaure ou renomeie-o antes de criar um conjunto de dados JSON de exemplo.",
   "adea2e124cbffe29": "usado por {kind}"
 }
