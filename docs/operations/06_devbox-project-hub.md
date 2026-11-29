@@ -6,7 +6,7 @@ The devbox server hosts the Coordinator and every Hub on it, including the agent
 
 ## Architecture and state isolation
 
-- Fork servers (`fork/feat/project-hub`, which includes T-206) share `~/.t3/userdata/{environment-id,statev2.sqlite,secrets}` with upstream T3 Code without modifying `Migrations.ts`.
+- Fork servers (built from the fork trunk `fork/main`, which includes T-206) share `~/.t3/userdata/{environment-id,statev2.sqlite,secrets}` with upstream T3 Code without modifying `Migrations.ts`.
 - Project Hub state lives exclusively under `~/.t3/userdata/project-hub/` (`project-hub.sqlite` + `projects/<projectId>/{memory,artifacts}`).
 - `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments.
 - `t3 project-hub export` and `t3 project-hub import` transfer only Project Hub state (never `statev2.sqlite`, `secrets`, `settings.json`, or `environment-id`). `bundleSha256` covers `{ formatVersion, exportedAt, sourceProjectId, payload }` for integrity verification (detecting corruption or tampering; it is not a cryptographic signature).
@@ -26,7 +26,7 @@ Releases are built in a dedicated linked worktree, never in the project workspac
 
 ```sh
 git -C ~/t3code fetch fork
-git -C ~/t3code worktree add --detach ~/t3code-release fork/feat/project-hub
+git -C ~/t3code worktree add --detach ~/t3code-release fork/main
 ```
 
 `devbox-release.sh stage` refuses a main checkout and any checkout with local changes. It copies `.env` from the main checkout so T3 Connect relay identifiers are embedded.
@@ -121,7 +121,7 @@ Keep both paths configured. The unit listens on `:3773` in LAN mode, which inclu
 ~/t3code-release/scripts/projectHub/devbox-release.sh stage
 ```
 
-`stage` fetches `fork`, detaches `~/t3code-release` at `fork/feat/project-hub` (`--ref` to override), runs `vp i` and `vp run --filter t3 build`, and deploys with `pnpm --filter t3 deploy --prod` into `~/.t3/fork-releases/.stage-*`. It then checks for `dist/bin.mjs`, `dist/client/index.html`, and `node_modules/`, and smoke-tests the release on a throwaway `HOME` and loopback port 3799 (`HUB_SMOKE_PORT`). Only then does it move the release into place. It ends by installing the checked-out script as the [release tool](#release-tool) and printing the upgrade command.
+`stage` fetches `fork`, detaches `~/t3code-release` at `fork/main` (`--ref` to override), runs `vp i` and `vp run --filter t3 build`, and deploys with `pnpm --filter t3 deploy --prod` into `~/.t3/fork-releases/.stage-*`. It then checks for `dist/bin.mjs`, `dist/client/index.html`, and `node_modules/`, and smoke-tests the release on a throwaway `HOME` and loopback port 3799 (`HUB_SMOKE_PORT`). Only then does it move the release into place. It ends by installing the checked-out script as the [release tool](#release-tool) and printing the upgrade command.
 
 ## 3. Upgrade and roll back
 

@@ -36,7 +36,6 @@ export interface SyncUpstreamOptions {
   readonly fetchUpstream: boolean;
   readonly forceInstall: boolean;
   readonly branch: string;
-  readonly mainBranch: string;
   readonly upstreamRemote: string;
   readonly upstreamBranch: string;
   readonly forkRemote: string;
@@ -127,8 +126,7 @@ const DEFAULT_SYNC_OPTIONS: SyncUpstreamOptions = {
   runChecks: true,
   fetchUpstream: true,
   forceInstall: false,
-  branch: "feat/project-hub",
-  mainBranch: "main",
+  branch: "main",
   upstreamRemote: "origin",
   upstreamBranch: "main",
   forkRemote: "fork",
@@ -146,15 +144,14 @@ export function formatSyncUpstreamHelp(): string {
     "                             behind/ahead/conflicts/time, and clean up without",
     "                             modifying local branches or refs.",
     "  --json                     Emit machine-readable JSON summary (requires --dry-run).",
-    "  --push                     Atomically push updated main and explicit-lease",
-    "                             --force-with-lease branch to fork with --no-follow-tags",
+    "  --push                     Push the rebased branch to fork with an explicit-lease",
+    "                             --force-with-lease and --no-follow-tags",
     '                             (refuses if origin pushurl is not "DISABLED").',
     "  --check                    Run i18n:check and sanitized check:changed (default in live mode).",
     "  --skip-checks, --no-check  Skip verification checks after rebase.",
     "  --no-fetch                 Skip `git fetch <upstream-remote>` (use local remote-tracking refs).",
     "  --install                  Always run `vp i --frozen-lockfile` after rebase.",
-    "  --branch <name>            Integration branch to rebase (default: feat/project-hub).",
-    "  --main-branch <name>       Local mirror branch (default: main).",
+    "  --branch <name>            Integration branch to rebase (default: main).",
     "  --upstream-remote <name>   Read-only upstream remote (default: origin).",
     "  --upstream-branch <name>   Upstream base branch (default: main).",
     "  --fork-remote <name>       Private personal fork remote (default: fork).",
@@ -185,7 +182,6 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
   let fetchUpstream = DEFAULT_SYNC_OPTIONS.fetchUpstream;
   let forceInstall = DEFAULT_SYNC_OPTIONS.forceInstall;
   let branch = DEFAULT_SYNC_OPTIONS.branch;
-  let mainBranch = DEFAULT_SYNC_OPTIONS.mainBranch;
   let upstreamRemote = DEFAULT_SYNC_OPTIONS.upstreamRemote;
   let upstreamBranch = DEFAULT_SYNC_OPTIONS.upstreamBranch;
   let forkRemote = DEFAULT_SYNC_OPTIONS.forkRemote;
@@ -225,7 +221,6 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
     }
     if (
       arg === "--branch" ||
-      arg === "--main-branch" ||
       arg === "--upstream-remote" ||
       arg === "--upstream-branch" ||
       arg === "--fork-remote" ||
@@ -235,7 +230,6 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
       if (!next.ok) return { kind: "error", message: next.message };
       index += 1;
       if (arg === "--branch") branch = next.value;
-      else if (arg === "--main-branch") mainBranch = next.value;
       else if (arg === "--upstream-remote") upstreamRemote = next.value;
       else if (arg === "--upstream-branch") upstreamBranch = next.value;
       else if (arg === "--repo-root") repoRoot = next.value;
@@ -260,7 +254,6 @@ export function parseSyncUpstreamArgs(argv: ReadonlyArray<string>): ParseSyncArg
       fetchUpstream,
       forceInstall,
       branch,
-      mainBranch,
       upstreamRemote,
       upstreamBranch,
       forkRemote,
@@ -348,23 +341,19 @@ export function resolveRehearsalWorktreePath(repoRoot: string, suffix: string): 
   return `${parentDir}${sep}.t3-sync-rehearsal-${safeSuffix}`;
 }
 
-export function buildAtomicForkPushArgs(options: {
+export function buildForkPushArgs(options: {
   readonly forkRemote: string;
   readonly forkPushUrl?: string;
-  readonly mainBranch: string;
   readonly branch: string;
   readonly expectedForkBranchOid: string;
 }): ReadonlyArray<string> {
-  const mainRef = `refs/heads/${options.mainBranch}`;
   const branchRef = `refs/heads/${options.branch}`;
   const pushTarget = options.forkPushUrl ?? options.forkRemote;
   return [
     "push",
-    "--atomic",
     "--no-follow-tags",
     `--force-with-lease=${branchRef}:${options.expectedForkBranchOid}`,
     pushTarget,
-    `${mainRef}:${mainRef}`,
     `${branchRef}:${branchRef}`,
   ];
 }
@@ -380,7 +369,6 @@ export function planSyncCommands(
   },
 ): ReadonlyArray<PlannedCommand> {
   const upstreamFullRef = `refs/remotes/${options.upstreamRemote}/${options.upstreamBranch}`;
-  const mainFullRef = `refs/heads/${options.mainBranch}`;
   const branchFullRef = `refs/heads/${options.branch}`;
   const commands: Array<PlannedCommand> = [];
 
@@ -412,20 +400,6 @@ export function planSyncCommands(
       },
     );
     return commands;
-  }
-
-  if (context.currentBranch === options.mainBranch) {
-    commands.push({
-      label: `Fast-forward ${options.mainBranch}`,
-      command: "git",
-      args: ["merge", "--ff-only", upstreamFullRef],
-    });
-  } else {
-    commands.push({
-      label: `Fast-forward ${options.mainBranch}`,
-      command: "git",
-      args: ["fetch", ".", `${upstreamFullRef}:${mainFullRef}`],
-    });
   }
 
   if (context.currentBranch !== options.branch) {
@@ -468,12 +442,11 @@ export function planSyncCommands(
 
   if (options.push) {
     commands.push({
-      label: `Push ${options.mainBranch} and ${options.branch} atomically to ${options.forkRemote}`,
+      label: `Push ${options.branch} to ${options.forkRemote}`,
       command: "git",
-      args: buildAtomicForkPushArgs({
+      args: buildForkPushArgs({
         forkRemote: options.forkRemote,
         ...(context.forkPushUrl ? { forkPushUrl: context.forkPushUrl } : {}),
-        mainBranch: options.mainBranch,
         branch: options.branch,
         expectedForkBranchOid: context.expectedForkBranchOid ?? "<pre-rebase-fork-oid>",
       }),
@@ -486,10 +459,7 @@ export function planSyncCommands(
 export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncPreflight")(
   function* (
     repoRoot: string,
-    options: Pick<
-      SyncUpstreamOptions,
-      "branch" | "mainBranch" | "upstreamRemote" | "upstreamBranch"
-    >,
+    options: Pick<SyncUpstreamOptions, "branch" | "upstreamRemote" | "upstreamBranch">,
   ) {
     const fs = yield* FileSystem.FileSystem;
     const path = yield* Path.Path;
@@ -511,18 +481,10 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
       }
     }
 
-    if (options.mainBranch === options.branch) {
-      errors.push(
-        `Target branch "${options.branch}" and main mirror branch "${options.mainBranch}" must be distinct.`,
-      );
-    }
-
-    const mainFullRef = `refs/heads/${options.mainBranch}`;
     const branchFullRef = `refs/heads/${options.branch}`;
     const upstreamFullRef = `refs/remotes/${options.upstreamRemote}/${options.upstreamBranch}`;
 
     const refChecks: ReadonlyArray<readonly [label: string, ref: string]> = [
-      ["main branch", mainFullRef],
       ["target branch", branchFullRef],
       ["upstream ref", upstreamFullRef],
     ];
@@ -572,12 +534,6 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
         if (worktree.branch === branchFullRef) {
           errors.push(
             `Target branch "${options.branch}" is already checked out in another worktree (${worktree.path}).`,
-          );
-          continue;
-        }
-        if (worktree.branch === mainFullRef) {
-          errors.push(
-            `Main mirror branch "${options.mainBranch}" is checked out in another worktree (${worktree.path}) and cannot be updated safely from this checkout.`,
           );
           continue;
         }
@@ -646,10 +602,6 @@ export const validateLiveSyncPreflight = Effect.fn("projectHub.validateLiveSyncP
           if (headName === branchFullRef) {
             errors.push(
               `Target branch "${options.branch}" is currently paused in a rebase in another worktree (${worktree.path}). Finish or abort that rebase before running sync-upstream.`,
-            );
-          } else if (headName === mainFullRef) {
-            errors.push(
-              `Main mirror branch "${options.mainBranch}" is currently paused in a rebase in another worktree (${worktree.path}). Finish or abort that rebase before running sync-upstream.`,
             );
           }
         }
@@ -1332,7 +1284,6 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
   const repoRoot = repoRootOverride ? path.resolve(repoRootOverride) : yield* resolveRepoRoot();
   const upstreamDisplayRef = `${options.upstreamRemote}/${options.upstreamBranch}`;
   const upstreamFullRef = `refs/remotes/${options.upstreamRemote}/${options.upstreamBranch}`;
-  const mainFullRef = `refs/heads/${options.mainBranch}`;
   const branchFullRef = `refs/heads/${options.branch}`;
 
   const remotes = yield* inspectGitRemotes(repoRoot, options.upstreamRemote, options.forkRemote);
@@ -1510,19 +1461,6 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     );
   }
 
-  const ffStep =
-    currentBranch === options.mainBranch
-      ? ["merge", "--ff-only", upstreamFullRef]
-      : ["fetch", ".", `${upstreamFullRef}:${mainFullRef}`];
-  yield* Console.log(
-    `> ${formatPlannedCommand({ label: "Fast-forward main", command: "git", args: ffStep })}`,
-  );
-  const ffResult = yield* runGitCapture(repoRoot, ffStep);
-  if (ffResult.exitCode !== 0) {
-    yield* Console.error(ffResult.stderr.trim() || `Failed to fast-forward ${options.mainBranch}.`);
-    return false;
-  }
-
   if (currentBranch !== options.branch) {
     yield* Console.log(`> git checkout ${shellQuote(options.branch)}`);
     const checkoutResult = yield* runGitCapture(repoRoot, ["checkout", options.branch]);
@@ -1592,10 +1530,9 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
   }
 
   if (options.push && validatedForkPushUrl) {
-    const pushArgs = buildAtomicForkPushArgs({
+    const pushArgs = buildForkPushArgs({
       forkRemote: options.forkRemote,
       forkPushUrl: validatedForkPushUrl,
-      mainBranch: options.mainBranch,
       branch: options.branch,
       expectedForkBranchOid,
     });
@@ -1606,7 +1543,7 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
     if (pushResult.exitCode !== 0) {
       yield* Console.error(
         pushResult.stderr.trim() ||
-          `Failed to atomically push ${options.mainBranch} and ${options.branch} to ${options.forkRemote} (${validatedForkPushUrl}).`,
+          `Failed to push ${options.branch} to ${options.forkRemote} (${validatedForkPushUrl}).`,
       );
       return false;
     }
