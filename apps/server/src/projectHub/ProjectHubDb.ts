@@ -705,6 +705,26 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(14)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        // Coordinator threads whose relay row the Hub owns, kept until a hand-back reaches the relay.
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_relay_claims (
+            thread_id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            claimed_at TEXT NOT NULL
+          )
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (14, '014_RelayClaims', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

@@ -69,7 +69,8 @@ const unusedSecretStoreOperation = () => Effect.die("unused secret-store operati
 
 const idleAwarenessRelay = AgentAwarenessRelay.AgentAwarenessRelay.of({
   publishThread: () => Effect.void,
-  publishState: () => Effect.succeed(false),
+  publishState: () => Effect.void,
+  releaseState: () => Effect.succeed(false),
   drain: Effect.void,
   requestCatchUp: () => Effect.void,
   start: () => Effect.void,

@@ -1,4 +1,4 @@
-import type { EnvironmentId, ProjectId, ProjectOutboxMessage, ThreadId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import * as Cause from "effect/Cause";
@@ -17,20 +17,22 @@ import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.t
 import * as ProjectService from "../project/ProjectService.ts";
 import * as AgentAwarenessRelay from "../relay/AgentAwarenessRelay.ts";
 import { forkParked } from "../serverActivation.ts";
-import { isCoordinatorFailureAlert } from "./ProjectCoordinatorRotationService.ts";
+import { COORDINATOR_FAILURE_ALERT } from "./ProjectCoordinatorRotationService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectOutboxService from "./ProjectOutboxService.ts";
+import { nowIso } from "./projectHubUtils.ts";
 
 /** Coalesces a burst of Hub writes and run events into one reconcile. */
 const DEBOUNCE = "2 seconds";
-/** While unlinked or after a failed publish; matches the relay's own unlinked retry ceiling. */
+/** While a hand-back or a read is pending; matches the relay's own unlinked retry ceiling. */
 const RETRY = "60 seconds";
 const HEADLINE_MAX_LENGTH = 120;
 
 export class CoordinatorAwarenessPublisher extends Context.Service<
   CoordinatorAwarenessPublisher,
   {
-    /** Publishes every Hub project's Coordinator row whose state changed. True when nothing is left to retry. */
+    /** Restates every Hub project's Coordinator row to the relay. True when nothing is left to retry. */
     readonly reconcile: Effect.Effect<boolean>;
     readonly start: () => Effect.Effect<void, never, Scope.Scope>;
   }
@@ -44,39 +46,32 @@ const clipHeadline = (text: string, fallback: string): string => {
     : `${trimmed.slice(0, HEADLINE_MAX_LENGTH - 1).trimEnd()}…`;
 };
 
-const outboxTime = (message: ProjectOutboxMessage): string =>
-  message.deliveredAt ?? message.createdAt;
-
 /**
- * The Coordinator's relay row. Unread failure alerts outrank unread attention and urgent items,
- * which outrank the thread's own run state; digest and silent items are never passed in.
+ * The Coordinator's relay row, or null to show nothing while idle so no completion alerts. An
+ * unread failure alert outranks unread attention and urgent items, which outrank the run state.
  */
 function resolveCoordinatorAwarenessState(input: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectTitle: string;
   readonly thread: AgentAwarenessThread;
-  readonly unread: ReadonlyArray<ProjectOutboxMessage>;
-}): { readonly state: RelayAgentActivityState; readonly identity: string } {
-  const { environmentId, projectId, projectTitle, thread, unread } = input;
-  const failure = unread.find(isCoordinatorFailureAlert);
-  const attention =
-    unread.find((message) => (message.options?.length ?? 0) > 0 && message.answer == null) ??
-    unread[0];
+  readonly lead: ProjectOutboxService.UnreadAttentionLead | null;
+}): RelayAgentActivityState | null {
+  const { environmentId, projectId, projectTitle, thread, lead } = input;
   const run = projectThreadAwarenessV2({ environmentId, project: { title: projectTitle }, thread });
-  const driver = failure ?? attention;
-  const [phase, headline]: [RelayAgentActivityState["phase"], string] =
-    failure !== undefined
-      ? ["failed", clipHeadline(failure.title, "Coordinator failed")]
-      : attention !== undefined
-        ? ["waiting_for_input", clipHeadline(attention.title, "Coordinator needs you")]
+  const [phase, headline]: [RelayAgentActivityState["phase"] | null, string] =
+    lead?.failure === true
+      ? ["failed", clipHeadline(lead.title, "Coordinator failed")]
+      : lead != null
+        ? ["waiting_for_input", clipHeadline(lead.title, "Coordinator needs you")]
         : run?.phase === "waiting_for_input" || run?.phase === "waiting_for_approval"
           ? [run.phase, run.headline]
           : run?.phase === "starting" || run?.phase === "running"
             ? ["running", "Coordinator is working"]
             : // A failed run is reported by its failure alert, so reading that alert clears it.
-              ["completed", "Coordinator is idle"];
-  const state: RelayAgentActivityState = {
+              [null, ""];
+  if (phase === null) return null;
+  return {
     environmentId,
     threadId: thread.id,
     projectTitle,
@@ -84,96 +79,98 @@ function resolveCoordinatorAwarenessState(input: {
     phase,
     headline,
     modelTitle: thread.modelSelection.model,
-    updatedAt: driver !== undefined ? outboxTime(driver) : DateTime.formatIso(thread.updatedAt),
+    updatedAt: lead?.sentAt ?? DateTime.formatIso(thread.updatedAt),
     deepLink: `/project-hub/${encodeURIComponent(environmentId)}/${encodeURIComponent(projectId)}/overview`,
   };
-  const { updatedAt: _updatedAt, ...meaningful } = state;
-  return { state, identity: JSON.stringify([meaningful, driver?.id ?? null]) };
-}
-
-interface PublishedRow {
-  readonly threadId: ThreadId;
-  /** Null while the claim has not reached the relay yet. */
-  readonly identity: string | null;
 }
 
 const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+  const db = yield* ProjectHubDb.ProjectHubDb;
   const threads = yield* ThreadManagement.ThreadManagementService;
   const projects = yield* ProjectService.ProjectService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
   const relay = yield* AgentAwarenessRelay.AgentAwarenessRelay;
-  const rows = new Map<ProjectId, PublishedRow>();
+  // Every configured Coordinator, archived ones included, so an unarchive wakes the publisher.
+  let coordinatorIds = new Set<ThreadId>();
   const wake = yield* Queue.dropping<void>(1);
 
-  const desiredRow = Effect.fnUntraced(function* (
+  /** Undefined hands the thread back; null shows nothing while keeping the claim. */
+  const desiredState = Effect.fnUntraced(function* (
     environmentId: EnvironmentId,
     projectId: ProjectId,
     threadId: ThreadId,
   ) {
     const thread = (yield* threads.getAgentAwarenessSnapshot(threadId)).threads[0];
-    if (thread === undefined || thread.archivedAt !== null) return null;
+    if (thread === undefined || thread.archivedAt !== null) return undefined;
     const project = yield* projects.getById(projectId);
-    if (Option.isNone(project)) return null;
+    if (Option.isNone(project)) return undefined;
     return resolveCoordinatorAwarenessState({
       environmentId,
       projectId,
       projectTitle: project.value.title,
       thread,
-      unread: yield* outbox.listUnreadAttention(projectId),
+      lead: yield* outbox.unreadAttentionLead(projectId, COORDINATOR_FAILURE_ALERT),
     });
   });
 
-  // Serialized by the single loop fiber in `start`; tests call it directly.
+  // Serialized by the single loop fiber in `start`; tests call it directly. The relay skips
+  // unchanged rows and replays claimed ones after a relink, so every pass restates them all.
   const reconcileRows = Effect.fn("CoordinatorAwarenessPublisher.reconcile")(
     function* () {
       const environmentId = yield* serverEnvironment.getEnvironmentId;
       const configs = yield* configService.listEnabledConfigs();
+      // Durable, so a restart still hands back a Coordinator replaced before it went down.
+      const claims = yield* db.sql<{ readonly thread_id: ThreadId; readonly project_id: string }>`
+        SELECT thread_id, project_id FROM hub_relay_claims
+      `;
       let settled = true;
       const desired = new Map<
-        ProjectId,
-        {
-          readonly threadId: ThreadId;
-          readonly state: RelayAgentActivityState;
-          readonly identity: string;
-        }
+        ThreadId,
+        { readonly projectId: ProjectId; readonly state: RelayAgentActivityState | null }
       >();
-      // A project whose read failed keeps its published row until a read succeeds.
-      const failedReads = new Set<ProjectId>();
+      // A project whose read failed keeps its claim until a read succeeds.
+      const unreadable = new Set<string>();
+      const configured = new Set<ThreadId>();
       for (const config of configs) {
         if (config.coordinatorThreadId === null) continue;
         const threadId = config.coordinatorThreadId;
-        const row = yield* desiredRow(environmentId, config.projectId, threadId).pipe(
+        configured.add(threadId);
+        const read = yield* desiredState(environmentId, config.projectId, threadId).pipe(
+          Effect.map((state) => ({ state })),
           Effect.catchCause((cause) =>
             Effect.logWarning("coordinator awareness read failed", {
               projectId: config.projectId,
               cause: Cause.pretty(cause),
-            }).pipe(Effect.as(undefined)),
+            }).pipe(Effect.as(null)),
           ),
         );
-        if (row === undefined) {
+        if (read === null) {
           settled = false;
-          failedReads.add(config.projectId);
-        } else if (row !== null) {
-          desired.set(config.projectId, { threadId, ...row });
+          unreadable.add(config.projectId);
+        } else if (read.state !== undefined) {
+          desired.set(threadId, { projectId: config.projectId, state: read.state });
         }
       }
-      for (const [projectId, current] of rows) {
-        if (failedReads.has(projectId)) continue;
-        const next = desired.get(projectId);
-        if (next !== undefined && next.threadId === current.threadId) continue;
-        yield* relay.publishState(current.threadId, null);
-        rows.delete(projectId);
+      coordinatorIds = configured;
+      for (const claim of claims) {
+        if (desired.has(claim.thread_id) || unreadable.has(claim.project_id)) continue;
+        if (yield* relay.releaseState(claim.thread_id)) {
+          yield* db.sql`DELETE FROM hub_relay_claims WHERE thread_id = ${claim.thread_id}`;
+        } else {
+          settled = false;
+        }
       }
-      for (const [projectId, next] of desired) {
-        if (rows.get(projectId)?.identity === next.identity) continue;
-        const delivered = yield* relay.publishState(next.threadId, next.state);
-        rows.set(projectId, {
-          threadId: next.threadId,
-          identity: delivered ? next.identity : null,
-        });
-        if (!delivered) settled = false;
+      const claimed = new Set(claims.map((claim) => claim.thread_id));
+      for (const [threadId, { projectId, state }] of desired) {
+        if (!claimed.has(threadId)) {
+          yield* db.sql`
+            INSERT OR IGNORE INTO hub_relay_claims (thread_id, project_id, claimed_at)
+            VALUES (${threadId}, ${projectId}, ${yield* nowIso})
+          `;
+        }
+        yield* relay.publishState(threadId, state);
       }
       return settled;
     },
@@ -184,8 +181,6 @@ const make = Effect.gen(function* () {
   const start: CoordinatorAwarenessPublisher["Service"]["start"] = Effect.fn(
     "CoordinatorAwarenessPublisher.start",
   )(function* () {
-    const isCoordinator = (threadId: ThreadId) =>
-      [...rows.values()].some((row) => row.threadId === threadId);
     const signal = Queue.offer(wake, undefined).pipe(Effect.asVoid);
     yield* forkParked(
       Stream.runForEach(configService.changes, (change) =>
@@ -196,7 +191,8 @@ const make = Effect.gen(function* () {
     );
     yield* forkParked(
       Stream.runForEach(threads.streamDomainEvents, (event) =>
-        AgentAwarenessRelay.shouldPublishAgentAwarenessEvent(event) && isCoordinator(event.threadId)
+        AgentAwarenessRelay.shouldPublishAgentAwarenessEvent(event) &&
+        coordinatorIds.has(event.threadId)
           ? signal
           : Effect.void,
       ),

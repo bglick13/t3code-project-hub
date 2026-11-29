@@ -12,7 +12,6 @@ import {
   type ProjectHubRotateCoordinatorResult,
   type ProjectId,
   type ProjectInboxEvent,
-  type ProjectOutboxMessage,
   RunId,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -72,13 +71,11 @@ const ACTIVE_RUN_STATUSES: ReadonlySet<OrchestrationV2Run["status"]> = new Set([
 const MS_PER_HOUR = 60 * 60_000;
 const FAILURE_OUTBOX_PRODUCER = "coordinator-failure";
 const FALLBACK_UNAVAILABLE_DEDUPE_PREFIX = "coordinator-fallback-unavailable:";
-
-/** Whether an Outbox message alerts that the Coordinator failed: a failed turn, or a fallback it could not switch to. */
-export const isCoordinatorFailureAlert = (
-  message: Pick<ProjectOutboxMessage, "id" | "dedupeKey">,
-): boolean =>
-  message.id.startsWith(`system:${FAILURE_OUTBOX_PRODUCER}:`) ||
-  message.dedupeKey?.startsWith(FALLBACK_UNAVAILABLE_DEDUPE_PREFIX) === true;
+/** How Outbox alerts that the Coordinator failed are marked: a failed turn, or a fallback it could not switch to. */
+export const COORDINATOR_FAILURE_ALERT = {
+  idPrefix: `system:${FAILURE_OUTBOX_PRODUCER}:`,
+  dedupeKeyPrefix: FALLBACK_UNAVAILABLE_DEDUPE_PREFIX,
+} as const;
 const SWITCH_TO_FALLBACK_OPTION_ID = "switch_fallback";
 const WAIT_OPTION_ID = "wait";
 // Older failures predate anything a person could still act on, so they never alert.

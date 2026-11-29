@@ -246,6 +246,13 @@ export interface OutboxFlushResult {
   readonly rolledUpDigestItems: number;
 }
 
+export interface UnreadAttentionLead {
+  readonly id: string;
+  readonly title: string;
+  readonly failure: boolean;
+  readonly sentAt: string;
+}
+
 export class ProjectOutboxService extends Context.Service<
   ProjectOutboxService,
   {
@@ -305,10 +312,14 @@ export class ProjectOutboxService extends Context.Service<
       ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
     >;
     readonly unreadCount: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
-    /** Delivered, unread attention and urgent messages, oldest first. */
-    readonly listUnreadAttention: (
+    /**
+     * The delivered, unread attention or urgent message that leads: a failure alert (matched by
+     * id or dedupe-key prefix), then an unanswered question, then a notice; oldest first within each.
+     */
+    readonly unreadAttentionLead: (
       projectId: ProjectId,
-    ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
+      failure: { readonly idPrefix: string; readonly dedupeKeyPrefix: string },
+    ) => Effect.Effect<UnreadAttentionLead | null, ProjectHubStorageError>;
     readonly urgentUnreadCount: (
       projectId: ProjectId,
     ) => Effect.Effect<number, ProjectHubStorageError>;
@@ -1023,22 +1034,35 @@ const make = Effect.gen(function* () {
     return Number(rows[0]?.count ?? 0);
   });
 
-  const listUnreadAttention: ProjectOutboxService["Service"]["listUnreadAttention"] = Effect.fn(
-    "ProjectOutboxService.listUnreadAttention",
-  )(function* (projectId) {
-    const rows = yield* db.sql<OutboxRow>`
-      SELECT * FROM hub_outbox_messages
+  const unreadAttentionLead: ProjectOutboxService["Service"]["unreadAttentionLead"] = Effect.fn(
+    "ProjectOutboxService.unreadAttentionLead",
+  )(function* (projectId, { idPrefix, dedupeKeyPrefix }) {
+    const rows = yield* db.sql<{
+      readonly id: string;
+      readonly title: string;
+      readonly failure: number;
+      readonly sent_at: string;
+    }>`
+      SELECT id, title, COALESCE(delivered_at, created_at) AS sent_at,
+        (substr(id, 1, ${idPrefix.length}) = ${idPrefix}
+          OR substr(COALESCE(dedupe_key, ''), 1, ${dedupeKeyPrefix.length}) = ${dedupeKeyPrefix})
+          AS failure
+      FROM hub_outbox_messages
       WHERE project_id = ${projectId}
         AND status = 'delivered'
         AND level IN ('attention', 'urgent')
-      ORDER BY COALESCE(delivered_at, created_at) ASC, id ASC
-      LIMIT 200
+      ORDER BY failure DESC, (options_json IS NOT NULL AND answered_at IS NULL) DESC,
+        sent_at ASC, id ASC
+      LIMIT 1
     `.pipe(
       Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "outbox.listUnreadAttention", cause }),
+        (cause) => new ProjectHubStorageError({ operation: "outbox.unreadAttentionLead", cause }),
       ),
     );
-    return rows.map(decodeRow);
+    const row = rows[0];
+    return row === undefined
+      ? null
+      : { id: row.id, title: row.title, failure: Number(row.failure) === 1, sentAt: row.sent_at };
   });
 
   const urgentUnreadCount: ProjectOutboxService["Service"]["urgentUnreadCount"] = Effect.fn(
@@ -1066,7 +1090,7 @@ const make = Effect.gen(function* () {
     dismiss,
     answer,
     unreadCount,
-    listUnreadAttention,
+    unreadAttentionLead,
     urgentUnreadCount,
   });
 });

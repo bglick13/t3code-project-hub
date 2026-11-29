@@ -167,6 +167,8 @@ describe("startup agent activity", () => {
 const makeTestRelay = Effect.fnUntraced(function* (
   options: {
     readonly respond?: (attempt: number) => Response;
+    /** A promise holds that attempt in flight; it reaches the relay when the promise resolves. */
+    readonly hold?: (attempt: number) => Promise<void> | undefined;
     readonly failSecretRead?: (name: string) => boolean;
     readonly linked?: boolean;
     readonly readShell?: (threadId: ThreadId) => Effect.Effect<OrchestrationV2ThreadShell | null>;
@@ -275,6 +277,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     readonly authorization: string | null;
     readonly state: RelayAgentActivityState | null;
   }> = [];
+  let attempts = 0;
   const fetch: typeof globalThis.fetch = Object.assign(
     (
       input: Parameters<typeof globalThis.fetch>[0],
@@ -287,18 +290,22 @@ const makeTestRelay = Effect.fnUntraced(function* (
       const payload = decodePublishPayload(
         typeof body === "string" ? body : new TextDecoder().decode(body),
       );
-      publications.push({
-        url: String(input),
-        authorization: new Headers(init?.headers).get("authorization"),
-        state: payload.state,
-      });
-      try {
-        return Promise.resolve(
-          options.respond?.(publications.length) ?? Response.json({ ok: true, deliveries: [] }),
-        );
-      } catch (error) {
-        return Promise.reject(error);
-      }
+      const attempt = ++attempts;
+      const arrive = () => {
+        publications.push({
+          url: String(input),
+          authorization: new Headers(init?.headers).get("authorization"),
+          state: payload.state,
+        });
+        try {
+          return Promise.resolve(
+            options.respond?.(attempt) ?? Response.json({ ok: true, deliveries: [] }),
+          );
+        } catch (error) {
+          return Promise.reject(error);
+        }
+      };
+      return options.hold?.(attempt)?.then(arrive) ?? arrive();
     },
     { preconnect: () => {} },
   );
@@ -336,19 +343,7 @@ const makeTestRelay = Effect.fnUntraced(function* (
     Effect.provideService(FetchHttpClient.Fetch, fetch),
     Effect.provide(NodeCrypto.layer),
   );
-  // An owner publishes on its own fiber, outside the worker forked with this test's fetch.
-  const publishState = (threadId: ThreadId, state: RelayAgentActivityState | null) =>
-    relay.publishState(threadId, state).pipe(Effect.provideService(FetchHttpClient.Fetch, fetch));
-  return {
-    relay,
-    publishState,
-    secrets,
-    secretReads,
-    currentShell,
-    shellReads,
-    publications,
-    catchUp,
-  };
+  return { relay, secrets, secretReads, currentShell, shellReads, publications, catchUp };
 });
 
 describe("AgentAwarenessRelay", () => {
@@ -832,71 +827,199 @@ describe("AgentAwarenessRelay", () => {
     }),
   );
 
+  const owned = (overrides: Partial<RelayAgentActivityState> = {}): RelayAgentActivityState => ({
+    environmentId: EnvironmentId.make("relay-environment"),
+    threadId: THREAD_ID,
+    projectTitle: "Project",
+    threadTitle: "Coordinator · Project",
+    phase: "waiting_for_input",
+    headline: "Pick a database",
+    modelTitle: "test-model",
+    updatedAt: NOW,
+    deepLink: "/project-hub/relay-environment/relay-project/overview",
+    ...overrides,
+  });
+  const linkRelay = (secrets: ServerSecretStore.ServerSecretStore["Service"], credential: string) =>
+    Effect.all([
+      secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true")),
+      secrets.set(RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test")),
+      secrets.set(RELAY_ENVIRONMENT_CREDENTIAL_SECRET, new TextEncoder().encode(credential)),
+    ]);
+  const unlinkRelay = (secrets: ServerSecretStore.ServerSecretStore["Service"]) =>
+    Effect.all([
+      secrets.remove(RELAY_URL_SECRET),
+      secrets.remove(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
+    ]);
+
   it.effect("an owned row replaces the thread's projection until it is handed back", () =>
     Effect.gen(function* () {
-      const { relay, publishState, currentShell, publications } = yield* makeTestRelay();
-      const owned: RelayAgentActivityState = {
-        environmentId: EnvironmentId.make("relay-environment"),
-        threadId: THREAD_ID,
-        projectTitle: "Project",
-        threadTitle: "Coordinator · Project",
-        phase: "waiting_for_input",
-        headline: "Pick a database",
-        modelTitle: "test-model",
-        updatedAt: NOW,
-        deepLink: "/project-hub/relay-environment/relay-project/overview",
-      };
-      assert.isTrue(yield* publishState(THREAD_ID, owned));
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishState(THREAD_ID, owned());
       yield* relay.publishThread(THREAD_ID);
       assert.deepEqual(
         publications.map((publication) => publication.state),
-        [owned],
+        [owned()],
       );
 
-      // Completed before startup, so only the owner's live row makes the projection replace it.
-      yield* Ref.set(currentShell, shell({ status: "completed" }));
-      assert.isTrue(yield* publishState(THREAD_ID, null));
+      // Live work replaces the owner's row on hand-back.
+      assert.isTrue(yield* relay.releaseState(THREAD_ID));
+      assert.equal(publications[1]?.state?.threadTitle, "Thread");
+      assert.equal(publications[1]?.state?.phase, "running");
+
+      // A finished thread clears it instead, without alerting a completion.
+      yield* relay.publishState(THREAD_ID, owned());
       yield* relay.drain;
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      assert.isTrue(yield* relay.releaseState(THREAD_ID));
       yield* TestClock.adjust("5 seconds");
       yield* relay.drain;
       assert.deepEqual(
-        publications.map((publication) => publication.state?.threadTitle ?? null),
-        ["Coordinator · Project", "Thread"],
+        publications.slice(2).map((publication) => publication.state),
+        [owned(), null],
       );
-      assert.equal(publications[1]?.state?.phase, "completed");
     }),
   );
 
-  it.effect("claims an owned row but publishes nothing while unlinked", () =>
+  it.effect("a claim lands after a projection publish that was already in flight", () =>
     Effect.gen(function* () {
-      const { relay, publishState, secrets, publications } = yield* makeTestRelay({
-        linked: false,
+      let started!: () => void;
+      const inFlight = new Promise<void>((resolve) => (started = resolve));
+      let arrive!: () => void;
+      const held = new Promise<void>((resolve) => (arrive = resolve));
+      const { relay, publications } = yield* makeTestRelay({
+        hold: (attempt) => {
+          if (attempt !== 1) return undefined;
+          started();
+          return held;
+        },
       });
-      const owned: RelayAgentActivityState = {
-        environmentId: EnvironmentId.make("relay-environment"),
-        threadId: THREAD_ID,
-        projectTitle: "Project",
-        threadTitle: "Coordinator · Project",
-        phase: "running",
-        headline: "Coordinator is working",
-        modelTitle: "test-model",
-        updatedAt: NOW,
-        deepLink: "/project-hub/relay-environment/relay-project/overview",
-      };
-      assert.isFalse(yield* publishState(THREAD_ID, owned));
-      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
-      yield* secrets.set(RELAY_URL_SECRET, new TextEncoder().encode("https://relay.example.test"));
-      yield* secrets.set(
-        RELAY_ENVIRONMENT_CREDENTIAL_SECRET,
-        new TextEncoder().encode("credential-1"),
+      yield* Effect.forkChild(relay.publishThread(THREAD_ID));
+      yield* Effect.promise(() => inFlight);
+      yield* relay.publishState(THREAD_ID, owned());
+      arrive();
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.threadTitle),
+        ["Thread", "Coordinator · Project"],
       );
+    }),
+  );
+
+  it.effect("replays an unchanged owned row on a relink and when publishing is re-enabled", () =>
+    Effect.gen(function* () {
+      const { relay, secrets, publications } = yield* makeTestRelay();
+      yield* relay.start();
+      yield* relay.publishState(THREAD_ID, owned());
+      yield* relay.drain;
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 1);
+
+      yield* linkRelay(secrets, "credential-2");
+      yield* relay.requestCatchUp();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 2);
+      assert.equal(publications[1]?.authorization, "Bearer credential-2");
+      assert.deepEqual(publications[1]?.state, owned());
+
+      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("false"));
       yield* relay.publishThread(THREAD_ID);
-      assert.equal(publications.length, 0);
-      assert.isTrue(yield* publishState(THREAD_ID, owned));
+      yield* secrets.set(PUBLISH_AGENT_ACTIVITY_SECRET, new TextEncoder().encode("true"));
+      yield* relay.requestCatchUp();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
+      assert.equal(publications.length, 3);
+      assert.deepEqual(publications[2]?.state, owned());
+    }),
+  );
+
+  it.effect("keeps a hand-back made while unlinked until a relay links", () =>
+    Effect.gen(function* () {
+      const { relay, secrets, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.start();
+      yield* relay.publishState(THREAD_ID, owned());
+      yield* relay.drain;
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+
+      yield* unlinkRelay(secrets);
+      assert.isFalse(yield* relay.releaseState(THREAD_ID));
+      yield* relay.publishThread(THREAD_ID);
+      assert.equal(publications.length, 1);
+
+      yield* linkRelay(secrets, "credential-1");
+      yield* relay.requestCatchUp();
+      yield* TestClock.adjust("1 second");
+      yield* relay.drain;
       assert.deepEqual(
         publications.map((publication) => publication.state),
-        [owned],
+        [owned(), null],
       );
+      assert.isTrue(yield* relay.releaseState(THREAD_ID));
+    }),
+  );
+
+  it.effect("a new process clears a row it never claimed when handing it back", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      // The previous process's owner row is still on the relay; this thread finished before startup.
+      yield* Ref.set(currentShell, shell({ status: "completed" }));
+      assert.isTrue(yield* relay.releaseState(THREAD_ID));
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [null],
+      );
+    }),
+  );
+
+  it.effect("a quiet claim clears the row once and keeps the projection silent", () =>
+    Effect.gen(function* () {
+      const { relay, currentShell, publications } = yield* makeTestRelay();
+      yield* relay.publishState(THREAD_ID, null);
+      yield* relay.drain;
+      yield* Ref.set(
+        currentShell,
+        shell({
+          status: "completed",
+          latestRunCompletedAt: DateTime.makeUnsafe("2099-01-01T00:00:00.000Z"),
+        }),
+      );
+      yield* relay.publishThread(THREAD_ID);
+      yield* TestClock.adjust("5 seconds");
+      yield* relay.drain;
+      yield* relay.publishState(THREAD_ID, null);
+      yield* relay.drain;
+      assert.deepEqual(
+        publications.map((publication) => publication.state),
+        [null],
+      );
+    }),
+  );
+
+  it.effect("a waiting subagent still raises its owned parent until the wait clears", () =>
+    Effect.gen(function* () {
+      const shells = yield* Ref.make(
+        new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [THREAD_ID, shell({ status: "completed" })],
+          [CHILD_THREAD_ID, waitingChild()],
+        ]),
+      );
+      const { relay, publications } = yield* makeTestRelay({
+        readShell: (threadId) =>
+          Ref.get(shells).pipe(Effect.map((current) => current.get(threadId) ?? null)),
+      });
+      yield* relay.publishState(THREAD_ID, owned({ phase: "running", headline: "Working" }));
+      yield* relay.drain;
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      yield* Ref.update(shells, (current) =>
+        new Map(current).set(CHILD_THREAD_ID, waitingChild({ pendingRuntimeRequest: null })),
+      );
+      yield* relay.publishThread(CHILD_THREAD_ID);
+      assert.deepEqual(
+        publications.map((publication) => publication.state?.phase),
+        ["running", "waiting_for_approval", "running"],
+      );
+      assert.isTrue(publications[1]?.url.includes(`/threads/${THREAD_ID}/`) ?? false);
     }),
   );
 
