@@ -273,6 +273,11 @@
           "replace": "passkeys={publicPasskeys}"
         },
         {
+          "file": "apps/web/src/components/clerk/BrowserManagedAuthShell.tsx",
+          "find": "import { clerkAppearance } from \"./clerkAppearance\";\n",
+          "replace": "import { clerkAppearance } from \"./clerkAppearance\";\n\n// Public flavor: passkey RP IDs never include this app. clerk-js runs this hook on every Frontend\n// API response before parsing it, so no sign-in step learns of a passkey factor or setting.\nconst isRecord = (value: unknown): value is Record<string, unknown> =>\n  typeof value === \"object\" && value !== null;\n\nfunction dropPasskeys(node: unknown): void {\n  if (!isRecord(node)) return;\n  for (const key of [\"supported_first_factors\", \"supported_second_factors\"]) {\n    const factors = node[key];\n    if (Array.isArray(factors)) {\n      node[key] = factors.filter((factor) => !isRecord(factor) || factor.strategy !== \"passkey\");\n    }\n  }\n  const attributes = node.attributes;\n  if (isRecord(attributes) && isRecord(attributes.passkey)) attributes.passkey.enabled = false;\n  const settings = node.passkey_settings;\n  if (isRecord(settings)) {\n    settings.allow_autofill = false;\n    settings.show_sign_in_button = false;\n  }\n  Object.values(node).forEach(dropPasskeys);\n}\n\nReflect.set(window, \"__internal_onAfterResponse\", (_request: unknown, response: unknown) => {\n  if (isRecord(response)) dropPasskeys(response.payload);\n});\n"
+        },
+        {
           "file": "apps/web/src/cloud/publicConfig.ts",
           "find": "\nimport { isHostedStaticApp } from \"../hostedPairing\";\n",
           "replace": ""

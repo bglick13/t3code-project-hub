@@ -268,6 +268,20 @@ describe("brand/brand.json", () => {
     expect(shell.public).toContain("passkeys={publicPasskeys}");
     expect(shell.personal).toContain("passkeys={passkeys}");
     expect(shell.personal).not.toContain("PublicKeyCredential");
+    // Browsers keep native WebAuthn, so the public browser shell filters Clerk's data instead.
+    const browserShell = both("apps/web/src/components/clerk/BrowserManagedAuthShell.tsx");
+    for (const filter of [
+      '["supported_first_factors", "supported_second_factors"]',
+      'factor.strategy !== "passkey"',
+      "attributes.passkey.enabled = false;",
+      "settings.allow_autofill = false;",
+      "settings.show_sign_in_button = false;",
+      'Reflect.set(window, "__internal_onAfterResponse",',
+    ]) {
+      expect(browserShell.public).toContain(filter);
+    }
+    expect(browserShell.public).not.toContain("PublicKeyCredential");
+    expect(browserShell.personal).not.toContain("__internal_onAfterResponse");
 
     const doNotTrack = both("packages/shared/src/otelEnvironment.ts");
     expect(doNotTrack.public).toMatch(/isDoNotTrackSet = \([^)]*\) => true;/u);
