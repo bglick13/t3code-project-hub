@@ -1,4 +1,4 @@
-import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Digest from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import {
@@ -10,8 +10,12 @@ import {
   RunId,
   ThreadId,
 } from "@t3tools/contracts";
+import * as CryptoDigest from "effect/crypto/Digest";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
+import * as Hex from "effect/encoding/Hex";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as Stream from "effect/Stream";
@@ -22,9 +26,12 @@ import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
 import * as ProjectHubHandlers from "../mcp/toolkits/projectHub/handlers.ts";
 import { ProjectHubToolkit } from "../mcp/toolkits/projectHub/tools.ts";
+import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubRuntime from "./ProjectHubRuntime.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
+import * as ProjectHubTransferService from "./ProjectHubTransferService.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
 
 const makeTestLayer = (
   rootDir: string,
@@ -54,7 +61,7 @@ const makeTestLayer = (
           return { delivered: true, runId: RunId.make("worker-run-1") };
         }),
     }),
-  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)));
+  ).pipe(Layer.provide(Layer.mergeAll(NodeServices.layer, Digest.layer)));
 
 const withTempRoot = <A, E, R>(prefix: string, body: (rootDir: string) => Effect.Effect<A, E, R>) =>
   Effect.acquireUseRelease(
@@ -463,7 +470,7 @@ it.effect(
 
         const baseLayer = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
           Layer.provideMerge(
-            Layer.mergeAll(makeTestLayer(rootDir), fakeThreadManagement, NodeCrypto.layer),
+            Layer.mergeAll(makeTestLayer(rootDir), fakeThreadManagement, Digest.layer),
           ),
         );
 
@@ -558,5 +565,292 @@ it.effect(
           Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         );
       }),
+    ),
+);
+
+it.effect(
+  "R1-1: interrupted peer delivery recovery on a user artifact comment never wakes the Coordinator twice under mention:<postId>",
+  () =>
+    withTempRoot("t3-artifact-comments-r1-1-", (rootDir) =>
+      Effect.gen(function* () {
+        const dispatchedPrompts: Array<{ projectId: string; prompt: string }> = [];
+        const workerNotices: Array<{ workerThreadId: ThreadId; prompt: string }> = [];
+        const projectId = ProjectId.make("proj-comments-r1-1");
+        const coordThreadId = ThreadId.make("coord-r1-1");
+        const authorWorkerId = ThreadId.make("worker-author-r1-1");
+        const peerWorkerId = ThreadId.make("worker-peer-r1-1");
+
+        const peerDelivered = yield* Deferred.make<void>();
+        const layer = makeTestLayer(rootDir, {
+          dispatchedPrompts,
+          workerNotices,
+          workerNotifyResult: (workerThreadId) => {
+            if (workerThreadId === peerWorkerId) {
+              Deferred.doneUnsafe(peerDelivered, Exit.void);
+            }
+            return { delivered: true, runId: RunId.make("worker-run-r1-1") };
+          },
+        });
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+            yield* hub.enable({ projectId, goal: "R1-1 dedupe recovery" });
+            yield* hub.updateConfig({ projectId, coordinatorThreadId: coordThreadId });
+
+            const artifact = yield* hub.publishArtifact({
+              projectId,
+              slug: "r1-1-spec",
+              title: "R1-1 Spec",
+              kind: "markdown",
+              content: "Peer delivery recovery must preserve artifact comment ownership.",
+              sourceThreadId: authorWorkerId,
+            });
+            const comment = yield* hub.createArtifactComment({
+              projectId,
+              artifactId: artifact.artifact.id,
+              artifactVersion: 1,
+              quote: "artifact comment ownership",
+              prefixContext: "must preserve ",
+              suffixContext: ".",
+              startOffset: 37,
+              endOffset: 63,
+              body: `Please review @coordinator and @${peerWorkerId}`,
+              mentions: ["coordinator", peerWorkerId],
+              authorKind: "user",
+              authorLabel: "You",
+            });
+
+            // Primary live pass routes to authoring worker + enqueues Coordinator under board-post:<postId>.
+            yield* runtime.handleBoardEvent({
+              type: "post_created",
+              projectId,
+              post: comment.rootPost,
+            });
+            yield* hub.inbox.completePeerFanoutIntent(projectId, comment.rootPost.id);
+
+            // Simulate a crash mid-delivery for the sibling peer recipient.
+            const reservedPeer = yield* hub.inbox.reservePeerDelivery({
+              projectId,
+              workerThreadId: peerWorkerId,
+              targetEnvironmentId: null,
+              postId: comment.rootPost.id,
+              authorThreadId: null,
+              authorEnvironmentId: null,
+              enforceGuard: false,
+            });
+            expect(reservedPeer.status).toBe("claimed");
+
+            // Startup recovery runs recoverInterruptedPeerDelivery -> must NOT enqueue mention:<postId>.
+            yield* runtime.start();
+            yield* Deferred.await(peerDelivered);
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            expect(yield* hub.inbox.listInterruptedWorkerDeliveries()).toEqual([]);
+
+            const recentEvents = yield* hub.inbox.listRecent(projectId, 20);
+            expect(
+              recentEvents.find((e) => e.dedupeKey === `board-post:${comment.rootPost.id}`),
+            ).toBeDefined();
+            expect(
+              recentEvents.find((e) => e.dedupeKey === `mention:${comment.rootPost.id}`),
+            ).toBeUndefined();
+
+            // Draining inbox wakes Coordinator exactly once, while peer worker also received its notice.
+            yield* runtime.drainProjectNow(projectId);
+            expect(dispatchedPrompts).toHaveLength(1);
+            expect(workerNotices.some((n) => n.workerThreadId === authorWorkerId)).toBe(true);
+            expect(workerNotices.some((n) => n.workerThreadId === peerWorkerId)).toBe(true);
+          }),
+        ).pipe(Effect.provide(layer));
+      }),
+    ),
+);
+
+it.effect(
+  "R1-2: replay after a crash between Coordinator fallback commit and fanout completion never re-wakes the authoring worker",
+  () =>
+    withTempRoot("t3-artifact-comments-r1-2-", (rootDir) =>
+      Effect.gen(function* () {
+        const projectId = ProjectId.make("proj-comments-r1-2");
+        const coordThreadId = ThreadId.make("coord-r1-2");
+        const authorWorkerId = ThreadId.make("worker-author-r1-2");
+        const dispatchedPrompts: Array<{ projectId: string; prompt: string }> = [];
+        const workerNotices: Array<{ workerThreadId: ThreadId; prompt: string }> = [];
+        let workerAvailable = false;
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+            const db = yield* ProjectHubDb.ProjectHubDb;
+
+            yield* hub.enable({ projectId, goal: "R1-2 replay after fallback" });
+            yield* hub.updateConfig({ projectId, coordinatorThreadId: coordThreadId });
+
+            const artifact = yield* hub.publishArtifact({
+              projectId,
+              slug: "r1-2-spec",
+              title: "R1-2 Spec",
+              kind: "markdown",
+              content: "Fallback decision must survive crash before fanout completion.",
+              sourceThreadId: authorWorkerId,
+            });
+            const comment = yield* hub.createArtifactComment({
+              projectId,
+              artifactId: artifact.artifact.id,
+              artifactVersion: 1,
+              quote: "Fallback decision",
+              prefixContext: "",
+              suffixContext: " must survive crash",
+              startOffset: 0,
+              endOffset: 17,
+              body: "Can you double-check edge cases?",
+              authorKind: "user",
+              authorLabel: "You",
+            });
+
+            // Phase 1: authoring worker is unavailable -> commits Coordinator fallback atomically with outcome.
+            yield* runtime.handleBoardEvent({
+              type: "post_created",
+              projectId,
+              post: comment.rootPost,
+            });
+            expect(workerNotices).toHaveLength(1);
+
+            const outcome = yield* hub.inbox.getArtifactCommentRoutingOutcome(
+              projectId,
+              comment.rootPost.id,
+            );
+            expect(outcome).toEqual({
+              outcome: "coordinator_fallback",
+              workerThreadId: authorWorkerId,
+            });
+
+            // Simulate a crash right after fallback commit and BEFORE completePeerFanoutIntent ran.
+            yield* db.sql`
+              UPDATE hub_inbox_events
+              SET status = 'processing', processed_at = NULL
+              WHERE project_id = ${projectId}
+                AND source_id = ${comment.rootPost.id}
+                AND coalesced_into_batch_id = ${ProjectInboxService.WORKER_DELIVERY_MARKER_BATCH_ID}
+                AND json_extract(payload_json, '$.deliveryKind') = 'peer_fanout_intent'
+            `;
+            const pendingIntents = yield* hub.inbox.listPendingPeerFanoutIntents();
+            expect(pendingIntents.some((intent) => intent.postId === comment.rootPost.id)).toBe(
+              true,
+            );
+
+            // Phase 2: worker becomes available before startup recovery replays the pending fanout intent.
+            workerAvailable = true;
+            yield* runtime.start();
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+            yield* Effect.yieldNow;
+
+            // Recovery MUST NOT re-attempt authoring worker delivery even though the worker is now available.
+            expect(workerNotices).toHaveLength(1);
+            expect(yield* hub.inbox.listPendingPeerFanoutIntents()).toEqual([]);
+
+            // Drain Coordinator -> receives the single fallback event committed before the crash.
+            yield* runtime.drainProjectNow(projectId);
+            expect(dispatchedPrompts).toHaveLength(1);
+            expect(dispatchedPrompts[0]!.prompt).toContain("workerDeliveryFallback");
+            expect(dispatchedPrompts[0]!.prompt).toContain(comment.rootPost.id);
+          }),
+        ).pipe(
+          Effect.provide(
+            makeTestLayer(rootDir, {
+              dispatchedPrompts,
+              workerNotices,
+              workerNotifyResult: () =>
+                workerAvailable
+                  ? { delivered: true, runId: RunId.make("worker-run-2") }
+                  : { delivered: false, runId: null },
+            }),
+          ),
+        );
+      }),
+    ),
+);
+
+it.effect(
+  "R1-7: transfer import rejects bundles whose artifact comment anchor references a missing artifact version",
+  () =>
+    withTempRoot("t3-artifact-comments-r1-7-", (baseDir) =>
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const srcRoot = path.join(baseDir, "src");
+        const dstRoot = path.join(baseDir, "dst");
+        const projectId = ProjectId.make("proj-transfer-r1-7-src");
+        const targetProjectId = ProjectId.make("proj-transfer-r1-7-dst");
+
+        const validBundle = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({ projectId, goal: "R1-7 transfer check" });
+          const art = yield* hub.publishArtifact({
+            projectId,
+            slug: "spec-v1",
+            title: "Spec V1",
+            kind: "markdown",
+            content: "Version 1 content only.",
+          });
+          yield* hub.createArtifactComment({
+            projectId,
+            artifactId: art.artifact.id,
+            artifactVersion: 1,
+            quote: "Version 1 content",
+            prefixContext: "",
+            suffixContext: " only.",
+            startOffset: 0,
+            endOffset: 17,
+            body: "Check version FK on import.",
+            authorKind: "user",
+            authorLabel: "You",
+          });
+          return yield* hub.exportBundle(projectId, { targetSchemaVersion: 12 });
+        }).pipe(Effect.provide(makeTestLayer(srcRoot)));
+
+        const mutatedPayload = {
+          ...validBundle.payload,
+          artifactCommentAnchors: validBundle.payload.artifactCommentAnchors?.map((anchor) => ({
+            ...anchor,
+            artifactVersion: 99,
+          })),
+        };
+        const digester = yield* CryptoDigest.Digest;
+        const recomputedSha = Hex.encode(
+          yield* digester.digest(
+            CryptoDigest.sha256,
+            new TextEncoder().encode(
+              ProjectHubTransferService.canonicalJsonStringify({
+                formatVersion: validBundle.formatVersion,
+                exportedAt: validBundle.exportedAt,
+                sourceProjectId: validBundle.sourceProjectId,
+                payload: mutatedPayload,
+              }),
+            ),
+          ),
+        );
+        const corruptBundle = {
+          ...validBundle,
+          bundleSha256: recomputedSha,
+          payload: mutatedPayload,
+        };
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const exit = yield* Effect.exit(hub.importBundle(targetProjectId, corruptBundle));
+          expect(Exit.isFailure(exit)).toBe(true);
+          if (Exit.isFailure(exit)) {
+            expect(String(exit.cause)).toContain("artifactVersion");
+            expect(String(exit.cause)).toContain(":99");
+          }
+          // Target hub must remain unwritten when validation rejects the bundle.
+          expect(yield* hub.getConfig(targetProjectId)).toBeNull();
+        }).pipe(Effect.provide(makeTestLayer(dstRoot)));
+      }).pipe(Effect.provide(Digest.layer)),
     ),
 );

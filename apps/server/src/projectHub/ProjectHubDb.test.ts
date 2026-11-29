@@ -313,6 +313,30 @@ it.effect(
             "created_at",
             "updated_at",
           ]);
+          const anchorForeignKeys = yield* db.sql<{
+            readonly table: string;
+            readonly from: string;
+            readonly to: string;
+          }>`
+            PRAGMA foreign_key_list(hub_artifact_comment_anchors)
+          `;
+          expect(
+            anchorForeignKeys.some(
+              (fk) =>
+                fk.table === "hub_artifact_versions" &&
+                fk.from === "artifact_version" &&
+                fk.to === "version",
+            ),
+          ).toBe(true);
+          expect(
+            anchorForeignKeys.some(
+              (fk) =>
+                fk.table === "hub_artifact_versions" &&
+                fk.from === "artifact_id" &&
+                fk.to === "artifact_id",
+            ),
+          ).toBe(true);
+
           const replyColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_artifact_comment_replies)
           `;

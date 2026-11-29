@@ -101,7 +101,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
 
 const ProjectArtifactTool = Tool.make("project_artifact", {
   description:
-    "Project Hub artifacts & inline comments. Actions: list, read, history, publish, pin, archive, list_comments, reply_comment, resolve_comment.",
+    "Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content, summary?, tags?, pinned?, changeNote?), pin (artifactId, pinned), archive (artifactId, archived), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -219,7 +219,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams, list_hubs, schedule_timer, cancel_timer, notify_user (level: silent|digest|attention|urgent), trigger_dream, bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, targetEnvironmentId?).",
+    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([

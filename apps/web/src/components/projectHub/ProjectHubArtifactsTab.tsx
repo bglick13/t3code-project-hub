@@ -46,6 +46,12 @@ import {
 
 type ArtifactKindFilter = "all" | ProjectArtifactKind;
 
+interface PendingArtifactCommentDraft {
+  readonly artifactId: string;
+  readonly artifactVersion: number;
+  readonly selector: ArtifactCommentAnchorSelector;
+}
+
 const ARTIFACT_KINDS: ReadonlyArray<{
   readonly value: ProjectArtifactKind;
   readonly label: string;
@@ -118,8 +124,7 @@ export function ProjectHubArtifactsTab({
     readonly threadId: string;
     readonly nonce: number;
   } | null>(null);
-  const [pendingDraftAnchor, setPendingDraftAnchor] =
-    useState<ArtifactCommentAnchorSelector | null>(null);
+  const [pendingDraft, setPendingDraft] = useState<PendingArtifactCommentDraft | null>(null);
   const [resolvedAnchors, setResolvedAnchors] = useState<
     ReadonlyMap<string, ResolvedArtifactCommentAnchor>
   >(() => new Map());
@@ -265,7 +270,7 @@ export function ProjectHubArtifactsTab({
     setRawView(false);
     setCommentThreads([]);
     setActiveCommentId(null);
-    setPendingDraftAnchor(null);
+    setPendingDraft(null);
     setResolvedAnchors(new Map());
     setNarrowPaneView("document");
   };
@@ -294,7 +299,12 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleStartComment = (selector: ArtifactCommentAnchorSelector) => {
-    setPendingDraftAnchor(selector);
+    if (loaded === null) return;
+    setPendingDraft({
+      artifactId: loaded.artifact.id,
+      artifactVersion: loaded.version.version,
+      selector,
+    });
     setActiveCommentId(null);
     setShowCommentsPane(true);
     setNarrowPaneView("comments");
@@ -313,19 +323,27 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleSubmitDraft = async (body: string): Promise<boolean> => {
-    if (loaded === null || pendingDraftAnchor === null) return false;
+    if (
+      loaded === null ||
+      pendingDraft === null ||
+      pendingDraft.artifactId !== loaded.artifact.id ||
+      pendingDraft.artifactVersion !== loaded.version.version
+    ) {
+      return false;
+    }
+    const draft = pendingDraft;
     setSubmittingDraft(true);
     const result = await createArtifactComment({
       environmentId,
       input: {
         projectId,
-        artifactId: loaded.artifact.id,
-        artifactVersion: loaded.version.version,
-        quote: pendingDraftAnchor.quote,
-        prefixContext: pendingDraftAnchor.prefixContext,
-        suffixContext: pendingDraftAnchor.suffixContext,
-        startOffset: pendingDraftAnchor.startOffset,
-        endOffset: pendingDraftAnchor.endOffset,
+        artifactId: draft.artifactId,
+        artifactVersion: draft.artifactVersion,
+        quote: draft.selector.quote,
+        prefixContext: draft.selector.prefixContext,
+        suffixContext: draft.selector.suffixContext,
+        startOffset: draft.selector.startOffset,
+        endOffset: draft.selector.endOffset,
         body,
       },
     });
@@ -333,7 +351,7 @@ export function ProjectHubArtifactsTab({
     if (result._tag === "Success") {
       setCommentThreads((prev) => [...prev, result.value]);
       setActiveCommentId(result.value.anchor.id);
-      setPendingDraftAnchor(null);
+      setPendingDraft((prev) => (prev === draft ? null : prev));
       return true;
     }
     toastManager.add({
@@ -399,6 +417,7 @@ export function ProjectHubArtifactsTab({
     if (Number.isNaN(parsed)) return;
     setLoadingContent(true);
     setSelectedVersion(parsed);
+    setPendingDraft(null);
   };
 
   const handleTogglePin = async () => {
@@ -465,6 +484,7 @@ export function ProjectHubArtifactsTab({
       setLoaded(result.value);
       setSelectedArtifactId(result.value.artifact.id);
       setSelectedVersion(null);
+      setPendingDraft(null);
       setShowPublishForm(false);
       setPubTitle("");
       setPubSlug("");
@@ -484,6 +504,13 @@ export function ProjectHubArtifactsTab({
   const displayArtifact = selectedMeta ?? loaded?.artifact ?? null;
   const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
   const isMarkdownPreview = loaded !== null && loaded.artifact.kind === "markdown" && !rawView;
+  const activePendingDraftAnchor =
+    pendingDraft !== null &&
+    loaded !== null &&
+    pendingDraft.artifactId === loaded.artifact.id &&
+    pendingDraft.artifactVersion === loaded.version.version
+      ? pendingDraft.selector
+      : null;
 
   return (
     <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
@@ -844,7 +871,7 @@ export function ProjectHubArtifactsTab({
                                 showResolved={showResolvedComments}
                                 activeThreadId={activeCommentId}
                                 scrollTarget={scrollTarget}
-                                pendingDraftAnchor={pendingDraftAnchor}
+                                pendingDraftAnchor={activePendingDraftAnchor}
                                 canComment={canCreateComment}
                                 onStartComment={handleStartComment}
                                 onSelectThread={handleSelectHighlight}
@@ -874,9 +901,9 @@ export function ProjectHubArtifactsTab({
                         onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
                         activeThreadId={activeCommentId}
                         onFocusThread={handleFocusThreadCard}
-                        pendingDraftAnchor={pendingDraftAnchor}
+                        pendingDraftAnchor={activePendingDraftAnchor}
                         submittingDraft={submittingDraft}
-                        onCancelDraft={() => setPendingDraftAnchor(null)}
+                        onCancelDraft={() => setPendingDraft(null)}
                         onSubmitDraft={handleSubmitDraft}
                         submittingReplyAnchorId={submittingReplyAnchorId}
                         resolvingAnchorId={resolvingAnchorId}
@@ -942,7 +969,7 @@ export function ProjectHubArtifactsTab({
                             showResolved={showResolvedComments}
                             activeThreadId={activeCommentId}
                             scrollTarget={scrollTarget}
-                            pendingDraftAnchor={pendingDraftAnchor}
+                            pendingDraftAnchor={activePendingDraftAnchor}
                             canComment={canCreateComment}
                             onStartComment={handleStartComment}
                             onSelectThread={handleSelectHighlight}

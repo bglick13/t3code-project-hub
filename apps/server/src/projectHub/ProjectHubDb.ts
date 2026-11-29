@@ -633,7 +633,10 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
             resolved_at TEXT,
             resolved_by TEXT,
             created_at TEXT NOT NULL,
-            updated_at TEXT NOT NULL
+            updated_at TEXT NOT NULL,
+            FOREIGN KEY (artifact_id, artifact_version)
+              REFERENCES hub_artifact_versions(artifact_id, version)
+              ON DELETE CASCADE
           )
         `;
         yield* sql`

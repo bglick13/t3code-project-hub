@@ -1,31 +1,24 @@
 import {
   type ProjectArtifactCommentAnchor,
   type ProjectArtifactCommentThread,
+  projectMarkdownToAnchorText,
   reanchorArtifactComment,
   type ResolvedArtifactCommentAnchor,
 } from "@t3tools/contracts";
 
 export function stripMarkdownForAnchorCheck(markdown: string): string {
-  return markdown
-    .replace(/```[^\n]*\n([\s\S]*?)```/g, "$1")
-    .replace(/`([^`]+)`/g, "$1")
-    .replace(/!\[([^\]]*)\]\([^)]*\)/g, "$1")
-    .replace(/\[([^\]]+)\]\([^)]*\)/g, "$1")
-    .replace(/^#{1,6}\s+/gm, "")
-    .replace(/^\s*>\s?/gm, "")
-    .replace(/^\s*[-*+]\s+/gm, "")
-    .replace(/(\*\*|__|\*|_)(.*?)\1/g, "$2");
+  return projectMarkdownToAnchorText(markdown);
 }
 
 export function resolveMobileArtifactCommentAnchor(
   markdown: string,
   anchor: ProjectArtifactCommentAnchor,
 ): ResolvedArtifactCommentAnchor {
-  const rawMatch = reanchorArtifactComment(markdown, anchor);
-  if (rawMatch.status === "anchored") {
-    return rawMatch;
+  const projectedMatch = reanchorArtifactComment(projectMarkdownToAnchorText(markdown), anchor);
+  if (projectedMatch.status === "anchored") {
+    return projectedMatch;
   }
-  return reanchorArtifactComment(stripMarkdownForAnchorCheck(markdown), anchor);
+  return reanchorArtifactComment(markdown, anchor);
 }
 
 export interface MobileArtifactCommentEntry {

@@ -2146,6 +2146,13 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
           reason: `references unknown artifact '${anchor.artifactId}'`,
         });
       }
+      const anchorVersionKey = `${anchor.artifactId}:${anchor.artifactVersion}`;
+      if (!seenArtifactVersionKeys.has(anchorVersionKey)) {
+        return yield* new ProjectHubValidationError({
+          field: `artifactCommentAnchors[${anchor.id}].artifactVersion`,
+          reason: `references unknown artifact version '${anchorVersionKey}'`,
+        });
+      }
       if (!seenPostIds.has(anchor.rootPostId)) {
         return yield* new ProjectHubValidationError({
           field: `artifactCommentAnchors[${anchor.id}].rootPostId`,
