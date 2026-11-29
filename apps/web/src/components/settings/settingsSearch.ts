@@ -597,6 +597,13 @@ export const SETTINGS_SEARCH_ITEMS = [
     searchTerms: [msg("workflow history retention delete old skipped runs webhook")],
   },
   {
+    id: "artifact-live-data",
+    title: msg("Live data in artifacts"),
+    to: "/settings/labs",
+    scope: "environment",
+    searchTerms: [msg("project hub artifact studio dashboard live data board json webrtc trust")],
+  },
+  {
     id: "prompt-suggestions-beta",
     title: msg("Suggest next prompt"),
     to: "/settings/labs",

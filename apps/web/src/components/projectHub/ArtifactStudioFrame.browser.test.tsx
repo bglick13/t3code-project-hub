@@ -38,6 +38,7 @@ const {
   mockArtifactPublish,
   mockBoardCreateTask,
   permissionState,
+  liveDataState,
 } = vi.hoisted(() => {
   const state = {
     canCreateTask: true,
@@ -46,6 +47,7 @@ const {
   };
   return {
     permissionState: state,
+    liveDataState: { enabled: true },
     mockReadCommand: { _mock: "artifactRead" },
     mockHistoryCommand: { _mock: "artifactHistory" },
     mockPublishCommand: { _mock: "artifactPublish" },
@@ -193,6 +195,13 @@ vi.mock(import("../../state/entities"), async (original) => ({
   ],
 }));
 
+vi.mock(import("./artifactStudioLiveData"), async () => {
+  const { Atom: ReactivityAtom } = await import("effect/reactivity");
+  return {
+    artifactLiveDataEnabledAtom: (() => ReactivityAtom.make(() => liveDataState.enabled)) as never,
+  };
+});
+
 vi.mock(import("../../hooks/useHtmlRenderTheme"), () => ({
   useHtmlRenderTheme: () => ({
     appearance: "dark" as const,
@@ -211,6 +220,7 @@ import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { toastManager } from "../ui/toast";
 import {
   ARTIFACT_STUDIO_CSP_VIOLATION_MESSAGE_TYPE,
+  ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE,
   MAX_STUDIO_JSON_ARTIFACT_BYTES,
   resetArtifactStudioJsonCacheForTests,
 } from "./artifactStudioBridge";
@@ -329,6 +339,8 @@ function resetTestState() {
   permissionState.canCreateTask = true;
   permissionState.canPublish = true;
   permissionState.canPin = true;
+  // Existing live-data cases opt in; the off-by-default case flips this back.
+  liveDataState.enabled = true;
   mockArtifactRead.mockReset();
   mockArtifactHistory.mockReset();
   mockArtifactHistory.mockResolvedValue({
@@ -1850,6 +1862,102 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
       expect(mockArtifactRead).toHaveBeenCalledTimes(readsBeforeReturnToA);
     } finally {
       window.removeEventListener("message", onMessage);
+    }
+  });
+  it("with live data off (the default), never answers the handshake, sends no data, fetches no datasets and ignores intents", async () => {
+    resetTestState();
+    liveDataState.enabled = false;
+    const jsonMeta = makeArtifactMeta({
+      id: "art-json-off",
+      slug: "metrics-off",
+      title: "Metrics",
+      kind: "json",
+      mimeType: "application/json",
+    });
+    const htmlMeta = makeArtifactMeta({ id: "art-html-off", slug: "dash-off", kind: "html" });
+    const testHtml = `<!doctype html>
+<html>
+<head><meta name="t3-studio-sources" content="metrics-off"></head>
+<body>
+  <div id="static">Static template content</div>
+  <script>
+    (function () {
+      window.__T3_ARTIFACT_STUDIO__.onData(function () {
+        window.parent.parent.postMessage({ type: "test:off-data" }, "*");
+      });
+      window.parent.parent.postMessage({
+        type: "test:off-boot",
+        hasData: window.__T3_ARTIFACT_DATA__ !== undefined
+      }, "*");
+      document.addEventListener("DOMContentLoaded", function () {
+        window.__T3_ARTIFACT_STUDIO__.sendIntent("create_task", { title: "From a static frame" }, "req-off");
+      });
+    })();
+  </script>
+</body>
+</html>`;
+    mockArtifactRead.mockResolvedValue({
+      _tag: "Success",
+      value: makeLoadedContent(jsonMeta, JSON.stringify({ score: 1 }), 1),
+    });
+
+    const hostPortPosts = vi.spyOn(MessagePort.prototype, "postMessage");
+    const events: string[] = [];
+    let handshakePort: MessagePort | undefined;
+    const intents: unknown[] = [];
+    const onMessage = (event: MessageEvent) => {
+      const type = event.data?.type;
+      if (type === "test:off-boot") {
+        events.push(event.data.hasData ? "boot-with-data" : "boot-static");
+      } else if (type === "test:off-data") {
+        events.push("data");
+      } else if (type === ARTIFACT_STUDIO_HANDSHAKE_MESSAGE_TYPE) {
+        events.push("handshake-offered");
+        handshakePort = event.ports[0];
+        // Nobody on the host owns this port while live data is off; listen so the intent is observable.
+        if (handshakePort) {
+          handshakePort.onmessage = (portEvent) => intents.push(portEvent.data);
+        }
+      }
+    };
+    window.addEventListener("message", onMessage);
+
+    try {
+      await using screen = await render(
+        <ArtifactStudioFrame
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          snapshot={makeSnapshot({ artifacts: [htmlMeta, jsonMeta] })}
+          loaded={makeLoadedContent(htmlMeta, testHtml, 1)}
+        />,
+      );
+
+      await expect.element(page.getByText("Live data is off")).toBeVisible();
+      expect(screen.container.textContent).not.toContain("Refresh Data");
+      // The frame still offers a handshake; the host listener (which would reply in this same
+      // dispatch) is not installed, so once the intent arrives every host chance has passed.
+      await vi.waitFor(() => {
+        expect(intents).toHaveLength(1);
+      });
+      expect(events).toEqual(["boot-static", "handshake-offered"]);
+      // React's scheduler also uses MessageChannel (null payloads); look only for bridge messages.
+      expect(
+        hostPortPosts.mock.calls.filter(
+          ([message]) =>
+            typeof message === "object" && message !== null && "bridgeToken" in message,
+        ),
+      ).toEqual([]);
+      expect(mockArtifactRead).not.toHaveBeenCalled();
+      expect(mockBoardCreateTask).not.toHaveBeenCalled();
+      expect(screen.container.ownerDocument.body.textContent).not.toContain(
+        "Create Board task from dashboard?",
+      );
+      const iframe = screen.container.querySelector("iframe");
+      expect(iframe?.getAttribute("srcdoc")).toContain("Static template content");
+    } finally {
+      window.removeEventListener("message", onMessage);
+      handshakePort?.close();
+      hostPortPosts.mockRestore();
     }
   });
 });
