@@ -10,6 +10,8 @@ export interface DesktopPersonalOverlay {
   readonly userDataDir?: string | undefined;
   readonly defaultBaseDir?: string | undefined;
   readonly urlScheme?: string | undefined;
+  /** Further schemes the package registers; the app accepts them but produces only `urlScheme`. */
+  readonly extraUrlSchemes?: ReadonlyArray<string> | undefined;
   readonly disableAutoUpdate?: boolean | undefined;
 }
 
@@ -35,6 +37,7 @@ const ALLOWED_OVERLAY_KEYS: ReadonlySet<string> = new Set([
   "userDataDir",
   "defaultBaseDir",
   "urlScheme",
+  "extraUrlSchemes",
   "disableAutoUpdate",
 ]);
 
@@ -217,6 +220,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
   let userDataDir: string | undefined;
   let defaultBaseDir: string | undefined;
   let urlScheme: string | undefined;
+  let extraUrlSchemes: ReadonlyArray<string> | undefined;
   let disableAutoUpdate: boolean | undefined;
 
   if ("mode" in record && record.mode !== undefined) {
@@ -283,6 +287,23 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
     urlScheme = lowered;
   }
 
+  if ("extraUrlSchemes" in record && record.extraUrlSchemes !== undefined) {
+    const schemes = record.extraUrlSchemes;
+    if (
+      !urlScheme ||
+      !Array.isArray(schemes) ||
+      schemes.some((scheme) => typeof scheme !== "string" || !URL_SCHEME_PATTERN.test(scheme))
+    ) {
+      return {
+        _tag: "Invalid",
+        reason:
+          "Invalid baked personal overlay extraUrlSchemes: expected lowercase app schemes next to urlScheme.",
+        rawValue: describeRawValue(schemes),
+      };
+    }
+    if (schemes.length > 0) extraUrlSchemes = schemes as ReadonlyArray<string>;
+  }
+
   if ("disableAutoUpdate" in record && record.disableAutoUpdate !== undefined) {
     if (typeof record.disableAutoUpdate !== "boolean") {
       return {
@@ -341,11 +362,14 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
         rawValue: defaultBaseDir,
       };
     }
-    if (urlScheme && isOfficialUrlScheme(urlScheme)) {
+    const officialScheme = [urlScheme, ...(extraUrlSchemes ?? [])].find(
+      (scheme) => scheme !== undefined && isOfficialUrlScheme(scheme),
+    );
+    if (officialScheme) {
       return {
         _tag: "Invalid",
-        reason: `Invalid baked personal overlay urlScheme "${urlScheme}": collides with official URL scheme.`,
-        rawValue: urlScheme,
+        reason: `Invalid baked personal overlay urlScheme "${officialScheme}": collides with official URL scheme.`,
+        rawValue: officialScheme,
       };
     }
     return {
@@ -356,6 +380,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
         userDataDir,
         defaultBaseDir,
         ...(urlScheme ? { urlScheme } : {}),
+        ...(extraUrlSchemes ? { extraUrlSchemes } : {}),
         ...(disableAutoUpdate ? { disableAutoUpdate } : {}),
       },
     };
@@ -375,6 +400,7 @@ export function parseDesktopPersonalOverlay(raw: unknown): ParsedDesktopPersonal
       mode: "replace",
       ...(productName ? { productName } : {}),
       ...(urlScheme ? { urlScheme } : {}),
+      ...(extraUrlSchemes ? { extraUrlSchemes } : {}),
       ...(disableAutoUpdate ? { disableAutoUpdate } : {}),
     },
   };

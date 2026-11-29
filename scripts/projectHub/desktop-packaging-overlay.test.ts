@@ -513,6 +513,7 @@ it.layer(NodeServices.layer)("projectHub/desktop-packaging-overlay", (it) => {
           mode: "replace",
           productName: "B3 Project Hub",
           urlScheme: "projecthub",
+          extraUrlSchemes: ["t3code"],
           disableAutoUpdate: true,
         },
       });

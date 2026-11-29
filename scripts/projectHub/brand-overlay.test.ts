@@ -7,18 +7,22 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  FORK_CONNECT_RELAY_COMPANY,
+  connectRelayNoticeText,
   FORK_PRODUCT_NAME,
-  FORK_UPSTREAM_COMPANY,
   FORK_UPSTREAM_NAME,
+  forkNoticeText,
 } from "@t3tools/shared/forkNotice";
 import {
   applyPatch,
   assertDisposableWorktree,
+  brandOverlayClearedDesktopEnv,
   brandOverlayEnv,
   globToRegExp,
+  hashFiles,
   isBrandOverlayOnlyDirt,
+  manifestSha256,
   MARKER_FILE,
+  overlayFreshnessProblems,
   parsePorcelainPaths,
   readManifest,
   rekeyCatalogs,
@@ -231,15 +235,71 @@ describe("brand/brand.json", () => {
     expect(modelFacing.filter((file) => substituted.has(file))).toEqual([]);
   });
 
-  it("matches the product name the trunk fork notice renders", () => {
-    expect(FORK_PRODUCT_NAME).toBe(manifest.displayName);
-    expect(manifest.notice).toContain(FORK_UPSTREAM_NAME);
-    expect(manifest.notice).toContain(FORK_UPSTREAM_COMPANY);
-    expect(manifest.connectLabel).toContain(FORK_CONNECT_RELAY_COMPANY);
+  it("takes the product name and notice from the trunk fork notice, so a rename is one edit", () => {
+    const raw = JSON.parse(
+      NodeFS.readFileSync(NodePath.join(repoRoot, "brand/brand.json"), "utf8"),
+    );
+    for (const key of ["displayName", "upstreamName", "notice", "connectLabel"]) {
+      expect(raw, key).not.toHaveProperty(key);
+    }
+    expect(manifest.displayName).toBe(FORK_PRODUCT_NAME);
+    expect(manifest.upstreamName).toBe(FORK_UPSTREAM_NAME);
+    expect(manifest.notice).toBe(forkNoticeText());
+  });
+
+  it("ends each notice sentence with a single period", () => {
+    for (const text of [forkNoticeText(), connectRelayNoticeText()]) {
+      expect(text).not.toMatch(/\.\./u);
+      expect(text).toMatch(/[^.]\.$/u);
+    }
+  });
+
+  // A text the substitution would otherwise rewrite: persisted ownership markers (the t3 launcher)
+  // and everything that crosses to an agent or provider (Ben's rule: those keep saying T3 Code).
+  it("leaves every protected and agent-bound literal byte-identical after substitution", () => {
+    const substituted = new Set(selectSubstitutionFiles(tracked, manifest));
+    for (const entry of [...manifest.protect, ...manifest.sentinels]) {
+      const text = NodeFS.readFileSync(NodePath.join(repoRoot, entry.file), "utf8");
+      const applied = substituted.has(entry.file)
+        ? substituteText(text, entry.file, manifest).text
+        : text;
+      expect(applied, `${entry.file}: ${entry.text}`).toContain(entry.text);
+    }
+    for (const file of [
+      "packages/provider-acp/src/server/mcpOverAcpBridge.ts",
+      "packages/provider-muse/src/server/textGeneration.ts",
+      "apps/server/src/auth/McpOAuth.ts",
+      "apps/server/src/feedback/FeedbackReport.ts",
+      "apps/server/src/cli/acpMcpBridge.ts",
+      "apps/server/src/cli/thread.ts",
+    ]) {
+      expect(substituted.has(file), file).toBe(false);
+    }
+  });
+
+  it("keeps the t3 launcher marker, so the rebranded app takes over the launcher Nightly wrote", () => {
+    const file = "apps/desktop/src/app/DesktopCliShim.ts";
+    const marker = (source: string) => /export const MARKER = (".*");/u.exec(source)?.[1];
+    const trunk = NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8");
+    const overlaid = substituteText(trunk, file, manifest).text;
+    expect(overlaid).not.toBe(trunk);
+    // Nightly's launcher embeds trunk's marker; install() and isOurLink() test `includes(MARKER)`.
+    const nightlyLauncher = `#!/bin/sh\n# ${JSON.parse(marker(trunk)!)}\nexec nightly\n`;
+    expect(nightlyLauncher.includes(JSON.parse(marker(overlaid)!))).toBe(true);
   });
 });
 
 describe("brandOverlayEnv", () => {
+  it("names the desktop overlay keys each flavor clears", () => {
+    expect(brandOverlayClearedDesktopEnv(brandOverlayEnv(manifest, "personal"))).toEqual([
+      "T3CODE_DESKTOP_USER_DATA_DIR",
+      "T3CODE_DESKTOP_DEFAULT_BASE_DIR",
+    ]);
+    expect(brandOverlayClearedDesktopEnv(brandOverlayEnv(manifest, "public"))).toEqual([
+      "T3CODE_DESKTOP_EXTRA_URL_SCHEMES",
+    ]);
+  });
+
   it("produces desktop env the T-207 overlay accepts for both flavors", () => {
     const personal = brandOverlayEnv(manifest, "personal");
     const personalOverlay = resolvePersonalDesktopBuildOverlay({
@@ -251,7 +311,12 @@ describe("brandOverlayEnv", () => {
       appId: "com.bglick13.projecthub",
       productName: "B3 Project Hub",
       urlSchemes: ["projecthub", "t3code"],
-      runtimeOverlay: { mode: "replace", productName: "B3 Project Hub", urlScheme: "projecthub" },
+      runtimeOverlay: {
+        mode: "replace",
+        productName: "B3 Project Hub",
+        urlScheme: "projecthub",
+        extraUrlSchemes: ["t3code"],
+      },
     });
     expect(personal.mobile).toMatchObject({
       T3CODE_MOBILE_URL_SCHEME: "projecthub",
@@ -278,15 +343,106 @@ describe("worktree guards", () => {
   const git = (cwd: string, ...args: string[]) =>
     NodeChildProcess.execFileSync("git", args, { cwd, encoding: "utf8", stdio: "pipe" });
 
+  const makeRepo = (base: string, name: string) => {
+    const dir = NodePath.join(base, name);
+    NodeFS.mkdirSync(dir);
+    git(dir, "init", "-q");
+    NodeFS.writeFileSync(NodePath.join(dir, "a.txt"), "a");
+    git(dir, "add", ".");
+    git(dir, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a");
+    return dir;
+  };
+
+  const withCi = (value: string | undefined, body: () => void) => {
+    const previous = process.env.CI;
+    if (value === undefined) delete process.env.CI;
+    else process.env.CI = value;
+    try {
+      body();
+    } finally {
+      if (previous === undefined) delete process.env.CI;
+      else process.env.CI = previous;
+    }
+  };
+
+  it("accepts a main checkout only with --in-place under CI, and never the invoking or primary one", () => {
+    const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-guard-"));
+    try {
+      const clone = makeRepo(base, "clone");
+      const primary = makeRepo(base, "primary");
+      const linked = NodePath.join(base, "primary-linked");
+      git(primary, "worktree", "add", "-q", "--detach", linked);
+
+      withCi("true", () => {
+        // CI=true alone no longer opens the guard.
+        expect(() => assertDisposableWorktree(clone, repoRoot)).toThrow(/main checkout/);
+        expect(() => assertDisposableWorktree(clone, repoRoot, { inPlace: true })).not.toThrow();
+        expect(() => assertDisposableWorktree(clone, clone, { inPlace: true })).toThrow(
+          /running this script/,
+        );
+        // A checkout with linked worktrees is someone's primary checkout, not a CI clone.
+        expect(() => assertDisposableWorktree(primary, repoRoot, { inPlace: true })).toThrow(
+          /main checkout/,
+        );
+        // Nor the main checkout of the repository the script runs from.
+        expect(() => assertDisposableWorktree(primary, linked, { inPlace: true })).toThrow(
+          /running this script|main checkout/,
+        );
+      });
+      withCi(undefined, () => {
+        expect(() => assertDisposableWorktree(clone, repoRoot, { inPlace: true })).toThrow(
+          /needs CI=true/,
+        );
+      });
+    } finally {
+      NodeFS.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a stale overlay or one whose applied files changed", () => {
+    const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-fresh-"));
+    try {
+      const repo = makeRepo(base, "repo");
+      NodeFS.writeFileSync(NodePath.join(repo, "a.txt"), "branded");
+      const marker = {
+        flavor: "personal" as const,
+        manifestSha256: manifestSha256(manifest),
+        baseCommit: git(repo, "rev-parse", "HEAD").trim(),
+        touched: ["a.txt"],
+        contentSha256: hashFiles(repo, ["a.txt"]),
+        counts: {},
+        identifierShaped: [],
+      };
+      expect(overlayFreshnessProblems(repo, marker, manifest)).toEqual([]);
+
+      // e.g. an upstream Dock icon restored over the generated one.
+      NodeFS.writeFileSync(NodePath.join(repo, "a.txt"), "a");
+      expect(overlayFreshnessProblems(repo, marker, manifest)).toEqual([
+        "a.txt: differs from what apply wrote",
+      ]);
+      NodeFS.rmSync(NodePath.join(repo, "a.txt"));
+      expect(overlayFreshnessProblems(repo, marker, manifest)).toEqual([
+        "a.txt: differs from what apply wrote",
+      ]);
+      NodeFS.writeFileSync(NodePath.join(repo, "a.txt"), "branded");
+
+      expect(
+        overlayFreshnessProblems(repo, marker, { ...manifest, shortName: "Hub" }).join("\n"),
+      ).toMatch(/different brand manifest/);
+      expect(
+        overlayFreshnessProblems(repo, { ...marker, baseCommit: "0".repeat(40) }, manifest).join(
+          "\n",
+        ),
+      ).toMatch(/but HEAD is/);
+    } finally {
+      NodeFS.rmSync(base, { recursive: true, force: true });
+    }
+  });
+
   it("accepts only a clean, unbranded linked worktree", () => {
     const base = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-guard-"));
     try {
-      const main = NodePath.join(base, "main");
-      NodeFS.mkdirSync(main);
-      git(main, "init", "-q");
-      NodeFS.writeFileSync(NodePath.join(main, "a.txt"), "a");
-      git(main, "add", ".");
-      git(main, "-c", "user.name=t", "-c", "user.email=t@example.com", "commit", "-qm", "a");
+      const main = makeRepo(base, "main");
       expect(() => assertDisposableWorktree(main, repoRoot)).toThrow(/main checkout/);
 
       const linked = NodePath.join(base, "linked");

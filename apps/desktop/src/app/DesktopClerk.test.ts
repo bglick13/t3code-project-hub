@@ -68,6 +68,7 @@ const layerDesktopClerk = (
   listeners = new Map<string, (...args: unknown[]) => void>(),
   stateDir = clerkStateDir,
   personalOverlayUrlScheme: Option.Option<string> = Option.none(),
+  personalOverlayExtraUrlSchemes: ReadonlyArray<string> = [],
 ) => {
   const environment = DesktopEnvironment.DesktopEnvironment.of({
     stateDir,
@@ -75,6 +76,7 @@ const layerDesktopClerk = (
     appDataDirectory: "/tmp/app-data",
     platform,
     personalOverlayUrlScheme,
+    personalOverlayExtraUrlSchemes,
   } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);
 
   const electronApp = {
@@ -512,9 +514,25 @@ it.effect("hands web and app links to the renderer and leaves other links alone"
   }),
 );
 
-it.effect(
-  "accepts custom coexistence URL scheme for ChatGPT Codex auth handoff alongside Hub and pairing links",
-  () =>
+it.effect.each([
+  {
+    name: "coexistence",
+    scheme: "t3code-hub",
+    extraSchemes: [],
+    accepted: "t3code-hub",
+    ignored: undefined,
+  },
+  // The personal build replaces Nightly, so upstream's hosted page still sends it t3code:// handoffs.
+  {
+    name: "rebranded replace",
+    scheme: "projecthub",
+    extraSchemes: ["t3code"],
+    accepted: undefined,
+    ignored: "t3code-hub",
+  },
+] as const)(
+  "accepts the $name build's registered URL schemes for ChatGPT Codex auth handoff alongside Hub and pairing links",
+  (flavor) =>
     Effect.gen(function* () {
       storageMock.mockReturnValue(storageAdapter);
       createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
@@ -542,8 +560,8 @@ it.effect(
         instanceId: ProviderInstanceId.make("personal"),
         flowId: "flow-coexist",
       };
-      const coexistAuthLink = codexAuthHandoffUrl(request, false, "t3code-hub");
-      const officialAuthLink = codexAuthHandoffUrl(request, false);
+      const coexistAuthLink = codexAuthHandoffUrl(request, false, flavor.accepted);
+      const officialAuthLink = codexAuthHandoffUrl(request, false, flavor.ignored);
       const delivered = Promise.withResolvers<string>();
       const shell = ElectronShell.ElectronShell.of({
         openExternal: (value) =>
@@ -571,20 +589,19 @@ it.effect(
           }),
       } as unknown as ElectronApp.ElectronApp["Service"];
       const received: Array<string> = [];
-      const hubLink = "t3code-hub://project-hub/devbox-one/proj-1?tab=overview";
-      const pairLink =
-        "t3code-hub://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dxyz";
+      const hubLink = `${flavor.scheme}://project-hub/devbox-one/proj-1?tab=overview`;
+      const pairLink = `${flavor.scheme}://pair?pairingUrl=https%3A%2F%2Fvps.example.com%2F%23token%3Dxyz`;
 
       yield* Effect.gen(function* () {
         const clerk = yield* DesktopClerk.DesktopClerk;
         yield* clerk.configure;
 
-        // Official scheme auth handoff is ignored by the t3code-hub coexistence app.
+        // A scheme the build did not register is ignored.
         const ignoredEvent = { preventDefault: vi.fn() };
         listeners.get("open-url")!(ignoredEvent, officialAuthLink);
         assert.strictEqual(ignoredEvent.preventDefault.mock.calls.length, 0);
 
-        // Coexistence scheme auth handoff succeeds and delivers callback to hosted returnUrl.
+        // A registered scheme's auth handoff delivers the callback to the hosted returnUrl.
         const authEvent = { preventDefault: vi.fn() };
         listeners.get("open-url")!(authEvent, coexistAuthLink);
         assert.strictEqual(authEvent.preventDefault.mock.calls.length, 1);
@@ -613,7 +630,8 @@ it.effect(
             shell,
             listeners,
             clerkStateDir,
-            Option.some("t3code-hub"),
+            Option.some(flavor.scheme),
+            flavor.extraSchemes,
           ),
         ),
         Effect.provideService(HostProcess.Arguments, ["t3"]),
@@ -680,6 +698,7 @@ it("fails closed before opening Clerk storage when coexistence baseDir or userda
         personalOverlayUserDataDir: Option.some("t3code-project-hub"),
         personalOverlayDefaultBaseDir: Option.some(scenario.defaultBaseDir),
         personalOverlayUrlScheme: Option.some("t3code-hub"),
+        personalOverlayExtraUrlSchemes: [],
         personalOverlayError: Option.none(),
         personalOverlayBaseDirError: Option.none(),
       } as unknown as DesktopEnvironment.DesktopEnvironment["Service"]);

@@ -1,9 +1,5 @@
 {
-  "displayName": "B3 Project Hub",
   "shortName": "Project Hub",
-  "upstreamName": "T3 Code",
-  "notice": "An unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.",
-  "connectLabel": "Uses the T3 Connect relay run by T3 Tools, Inc. B3 Project Hub is not affiliated with T3 Tools.",
   "urls": {
     "repository": "https://github.com/bglick13/project-hub",
     "releases": "https://github.com/bglick13/project-hub/releases"
@@ -56,7 +52,16 @@
     "packages/provider-core/src/server/attachmentPrompt.ts",
     "packages/provider-pi/src/server/mcpExtensionSource.ts",
     "packages/shared/src/triagePrompt.ts",
-    "packages/shared/src/themeCss.ts"
+    "packages/shared/src/themeCss.ts",
+    "apps/server/src/auth/McpOAuth.ts",
+    "apps/server/src/cli/acpMcpBridge.ts",
+    "apps/server/src/cli/feedback.ts",
+    "apps/server/src/cli/thread.ts",
+    "apps/server/src/feedback/**",
+    "packages/provider-acp/src/server/mcpOverAcpBridge.ts",
+    "packages/provider-muse/src/server/textGeneration.ts",
+    "packages/provider-opencode/src/server/textGeneration.ts",
+    "packages/provider-opencode/src/server/v2/textGeneration.ts"
   ],
   "protect": [
     {
@@ -78,6 +83,22 @@
     {
       "file": "packages/provider-muse/src/server/sdk.ts",
       "text": "clientInfo: { name: \"t3_code\", title: \"T3 Code\""
+    },
+    {
+      "file": "apps/desktop/src/app/DesktopCliShim.ts",
+      "text": "MARKER = \"Written by T3 Code: runs the desktop app's bundled t3 CLI.\""
+    },
+    {
+      "file": "apps/web/src/components/settings/LinkedEnvironmentsSettings.tsx",
+      "text": "Revoke \\\"T3 Code · …\\\""
+    },
+    {
+      "file": "packages/provider-cursor/src/server/adapter.ts",
+      "text": "name: `T3 Code ${input.threadId}`"
+    },
+    {
+      "file": "packages/provider-cursor/src/server/auth.ts",
+      "text": "apiKeyName: `T3 Code - ${options.displayName}`"
     }
   ],
   "sentinels": [
@@ -92,7 +113,21 @@
     {
       "file": "packages/provider-core/src/server/runtimeInstructions.ts",
       "text": "you are running in T3 Code"
-    }
+    },
+    {
+      "file": "packages/provider-acp/src/server/mcpOverAcpBridge.ts",
+      "text": "T3 Code MCP endpoint responded with HTTP"
+    },
+    {
+      "file": "packages/provider-muse/src/server/textGeneration.ts",
+      "text": "reason: \"T3 Code text generation cannot request user input.\""
+    },
+    { "file": "apps/server/src/auth/McpOAuth.ts", "text": "resource_name: \"T3 Code\"" },
+    {
+      "file": "apps/server/src/feedback/FeedbackReport.ts",
+      "text": "Turn it on in T3 Code under Settings > Labs"
+    },
+    { "file": "apps/server/src/cli/acpMcpBridge.ts", "text": "Bridge T3 Code's MCP endpoint" }
   ],
   "patches": [
     {

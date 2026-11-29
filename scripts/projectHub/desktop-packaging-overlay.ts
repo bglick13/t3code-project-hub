@@ -31,6 +31,8 @@ export interface PersonalDesktopRuntimeOverlay {
   readonly userDataDir?: string;
   readonly defaultBaseDir?: string;
   readonly urlScheme?: string;
+  /** The other schemes the package registers, so the app accepts links on all of them. */
+  readonly extraUrlSchemes?: ReadonlyArray<string>;
   readonly disableAutoUpdate?: boolean;
 }
 
@@ -408,6 +410,7 @@ export function resolvePersonalDesktopBuildOverlay(
         mode: "replace",
         productName: productName!,
         ...(urlScheme ? { urlScheme } : {}),
+        ...(extraUrlSchemes.length > 0 ? { extraUrlSchemes } : {}),
         ...(disableAutoUpdate ? { disableAutoUpdate: true } : {}),
       },
     };
@@ -445,6 +448,7 @@ export function resolvePersonalDesktopBuildOverlay(
     userDataDir: userDataDir!,
     defaultBaseDir: defaultBaseDir!,
     urlScheme,
+    ...(extraUrlSchemes.length > 0 ? { extraUrlSchemes } : {}),
     ...(disableAutoUpdate ? { disableAutoUpdate: true } : {}),
   };
 
