@@ -3240,10 +3240,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "auf dem Computer, der diese Seite geöffnet hat"
-      ]
+      "c": [" ", "auf dem Computer, der diese Seite geöffnet hat"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3255,10 +3252,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· wer es ausführt, erhält diesen Zugriff"
-      ]
+      "c": [" ", "· wer es ausführt, erhält diesen Zugriff"]
     }
   ],
   "c54cc9c75db9dc58": "Genehmige nur eine Anmeldung, die du gerade selbst gestartet hast.",
@@ -13722,16 +13716,6 @@
   "1032241751c37825": "Gesund",
   "15d70f4bfe89fb2c": "Begrenzt autonome Koordinator-Weckvorgänge pro rollierender Stunde, um Endlosschleifen zu verhindern.",
   "822001435972ba6d": "Stündliches Weck-Budget",
-  "1ea18ce29d8c7bd4": [
-    "Autonome Weckvorgänge sind pausiert. Abkühlzeit endet",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
   "0916dcc7fec0d452": "Autonome Weckvorgänge sind pausiert, bis das Stundenfenster abkühlt.",
   "d5c133a053a78d0c": [
     {

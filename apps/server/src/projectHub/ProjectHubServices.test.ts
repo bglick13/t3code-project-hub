@@ -8817,6 +8817,91 @@ it.effect(
 );
 
 it.effect(
+  "does not revive a lease that expires while awaiting worker shell lookup during a live sweep",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-project-hub-slow-shell-expiry-",
+        });
+        const projectId = ProjectId.make("proj-slow-shell-expiry");
+        const localEnvId = EnvironmentId.make("env-local-slow-shell");
+        const activeWorkerId = ThreadId.make("thread-worker-slow-shell");
+
+        const threadManagementLayer = Layer.succeed(
+          ThreadManagementService.ThreadManagementService,
+          {
+            getThreadShell: (threadId: ThreadId) =>
+              Effect.gen(function* () {
+                if (threadId !== activeWorkerId) {
+                  return null;
+                }
+                // Simulate a slow shell lookup that outlasts the remaining 1m lease.
+                yield* TestClock.adjust("2 minutes");
+                return {
+                  id: activeWorkerId,
+                  projectId,
+                  status: "running",
+                  activeRunId: RunId.make("run-active-slow-shell-1"),
+                  activityRunStatus: "running",
+                  deletedAt: null,
+                  archivedAt: null,
+                  settledOverride: null,
+                  settledAt: null,
+                } as unknown as OrchestrationV2ThreadShell;
+              }),
+          } as unknown as ThreadManagementService.ThreadManagementService["Service"],
+        );
+        const serverEnvLayer = Layer.succeed(ServerEnvironment.ServerEnvironment, {
+          getEnvironmentId: Effect.succeed(localEnvId),
+        } as unknown as ServerEnvironment.ServerEnvironment["Service"]);
+
+        const envLayer = ProjectHubLayer.layerTest(path.join(rootDir, "hub")).pipe(
+          Layer.provide(Layer.mergeAll(threadManagementLayer, serverEnvLayer)),
+          Layer.provideMerge(NodeServices.layer),
+        );
+
+        yield* Effect.scoped(
+          Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            const board = yield* ProjectBoardService.ProjectBoardService;
+            const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+
+            yield* hub.enable({
+              projectId,
+              goal: "Verify live heartbeat checks fresh time inside writer tx after shell lookup",
+              createCoordinatorThread: false,
+            });
+
+            const task = yield* board.createTask({
+              projectId,
+              title: "Expires during slow shell lookup",
+            });
+            const claim = yield* board.claimTask({
+              projectId,
+              taskId: task.id,
+              claimedByThreadId: activeWorkerId,
+              localEnvironmentId: localEnvId,
+              leaseMs: 60_000,
+            });
+            expect(claim).not.toBeNull();
+
+            const sweepResult = yield* runtime.sweepOnce();
+            expect(sweepResult.heartbeatedLeases).toBe(0);
+            expect(sweepResult.expiredLeases).toBe(1);
+
+            const after = yield* board.getTask(projectId, task.id);
+            expect(after.status).toBe("ready");
+            expect(after.claimedByThreadId).toBeNull();
+          }),
+        ).pipe(Effect.provide(envLayer));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);
+
+it.effect(
   "sweepExpiredLeases does not undo a concurrent heartbeat or renewal that extended lease_expires_at",
   () =>
     Effect.scoped(

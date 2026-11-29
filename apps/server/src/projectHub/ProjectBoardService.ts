@@ -1694,41 +1694,47 @@ const make = Effect.gen(function* () {
   const heartbeatLease: ProjectBoardService["Service"]["heartbeatLease"] = Effect.fn(
     "ProjectBoardService.heartbeatLease",
   )(function* (input) {
-    const nowMs =
-      input.nowIso !== undefined
-        ? (parseIsoEpochMs(input.nowIso) ?? (yield* nowEpochMs))
-        : yield* nowEpochMs;
-    const currentIso = isoFromEpochMs(nowMs);
-    const nextExpiresMs = nowMs + clampLeaseMs(input.leaseMs);
     const expectedExpiresMs = parseIsoEpochMs(input.expectedLeaseExpiresAt);
-    if (
-      expectedExpiresMs === null ||
-      expectedExpiresMs <= nowMs ||
-      nextExpiresMs <= expectedExpiresMs
-    ) {
+    if (expectedExpiresMs === null) {
       return null;
     }
-    const nextLeaseExpiresAt = isoFromEpochMs(nextExpiresMs);
 
-    // Preserves lease_token so an actively running worker retains ownership mid-turn,
-    // while refusing to revive any lease that is already at or past currentIso.
-    const updatedRows = yield* db.sql<TaskRow>`
-      UPDATE hub_tasks SET
-        lease_expires_at = ${nextLeaseExpiresAt},
-        updated_at = ${currentIso}
-      WHERE project_id = ${input.projectId}
-        AND id = ${input.taskId}
-        AND status = 'claimed'
-        AND claimed_by_thread_id = ${input.expectedThreadId}
-        AND lease_expires_at = ${input.expectedLeaseExpiresAt}
-        AND lease_expires_at > ${currentIso}
-      RETURNING *
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "board.heartbeatLease.save", cause }),
-      ),
-    );
-    const updatedRow = updatedRows[0];
+    // Evaluate live time inside the writer transaction so shell-lookup or lock wait
+    // cannot revive a lease that expired before the write commits.
+    const updatedRow = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const nowMs =
+            input.nowIso !== undefined
+              ? (parseIsoEpochMs(input.nowIso) ?? (yield* nowEpochMs))
+              : yield* nowEpochMs;
+          const currentIso = isoFromEpochMs(nowMs);
+          const nextExpiresMs = nowMs + clampLeaseMs(input.leaseMs);
+          if (expectedExpiresMs <= nowMs || nextExpiresMs <= expectedExpiresMs) {
+            return undefined;
+          }
+          const nextLeaseExpiresAt = isoFromEpochMs(nextExpiresMs);
+
+          const updatedRows = yield* db.sql<TaskRow>`
+            UPDATE hub_tasks SET
+              lease_expires_at = ${nextLeaseExpiresAt},
+              updated_at = ${currentIso}
+            WHERE project_id = ${input.projectId}
+              AND id = ${input.taskId}
+              AND status = 'claimed'
+              AND claimed_by_thread_id = ${input.expectedThreadId}
+              AND lease_expires_at = ${input.expectedLeaseExpiresAt}
+              AND lease_expires_at > ${currentIso}
+            RETURNING *
+          `;
+          return updatedRows[0];
+        }),
+      )
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "board.heartbeatLease.save", cause }),
+        ),
+      );
     if (updatedRow === undefined) {
       return null;
     }

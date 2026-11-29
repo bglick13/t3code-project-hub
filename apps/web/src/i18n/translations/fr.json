@@ -3239,10 +3239,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "sur l’ordinateur qui a ouvert cette page"
-      ]
+      "c": [" ", "sur l’ordinateur qui a ouvert cette page"]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3254,10 +3251,7 @@
     {
       "t": "span",
       "i": 2,
-      "c": [
-        " ",
-        "· quiconque l’exécute obtient cet accès"
-      ]
+      "c": [" ", "· quiconque l’exécute obtient cet accès"]
     }
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
@@ -13722,16 +13716,6 @@
   "1032241751c37825": "Sain",
   "15d70f4bfe89fb2c": "Limite les réveils autonomes du coordinateur par heure glissante pour éviter les boucles.",
   "822001435972ba6d": "Budget horaire de réveils",
-  "1ea18ce29d8c7bd4": [
-    "Les réveils autonomes sont en pause. Fin du délai",
-    " ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    "."
-  ],
   "0916dcc7fec0d452": "Les réveils autonomes sont en pause jusqu'à la fin de la fenêtre horaire.",
   "d5c133a053a78d0c": [
     {

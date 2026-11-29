@@ -1876,7 +1876,7 @@ const make = Effect.gen(function* () {
           taskId: task.id,
           expectedThreadId: task.claimedByThreadId,
           expectedLeaseExpiresAt: task.leaseExpiresAt,
-          nowIso: currentIso,
+          ...(overrideNowIso !== undefined ? { nowIso: currentIso } : {}),
         })
         .pipe(
           Effect.catch((error) =>
@@ -1903,7 +1903,7 @@ const make = Effect.gen(function* () {
     }
 
     const expired = yield* boardService
-      .sweepExpiredLeases(currentIso)
+      .sweepExpiredLeases(overrideNowIso !== undefined ? currentIso : undefined)
       .pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ProjectBoardTask>));
     return { heartbeated, expired };
   });
@@ -1921,7 +1921,7 @@ const make = Effect.gen(function* () {
     const idleDreams = yield* dreamService
       .sweepIdleDreams(currentIso)
       .pipe(Effect.orElseSucceed(() => []));
-    const leaseSweep = yield* maintainAndSweepLeases(currentIso);
+    const leaseSweep = yield* maintainAndSweepLeases(overrideNowIso);
     const flushed = yield* outboxService.flushPendingDigests(currentIso).pipe(
       Effect.orElseSucceed(() => ({
         deliveredMessages: [],
