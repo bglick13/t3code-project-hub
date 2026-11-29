@@ -13920,5 +13920,42 @@
   "a135af0f1efda8de": "Cross-project",
   "77173c8dde70b639": "Switch Project Hub environment ({environment})",
   "49da2792f2b53c7f": "Enabled",
-  "9d4a7760af6b1cc1": "Not enabled"
+  "9d4a7760af6b1cc1": "Not enabled",
+  "dcbdb972099f678e": "Search #seq, tasks, labels, workers, or posts...",
+  "9adc68ad4af4caf6": "Search board tasks and posts",
+  "866e80d835d5f450": [
+    "Showing ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tasks,",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " posts"
+  ],
+  "3fe9728594a7340c": "Clear filters",
+  "2b65ada8e4a977c9": "Labels:",
+  "2533b25d8c3e1b48": "No tasks match your search.",
+  "32dd81e11594cb17": "No tasks yet.",
+  "e90a2abceb41dd12": "No posts match your search."
 }

@@ -13912,5 +13912,39 @@
   "a135af0f1efda8de": "Inter-projets",
   "77173c8dde70b639": "Changer d’environnement Project Hub ({environment})",
   "49da2792f2b53c7f": "Activé",
-  "9d4a7760af6b1cc1": "Non activé"
+  "9d4a7760af6b1cc1": "Non activé",
+  "dcbdb972099f678e": "Rechercher #n°, tâches, libellés, workers ou messages...",
+  "9adc68ad4af4caf6": "Rechercher dans les tâches et messages du tableau",
+  "866e80d835d5f450": [
+    "Affichage de ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tâches, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " sur ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " messages"
+  ],
+  "3fe9728594a7340c": "Effacer les filtres",
+  "2b65ada8e4a977c9": "Libellés :",
+  "2533b25d8c3e1b48": "Aucune tâche ne correspond à votre recherche.",
+  "32dd81e11594cb17": "Aucune tâche pour le moment.",
+  "e90a2abceb41dd12": "Aucun message ne correspond à votre recherche."
 }

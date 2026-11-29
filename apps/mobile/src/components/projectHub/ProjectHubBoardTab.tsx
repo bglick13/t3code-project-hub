@@ -1,5 +1,7 @@
 import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { filterProjectHubBoard } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import type {
   EnvironmentId,
@@ -12,11 +14,12 @@ import type {
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
-import { Pressable, ScrollView, View } from "react-native";
+import { Pressable, ScrollView, type TextInputInstance, View } from "react-native";
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
+import { useThreadShellsForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -27,14 +30,18 @@ import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
 import * as Dialog from "../ui/Dialog";
+import { SearchField } from "../ui/SearchField";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import {
+  clearBoardFilters,
   clearBoardHighlight,
   clearBoardTaskFocus,
   completeBoardPostResolution,
   dismissBoardPostNotice,
   retryBoardPostResolution,
   selectBoardChannel,
+  setBoardSearchQuery,
+  toggleBoardLabelFilter,
   toggleBoardTaskFocus,
   type ProjectHubBoardState,
 } from "./projectHubLayout";
@@ -86,6 +93,8 @@ export function ProjectHubBoardTab(props: {
   const {
     selectedChannelId,
     statusFilter,
+    searchQuery,
+    labelFilter,
     focusedTaskId,
     highlightedPostId,
     highlightNonce,
@@ -102,11 +111,14 @@ export function ProjectHubBoardTab(props: {
   const [scopedFetchNonce, setScopedFetchNonce] = useState(0);
   const [scopedState, setScopedState] = useState<ScopedBoardHistoryState | null>(null);
 
+  const searchInputRef = useRef<TextInputInstance>(null);
   const listRef = useRef<LegendListRef>(null);
   const scrolledPostRef = useRef<{
     readonly postId: string;
     readonly highlightNonce: number;
   } | null>(null);
+
+  const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
 
   const canOperateTasks = useAtomValue(
     serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
@@ -147,16 +159,17 @@ export function ProjectHubBoardTab(props: {
     taskById.set(task.id, task);
   }
   const channelById = new Map(snapshot.channels.map((channel) => [channel.id, channel]));
+  const workerThreadTitles = new Map<string, string>();
+  for (const thread of projectThreads) {
+    if (thread.title.trim().length > 0) {
+      workerThreadTitles.set(thread.id, thread.title);
+    }
+  }
 
   const channelTasks =
     activeChannel === null
       ? snapshot.tasks
       : snapshot.tasks.filter((task) => task.channelId === activeChannel.id);
-
-  const filteredTasks =
-    statusFilter === "all"
-      ? channelTasks
-      : channelTasks.filter((task) => task.status === statusFilter);
 
   const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
   const scopedChannelId = focusedTask ? null : (activeChannel?.id ?? null);
@@ -349,13 +362,33 @@ export function ProjectHubBoardTab(props: {
   const missingPostNotice =
     highlightedPostId !== null && pendingPostResolutionId === null ? postLookupNotice : null;
 
-  const filteredPosts = resolveScopedBoardPosts({
+  const scopedBoardPosts = resolveScopedBoardPosts({
     snapshotPosts: snapshot.recentPosts,
     scopedPosts,
     pinnedPost: pinnedResolvedPost,
     channelId: activeChannel?.id ?? null,
     taskId: focusedTask?.id ?? null,
   });
+
+  const boardFilter = filterProjectHubBoard({
+    tasks: channelTasks,
+    allTasks: snapshot.tasks,
+    posts: scopedBoardPosts,
+    query: searchQuery,
+    statusFilter,
+    labelFilter,
+    workerThreadTitles,
+  });
+
+  const filteredTasks = boardFilter.tasks;
+  const filteredPosts = boardFilter.posts;
+  const labelOptions =
+    boardFilter.normalizedLabelFilter !== null &&
+    !boardFilter.availableLabels.some(
+      (label) => label.toLowerCase() === boardFilter.normalizedLabelFilter!.toLowerCase(),
+    )
+      ? [boardFilter.normalizedLabelFilter, ...boardFilter.availableLabels]
+      : boardFilter.availableLabels;
 
   const feedItems: BoardFeedItem[] = [
     { key: "tasks-header", kind: "tasks-header" },
@@ -486,7 +519,7 @@ export function ProjectHubBoardTab(props: {
     switch (item.kind) {
       case "tasks-header":
         return (
-          <View className="gap-3 pt-1">
+          <View className="gap-2.5 pt-1">
             <ScrollView
               horizontal
               showsHorizontalScrollIndicator={false}
@@ -495,7 +528,7 @@ export function ProjectHubBoardTab(props: {
               {BOARD_TASK_STATUS_FILTERS.map((filter) => (
                 <Chip
                   key={filter.value}
-                  label={resolveMessage(filter.label)}
+                  label={`${resolveMessage(filter.label)} (${boardFilter.statusCounts[filter.value]})`}
                   size="small"
                   selected={statusFilter === filter.value}
                   onPress={() =>
@@ -504,6 +537,51 @@ export function ProjectHubBoardTab(props: {
                 />
               ))}
             </ScrollView>
+
+            {labelOptions.length > 0 ? (
+              <ScrollView
+                horizontal
+                showsHorizontalScrollIndicator={false}
+                contentContainerClassName="gap-1.5"
+              >
+                {labelOptions.map((label) => {
+                  const isSelected =
+                    boardFilter.normalizedLabelFilter !== null &&
+                    boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
+                  return (
+                    <Chip
+                      key={label}
+                      label={label}
+                      icon="tag"
+                      size="small"
+                      selected={isSelected}
+                      onPress={() =>
+                        onBoardStateChange((prev) => toggleBoardLabelFilter(prev, label))
+                      }
+                    />
+                  );
+                })}
+              </ScrollView>
+            ) : null}
+
+            {boardFilter.hasActiveFilters ? (
+              <View className="flex-row flex-wrap items-center justify-between gap-2">
+                <Text textRole="caption" className="text-foreground-muted">
+                  <T>
+                    Showing <Var>{boardFilter.matchedTaskCount}</Var> of{" "}
+                    <Var>{boardFilter.totalTaskCount}</Var> tasks,{" "}
+                    <Var>{boardFilter.matchedPostCount}</Var> of{" "}
+                    <Var>{boardFilter.totalPostCount}</Var> posts
+                  </T>
+                </Text>
+                <Chip
+                  label={gt("Clear filters")}
+                  icon="xmark"
+                  size="small"
+                  onPress={() => onBoardStateChange(clearBoardFilters)}
+                />
+              </View>
+            ) : null}
 
             <View className="flex-row items-center justify-between">
               <Text textRole="footnote" className="font-t3-semibold text-foreground">
@@ -523,10 +601,24 @@ export function ProjectHubBoardTab(props: {
 
       case "tasks-empty":
         return (
-          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+          <View className="items-start gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
             <Text textRole="footnote" className="text-foreground-muted">
-              <T>No tasks match the current channel and status filter.</T>
+              {boardFilter.hasSearchQuery ? (
+                <T>No tasks match your search.</T>
+              ) : boardFilter.hasActiveFilters ? (
+                <T>No tasks match the current channel and status filter.</T>
+              ) : (
+                <T>No tasks in this channel yet.</T>
+              )}
             </Text>
+            {boardFilter.hasActiveFilters ? (
+              <Chip
+                label={gt("Clear filters")}
+                icon="xmark"
+                size="small"
+                onPress={() => onBoardStateChange(clearBoardFilters)}
+              />
+            ) : null}
           </View>
         );
 
@@ -609,24 +701,50 @@ export function ProjectHubBoardTab(props: {
                     </View>
                   );
                 })}
-                {task.labels.map((label) => (
-                  <View
-                    key={label}
-                    className="flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
-                  >
-                    <SymbolView name="tag" size={11} tintColorClassName="accent-foreground-muted" />
-                    <Text textRole="micro" className="text-foreground-muted">
-                      {label}
-                    </Text>
-                  </View>
-                ))}
+                {task.labels.map((label) => {
+                  const isSelectedLabel =
+                    boardFilter.normalizedLabelFilter !== null &&
+                    boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
+                  return (
+                    <Pressable
+                      key={label}
+                      accessibilityRole="button"
+                      accessibilityState={{ selected: isSelectedLabel }}
+                      accessibilityLabel={gt("Filter by label {label}", { label })}
+                      onPress={() =>
+                        onBoardStateChange((prev) => toggleBoardLabelFilter(prev, label))
+                      }
+                      className={
+                        isSelectedLabel
+                          ? "flex-row items-center gap-1 rounded-full bg-primary px-2 py-0.5"
+                          : "flex-row items-center gap-1 rounded-full bg-subtle px-2 py-0.5"
+                      }
+                    >
+                      <SymbolView
+                        name="tag"
+                        size={11}
+                        tintColorClassName={
+                          isSelectedLabel ? "accent-primary-foreground" : "accent-foreground-muted"
+                        }
+                      />
+                      <Text
+                        textRole="micro"
+                        className={
+                          isSelectedLabel ? "text-primary-foreground" : "text-foreground-muted"
+                        }
+                      >
+                        {label}
+                      </Text>
+                    </Pressable>
+                  );
+                })}
               </View>
             ) : null}
 
             <View className="flex-row flex-wrap items-center gap-2 pt-0.5">
               {task.claimedByThreadId ? (
                 <Chip
-                  label={gt("Open worker thread")}
+                  label={workerThreadTitles.get(task.claimedByThreadId) ?? gt("Open worker thread")}
                   icon="robot"
                   size="small"
                   selected
@@ -771,10 +889,22 @@ export function ProjectHubBoardTab(props: {
 
       case "posts-empty":
         return (
-          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+          <View className="items-start gap-2.5 rounded-2xl border border-border-subtle bg-card p-4">
             <Text textRole="footnote" className="text-foreground-muted">
-              <T>No posts here yet. Mention @coordinator below to wake the coordinator.</T>
+              {boardFilter.hasSearchQuery ? (
+                <T>No posts match your search.</T>
+              ) : (
+                <T>No posts here yet. Mention @coordinator below to wake the coordinator.</T>
+              )}
             </Text>
+            {boardFilter.hasSearchQuery ? (
+              <Chip
+                label={gt("Clear filters")}
+                icon="xmark"
+                size="small"
+                onPress={() => onBoardStateChange(clearBoardFilters)}
+              />
+            ) : null}
           </View>
         );
 
@@ -847,7 +977,7 @@ export function ProjectHubBoardTab(props: {
 
   return (
     <KeyboardAvoidingView automaticOffset behavior="padding" className="flex-1 bg-screen">
-      <View className="border-b border-border-subtle py-2">
+      <View className="gap-2 border-b border-border-subtle py-2">
         <ScrollView
           horizontal
           showsHorizontalScrollIndicator={false}
@@ -869,13 +999,24 @@ export function ProjectHubBoardTab(props: {
             />
           ))}
         </ScrollView>
+        <View className="flex-row items-center px-4">
+          <SearchField
+            inputRef={searchInputRef}
+            autoFocus={false}
+            accessibilityLabel={gt("Search board tasks and posts")}
+            clearAccessibilityLabel={gt("Clear board search")}
+            placeholder={gt("Search #seq, tasks, labels, workers, or posts…")}
+            value={searchQuery}
+            onChangeText={(value) => onBoardStateChange((prev) => setBoardSearchQuery(prev, value))}
+          />
+        </View>
       </View>
 
       <LegendList
         ref={listRef}
         className="flex-1"
         data={feedItems}
-        extraData={`${snapshot.revision}:${statusFilter}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
+        extraData={`${snapshot.revision}:${statusFilter}:${searchQuery}:${labelFilter ?? ""}:${boardFilter.matchedTaskCount}:${boardFilter.matchedPostCount}:${focusedTaskId ?? ""}:${highlightedPostId ?? ""}:${highlightNonce}:${pendingPostResolutionId ?? ""}:${pinnedResolvedPost?.id ?? ""}:${missingPostNotice ?? ""}:${busyTaskId ?? ""}:${loadingScopedPosts}:${scopedPostsError ?? ""}:${canOperateTasks}:${canUpdateTasks}`}
         keyExtractor={(item) => item.key}
         renderItem={renderFeedItem}
         renderScrollComponent={NativeScrollView}

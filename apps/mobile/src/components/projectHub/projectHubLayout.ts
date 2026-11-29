@@ -29,6 +29,8 @@ export interface ProjectHubDeepLinkParams {
 export interface ProjectHubBoardState {
   readonly selectedChannelId: string | null;
   readonly statusFilter: ProjectHubBoardStatusFilter;
+  readonly searchQuery: string;
+  readonly labelFilter: string | null;
   readonly focusedTaskId: string | null;
   readonly highlightedPostId: string | null;
   readonly highlightNonce: number;
@@ -253,6 +255,8 @@ export function createInitialProjectHubBoardState(
   return {
     selectedChannelId: nonEmptyParam(deepLink?.channelId),
     statusFilter: "all",
+    searchQuery: "",
+    labelFilter: null,
     focusedTaskId: nonEmptyParam(deepLink?.taskId),
     highlightedPostId: postId,
     highlightNonce: postId !== null ? 1 : 0,
@@ -278,12 +282,54 @@ export function applyDeepLinkToBoardState(
     ...prev,
     selectedChannelId:
       channelId !== null ? channelId : taskId === null ? null : prev.selectedChannelId,
+    statusFilter: "all",
+    searchQuery: "",
+    labelFilter: null,
     focusedTaskId: taskId,
     highlightedPostId: postId,
     highlightNonce: postId !== null ? prev.highlightNonce + 1 : prev.highlightNonce,
     pendingPostResolutionId: postId,
     pinnedPost: null,
     postLookupNotice: null,
+  };
+}
+
+export function setBoardSearchQuery(
+  prev: ProjectHubBoardState,
+  searchQuery: string,
+): ProjectHubBoardState {
+  if (prev.searchQuery === searchQuery) {
+    return prev;
+  }
+  return {
+    ...prev,
+    searchQuery,
+  };
+}
+
+export function toggleBoardLabelFilter(
+  prev: ProjectHubBoardState,
+  label: string,
+): ProjectHubBoardState {
+  const nextLabel =
+    prev.labelFilter !== null && prev.labelFilter.toLowerCase() === label.toLowerCase()
+      ? null
+      : label;
+  return {
+    ...prev,
+    labelFilter: nextLabel,
+  };
+}
+
+export function clearBoardFilters(prev: ProjectHubBoardState): ProjectHubBoardState {
+  if (prev.searchQuery === "" && prev.statusFilter === "all" && prev.labelFilter === null) {
+    return prev;
+  }
+  return {
+    ...prev,
+    searchQuery: "",
+    statusFilter: "all",
+    labelFilter: null,
   };
 }
 

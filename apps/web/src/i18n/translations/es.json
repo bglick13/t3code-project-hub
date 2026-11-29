@@ -13907,5 +13907,39 @@
   "a135af0f1efda8de": "Entre proyectos",
   "77173c8dde70b639": "Cambiar entorno de Project Hub ({environment})",
   "49da2792f2b53c7f": "Activado",
-  "9d4a7760af6b1cc1": "No activado"
+  "9d4a7760af6b1cc1": "No activado",
+  "dcbdb972099f678e": "Buscar #n.º, tareas, etiquetas, workers o publicaciones...",
+  "9adc68ad4af4caf6": "Buscar tareas y publicaciones del tablero",
+  "866e80d835d5f450": [
+    "Mostrando ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tareas, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " publicaciones"
+  ],
+  "3fe9728594a7340c": "Limpiar filtros",
+  "2b65ada8e4a977c9": "Etiquetas:",
+  "2533b25d8c3e1b48": "Ninguna tarea coincide con tu búsqueda.",
+  "32dd81e11594cb17": "Aún no hay tareas.",
+  "e90a2abceb41dd12": "Ninguna publicación coincide con tu búsqueda."
 }

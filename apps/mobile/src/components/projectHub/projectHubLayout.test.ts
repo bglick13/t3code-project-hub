@@ -1,4 +1,10 @@
-import { ProjectId, ThreadId, type ProjectBoardPost } from "@t3tools/contracts";
+import { filterProjectHubBoard } from "@t3tools/client-runtime/project-hub-board-search";
+import {
+  ProjectId,
+  ThreadId,
+  type ProjectBoardPost,
+  type ProjectBoardTask,
+} from "@t3tools/contracts";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
@@ -6,6 +12,7 @@ import {
   applyDeepLinkToBoardState,
   applyDeepLinkToViewState,
   buildProjectHubDeepLinkSignature,
+  clearBoardFilters,
   clearBoardHighlight,
   clearBoardTaskFocus,
   completeBoardPostResolution,
@@ -21,8 +28,11 @@ import {
   selectCompactPane,
   selectHubTab,
   selectHubThread,
+  setBoardSearchQuery,
+  toggleBoardLabelFilter,
   toggleBoardTaskFocus,
 } from "./projectHubLayout";
+import { resolveScopedBoardPosts } from "./projectHubRequestState";
 
 function makeBoardPost(
   overrides: Partial<ProjectBoardPost> & { readonly id: string; readonly channelId: string },
@@ -816,5 +826,149 @@ describe("ProjectHubViewState and deep-link transitions", () => {
     expect(buildProjectHubDeepLinkSignature(bareNav)).not.toBe(syncedSig);
     expect(applyDeepLinkToViewState(viewState, bareNav)).toBe(viewState);
     expect(applyDeepLinkToBoardState(boardState, bareNav)).toBe(boardState);
+  });
+
+  it("manages board search query, label filter toggles, clear filters, and deep-link filter resets", () => {
+    const workerThreadId = ThreadId.make("worker-mobile-1");
+    const tasks: ReadonlyArray<ProjectBoardTask> = [
+      {
+        id: "task-23",
+        projectId: ProjectId.make("project-1"),
+        channelId: "chan-general",
+        seq: 23,
+        title: "Mobile Board Search",
+        description: "Filter tasks and channel posts instantaneously.",
+        status: "claimed",
+        priority: 80,
+        labels: ["area=mobile", "ux-polish"],
+        dependsOn: [],
+        claimedByThreadId: workerThreadId,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        createdByThreadId: null,
+        createdAt: "2026-01-15T10:00:00.000Z",
+        updatedAt: "2026-01-15T10:00:00.000Z",
+        completedAt: null,
+      },
+      {
+        id: "task-24",
+        projectId: ProjectId.make("project-1"),
+        channelId: "chan-general",
+        seq: 24,
+        title: "Sync iOS Notifications",
+        description: "Keep foreground suppression accurate.",
+        status: "ready",
+        priority: 40,
+        labels: ["area=ios"],
+        dependsOn: [],
+        claimedByThreadId: null,
+        leaseExpiresAt: null,
+        resultSummary: null,
+        resultArtifactIds: [],
+        linkedPrUrl: null,
+        linkedBranch: null,
+        createdByThreadId: null,
+        createdAt: "2026-01-15T10:00:00.000Z",
+        updatedAt: "2026-01-15T10:00:00.000Z",
+        completedAt: null,
+      },
+    ];
+    const posts: ReadonlyArray<ProjectBoardPost> = [
+      makeBoardPost({
+        id: "post-23",
+        channelId: "chan-general",
+        taskId: "task-23",
+        authorLabel: "Mobile Worker",
+        kind: "handoff",
+        body: "Implemented SearchField and chip filters.",
+      }),
+      makeBoardPost({
+        id: "post-24",
+        channelId: "chan-general",
+        taskId: "task-24",
+        authorLabel: "Coordinator",
+        kind: "note",
+        body: "Check APNs entitlement before release.",
+      }),
+    ];
+
+    let state = createInitialProjectHubBoardState();
+    expect(state.searchQuery).toBe("");
+    expect(state.labelFilter).toBeNull();
+    expect(clearBoardFilters(state)).toBe(state);
+
+    // Search + label filter narrow tasks and posts live over scoped board posts.
+    state = setBoardSearchQuery(state, "mobile searchfield");
+    state = toggleBoardLabelFilter(state, "area=mobile");
+    expect(state.searchQuery).toBe("mobile searchfield");
+    expect(state.labelFilter).toBe("area=mobile");
+
+    const scopedPosts = resolveScopedBoardPosts({
+      snapshotPosts: posts,
+      scopedPosts: null,
+      pinnedPost: null,
+      channelId: state.selectedChannelId,
+      taskId: state.focusedTaskId,
+    });
+    const workerTitles = new Map<string, string>([[workerThreadId, "Mobile Board Worker"]]);
+
+    const filteredByPostBody = filterProjectHubBoard({
+      tasks,
+      posts: scopedPosts,
+      query: state.searchQuery,
+      statusFilter: state.statusFilter,
+      labelFilter: state.labelFilter,
+      workerThreadTitles: workerTitles,
+    });
+    expect(filteredByPostBody.hasActiveFilters).toBe(true);
+    expect(filteredByPostBody.posts.map((post) => post.id)).toEqual(["post-23"]);
+    expect(filteredByPostBody.tasks).toEqual([]);
+
+    // Matching by worker title + label keeps task #23 and updates status counts.
+    state = setBoardSearchQuery(state, "board worker");
+    const filteredByWorker = filterProjectHubBoard({
+      tasks,
+      posts: scopedPosts,
+      query: state.searchQuery,
+      statusFilter: state.statusFilter,
+      labelFilter: state.labelFilter,
+      workerThreadTitles: workerTitles,
+    });
+    expect(filteredByWorker.tasks.map((task) => task.id)).toEqual(["task-23"]);
+    expect(filteredByWorker.statusCounts.claimed).toBe(1);
+    expect(filteredByWorker.statusCounts.ready).toBe(0);
+
+    // Toggling the active label (even with different case) deselects it.
+    state = toggleBoardLabelFilter(state, "AREA=MOBILE");
+    expect(state.labelFilter).toBeNull();
+
+    // Clear filters resets search, status, and label while preserving draft postBody.
+    state = {
+      ...state,
+      statusFilter: "claimed",
+      labelFilter: "ux-polish",
+      searchQuery: "#23",
+      postBody: "Keep unsent draft",
+    };
+    const cleared = clearBoardFilters(state);
+    expect(cleared).toMatchObject({
+      searchQuery: "",
+      statusFilter: "all",
+      labelFilter: null,
+      postBody: "Keep unsent draft",
+    });
+
+    // Deep-linking to a task or post clears stale search/status/label filters so targets stay visible.
+    const deepLinked = applyDeepLinkToBoardState(state, { postId: "post-24" });
+    expect(deepLinked).toMatchObject({
+      searchQuery: "",
+      statusFilter: "all",
+      labelFilter: null,
+      highlightedPostId: "post-24",
+      postBody: "Keep unsent draft",
+    });
   });
 });

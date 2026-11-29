@@ -6049,5 +6049,43 @@
   "4666a1d537bd35c6": "Urgent project alert",
   "70dee5a35e97391e": "Local alerts",
   "707b26a0f0788a08": "Project Hub Urgent Alerts",
-  "bc23d103291f5a74": "Show local notifications for urgent Project Hub outbox alerts while connected."
+  "bc23d103291f5a74": "Show local notifications for urgent Project Hub outbox alerts while connected.",
+  "fb4e2a3ef3e189e9": "Clear filters",
+  "8c778e61a9bf4ede": "Filter by label {label}",
+  "9adc68ad4af4caf6": "Search board tasks and posts",
+  "f59574e76af59c2f": "Clear board search",
+  "03a2331e701726ee": "Search #seq, tasks, labels, workers, or posts…",
+  "866e80d835d5f450": [
+    "Showing ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tasks,",
+    " ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " of",
+    " ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " posts"
+  ],
+  "2533b25d8c3e1b48": "No tasks match your search.",
+  "88c4214c745418be": "No tasks in this channel yet.",
+  "e90a2abceb41dd12": "No posts match your search."
 }

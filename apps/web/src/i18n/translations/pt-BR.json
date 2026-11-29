@@ -13912,5 +13912,39 @@
   "a135af0f1efda8de": "Entre projetos",
   "77173c8dde70b639": "Alternar ambiente do Project Hub ({environment})",
   "49da2792f2b53c7f": "Ativado",
-  "9d4a7760af6b1cc1": "Não ativado"
+  "9d4a7760af6b1cc1": "Não ativado",
+  "dcbdb972099f678e": "Pesquisar #seq, tarefas, rótulos, workers ou publicações...",
+  "9adc68ad4af4caf6": "Pesquisar tarefas e publicações do quadro",
+  "866e80d835d5f450": [
+    "Mostrando ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " tarefas, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " de ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " publicações"
+  ],
+  "3fe9728594a7340c": "Limpar filtros",
+  "2b65ada8e4a977c9": "Rótulos:",
+  "2533b25d8c3e1b48": "Nenhuma tarefa corresponde à sua pesquisa.",
+  "32dd81e11594cb17": "Nenhuma tarefa ainda.",
+  "e90a2abceb41dd12": "Nenhuma publicação corresponde à sua pesquisa."
 }

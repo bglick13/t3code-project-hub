@@ -1,3 +1,5 @@
+import { scopeProjectRef } from "@t3tools/client-runtime/environment";
+import { filterProjectHubBoard } from "@t3tools/client-runtime/project-hub-board-search";
 import type {
   EnvironmentId,
   ProjectBoardPostKind,
@@ -15,12 +17,16 @@ import {
   HashIcon,
   MessageSquareIcon,
   PlusIcon,
+  SearchIcon,
   SendIcon,
+  TagIcon,
   UnlockIcon,
   XCircleIcon,
+  XIcon,
 } from "lucide-react";
-import { useState } from "react";
+import { useEffect, useRef, useState } from "react";
 
+import { useThreadShellsForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
@@ -28,6 +34,8 @@ import ChatMarkdown from "../ChatMarkdown";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
+import { InputGroup, InputGroupAddon, InputGroupInput } from "../ui/input-group";
+import { Kbd } from "../ui/kbd";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
 import { Textarea } from "../ui/textarea";
@@ -70,6 +78,21 @@ const BOARD_MARKDOWN_BASE_CLASS = "project-hub-board-markdown max-w-full text-xs
 const BOARD_MARKDOWN_FOREGROUND_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-foreground`;
 const BOARD_MARKDOWN_MUTED_CLASS = `${BOARD_MARKDOWN_BASE_CLASS} text-muted-foreground`;
 
+function isEditableElement(target: EventTarget | null): boolean {
+  if (!(target instanceof HTMLElement)) {
+    return false;
+  }
+  if (
+    target instanceof HTMLInputElement ||
+    target instanceof HTMLTextAreaElement ||
+    target instanceof HTMLSelectElement ||
+    target.isContentEditable
+  ) {
+    return true;
+  }
+  return target.closest('[contenteditable="true"], [contenteditable=""]') !== null;
+}
+
 export function ProjectHubBoardTab({
   environmentId,
   projectId,
@@ -86,6 +109,8 @@ export function ProjectHubBoardTab({
 
   const [selectedChannelId, setSelectedChannelId] = useState<string | null>(null);
   const [statusFilter, setStatusFilter] = useState<TaskStatusFilter>("all");
+  const [searchQuery, setSearchQuery] = useState("");
+  const [labelFilter, setLabelFilter] = useState<string | null>(null);
   const [focusedTaskId, setFocusedTaskId] = useState<string | null>(null);
 
   const [showChannelForm, setShowChannelForm] = useState(false);
@@ -105,12 +130,46 @@ export function ProjectHubBoardTab({
   const [postBody, setPostBody] = useState("");
   const [posting, setPosting] = useState(false);
 
+  const searchInputRef = useRef<HTMLInputElement>(null);
+
+  const projectThreads = useThreadShellsForProjectRefs([scopeProjectRef(environmentId, projectId)]);
+
   const createChannel = useAtomCommand(serverEnvironment.projectHubBoardCreateChannel);
   const createTask = useAtomCommand(serverEnvironment.projectHubBoardCreateTask);
   const completeTask = useAtomCommand(serverEnvironment.projectHubBoardCompleteTask);
   const failTask = useAtomCommand(serverEnvironment.projectHubBoardFailTask);
   const releaseLease = useAtomCommand(serverEnvironment.projectHubBoardReleaseLease);
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to global window keydown events for the '/' Board search focus shortcut.
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (
+        event.key !== "/" ||
+        event.metaKey ||
+        event.ctrlKey ||
+        event.altKey ||
+        event.defaultPrevented
+      ) {
+        return;
+      }
+      if (isEditableElement(event.target) || isEditableElement(document.activeElement)) {
+        return;
+      }
+      const input = searchInputRef.current;
+      if (!input) {
+        return;
+      }
+      event.preventDefault();
+      input.focus();
+      input.select();
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => {
+      window.removeEventListener("keydown", handleKeyDown);
+    };
+  }, []);
 
   const activeChannel =
     selectedChannelId === null
@@ -127,20 +186,21 @@ export function ProjectHubBoardTab({
     taskById.set(task.id, task);
   }
   const channelById = new Map(snapshot.channels.map((ch) => [ch.id, ch]));
+  const workerThreadTitles = new Map<string, string>();
+  for (const thread of projectThreads) {
+    if (thread.title.trim().length > 0) {
+      workerThreadTitles.set(thread.id, thread.title);
+    }
+  }
 
   const channelTasks =
     activeChannel === null
       ? snapshot.tasks
       : snapshot.tasks.filter((task) => task.channelId === activeChannel.id);
 
-  const filteredTasks =
-    statusFilter === "all"
-      ? channelTasks
-      : channelTasks.filter((task) => task.status === statusFilter);
-
   const focusedTask = focusedTaskId ? (taskById.get(focusedTaskId) ?? null) : null;
 
-  const filteredPosts = snapshot.recentPosts.filter((post) => {
+  const scopedPosts = snapshot.recentPosts.filter((post) => {
     if (focusedTask !== null) {
       return post.taskId === focusedTask.id;
     }
@@ -149,6 +209,38 @@ export function ProjectHubBoardTab({
     }
     return true;
   });
+
+  const boardFilter = filterProjectHubBoard({
+    tasks: channelTasks,
+    allTasks: snapshot.tasks,
+    posts: scopedPosts,
+    query: searchQuery,
+    statusFilter,
+    labelFilter,
+    workerThreadTitles,
+  });
+
+  const filteredTasks = boardFilter.tasks;
+  const filteredPosts = boardFilter.posts;
+  const labelOptions =
+    boardFilter.normalizedLabelFilter !== null &&
+    !boardFilter.availableLabels.some(
+      (label) => label.toLowerCase() === boardFilter.normalizedLabelFilter!.toLowerCase(),
+    )
+      ? [boardFilter.normalizedLabelFilter, ...boardFilter.availableLabels]
+      : boardFilter.availableLabels;
+
+  const handleClearFilters = () => {
+    setSearchQuery("");
+    setStatusFilter("all");
+    setLabelFilter(null);
+  };
+
+  const handleToggleLabel = (label: string) => {
+    setLabelFilter((prev) =>
+      prev !== null && prev.toLowerCase() === label.toLowerCase() ? null : label,
+    );
+  };
 
   const handleCreateChannel = async () => {
     const trimmed = channelName.trim().replace(/^#/, "");
@@ -365,6 +457,93 @@ export function ProjectHubBoardTab({
         </Button>
       </div>
 
+      <div className="flex flex-col gap-2 border-b border-border bg-card/30 px-6 py-2">
+        <div className="flex flex-wrap items-center gap-2">
+          <div className="min-w-52 flex-1 sm:max-w-md">
+            <InputGroup>
+              <InputGroupAddon>
+                <SearchIcon aria-hidden />
+              </InputGroupAddon>
+              <InputGroupInput
+                ref={searchInputRef}
+                size="compact"
+                type="search"
+                value={searchQuery}
+                onChange={(event) => setSearchQuery(event.target.value)}
+                onKeyDown={(event) => {
+                  if (event.key !== "Escape") return;
+                  event.preventDefault();
+                  event.stopPropagation();
+                  setSearchQuery("");
+                  event.currentTarget.blur();
+                }}
+                placeholder={gt("Search #seq, tasks, labels, workers, or posts...")}
+                aria-label={gt("Search board tasks and posts")}
+              />
+              <InputGroupAddon align="inline-end">
+                {searchQuery.length > 0 ? (
+                  <Button
+                    size="icon-micro"
+                    variant="ghost"
+                    aria-label={gt("Clear search")}
+                    onClick={() => {
+                      setSearchQuery("");
+                      searchInputRef.current?.focus();
+                    }}
+                  >
+                    <XIcon />
+                  </Button>
+                ) : (
+                  <Kbd>/</Kbd>
+                )}
+              </InputGroupAddon>
+            </InputGroup>
+          </div>
+
+          {boardFilter.hasActiveFilters ? (
+            <div className="flex flex-wrap items-center gap-2">
+              <span className="text-xs text-muted-foreground">
+                <T>
+                  Showing <Var>{boardFilter.matchedTaskCount}</Var> of{" "}
+                  <Var>{boardFilter.totalTaskCount}</Var> tasks,{" "}
+                  <Var>{boardFilter.matchedPostCount}</Var> of{" "}
+                  <Var>{boardFilter.totalPostCount}</Var> posts
+                </T>
+              </span>
+              <Button size="xs" variant="ghost" onClick={handleClearFilters}>
+                <XIcon />
+                <T>Clear filters</T>
+              </Button>
+            </div>
+          ) : null}
+        </div>
+
+        {labelOptions.length > 0 ? (
+          <div className="flex flex-wrap items-center gap-1">
+            <span className="inline-flex items-center gap-1 pr-1 text-xs text-muted-foreground">
+              <TagIcon className="size-3" aria-hidden />
+              <T>Labels:</T>
+            </span>
+            {labelOptions.map((label) => {
+              const isSelected =
+                boardFilter.normalizedLabelFilter !== null &&
+                boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
+              return (
+                <Button
+                  key={label}
+                  size="micro"
+                  variant={isSelected ? "secondary" : "ghost"}
+                  aria-pressed={isSelected}
+                  onClick={() => handleToggleLabel(label)}
+                >
+                  {label}
+                </Button>
+              );
+            })}
+          </div>
+        ) : null}
+      </div>
+
       {showTaskForm ? (
         <div className="border-b border-border bg-card/60 px-6 py-4">
           <div className="mx-auto flex max-w-4xl flex-col gap-3">
@@ -463,10 +642,7 @@ export function ProjectHubBoardTab({
         <div className="flex min-h-0 min-w-0 flex-col lg:col-span-7">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-4 py-2">
             {TASK_STATUS_FILTERS.map((filter) => {
-              const count =
-                filter.value === "all"
-                  ? channelTasks.length
-                  : channelTasks.filter((t) => t.status === filter.value).length;
+              const count = boardFilter.statusCounts[filter.value];
               return (
                 <Button
                   key={filter.value}
@@ -483,9 +659,22 @@ export function ProjectHubBoardTab({
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex min-w-0 flex-col gap-2.5 p-4">
               {filteredTasks.length === 0 ? (
-                <p className="py-8 text-center text-xs text-muted-foreground">
-                  <T>No tasks match this filter.</T>
-                </p>
+                <div className="flex flex-col items-center gap-2 py-8 text-center">
+                  <p className="text-xs text-muted-foreground">
+                    {boardFilter.hasSearchQuery ? (
+                      <T>No tasks match your search.</T>
+                    ) : boardFilter.hasActiveFilters ? (
+                      <T>No tasks match this filter.</T>
+                    ) : (
+                      <T>No tasks yet.</T>
+                    )}
+                  </p>
+                  {boardFilter.hasActiveFilters ? (
+                    <Button size="xs" variant="outline" onClick={handleClearFilters}>
+                      <T>Clear filters</T>
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
                 filteredTasks.map((task) => {
                   const isFocused = focusedTaskId === task.id;
@@ -567,11 +756,27 @@ export function ProjectHubBoardTab({
                       ) : null}
 
                       <div className="flex flex-wrap items-center gap-1.5">
-                        {task.labels.map((label) => (
-                          <Badge key={label} variant="outline" size="sm">
-                            {label}
-                          </Badge>
-                        ))}
+                        {task.labels.map((label) => {
+                          const isSelectedLabel =
+                            boardFilter.normalizedLabelFilter !== null &&
+                            boardFilter.normalizedLabelFilter.toLowerCase() === label.toLowerCase();
+                          return (
+                            <Badge
+                              key={label}
+                              variant={isSelectedLabel ? "secondary" : "outline"}
+                              size="sm"
+                              render={
+                                <button
+                                  type="button"
+                                  aria-pressed={isSelectedLabel}
+                                  onClick={() => handleToggleLabel(label)}
+                                />
+                              }
+                            >
+                              {label}
+                            </Badge>
+                          );
+                        })}
                         {task.dependsOn.map((depId) => {
                           const dep = taskById.get(depId);
                           const depLabel = dep ? `#${dep.seq}` : depId.slice(0, 8);
@@ -606,7 +811,7 @@ export function ProjectHubBoardTab({
                             }
                           >
                             <ExternalLinkIcon />
-                            <T>Worker Thread</T>
+                            {workerThreadTitles.get(task.claimedByThreadId) ?? <T>Worker Thread</T>}
                           </Button>
                         ) : null}
                       </div>
@@ -691,9 +896,20 @@ export function ProjectHubBoardTab({
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex min-w-0 flex-col gap-2.5 p-4">
               {filteredPosts.length === 0 ? (
-                <p className="py-8 text-center text-xs text-muted-foreground">
-                  <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
-                </p>
+                <div className="flex flex-col items-center gap-2 py-8 text-center">
+                  <p className="text-xs text-muted-foreground">
+                    {boardFilter.hasSearchQuery ? (
+                      <T>No posts match your search.</T>
+                    ) : (
+                      <T>No posts yet. Mention @coordinator to wake the project coordinator.</T>
+                    )}
+                  </p>
+                  {boardFilter.hasSearchQuery ? (
+                    <Button size="xs" variant="outline" onClick={handleClearFilters}>
+                      <T>Clear filters</T>
+                    </Button>
+                  ) : null}
+                </div>
               ) : (
                 filteredPosts.map((post) => {
                   const postChannel = channelById.get(post.channelId);

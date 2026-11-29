@@ -6049,5 +6049,39 @@
   "4666a1d537bd35c6": "Dringende Projektbenachrichtigung",
   "70dee5a35e97391e": "Lokale Hinweise",
   "707b26a0f0788a08": "Dringende Project-Hub-Benachrichtigungen",
-  "bc23d103291f5a74": "Lokale Benachrichtigungen für dringende Project-Hub-Postausgangsmeldungen anzeigen, solange eine Verbindung besteht."
+  "bc23d103291f5a74": "Lokale Benachrichtigungen für dringende Project-Hub-Postausgangsmeldungen anzeigen, solange eine Verbindung besteht.",
+  "fb4e2a3ef3e189e9": "Filter zurücksetzen",
+  "8c778e61a9bf4ede": "Nach Label {label} filtern",
+  "9adc68ad4af4caf6": "Board-Aufgaben und -Beiträge durchsuchen",
+  "f59574e76af59c2f": "Board-Suche leeren",
+  "03a2331e701726ee": "Nach #Nr., Aufgaben, Labels, Workern oder Beiträgen suchen…",
+  "866e80d835d5f450": [
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
+    " Aufgaben, ",
+    {
+      "i": 3,
+      "k": "_gt_value_3",
+      "v": "v"
+    },
+    " von ",
+    {
+      "i": 4,
+      "k": "_gt_value_4",
+      "v": "v"
+    },
+    " Beiträgen angezeigt"
+  ],
+  "2533b25d8c3e1b48": "Keine Aufgaben entsprechen Ihrer Suche.",
+  "88c4214c745418be": "Noch keine Aufgaben in diesem Kanal.",
+  "e90a2abceb41dd12": "Keine Beiträge entsprechen Ihrer Suche."
 }
