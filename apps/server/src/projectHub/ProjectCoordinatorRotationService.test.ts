@@ -62,6 +62,8 @@ interface MockRotationHarness {
     readonly modelSelection?: ModelSelection | null;
   }>;
   failedRuns?: Array<ProjectCoordinatorRotationService.CoordinatorFailedRun>;
+  /** How many newer runs a failed run has; a scan of the newest N runs misses it at N or more. */
+  newerRunCounts?: Map<string, number>;
   /** Undefined resolves the built-in default; null means no fallback is enabled. */
   fallbackModelSelection?: ModelSelection | null;
   readonly wakes: Array<{
@@ -126,7 +128,14 @@ const makeTestEnv = (suffix: string, harness: MockRotationHarness) =>
                     : null,
               };
             }),
-          listRecentFailedRuns: () => Effect.sync(() => harness.failedRuns ?? []),
+          listFailedRuns: (input) =>
+            Effect.sync(() =>
+              (harness.failedRuns ?? []).filter((run) =>
+                input.runIds !== undefined
+                  ? input.runIds.includes(run.runId)
+                  : (harness.newerRunCounts?.get(run.runId) ?? 0) < (input.latestRunLimit ?? 8),
+              ),
+            ),
           resolveFallbackModelSelection: () =>
             Effect.sync(() =>
               harness.fallbackModelSelection === undefined
@@ -2653,12 +2662,19 @@ const enableHubWithCoordinator = (input: {
     });
   });
 
-const answerFailureAlert = (projectId: ProjectId, runId: string, optionId: string) =>
+const failureAlertId = (projectId: ProjectId, runId: string) =>
   Effect.gen(function* () {
     const outbox = yield* ProjectOutboxService.ProjectOutboxService;
     const alert = (yield* outbox.list(projectId)).find((message) => message.sourceRunId === runId);
     expect(alert).toBeDefined();
-    return yield* outbox.answer({ projectId, messageId: alert!.id, optionId });
+    return alert!.id;
+  });
+
+const answerFailureAlert = (projectId: ProjectId, runId: string, optionId: string) =>
+  Effect.gen(function* () {
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const messageId = yield* failureAlertId(projectId, runId);
+    return yield* hub.answerOutbox({ projectId, messageId, optionId });
   });
 
 it.effect(
@@ -2955,6 +2971,247 @@ it.effect("runtime start alerts a Coordinator failure from while the server was 
 );
 
 it.effect(
+  "a failure-alert answer waits for the project lock, so no drain or rotation sees half of it",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+      const harness = makeModelHarness({ failedRuns: [failedRun("run-quota", codexAstra, 5)] });
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-answer-lock");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-answer-lock"),
+          model: codexAstra,
+        });
+        yield* rotation.alertCoordinatorFailures(projectId);
+        const messageId = yield* failureAlertId(projectId, "run-quota");
+
+        const answering = yield* rotation.withProjectLock(
+          projectId,
+          Effect.gen(function* () {
+            const fiber = yield* Effect.forkChild(
+              hub.answerOutbox({ projectId, messageId, optionId: "switch_fallback" }),
+            );
+            for (let step = 0; step < 20; step++) {
+              yield* Effect.yieldNow;
+              expect(yield* inbox.countPending(projectId)).toBe(0);
+            }
+            return fiber;
+          }),
+        );
+        yield* Fiber.join(answering);
+        expect(yield* inbox.countPending(projectId)).toBe(1);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("answer-lock", harness)));
+    }),
+);
+
+it.effect(
+  "a Wait after a deferred Switch stands when the turn settles, so the fallback never boots",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+      const harness = makeModelHarness({
+        stats: { turnsSinceBoundary: 3, hasActiveRun: true, sessionStartedAt: null },
+        failedRuns: [failedRun("run-quota", codexAstra, 5)],
+      });
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const inbox = yield* ProjectInboxService.ProjectInboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-wait-settle");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-wait-settle"),
+          model: codexAstra,
+        });
+        yield* rotation.alertCoordinatorFailures(projectId);
+        yield* answerFailureAlert(projectId, "run-quota", "switch_fallback");
+        yield* runtime.drainProjectNow(projectId);
+        expect(
+          (yield* configService.getCoordinatorSessionState(projectId)).fallbackRequest?.runId,
+        ).toBe("run-quota");
+
+        // Wait commits while the turn runs; the settle's rotation check runs before any drain.
+        yield* answerFailureAlert(projectId, "run-quota", "wait");
+        harness.stats = { ...harness.stats, hasActiveRun: false };
+        yield* rotation.maybeRotateProject(projectId);
+        expect(harness.resets).toHaveLength(0);
+        expect(
+          (yield* configService.getCoordinatorSessionState(projectId)).fallbackRequest,
+        ).toBeNull();
+        expect(yield* inbox.countPending(projectId)).toBe(0);
+        expect(harness.wakes).toHaveLength(0);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("wait-settle", harness)));
+    }),
+);
+
+it.effect("a Switch held behind a queued turn says so instead of waiting silently", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+    const harness = makeModelHarness({
+      stats: {
+        turnsSinceBoundary: 3,
+        hasActiveRun: true,
+        onlyQueuedRunsActive: true,
+        sessionStartedAt: null,
+      },
+      failedRuns: [failedRun("run-quota", codexAstra, 5)],
+    });
+    yield* Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+      const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+      const projectId = ProjectId.make("proj-switch-queued");
+      yield* enableHubWithCoordinator({
+        projectId,
+        coordinatorThreadId: ThreadId.make("thread-coord-switch-queued"),
+        model: codexAstra,
+      });
+      yield* rotation.alertCoordinatorFailures(projectId);
+      yield* answerFailureAlert(projectId, "run-quota", "switch_fallback");
+      yield* runtime.drainProjectNow(projectId);
+      yield* rotation.maybeRotateProject(projectId);
+
+      expect(harness.resets).toHaveLength(0);
+      expect(harness.wakes).toHaveLength(0);
+      const notices = (yield* outbox.list(projectId)).filter((message) =>
+        message.title.startsWith("Coordinator switch pending"),
+      );
+      expect(notices).toHaveLength(1);
+      expect(notices[0]?.body).toContain("clear the Coordinator's queue");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("switch-queued", harness)));
+  }),
+);
+
+it.effect(
+  "the first explicit model save on a Coordinator that inherited its model rotates onto it",
+  () =>
+    Effect.gen(function* () {
+      const harness = makeModelHarness();
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-model-inherited");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-model-inherited"),
+          model: null,
+        });
+
+        yield* hub.updateConfig({ projectId, coordinatorModelSelection: codexNova });
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([codexNova]);
+        expect(harness.resets[0]?.handoffPrompt).toContain("trigger: model_change");
+
+        yield* hub.updateConfig({ projectId, coordinatorModelSelection: codexNova });
+        yield* rotation.maybeRotateProject(projectId);
+        expect(harness.resets).toHaveLength(1);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("model-inherited", harness)));
+    }),
+);
+
+it.effect(
+  "a failed run past the recent-run scan still alerts when named, and its Switch still applies",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+      const harness = makeModelHarness({
+        failedRuns: [failedRun("run-buried", codexAstra, 30)],
+        newerRunCounts: new Map([["run-buried", 8]]),
+      });
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+        const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-failure-buried");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-failure-buried"),
+          model: codexAstra,
+        });
+
+        yield* rotation.alertCoordinatorFailures(projectId);
+        expect(yield* outbox.list(projectId)).toHaveLength(0);
+        yield* rotation.alertCoordinatorFailures(projectId, {
+          failedRunId: RunId.make("run-buried"),
+        });
+        expect((yield* outbox.list(projectId)).map((alert) => alert.sourceRunId)).toEqual([
+          "run-buried",
+        ]);
+
+        // Eight later successful runs push it out of every scan; the answer names it directly.
+        harness.newerRunCounts!.set("run-buried", 80);
+        yield* answerFailureAlert(projectId, "run-buried", "switch_fallback");
+        yield* runtime.drainProjectNow(projectId);
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([
+          DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+        ]);
+        expect(harness.wakes).toHaveLength(0);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("failure-buried", harness)));
+    }),
+);
+
+it.effect("a Switch for a run the Coordinator no longer owns says why instead of vanishing", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+    const harness = makeModelHarness({ failedRuns: [failedRun("run-old-thread", codexAstra, 5)] });
+    yield* Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+      const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+      const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+      const projectId = ProjectId.make("proj-switch-foreign");
+      yield* enableHubWithCoordinator({
+        projectId,
+        coordinatorThreadId: ThreadId.make("thread-coord-switch-foreign"),
+        model: codexAstra,
+      });
+      yield* rotation.alertCoordinatorFailures(projectId);
+      // The port only returns the assigned Coordinator's runs.
+      harness.failedRuns = [];
+
+      yield* answerFailureAlert(projectId, "run-old-thread", "switch_fallback");
+      yield* runtime.drainProjectNow(projectId);
+      expect(harness.resets).toHaveLength(0);
+      expect(
+        (yield* configService.getCoordinatorSessionState(projectId)).fallbackRequest,
+      ).toBeNull();
+      const notice = (yield* outbox.list(projectId)).find((message) =>
+        message.title.startsWith("Coordinator couldn't switch"),
+      );
+      expect(notice?.body).toContain("earlier Coordinator thread");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("switch-foreign", harness)));
+  }),
+);
+
+it.effect(
   "the default port reads each failed run's own root error, boots resets on the given model, and skips a disabled fallback",
   () =>
     Effect.gen(function* () {
@@ -3035,10 +3292,21 @@ it.effect(
 
       yield* Effect.gen(function* () {
         const port = yield* ProjectCoordinatorRotationService.CoordinatorSessionRotationPort;
-        const failed = yield* port.listRecentFailedRuns({ coordinatorThreadId: threadId });
+        const failed = yield* port.listFailedRuns({ coordinatorThreadId: threadId });
         expect(failed.map((run) => [run.runId, run.failure?.class, run.completedAt])).toEqual([
           ["run-failed", "usage_limit", "2026-11-29T10:00:00.000Z"],
         ]);
+        const named = yield* port.listFailedRuns({
+          coordinatorThreadId: threadId,
+          runIds: [RunId.make("run-failed")],
+          completedSinceMs: DateTime.toEpochMillis(occurredAt),
+        });
+        expect(named.map((run) => run.runId)).toEqual(["run-failed"]);
+        const tooOld = yield* port.listFailedRuns({
+          coordinatorThreadId: threadId,
+          completedSinceMs: DateTime.toEpochMillis(occurredAt) + 1,
+        });
+        expect(tooOld).toEqual([]);
 
         const reset = yield* port.resetSession({
           projectId,

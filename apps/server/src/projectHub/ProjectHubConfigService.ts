@@ -988,13 +988,15 @@ const make = Effect.gen(function* () {
               existingRotationState.pendingAttempt.coordinatorThreadId !== coordinatorThreadId)
               ? null
               : existingRotationState.pendingAttempt;
-          // A session that predates recording booted on the model it is replacing.
+          // A session that predates recording booted on the model it is replacing, or on an unknown
+          // one (null) when it inherited the thread's model; either way the new model rotates in.
           const seedsLegacySession =
             !coordinatorChanged &&
+            existing?.coordinatorThreadId != null &&
             existingRotationState.session === null &&
-            existing?.coordinatorModelSelection != null &&
             coordinatorModelSelection !== null &&
-            !modelSelectionsEqual(existing.coordinatorModelSelection, coordinatorModelSelection);
+            (existing.coordinatorModelSelection === null ||
+              !modelSelectionsEqual(existing.coordinatorModelSelection, coordinatorModelSelection));
           const rotationConfigJson = encodeStoredRotationState({
             config: rotationConfig,
             pendingAttempt: nextPendingAttempt,

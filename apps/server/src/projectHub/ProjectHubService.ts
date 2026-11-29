@@ -2809,7 +2809,10 @@ const make = Effect.gen(function* () {
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
     dismissOutbox: outbox.dismiss,
-    answerOutbox: outbox.answer,
+    // Under the project lock, so a drain or rotation sees an answer entirely before or after it.
+    answerOutbox: Effect.fn("ProjectHubService.answerOutbox")(function* (input) {
+      return yield* rotation.withProjectLock(input.projectId, outbox.answer(input));
+    }),
     triggerDream: Effect.fn("ProjectHubService.triggerDream")(function* (input) {
       return yield* dreams.triggerDream({
         projectId: input.projectId,
