@@ -4,7 +4,13 @@ name: Hub Relay Deploy
 # accounts (#52). Upstream's deploy-relay.yml stays untouched and disabled on
 # the fork. Manual dispatch from trunk only. plan is the default and changes
 # nothing but Alchemy's own state store. Every credential lives in the
-# relay-prod environment.
+# relay-prod environment, whose deployment-branch policy (trunk only, no tags)
+# is what keeps them from other refs; the first step refuses to run without it.
+#
+# Cloudflare prerequisites the token cannot create: the account has a working
+# workers.dev subdomain (Alchemy's state Worker needs it), and the relay zone is
+# already an active full-setup zone in the account. The token only has Zone
+# Read, so a paused zone or one with vanity nameservers fails the first deploy.
 
 on:
   workflow_dispatch:
@@ -23,6 +29,10 @@ on:
 
 permissions: {}
 
+env:
+  # The only place the trunk branch is named.
+  TRUNK: feat/project-hub
+
 concurrency:
   group: hub-relay-prod
   cancel-in-progress: false
@@ -30,14 +40,15 @@ concurrency:
 jobs:
   relay:
     name: ${{ inputs.mode == 'deploy' && 'Deploy' || 'Plan' }} relay (prod)
-    # A run from another branch would hand that branch's code the prod credentials.
-    if: github.ref == 'refs/heads/feat/project-hub'
     runs-on: ubuntu-24.04
     # A first deploy waits for PlanetScale to provision the database.
     timeout-minutes: 30
     permissions:
       contents: read
+      # Reads relay-prod's deployment-branch policy.
+      actions: read
     environment:
+      # Keep in sync with RELAY_ENVIRONMENT below.
       name: relay-prod
     env:
       CLOUDFLARE_ACCOUNT_ID: ${{ vars.CLOUDFLARE_ACCOUNT_ID }}
@@ -45,18 +56,42 @@ jobs:
       AXIOM_ORG_ID: ${{ vars.AXIOM_ORG_ID }}
       RELAY_API_ZONE_NAME: ${{ vars.RELAY_API_ZONE_NAME }}
       RELAY_TUNNEL_ZONE_NAME: ${{ vars.RELAY_TUNNEL_ZONE_NAME }}
-      CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+      # The repo-level CLERK_PUBLISHABLE_KEY is T3's key for public builds; the
+      # relay must advertise the key of the Clerk instance its secret key is from.
+      CLERK_PUBLISHABLE_KEY: ${{ vars.RELAY_CLERK_PUBLISHABLE_KEY }}
       CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
       APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
       APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
       APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}
       APNS_BUNDLE_ID: ${{ vars.APNS_BUNDLE_ID }}
-      # Single-node PS-5 instead of upstream's HA PS-160. Replicas are fixed at
-      # creation: changing them later makes Alchemy replace the database.
+      # Single-node PS-5 instead of upstream's HA PS-160. Size resizes in place.
+      # Replicas are create-only: changing them on t3coderelay fails at plan.
+      # Going HA means a new database name, which provisions a second database
+      # (the old one is retained) and repoints Hyperdrive to it, so existing
+      # relay rows need a deliberate data migration before that cutover.
       RELAY_DB_CLUSTER_SIZE: PS_5
       RELAY_DB_REPLICAS: "0"
       ALCHEMY_TELEMETRY_DISABLED: "1"
     steps:
+      - name: Verify deployment target
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELAY_ENVIRONMENT: relay-prod
+        run: |
+          set -euo pipefail
+          # A run from another ref would hand that ref's code the prod credentials.
+          if [[ "$GITHUB_REF" != "refs/heads/$TRUNK" ]]; then
+            echo "::error::The relay deploys only from $TRUNK, not $GITHUB_REF."
+            exit 1
+          fi
+          env_path="repos/$GITHUB_REPOSITORY/environments/$RELAY_ENVIRONMENT"
+          custom_only="$(gh api "$env_path" --jq '.deployment_branch_policy == {protected_branches: false, custom_branch_policies: true}')"
+          trunk_only="$(gh api "$env_path/deployment-branch-policies" --jq "[.branch_policies[] | {name, type: (.type // \"branch\")}] == [{name: \"$TRUNK\", type: \"branch\"}]")"
+          if [[ "$custom_only" != true || "$trunk_only" != true ]]; then
+            echo "::error::$RELAY_ENVIRONMENT must allow deployments from exactly the $TRUNK branch and no tags."
+            exit 1
+          fi
+
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
@@ -64,6 +99,27 @@ jobs:
             /*
             !/.repos/
           sparse-checkout-cone-mode: false
+
+      - name: Verify relay config
+        env:
+          T3_CLERK_PUBLISHABLE_KEY: ${{ vars.CLERK_PUBLISHABLE_KEY }}
+        run: |
+          set -euo pipefail
+          missing=()
+          for name in CLOUDFLARE_ACCOUNT_ID PLANETSCALE_ORGANIZATION AXIOM_ORG_ID RELAY_API_ZONE_NAME \
+            RELAY_TUNNEL_ZONE_NAME CLERK_PUBLISHABLE_KEY CLERK_JWT_AUDIENCE APNS_ENVIRONMENT \
+            APNS_TEAM_ID APNS_KEY_ID APNS_BUNDLE_ID; do
+            [[ -n "${!name}" ]] || missing+=("$name")
+          done
+          if (( ${#missing[@]} )); then
+            echo "::error::relay-prod is missing vars: ${missing[*]} (CLERK_PUBLISHABLE_KEY comes from RELAY_CLERK_PUBLISHABLE_KEY)."
+            exit 1
+          fi
+          upstream_key="$(sed -n 's/^T3CODE_CLERK_PUBLISHABLE_KEY=//p' .env.example)"
+          if [[ "$CLERK_PUBLISHABLE_KEY" == "$T3_CLERK_PUBLISHABLE_KEY" || "$CLERK_PUBLISHABLE_KEY" == "$upstream_key" ]]; then
+            echo "::error::RELAY_CLERK_PUBLISHABLE_KEY matches T3's Clerk key (the CLERK_PUBLISHABLE_KEY var or .env.example). Set it to the relay's own Clerk instance, and don't define CLERK_PUBLISHABLE_KEY in relay-prod."
+            exit 1
+          fi
 
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
