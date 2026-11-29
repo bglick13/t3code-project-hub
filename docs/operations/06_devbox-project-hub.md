@@ -1,6 +1,8 @@
 # Devbox-hosted Project Hub daemon and migration
 
-Run Project Hub (Coordinator thread, Event Inbox, Timers, Outbox, Memory, Board, and Artifacts) persistently on a remote Linux devbox so iPhone (TestFlight/mobile) and Mac native clients stay connected and in control even when the laptop is closed.
+Run Project Hub (Coordinator thread, Event Inbox, Timers, Outbox, Memory, Board, and Artifacts) persistently on a remote Linux devbox so iPhone (TestFlight/mobile) and Mac clients stay connected and in control even when the laptop is closed.
+
+The devbox server hosts the Coordinator and every Hub on it, including the agents that may be running this runbook. Never stop or restart it casually. The only restart path is the detached `upgrade` in [Section 3](#3-upgrade-and-roll-back), and it needs the owner's go-ahead.
 
 ## Architecture and state isolation
 
@@ -8,49 +10,28 @@ Run Project Hub (Coordinator thread, Event Inbox, Timers, Outbox, Memory, Board,
 - Project Hub state lives exclusively under `~/.t3/userdata/project-hub/` (`project-hub.sqlite` + `projects/<projectId>/{memory,artifacts}`).
 - `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments.
 - `t3 project-hub export` and `t3 project-hub import` transfer only Project Hub state (never `statev2.sqlite`, `secrets`, `settings.json`, or `environment-id`). `bundleSha256` covers `{ formatVersion, exportedAt, sourceProjectId, payload }` for integrity verification (detecting corruption or tampering; it is not a cryptographic signature).
+- Each release is a self-contained, immutable directory `~/.t3/fork-releases/<sha12>-<timestamp>/` (`dist/` plus its own production `node_modules/` from `pnpm deploy --prod`). The service runs whatever `~/.t3/fork-releases/current` points to, so rebuilding never touches a running or rollback release.
 
-## 1. Build and install the fork server on the devbox
+All commands below use the vite-plus Node runtime the repo's `engines` pins. systemd's `PATH` would otherwise pick another `node`:
 
-On the devbox, build the server and bundled web client from `fork/feat/project-hub` (copying `.env.example` to `.env` if you want official T3 Connect relay identifiers embedded), then deploy the build into a separate **self-contained immutable versioned release directory** under `~/.t3/fork-releases/<commit-sha>-<timestamp>/` before atomically flipping `~/.t3/fork-releases/current`.
-
-> **Why deploy into a self-contained release directory instead of symlinking `~/t3code/apps/server/dist` or `~/t3code/apps/server/node_modules`?** `vp run --filter t3 build` (`apps/server/vite.config.ts` with `clean: true`) wipes `apps/server/dist` in place at the start of every rebuild, and `vp i` mutates `~/t3code/node_modules` in place. Using `pnpm --filter t3 deploy --prod` (using the `pnpm` binary exposed by `. "$HOME/.config/vite-plus/env"`) stages `dist/` (`dist/bin.mjs` + `dist/client/`) AND an isolated production `node_modules/` (including external runtime packages such as `node-pty`, `@cursor/sdk`, `playwright-core`, `ffi-rs`, and `@ff-labs/fff-node` with all workspace patches and hoists intact, and zero symlinks back into `~/t3code`). That ensures the running server and every previous rollback release stay completely self-contained even after later `vp i` or rebuild runs in `~/t3code`.
-
-```bash
-set -euo pipefail
-
-REPO_DIR="$HOME/t3code"
-RELEASE_ROOT="$HOME/.t3/fork-releases"
-STAGE_DIR=""
-trap 'if [ -n "$STAGE_DIR" ]; then rm -rf "$STAGE_DIR"; fi' EXIT
-
-cd "$REPO_DIR"
-git fetch fork
-git checkout -B feat/project-hub fork/feat/project-hub
-cp -n .env.example .env
-. "$HOME/.config/vite-plus/env"
-vp i
-# Builds @t3tools/web, packs apps/server/dist/bin.mjs, and bundles web assets into apps/server/dist/client
-vp run --filter t3 build
-
-COMMIT_SHA="$(git rev-parse --short=12 HEAD)"
-RELEASE_ID="${COMMIT_SHA}-$(date +%Y%m%d%H%M%S)"
-RELEASE_DIR="$RELEASE_ROOT/$RELEASE_ID"
-STAGE_DIR="$RELEASE_ROOT/.stage-${RELEASE_ID}-$$"
-
-mkdir -p "$RELEASE_ROOT" "$STAGE_DIR"
-# Stages dist/ and a self-contained production node_modules/ with no symlinks back into ~/t3code
-pnpm --filter t3 deploy --prod "$STAGE_DIR"
-test -f "$STAGE_DIR/dist/bin.mjs"
-test -f "$STAGE_DIR/dist/client/index.html"
-test -d "$STAGE_DIR/node_modules"
-
-mv "$STAGE_DIR" "$RELEASE_DIR"
-STAGE_DIR=""
-ln -sfn "$RELEASE_DIR" "$RELEASE_ROOT/current"
-echo "Active fork release: $(readlink -f "$RELEASE_ROOT/current")"
+```sh
+NODE="$HOME/.local/share/vite-plus/js_runtime/node/26.13.1/bin/node"
 ```
 
-## 2. Run persistently with systemd (user service)
+## 1. One-time setup
+
+### Build checkout
+
+Releases are built in a dedicated linked worktree, never in the project workspace `~/t3code` (other work happens there, and the build detaches `HEAD`). Create it once:
+
+```sh
+git -C ~/t3code fetch fork
+git -C ~/t3code worktree add --detach ~/t3code-release fork/feat/project-hub
+```
+
+`devbox-release.sh stage` refuses a main checkout and any checkout with local changes. It copies `.env` from the main checkout so T3 Connect relay identifiers are embedded.
+
+### systemd unit
 
 Enable lingering once so the user manager keeps running with no SSH session open:
 
@@ -58,13 +39,7 @@ Enable lingering once so the user manager keeps running with no SSH session open
 sudo loginctl enable-linger "$USER"
 ```
 
-Choose **one** of the two systemd setups below based on whether you are running a local fork build or a published upstream release. The fork Project Hub cutover and upgrade commands in Sections 3 and 4 target **Option A (`t3code-project-hub.service`)** exclusively:
-
-### Option A (`t3code-project-hub.service`, required for local `fork/feat/project-hub` builds)
-
-> **Why not `t3 service install` / `t3 up` for a local fork build?** T3 Code's built-in service manager (`service install` and `up`) downloads and pins a published release binary under `~/.t3/runtime/versions/<version>/t3` rather than running `~/.t3/fork-releases/current/dist/bin.mjs`. To run your source-built `fork/feat/project-hub` release persistently, create a direct systemd user unit pointing at `~/.t3/fork-releases/current/dist/bin.mjs`.
-
-Create `~/.config/systemd/user/t3code-project-hub.service` logging directly to `journald` (no pre-created log directory required). Enable remote reachability by EITHER passing `--tailscale-serve` (requires `tailscale` authenticated on the devbox) OR authorizing T3 Connect with `node ~/.t3/fork-releases/current/dist/bin.mjs connect link --base-dir ~/.t3` (after building with `.env`):
+`~/.config/systemd/user/t3code-project-hub.service`, as deployed:
 
 ```ini
 [Unit]
@@ -78,10 +53,12 @@ Type=simple
 WorkingDirectory=%h
 Environment=T3CODE_HOME=%h/.t3
 Environment=T3CODE_NO_BROWSER=true
+# T3CODE_LAN=true with no explicit host binds 0.0.0.0 with privateNetworkOnly=true.
+# Passing --host (even 0.0.0.0) turns privateNetworkOnly off.
 Environment=T3CODE_LAN=true
-Environment=T3CODE_TAILSCALE_SERVE=true
 Environment=NODE_ENV=production
-ExecStart=/usr/bin/env node %h/.t3/fork-releases/current/dist/bin.mjs serve --no-browser --host 0.0.0.0 --port 3773 --tailscale-serve
+# Deliberately NOT set: T3_BOOT_SERVICE_UNIT (it enables upstream's self-install/update paths).
+ExecStart=%h/.local/share/vite-plus/js_runtime/node/26.13.1/bin/node %h/.t3/fork-releases/current/dist/bin.mjs serve --no-browser --lan --port 3773 --base-dir %h/.t3
 KillMode=mixed
 TimeoutStopSec=90
 OOMPolicy=continue
@@ -91,6 +68,7 @@ CPUWeight=1000
 IOWeight=1000
 MemoryLow=1536M
 OOMScoreAdjust=100
+ManagedOOMPreference=avoid
 StandardOutput=journal
 StandardError=journal
 SyslogIdentifier=t3code-project-hub
@@ -99,36 +77,87 @@ SyslogIdentifier=t3code-project-hub
 WantedBy=default.target
 ```
 
-If using T3 Connect instead of Tailscale Serve:
-
-1. Remove `Environment=T3CODE_TAILSCALE_SERVE=true` and `--tailscale-serve` from the unit file (and use `--host 127.0.0.1` if you do not want direct LAN/tailnet listening).
-2. Authorize the environment once without installing the pinned upstream service:
-   ```sh
-   node ~/.t3/fork-releases/current/dist/bin.mjs connect link --base-dir ~/.t3
-   ```
-   (Use `connect status --base-dir ~/.t3` to inspect reachability and `connect unlink --base-dir ~/.t3` to disable T3 Connect.)
-3. Start or restart `t3code-project-hub.service` so the fork server brings up the managed tunnel.
-
-Enable and start the unit, and view logs via `journalctl`:
+Only one server can own `~/.t3/userdata`: both this unit and upstream's `t3code.service` bind `:3773` and take the exclusive `server-owner.sqlite` lock. Disable `t3code.service` before enabling this one, then:
 
 ```sh
 systemctl --user daemon-reload
 systemctl --user enable --now t3code-project-hub.service
-systemctl --user status t3code-project-hub.service
 journalctl --user -u t3code-project-hub.service -f
 ```
 
-### Option B (`t3code.service`, upstream / published release builds only — not for fork Hub cutover)
+Do not use `t3 service install` or `t3 up` for a fork build. They install and pin a published upstream release under `~/.t3/runtime/versions/` instead of running `~/.t3/fork-releases/current`.
 
-Once Project Hub is shipped in an official published T3 Code release (not a local `fork/feat/project-hub` build), you can use T3 Code's built-in service manager, which installs a pinned release runtime under `~/.t3/runtime/versions/`, writes `~/.config/systemd/user/t3code.service` with cgroup/OOM protection, and configures T3 Connect or LAN/tailnet access via `t3 up`. Do not use `t3code.service` with the `~/.t3/fork-releases/current/dist/bin.mjs` cutover commands in Section 3:
+### Client paths
+
+Keep both paths configured. Upgrades keep the server on `127.0.0.1:3773`, so neither needs re-pairing.
+
+- **T3 Connect** (used by the Mac): authorize once with `"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs connect link --base-dir ~/.t3`. Inspect with `connect status --base-dir ~/.t3`.
+- **Tailscale Serve** (used by the personal iOS TestFlight build, which has cloud config off, and by browsers): a permanent, tailnet-only mapping `https://<devbox>.<tailnet>.ts.net/` → `http://127.0.0.1:3773`. Allow your user to manage Serve once with `sudo tailscale set --operator="$USER"`. The first `pair --tailscale` (see [Section 5](#5-clients)) then creates the mapping, and it persists across restarts. Leave it in place. Remove it only when retiring the devbox: `tailscale serve --https=443 --set-path=/ off`.
+
+## 2. Stage a release
+
+`scripts/projectHub/devbox-release.sh` holds the whole procedure. Stage while the server keeps running:
 
 ```sh
-t3 service install
-t3 service protect
-t3 up
+~/t3code-release/scripts/projectHub/devbox-release.sh stage
 ```
 
-## 3. Migrate Project Hub state from Mac to Devbox (single-active cutover)
+`stage` fetches `fork`, detaches `~/t3code-release` at `fork/feat/project-hub` (`--ref` to override), runs `vp i` and `vp run --filter t3 build`, and deploys with `pnpm --filter t3 deploy --prod` into `~/.t3/fork-releases/.stage-*`. It then checks for `dist/bin.mjs`, `dist/client/index.html`, and `node_modules/`, copies itself into the release, and smoke-tests the release on a throwaway `HOME` and loopback port 3799 (`HUB_SMOKE_PORT`). Only then does it move the release into place. It ends by printing the upgrade command.
+
+## 3. Upgrade and roll back
+
+Upgrade only when no Coordinator turn or worker is in flight, and only with the owner's go-ahead. The restart kills every process the server spawned, so the upgrade has to run detached in its own systemd unit:
+
+```sh
+R=~/.t3/fork-releases/<sha12>-<timestamp>
+"$R/devbox-release.sh" upgrade "$R"   # preflight only; prints the exact command below
+systemd-run --user --collect --unit=hub-upgrade-$(date +%s) --on-active=30s \
+  /bin/bash "$R/devbox-release.sh" upgrade --detached "$R"
+tail -f ~/.t3/fork-releases/last-upgrade.status
+```
+
+The detached upgrade:
+
+1. Refuses unless the new release is complete and `current` resolves to a complete release, which is the rollback target.
+2. Takes an online backup through a read-only connection (`sqlite3 -readonly … ".backup …"`), plus a copy of `projects/`. Both go to `~/.t3/fork-releases/backups/project-hub-<timestamp>/`.
+3. Flips `current` and restarts the unit.
+4. Waits until the `:3773` listener PID equals the unit's `MainPID` and HTTP returns 200. A different listener is logged and left running (see [Known hazards](#known-hazards)).
+5. Checks the Tailscale Serve URL and T3 Connect reachability, and logs a `WARN` if either fails.
+6. On failure, points `current` back at the old release, restarts, and logs `ROLLED BACK ok` or `ROLLBACK UNHEALTHY`.
+
+To roll back by hand later, run the same `upgrade` against an earlier release. A release built before the live Hub DB's current schema version is not a safe target. Rolling back across a schema bump means restoring that upgrade's backup into `~/.t3/userdata/project-hub/` while the service is stopped.
+
+## 4. Prune old releases
+
+```sh
+~/.t3/fork-releases/current/devbox-release.sh prune --keep 2
+```
+
+`prune` never deletes the release `current` points to and keeps the `--keep` newest other releases (default 2, minimum 1). Never delete release directories by hand. The running server lazy-loads modules from its release, so deleting the live release breaks it on the next import and makes a crash unrecoverable. Backups under `backups/` are not pruned.
+
+## 5. Clients
+
+The happy path:
+
+- **Mac:** a browser at `https://<devbox>.<tailnet>.ts.net/`. This serves the fork's web UI, which includes Project Hub.
+- **iPhone:** the personal TestFlight build over Tailscale.
+- **Nightly desktop:** bundles the upstream UI with no Project Hub. Use it only for non-Hub work.
+- **Avoid** adding the devbox to Nightly as an SSH environment (see [Known hazards](#known-hazards)).
+
+Pair a new browser or device with a short-lived link through the tailnet URL:
+
+```sh
+"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs pair --base-dir ~/.t3 --tailscale --ttl 15m --label "<device>"
+```
+
+## Known hazards
+
+The real fix for both of these is tracked in Board #45 (adopt upstream's `t3 service` launcher from a fork release). Don't add workarounds in the meantime.
+
+- **SSH-relaunch lock race.** If the fork server is down, for example mid-restart, a Nightly desktop with an SSH environment for the devbox launches an upstream server over SSH. That server takes the `~/.t3/userdata/server-owner.sqlite` lock and `:3773`. The upgrade reports this as a listener PID that differs from `MainPID` and never kills it. Stop that process by its PID once you have confirmed what it is, then restart the unit.
+- **Global upstream `t3` CLI.** `t3` on the devbox's `PATH` is upstream. `t3 up`, `t3 update`, and `t3 service install` reinstate upstream's `t3code.service`. Run fork commands through `"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs`.
+
+## 6. One-time migration from a Mac (single-active cutover)
 
 > **Important preconditions:**
 >
@@ -154,18 +183,20 @@ Keep the Mac project's Project Hub disabled (or keep the Mac Coordinator stopped
 
 ### Step B — Stop Devbox fork service, back up, and import
 
+This is the only procedure that stops the service, and it takes down everything the devbox hosts. Run it only for the initial cutover, before the devbox hosts other Hubs.
+
 First, on the devbox, register the destination repo (if not yet registered) or look up its existing `projectId`:
 
 ```sh
 # Register a new project on the devbox (prints: "Added project <DEVBOX_PROJECT_ID> (<title>) at <path>."):
-node ~/.t3/fork-releases/current/dist/bin.mjs project add /path/to/repo --base-dir ~/.t3
+"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs project add /path/to/repo --base-dir ~/.t3
 
 # Or look up an already-registered project ID read-only from statev2.sqlite:
 sqlite3 -readonly ~/.t3/userdata/statev2.sqlite \
   "SELECT project_id, title, workspace_root FROM projection_projects WHERE deleted_at IS NULL AND archived_at IS NULL;"
 
 # Or list projects that already have a Project Hub on the devbox (read-only):
-node ~/.t3/fork-releases/current/dist/bin.mjs project-hub list --base-dir ~/.t3
+"$NODE" ~/.t3/fork-releases/current/dist/bin.mjs project-hub list --base-dir ~/.t3
 ```
 
 Then run the guarded cutover sequence against the fork systemd unit (`t3code-project-hub.service`). `set -euo pipefail` and `&&` chaining ensure that a failed `import` never restarts the daemon or deletes `/tmp/t3code-hub-bundle.json`:
@@ -176,6 +207,7 @@ set -euo pipefail
 DEVBOX_PROJECT_ID="<DEVBOX_PROJECT_ID>"
 UNIT="t3code-project-hub.service"
 BIN="$HOME/.t3/fork-releases/current/dist/bin.mjs"
+NODE="$HOME/.local/share/vite-plus/js_runtime/node/26.13.1/bin/node"
 BUNDLE="/tmp/t3code-hub-bundle.json"
 
 # 1. REQUIRED: Stop the fork devbox service cleanly before backup & import
@@ -192,7 +224,7 @@ fi
 #    - To target an older v8 server binary, run `project-hub export ... --target-schema-version 8` on the source machine.
 #    - Pass `--allow-lossy-downgrade` on import only when importing a newer-schema bundle on a current server whose DB schema lacks newer columns and you explicitly accept dropping those fields.
 #    Only restart the service and remove the transfer bundle if import succeeds.
-node "$BIN" project-hub import "$DEVBOX_PROJECT_ID" "$BUNDLE" --base-dir "$HOME/.t3" \
+"$NODE" "$BIN" project-hub import "$DEVBOX_PROJECT_ID" "$BUNDLE" --base-dir "$HOME/.t3" \
   && systemctl --user start "$UNIT" \
   && rm -f "$BUNDLE"
 ```
@@ -223,63 +255,9 @@ sqlite3 -readonly ~/.t3/userdata/project-hub/project-hub.sqlite \
 
 After starting `t3code-project-hub.service`, open the devbox project's **Project Hub** tab from the web or desktop client (and from mobile once T-201 merges) and click **Create Coordinator** so the always-on Coordinator thread lives natively on the devbox.
 
-## 4. Safe upgrade and rollback on the devbox
+## 7. Laptop-closed continuity check
 
-Because `~/.t3/userdata/statev2.sqlite`, `environment-id`, and `secrets/` are never altered by Project Hub, and every build is deployed into its own self-contained immutable directory under `~/.t3/fork-releases/` (with its own `dist/` and isolated production `node_modules/`, never symlinking back into `~/t3code`):
-
-1. **Upgrade (single guarded block — offline consistent backup + self-contained immutable release staging):**
-   - Run the entire upgrade flow in **one** `set -euo pipefail` block (stop `t3code-project-hub.service` → consistent offline backup of `userdata/project-hub` → pull/build in `~/t3code` → deploy a self-contained copy into a new `~/.t3/fork-releases/<commit-sha>-<timestamp>/` directory → atomic `ln -sfn` flip of `~/.t3/fork-releases/current` → start `t3code-project-hub.service`).
-   - If `git`, `vp i`, `vp run --filter t3 build`, or `pnpm --filter t3 deploy --prod` fails at any step, the script exits immediately without touching `~/.t3/fork-releases/current` or restarting the service on a wiped `apps/server/dist` — and because every previous release has its own self-contained `node_modules/`, rolling back or restarting the previous immutable release works even after `vp i` updated `~/t3code/node_modules`:
-     ```bash
-     set -euo pipefail
-
-     UNIT="t3code-project-hub.service"
-     REPO_DIR="$HOME/t3code"
-     RELEASE_ROOT="$HOME/.t3/fork-releases"
-     BACKUP_DIR="$HOME/.t3/userdata/project-hub.bak-$(date +%Y%m%d%H%M%S)"
-     STAGE_DIR=""
-     trap 'if [ -n "$STAGE_DIR" ]; then rm -rf "$STAGE_DIR"; fi' EXIT
-
-     # 1. Stop the fork service first so SQLite (including WAL/SHM) and projects/ are backed up consistently
-     systemctl --user stop "$UNIT"
-     if [ -d "$HOME/.t3/userdata/project-hub" ]; then
-       cp -a "$HOME/.t3/userdata/project-hub" "$BACKUP_DIR"
-     fi
-
-     # 2. Fetch, install, and build the new fork revision in ~/t3code (never mutates existing release dirs)
-     cd "$REPO_DIR"
-     git fetch fork
-     git checkout -B feat/project-hub fork/feat/project-hub
-     . "$HOME/.config/vite-plus/env"
-     vp i
-     vp run --filter t3 build
-
-     # 3. Deploy the fresh build + isolated production node_modules/ into a new immutable release directory
-     COMMIT_SHA="$(git rev-parse --short=12 HEAD)"
-     RELEASE_ID="${COMMIT_SHA}-$(date +%Y%m%d%H%M%S)"
-     RELEASE_DIR="$RELEASE_ROOT/$RELEASE_ID"
-     STAGE_DIR="$RELEASE_ROOT/.stage-${RELEASE_ID}-$$"
-
-     mkdir -p "$RELEASE_ROOT" "$STAGE_DIR"
-     pnpm --filter t3 deploy --prod "$STAGE_DIR"
-     test -f "$STAGE_DIR/dist/bin.mjs"
-     test -f "$STAGE_DIR/dist/client/index.html"
-     test -d "$STAGE_DIR/node_modules"
-
-     mv "$STAGE_DIR" "$RELEASE_DIR"
-     STAGE_DIR=""
-
-     # 4. Atomically flip current and start the service only after the new release is completely staged
-     ln -sfn "$RELEASE_DIR" "$RELEASE_ROOT/current"
-     systemctl --user start "$UNIT"
-     echo "Upgraded active fork release to: $(readlink -f "$RELEASE_ROOT/current")"
-     ```
-2. **Rollback:** stop `t3code-project-hub.service`, atomically repoint `~/.t3/fork-releases/current` to a previous self-contained immutable release directory (`ls -1 ~/.t3/fork-releases` then `ln -sfn "$HOME/.t3/fork-releases/<PREVIOUS_RELEASE_ID>" "$HOME/.t3/fork-releases/current"`), restore `"$BACKUP_DIR"` if needed, and start `t3code-project-hub.service`. Same-host upgrades and rollbacks preserve the Devbox's `environment-id`, Tailscale/T3 Connect pairing, and `t3code-peer-link` sessions with zero re-pairing. (Note: migrating _initially_ from laptop to a newly provisioned Devbox pairs your Mac/iPhone clients to the new Devbox environment identity once via `t3 pair`.)
-
-## 5. Laptop-closed continuity verification
-
-1. Pair Mac (web/desktop) and iPhone (TestFlight) to the devbox over Tailscale or T3 Connect (`node ~/.t3/fork-releases/current/dist/bin.mjs pair` on the devbox if this is the initial cutover).
-2. Confirm the devbox project advertises Project Hub and shows the migrated Memory files, Artifacts, Board tasks (with previously claimed Mac tasks reset to `ready`), Timers (preserving enabled/disabled state), Outbox messages, and queued Inbox events.
-3. Create the Devbox Coordinator thread from web/desktop (or mobile once T-201 merges).
-4. Put the Mac to sleep (close the lid) while keeping iPhone on cellular/Tailscale.
-5. From iPhone, confirm the devbox environment stays reachable, inspect threads/Coordinator activity (and full mobile Project Hub controls once T-201 merges), and verify scheduled timers and outbox notifications continue running on the devbox while the Mac is asleep.
+1. Connect the Mac (browser) and iPhone (TestFlight) to the devbox (see [Section 5](#5-clients)).
+2. Confirm the devbox project shows Project Hub with its Memory files, Artifacts, Board tasks, Timers, Outbox messages, and queued Inbox events.
+3. Close the Mac's lid and keep the iPhone on cellular with Tailscale.
+4. From the iPhone, confirm the devbox stays reachable, the Coordinator keeps working, and timers and Outbox notifications keep firing.
