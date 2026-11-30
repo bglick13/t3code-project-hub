@@ -14330,5 +14330,9 @@
     { "i": 2, "k": "_gt_value_2", "v": "v" },
     " está desactivado o ya no existe."
   ],
-  "5e872b982917099f": "Reactivar Project Hub aquí"
+  "5e872b982917099f": "Reactivar Project Hub aquí",
+  "737cc4cdb54a2d3e": "En revisión",
+  "69028bb9f9ac467d": "Cancelada",
+  "c8c455c295478799": "La tarea queda en revisión hasta que su rama se integre",
+  "a435b2418134f82c": "Marcar como integrada"
 }

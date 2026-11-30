@@ -18,6 +18,7 @@ import { Pressable, ScrollView, type TextInputInstance, View } from "react-nativ
 import { KeyboardAvoidingView } from "react-native-keyboard-controller";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import { PullRequestGlyph } from "../../features/pull-requests/pullRequestGlyphs";
 import { NativeScrollView } from "../../native/NativeScrollViewMarker";
 import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -627,7 +628,7 @@ export function ProjectHubBoardTab(props: {
         const canCompleteOrFail = canOperateTasks && !isTerminal;
         const canRelease = canOperateTasks && task.status === "claimed";
         const canCancel = canUpdateTasks && !isTerminal;
-        const canReopen = canUpdateTasks && isTerminal;
+        const canReopen = canUpdateTasks && (isTerminal || task.status === "in_review");
 
         return (
           <View
@@ -759,8 +760,10 @@ export function ProjectHubBoardTab(props: {
               {canCompleteOrFail ? (
                 <>
                   <Chip
-                    label={gt("Complete")}
-                    icon="checkmark.circle"
+                    label={task.status === "in_review" ? gt("Mark landed") : gt("Complete")}
+                    icon={
+                      task.status === "in_review" ? PullRequestGlyph.merged : "checkmark.circle"
+                    }
                     size="small"
                     disabled={isBusy}
                     onPress={() => void handleTaskAction(task.id, "complete")}

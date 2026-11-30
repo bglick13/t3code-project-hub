@@ -836,6 +836,7 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
       <button class="btn btn-xs" data-status="claimed" type="button">Claimed</button>
       <button class="btn btn-xs" data-status="blocked" type="button">Blocked</button>
       <button class="btn btn-xs" data-status="waiting" type="button">Waiting</button>
+      <button class="btn btn-xs" data-status="in_review" type="button">In review</button>
       <button class="btn btn-xs" data-status="completed" type="button">Completed</button>
     </div>
 
@@ -879,7 +880,7 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
       function statusPillClass(status) {
         if (status === "completed") return "pill pill-ok";
         if (status === "ready") return "pill pill-info";
-        if (status === "claimed") return "pill pill-warn";
+        if (status === "claimed" || status === "in_review") return "pill pill-warn";
         if (status === "blocked" || status === "failed") return "pill pill-bad";
         return "pill";
       }

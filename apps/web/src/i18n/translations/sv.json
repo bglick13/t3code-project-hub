@@ -14345,5 +14345,9 @@
     { "i": 2, "k": "_gt_value_2", "v": "v" },
     " är inaktiverad eller borta."
   ],
-  "5e872b982917099f": "Aktivera Project Hub igen här"
+  "5e872b982917099f": "Aktivera Project Hub igen här",
+  "737cc4cdb54a2d3e": "Under granskning",
+  "69028bb9f9ac467d": "Avbruten",
+  "c8c455c295478799": "Uppgiften är under granskning tills dess gren har landat",
+  "a435b2418134f82c": "Markera som landad"
 }

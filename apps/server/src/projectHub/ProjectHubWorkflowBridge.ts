@@ -207,13 +207,14 @@ export interface EnqueueInboxEventInput {
   readonly payload: Schema.Json;
 }
 
+// Awaiting workflows resume when the worker delivers; landing an `in_review` branch is a later step.
 const isTerminalTaskStatus = (
   status: ProjectBoardTaskStatus,
-): status is "completed" | "failed" | "canceled" =>
-  status === "completed" || status === "failed" || status === "canceled";
+): status is "in_review" | "completed" | "failed" | "canceled" =>
+  status === "in_review" || status === "completed" || status === "failed" || status === "canceled";
 
 const toBoardTaskOutcome = (task: ProjectBoardTask): BoardTaskOutcome | null => {
-  if (task.status === "completed") {
+  if (task.status === "completed" || task.status === "in_review") {
     return { status: "completed", task };
   }
   if (task.status === "failed") {

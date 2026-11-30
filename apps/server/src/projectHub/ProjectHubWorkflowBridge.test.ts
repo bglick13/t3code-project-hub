@@ -511,7 +511,9 @@ it.effect(
 
             const summary = yield* ReleasePipelineWorkflow.execute(payload);
             assert.equal(summary.taskId, taskId);
+            // Branch work resumes the workflow on delivery; the Board keeps it in review until it lands.
             assert.equal(summary.taskStatus, "completed");
+            assert.equal((yield* board.getTask(projectId, taskId)).status, "in_review");
             assert.equal(summary.specContent, "Deploy v2.0.0 with zero downtime");
             assert.equal(summary.summaryArtifactVersion, 1);
             assert.equal(summary.episodicRelPath, "episodic/workflow-releases.md");

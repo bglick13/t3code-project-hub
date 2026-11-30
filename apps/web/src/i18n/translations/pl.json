@@ -14354,5 +14354,9 @@
     { "i": 2, "k": "_gt_value_2", "v": "v" },
     " jest wyłączony lub już nie istnieje."
   ],
-  "5e872b982917099f": "Włącz ponownie Project Hub tutaj"
+  "5e872b982917099f": "Włącz ponownie Project Hub tutaj",
+  "737cc4cdb54a2d3e": "W przeglądzie",
+  "69028bb9f9ac467d": "Anulowane",
+  "c8c455c295478799": "Zadanie pozostaje w przeglądzie, dopóki jego gałąź nie trafi do głównej",
+  "a435b2418134f82c": "Oznacz jako scalone"
 }

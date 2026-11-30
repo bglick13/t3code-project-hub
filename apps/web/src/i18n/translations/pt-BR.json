@@ -14338,5 +14338,9 @@
     { "i": 2, "k": "_gt_value_2", "v": "v" },
     " estiver desativado ou não existir mais."
   ],
-  "5e872b982917099f": "Reativar o Project Hub aqui"
+  "5e872b982917099f": "Reativar o Project Hub aqui",
+  "737cc4cdb54a2d3e": "Em revisão",
+  "69028bb9f9ac467d": "Cancelada",
+  "c8c455c295478799": "Tarefa em revisão até sua branch ser integrada",
+  "a435b2418134f82c": "Marcar como integrada"
 }

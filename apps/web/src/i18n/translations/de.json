@@ -14339,5 +14339,9 @@
     { "i": 2, "k": "_gt_value_2", "v": "v" },
     " deaktiviert oder nicht mehr vorhanden ist."
   ],
-  "5e872b982917099f": "Project Hub hier wieder aktivieren"
+  "5e872b982917099f": "Project Hub hier wieder aktivieren",
+  "737cc4cdb54a2d3e": "In Prüfung",
+  "69028bb9f9ac467d": "Abgebrochen",
+  "c8c455c295478799": "Aufgabe bleibt in Prüfung, bis ihr Branch gelandet ist",
+  "a435b2418134f82c": "Als gelandet markieren"
 }
