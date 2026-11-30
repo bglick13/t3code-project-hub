@@ -9,7 +9,6 @@ import {
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   PROJECT_HUB_NIGHTLY_DREAM_TIME,
-  pickProjectHubNightlyDreamTimer,
   type EnvironmentId,
   type ModelSelection,
   type ProjectDreamErrorCategory,
@@ -19,7 +18,7 @@ import {
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCircuitBreakerState,
   type ProjectHubDreamConfig,
-  type ProjectHubNightlyDreamPatch,
+  type ProjectHubDreamConfigPatch,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
@@ -263,7 +262,7 @@ interface DreamDiffState {
   readonly entries: ReadonlyArray<DreamRevisionDiffEntry>;
 }
 
-function serializeDreamConfig(dreamConfig: ProjectHubDreamConfig): string {
+function serializeDreamConfig(dreamConfig: ProjectHubDreamConfigPatch): string {
   return JSON.stringify({
     enabled: dreamConfig.enabled,
     modelSelection: dreamConfig.modelSelection,
@@ -553,9 +552,9 @@ export function ProjectHubAutomationTab({
     setDreamMinEventsDraft(String(serverDream.minEvents));
   }
 
-  const nightlyDreamTimer = pickProjectHubNightlyDreamTimer(snapshot.timers, projectId);
+  const nightlyDreamTimer =
+    snapshot.timers.find((timer) => timer.id === snapshot.nightlyDreamTimerId) ?? null;
   const inheritedTimeZone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone;
-  const serverNightlyEnabled = nightlyDreamTimer?.enabled ?? false;
   const serverNightlyTime =
     nightlyDreamTimer?.schedule.type === "fixed_time"
       ? nightlyDreamTimer.schedule.timeOfDay
@@ -564,13 +563,10 @@ export function ProjectHubAutomationTab({
     nightlyDreamTimer?.schedule.type === "fixed_time"
       ? (nightlyDreamTimer.schedule.timezone ?? inheritedTimeZone)
       : inheritedTimeZone;
-  const serverNightlyKey = `${serverNightlyEnabled}|${serverNightlyTime}`;
-  const [syncedNightlyKey, setSyncedNightlyKey] = useState(serverNightlyKey);
-  const [nightlyEnabled, setNightlyEnabled] = useState(serverNightlyEnabled);
+  const [syncedNightlyTime, setSyncedNightlyTime] = useState(serverNightlyTime);
   const [nightlyTimeDraft, setNightlyTimeDraft] = useState(serverNightlyTime);
-  if (syncedNightlyKey !== serverNightlyKey) {
-    setSyncedNightlyKey(serverNightlyKey);
-    setNightlyEnabled(serverNightlyEnabled);
+  if (syncedNightlyTime !== serverNightlyTime) {
+    setSyncedNightlyTime(serverNightlyTime);
     setNightlyTimeDraft(serverNightlyTime);
   }
 
@@ -656,25 +652,19 @@ export function ProjectHubAutomationTab({
   const dreamValid =
     parsedDreamIdle !== null && parsedDreamMinEvents !== null && isValidTimeOfDay(nightlyTimeDraft);
 
-  const dreamDraftConfig: ProjectHubDreamConfig | null =
+  // lastDreamAt is the server's watermark: shown, never sent back.
+  const dreamDraftConfig: ProjectHubDreamConfigPatch | null =
     parsedDreamIdle !== null && parsedDreamMinEvents !== null
       ? {
           enabled: dreamEnabled,
           modelSelection: dreamModelSelection,
           idleMinutes: parsedDreamIdle,
           minEvents: parsedDreamMinEvents,
-          lastDreamAt: serverDream.lastDreamAt,
         }
       : null;
 
   const nightlyTimeValid = isValidTimeOfDay(nightlyTimeDraft);
-  const nightlyPatch: ProjectHubNightlyDreamPatch = {
-    ...(nightlyEnabled !== serverNightlyEnabled ? { enabled: nightlyEnabled } : {}),
-    ...(nightlyTimeValid && nightlyTimeDraft.trim() !== serverNightlyTime
-      ? { timeOfDay: nightlyTimeDraft.trim() }
-      : {}),
-  };
-  const nightlyDirty = Object.keys(nightlyPatch).length > 0;
+  const nightlyDirty = nightlyTimeValid && nightlyTimeDraft.trim() !== serverNightlyTime;
   const dreamConfigDirty =
     dreamDraftConfig !== null ? serializeDreamConfig(dreamDraftConfig) !== serverDreamKey : true;
   const dreamDirty = dreamConfigDirty || nightlyDirty;
@@ -860,7 +850,7 @@ export function ProjectHubAutomationTab({
       input: {
         projectId,
         ...(dreamConfigDirty ? { dreamConfig: dreamDraftConfig } : {}),
-        ...(nightlyDirty ? { nightlyDream: nightlyPatch } : {}),
+        ...(nightlyDirty ? { nightlyDreamTime: nightlyTimeDraft.trim() } : {}),
       },
     });
     setSavingDreamConfig(false);
@@ -1606,22 +1596,19 @@ export function ProjectHubAutomationTab({
             <div className="flex flex-wrap items-center justify-between gap-2">
               <div className="flex flex-col gap-0.5">
                 <span className="text-xs font-medium text-foreground">
-                  <T>Automatic idle dreaming</T>
+                  <T>Automatic dreaming</T>
                 </span>
                 <span className="text-xs text-muted-foreground">
                   <T>
-                    Run consolidation automatically when the project is idle and enough events have
-                    accumulated.
+                    Run consolidation when the project is idle and enough events have accumulated,
+                    and once a night at the time below.
                   </T>
                 </span>
               </div>
               <Switch
                 checked={dreamEnabled}
                 disabled={!canUpdateConfig || config === null}
-                onCheckedChange={(checked) => {
-                  setDreamEnabled(Boolean(checked));
-                  setNightlyEnabled(Boolean(checked));
-                }}
+                onCheckedChange={(checked) => setDreamEnabled(Boolean(checked))}
                 aria-label={gt("Enable automatic dreaming")}
               />
             </div>
@@ -1656,12 +1643,6 @@ export function ProjectHubAutomationTab({
                 {nightlyTimeZone ? (
                   <span className="text-xs text-muted-foreground">{nightlyTimeZone}</span>
                 ) : null}
-                <Switch
-                  checked={nightlyEnabled}
-                  disabled={!canUpdateConfig || config === null}
-                  onCheckedChange={(checked) => setNightlyEnabled(Boolean(checked))}
-                  aria-label={gt("Enable nightly dream")}
-                />
               </div>
             </div>
 

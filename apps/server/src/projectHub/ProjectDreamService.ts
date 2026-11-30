@@ -76,8 +76,11 @@ const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const MAX_EPISODIC_FILES = 20;
 const MAX_RECENT_ARTIFACTS = 15;
 const MAX_ARTIFACT_PREVIEW_CHARS = 1_000;
-// MEMORY.md and pinned files always go in whole; other memory files share what this leaves.
-const DREAM_PROMPT_MEMORY_BUDGET_CHARS = 120_000;
+// Hard cap on the whole dream prompt: about 120K tokens, leaving output room in a 200K context.
+export const DREAM_PROMPT_MAX_CHARS = 480_000;
+// Memory files get this share. MEMORY.md (at most MAX_MEMORY_FILE_BYTES) always fits whole;
+// pinned and then other files fill the rest, and a file clipped here is never rewritten.
+const DREAM_PROMPT_MEMORY_BUDGET_CHARS = 360_000;
 const MAX_EPISODIC_PROMPT_CHARS = 4_000;
 const DEFAULT_LIST_LIMIT = 30;
 const MAX_LIST_LIMIT = 100;
@@ -916,26 +919,38 @@ const isProviderUnavailableError = (error: TextGenerationError): boolean => {
   );
 };
 
+const DREAM_PROMPT_TRUNCATION_MARKER = "[truncated for the dream prompt";
+
 const clipForDreamPrompt = (content: string, maxChars: number): string =>
   content.length <= maxChars
     ? content
-    : `${content.slice(0, maxChars)}\n...[truncated for the dream prompt: showing ${maxChars} of ${content.length} characters]`;
+    : `${content.slice(0, maxChars)}\n...${DREAM_PROMPT_TRUNCATION_MARKER}: showing ${maxChars} of ${content.length} characters]`;
 
-/** MEMORY.md, then pinned files, in full; other files fill the remaining budget, then clip. */
-export const renderDreamMemoryFiles = (
+export interface DreamMemoryFilePlan {
+  readonly lines: ReadonlyArray<string>;
+  /** Files shown only in part; the dream must not rewrite them. */
+  readonly truncatedRelPaths: ReadonlySet<string>;
+}
+
+/** MEMORY.md first, then pinned files, then the rest, each whole while the budget lasts. */
+export const planDreamMemoryFiles = (
   files: ReadonlyArray<ProjectMemoryFile>,
   budgetChars: number = DREAM_PROMPT_MEMORY_BUDGET_CHARS,
-): ReadonlyArray<string> => {
-  const candidates = files.filter((f) => !f.relPath.startsWith("episodic/"));
+): DreamMemoryFilePlan => {
   const rank = (f: ProjectMemoryFile) => (f.relPath === "MEMORY.md" ? 0 : f.pinned ? 1 : 2);
-  const ordered = candidates.toSorted((a, b) => rank(a) - rank(b));
+  const ordered = files
+    .filter((f) => !f.relPath.startsWith("episodic/"))
+    .sort((a, b) => rank(a) - rank(b));
   let remaining = budgetChars;
-  return ordered.map((f) => {
+  const truncatedRelPaths = new Set<string>();
+  const lines = ordered.map((f) => {
     const header = `### ${f.relPath} (rev ${f.revision}${f.pinned ? ", pinned" : ""})`;
-    const body = rank(f) < 2 ? f.content : clipForDreamPrompt(f.content, remaining);
-    remaining = Math.max(0, remaining - f.content.length);
+    const body = rank(f) === 0 ? f.content : clipForDreamPrompt(f.content, Math.max(0, remaining));
+    if (body !== f.content) truncatedRelPaths.add(f.relPath);
+    remaining -= f.content.length + header.length + 1;
     return `${header}\n${body}`;
   });
+  return { lines, truncatedRelPaths };
 };
 
 const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
@@ -981,7 +996,14 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
     );
   }
 
-  sections.push("", "## Current Memory Files", ...renderDreamMemoryFiles(input.currentMemoryFiles));
+  const memoryPlan = planDreamMemoryFiles(input.currentMemoryFiles);
+  if (memoryPlan.truncatedRelPaths.size > 0) {
+    sections.push(
+      "",
+      `Files marked \`${DREAM_PROMPT_TRUNCATION_MARKER}\` are shown only in part. Do not rewrite them; updates to them are dropped.`,
+    );
+  }
+  sections.push("", "## Current Memory Files", ...memoryPlan.lines);
 
   if (input.episodicMemoryFiles.length > 0) {
     sections.push(
@@ -1016,7 +1038,10 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
     );
   }
 
-  return sections.join("\n");
+  const prompt = sections.join("\n");
+  if (prompt.length <= DREAM_PROMPT_MAX_CHARS) return prompt;
+  const marker = `\n...[dream prompt cut at ${DREAM_PROMPT_MAX_CHARS} characters]`;
+  return `${prompt.slice(0, DREAM_PROMPT_MAX_CHARS - marker.length)}${marker}`;
 };
 
 const firstMeaningfulLine = (content: string): string => {
@@ -2797,6 +2822,12 @@ const make = Effect.gen(function* () {
           string,
           { readonly relPath: string; readonly update: ProjectDreamMemoryUpdate }
         >();
+        // The model saw these only in part, so rewriting them would drop what it never read.
+        const partiallyShownFolded = new Set(
+          [...planDreamMemoryFiles(currentMemoryFiles).truncatedRelPaths].map(
+            ProjectMemoryService.foldMemoryRelPath,
+          ),
+        );
         for (const update of executionResult.output.updates) {
           const checked = yield* canonicalizeDreamRelPath(update.relPath).pipe(
             Effect.map((ok) => ({ ok: true as const, value: ok })),
@@ -2812,6 +2843,13 @@ const make = Effect.gen(function* () {
             continue;
           }
           const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
+          if (partiallyShownFolded.has(folded)) {
+            yield* Effect.logWarning("Dream update to a partially shown memory file dropped", {
+              projectId: input.projectId,
+              relPath: checked.value.relPath,
+            });
+            continue;
+          }
           const canonicalRelPath = existingPathByFolded.get(folded) ?? checked.value.relPath;
           dedupedUpdates.set(folded, {
             relPath: canonicalRelPath,

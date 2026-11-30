@@ -1,8 +1,5 @@
 import {
   PROJECT_HUB_NIGHTLY_DREAM_TIME,
-  isProjectHubDailyDreamTimer,
-  pickProjectHubNightlyDreamTimer,
-  projectHubNightlyDreamTimerId,
   resolveSystemIanaTimezone,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
@@ -48,6 +45,30 @@ export const isUpstreamSyncWatchdogTimer = (
 // One durable schedule identity per project, so concurrent schedule requests converge on one row.
 export const upstreamSyncWatchdogTimerId = (projectId: ProjectId): string =>
   `system:upstream-sync-watchdog:${projectId}`;
+
+const nightlyDreamSystemTimerId = (projectId: ProjectId): string =>
+  `system:nightly-dream:${projectId}`;
+
+const isDailyDreamTimer = (timer: Pick<ProjectHubTimer, "kind" | "schedule">): boolean =>
+  timer.kind === "dream" &&
+  timer.schedule.type === "fixed_time" &&
+  (timer.schedule.weekdays === undefined ||
+    timer.schedule.weekdays.length === 0 ||
+    new Set(timer.schedule.weekdays).size === 7);
+
+const nightlyDreamSchedule = (
+  timeOfDay: string,
+  previous: ProjectHubTimerSchedule | undefined,
+): ProjectHubTimerSchedule => ({
+  type: "fixed_time",
+  timeOfDay,
+  ...(previous?.type === "fixed_time" && previous.timezone !== undefined
+    ? { timezone: previous.timezone }
+    : {}),
+});
+
+const NIGHTLY_DREAM_MANAGED_REASON =
+  "This timer is the Hub's nightly dream. Move it with project_hub update_config nightlyDreamTime (HH:MM), or stop it with update_config dreamConfig.enabled=false.";
 
 const watchdogRunPeriodKey = (projectId: ProjectId, firedAt: string): string =>
   `watchdog:${projectId}:${firedAt}`;
@@ -198,16 +219,17 @@ export class ProjectTimerService extends Context.Service<
       ProjectHubValidationError | ProjectHubStorageError
     >;
     /**
-     * Applies the nightly dream setting to its one backing timer (pickProjectHubNightlyDreamTimer),
-     * adopting, re-enabling or creating it; `enabled: false` disables every daily dream timer.
-     * `onlyIfMissing` never touches an existing timer, so setup retries can't revive one.
+     * Makes the Hub's one nightly dream timer match `dreamConfig.enabled`, read fresh under the
+     * schedule lock, so concurrent saves and retries after a failure converge. The first time
+     * Dreaming is on it adopts the oldest enabled daily dream timer, else creates a system one.
      */
-    readonly syncNightlyDreamTimer: (input: {
+    readonly reconcileNightlyDream: (input: {
       readonly projectId: ProjectId;
-      readonly enabled?: boolean | undefined;
       readonly timeOfDay?: string | undefined;
-      readonly onlyIfMissing?: boolean | undefined;
     }) => Effect.Effect<ProjectHubTimer | null, ProjectHubValidationError | ProjectHubStorageError>;
+    readonly nightlyDreamTimerId: (
+      projectId: ProjectId,
+    ) => Effect.Effect<string | null, ProjectHubStorageError>;
     /** Edits an enabled timer in place, keeping its id; a deadline already due stays due. */
     readonly update: (input: {
       readonly projectId: ProjectId;
@@ -230,10 +252,14 @@ export class ProjectTimerService extends Context.Service<
     readonly list: (
       projectId: ProjectId,
     ) => Effect.Effect<ReadonlyArray<ProjectHubTimer>, ProjectHubStorageError>;
+    /** Refuses the nightly dream's timer while Dreaming is on; the Dreaming switch owns it. */
     readonly cancel: (
       projectId: ProjectId,
       timerId: string,
-    ) => Effect.Effect<void, ProjectHubNotFoundError | ProjectHubStorageError>;
+    ) => Effect.Effect<
+      void,
+      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+    >;
     readonly cancelByEventKey: (
       projectId: ProjectId,
       eventKey: string,
@@ -450,106 +476,124 @@ const make = Effect.gen(function* () {
     });
 
   const nightlyDreamStorageError = (cause: unknown) =>
-    new ProjectHubStorageError({ operation: "timer.syncNightlyDream", cause });
+    new ProjectHubStorageError({ operation: "timer.nightlyDream", cause });
 
-  const syncNightlyDreamTimer: ProjectTimerService["Service"]["syncNightlyDreamTimer"] = Effect.fn(
-    "ProjectTimerService.syncNightlyDreamTimer",
+  // Non-`hub_` side table, like project_hub_watchdog_runs: which timer the Dreaming switch owns.
+  yield* db.sql`
+    CREATE TABLE IF NOT EXISTS project_hub_nightly_dreams (
+      project_id TEXT PRIMARY KEY,
+      timer_id TEXT NOT NULL
+    )
+  `.pipe(Effect.mapError(nightlyDreamStorageError));
+
+  const ownedNightlyTimerId = (projectId: ProjectId) =>
+    db.sql<{ readonly timer_id: string }>`
+      SELECT timer_id FROM project_hub_nightly_dreams WHERE project_id = ${projectId}
+    `.pipe(
+      Effect.map((rows) => rows[0]?.timer_id ?? null),
+      Effect.mapError(nightlyDreamStorageError),
+    );
+
+  const readTimer = (projectId: ProjectId, timerId: string) =>
+    db.sql<TimerRow>`
+      SELECT * FROM hub_timers WHERE project_id = ${projectId} AND id = ${timerId}
+    `.pipe(
+      Effect.map((rows) => (rows[0] === undefined ? null : decodeRow(rows[0]))),
+      Effect.mapError(nightlyDreamStorageError),
+    );
+
+  const nightlyDreamTimerId: ProjectTimerService["Service"]["nightlyDreamTimerId"] = (projectId) =>
+    ownedNightlyTimerId(projectId);
+
+  const claimNightlyDreamTimer = Effect.fn("ProjectTimerService.claimNightlyDreamTimer")(function* (
+    projectId: ProjectId,
+    adoptLegacy: boolean,
+    currentIso: string,
+  ) {
+    let claimed: ProjectHubTimer | null = null;
+    if (adoptLegacy) {
+      const enabledDreams = yield* db.sql<TimerRow>`
+        SELECT * FROM hub_timers
+        WHERE project_id = ${projectId} AND kind = 'dream' AND enabled = 1
+        ORDER BY created_at ASC, id ASC
+      `.pipe(Effect.mapError(nightlyDreamStorageError));
+      claimed = enabledDreams.map(decodeRow).find(isDailyDreamTimer) ?? null;
+    }
+    if (claimed === null) {
+      const systemId = nightlyDreamSystemTimerId(projectId);
+      yield* db.sql`
+        INSERT INTO hub_timers (
+          id, project_id, kind, title, prompt_hint, schedule_json, cancel_on_event_key,
+          enabled, next_fire_at, last_fired_at, created_by_thread_id, created_at, updated_at
+        ) VALUES (
+          ${systemId}, ${projectId}, 'dream', 'Nightly Dream', 'Nightly memory consolidation',
+          ${encodeJson(nightlyDreamSchedule(PROJECT_HUB_NIGHTLY_DREAM_TIME, undefined))},
+          NULL, 0, NULL, NULL, NULL, ${currentIso}, ${currentIso}
+        )
+        ON CONFLICT(id) DO NOTHING
+      `.pipe(Effect.mapError(nightlyDreamStorageError));
+      claimed = yield* readTimer(projectId, systemId);
+    }
+    if (claimed === null) return null;
+    yield* db.sql`
+      INSERT INTO project_hub_nightly_dreams (project_id, timer_id)
+      VALUES (${projectId}, ${claimed.id})
+      ON CONFLICT(project_id) DO UPDATE SET timer_id = excluded.timer_id
+    `.pipe(Effect.mapError(nightlyDreamStorageError));
+    return claimed;
+  });
+
+  const reconcileNightlyDream: ProjectTimerService["Service"]["reconcileNightlyDream"] = Effect.fn(
+    "ProjectTimerService.reconcileNightlyDream",
   )(
     function* (input) {
       const { projectId } = input;
       const nowMs = yield* nowEpochMs;
       const currentIso = isoFromEpochMs(nowMs);
-      const listRows = db.sql<TimerRow>`
-          SELECT * FROM hub_timers WHERE project_id = ${projectId} AND kind = 'dream'
-        `.pipe(
-        Effect.mapError(nightlyDreamStorageError),
-        Effect.map((rows) => rows.map(decodeRow)),
-      );
-      const target = pickProjectHubNightlyDreamTimer(yield* listRows, projectId);
-      if (input.onlyIfMissing === true && target !== null) return target;
+      if (input.timeOfDay !== undefined) {
+        yield* computeNextFireAt(nightlyDreamSchedule(input.timeOfDay, undefined), nowMs);
+      }
+      const config = yield* configService.get(projectId);
+      const wanted = config?.dreamConfig.enabled === true;
 
-      const schedule: ProjectHubTimerSchedule | null =
-        input.timeOfDay !== undefined
-          ? {
-              type: "fixed_time",
-              timeOfDay: input.timeOfDay,
-              ...(target?.schedule.type === "fixed_time" && target.schedule.timezone !== undefined
-                ? { timezone: target.schedule.timezone }
-                : {}),
-            }
-          : null;
-      if (schedule !== null) {
-        yield* computeNextFireAt(schedule, nowMs);
+      const ownedId = yield* ownedNightlyTimerId(projectId);
+      let timer = ownedId === null ? null : yield* readTimer(projectId, ownedId);
+      if (timer === null) {
+        // Adopt a hand-made timer only when Dreaming is on; a time alone just stores a system row.
+        if (!wanted && input.timeOfDay === undefined) return null;
+        timer = yield* claimNightlyDreamTimer(projectId, wanted, currentIso);
+        if (timer === null) return null;
       }
 
-      if (input.enabled === false) {
-        const owned = (yield* listRows).filter(
-          (timer) => timer.enabled && isProjectHubDailyDreamTimer(timer),
-        );
-        for (const timer of owned) {
-          yield* db.sql`
-            UPDATE hub_timers
-            SET enabled = 0, next_fire_at = NULL, updated_at = ${currentIso}
-            WHERE id = ${timer.id}
-          `.pipe(Effect.mapError(nightlyDreamStorageError));
-        }
-      }
+      const timeOfDay =
+        input.timeOfDay ??
+        (isDailyDreamTimer(timer) && timer.schedule.type === "fixed_time"
+          ? timer.schedule.timeOfDay
+          : PROJECT_HUB_NIGHTLY_DREAM_TIME);
+      const schedule =
+        isDailyDreamTimer(timer) && input.timeOfDay === undefined
+          ? timer.schedule
+          : nightlyDreamSchedule(timeOfDay, timer.schedule);
+      const scheduleChanged = !sameSchedule(schedule, timer.schedule);
+      if (!scheduleChanged && wanted === timer.enabled) return timer;
 
-      if (target === null) {
-        if (input.enabled !== true && schedule === null) return null;
-        const enabled = input.enabled === true;
-        const createSchedule: ProjectHubTimerSchedule = schedule ?? {
-          type: "fixed_time",
-          timeOfDay: PROJECT_HUB_NIGHTLY_DREAM_TIME,
-        };
-        const nextFireAt = enabled ? yield* nextFireAtFor(projectId, createSchedule, nowMs) : null;
-        yield* db.sql`
-            INSERT INTO hub_timers (
-              id, project_id, kind, title, prompt_hint, schedule_json, cancel_on_event_key,
-              enabled, next_fire_at, last_fired_at, created_by_thread_id, created_at, updated_at
-            ) VALUES (
-              ${projectHubNightlyDreamTimerId(projectId)},
-              ${projectId},
-              'dream',
-              'Nightly Dream',
-              'Nightly memory consolidation',
-              ${encodeJson(createSchedule)},
-              NULL,
-              ${enabled ? 1 : 0},
-              ${nextFireAt},
-              NULL,
-              NULL,
-              ${currentIso},
-              ${currentIso}
-            )
-            ON CONFLICT(id) DO NOTHING
-          `.pipe(Effect.mapError(nightlyDreamStorageError));
-      } else {
-        const nextSchedule = schedule ?? target.schedule;
-        const enabled = input.enabled ?? target.enabled;
-        const changed = schedule !== null || enabled !== target.enabled;
-        if (changed) {
-          const keepsDeadline =
-            schedule === null && target.enabled && enabled && target.nextFireAt !== null;
-          const nextFireAt = !enabled
-            ? null
-            : keepsDeadline
-              ? target.nextFireAt
-              : yield* nextFireAtFor(projectId, nextSchedule, nowMs);
-          yield* db.sql`
-              UPDATE hub_timers
-              SET
-                schedule_json = ${encodeJson(nextSchedule)},
-                enabled = ${enabled ? 1 : 0},
-                next_fire_at = ${nextFireAt},
-                updated_at = ${currentIso}
-              WHERE id = ${target.id}
-            `.pipe(Effect.mapError(nightlyDreamStorageError));
-        }
-      }
-
+      const nextFireAt = !wanted
+        ? null
+        : !scheduleChanged && timer.enabled
+          ? timer.nextFireAt
+          : yield* nextFireAtFor(projectId, schedule, nowMs);
+      const updated = yield* db.sql<TimerRow>`
+        UPDATE hub_timers
+        SET
+          schedule_json = ${encodeJson(schedule)},
+          enabled = ${wanted ? 1 : 0},
+          next_fire_at = ${nextFireAt},
+          updated_at = ${currentIso}
+        WHERE id = ${timer.id}
+        RETURNING *
+      `.pipe(Effect.mapError(nightlyDreamStorageError));
       yield* configService.notifyChange({ projectId, area: "timers" });
-      return pickProjectHubNightlyDreamTimer(yield* listRows, projectId);
+      return updated[0] === undefined ? null : decodeRow(updated[0]);
     },
     (effect) => scheduleMutex.withPermits(1)(effect),
   );
@@ -589,6 +633,15 @@ const make = Effect.gen(function* () {
               });
             }
             const schedule = input.schedule ?? timer.schedule;
+            if (
+              !isDailyDreamTimer({ kind: timer.kind, schedule }) &&
+              (yield* ownedNightlyTimerId(input.projectId)) === timer.id
+            ) {
+              return yield* new ProjectHubValidationError({
+                field: "schedule",
+                reason: NIGHTLY_DREAM_MANAGED_REASON,
+              });
+            }
             const scheduleChanged =
               input.schedule !== undefined && !sameSchedule(input.schedule, timer.schedule);
             const alreadyDue = timer.nextFireAt !== null && timer.nextFireAt <= currentIso;
@@ -684,6 +737,15 @@ const make = Effect.gen(function* () {
 
   const cancel: ProjectTimerService["Service"]["cancel"] = Effect.fn("ProjectTimerService.cancel")(
     function* (projectId, timerId) {
+      if ((yield* ownedNightlyTimerId(projectId)) === timerId) {
+        const owned = yield* readTimer(projectId, timerId);
+        if (owned?.enabled === true) {
+          return yield* new ProjectHubValidationError({
+            field: "timerId",
+            reason: NIGHTLY_DREAM_MANAGED_REASON,
+          });
+        }
+      }
       const currentIso = yield* nowIso;
       const updated = yield* db.sql<{ readonly id: string }>`
         UPDATE hub_timers
@@ -878,7 +940,8 @@ const make = Effect.gen(function* () {
   return ProjectTimerService.of({
     create,
     ensureUpstreamSyncWatchdogTimer,
-    syncNightlyDreamTimer,
+    reconcileNightlyDream,
+    nightlyDreamTimerId,
     update,
     reconcileFixedTimeDeadlines,
     list,

@@ -6953,7 +6953,6 @@
   "8b2b14805ed0136a": "Aktivera automatisk Dreaming",
   "5611df2dd156cfd2": "HH:MM",
   "a29a0993dc2ac6be": "Tid för nattlig Dreaming",
-  "c93bcb2f06f304f9": "Aktivera nattlig Dreaming",
   "5dfcd18a3481ec0f": "Dream-konsolideringsmodell",
   "985dce6dfab1f7a9": "Ärv Coordinator-modell ({model})",
   "fd2b696701192287": "Deterministisk (utan LLM)",
@@ -7130,8 +7129,8 @@
   "8e3c93527e6c15a0": "Sammanfattar nya episodiska anteckningar, slutförda uppgifter och artefakter till kompakt projektminne under viloperioder.",
   "25b4cbe3dded2340": "Konsoliderar...",
   "13341d6210633dfb": "Kör Dream nu",
-  "d129ac83b0e181d0": "Automatisk vilande Dreaming",
-  "34836f70bd614ef7": "Kör konsolidering automatiskt när projektet är inaktivt och tillräckligt många händelser samlats.",
+  "79e456aa8f756eb4": "Automatisk Dreaming",
+  "f8c41e391f5b9abd": "Kör konsolidering när projektet är inaktivt och tillräckligt många händelser har samlats, och en gång per natt vid tiden nedan.",
   "06bcb54b3e79a75a": "Nattlig Dreaming",
   "7c79866002ece156": [
     "Konsoliderar en gång om dagen. Nästa:",

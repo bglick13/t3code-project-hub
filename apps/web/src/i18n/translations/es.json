@@ -6951,7 +6951,6 @@
   "8b2b14805ed0136a": "Activar Dreaming automático",
   "5611df2dd156cfd2": "HH:MM",
   "a29a0993dc2ac6be": "Hora del Dreaming nocturno",
-  "c93bcb2f06f304f9": "Activar Dreaming nocturno",
   "5dfcd18a3481ec0f": "Modelo de consolidación Dream",
   "985dce6dfab1f7a9": "Heredar modelo del Coordinator ({model})",
   "fd2b696701192287": "Determinista (sin LLM)",
@@ -7128,8 +7127,8 @@
   "8e3c93527e6c15a0": "Destila notas episódicas, tareas completadas y artefactos recientes en memoria compacta durante periodos inactivos.",
   "25b4cbe3dded2340": "Consolidando...",
   "13341d6210633dfb": "Consolidar ahora",
-  "d129ac83b0e181d0": "Dreaming automático en inactividad",
-  "34836f70bd614ef7": "Ejecutar la consolidación automáticamente cuando el proyecto esté inactivo y se acumulen suficientes eventos.",
+  "79e456aa8f756eb4": "Dreaming automático",
+  "f8c41e391f5b9abd": "Ejecutar la consolidación cuando el proyecto esté inactivo y se hayan acumulado suficientes eventos, y una vez cada noche a la hora indicada abajo.",
   "06bcb54b3e79a75a": "Dreaming nocturno",
   "7c79866002ece156": [
     "Consolida una vez al día. Próximo:",

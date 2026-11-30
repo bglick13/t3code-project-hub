@@ -329,10 +329,15 @@ export const NEW_HUB_DREAM_CONFIG: ProjectHubDreamConfig = {
   enabled: true,
 };
 
+// Clients patch the settings; only server code (imports, the dream run) carries the watermark.
+export type DreamConfigWrite = ProjectHubDreamConfigPatch & {
+  readonly lastDreamAt?: string | null | undefined;
+};
+
 // Preserve the server-owned monotonic lastDreamAt watermark across concurrent config saves.
 export const mergeDreamConfig = (
   existing: ProjectHubDreamConfig | undefined,
-  patch: ProjectHubDreamConfigPatch | undefined,
+  patch: DreamConfigWrite | undefined,
 ): ProjectHubDreamConfig => {
   const base = existing ?? DEFAULT_DREAM_CONFIG;
   if (patch === undefined) {
@@ -785,7 +790,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
-      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
+      readonly dreamConfig?: DreamConfigWrite | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
@@ -801,7 +806,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
-      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
+      readonly dreamConfig?: DreamConfigWrite | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;

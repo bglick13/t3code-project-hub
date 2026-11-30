@@ -51,7 +51,6 @@ import {
   type ProjectHubTimerSchedule,
   type ProjectHubUpdateDevOpsPolicyInput,
   type ProjectHubDreamConfigPatch,
-  type ProjectHubNightlyDreamPatch,
   type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
@@ -217,7 +216,7 @@ export class ProjectHubService extends Context.Service<
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
       readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
-      readonly nightlyDream?: ProjectHubNightlyDreamPatch | undefined;
+      readonly nightlyDreamTime?: string | undefined;
       readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
@@ -719,7 +718,7 @@ const make = Effect.gen(function* () {
 
   const enable: ProjectHubService["Service"]["enable"] = Effect.fn("ProjectHubService.enable")(
     function* (input) {
-      const { saved, isNew } = yield* rotation.withProjectLock(
+      const saved = yield* rotation.withProjectLock(
         input.projectId,
         Effect.gen(function* () {
           const existing = yield* configService.get(input.projectId);
@@ -794,17 +793,12 @@ const make = Effect.gen(function* () {
           if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
             rotation.clearDeferredRotation(input.projectId);
           }
-          return { saved: upserted, isNew };
+          return upserted;
         }),
       );
 
-      if (isNew && saved.dreamConfig.enabled) {
-        yield* timers.syncNightlyDreamTimer({
-          projectId: input.projectId,
-          enabled: true,
-          onlyIfMissing: true,
-        });
-      }
+      // Every enable reconciles, so a retry repairs a timer write that failed after the config save.
+      yield* timers.reconcileNightlyDream({ projectId: input.projectId });
       yield* memory.seedDefaults(input.projectId, saved.goal);
       yield* board.seedDefaultChannels(input.projectId);
       if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
@@ -821,18 +815,13 @@ const make = Effect.gen(function* () {
   const updateConfig: ProjectHubService["Service"]["updateConfig"] = Effect.fn(
     "ProjectHubService.updateConfig",
   )(function* (input) {
-    const nightlyTimeOfDay = input.nightlyDream?.timeOfDay;
-    if (nightlyTimeOfDay !== undefined) {
+    if (input.nightlyDreamTime !== undefined) {
       // Reject a bad time before any config change lands.
       yield* ProjectTimerService.computeNextFireAt(
-        { type: "fixed_time", timeOfDay: nightlyTimeOfDay },
+        { type: "fixed_time", timeOfDay: input.nightlyDreamTime },
         0,
       );
     }
-    const dreamingBefore =
-      input.dreamConfig?.enabled !== undefined
-        ? ((yield* configService.get(input.projectId))?.dreamConfig.enabled ?? null)
-        : null;
     const updated =
       input.coordinatorThreadId !== undefined
         ? yield* rotation.withProjectLock(
@@ -847,19 +836,10 @@ const make = Effect.gen(function* () {
             }),
           )
         : yield* configService.updateExisting(input);
-    // Turning Dreaming on or off carries the nightly dream with it; other dream saves leave it.
-    const dreamingToggled =
-      dreamingBefore !== null && dreamingBefore !== updated.dreamConfig.enabled
-        ? updated.dreamConfig.enabled
-        : undefined;
-    const nightlyEnabled = input.nightlyDream?.enabled ?? dreamingToggled;
-    if (nightlyEnabled !== undefined || input.nightlyDream?.timeOfDay !== undefined) {
-      yield* timers.syncNightlyDreamTimer({
-        projectId: input.projectId,
-        enabled: nightlyEnabled,
-        timeOfDay: input.nightlyDream?.timeOfDay,
-      });
-    }
+    yield* timers.reconcileNightlyDream({
+      projectId: input.projectId,
+      timeOfDay: input.nightlyDreamTime,
+    });
     if (input.attentionPolicy?.quietHours !== undefined) {
       // Fixed-time timers without their own timezone follow the Quiet Hours timezone.
       yield* timers.reconcileFixedTimeDeadlines(input.projectId);
@@ -1500,14 +1480,7 @@ const make = Effect.gen(function* () {
     );
 
     // Runs on the first commit and on every replay, so an interrupted bootstrap still gets one.
-    const ensureNightlyDream = (config: ProjectHubConfig) =>
-      config.enabled && config.dreamConfig.enabled
-        ? timers.syncNightlyDreamTimer({
-            projectId: input.projectId,
-            enabled: true,
-            onlyIfMissing: true,
-          })
-        : Effect.void;
+    const ensureNightlyDream = () => timers.reconcileNightlyDream({ projectId: input.projectId });
 
     return yield* rotation.withProjectLock(
       input.projectId,
@@ -1559,7 +1532,7 @@ const make = Effect.gen(function* () {
               allowReplayLaunch,
             );
             yield* memory.reconcileProjectDisk(input.projectId);
-            yield* ensureNightlyDream(finalConfig);
+            yield* ensureNightlyDream();
             return {
               ...storedResult,
               config: finalConfig,
@@ -2245,7 +2218,7 @@ const make = Effect.gen(function* () {
           modelSelection,
           allowPostCommitLaunch,
         );
-        yield* ensureNightlyDream(finalConfig);
+        yield* ensureNightlyDream();
 
         if (!txOutcome.replayed) {
           yield* configService.notifyChange({ projectId: input.projectId, area: "config" });
@@ -2589,6 +2562,7 @@ const make = Effect.gen(function* () {
         memoryFiles: [],
         artifacts: [],
         timers: [],
+        nightlyDreamTimerId: null,
         outbox: [],
         recentInbox: [],
         inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
@@ -2607,6 +2581,7 @@ const make = Effect.gen(function* () {
       memoryFiles,
       artifactList,
       timerList,
+      nightlyDreamTimerId,
       outboxList,
       recentInbox,
       inboxCounts,
@@ -2618,6 +2593,7 @@ const make = Effect.gen(function* () {
       memory.list(projectId),
       artifacts.list(projectId),
       timers.list(projectId),
+      timers.nightlyDreamTimerId(projectId),
       outbox.listForSnapshot(projectId, 50),
       inbox.listForSnapshot(projectId, 40),
       inbox.countByStatus(projectId),
@@ -2633,6 +2609,7 @@ const make = Effect.gen(function* () {
       memoryFiles,
       artifacts: artifactList,
       timers: timerList,
+      nightlyDreamTimerId,
       outbox: outboxList,
       recentInbox: projectInboxForSnapshot(recentInbox, options),
       inboxCounts,
@@ -2980,6 +2957,7 @@ const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => {
     memoryFiles: [],
     artifacts: [],
     timers: [],
+    nightlyDreamTimerId: null,
     outbox: [],
     recentInbox: [],
     inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,

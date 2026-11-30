@@ -8,6 +8,7 @@ import { expect, it } from "@effect/vitest";
 import {
   type ModelSelection,
   type OrchestrationV2ThreadShell,
+  type ProjectDreamRun,
   ProjectHubSnapshot,
   ProjectId,
   ProviderInstanceId,
@@ -919,31 +920,38 @@ it.effect(
     }),
 );
 
-it.effect("a MEMORY.md over 2,000 characters reaches the dream model whole and is split", () =>
+const OPEN_REQUESTS =
+  "## Open User Requests (Pinned Across Rotations)\n- Keep the relay on our own domain.\n";
+// About 65 KB, like our own Hub's MEMORY.md when dreams could not read past 2,000 characters.
+const HISTORY = Array.from(
+  { length: 1_060 },
+  (_, i) =>
+    `- 2026-11-${String((i % 28) + 1).padStart(2, "0")}: shipped change ${i}; see the Board task for why.`,
+).join("\n");
+const BIG_MEMORY = `# Project Memory Index\n\n${OPEN_REQUESTS}\n## History\n${HISTORY}\n- LAST LINE SENTINEL\n`;
+const LEAN_MEMORY = `# Project Memory Index\n\n- History: topics/history.md\n\n${OPEN_REQUESTS}`;
+
+const runDreamWithMockModel = (input: {
+  readonly projectId: ProjectId;
+  readonly files: ReadonlyArray<{
+    readonly relPath: string;
+    readonly content: string;
+    readonly pinned?: boolean;
+  }>;
+  readonly updates: ReadonlyArray<{ readonly relPath: string; readonly content: string }>;
+  readonly check: (result: {
+    readonly prompt: string;
+    readonly run: ProjectDreamRun;
+    readonly read: (relPath: string) => Effect.Effect<string>;
+  }) => Effect.Effect<void>;
+}) =>
   Effect.gen(function* () {
     const prompts: Array<string> = [];
-    const openRequests =
-      "## Open User Requests (Pinned Across Rotations)\n- Keep the relay on our own domain.\n";
-    const history = Array.from(
-      { length: 80 },
-      (_, i) =>
-        `- 2026-11-${String((i % 28) + 1).padStart(2, "0")}: shipped change ${i} and noted why.`,
-    ).join("\n");
-    const bigMemory = `# Project Memory Index\n\n${openRequests}\n## History\n${history}\n- LAST LINE SENTINEL\n`;
-    expect(bigMemory.length).toBeGreaterThan(2_000);
-    const leanMemory = `# Project Memory Index\n\n- History: topics/history.md\n\n${openRequests}`;
-
     const mockTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
       runStructured: ((request) =>
         Effect.sync(() => {
           prompts.push(request.prompt);
-          return {
-            summary: "Split MEMORY.md into topics/history.md",
-            updates: [
-              { relPath: "topics/history.md", content: `# History\n${history}\n` },
-              { relPath: "MEMORY.md", content: leanMemory },
-            ],
-          };
+          return { summary: "Split MEMORY.md into topics", updates: input.updates };
         })) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
     });
     const env = Layer.unwrap(
@@ -957,9 +965,8 @@ it.effect("a MEMORY.md over 2,000 characters reaches the dream model whole and i
     yield* Effect.gen(function* () {
       const hub = yield* ProjectHubService.ProjectHubService;
       const memory = yield* ProjectMemoryService.ProjectMemoryService;
-      const projectId = ProjectId.make("proj-big-memory");
       yield* hub.enable({
-        projectId,
+        projectId: input.projectId,
         createCoordinatorThread: false,
         coordinatorModelSelection: {
           instanceId: ProviderInstanceId.make("codex"),
@@ -967,59 +974,125 @@ it.effect("a MEMORY.md over 2,000 characters reaches the dream model whole and i
         },
         dreamConfig: { enabled: false },
       });
-      yield* memory.write({
-        projectId,
-        relPath: "MEMORY.md",
-        content: bigMemory,
-        actorKind: "coordinator",
-      });
-
-      const run = yield* hub.triggerDream({ projectId });
-      expect(run.status).toBe("completed");
+      for (const file of input.files) {
+        yield* memory.write({
+          projectId: input.projectId,
+          relPath: file.relPath,
+          content: file.content,
+          actorKind: "coordinator",
+          ...(file.pinned === undefined ? {} : { pinned: file.pinned }),
+        });
+      }
+      const run = yield* hub.triggerDream({ projectId: input.projectId });
       expect(prompts).toHaveLength(1);
-      expect(prompts[0]).toContain(bigMemory.trimEnd());
-      expect(prompts[0]).toContain("Your main job this run is to split it");
-      expect(prompts[0]).not.toContain("[truncated for the dream prompt");
-
-      const after = (yield* memory.read(projectId, "MEMORY.md")).content;
-      expect(after.length).toBeLessThan(bigMemory.length);
-      expect(after).toContain("topics/history.md");
-      expect(after).toContain("- Keep the relay on our own domain.");
-      expect((yield* memory.read(projectId, "topics/history.md")).content).toContain(
-        "shipped change 79",
-      );
+      yield* input.check({
+        prompt: prompts[0] ?? "",
+        run,
+        read: (relPath) =>
+          memory.read(input.projectId, relPath).pipe(
+            Effect.map((file) => file.content),
+            Effect.orDie,
+          ),
+      });
     }).pipe(Effect.provide(env));
-  }),
+  });
+
+it.effect(
+  "a 65 KB MEMORY.md reaches the dream model whole, under the prompt cap, and is split",
+  () =>
+    runDreamWithMockModel({
+      projectId: ProjectId.make("proj-big-memory"),
+      files: [{ relPath: "MEMORY.md", content: BIG_MEMORY }],
+      updates: [
+        { relPath: "topics/history.md", content: `# History\n${HISTORY}\n` },
+        { relPath: "MEMORY.md", content: LEAN_MEMORY },
+      ],
+      check: ({ prompt, run, read }) =>
+        Effect.gen(function* () {
+          expect(BIG_MEMORY.length).toBeGreaterThan(64_000);
+          expect(run.status).toBe("completed");
+          expect(prompt).toContain(BIG_MEMORY.trimEnd());
+          expect(prompt.length).toBeLessThanOrEqual(ProjectDreamService.DREAM_PROMPT_MAX_CHARS);
+          expect(prompt).toContain("Your main job this run is to split it");
+          expect(prompt).not.toContain("[truncated for the dream prompt");
+
+          const after = yield* read("MEMORY.md");
+          expect(after.length).toBeLessThan(2_000);
+          expect(after).toContain("topics/history.md");
+          expect(after).toContain("- Keep the relay on our own domain.");
+          expect(yield* read("topics/history.md")).toContain("shipped change 1059");
+        }),
+    }),
 );
 
-it("dream prompt keeps MEMORY.md and pinned files whole and clips other files to the budget", () => {
-  const file = (relPath: string, content: string, pinned = false) => ({
-    projectId: ProjectId.make("proj-render"),
-    relPath,
-    revision: 1,
-    sha256: "",
-    byteSize: content.length,
-    summary: "",
-    pinned,
-    updatedByThreadId: null,
-    updatedByActor: "system" as const,
-    updatedAt: "2026-11-30T00:00:00.000Z",
-    content,
-  });
-  const rendered = ProjectDreamService.renderDreamMemoryFiles(
+it.effect(
+  "pinned files past the prompt budget are clipped, capped, and never rewritten blind",
+  () => {
+    const bigPinned = (tag: string) => `# ${tag}\n${"x".repeat(240_000)}\nEND OF ${tag}\n`;
+    return runDreamWithMockModel({
+      projectId: ProjectId.make("proj-pinned-overflow"),
+      files: [
+        { relPath: "MEMORY.md", content: BIG_MEMORY },
+        { relPath: "topics/runbook.md", content: bigPinned("RUNBOOK"), pinned: true },
+        { relPath: "topics/charter.md", content: bigPinned("CHARTER"), pinned: true },
+      ],
+      updates: [
+        { relPath: "topics/runbook.md", content: "# RUNBOOK\nRewritten from a partial view.\n" },
+        { relPath: "MEMORY.md", content: LEAN_MEMORY },
+      ],
+      check: ({ prompt, run, read }) =>
+        Effect.gen(function* () {
+          expect(run.status).toBe("completed");
+          expect(prompt.length).toBeLessThanOrEqual(ProjectDreamService.DREAM_PROMPT_MAX_CHARS);
+          expect(prompt).toContain(BIG_MEMORY.trimEnd());
+          expect(prompt).toContain("[truncated for the dream prompt");
+          expect(prompt).toContain("Do not rewrite them");
+
+          // Files list by path, so the charter fits whole and the runbook is the one clipped.
+          const plan = ProjectDreamService.planDreamMemoryFiles([
+            memoryFile("MEMORY.md", BIG_MEMORY, true),
+            memoryFile("topics/charter.md", bigPinned("CHARTER"), true),
+            memoryFile("topics/runbook.md", bigPinned("RUNBOOK"), true),
+          ]);
+          expect([...plan.truncatedRelPaths]).toEqual(["topics/runbook.md"]);
+          expect(prompt).toContain("END OF CHARTER");
+          expect(yield* read("topics/runbook.md")).toContain("END OF RUNBOOK");
+          expect(yield* read("MEMORY.md")).toContain("topics/history.md");
+        }),
+    });
+  },
+);
+
+const memoryFile = (relPath: string, content: string, pinned = false) => ({
+  projectId: ProjectId.make("proj-render"),
+  relPath,
+  revision: 1,
+  sha256: "",
+  byteSize: content.length,
+  summary: "",
+  pinned,
+  updatedByThreadId: null,
+  updatedByActor: "system" as const,
+  updatedAt: "2026-11-30T00:00:00.000Z",
+  content,
+});
+
+it("dream memory plan keeps MEMORY.md whole, then fills pinned and other files to the budget", () => {
+  const plan = ProjectDreamService.planDreamMemoryFiles(
     [
-      file("topics/a.md", "a".repeat(30)),
-      file("INSTRUCTIONS.md", "i".repeat(40), true),
-      file("MEMORY.md", "m".repeat(50), true),
-      file("episodic/2026-11-30.md", "skipped"),
+      memoryFile("topics/a.md", "a".repeat(30)),
+      memoryFile("INSTRUCTIONS.md", "i".repeat(40), true),
+      memoryFile("MEMORY.md", "m".repeat(150), true),
+      memoryFile("episodic/2026-11-30.md", "skipped"),
     ],
-    100,
+    266,
   );
-  expect(rendered).toEqual([
-    `### MEMORY.md (rev 1, pinned)\n${"m".repeat(50)}`,
+  expect(plan.lines).toEqual([
+    `### MEMORY.md (rev 1, pinned)\n${"m".repeat(150)}`,
     `### INSTRUCTIONS.md (rev 1, pinned)\n${"i".repeat(40)}`,
     `### topics/a.md (rev 1)\n${"a".repeat(10)}\n...[truncated for the dream prompt: showing 10 of 30 characters]`,
   ]);
+  expect([...plan.truncatedRelPaths]).toEqual(["topics/a.md"]);
 });
 
 it.effect(
@@ -1072,7 +1145,6 @@ it.effect(
             modelSelection: configuredSelection,
             idleMinutes: 30,
             minEvents: 1,
-            lastDreamAt: null,
           },
         });
 
@@ -1137,7 +1209,6 @@ it.effect(
             modelSelection: tgSelection,
             idleMinutes: 30,
             minEvents: 1,
-            lastDreamAt: null,
           },
         });
 
@@ -1341,7 +1412,6 @@ it.effect(
             modelSelection: null,
             idleMinutes: 30,
             minEvents: 1,
-            lastDreamAt: null,
           },
         });
 
@@ -1380,7 +1450,6 @@ it.effect(
             modelSelection: null,
             idleMinutes: 15,
             minEvents: 2,
-            lastDreamAt: null,
           },
         });
 
@@ -5741,7 +5810,6 @@ it.effect(
               modelSelection: configuredSelection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -5807,7 +5875,6 @@ it.effect(
               modelSelection: configuredSelection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -5848,7 +5915,6 @@ it.effect(
               modelSelection: configuredSelection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -6724,7 +6790,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -6871,7 +6936,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -7501,7 +7565,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -7724,7 +7787,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 

@@ -6954,7 +6954,6 @@
   "8b2b14805ed0136a": "Włącz automatyczne dreaming",
   "5611df2dd156cfd2": "HH:MM",
   "a29a0993dc2ac6be": "Godzina nocnego dreamingu",
-  "c93bcb2f06f304f9": "Włącz nocne dreaming",
   "5dfcd18a3481ec0f": "Model konsolidacji dreaming",
   "985dce6dfab1f7a9": "Odziedzicz model Koordynatora ({model})",
   "fd2b696701192287": "Deterministyczna (bez LLM)",
@@ -7136,8 +7135,8 @@
   "8e3c93527e6c15a0": "W okresach bezczynności przetwarza ostatnie notatki epizodyczne, ukończone zadania i artefakty w zwięzłą pamięć projektu.",
   "25b4cbe3dded2340": "Dreaming...",
   "13341d6210633dfb": "Dream teraz",
-  "d129ac83b0e181d0": "Automatyczne dreaming w bezczynności",
-  "34836f70bd614ef7": "Uruchamiaj konsolidację automatycznie, gdy projekt jest bezczynny i zgromadzono wystarczająco dużo zdarzeń.",
+  "79e456aa8f756eb4": "Automatyczne dreaming",
+  "f8c41e391f5b9abd": "Uruchamiaj konsolidację, gdy projekt jest bezczynny i zgromadziło się dość zdarzeń, oraz raz na noc o godzinie podanej poniżej.",
   "06bcb54b3e79a75a": "Nocne dreaming",
   "7c79866002ece156": [
     "Konsoliduje raz dziennie. Następne:",

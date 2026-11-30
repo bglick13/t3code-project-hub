@@ -390,7 +390,6 @@ export const ProjectHubDreamConfigPatch = Schema.Struct({
   modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   idleMinutes: Schema.optional(PositiveInt),
   minEvents: Schema.optional(PositiveInt),
-  lastDreamAt: Schema.optional(Schema.NullOr(IsoDateTime)),
 });
 export type ProjectHubDreamConfigPatch = typeof ProjectHubDreamConfigPatch.Type;
 
@@ -979,49 +978,6 @@ export type ProjectHubTimer = typeof ProjectHubTimer.Type;
 
 export const PROJECT_HUB_NIGHTLY_DREAM_TIME = "03:00";
 
-export const projectHubNightlyDreamTimerId = (projectId: ProjectId): string =>
-  `system:nightly-dream:${projectId}`;
-
-/** A dream timer that runs once every day, which the nightly dream setting can own. */
-export const isProjectHubDailyDreamTimer = (timer: ProjectHubTimer): boolean =>
-  timer.kind === "dream" &&
-  timer.schedule.type === "fixed_time" &&
-  (timer.schedule.weekdays === undefined ||
-    timer.schedule.weekdays.length === 0 ||
-    new Set(timer.schedule.weekdays).size === 7);
-
-/**
- * The timer behind a Hub's nightly dream setting: the oldest enabled daily dream timer (so a
- * hand-made one is adopted), else the system row, else the most recently disabled daily one.
- */
-export const pickProjectHubNightlyDreamTimer = (
-  timers: ReadonlyArray<ProjectHubTimer>,
-  projectId: ProjectId,
-): ProjectHubTimer | null => {
-  const recurring = timers.filter(
-    (timer) => timer.projectId === projectId && isProjectHubDailyDreamTimer(timer),
-  );
-  const enabled = recurring
-    .filter((timer) => timer.enabled)
-    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
-  if (enabled[0] !== undefined) return enabled[0];
-  const systemId = projectHubNightlyDreamTimerId(projectId);
-  const system = recurring.find((timer) => timer.id === systemId);
-  if (system !== undefined) return system;
-  return (
-    [...recurring].sort(
-      (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt),
-    )[0] ?? null
-  );
-};
-
-export const ProjectHubNightlyDreamPatch = Schema.Struct({
-  enabled: Schema.optional(Schema.Boolean),
-  /** HH:MM, 24-hour, in the timer's own timezone or the Hub's Quiet Hours / host timezone. */
-  timeOfDay: Schema.optional(TrimmedNonEmptyString),
-});
-export type ProjectHubNightlyDreamPatch = typeof ProjectHubNightlyDreamPatch.Type;
-
 export const ProjectOutboxLevel = Schema.Literals(["silent", "digest", "attention", "urgent"]);
 export type ProjectOutboxLevel = typeof ProjectOutboxLevel.Type;
 
@@ -1212,6 +1168,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   memoryFiles: Schema.Array(ProjectMemoryFileMeta),
   artifacts: Schema.Array(ProjectArtifactMeta),
   timers: Schema.Array(ProjectHubTimer),
+  // The timer behind Dreaming's nightly dream; null until Dreaming first turns on, absent on older servers.
+  nightlyDreamTimerId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   outbox: Schema.Array(ProjectOutboxMessage),
   recentInbox: Schema.Array(ProjectInboxEvent),
   // Servers predating T-104 R1 omit inboxCounts in snapshots; clients fall back to recentInbox counts.
@@ -1269,7 +1227,8 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
   attentionPolicy: Schema.optional(ProjectHubAttentionPolicyPatch),
   dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
-  nightlyDream: Schema.optional(ProjectHubNightlyDreamPatch),
+  /** HH:MM, 24-hour, for the nightly dream; the timer keeps its own timezone if it has one. */
+  nightlyDreamTime: Schema.optional(TrimmedNonEmptyString),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
   reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),

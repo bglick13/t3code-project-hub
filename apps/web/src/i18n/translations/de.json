@@ -6951,7 +6951,6 @@
   "8b2b14805ed0136a": "Automatisches Dreaming aktivieren",
   "5611df2dd156cfd2": "HH:MM",
   "a29a0993dc2ac6be": "Uhrzeit des nächtlichen Dreamings",
-  "c93bcb2f06f304f9": "Nächtliches Dreaming aktivieren",
   "5dfcd18a3481ec0f": "Dream-Konsolidierungsmodell",
   "985dce6dfab1f7a9": "Coordinator-Modell übernehmen ({model})",
   "fd2b696701192287": "Deterministisch (ohne LLM)",
@@ -7128,8 +7127,8 @@
   "8e3c93527e6c15a0": "Verdichtet aktuelle episodische Notizen, abgeschlossene Aufgaben und Artefakte in Leerlaufphasen zu kompaktem Projektwissen.",
   "25b4cbe3dded2340": "Konsolidierung läuft...",
   "13341d6210633dfb": "Jetzt konsolidieren",
-  "d129ac83b0e181d0": "Automatisches Leerlauf-Dreaming",
-  "34836f70bd614ef7": "Konsolidierung automatisch starten, wenn das Projekt im Leerlauf ist und genügend Ereignisse vorliegen.",
+  "79e456aa8f756eb4": "Automatisches Dreaming",
+  "f8c41e391f5b9abd": "Konsolidierung starten, wenn das Projekt im Leerlauf ist und genügend Ereignisse vorliegen, und einmal pro Nacht zur unten angegebenen Uhrzeit.",
   "06bcb54b3e79a75a": "Nächtliches Dreaming",
   "7c79866002ece156": [
     "Konsolidiert einmal täglich. Nächste:",

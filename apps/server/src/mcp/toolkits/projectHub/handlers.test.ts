@@ -330,7 +330,7 @@ it.effect(
             action: "update_config",
             workerModelPreferences: { review: reviewModel },
             dreamConfig: { idleMinutes: 45 },
-            nightlyDream: { timeOfDay: "04:15" },
+            nightlyDreamTime: "04:15",
             attentionPolicy: { mode: "quiet" },
           })
           .pipe(Stream.unwrap, Stream.runCollect);

@@ -1336,9 +1336,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
           }
           const { hub, projectId, config } = yield* resolveCallerProject(input.projectId, "read");
           if (input.action === "list_timers") {
-            return {
-              timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
-            };
+            const [timers, nightlyDreamTimerId] = yield* Effect.all([
+              hub.timers.list(projectId),
+              hub.timers.nightlyDreamTimerId(projectId),
+            ]).pipe(Effect.mapError(mapDomainError));
+            return { timers, nightlyDreamTimerId };
           }
           if (input.action === "list_outbox") {
             return {
@@ -1352,16 +1354,18 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
-          const [pendingInboxCount, recentInbox, timers] = yield* Effect.all([
+          const [pendingInboxCount, recentInbox, timers, nightlyDreamTimerId] = yield* Effect.all([
             hub.inbox.countPending(projectId),
             hub.inbox.listRecent(projectId, 20),
             hub.timers.list(projectId),
+            hub.timers.nightlyDreamTimerId(projectId),
           ]).pipe(Effect.mapError(mapDomainError));
           return {
             config,
             pendingInboxCount,
             recentInbox,
             timers,
+            nightlyDreamTimerId,
           };
         }),
       ),
@@ -1622,14 +1626,16 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ? {}
                   : { workerModelPreferences: input.workerModelPreferences }),
                 ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
-                ...(input.nightlyDream === undefined ? {} : { nightlyDream: input.nightlyDream }),
+                ...(input.nightlyDreamTime === undefined
+                  ? {}
+                  : { nightlyDreamTime: input.nightlyDreamTime }),
                 ...(input.attentionPolicy === undefined
                   ? {}
                   : { attentionPolicy: input.attentionPolicy }),
               };
               if (Object.keys(patch).length === 0) {
                 return yield* invalid(
-                  "`update_config` needs at least one of coordinatorModelSelection, workerModelPreferences, dreamConfig, nightlyDream, attentionPolicy.",
+                  "`update_config` needs at least one of coordinatorModelSelection, workerModelPreferences, dreamConfig, nightlyDreamTime, attentionPolicy.",
                 );
               }
               return {
