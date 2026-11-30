@@ -1038,6 +1038,24 @@ it.effect(
       expect(Exit.isFailure(updateToCompleted)).toBe(true);
       expect((yield* board.getTask(projectId, parent.id)).review).toEqual(firstDelivery);
 
+      // Old clients' Release Lease and branch edits cannot discard or retarget the delivery.
+      const releaseInReview = yield* Effect.exit(
+        board.releaseLease({ projectId, taskId: parent.id, force: true }),
+      );
+      expect(Exit.isFailure(releaseInReview)).toBe(true);
+      expect(String(releaseInReview)).toContain("reopen it instead");
+      const retarget = yield* Effect.exit(
+        board.updateTask({
+          projectId,
+          taskId: parent.id,
+          linkedBranch: "t3/other-branch",
+          force: true,
+        }),
+      );
+      expect(Exit.isFailure(retarget)).toBe(true);
+      expect((yield* board.getTask(projectId, parent.id)).review).toEqual(firstDelivery);
+      expect((yield* board.getTask(projectId, parent.id)).linkedBranch).toBe("t3/branch-work");
+
       // Review sends it back; reopening clears the review and the fixer delivers again.
       const reopened = yield* board.updateTask({
         projectId,
@@ -1052,7 +1070,7 @@ it.effect(
           projectId,
           taskId: parent.id,
           force: true,
-          land: { deliveredAt: firstDelivery.deliveredAt },
+          land: { deliveryId: firstDelivery.deliveryId },
         }),
       );
       expect(Exit.isFailure(landWhileReopened)).toBe(true);
@@ -1061,19 +1079,22 @@ it.effect(
         taskId: parent.id,
         claimedByThreadId: ThreadId.make("fixer"),
       });
-      yield* TestClock.adjust("1 second");
+      // Same instant as the first delivery: only the deliveryId tells them apart.
       const redelivered = yield* board.completeTask({
         projectId,
         taskId: parent.id,
         leaseToken: fixClaim!.leaseToken,
         headSha: "bbbbbbb2222222",
       });
-      expect(redelivered.task.review?.headSha).toBe("bbbbbbb2222222");
+      const secondDelivery = redelivered.task.review!;
+      expect(secondDelivery.headSha).toBe("bbbbbbb2222222");
+      expect(secondDelivery.deliveredAt).toBe(firstDelivery.deliveredAt);
+      expect(secondDelivery.deliveryId).not.toBe(firstDelivery.deliveryId);
 
       // Write order 1: a landing aimed at the first delivery arrives after the redelivery.
       for (const staleLand of [
-        { headSha: "aaaaaaa" },
-        { deliveredAt: firstDelivery.deliveredAt },
+        { deliveryId: firstDelivery.deliveryId },
+        { deliveryId: secondDelivery.deliveryId, headSha: "aaaaaaa" },
       ]) {
         const stale = yield* Effect.exit(
           board.completeTask({ projectId, taskId: parent.id, force: true, land: staleLand }),
@@ -1081,15 +1102,26 @@ it.effect(
         expect(Exit.isFailure(stale)).toBe(true);
       }
       expect((yield* board.getTask(projectId, parent.id)).status).toBe("claimed");
+      const landOtherBranch = yield* Effect.exit(
+        board.completeTask({
+          projectId,
+          taskId: parent.id,
+          force: true,
+          linkedBranch: "t3/other-branch",
+          land: { deliveryId: secondDelivery.deliveryId },
+        }),
+      );
+      expect(Exit.isFailure(landOtherBranch)).toBe(true);
 
       // Write order 2: landing the reviewed delivery wins, and a late delivery cannot reopen it.
       const landed = yield* board.completeTask({
         projectId,
         taskId: parent.id,
         force: true,
-        land: { headSha: "bbbbbbb" },
+        land: { deliveryId: secondDelivery.deliveryId, headSha: "bbbbbbb" },
       });
       expect(landed.task.status).toBe("completed");
+      expect(landed.task.linkedBranch).toBe(secondDelivery.branch);
       expect(landed.task.review).toBeUndefined();
       expect(landed.task.completedAt).not.toBeNull();
       expect(landed.unblockedTasks.map((t) => t.id)).toEqual([child.id]);
@@ -1158,7 +1190,7 @@ it.effect(
         projectId,
         taskId: task.id,
         force: true,
-        land: { deliveredAt: delivered.task.review!.deliveredAt },
+        land: { deliveryId: delivered.task.review!.deliveryId },
       });
       yield* runtime.handleBoardEvent({
         type: "task_completed",

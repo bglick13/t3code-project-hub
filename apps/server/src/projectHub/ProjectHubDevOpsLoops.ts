@@ -2095,7 +2095,7 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
 
     // The candidate branch is approved and merged after this loop, so it never lands first.
     const fixOutcome = yield* ProjectHubWorkflowBridge.awaitBoardTaskDelivery({
-      name: "await-fix-task",
+      name: ProjectHubWorkflowBridge.DEVOPS_FIX_TASK_WAIT_NAME,
       projectId: payload.projectId,
       taskId: fixCreated.task.id,
     });

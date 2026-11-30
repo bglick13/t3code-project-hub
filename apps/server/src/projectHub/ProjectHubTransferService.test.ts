@@ -256,7 +256,7 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       projectId,
       taskId: task1.id,
       force: true,
-      land: { deliveredAt: delivered1.task.review!.deliveredAt },
+      land: { deliveryId: delivered1.task.review!.deliveryId },
     });
 
     const task2 = yield* board.createTask({

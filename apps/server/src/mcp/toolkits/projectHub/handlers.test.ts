@@ -1026,6 +1026,19 @@ it.effect(
         expect(finalTask.linkedBranch).toBe("feat/devbox-worker");
         expect(finalTask.resultArtifactIds).toEqual([artifactId!]);
 
+        const landWithoutDelivery = yield* fx.callFromDevbox(fx.workerFullId, "project_board", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "complete_task",
+          taskId: createdTask!.id,
+          land: true,
+        });
+        expect(landWithoutDelivery.isError).toBe(true);
+        expect(JSON.stringify(landWithoutDelivery.content)).toContain("land: true, deliveryId:");
+        expect((yield* fx.macHub.board.getTask(fx.macProjectId, createdTask!.id)).review).toEqual(
+          finalTask.review,
+        );
+
         // Read project_hub status remotely.
         const status = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
           environmentId: fx.macDesc.environmentId,

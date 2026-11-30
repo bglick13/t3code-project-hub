@@ -177,22 +177,16 @@ const landIntentMismatch = (
   review: ProjectBoardTaskReview,
   intent: ProjectBoardLandIntent,
 ): string | null => {
-  if (intent.headSha === undefined && intent.deliveredAt === undefined) {
-    return "land needs the reviewed headSha or the review's deliveredAt";
+  if (intent.deliveryId !== review.deliveryId) {
+    return `the delivery in review is ${review.deliveryId}, not ${intent.deliveryId}; review it, then land with land: true, deliveryId: "${review.deliveryId}"`;
   }
   if (intent.headSha !== undefined) {
     if (review.headSha === null) {
-      return `this delivery recorded no headSha; land with deliveredAt ${review.deliveredAt}`;
+      return `this delivery recorded no headSha; land with land: true, deliveryId: "${review.deliveryId}" and no headSha`;
     }
     if (!sameHeadSha(review.headSha, intent.headSha)) {
       return `delivered head is ${review.headSha}, not ${intent.headSha}; review that delivery before landing`;
     }
-  }
-  if (
-    intent.deliveredAt !== undefined &&
-    parseIsoEpochMs(intent.deliveredAt) !== parseIsoEpochMs(review.deliveredAt)
-  ) {
-    return `task was delivered again at ${review.deliveredAt}; review that delivery before landing`;
   }
   return null;
 };
@@ -344,6 +338,7 @@ export class ProjectBoardService extends Context.Service<
       ProjectBoardTask,
       | ProjectHubNotFoundError
       | ProjectHubClaimLostError
+      | ProjectHubConflictError
       | ProjectHubValidationError
       | ProjectHubStorageError
     >;
@@ -375,7 +370,10 @@ export class ProjectBoardService extends Context.Service<
       readonly force?: boolean | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
-      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubClaimLostError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
     >;
     readonly completeTask: (input: {
       readonly projectId: ProjectId;
@@ -1078,6 +1076,18 @@ const make = Effect.gen(function* () {
               ? normalizeReviewRound(input.reviewRound)
               : normalizeReviewRound(existing.review_round);
           const clearLease = nextStatus !== "claimed";
+          const review = decodeReview(existing);
+          if (
+            !clearLease &&
+            review !== null &&
+            input.linkedBranch !== undefined &&
+            (input.linkedBranch?.trim() ?? "") !== review.branch
+          ) {
+            return {
+              _tag: "conflict" as const,
+              reason: `task is in review on '${review.branch}'; reopen it before changing linkedBranch`,
+            };
+          }
           if (
             !clearLease &&
             existing.status === "claimed" &&
@@ -1186,6 +1196,13 @@ const make = Effect.gen(function* () {
     if (outcome._tag === "claim_lost") {
       return yield* new ProjectHubClaimLostError({
         taskId: input.taskId,
+        reason: outcome.reason,
+      });
+    }
+    if (outcome._tag === "conflict") {
+      return yield* new ProjectHubConflictError({
+        entity: "BoardTask",
+        id: input.taskId,
         reason: outcome.reason,
       });
     }
@@ -1412,6 +1429,13 @@ const make = Effect.gen(function* () {
           if (existing === undefined) {
             return { _tag: "not_found" as const };
           }
+          const review = decodeReview(existing);
+          if (review !== null) {
+            return {
+              _tag: "conflict" as const,
+              reason: `task is in review on '${review.branch}' with no lease to release; reopen it instead`,
+            };
+          }
           if (!force && (existing.status === "claimed" || input.leaseToken !== undefined)) {
             const leaseError = validateLeaseClaim(existing, input.leaseToken, nowMs);
             if (leaseError !== null) {
@@ -1486,6 +1510,13 @@ const make = Effect.gen(function* () {
         reason: outcome.reason,
       });
     }
+    if (outcome._tag === "conflict") {
+      return yield* new ProjectHubConflictError({
+        entity: "BoardTask",
+        id: input.taskId,
+        reason: outcome.reason,
+      });
+    }
     yield* emitEvent({ type: "task_ready", projectId: input.projectId, task: outcome.task });
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
     return outcome.task;
@@ -1522,9 +1553,6 @@ const make = Effect.gen(function* () {
               : Array.from(new Set(input.resultArtifactIds));
           const linkedPrUrl =
             input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
-          const linkedBranch =
-            input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
-
           const currentReview = decodeReview(existing);
           if (input.land !== undefined) {
             if (currentReview === null) {
@@ -1537,12 +1565,27 @@ const make = Effect.gen(function* () {
             if (mismatch !== null) {
               return { _tag: "conflict" as const, reason: mismatch };
             }
+            if (
+              input.linkedBranch !== undefined &&
+              (input.linkedBranch?.trim() ?? "") !== currentReview.branch
+            ) {
+              return {
+                _tag: "conflict" as const,
+                reason: `landing records the reviewed branch '${currentReview.branch}'; reopen the task to deliver a different branch`,
+              };
+            }
           } else if (currentReview !== null) {
             return {
               _tag: "conflict" as const,
-              reason: `task is in review on '${currentReview.branch}'; land it (land: headSha or deliveredAt) once that delivery is on trunk, or reopen it`,
+              reason: `task is in review on '${currentReview.branch}'; once it is on trunk, land it with land: true, deliveryId: "${currentReview.deliveryId}", or reopen it`,
             };
           }
+          const linkedBranch =
+            currentReview !== null
+              ? currentReview.branch
+              : input.linkedBranch !== undefined
+                ? input.linkedBranch
+                : existing.linked_branch;
           const deliveredBranch =
             input.land === undefined && existing.status !== "completed"
               ? (linkedBranch?.trim() ?? "")
@@ -1551,6 +1594,7 @@ const make = Effect.gen(function* () {
             deliveredBranch === ""
               ? null
               : {
+                  deliveryId: yield* nextUuid(),
                   branch: deliveredBranch,
                   headSha: input.headSha?.trim() || null,
                   deliveredAt: currentIso,

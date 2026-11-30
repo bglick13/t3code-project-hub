@@ -277,7 +277,7 @@ describe("projectHubBoardSearch", () => {
       seq: 2,
       status: "claimed",
       linkedBranch: "t3/branch",
-      review: { branch: "t3/branch", headSha: null, deliveredAt: NOW },
+      review: { deliveryId: "delivery-1", branch: "t3/branch", headSha: null, deliveredAt: NOW },
     });
     const result = filterProjectHubBoard({
       tasks: [claimed, inReview],
