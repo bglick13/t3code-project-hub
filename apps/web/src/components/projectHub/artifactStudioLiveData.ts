@@ -5,15 +5,18 @@ import * as AsyncResult from "effect/reactivity/AsyncResult";
 
 import { environmentPresentations } from "~/state/presentation";
 
-import { probeArtifactFrameEgressBlocked } from "./artifactFrameProbe";
+import { isolatesSandboxedFrames, probeArtifactFrameEgressBlocked } from "./artifactFrameProbe";
 
 const artifactFrameEgressBlockedAtom = Atom.make(
-  Effect.promise(probeArtifactFrameEgressBlocked),
+  Effect.promise(async () =>
+    isolatesSandboxedFrames(navigator) ? probeArtifactFrameEgressBlocked() : false,
+  ),
 ).pipe(Atom.keepAlive, Atom.withLabel("artifact-studio:frame-egress-blocked"));
 
 /**
  * Whether Artifact Studio frames on this environment may receive live project data (Settings >
- * Labs). Auto needs the frame probe to pass in this browser; unknown config counts as off. The
+ * Labs). Auto needs a browser that isolates sandboxed frames, such as desktop Chromium, and the
+ * frame probe to pass in it; unknown config counts as off. The
  * server refuses Studio dataset reads while the mode is off.
  */
 export const artifactLiveDataEnabledAtom = Atom.family((environmentId: EnvironmentId) =>

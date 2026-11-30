@@ -253,13 +253,40 @@ const ARTIFACT_LIVE_DATA_MODE_DESCRIPTIONS: Record<ArtifactLiveDataMode, string>
   off: msg("Artifact dashboards receive no project data."),
 };
 
-function ArtifactLiveDataRow() {
+export function ArtifactLiveDataRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
   const m = useMessages();
   const mixed = useScopedSettingsMixed(["artifactLiveData", "artifactLiveDataEnabled"]);
+  const targets = useOptionalSettingsScope()?.targets ?? [];
+  // A server from before modes reads only the switch, so it would store Automatic as off.
+  const readsModes = (targets.length > 0 ? targets : [{ settings }]).every(
+    (target) => target.settings.artifactLiveData !== undefined,
+  );
+  if (!readsModes) {
+    return (
+      <SettingsRow
+        serverScoped
+        {...searchableSetting("artifact-live-data")}
+        settingKeys={["artifactLiveDataEnabled"]}
+        description={m(
+          ARTIFACT_LIVE_DATA_MODE_DESCRIPTIONS[settings.artifactLiveDataEnabled ? "on" : "off"],
+        )}
+        control={
+          <ScopedSwitch
+            settingKeys={["artifactLiveDataEnabled"]}
+            checked={settings.artifactLiveDataEnabled}
+            onCheckedChange={(checked) =>
+              updateSettings({ artifactLiveDataEnabled: Boolean(checked) })
+            }
+            aria-label={gt("Live data in artifacts")}
+          />
+        }
+      />
+    );
+  }
   return (
     <SettingsRow
       serverScoped
@@ -274,7 +301,7 @@ function ArtifactLiveDataRow() {
         <Select
           value={mixed ? null : artifactLiveDataMode(settings)}
           onValueChange={(mode) => {
-            // Servers from before modes read only the switch.
+            // Shipped clients read only the switch.
             if (mode !== null) {
               updateSettings({ artifactLiveData: mode, artifactLiveDataEnabled: mode === "on" });
             }

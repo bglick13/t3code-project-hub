@@ -9,6 +9,7 @@ import type { ScopedSettingsPatch } from "./scopedSettings";
 const state = vi.hoisted(() => ({
   workflowsEnabled: true,
   mixed: false,
+  artifactLiveData: undefined as "auto" | "on" | "off" | undefined,
   updateSettings: vi.fn<(patch: ScopedSettingsPatch) => void>(),
 }));
 
@@ -17,6 +18,7 @@ vi.mock(import("./useScopedSettings"), async (original) => ({
   useScopedSettings: (() => ({
     ...DEFAULT_UNIFIED_SETTINGS,
     workflowsEnabled: state.workflowsEnabled,
+    artifactLiveData: state.artifactLiveData,
   })) as never,
   useScopedSettingsMixed: () => state.mixed,
   useUpdateScopedSettings: () => state.updateSettings,
@@ -26,7 +28,7 @@ vi.mock(import("./settingsLayout"), async (original) => ({
   SettingsRow: ({ control }) => <div>{control}</div>,
 }));
 
-import { WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
+import { ArtifactLiveDataRow, WorkflowSkippedRunsRow } from "./LabsSettingsPanel";
 
 describe("WorkflowSkippedRunsRow", () => {
   it("saves the number of skipped runs kept on blur and on Enter", async () => {
@@ -66,5 +68,30 @@ describe("WorkflowSkippedRunsRow", () => {
     state.workflowsEnabled = false;
     await using screen = await render(<WorkflowSkippedRunsRow />, { router: false });
     expect(screen.container.textContent).toBe("");
+  });
+});
+
+describe("ArtifactLiveDataRow", () => {
+  it("offers Automatic only on a server whose settings include the mode", async () => {
+    state.mixed = false;
+    state.artifactLiveData = "auto";
+    state.updateSettings.mockReset();
+    {
+      await using _screen = await render(<ArtifactLiveDataRow />, { router: false });
+      await userEvent.click(page.getByRole("combobox", { name: "Live data in artifacts" }));
+      await userEvent.click(page.getByRole("option", { name: "Automatic" }));
+      expect(state.updateSettings).toHaveBeenLastCalledWith({
+        artifactLiveData: "auto",
+        artifactLiveDataEnabled: false,
+      });
+    }
+
+    // A server from before modes would store Automatic as off, so it gets its old switch.
+    state.artifactLiveData = undefined;
+    state.updateSettings.mockReset();
+    await using _screen = await render(<ArtifactLiveDataRow />, { router: false });
+    await expect.element(page.getByRole("combobox")).not.toBeInTheDocument();
+    await userEvent.click(page.getByRole("switch", { name: "Live data in artifacts" }));
+    expect(state.updateSettings).toHaveBeenCalledWith({ artifactLiveDataEnabled: true });
   });
 });

@@ -20,6 +20,7 @@ export const ARTIFACT_FRAME_HEADERS = {
   "Connection-Allowlist": "()",
 } as const;
 
+export const ARTIFACT_FRAME_READY_MESSAGE_TYPE = "t3:artifact-frame-ready" as const;
 export const ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE = "t3:artifact-frame-mount" as const;
 export const ARTIFACT_FRAME_PROBE_MESSAGE_TYPE = "t3:artifact-frame-probe" as const;
 export const ARTIFACT_FRAME_PROBE_RESULT_MESSAGE_TYPE = "t3:artifact-frame-probe-result" as const;

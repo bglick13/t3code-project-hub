@@ -13,6 +13,7 @@ import * as Cause from "effect/Cause";
 import {
   ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE,
   ARTIFACT_FRAME_PATH,
+  ARTIFACT_FRAME_READY_MESSAGE_TYPE,
 } from "@t3tools/shared/artifactFrame";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, DatabaseIcon, LayoutDashboardIcon, RefreshCwIcon } from "lucide-react";
@@ -84,6 +85,18 @@ import { artifactLiveDataEnabledAtom } from "./artifactStudioLiveData";
 interface PendingCreateTaskIntent {
   readonly requestId?: string | undefined;
   readonly payload: ArtifactStudioCreateTaskPayload;
+}
+
+interface FrameMount {
+  readonly frame: HTMLIFrameElement;
+  loads: number;
+  ready: boolean;
+  mounted: boolean;
+}
+
+function frameMountFor(ref: { current: FrameMount | null }, frame: HTMLIFrameElement): FrameMount {
+  if (ref.current?.frame !== frame) ref.current = { frame, loads: 0, ready: false, mounted: false };
+  return ref.current;
 }
 
 interface ActiveStudioBridge {
@@ -290,7 +303,7 @@ export function ArtifactStudioFrame({
   const registry = useContext(RegistryContext);
   const theme = useHtmlRenderTheme();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
-  const frameLoadsRef = useRef<{ readonly frame: HTMLIFrameElement; count: number } | null>(null);
+  const frameMountRef = useRef<FrameMount | null>(null);
   const bridgeRef = useRef<ActiveStudioBridge | null>(null);
   const refreshGateRef = useRef(createStudioRefreshGate());
   const inFlightBatchRef = useRef<{
@@ -786,24 +799,45 @@ export function ArtifactStudioFrame({
     postToBridge,
   ]);
 
-  // Load 1 is the frame shell, which then replaces itself with the wrapper (load 2). Any load after
-  // that means the frame navigated or reloaded, so the bridge is severed.
+  // The artifact goes to a `*` target, so only to the shell that said ready from this frame and
+  // has finished loading. A frame that never says ready stays empty.
+  const mountIfReady = useStableCallback((mount: FrameMount) => {
+    if (mount.mounted || !mount.ready || mount.loads !== 1) return;
+    mount.mounted = true;
+    mount.frame.contentWindow?.postMessage(
+      { type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html: compiledDoc.hostSrcDoc },
+      "*",
+    );
+  });
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- The shell says ready while it parses, which can be before its load event, so the listener must exist before the iframe's document runs.
+  useLayoutEffect(() => {
+    const handleFrameReady = (event: MessageEvent) => {
+      const frame = iframeRef.current;
+      if (frame === null || !isTrustedStudioMessageEvent(event, frame)) return;
+      const data: unknown = event.data;
+      if (typeof data !== "object" || data === null) return;
+      if (!("type" in data) || data.type !== ARTIFACT_FRAME_READY_MESSAGE_TYPE) return;
+      const mount = frameMountFor(frameMountRef, frame);
+      mount.ready = true;
+      mountIfReady(mount);
+    };
+    window.addEventListener("message", handleFrameReady);
+    return () => window.removeEventListener("message", handleFrameReady);
+  }, [mountIfReady]);
+
+  // Load 1 is the frame shell, which then replaces itself with the wrapper (load 2). Any other
+  // load means the frame navigated or reloaded, so the bridge is severed.
   const handleIframeLoad = (event: SyntheticEvent<HTMLIFrameElement>) => {
-    const frame = event.currentTarget;
-    const loads =
-      frameLoadsRef.current?.frame === frame ? frameLoadsRef.current : { frame, count: 0 };
-    frameLoadsRef.current = loads;
-    loads.count += 1;
-    if (loads.count === 1) {
-      frame.contentWindow?.postMessage(
-        { type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html: compiledDoc.hostSrcDoc },
-        "*",
-      );
+    const mount = frameMountFor(frameMountRef, event.currentTarget);
+    mount.loads += 1;
+    if (mount.loads === 1) {
+      mountIfReady(mount);
       return;
     }
     const bridge = bridgeRef.current;
     if (bridge === null) return;
-    if (loads.count > 2) {
+    if (mount.loads > 2 || !mount.mounted) {
       severStudioBridge(bridge);
       return;
     }

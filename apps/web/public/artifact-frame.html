@@ -7,7 +7,7 @@
   <body>
     <!--
       Artifact Studio frame shell. Served with Connection-Allowlist and CSP headers
-      (packages/shared/src/artifactFrame.ts); it takes one message from its parent:
+      (packages/shared/src/artifactFrame.ts). It says ready to its parent, then takes one message:
       - mount: replace this document with the given HTML, which keeps the headers' policies;
       - probe: report whether the browser blocks WebRTC here. Probe frames never get artifact bytes.
     -->
@@ -117,6 +117,7 @@
           }
         }
         window.addEventListener("message", onMessage);
+        P.postMessage({ type: "t3:artifact-frame-ready" }, "*");
       })();
     </script>
   </body>

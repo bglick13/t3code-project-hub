@@ -3,6 +3,7 @@ import {
   ARTIFACT_FRAME_PATH,
   ARTIFACT_FRAME_PROBE_MESSAGE_TYPE,
   ARTIFACT_FRAME_PROBE_RESULT_MESSAGE_TYPE,
+  ARTIFACT_FRAME_READY_MESSAGE_TYPE,
 } from "@t3tools/shared/artifactFrame";
 import { describe, expect, it } from "vite-plus/test";
 
@@ -37,6 +38,19 @@ async function probe(frame: HTMLIFrameElement): Promise<unknown> {
 }
 
 describe("artifact frame shell", () => {
+  it("says ready to its parent before it takes a message", async () => {
+    const frame = document.createElement("iframe");
+    frame.setAttribute("sandbox", "allow-scripts");
+    const ready = nextMessageFrom(frame, ARTIFACT_FRAME_READY_MESSAGE_TYPE);
+    frame.src = ARTIFACT_FRAME_PATH;
+    document.body.append(frame);
+    try {
+      expect(await ready).toEqual({ type: ARTIFACT_FRAME_READY_MESSAGE_TYPE });
+    } finally {
+      frame.remove();
+    }
+  });
+
   it("blocks WebRTC under its served headers, and the same shell without them does not", async () => {
     const response = await fetch(ARTIFACT_FRAME_PATH);
     expect(response.headers.get("connection-allowlist")).toBe("()");

@@ -3308,6 +3308,47 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))(
         assert.isTrue(stored.enableAgentDeviceAccess);
       }).pipe(Effect.provide(layerServerSettings(policy))),
     );
+    it.effect.each([
+      { label: "the legacy switch", lockedKey: "artifactLiveDataEnabled", value: false },
+      { label: "the mode", lockedKey: "artifactLiveData", value: "off" },
+    ])(
+      "a live data lock on $label turns off both the mode and the switch",
+      ({ lockedKey, value }) =>
+        Effect.gen(function* () {
+          const service = yield* ServerSettingsModule.ServerSettingsService;
+          const config = yield* ServerConfig.ServerConfig;
+          const fs = yield* FileSystem.FileSystem;
+          yield* fs.writeFileString(
+            config.settingsPath,
+            JSON.stringify({ artifactLiveData: "on", artifactLiveDataEnabled: true }),
+          );
+
+          const settings = yield* service.getSettings;
+          assert.equal(settings.artifactLiveData, "off");
+          assert.isFalse(settings.artifactLiveDataEnabled);
+          assert.sameMembers(
+            [...(service.managedPolicy?.lockedSettings ?? [])],
+            ["artifactLiveData", "artifactLiveDataEnabled"],
+          );
+
+          const modeRejected = yield* service
+            .updateSettings({ artifactLiveData: "auto" })
+            .pipe(Effect.flip);
+          assert.equal(modeRejected.operation, "write-managed-setting");
+          const switchRejected = yield* service
+            .updateSettings({ artifactLiveDataEnabled: true })
+            .pipe(Effect.flip);
+          assert.equal(switchRejected.operation, "write-managed-setting");
+        }).pipe(
+          Effect.provide(
+            layerServerSettings({
+              schemaVersion: 1,
+              organization: "Example Corp",
+              settings: { [lockedKey]: { value, locked: true } },
+            }),
+          ),
+        ),
+    );
     it.effect("accepts a project override that brings the locked value inside a new setting", () =>
       Effect.gen(function* () {
         const service = yield* ServerSettingsModule.ServerSettingsService;
