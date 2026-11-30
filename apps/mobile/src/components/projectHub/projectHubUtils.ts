@@ -1,7 +1,7 @@
 import type {
   ProjectArtifactKind,
   ProjectBoardPostKind,
-  ProjectBoardTaskStatus,
+  ProjectBoardTaskDisplayStatus,
   ProjectOutboxLevel,
 } from "@t3tools/contracts";
 import { msg } from "gt-react-native";
@@ -21,7 +21,7 @@ export const PROJECT_HUB_MOBILE_TABS: ReadonlyArray<{
 ];
 
 export const BOARD_TASK_STATUS_FILTERS: ReadonlyArray<{
-  readonly value: "all" | ProjectBoardTaskStatus;
+  readonly value: "all" | ProjectBoardTaskDisplayStatus;
   readonly label: string;
 }> = [
   { value: "all", label: msg("All", { $context: "board task filter" }) },
@@ -166,7 +166,7 @@ export function outboxLevelTone(
 }
 
 export function taskStatusTone(
-  status: ProjectBoardTaskStatus,
+  status: ProjectBoardTaskDisplayStatus,
   resolve: MessageResolver = m,
 ): StatusTone {
   switch (status) {

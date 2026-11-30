@@ -360,7 +360,9 @@ export function ProjectHubOverviewTab({
     trimmedTimezone !== (quietHoursBaseline?.timezone ?? "");
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
-  const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
+  const claimedTaskCount = snapshot.tasks.filter(
+    (task) => task.status === "claimed" && task.review === undefined,
+  ).length;
   const blockedTaskCount = snapshot.tasks.filter((task) => task.status === "blocked").length;
   const pendingInboxCount = resolveInboxStatusCounts(snapshot).pending;
   const memoryFileCount = snapshot.memoryFiles.length;

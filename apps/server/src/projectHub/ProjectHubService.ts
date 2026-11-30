@@ -20,6 +20,7 @@ import {
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
   type ProjectBoardClaimResult,
+  type ProjectBoardLandIntent,
   type ProjectBoardPeer,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
@@ -492,6 +493,7 @@ export class ProjectHubService extends Context.Service<
       readonly force?: boolean | undefined;
       readonly resultSummary?: string | undefined;
       readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
+      readonly land?: ProjectBoardLandIntent | undefined;
     }) => Effect.Effect<ProjectBoardTask, ProjectHubDomainError>;
     readonly failTask: (input: {
       readonly projectId: ProjectId;

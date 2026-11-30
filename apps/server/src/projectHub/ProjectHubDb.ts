@@ -745,6 +745,26 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(16)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const columns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_tasks)
+        `;
+        if (columns.length > 0 && !columns.some((column) => column.name === "review_json")) {
+          yield* sql`
+            ALTER TABLE hub_tasks ADD COLUMN review_json TEXT
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (16, '016_BoardTaskReview', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

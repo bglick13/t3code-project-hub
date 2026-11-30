@@ -17,7 +17,7 @@ import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
-import { Activity, Workflow, WorkflowEngine } from "effect/workflow";
+import { Activity, DurableDeferred, Workflow, WorkflowEngine } from "effect/workflow";
 
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
@@ -404,6 +404,32 @@ it.effect("service helpers enforce idempotency, crash recovery, and domain valid
       const wakes = yield* Queue.takeAll(wakeQueue);
       assert.equal(wakes.length, 1);
       yield* Fiber.interrupt(wakeFiber);
+
+      const deliveredTask = yield* board.createTask({ projectId, title: "Candidate fix" });
+      yield* board.completeTask({
+        projectId,
+        taskId: deliveredTask.id,
+        force: true,
+        linkedBranch: "t3/candidate-fix",
+      });
+      const landedWaiter = yield* bridge.registerBoardTaskWaiter({
+        projectId,
+        taskId: deliveredTask.id,
+        deferredName: "await-landed",
+        token: "token-landed" as DurableDeferred.Token,
+      });
+      assert.equal(landedWaiter._tag, "waiting");
+      const deliveryWaiter = yield* bridge.registerBoardTaskWaiter({
+        projectId,
+        taskId: deliveredTask.id,
+        deferredName: "await-delivered",
+        token: "token-delivered" as DurableDeferred.Token,
+        until: "delivered",
+      });
+      assert.equal(
+        deliveryWaiter._tag === "terminal" ? deliveryWaiter.outcome.status : deliveryWaiter._tag,
+        "delivered",
+      );
     }).pipe(Effect.provide(hubLayer));
   }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
@@ -501,19 +527,24 @@ it.effect(
             );
             yield* Effect.yieldNow;
 
-            yield* board.completeTask({
+            const delivered = yield* board.completeTask({
               projectId,
               taskId,
               force: true,
               resultSummary: "All checks green on staging",
               linkedBranch: "t3/release-v2.0.0",
             });
+            // The default waiter resumes only once the delivered branch lands.
+            yield* board.completeTask({
+              projectId,
+              taskId,
+              force: true,
+              land: { deliveredAt: delivered.task.review!.deliveredAt },
+            });
 
             const summary = yield* ReleasePipelineWorkflow.execute(payload);
             assert.equal(summary.taskId, taskId);
-            // Branch work resumes the workflow on delivery; the Board keeps it in review until it lands.
             assert.equal(summary.taskStatus, "completed");
-            assert.equal((yield* board.getTask(projectId, taskId)).status, "in_review");
             assert.equal(summary.specContent, "Deploy v2.0.0 with zero downtime");
             assert.equal(summary.summaryArtifactVersion, 1);
             assert.equal(summary.episodicRelPath, "episodic/workflow-releases.md");

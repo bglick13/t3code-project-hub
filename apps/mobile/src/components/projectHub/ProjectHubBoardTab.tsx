@@ -3,14 +3,15 @@ import { LegendList, type LegendListRef } from "@legendapp/list/react-native";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import { filterProjectHubBoard } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectBoardPost,
-  ProjectBoardPostKind,
-  ProjectBoardTask,
-  ProjectHubSnapshot,
-  ProjectId,
-  ThreadId,
+import {
+  boardTaskDisplayStatus,
+  type EnvironmentId,
+  type ProjectBoardPost,
+  type ProjectBoardPostKind,
+  type ProjectBoardTask,
+  type ProjectHubSnapshot,
+  type ProjectId,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useRef, useState, type Dispatch, type SetStateAction } from "react";
@@ -444,13 +445,23 @@ export function ProjectHubBoardTab(props: {
   ]);
 
   const handleTaskAction = async (
-    taskId: string,
+    task: ProjectBoardTask,
     action: "complete" | "fail" | "release" | "reopen" | "cancel",
   ) => {
+    const taskId = task.id;
     setBusyTaskId(taskId);
     const result =
       action === "complete"
-        ? await completeTask({ environmentId, input: { projectId, taskId } })
+        ? await completeTask({
+            environmentId,
+            input: {
+              projectId,
+              taskId,
+              ...(task.review === undefined
+                ? {}
+                : { land: { deliveredAt: task.review.deliveredAt } }),
+            },
+          })
         : action === "fail"
           ? await failTask({ environmentId, input: { projectId, taskId } })
           : action === "release"
@@ -626,9 +637,10 @@ export function ProjectHubBoardTab(props: {
         const isTerminal =
           task.status === "completed" || task.status === "failed" || task.status === "canceled";
         const canCompleteOrFail = canOperateTasks && !isTerminal;
-        const canRelease = canOperateTasks && task.status === "claimed";
+        const inReview = task.review !== undefined;
+        const canRelease = canOperateTasks && task.status === "claimed" && !inReview;
         const canCancel = canUpdateTasks && !isTerminal;
-        const canReopen = canUpdateTasks && (isTerminal || task.status === "in_review");
+        const canReopen = canUpdateTasks && (isTerminal || inReview);
 
         return (
           <View
@@ -651,7 +663,10 @@ export function ProjectHubBoardTab(props: {
                 <Text textRole="caption" className="font-t3-semibold text-foreground-muted">
                   #{task.seq}
                 </Text>
-                <StatusPill {...taskStatusTone(task.status, resolveMessage)} size="compact" />
+                <StatusPill
+                  {...taskStatusTone(boardTaskDisplayStatus(task), resolveMessage)}
+                  size="compact"
+                />
                 {task.priority > 0 ? (
                   <View className="rounded-full bg-subtle px-2 py-0.5">
                     <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
@@ -680,7 +695,7 @@ export function ProjectHubBoardTab(props: {
                 {task.dependsOn.map((depId) => {
                   const depTask = taskById.get(depId);
                   const depLabel = depTask
-                    ? `#${depTask.seq} (${taskStatusTone(depTask.status, resolveMessage).label})`
+                    ? `#${depTask.seq} (${taskStatusTone(boardTaskDisplayStatus(depTask), resolveMessage).label})`
                     : depId.slice(0, 8);
                   return (
                     <View
@@ -760,20 +775,18 @@ export function ProjectHubBoardTab(props: {
               {canCompleteOrFail ? (
                 <>
                   <Chip
-                    label={task.status === "in_review" ? gt("Mark landed") : gt("Complete")}
-                    icon={
-                      task.status === "in_review" ? PullRequestGlyph.merged : "checkmark.circle"
-                    }
+                    label={inReview ? gt("Mark landed") : gt("Complete")}
+                    icon={inReview ? PullRequestGlyph.merged : "checkmark.circle"}
                     size="small"
                     disabled={isBusy}
-                    onPress={() => void handleTaskAction(task.id, "complete")}
+                    onPress={() => void handleTaskAction(task, "complete")}
                   />
                   <Chip
                     label={gt("Fail")}
                     icon="xmark.circle.fill"
                     size="small"
                     disabled={isBusy}
-                    onPress={() => void handleTaskAction(task.id, "fail")}
+                    onPress={() => void handleTaskAction(task, "fail")}
                   />
                 </>
               ) : null}
@@ -783,7 +796,7 @@ export function ProjectHubBoardTab(props: {
                   icon="arrow.uturn.backward"
                   size="small"
                   disabled={isBusy}
-                  onPress={() => void handleTaskAction(task.id, "release")}
+                  onPress={() => void handleTaskAction(task, "release")}
                 />
               ) : null}
               {canCancel ? (
@@ -792,7 +805,7 @@ export function ProjectHubBoardTab(props: {
                   icon="xmark"
                   size="small"
                   disabled={isBusy}
-                  onPress={() => void handleTaskAction(task.id, "cancel")}
+                  onPress={() => void handleTaskAction(task, "cancel")}
                 />
               ) : null}
               {canReopen ? (
@@ -801,7 +814,7 @@ export function ProjectHubBoardTab(props: {
                   icon="arrow.uturn.backward"
                   size="small"
                   disabled={isBusy}
-                  onPress={() => void handleTaskAction(task.id, "reopen")}
+                  onPress={() => void handleTaskAction(task, "reopen")}
                 />
               ) : null}
             </View>

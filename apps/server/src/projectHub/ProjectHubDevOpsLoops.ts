@@ -2093,13 +2093,14 @@ const layerDevOpsRemediationWorkflow = DevOpsFailureRemediationWorkflow.toLayer(
       idempotencyKey: stageIdempotencyKey(loopKey, "fix", fixCreated.task.id),
     });
 
-    const fixOutcome = yield* ProjectHubWorkflowBridge.awaitBoardTask({
+    // The candidate branch is approved and merged after this loop, so it never lands first.
+    const fixOutcome = yield* ProjectHubWorkflowBridge.awaitBoardTaskDelivery({
       name: "await-fix-task",
       projectId: payload.projectId,
       taskId: fixCreated.task.id,
     });
 
-    if (fixOutcome.status !== "completed") {
+    if (fixOutcome.status !== "completed" && fixOutcome.status !== "delivered") {
       const failureReason =
         fixOutcome.reason ?? `Candidate fix task ${fixOutcome.status} without summary.`;
       const episode = yield* ProjectHubWorkflowBridge.appendEpisodicMemory({

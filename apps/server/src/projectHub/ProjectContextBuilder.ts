@@ -402,9 +402,11 @@ const make = Effect.gen(function* () {
                 ),
           );
     const readyCount = tasks.filter((t) => t.status === "ready").length;
-    const claimedCount = tasks.filter((t) => t.status === "claimed").length;
+    const claimedCount = tasks.filter(
+      (t) => t.status === "claimed" && t.review === undefined,
+    ).length;
     const blockedCount = tasks.filter((t) => t.status === "blocked").length;
-    const inReviewCount = tasks.filter((t) => t.status === "in_review").length;
+    const inReviewCount = tasks.filter((t) => t.review !== undefined).length;
 
     const roleLine = isCoordinator
       ? PROJECT_COORDINATOR_ROLE

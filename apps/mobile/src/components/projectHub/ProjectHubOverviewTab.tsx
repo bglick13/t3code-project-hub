@@ -204,7 +204,9 @@ export function ProjectHubOverviewTab(props: {
       catchUpBrief.mergedPullRequestsTotal > 0);
 
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
-  const claimedTaskCount = snapshot.tasks.filter((task) => task.status === "claimed").length;
+  const claimedTaskCount = snapshot.tasks.filter(
+    (task) => task.status === "claimed" && task.review === undefined,
+  ).length;
   const blockedTaskCount = snapshot.tasks.filter((task) => task.status === "blocked").length;
   const unreadOutbox = snapshot.outbox.filter(
     (item) => item.status === "pending" || item.status === "delivered",

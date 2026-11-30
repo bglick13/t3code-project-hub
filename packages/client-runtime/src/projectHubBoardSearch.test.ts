@@ -270,6 +270,27 @@ describe("projectHubBoardSearch", () => {
     expect(byLinkedTaskSeq.posts.map((p) => p.id)).toEqual(["p1"]);
   });
 
+  it("counts and filters a delivered branch as in review, not claimed", () => {
+    const claimed = makeTask({ id: "t1", seq: 1, status: "claimed" });
+    const inReview = makeTask({
+      id: "t2",
+      seq: 2,
+      status: "claimed",
+      linkedBranch: "t3/branch",
+      review: { branch: "t3/branch", headSha: null, deliveredAt: NOW },
+    });
+    const result = filterProjectHubBoard({
+      tasks: [claimed, inReview],
+      posts: [],
+      query: "",
+      statusFilter: "in_review",
+      labelFilter: null,
+    });
+    expect(result.tasks.map((t) => t.id)).toEqual(["t2"]);
+    expect(result.statusCounts.claimed).toBe(1);
+    expect(result.statusCounts.in_review).toBe(1);
+  });
+
   it("resolves linked posts against allTasks when scoped tasks exclude the linked task", () => {
     const otherChannelTask = makeTask({
       id: "t-other",

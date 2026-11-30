@@ -1,7 +1,7 @@
 import type {
   EnvironmentId,
   ProjectArtifactKind,
-  ProjectBoardTaskStatus,
+  ProjectBoardTaskDisplayStatus,
   ProjectDreamRunStatus,
   ProjectHubSummary,
   ProjectHubTimerSchedule,
@@ -200,7 +200,7 @@ export function outboxLevelBadgeVariant(
 }
 
 export function taskStatusBadgeVariant(
-  status: ProjectBoardTaskStatus,
+  status: ProjectBoardTaskDisplayStatus,
 ): "info" | "warning" | "secondary" | "error" | "success" | "destructive" | "outline" {
   switch (status) {
     case "ready":

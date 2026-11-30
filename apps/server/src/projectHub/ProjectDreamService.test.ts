@@ -147,6 +147,7 @@ it.effect(
         [13, "013_OutboxQuestionOptions"],
         [14, "014_RelayClaims"],
         [15, "015_HandoffTombstone"],
+        [16, "016_BoardTaskReview"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`

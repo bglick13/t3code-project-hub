@@ -1020,7 +1020,8 @@ it.effect(
         expect(completed.isError, JSON.stringify(completed.content)).toBe(false);
 
         const finalTask = yield* fx.macHub.board.getTask(fx.macProjectId, createdTask!.id);
-        expect(finalTask.status).toBe("in_review");
+        expect(finalTask.status).toBe("claimed");
+        expect(finalTask.review?.branch).toBe("feat/devbox-worker");
         expect(finalTask.targetEnvironmentId).toBe(fx.devboxDesc.environmentId);
         expect(finalTask.linkedBranch).toBe("feat/devbox-worker");
         expect(finalTask.resultArtifactIds).toEqual([artifactId!]);

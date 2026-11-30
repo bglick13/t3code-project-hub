@@ -28,6 +28,7 @@ import {
   ProjectHubBoardListPostsInput,
   ProjectHubBoardListPostsResult,
   ProjectHubBoardPostInput,
+  ProjectHubBoardCompleteTaskInput,
   ProjectHubBoardTaskActionInput,
   ProjectHubBoardUpdateTaskInput,
   ProjectHubConfig,
@@ -2688,7 +2689,7 @@ const WsProjectHubBoardUpdateTaskRpc = Rpc.make(WS_METHODS.projectHubBoardUpdate
 });
 
 const WsProjectHubBoardCompleteTaskRpc = Rpc.make(WS_METHODS.projectHubBoardCompleteTask, {
-  payload: ProjectHubBoardTaskActionInput,
+  payload: ProjectHubBoardCompleteTaskInput,
   success: ProjectBoardTask,
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });

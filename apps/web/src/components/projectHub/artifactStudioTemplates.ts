@@ -727,7 +727,7 @@ const RELEASE_READINESS_HTML = `<!doctype html>
 
             var right = el("div", "toolbar");
             var pillCls = task.status === "claimed" ? "pill pill-warn" : "pill pill-bad";
-            right.appendChild(el("span", pillCls, task.status));
+            right.appendChild(el("span", pillCls, task.review ? "in_review" : task.status));
             if (task.claimedByThreadId) {
               var openBtn = el("button", "btn btn-xs", "Open Thread");
               openBtn.type = "button";
@@ -885,6 +885,10 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
         return "pill";
       }
 
+      function taskStatus(task) {
+        return task.review ? "in_review" : task.status;
+      }
+
       function computeWaves(tasks) {
         var byId = {};
         tasks.forEach(function (t) { byId[t.id] = t; });
@@ -952,7 +956,7 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
         var titleLine = el("div", "toolbar");
         titleLine.appendChild(el("span", "mono", "#" + task.seq));
         titleLine.appendChild(el("strong", "", task.title));
-        titleLine.appendChild(el("span", statusPillClass(task.status), task.status));
+        titleLine.appendChild(el("span", statusPillClass(taskStatus(task)), taskStatus(task)));
         body.appendChild(titleLine);
 
         if (task.description) {
@@ -961,11 +965,11 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
 
         var upstream = (task.dependsOn || []).map(function (depId) {
           var parent = byId[depId];
-          return parent ? ("#" + parent.seq + " (" + parent.status + ")") : depId;
+          return parent ? ("#" + parent.seq + " (" + taskStatus(parent) + ")") : depId;
         });
         var downstream = allTasks
           .filter(function (candidate) { return (candidate.dependsOn || []).indexOf(task.id) >= 0; })
-          .map(function (child) { return "#" + child.seq + " (" + child.status + ")"; });
+          .map(function (child) { return "#" + child.seq + " (" + taskStatus(child) + ")"; });
 
         body.appendChild(el("div", "muted mono", "Upstream deps: " + (upstream.length > 0 ? upstream.join(", ") : "none")));
         body.appendChild(el("div", "muted mono", "Downstream dependents: " + (downstream.length > 0 ? downstream.join(", ") : "none")));
@@ -990,7 +994,7 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
 
         var query = searchText.trim().toLowerCase();
         var filtered = allTasks.filter(function (task) {
-          if (statusFilter !== "all" && task.status !== statusFilter) return false;
+          if (statusFilter !== "all" && taskStatus(task) !== statusFilter) return false;
           if (!query) return true;
           return (
             String(task.seq).indexOf(query) >= 0 ||
@@ -1032,7 +1036,7 @@ const TASK_DAG_EXPLORER_HTML = `<!doctype html>
             btn.type = "button";
             var top = el("div", "node-top");
             top.appendChild(el("span", "mono muted", "#" + task.seq));
-            top.appendChild(el("span", statusPillClass(task.status), task.status));
+            top.appendChild(el("span", statusPillClass(taskStatus(task)), taskStatus(task)));
             btn.appendChild(top);
             btn.appendChild(el("div", "node-title", task.title));
 
