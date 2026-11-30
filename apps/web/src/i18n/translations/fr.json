@@ -13703,7 +13703,6 @@
   "a8cde649d806b1f2": "Minuteurs et suivis",
   "99aac8aca01d3d51": "Type de minuteur",
   "cdb69f323a1a73ff": "Type de planification Dream",
-  "e389b0dd8e1f17e2": "HH:MM UTC (ex. 09:00)",
   "d4419ab48cefa2b1": "Heure du minuteur",
   "8f93d9c52b380226": "Minutes du minuteur",
   "6e28f48678a6f0e8": "Titre du minuteur",
@@ -14328,14 +14327,26 @@
   "e462f2b236f1bdbe": "Réactiver Project Hub dans cet environnement ?\nCe Hub a été déplacé vers {destination} le {movedAt}. Si le Hub sur {destination} est toujours activé, les deux coordonneront le même projet. Désactivez-le d’abord là-bas.",
   "e27699a8d78a22da": [
     "Ce Project Hub a été déplacé vers ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
   ],
   "cb775c36ff284634": [
     "Il a été transféré le ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " et est désactivé ici pour qu’un seul serveur coordonne ce projet. Ne le réactivez ici que si le Hub sur",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " est désactivé ou n’existe plus."
   ],
   "5e872b982917099f": "Réactiver Project Hub ici",
@@ -14346,5 +14357,12 @@
   "322171b44b30fa04": "Rouvrir",
   "fe885829ccb34734": "Annuler",
   "393691d4e0065f55": "Tâche rouverte",
-  "8ffee5826e3b9f1b": "Tâche annulée"
+  "8ffee5826e3b9f1b": "Tâche annulée",
+  "a29844fe0f011955": "Saisissez un fuseau horaire IANA valide (par ex. America/New_York ou UTC).",
+  "1a5852ecb84115c2": "Nouvelle planification enregistrée, mais l’ancien minuteur est toujours actif",
+  "cc280af2192c5e14": "Minuteur mis à jour",
+  "74af9fa4e173b086": "Fuseau horaire du minuteur",
+  "2e482761438d25ae": "Modifier le minuteur {title}",
+  "3d837b5cd2d329ba": "Enregistrer le minuteur",
+  "cd7714c2b4ed8a37": "Tous les jours à {time} ({timezone})"
 }

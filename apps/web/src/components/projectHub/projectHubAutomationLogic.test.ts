@@ -270,6 +270,28 @@ describe("projectHubAutomationLogic", () => {
       ok: true,
       schedule: { type: "fixed_time", timeOfDay: "00:00" },
     });
+
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "dream",
+        dreamScheduleKind: "fixed_time",
+        minutesRaw: "",
+        timeOfDayRaw: "03:00",
+        timezoneRaw: " Europe/Berlin ",
+      }),
+    ).toEqual({
+      ok: true,
+      schedule: { type: "fixed_time", timeOfDay: "03:00", timezone: "Europe/Berlin" },
+    });
+    expect(
+      buildValidatedTimerSchedule({
+        kind: "dream",
+        dreamScheduleKind: "fixed_time",
+        minutesRaw: "",
+        timeOfDayRaw: "03:00",
+        timezoneRaw: "Mars/Olympus",
+      }),
+    ).toEqual({ ok: false, error: "invalid_timezone" });
   });
 
   it("rejects enabled quiet hours when startHour === endHour and allows valid ranges", () => {

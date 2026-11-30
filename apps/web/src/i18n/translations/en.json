@@ -13711,7 +13711,6 @@
   "a8cde649d806b1f2": "Timers & Follow-Ups",
   "99aac8aca01d3d51": "Timer kind",
   "cdb69f323a1a73ff": "Dream schedule type",
-  "e389b0dd8e1f17e2": "HH:MM UTC (e.g. 09:00)",
   "d4419ab48cefa2b1": "Timer time of day",
   "8f93d9c52b380226": "Timer minutes",
   "6e28f48678a6f0e8": "Timer title",
@@ -14342,13 +14341,28 @@
   "771c9f48777a244e": "{host} is running on copied state; automatic work is paused",
   "f3dab9c40b88f322": "Its database came from another server, so it resumes nothing it inherited. If this is the real server, restart it with {variable} to adopt the state.",
   "e462f2b236f1bdbe": "Re-enable Project Hub on this environment?\nThis Hub moved to {destination} on {movedAt}. If the Hub on {destination} is still enabled, both will coordinate the same project. Disable it there first.",
-  "e27699a8d78a22da": ["This Project Hub moved to ", { "i": 1, "k": "_gt_value_1", "v": "v" }],
+  "e27699a8d78a22da": [
+    "This Project Hub moved to ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "cb775c36ff284634": [
     "It was handed off on ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " is disabled or gone."
   ],
   "5e872b982917099f": "Re-enable Project Hub here",
@@ -14359,5 +14373,12 @@
   "322171b44b30fa04": "Reopen",
   "fe885829ccb34734": "Cancel",
   "393691d4e0065f55": "Task reopened",
-  "8ffee5826e3b9f1b": "Task canceled"
+  "8ffee5826e3b9f1b": "Task canceled",
+  "a29844fe0f011955": "Enter a valid IANA timezone (for example, America/New_York or UTC).",
+  "1a5852ecb84115c2": "New schedule saved, but the old timer is still active",
+  "cc280af2192c5e14": "Timer updated",
+  "74af9fa4e173b086": "Timer timezone",
+  "2e482761438d25ae": "Edit timer {title}",
+  "3d837b5cd2d329ba": "Save Timer",
+  "cd7714c2b4ed8a37": "Daily at {time} ({timezone})"
 }

@@ -13698,7 +13698,6 @@
   "a8cde649d806b1f2": "Temporizadores y seguimientos",
   "99aac8aca01d3d51": "Tipo de temporizador",
   "cdb69f323a1a73ff": "Tipo de programación Dream",
-  "e389b0dd8e1f17e2": "HH:MM UTC (p. ej. 09:00)",
   "d4419ab48cefa2b1": "Hora del temporizador",
   "8f93d9c52b380226": "Minutos del temporizador",
   "6e28f48678a6f0e8": "Título del temporizador",
@@ -14321,13 +14320,28 @@
   "771c9f48777a244e": "{host} se ejecuta con un estado copiado; el trabajo automático está en pausa",
   "f3dab9c40b88f322": "Su base de datos procede de otro servidor, así que no reanuda nada de lo heredado. Si este es el servidor real, reinícialo con {variable} para adoptar el estado.",
   "e462f2b236f1bdbe": "¿Reactivar Project Hub en este entorno?\nEste Hub se trasladó a {destination} el {movedAt}. Si el Hub de {destination} sigue activado, ambos coordinarán el mismo proyecto. Desactívalo allí primero.",
-  "e27699a8d78a22da": ["Este Project Hub se trasladó a ", { "i": 1, "k": "_gt_value_1", "v": "v" }],
+  "e27699a8d78a22da": [
+    "Este Project Hub se trasladó a ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
   "cb775c36ff284634": [
     "Se transfirió el ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " y está desactivado aquí para que un solo servidor coordine este proyecto. Reactívalo aquí solo si el Hub de",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " está desactivado o ya no existe."
   ],
   "5e872b982917099f": "Reactivar Project Hub aquí",
@@ -14338,5 +14352,12 @@
   "322171b44b30fa04": "Reabrir",
   "fe885829ccb34734": "Cancelar",
   "393691d4e0065f55": "Tarea reabierta",
-  "8ffee5826e3b9f1b": "Tarea cancelada"
+  "8ffee5826e3b9f1b": "Tarea cancelada",
+  "a29844fe0f011955": "Introduce una zona horaria IANA válida (por ejemplo, America/New_York o UTC).",
+  "1a5852ecb84115c2": "Nueva programación guardada, pero el temporizador anterior sigue activo",
+  "cc280af2192c5e14": "Temporizador actualizado",
+  "74af9fa4e173b086": "Zona horaria del temporizador",
+  "2e482761438d25ae": "Editar temporizador {title}",
+  "3d837b5cd2d329ba": "Guardar temporizador",
+  "cd7714c2b4ed8a37": "Cada día a las {time} ({timezone})"
 }

@@ -13703,7 +13703,6 @@
   "a8cde649d806b1f2": "Timer & Erinnerungen",
   "99aac8aca01d3d51": "Timertyp",
   "cdb69f323a1a73ff": "Dream-Zeitplantyp",
-  "e389b0dd8e1f17e2": "HH:MM UTC (z. B. 09:00)",
   "d4419ab48cefa2b1": "Uhrzeit des Timers",
   "8f93d9c52b380226": "Timer-Minuten",
   "6e28f48678a6f0e8": "Timer-Titel",
@@ -14328,15 +14327,27 @@
   "e462f2b236f1bdbe": "Project Hub in dieser Umgebung wieder aktivieren?\nDieser Hub wurde am {movedAt} nach {destination} verschoben. Wenn der Hub auf {destination} noch aktiv ist, koordinieren beide dasselbe Projekt. Deaktiviere ihn dort zuerst.",
   "e27699a8d78a22da": [
     "Dieser Project Hub wurde nach ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " verschoben"
   ],
   "cb775c36ff284634": [
     "Er wurde am ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " übergeben und ist hier deaktiviert, damit nur ein Server dieses Projekt koordiniert. Aktiviere ihn hier nur wieder, wenn der Hub auf",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " deaktiviert oder nicht mehr vorhanden ist."
   ],
   "5e872b982917099f": "Project Hub hier wieder aktivieren",
@@ -14347,5 +14358,12 @@
   "322171b44b30fa04": "Wieder öffnen",
   "fe885829ccb34734": "Abbrechen",
   "393691d4e0065f55": "Aufgabe wieder geöffnet",
-  "8ffee5826e3b9f1b": "Aufgabe abgebrochen"
+  "8ffee5826e3b9f1b": "Aufgabe abgebrochen",
+  "a29844fe0f011955": "Gültige IANA-Zeitzone eingeben (z. B. America/New_York oder UTC).",
+  "1a5852ecb84115c2": "Neuer Zeitplan gespeichert, aber der alte Timer ist noch aktiv",
+  "cc280af2192c5e14": "Timer aktualisiert",
+  "74af9fa4e173b086": "Zeitzone des Timers",
+  "2e482761438d25ae": "Timer {title} bearbeiten",
+  "3d837b5cd2d329ba": "Timer speichern",
+  "cd7714c2b4ed8a37": "Täglich um {time} ({timezone})"
 }

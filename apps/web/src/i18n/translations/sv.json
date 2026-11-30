@@ -13710,7 +13710,6 @@
   "a8cde649d806b1f2": "Timers och uppföljningar",
   "99aac8aca01d3d51": "Timertyp",
   "cdb69f323a1a73ff": "Dream-schematyp",
-  "e389b0dd8e1f17e2": "HH:MM UTC (t.ex. 09:00)",
   "d4419ab48cefa2b1": "Tidpunkt för timer",
   "8f93d9c52b380226": "Timerminuter",
   "6e28f48678a6f0e8": "Timertitel",
@@ -14335,14 +14334,26 @@
   "e462f2b236f1bdbe": "Aktivera Project Hub igen i den här miljön?\nDen här Hubben flyttades till {destination} {movedAt}. Om Hubben på {destination} fortfarande är aktiverad kommer båda att samordna samma projekt. Inaktivera den där först.",
   "e27699a8d78a22da": [
     "Den här Project Hub flyttades till ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
   ],
   "cb775c36ff284634": [
     "Den överlämnades ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " och är inaktiverad här så att bara en server samordnar projektet. Aktivera den igen här bara om Hubben på",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " är inaktiverad eller borta."
   ],
   "5e872b982917099f": "Aktivera Project Hub igen här",
@@ -14353,5 +14364,12 @@
   "322171b44b30fa04": "Återöppna",
   "fe885829ccb34734": "Avbryt",
   "393691d4e0065f55": "Uppgiften öppnades igen",
-  "8ffee5826e3b9f1b": "Uppgiften avbröts"
+  "8ffee5826e3b9f1b": "Uppgiften avbröts",
+  "a29844fe0f011955": "Ange en giltig IANA-tidszon (till exempel America/New_York eller UTC).",
+  "1a5852ecb84115c2": "Nytt schema sparat, men den gamla timern är fortfarande aktiv",
+  "cc280af2192c5e14": "Timern har uppdaterats",
+  "74af9fa4e173b086": "Timerns tidszon",
+  "2e482761438d25ae": "Redigera timern {title}",
+  "3d837b5cd2d329ba": "Spara timer",
+  "cd7714c2b4ed8a37": "Dagligen kl. {time} ({timezone})"
 }

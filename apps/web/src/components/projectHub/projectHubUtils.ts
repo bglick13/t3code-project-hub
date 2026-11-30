@@ -154,7 +154,12 @@ export function formatTimerSchedule(
       return resolve(msg("Every {hours}h"), { hours });
     }
     case "fixed_time":
-      return resolve(msg("Daily at {time}"), { time: schedule.timeOfDay });
+      return schedule.timezone
+        ? resolve(msg("Daily at {time} ({timezone})"), {
+            time: schedule.timeOfDay,
+            timezone: schedule.timezone,
+          })
+        : resolve(msg("Daily at {time}"), { time: schedule.timeOfDay });
   }
 }
 

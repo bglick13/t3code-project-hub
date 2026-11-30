@@ -13703,7 +13703,6 @@
   "a8cde649d806b1f2": "Temporizadores e acompanhamentos",
   "99aac8aca01d3d51": "Tipo de temporizador",
   "cdb69f323a1a73ff": "Tipo de agenda Dream",
-  "e389b0dd8e1f17e2": "HH:MM UTC (ex.: 09:00)",
   "d4419ab48cefa2b1": "Horário do temporizador",
   "8f93d9c52b380226": "Minutos do temporizador",
   "6e28f48678a6f0e8": "Título do temporizador",
@@ -14328,14 +14327,26 @@
   "e462f2b236f1bdbe": "Reativar o Project Hub neste ambiente?\nEste Hub foi movido para {destination} em {movedAt}. Se o Hub em {destination} ainda estiver ativado, os dois vão coordenar o mesmo projeto. Desative-o lá primeiro.",
   "e27699a8d78a22da": [
     "Este Project Hub foi movido para ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
   ],
   "cb775c36ff284634": [
     "Ele foi transferido em ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " e está desativado aqui para que só um servidor coordene este projeto. Reative-o aqui somente se o Hub em",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " estiver desativado ou não existir mais."
   ],
   "5e872b982917099f": "Reativar o Project Hub aqui",
@@ -14346,5 +14357,12 @@
   "322171b44b30fa04": "Reabrir",
   "fe885829ccb34734": "Cancelar",
   "393691d4e0065f55": "Tarefa reaberta",
-  "8ffee5826e3b9f1b": "Tarefa cancelada"
+  "8ffee5826e3b9f1b": "Tarefa cancelada",
+  "a29844fe0f011955": "Informe um fuso horário IANA válido (por exemplo, America/New_York ou UTC).",
+  "1a5852ecb84115c2": "Novo agendamento salvo, mas o timer antigo ainda está ativo",
+  "cc280af2192c5e14": "Timer atualizado",
+  "74af9fa4e173b086": "Fuso horário do timer",
+  "2e482761438d25ae": "Editar timer {title}",
+  "3d837b5cd2d329ba": "Salvar timer",
+  "cd7714c2b4ed8a37": "Diariamente às {time} ({timezone})"
 }

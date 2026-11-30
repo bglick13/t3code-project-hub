@@ -13711,7 +13711,6 @@
   "a8cde649d806b1f2": "Liczniki czasu i działania następcze",
   "99aac8aca01d3d51": "Rodzaj licznika czasu",
   "cdb69f323a1a73ff": "Typ harmonogramu dreaming",
-  "e389b0dd8e1f17e2": "GG:MM UTC (np. 09:00)",
   "d4419ab48cefa2b1": "Godzina licznika czasu",
   "8f93d9c52b380226": "Minuty licznika czasu",
   "6e28f48678a6f0e8": "Tytuł licznika czasu",
@@ -14344,14 +14343,26 @@
   "e462f2b236f1bdbe": "Ponownie włączyć Project Hub w tym środowisku?\nTen Hub został przeniesiony do {destination} dnia {movedAt}. Jeśli Hub w {destination} jest nadal włączony, oba będą koordynować ten sam projekt. Najpierw wyłącz go tam.",
   "e27699a8d78a22da": [
     "Ten Project Hub został przeniesiony do ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" }
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
   ],
   "cb775c36ff284634": [
     "Został przekazany dnia ",
-    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
     " i jest tu wyłączony, aby tylko jeden serwer koordynował ten projekt. Włącz go tu ponownie tylko wtedy, gdy Hub w",
     " ",
-    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    {
+      "i": 2,
+      "k": "_gt_value_2",
+      "v": "v"
+    },
     " jest wyłączony lub już nie istnieje."
   ],
   "5e872b982917099f": "Włącz ponownie Project Hub tutaj",
@@ -14362,5 +14373,12 @@
   "322171b44b30fa04": "Otwórz ponownie",
   "fe885829ccb34734": "Anuluj",
   "393691d4e0065f55": "Zadanie otwarte ponownie",
-  "8ffee5826e3b9f1b": "Zadanie anulowane"
+  "8ffee5826e3b9f1b": "Zadanie anulowane",
+  "a29844fe0f011955": "Podaj prawidłową strefę czasową IANA (na przykład America/New_York lub UTC).",
+  "1a5852ecb84115c2": "Zapisano nowy harmonogram, ale stary timer jest nadal aktywny",
+  "cc280af2192c5e14": "Zaktualizowano timer",
+  "74af9fa4e173b086": "Strefa czasowa timera",
+  "2e482761438d25ae": "Edytuj timer {title}",
+  "3d837b5cd2d329ba": "Zapisz timer",
+  "cd7714c2b4ed8a37": "Codziennie o {time} ({timezone})"
 }

@@ -928,6 +928,8 @@ export const ProjectHubTimerSchedule = Schema.Union([
     type: Schema.Literal("fixed_time"),
     timeOfDay: TrimmedNonEmptyString,
     weekdays: Schema.optional(Schema.Array(Schema.Int)),
+    /** Zone for timeOfDay/weekdays; defaults to the Hub's Quiet Hours timezone, then the host's. */
+    timezone: Schema.optional(ProjectHubIanaTimezone),
   }),
 ]);
 export type ProjectHubTimerSchedule = typeof ProjectHubTimerSchedule.Type;

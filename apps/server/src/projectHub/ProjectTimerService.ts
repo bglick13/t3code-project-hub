@@ -1,4 +1,5 @@
 import {
+  resolveSystemIanaTimezone,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
@@ -9,6 +10,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -77,9 +79,20 @@ const decodeRow = (row: TimerRow): ProjectHubTimer => ({
   updatedAt: row.updated_at,
 });
 
-const computeNextFireAt = (
+const resolveTimeZone = (candidates: ReadonlyArray<string | undefined>): DateTime.TimeZone => {
+  for (const candidate of candidates) {
+    if (candidate === undefined) continue;
+    const zone = DateTime.zoneMakeNamed(candidate);
+    if (Option.isSome(zone)) return zone.value;
+  }
+  return DateTime.zoneMakeOffset(0);
+};
+
+/** `fallbackTimeZone` applies to fixed_time schedules without their own `timezone`. */
+export const computeNextFireAt = (
   schedule: ProjectHubTimerSchedule,
   fromMs: number,
+  fallbackTimeZone?: string | undefined,
 ): Effect.Effect<string, ProjectHubValidationError> => {
   switch (schedule.type) {
     case "once": {
@@ -115,35 +128,29 @@ const computeNextFireAt = (
           }),
         );
       }
-      const hours = Number(match[1]);
-      const minutes = Number(match[2]);
+      const hour = Number(match[1]);
+      const minute = Number(match[2]);
       const allowedWeekdays =
         schedule.weekdays === undefined || schedule.weekdays.length === 0
           ? null
           : new Set(schedule.weekdays);
-      const base = DateTime.toPartsUtc(DateTime.makeUnsafe(fromMs));
+      const timeZone = resolveTimeZone([schedule.timezone, fallbackTimeZone]);
+      const today = DateTime.toParts(DateTime.makeZonedUnsafe(fromMs, { timeZone }));
       for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
-        const dayStart = DateTime.add(
-          DateTime.makeUnsafe({
-            year: base.year,
-            month: base.month,
-            day: base.day,
-            hours,
-            minutes,
-            seconds: 0,
-            millis: 0,
-          }),
-          { days: dayOffset },
+        // Calendar-day arithmetic on a UTC date so DST shifts never skip or repeat a day.
+        const date = DateTime.toPartsUtc(
+          DateTime.add(
+            DateTime.makeUnsafe({ year: today.year, month: today.month, day: today.day }),
+            { days: dayOffset },
+          ),
         );
-        const candidateMs = DateTime.toEpochMillis(dayStart);
-        if (candidateMs <= fromMs) continue;
-        if (
-          allowedWeekdays !== null &&
-          !allowedWeekdays.has(DateTime.getPartUtc(dayStart, "weekDay"))
-        ) {
-          continue;
-        }
-        return Effect.succeed(DateTime.formatIso(dayStart));
+        if (allowedWeekdays !== null && !allowedWeekdays.has(date.weekDay)) continue;
+        const candidate = DateTime.makeZonedUnsafe(
+          { year: date.year, month: date.month, day: date.day, hour, minute },
+          { timeZone, adjustForTimeZone: true },
+        );
+        if (DateTime.toEpochMillis(candidate) <= fromMs) continue;
+        return Effect.succeed(DateTime.formatIso(candidate));
       }
       return Effect.fail(
         new ProjectHubValidationError({
@@ -201,6 +208,25 @@ const make = Effect.gen(function* () {
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
 
+  const nextFireAtFor = (
+    projectId: ProjectId,
+    schedule: ProjectHubTimerSchedule,
+    fromMs: number,
+  ): Effect.Effect<string, ProjectHubValidationError | ProjectHubStorageError> =>
+    schedule.type !== "fixed_time" || schedule.timezone !== undefined
+      ? computeNextFireAt(schedule, fromMs)
+      : configService
+          .get(projectId)
+          .pipe(
+            Effect.flatMap((config) =>
+              computeNextFireAt(
+                schedule,
+                fromMs,
+                config?.attentionPolicy.quietHours?.timezone ?? resolveSystemIanaTimezone(),
+              ),
+            ),
+          );
+
   // Non-`hub_` durable handoff table keeps ProjectHubDb schema migrations untouched.
   yield* db.sql`
     CREATE TABLE IF NOT EXISTS project_hub_watchdog_runs (
@@ -231,7 +257,7 @@ const make = Effect.gen(function* () {
         });
       }
       const nowMs = yield* nowEpochMs;
-      const nextFireAt = yield* computeNextFireAt(input.schedule, nowMs);
+      const nextFireAt = yield* nextFireAtFor(input.projectId, input.schedule, nowMs);
       const id = yield* nextUuid();
       const currentIso = isoFromEpochMs(nowMs);
       const cancelOnEventKey = input.cancelOnEventKey ?? null;
@@ -295,7 +321,7 @@ const make = Effect.gen(function* () {
   const ensureUpstreamSyncWatchdogTimer: ProjectTimerService["Service"]["ensureUpstreamSyncWatchdogTimer"] =
     Effect.fn("ProjectTimerService.ensureUpstreamSyncWatchdogTimer")(function* (input) {
       const nowMs = yield* nowEpochMs;
-      const nextFireAt = yield* computeNextFireAt(input.schedule, nowMs);
+      const nextFireAt = yield* nextFireAtFor(input.projectId, input.schedule, nowMs);
       const currentIso = isoFromEpochMs(nowMs);
       const id = upstreamSyncWatchdogTimerId(input.projectId);
       const prefixPattern = `${UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX}%`;
@@ -456,7 +482,9 @@ const make = Effect.gen(function* () {
       const nextAfterFire =
         timer.schedule.type === "once"
           ? null
-          : yield* computeNextFireAt(timer.schedule, nowMs).pipe(Effect.orElseSucceed(() => null));
+          : yield* nextFireAtFor(timer.projectId, timer.schedule, nowMs).pipe(
+              Effect.catchTags({ ProjectHubValidationError: () => Effect.succeed(null) }),
+            );
       const stillEnabled = nextAfterFire !== null;
 
       const queuedDreamId = timer.kind === "dream" ? yield* nextUuid() : null;

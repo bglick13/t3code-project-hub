@@ -1,4 +1,5 @@
 import {
+  isValidIanaTimezone,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   type ModelSelection,
@@ -33,7 +34,8 @@ const FIXED_TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 export type TimerScheduleValidationError =
   | "invalid_minutes"
   | "minutes_out_of_range"
-  | "invalid_time_of_day";
+  | "invalid_time_of_day"
+  | "invalid_timezone";
 
 export type TimerScheduleBuildResult =
   | { readonly ok: true; readonly schedule: ProjectHubTimerSchedule }
@@ -327,6 +329,7 @@ export function buildValidatedTimerSchedule(input: {
   readonly dreamScheduleKind: "interval" | "fixed_time";
   readonly minutesRaw: string;
   readonly timeOfDayRaw: string;
+  readonly timezoneRaw?: string;
   readonly nowMs?: number;
 }): TimerScheduleBuildResult {
   const usesFixedTime =
@@ -337,11 +340,16 @@ export function buildValidatedTimerSchedule(input: {
     if (!FIXED_TIME_OF_DAY_PATTERN.test(trimmed)) {
       return { ok: false, error: "invalid_time_of_day" };
     }
+    const timezone = input.timezoneRaw?.trim() ?? "";
+    if (timezone.length > 0 && !isValidIanaTimezone(timezone)) {
+      return { ok: false, error: "invalid_timezone" };
+    }
     return {
       ok: true,
       schedule: {
         type: "fixed_time",
         timeOfDay: trimmed,
+        ...(timezone.length > 0 ? { timezone } : {}),
       },
     };
   }

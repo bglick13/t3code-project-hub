@@ -1210,6 +1210,38 @@ it.effect(
     }).pipe(Effect.provide(makeTestEnv("delivery-inbox"))),
 );
 
+it.effect("fixed_time timers without a timezone use the Hub's Quiet Hours timezone", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const timers = yield* ProjectTimerService.ProjectTimerService;
+    const projectId = ProjectId.make("proj-timer-timezone");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* config.updateExisting({
+      projectId,
+      attentionPolicy: {
+        quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "Asia/Tokyo" },
+      },
+    });
+    const schedule = (timezone?: string) =>
+      timers.create({
+        projectId,
+        kind: "dream",
+        title: "Nightly dream",
+        promptHint: "",
+        schedule: { type: "fixed_time", timeOfDay: "03:00", ...(timezone ? { timezone } : {}) },
+      });
+
+    // The TestClock starts at 1970-01-01T00:00Z, already past 03:00 in Tokyo (18:00Z the day before).
+    expect((yield* schedule()).nextFireAt).toBe("1970-01-01T18:00:00.000Z");
+    expect((yield* schedule("America/New_York")).nextFireAt).toBe("1970-01-01T08:00:00.000Z");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("timer-timezone"))),
+);
+
 it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>
   Effect.gen(function* () {
     const db = yield* ProjectHubDb.ProjectHubDb;

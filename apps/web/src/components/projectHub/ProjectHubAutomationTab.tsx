@@ -18,6 +18,7 @@ import {
   type ProjectHubCircuitBreakerState,
   type ProjectHubDreamConfig,
   type ProjectHubSnapshot,
+  type ProjectHubTimer,
   type ProjectHubTimerKind,
   type ProjectId,
   type ProjectInboxEventStatus,
@@ -33,6 +34,7 @@ import {
   ClockIcon,
   InboxIcon,
   MoonIcon,
+  PencilIcon,
   PlayIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -545,6 +547,8 @@ export function ProjectHubAutomationTab({
   const [timerPromptHint, setTimerPromptHint] = useState("");
   const [timerMinutes, setTimerMinutes] = useState("30");
   const [timerTimeOfDay, setTimerTimeOfDay] = useState("09:00");
+  const [timerTimezone, setTimerTimezone] = useState("");
+  const [editingTimer, setEditingTimer] = useState<ProjectHubTimer | null>(null);
   const [timerCancelKey, setTimerCancelKey] = useState("");
   const [creatingTimer, setCreatingTimer] = useState(false);
   const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
@@ -670,6 +674,7 @@ export function ProjectHubAutomationTab({
     dreamScheduleKind,
     minutesRaw: timerMinutes,
     timeOfDayRaw: timerTimeOfDay,
+    timezoneRaw: timerTimezone,
     nowMs: 0,
   });
 
@@ -681,6 +686,8 @@ export function ProjectHubAutomationTab({
         return gt("Enter a value between 1 and {max} minutes", { max: MAX_TIMER_MINUTES });
       case "invalid_time_of_day":
         return gt("Enter a valid 24-hour time in HH:MM format (00:00-23:59)");
+      case "invalid_timezone":
+        return gt("Enter a valid IANA timezone (for example, America/New_York or UTC).");
     }
   };
 
@@ -954,6 +961,15 @@ export function ProjectHubAutomationTab({
     }
   };
 
+  const closeTimerForm = () => {
+    setTimerTitle("");
+    setTimerPromptHint("");
+    setTimerCancelKey("");
+    setTimerTimezone("");
+    setEditingTimer(null);
+    setShowTimerForm(false);
+  };
+
   const handleCreateTimer = async () => {
     if (!canCreateTimer) return;
     const trimmedTitle = timerTitle.trim();
@@ -967,6 +983,7 @@ export function ProjectHubAutomationTab({
       dreamScheduleKind,
       minutesRaw: timerMinutes,
       timeOfDayRaw: timerTimeOfDay,
+      timezoneRaw: timerTimezone,
     });
     if (!builtSchedule.ok) {
       toastManager.add({
@@ -976,6 +993,14 @@ export function ProjectHubAutomationTab({
       return;
     }
 
+    // Weekdays have no form field, so an edit keeps the replaced timer's.
+    const replacedWeekdays =
+      editingTimer?.schedule.type === "fixed_time" ? editingTimer.schedule.weekdays : undefined;
+    const schedule =
+      builtSchedule.schedule.type === "fixed_time" && replacedWeekdays !== undefined
+        ? { ...builtSchedule.schedule, weekdays: replacedWeekdays }
+        : builtSchedule.schedule;
+
     setCreatingTimer(true);
     const result = await createTimer({
       environmentId,
@@ -984,17 +1009,29 @@ export function ProjectHubAutomationTab({
         kind: timerKind,
         title: trimmedTitle,
         promptHint: timerPromptHint.trim(),
-        schedule: builtSchedule.schedule,
+        schedule,
         ...(timerCancelKey.trim() ? { cancelOnEventKey: timerCancelKey.trim() } : {}),
       },
     });
+    // Create first, then cancel the replaced timer, so a failure never leaves no schedule.
+    const replaced =
+      result._tag === "Success" && editingTimer !== null
+        ? await cancelTimer({ environmentId, input: { projectId, timerId: editingTimer.id } })
+        : null;
     setCreatingTimer(false);
-    if (result._tag === "Success") {
-      toastManager.add({ type: "success", title: gt("Timer scheduled") });
-      setTimerTitle("");
-      setTimerPromptHint("");
-      setTimerCancelKey("");
-      setShowTimerForm(false);
+    if (replaced !== null && replaced._tag !== "Success") {
+      toastManager.add({
+        type: "error",
+        title: gt("New schedule saved, but the old timer is still active"),
+        description: formatEnvironmentQueryError(replaced.cause, resolveMessage),
+      });
+      closeTimerForm();
+    } else if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: replaced !== null ? gt("Timer updated") : gt("Timer scheduled"),
+      });
+      closeTimerForm();
     } else {
       toastManager.add({
         type: "error",
@@ -1002,6 +1039,23 @@ export function ProjectHubAutomationTab({
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
+  };
+
+  const handleEditTimer = (timer: ProjectHubTimer) => {
+    setEditingTimer(timer);
+    setTimerKind(timer.kind);
+    setTimerTitle(timer.title);
+    setTimerPromptHint(timer.promptHint);
+    setTimerCancelKey(timer.cancelOnEventKey ?? "");
+    if (timer.schedule.type === "fixed_time") {
+      setDreamScheduleKind("fixed_time");
+      setTimerTimeOfDay(timer.schedule.timeOfDay);
+      setTimerTimezone(timer.schedule.timezone ?? "");
+    } else if (timer.schedule.type === "interval") {
+      setDreamScheduleKind("interval");
+      setTimerMinutes(String(Math.round(timer.schedule.everyMs / 60_000)));
+    }
+    setShowTimerForm(true);
   };
 
   const handleCancelTimer = async (timerId: string) => {
@@ -1981,7 +2035,7 @@ export function ProjectHubAutomationTab({
                 size="xs"
                 variant="outline"
                 disabled={!canCreateTimer || config === null}
-                onClick={() => setShowTimerForm((prev) => !prev)}
+                onClick={() => (showTimerForm ? closeTimerForm() : setShowTimerForm(true))}
               >
                 <PlusIcon />
                 {showTimerForm ? <T>Close</T> : <T>New Timer</T>}
@@ -1994,6 +2048,7 @@ export function ProjectHubAutomationTab({
               <div className="grid grid-cols-1 gap-2.5 sm:grid-cols-3">
                 <Select
                   value={timerKind}
+                  disabled={editingTimer !== null}
                   onValueChange={(value) => {
                     if (
                       value === "followup" ||
@@ -2048,13 +2103,26 @@ export function ProjectHubAutomationTab({
                 ) : null}
 
                 {timerUsesFixedTime ? (
-                  <Input
-                    size="sm"
-                    value={timerTimeOfDay}
-                    onChange={(event) => setTimerTimeOfDay(event.target.value)}
-                    placeholder={gt("HH:MM UTC (e.g. 09:00)")}
-                    aria-label={gt("Timer time of day")}
-                  />
+                  <>
+                    <Input
+                      size="sm"
+                      value={timerTimeOfDay}
+                      onChange={(event) => setTimerTimeOfDay(event.target.value)}
+                      placeholder={gt("HH:MM (e.g. 09:00)")}
+                      aria-label={gt("Timer time of day")}
+                    />
+                    <Input
+                      size="sm"
+                      value={timerTimezone}
+                      onChange={(event) => setTimerTimezone(event.target.value)}
+                      placeholder={
+                        serverAttention.quietHours?.timezone ??
+                        snapshot.serverTimeZone ??
+                        gt("Server local")
+                      }
+                      aria-label={gt("Timer timezone")}
+                    />
+                  </>
                 ) : (
                   <Input
                     size="sm"
@@ -2099,15 +2167,26 @@ export function ProjectHubAutomationTab({
                 aria-label={gt("Timer cancel key")}
               />
               <div className="flex justify-end gap-2">
-                <Button size="xs" variant="ghost" onClick={() => setShowTimerForm(false)}>
+                <Button size="xs" variant="ghost" onClick={closeTimerForm}>
                   <T>Cancel</T>
                 </Button>
                 <Button
                   size="xs"
-                  disabled={creatingTimer || !timerTitle.trim() || !canCreateTimer}
+                  disabled={
+                    creatingTimer ||
+                    !timerTitle.trim() ||
+                    !canCreateTimer ||
+                    (editingTimer !== null && !canCancelTimer)
+                  }
                   onClick={() => void handleCreateTimer()}
                 >
-                  {creatingTimer ? <T>Scheduling...</T> : <T>Schedule Timer</T>}
+                  {creatingTimer ? (
+                    <T>Scheduling...</T>
+                  ) : editingTimer !== null ? (
+                    <T>Save Timer</T>
+                  ) : (
+                    <T>Schedule Timer</T>
+                  )}
                 </Button>
               </div>
             </div>
@@ -2171,15 +2250,28 @@ export function ProjectHubAutomationTab({
                     </div>
                   </div>
                   {timer.enabled ? (
-                    <Button
-                      size="icon-xs"
-                      variant="ghost-destructive"
-                      aria-label={gt("Cancel timer {title}", { title: timer.title })}
-                      disabled={busyTimerId === timer.id || !canCancelTimer}
-                      onClick={() => void handleCancelTimer(timer.id)}
-                    >
-                      <Trash2Icon />
-                    </Button>
+                    <div className="flex items-center gap-0.5">
+                      {timer.kind === "dream" && timer.schedule.type !== "once" ? (
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt("Edit timer {title}", { title: timer.title })}
+                          disabled={!canCreateTimer || !canCancelTimer}
+                          onClick={() => handleEditTimer(timer)}
+                        >
+                          <PencilIcon />
+                        </Button>
+                      ) : null}
+                      <Button
+                        size="icon-xs"
+                        variant="ghost-destructive"
+                        aria-label={gt("Cancel timer {title}", { title: timer.title })}
+                        disabled={busyTimerId === timer.id || !canCancelTimer}
+                        onClick={() => void handleCancelTimer(timer.id)}
+                      >
+                        <Trash2Icon />
+                      </Button>
+                    </div>
                   ) : null}
                 </div>
               ))}
