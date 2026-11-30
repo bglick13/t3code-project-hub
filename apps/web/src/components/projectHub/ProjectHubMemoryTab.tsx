@@ -77,7 +77,7 @@ export function ProjectHubMemoryTab({
   // Every async response is applied only if it is the latest request of its kind and its file is
   // still selected, so a slow response can never overwrite newer state.
   const selectedPathRef = useRef(selectedPath);
-  const requestSeq = useRef({ read: 0, history: 0, write: 0, revert: 0 });
+  const requestSeq = useRef({ read: 0, history: 0, write: 0, revert: 0, search: 0 });
   const startRequest = (kind: keyof typeof requestSeq.current) => ++requestSeq.current[kind];
   const isLatest = (kind: keyof typeof requestSeq.current, id: number, relPath: string) =>
     requestSeq.current[kind] === id && selectedPathRef.current === relPath;
@@ -138,6 +138,17 @@ export function ProjectHubMemoryTab({
   const searchMemory = useAtomCommand(serverEnvironment.projectHubMemorySearch, {
     reportFailure: false,
   });
+
+  // A committed write is newer than any read still in flight, and it clears that file's read error.
+  const applyCommittedFile = (file: ProjectMemoryFile) => {
+    startRequest("read");
+    setLoadingFile(false);
+    setLoadError(null);
+    setLoadedFile(file);
+    setContentDraft(file.content);
+    setSummaryDraft(file.summary);
+    setPinnedDraft(file.pinned);
+  };
 
   const fetchHistory = async (relPath: string) => {
     const id = startRequest("history");
@@ -294,10 +305,9 @@ export function ProjectHubMemoryTab({
       if (!isLatest("write", id, target.relPath)) return;
       setIsNewFileMode(false);
       setIsEditing(false);
-      setLoadedFile(result.value);
-      setContentDraft(result.value.content);
-      setSummaryDraft(result.value.summary);
-      setPinnedDraft(result.value.pinned);
+      // The server canonicalizes new paths, so adopt the one it stored.
+      if (result.value.relPath !== target.relPath) selectPath(result.value.relPath);
+      applyCommittedFile(result.value);
       setReasonDraft("");
       if (showHistory) {
         void fetchHistory(result.value.relPath);
@@ -360,16 +370,20 @@ export function ProjectHubMemoryTab({
     void handleSelectFile(target);
   };
 
+  const closeHistory = () => {
+    setShowHistory(false);
+    startRequest("history");
+    setLoadingHistory(false);
+  };
+
   const handleToggleHistory = () => {
     if (!selectedPath || isNewFileMode) return;
-    const next = !showHistory;
-    setShowHistory(next);
-    if (next) {
-      void fetchHistory(selectedPath);
-    } else {
-      startRequest("history");
-      setLoadingHistory(false);
+    if (showHistory) {
+      closeHistory();
+      return;
     }
+    setShowHistory(true);
+    void fetchHistory(selectedPath);
   };
 
   const handleRevert = async (relPath: string, targetRevision: number) => {
@@ -394,10 +408,7 @@ export function ProjectHubMemoryTab({
         }),
       });
       if (!isLatest("revert", id, relPath)) return;
-      setLoadedFile(result.value);
-      setContentDraft(result.value.content);
-      setSummaryDraft(result.value.summary);
-      setPinnedDraft(result.value.pinned);
+      applyCommittedFile(result.value);
       void fetchHistory(relPath);
     } else {
       toastManager.add({
@@ -410,8 +421,10 @@ export function ProjectHubMemoryTab({
 
   const handleSearch = async () => {
     const trimmed = searchQuery.trim();
+    const id = startRequest("search");
     if (!trimmed) {
       setSearchHits(null);
+      setSearching(false);
       return;
     }
     setSearching(true);
@@ -419,6 +432,7 @@ export function ProjectHubMemoryTab({
       environmentId,
       input: { projectId, query: trimmed, limit: 20 },
     });
+    if (requestSeq.current.search !== id) return;
     setSearching(false);
     if (result._tag === "Success") {
       setSearchHits(result.value.hits);
@@ -463,7 +477,11 @@ export function ProjectHubMemoryTab({
                 onChange={(event) => {
                   const val = event.target.value;
                   setSearchQuery(val);
-                  if (!val.trim()) setSearchHits(null);
+                  if (!val.trim()) {
+                    startRequest("search");
+                    setSearching(false);
+                    setSearchHits(null);
+                  }
                 }}
                 onKeyDown={(event) => {
                   if (event.key === "Enter") void handleSearch();
@@ -487,6 +505,8 @@ export function ProjectHubMemoryTab({
                 variant="ghost"
                 aria-label={gt("Clear search")}
                 onClick={() => {
+                  startRequest("search");
+                  setSearching(false);
                   setSearchQuery("");
                   setSearchHits(null);
                 }}
@@ -763,7 +783,7 @@ export function ProjectHubMemoryTab({
                       size="icon-xs"
                       variant="ghost"
                       aria-label={gt("Close history")}
-                      onClick={() => setShowHistory(false)}
+                      onClick={closeHistory}
                     >
                       <XIcon />
                     </Button>
