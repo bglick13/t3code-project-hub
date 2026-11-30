@@ -82,6 +82,7 @@ import {
   withoutEnvironmentThemes,
 } from "./serverConfigProjection.ts";
 import { mFallback, msg } from "gt-i18n";
+import { guardReleaseRepository } from "../connection/releaseRepositoryGuard.ts";
 import type { MFunctionType } from "gt-i18n/types";
 
 export type { ServerConfigProjection } from "./serverConfigProjection.ts";
@@ -103,6 +104,8 @@ export type ServerUpdateState =
       readonly stage: ServerUpdateStage;
       readonly fromVersion: string;
       readonly targetVersion: string;
+      /** Where `targetVersion` came from, so a retry is checked against the same repository. */
+      readonly releaseRepository?: string;
       readonly message: string;
       /** `message` as marked text, so it follows the UI language; absent for plain error text. */
       readonly i18nMessage?: MarkedText;
@@ -111,6 +114,9 @@ export type ServerUpdateState =
 export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
   readonly input: EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer>;
+  /** The repository `input.targetVersion` came from; undefined means upstream. Checked against
+   * the host right before the request. */
+  readonly releaseRepository: string | undefined;
 }
 
 const IDLE_SERVER_UPDATE_STATE: ServerUpdateState = { status: "idle" };
@@ -1127,6 +1133,14 @@ export function createServerEnvironmentAtoms<R, E>(
           target,
           Effect.gen(function* () {
             const currentConfig = atomRegistry.get(configValueAtom(target.environmentId));
+            if (currentConfig) {
+              yield* guardReleaseRepository({
+                environmentId: target.environmentId,
+                serverRepository: currentConfig.environment.releaseRepository,
+                releaseRepository: target.releaseRepository,
+                targetVersion,
+              });
+            }
             fromVersion = currentConfig?.environment.serverVersion ?? targetVersion;
             atomRegistry.set(stateAtom, {
               status: "running",
@@ -1359,6 +1373,9 @@ export function createServerEnvironmentAtoms<R, E>(
               stage: currentStage,
               fromVersion,
               targetVersion,
+              ...(target.releaseRepository === undefined
+                ? {}
+                : { releaseRepository: target.releaseRepository }),
               ...serverUpdateFailure(Cause.squash(exit.cause)),
             });
           }),

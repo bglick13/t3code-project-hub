@@ -635,6 +635,8 @@ describe("resolveRestoredRetry", () => {
       installation: undefined,
       desktopAppUpdate: false,
       targetVersion: "0.1.12",
+      // Checked against the host again when the retry is sent.
+      releaseRepository: "pingdotgg/t3code",
     });
     const run = { localVersion: null, phase: "servers" as const, restartAt: null, machines: [] };
     const view = { machine: restored("remote"), status: "failed" as const, restoredRetry: retry };

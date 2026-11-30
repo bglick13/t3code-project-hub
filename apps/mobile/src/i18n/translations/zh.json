@@ -557,6 +557,7 @@
   "c0794944a743d980": "该地址标识为已保存的 {host}。请在该环境的设置中将其添加为路由。",
   "7eabeed193759388": "路由顺序必须包含每条已保存的路由，且不能重复。",
   "2461bdd8e58e0a72": "无法在此处重命名 T3 Connect 环境。",
+  "27025e1e1a208f15": "此服务器从 {repository} 安装版本，但 {repository} 未发布 {version}。",
   "18de69e3b6ac3891": "连接配置 {connectionId} 不是 Bearer 连接。",
   "0a84ce2f4fb90d82": "连接配置 {connectionId} 不是 SSH 连接。",
   "468d32c6b30df608": "Tailscale HTTPS",

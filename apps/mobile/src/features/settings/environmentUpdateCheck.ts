@@ -1,4 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
+import { cliReleaseRepositoryOf } from "@t3tools/shared/cliRelease";
 import type { EnvironmentId, ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
@@ -18,6 +19,8 @@ export type EnvironmentReleaseSource = Pick<
 export interface EnvironmentReleaseCheck {
   readonly fromVersion: string;
   readonly targetVersion: string | null;
+  /** Where `targetVersion` was found: the server's own repository, as it reported then. */
+  readonly releaseRepository: string;
 }
 
 export class EnvironmentUpdateCheckError extends Schema.TaggedError<EnvironmentUpdateCheckError>()(
@@ -62,7 +65,11 @@ export const environmentReleaseCheckAtom = Atom.family((environmentId: Environme
             ),
         }),
       );
-      return { fromVersion, targetVersion } satisfies EnvironmentReleaseCheck;
+      return {
+        fromVersion,
+        targetVersion,
+        releaseRepository: cliReleaseRepositoryOf(server.releaseRepository),
+      } satisfies EnvironmentReleaseCheck;
     }),
   ).pipe(Atom.withLabel(`mobile:environment-release-check:${environmentId}`)),
 );

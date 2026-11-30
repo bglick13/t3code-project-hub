@@ -12,6 +12,7 @@ import {
 import {
   CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
+  cliReleaseRepositoryOf,
   desktopUpdateChannelOf,
   foreignCliReleaseRepository,
 } from "@t3tools/shared/cliRelease";
@@ -154,6 +155,7 @@ export function collectServerUpdateTargets(
       installation: config.environment.capabilities.serverInstallation,
       desktopAppUpdate,
       targetVersion,
+      releaseRepository: CLI_RELEASE_REPOSITORY,
     };
     targets.push(target);
   }
@@ -376,6 +378,7 @@ export function collectChannelSwitchTargets(
       installation: config?.environment.capabilities.serverInstallation,
       desktopAppUpdate: config !== null && supportsDesktopAppUpdate(config),
       targetVersion,
+      releaseRepository: cliReleaseRepositoryOf(release.releaseRepository),
       ...(selfUpdate === "desktop-managed" ? { channel: release.channel } : {}),
       ...(release.databaseMigration === undefined
         ? {}

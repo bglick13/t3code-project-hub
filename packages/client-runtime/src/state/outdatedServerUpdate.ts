@@ -18,6 +18,8 @@ export interface OutdatedServerUpdateTarget {
   readonly input: ServerSelfUpdateInput;
   /** From the host descriptor when known; an outdated host never delivers a server config. */
   readonly fromVersion?: string;
+  /** The repository `input.targetVersion` came from; undefined means upstream. */
+  readonly releaseRepository: string | undefined;
 }
 
 export function createOutdatedServerDescriptionCommand<E>(
@@ -64,7 +66,14 @@ export function createOutdatedServerUpdateCommand<E>(
           atomRegistry.set(stateAtom, { status: "running", stage, fromVersion, targetVersion });
         });
       return setStage(currentStage).pipe(
-        Effect.andThen(updateOutdatedHost(target.environmentId, target.input, setStage)),
+        Effect.andThen(
+          updateOutdatedHost(
+            target.environmentId,
+            target.input,
+            setStage,
+            target.releaseRepository,
+          ),
+        ),
         Effect.onExit((exit) =>
           Effect.sync(() => {
             if (Exit.isSuccess(exit) || Cause.hasInterruptsOnly(exit.cause)) {
@@ -76,6 +85,9 @@ export function createOutdatedServerUpdateCommand<E>(
               stage: currentStage,
               fromVersion,
               targetVersion,
+              ...(target.releaseRepository === undefined
+                ? {}
+                : { releaseRepository: target.releaseRepository }),
               ...serverUpdateFailure(Cause.squash(exit.cause)),
             });
           }),

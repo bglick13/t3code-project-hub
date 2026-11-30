@@ -375,7 +375,11 @@ describe("accepted server update recovery", () => {
       const pending = runAtomCommand(
         registry,
         atoms.updateServer,
-        { environmentId: TARGET.environmentId, input: { targetVersion: "0.0.31" } },
+        {
+          environmentId: TARGET.environmentId,
+          input: { targetVersion: "0.0.31" },
+          releaseRepository: undefined,
+        },
         { reportFailure: false, reportDefect: false },
       );
       if (loss === "cancel") {
@@ -1643,7 +1647,11 @@ describe("launcher update resume", () => {
       runAtomCommand(
         registry,
         atoms.updateServer,
-        { environmentId: TARGET.environmentId, input: { targetVersion: "0.0.31" } },
+        {
+          environmentId: TARGET.environmentId,
+          input: { targetVersion: "0.0.31" },
+          releaseRepository: undefined,
+        },
         { reportFailure: false, reportDefect: false, signal },
       ),
     ).pipe(Effect.forkScoped);
@@ -2241,5 +2249,103 @@ describe("projectHubLive capability transitions", () => {
           }
         }),
       ),
+  );
+});
+
+describe("server update release repository", () => {
+  it.effect.each([
+    { serverRepository: "bglick13/t3code-project-hub", releaseRepository: undefined },
+    { serverRepository: undefined, releaseRepository: "bglick13/t3code-project-hub" },
+  ])(
+    "refuses at dispatch a host on $serverRepository for a release from $releaseRepository",
+    ({ serverRepository, releaseRepository }) =>
+      Effect.gen(function* () {
+        const config = {
+          ...CONFIG,
+          environment: {
+            ...CONFIG.environment,
+            serverVersion: "0.0.30",
+            ...(serverRepository === undefined ? {} : { releaseRepository: serverRepository }),
+            capabilities: { serverSelfUpdate: "boot-service", serverSelfUpdateProgress: true },
+          },
+        } as ServerConfig;
+        let requested = false;
+        const client = {
+          [WS_METHODS.subscribeServerConfig]: () => Stream.never,
+          [WS_METHODS.subscribeServerLifecycle]: () => Stream.never,
+          [WS_METHODS.serverUpdateServer]: () =>
+            Effect.sync(() => {
+              requested = true;
+            }).pipe(Effect.andThen(Effect.never)),
+          [WS_METHODS.serverUpdateServerWithProgress]: () =>
+            Stream.fromEffect(
+              Effect.sync(() => {
+                requested = true;
+              }),
+            ).pipe(Stream.drain, Stream.concat(Stream.never)),
+        } as unknown as WsRpcProtocolClient;
+        const supervisor = EnvironmentSupervisor.EnvironmentSupervisor.of({
+          target: TARGET,
+          state: yield* SubscriptionRef.make(AVAILABLE_CONNECTION_STATE),
+          session: yield* SubscriptionRef.make(Option.some(session(client))),
+          prepared: yield* SubscriptionRef.make(Option.none<PreparedConnection>()),
+          connect: Effect.void,
+          disconnect: Effect.void,
+          retryNow: Effect.void,
+        });
+        const runStream: EnvironmentRegistry.EnvironmentRegistry["Service"]["runStream"] = (
+          _id,
+          stream,
+        ) => Stream.provideService(stream, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const run: EnvironmentRegistry.EnvironmentRegistry["Service"]["run"] = (_id, effect) =>
+          Effect.provideService(effect, EnvironmentSupervisor.EnvironmentSupervisor, supervisor);
+        const environmentRegistry = EnvironmentRegistry.EnvironmentRegistry.of({
+          run,
+          runStream,
+          // A boot-service update would read the accepting ready first; none arrives here.
+          followStream: () => Stream.empty,
+          stateChanges: () => Stream.never,
+          retryNow: () => Effect.void,
+        } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]);
+        const runtime = Atom.runtime(
+          Layer.mergeAll(
+            Layer.succeed(EnvironmentRegistry.EnvironmentRegistry, environmentRegistry),
+            Layer.succeed(RpcPermissionGuard, { authorize: () => Effect.void }),
+            Layer.succeed(Persistence.EnvironmentCacheStore, {
+              loadServerConfig: () => Effect.succeedNone,
+            } as unknown as Persistence.EnvironmentCacheStore["Service"]),
+          ),
+        );
+        const atoms = createServerEnvironmentAtoms(runtime, {
+          initialConfigValueAtom: () => Atom.make(config),
+        });
+        const registry = yield* Effect.acquireRelease(Effect.sync(AtomRegistry.make), (value) =>
+          Effect.sync(() => value.dispose()),
+        );
+        yield* AtomRegistry.mount(registry, serverUpdateStateAtom(TARGET.environmentId));
+        const result = yield* Effect.promise(() =>
+          runAtomCommand(
+            registry,
+            atoms.updateServer,
+            {
+              environmentId: TARGET.environmentId,
+              input: { targetVersion: "0.0.31" },
+              releaseRepository,
+            },
+            { reportFailure: false, reportDefect: false },
+          ),
+        );
+        expect(AsyncResult.isFailure(result)).toBe(true);
+        if (AsyncResult.isFailure(result)) {
+          expect(Cause.squash(result.cause)).toMatchObject({
+            _tag: "ForeignReleaseRepositoryError",
+          });
+        }
+        expect(requested).toBe(false);
+        expect(registry.get(serverUpdateStateAtom(TARGET.environmentId))).toMatchObject({
+          status: "failed",
+          ...(releaseRepository === undefined ? {} : { releaseRepository }),
+        });
+      }),
   );
 });

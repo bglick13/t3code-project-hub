@@ -72,6 +72,7 @@ export function OutdatedServerUpdateSection({
               environmentId,
               input: { targetVersion },
               fromVersion: release.fromVersion,
+              releaseRepository: release.releaseRepository,
             });
           },
         },

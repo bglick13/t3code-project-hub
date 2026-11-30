@@ -8,7 +8,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
-import { npmReleaseAtom, npmReleaseFailureMessage } from "./npmRelease";
+import {
+  npmReleaseAtom,
+  npmReleaseFailureMessage,
+  releaseLookupRepositoryAtom,
+} from "./npmRelease";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { serverEnvironment } from "./server";
 
@@ -194,3 +198,29 @@ it.effect("labels the release with the repository the answering server installs 
     }
   }),
 );
+
+it("names the GitHub repository a fork server looks up, and none for npm", () => {
+  setup();
+  vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
+    Atom.make(
+      configFor(
+        environmentId,
+        true,
+        environmentId === second ? "bglick13/t3code-project-hub" : undefined,
+      ),
+    ),
+  );
+  NodeAssert.ok(
+    Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom),
+    "Expected the mocked primary environment atom to be writable.",
+  );
+  const registry = AtomRegistry.make();
+  try {
+    registry.set(primaryEnvironmentIdAtom, first);
+    expect(registry.get(releaseLookupRepositoryAtom)).toBeUndefined();
+    registry.set(primaryEnvironmentIdAtom, second);
+    expect(registry.get(releaseLookupRepositoryAtom)).toBe("bglick13/t3code-project-hub");
+  } finally {
+    registry.dispose();
+  }
+});

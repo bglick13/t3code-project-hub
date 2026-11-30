@@ -224,6 +224,7 @@ describe("updateOutdatedHost", () => {
         TARGET.environmentId,
         { targetVersion: "0.0.46" },
         () => Effect.void,
+        undefined,
       ).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -267,7 +268,12 @@ describe("updateOutdatedHost", () => {
       };
       let opened = false;
       const error = yield* Effect.flip(
-        updateOutdatedHost(TARGET.environmentId, { targetVersion: "0.0.46" }, () => Effect.void),
+        updateOutdatedHost(
+          TARGET.environmentId,
+          { targetVersion: "0.0.46" },
+          () => Effect.void,
+          undefined,
+        ),
       ).pipe(
         Effect.provide(
           Layer.mergeAll(
@@ -325,6 +331,87 @@ describe("updateOutdatedHost", () => {
         ),
       );
       expect(error).toMatchObject({ _tag: "OutdatedHostUpdateError" });
+      expect(opened).toBe(false);
+    }),
+  );
+
+  it.effect("refuses a host on another release repository after reading its fresh descriptor", () =>
+    Effect.gen(function* () {
+      // The button had no descriptor; the one fetched for the update names a fork.
+      const manual = {
+        ...descriptor(undefined, "0.1.12-hub.1"),
+        releaseRepository: "bglick13/t3code-project-hub",
+      };
+      let opened = false;
+      const error = yield* Effect.flip(
+        updateOutdatedHost(
+          TARGET.environmentId,
+          { targetVersion: "0.0.46" },
+          () => Effect.void,
+          undefined,
+        ),
+      ).pipe(
+        Effect.provide(
+          Layer.mergeAll(
+            Layer.succeed(
+              EnvironmentRegistry.EnvironmentRegistry,
+              EnvironmentRegistry.EnvironmentRegistry.of({
+                entries: yield* SubscriptionRef.make<
+                  ReadonlyMap<EnvironmentId, ConnectionCatalogEntry>
+                >(
+                  new Map([
+                    [
+                      TARGET.environmentId,
+                      { target: TARGET, profile: Option.none(), enabled: false },
+                    ],
+                  ]),
+                ),
+              } as unknown as EnvironmentRegistry.EnvironmentRegistry["Service"]),
+            ),
+            Layer.succeed(
+              ConnectionResolver.ConnectionResolver,
+              ConnectionResolver.ConnectionResolver.of({
+                prepare: () => Effect.die(new Error("unused")),
+                prepareForUpdate: () =>
+                  Effect.succeed({
+                    descriptor: manual,
+                    prepared: {
+                      environmentId: TARGET.environmentId,
+                      label: TARGET.label,
+                      httpBaseUrl: TARGET.httpBaseUrl,
+                      socketUrl: "wss://build.example.test/ws",
+                      httpAuthorization: null,
+                      target: TARGET,
+                    },
+                  }),
+              }),
+            ),
+            Layer.succeed(
+              RelayEnvironmentDiscovery.RelayEnvironmentDiscovery,
+              RelayEnvironmentDiscovery.RelayEnvironmentDiscovery.of({
+                state: yield* SubscriptionRef.make(
+                  RelayEnvironmentDiscovery.EMPTY_RELAY_ENVIRONMENT_DISCOVERY_STATE,
+                ),
+                refresh: Effect.void,
+              }),
+            ),
+            Layer.succeed(
+              HttpClient.HttpClient,
+              HttpClient.make(() => Effect.die(new Error("unused"))),
+            ),
+            Layer.succeed(Socket.WebSocketConstructor, () => {
+              opened = true;
+              throw new Error("unused");
+            }),
+          ),
+        ),
+      );
+      expect(error).toMatchObject({
+        _tag: "ForeignReleaseRepositoryError",
+        serverRepository: "bglick13/t3code-project-hub",
+        message:
+          "This server installs releases from bglick13/t3code-project-hub, which does not publish 0.0.46.",
+      });
       expect(opened).toBe(false);
     }),
   );
@@ -400,6 +487,7 @@ describe("updateOutdatedHost", () => {
             // Lose the transport only after the consumer has observed progress.
             if (stage === "downloading") sockets[0]?.close();
           }),
+        undefined,
       ).pipe(
         Effect.provide(
           Layer.mergeAll(

@@ -128,6 +128,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
 
   function requestServerUpdate() {
     const targetVersion = checkedRelease?.targetVersion;
+    const releaseRepository = checkedRelease?.releaseRepository;
     if (disabled || !targetVersion || !capabilities || !supportsEnvironmentUpdate(capabilities))
       return;
     Dialog.alert(
@@ -162,6 +163,7 @@ function EnvironmentDetail({ environmentId }: { readonly environmentId: Environm
               const result = await updateServer({
                 environmentId,
                 input: { targetVersion },
+                releaseRepository,
               });
               if (AsyncResult.isFailure(result)) throw squashAtomCommandFailure(result);
               setNotice(gt("Updated to {version}.", { version: result.value.targetVersion }));

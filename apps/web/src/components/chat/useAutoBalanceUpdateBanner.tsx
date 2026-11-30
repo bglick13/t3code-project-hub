@@ -66,6 +66,10 @@ export function useAutoBalanceUpdateBanner(
         installation: environment.serverConfig?.environment.capabilities.serverInstallation,
         desktopAppUpdate,
         targetVersion: state.status === "idle" ? mismatch!.clientVersion : state.targetVersion,
+        // A retry keeps the repository its version came from; the update re-checks the host.
+        ...(state.status === "failed" && state.releaseRepository !== undefined
+          ? { releaseRepository: state.releaseRepository }
+          : {}),
         connected: environment.connection.phase === "connected",
         remoteUpdate: selfUpdate !== null && (selfUpdate !== "desktop-managed" || desktopAppUpdate),
         state,

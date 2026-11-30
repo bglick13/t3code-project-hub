@@ -1,5 +1,4 @@
 import { managedCapabilityDenial } from "@t3tools/client-runtime/contract-labels";
-import { CLI_RELEASE_REPOSITORY, foreignCliReleaseRepository } from "@t3tools/shared/cliRelease";
 import { SessionPermissions } from "./SessionPermissions";
 import {
   ChevronRightIcon,
@@ -404,12 +403,7 @@ export function SavedBackendListRow({
     >
       {unsupported &&
       environment.entry.serverUpdateRequired === true &&
-      serverUpdateState.status !== "running" &&
-      // This app's version is published only in its own release repository. Without a
-      // descriptor the host's repository is unknown, so the update is still offered.
-      (lastDescriptor === undefined ||
-        foreignCliReleaseRepository(lastDescriptor.releaseRepository, CLI_RELEASE_REPOSITORY) ===
-          null) ? (
+      serverUpdateState.status !== "running" ? (
         <OutdatedServerUpdateAction
           environmentId={environmentId}
           serverLabel={gt("{label} server", {

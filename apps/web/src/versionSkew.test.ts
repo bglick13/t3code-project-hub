@@ -43,6 +43,28 @@ describe("versionSkew", () => {
       }),
     ).toBe("'/opt/maria'\\''s bin/t3' update --base-dir '/data/t3 home' 0.0.45");
   });
+  it("gives a fork's version a GitHub-release install command, since it is not on npm", () => {
+    const fork = "bglick13/t3code-project-hub";
+    const install =
+      "curl -fsSL 'https://raw.githubusercontent.com/bglick13/t3code-project-hub/main/scripts/install.sh' | T3CODE_VERSION='0.1.13-hub.10' T3CODE_RELEASE_BASE_URL='https://github.com/bglick13/t3code-project-hub/releases/download' sh";
+    // A standalone host, such as an SSH runtime launched directly, reports no installation.
+    expect(manualServerUpdateCommand("0.1.13-hub.10", undefined, fork)).toBe(install);
+    expect(
+      manualServerUpdateCommand("0.1.13-hub.10", { kind: "npm-global", prefix: "/opt/node" }, fork),
+    ).toBe(install);
+    // The launcher downloads from the repository it was built for.
+    expect(
+      manualServerUpdateCommand(
+        "0.1.13-hub.10",
+        { kind: "t3-launcher", launcher: "t3", baseDir: "/home/u/.t3" },
+        fork,
+      ),
+    ).toBe("'t3' update --base-dir '/home/u/.t3' 0.1.13-hub.10");
+    expect(manualServerUpdateCommand("0.0.45", undefined, "pingdotgg/t3code")).toBe(
+      "npx t3@0.0.45",
+    );
+  });
+
   beforeEach(() => {
     branding.APP_VERSION = "0.0.34";
   });

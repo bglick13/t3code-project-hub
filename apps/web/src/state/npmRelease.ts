@@ -43,16 +43,31 @@ export function npmReleaseFailureMessage(
       );
 }
 
+/** The server that answers release lookups. */
+const lookupEnvironmentIdAtom = Atom.make((get) => {
+  const primary = get(primaryEnvironmentIdAtom);
+  // With the desktop's local server turned off there is no primary, so a connected server answers.
+  const candidates =
+    primary === null ? get(environmentSummaries.connectedEnvironmentIdsAtom) : [primary];
+  return (
+    candidates.find(
+      (id) => unsupportedLookup(get(serverEnvironment.configValueAtom(id))) === null,
+    ) ?? candidates[0]
+  );
+}).pipe(Atom.withLabel("npm-release:environment"));
+
+/** Where that server looks up releases: a fork's GitHub repository, or undefined for npm. */
+export const releaseLookupRepositoryAtom = Atom.make((get) => {
+  const environmentId = get(lookupEnvironmentIdAtom);
+  return environmentId === undefined
+    ? undefined
+    : (get(serverEnvironment.configValueAtom(environmentId))?.environment.releaseRepository ??
+        undefined);
+}).pipe(Atom.withLabel("npm-release:repository"));
+
 export const npmReleaseAtom = Atom.family((spec: string) =>
   Atom.make((get) => {
-    const primary = get(primaryEnvironmentIdAtom);
-    // With the desktop's local server turned off there is no primary, so a connected server answers.
-    const candidates =
-      primary === null ? get(environmentSummaries.connectedEnvironmentIdsAtom) : [primary];
-    const environmentId =
-      candidates.find(
-        (id) => unsupportedLookup(get(serverEnvironment.configValueAtom(id))) === null,
-      ) ?? candidates[0];
+    const environmentId = get(lookupEnvironmentIdAtom);
     if (environmentId === undefined) {
       return Effect.fail(
         new ServerNpmReleaseError({ reason: m(msg("Connect to a server to check releases.")) }),

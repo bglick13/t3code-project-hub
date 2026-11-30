@@ -557,6 +557,7 @@
   "c0794944a743d980": "Ten adres podaje się za {host}, który jest już zapisany. Dodaj go jako trasę w ustawieniach tego środowiska.",
   "7eabeed193759388": "Kolejność tras musi wymieniać każdą zapisaną trasę raz.",
   "2461bdd8e58e0a72": "Środowisk T3 Connect nie można tutaj zmienić nazwy.",
+  "27025e1e1a208f15": "Ten serwer instaluje wydania z {repository}, które nie publikuje wersji {version}.",
   "18de69e3b6ac3891": "Profil połączenia {connectionId} nie jest połączeniem bearer.",
   "0a84ce2f4fb90d82": "Profil połączenia {connectionId} nie jest połączeniem SSH.",
   "468d32c6b30df608": "Tailscale HTTPS",
