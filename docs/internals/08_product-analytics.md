@@ -42,6 +42,9 @@ count as product use.
 - Delivery ([`AnalyticsService.ts`](../../apps/server/src/telemetry/AnalyticsService.ts)) attaches a
   UUID per event, backs off on failure, and drops batches after bounded retries so a stuck batch
   cannot loop forever.
+- This fork ships no ingest destination. Analytics and `agent.feedback` send nothing unless both
+  `T3CODE_TELEMETRY_HOST` and `T3CODE_TELEMETRY_KEY` are set, and without them feedback reports
+  are refused and clients hide the feedback switch.
 - Dev-runner servers and servers on CI runners disable telemetry (and relay tracing) by default so
   they do not inflate install counts. CI detection is `isCiEnvironment` in
   [`otelEnvironment.ts`](../../packages/shared/src/otelEnvironment.ts). An explicit

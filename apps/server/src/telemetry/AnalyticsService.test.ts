@@ -215,6 +215,66 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("AnalyticsService
     }),
   );
 
+  it.effect("sends nothing until an ingest host and key are both set", () =>
+    Effect.gen(function* () {
+      const requests: Array<string> = [];
+      const client = HttpClient.make((request) => {
+        requests.push(request.url);
+        return respondWithStatus(204)(request);
+      });
+      const recordWith = (env: Readonly<Record<string, unknown>>) =>
+        Effect.gen(function* () {
+          const analytics = yield* AnalyticsService.AnalyticsService;
+          const queued = yield* analytics.record("test.default");
+          yield* analytics.flush;
+          return queued;
+        }).pipe(
+          Effect.provide(
+            AnalyticsService.layer.pipe(
+              Layer.provideMerge(
+                ServerConfig.ServerConfig.layerTest(process.cwd(), {
+                  prefix: "t3-telemetry-default-",
+                }),
+              ),
+              Layer.provide(ConfigProvider.layer(ConfigProvider.fromUnknown(env))),
+              Layer.provide(
+                Layer.mergeAll(
+                  Layer.succeed(HostProcess.Platform, "linux"),
+                  Layer.succeed(HostProcess.Architecture, "x64"),
+                  Layer.succeed(HttpClient.HttpClient, client),
+                  ManagedPolicy.layerTest(),
+                ),
+              ),
+            ),
+          ),
+          Effect.provideService(HostProcess.Environment, {}),
+        );
+
+      assert.equal(yield* recordWith({}), false);
+      assert.equal(yield* recordWith({ T3CODE_TELEMETRY_ENABLED: true }), false);
+      assert.equal(
+        yield* recordWith({
+          T3CODE_TELEMETRY_ENABLED: true,
+          T3CODE_TELEMETRY_HOST: "http://ingest",
+        }),
+        false,
+      );
+      assert.equal(
+        yield* recordWith({ T3CODE_TELEMETRY_ENABLED: true, T3CODE_TELEMETRY_KEY: "phc_test_key" }),
+        false,
+      );
+      assert.deepEqual(requests, []);
+      assert.equal(
+        yield* recordWith({
+          T3CODE_TELEMETRY_HOST: "http://ingest",
+          T3CODE_TELEMETRY_KEY: "phc_k",
+        }),
+        true,
+      );
+      assert.deepEqual(requests, ["http://ingest/batch/"]);
+    }),
+  );
+
   it.effect("sends nothing while DO_NOT_TRACK is set", () =>
     Effect.gen(function* () {
       const env: NodeJS.ProcessEnv = { DO_NOT_TRACK: "1" };

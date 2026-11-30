@@ -12,9 +12,11 @@ import * as ServerConfig from "../config.ts";
 import { readFeedbackReports } from "../feedback/FeedbackList.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import { telemetryDestinationConfigured } from "../telemetry/AnalyticsService.ts";
 
 import {
   FEEDBACK_CLI_CLIENT_LABEL,
+  FEEDBACK_NO_DESTINATION_MESSAGE,
   FEEDBACK_OFF_MESSAGE,
   FeedbackInput,
   FeedbackOffError,
@@ -36,7 +38,14 @@ import {
 
 /** The server hides the feedback tools from every session while the setting is off. */
 const feedbackOff = ({ tool }: { readonly tool: string }) =>
-  Effect.fail(new ThreadToolFailedError({ tool, detail: FEEDBACK_OFF_MESSAGE }));
+  Effect.flatMap(telemetryDestinationConfigured, (configured) =>
+    Effect.fail(
+      new ThreadToolFailedError({
+        tool,
+        detail: configured ? FEEDBACK_OFF_MESSAGE : FEEDBACK_NO_DESTINATION_MESSAGE,
+      }),
+    ),
+  );
 
 class FeedbackListError extends Schema.TaggedError<FeedbackListError>()("FeedbackListError", {
   detail: Schema.String,

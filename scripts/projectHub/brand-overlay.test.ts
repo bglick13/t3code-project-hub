@@ -302,9 +302,6 @@ describe("brand/brand.json", () => {
       "return serverRelayTelemetry ?? (isHostedStaticApp() ? true : null);",
     );
 
-    const capabilities = both("apps/server/src/environment/ServerEnvironment.ts");
-    expect(capabilities.public).toContain("agentFeedback: false,");
-    expect(capabilities.personal).toContain("agentFeedback: true,");
     // Every settings value the service hands out, and the CLI's own read of the file, is clamped.
     const settings = both("apps/server/src/serverSettings.ts");
     expect(settings.public).toContain(
