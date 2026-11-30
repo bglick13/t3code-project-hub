@@ -35,12 +35,14 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useThreadTitlesForProjectRefs } from "../../state/entities";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
+import { ResizablePane } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -53,11 +55,17 @@ import { toastManager } from "../ui/toast";
 import {
   extractMentions,
   formatHubTimestamp,
+  HUB_DETAIL_MIN_WIDTH,
   parseCsvTokens,
   taskStatusBadgeVariant,
 } from "./projectHubUtils";
 
 type TaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
+
+const BOARD_DISCUSSION_DEFAULT_WIDTH = 440;
+const BOARD_DISCUSSION_DEFAULT_FRACTION = 5 / 12;
+const BOARD_DISCUSSION_MIN_WIDTH = 300;
+const BOARD_DISCUSSION_MAX_WIDTH = 760;
 
 const TASK_STATUS_FILTERS: ReadonlyArray<{
   readonly value: TaskStatusFilter;
@@ -154,6 +162,7 @@ export function ProjectHubBoardTab({
   readonly snapshot: ProjectHubSnapshot;
 }) {
   const gt = useGT();
+  const isSplitLayout = useMediaQuery("lg");
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
 
@@ -838,8 +847,8 @@ export function ProjectHubBoardTab({
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border lg:grid-cols-12 lg:divide-x lg:divide-y-0">
-        <div className="flex min-h-0 min-w-0 flex-col lg:col-span-7">
+      <div className="flex min-h-0 flex-1 flex-col divide-y divide-border lg:flex-row lg:divide-x lg:divide-y-0">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-4 py-2">
             {TASK_STATUS_FILTERS.map((filter) => {
               const count = boardFilter.statusCounts[filter.value];
@@ -1103,7 +1112,19 @@ export function ProjectHubBoardTab({
           </ScrollArea>
         </div>
 
-        <div className="flex min-h-0 min-w-0 flex-col lg:col-span-5">
+        <ResizablePane
+          aria-label={gt("Board discussion")}
+          resizable={isSplitLayout}
+          storageKey="t3code.projectHub.boardDiscussionWidth"
+          edge="left"
+          defaultWidth={BOARD_DISCUSSION_DEFAULT_WIDTH}
+          defaultWidthFraction={BOARD_DISCUSSION_DEFAULT_FRACTION}
+          minWidth={BOARD_DISCUSSION_MIN_WIDTH}
+          maxWidth={BOARD_DISCUSSION_MAX_WIDTH}
+          contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+          resizeLabel={gt("Resize board discussion")}
+          className="flex flex-col"
+        >
           <div className="flex items-center justify-between gap-2 border-b border-border px-4 py-2">
             <div className="flex min-w-0 items-center gap-1.5">
               <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -1299,7 +1320,7 @@ export function ProjectHubBoardTab({
               </Button>
             </div>
           </div>
-        </div>
+        </ResizablePane>
       </div>
     </div>
   );
