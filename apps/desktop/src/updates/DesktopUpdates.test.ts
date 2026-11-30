@@ -395,6 +395,38 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
+  it.effect("offers nothing, without an error, when the feed answers not found", () => {
+    // What electron-updater's GitHub provider throws for a private repository's releases.atom.
+    const notFound = Object.assign(new Error("HTTP error: Not Found"), {
+      name: "HttpError",
+      statusCode: 404,
+      code: "HTTP_ERROR_404",
+    });
+    const harness = makeHarness({
+      checkForUpdates: Effect.fail(
+        new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+          channel: "nightly",
+          cause: notFound,
+        }),
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        assert.isTrue((yield* updates.check("manual")).checked);
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "up-to-date");
+        assert.isNull(state.message);
+        assert.isNull(state.availableVersion);
+        assert.isNull(state.errorContext);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
   it.effect("logs the redacted cause of a rejected update check", () => {
     const cause = Object.assign(
       new Error("request failed for https://user:secret@example.com/update?token=secret"),

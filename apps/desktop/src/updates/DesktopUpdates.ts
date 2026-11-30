@@ -280,6 +280,23 @@ function summarizeCause(cause: unknown, depth: number): string {
   return `${errorTag(cause)}${code}${message}${nested}`;
 }
 
+// GitHub answers 404 for every release of a private repository (a fork before it goes public), and
+// electron-updater reports a release without this channel's feed file, or a feed with no release,
+// by these codes. None leaves anything to install or for the user to fix.
+const UPDATE_FEED_NOT_FOUND_CODES: ReadonlySet<unknown> = new Set([
+  "HTTP_ERROR_404",
+  "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
+  "ERR_UPDATER_NO_PUBLISHED_VERSIONS",
+]);
+
+function isUpdateFeedNotFound(cause: unknown): boolean {
+  return (
+    typeof cause === "object" &&
+    cause !== null &&
+    UPDATE_FEED_NOT_FOUND_CODES.has((cause as { readonly code?: unknown }).code)
+  );
+}
+
 export function describeUpdateErrorCause(cause: unknown): string {
   try {
     return summarizeCause(cause, 0)
@@ -642,6 +659,16 @@ export const make = Effect.gen(function* () {
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
             const failedAt = yield* currentIsoTimestamp;
+            if (isUpdateFeedNotFound(error.cause)) {
+              yield* updateState((current) =>
+                reduceDesktopUpdateStateOnNoUpdate(current, failedAt),
+              );
+              yield* logUpdaterWarning("the update feed has nothing published for this build", {
+                cause: describeUpdateErrorCause(error.cause),
+                channel: error.channel,
+              });
+              return true;
+            }
             yield* updateState((current) =>
               reduceDesktopUpdateStateOnCheckFailure(current, error.message, failedAt),
             );
@@ -1198,6 +1225,14 @@ export const make = Effect.gen(function* () {
     cause: unknown,
   ) {
     const activeAction = yield* activeUpdateAction;
+    // The rejected check reports this itself, as a warning.
+    if (
+      Option.isSome(activeAction) &&
+      activeAction.value === "check" &&
+      isUpdateFeedNotFound(cause)
+    ) {
+      return;
+    }
     const error = new DesktopUpdaterReportedError({
       operation: Option.match(activeAction, {
         onNone: () => "background" as const,
