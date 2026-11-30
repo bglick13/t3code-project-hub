@@ -14320,5 +14320,14 @@
   "e02fee2f0f3bec5a": "Fragen des Coordinators",
   "25f457f910ba96b7": "Empfohlen",
   "12f84ff993cc2d54": "Beantwortet. Wähle eine andere Option, um deine Antwort zu ändern.",
-  "a9360bc756c73c16": "Der Coordinator fragt"
+  "a9360bc756c73c16": "Der Coordinator fragt",
+  "6ad84e2af41efa89": "Größe der Artifact-Liste ändern",
+  "e0e31781bdd5ba2e": "Artifact-Kommentare",
+  "998885532d0d1c0e": "Größe der Kommentare ändern",
+  "35394350ff907d1e": "Kommentare anzeigen ({count})",
+  "1df97209660238f6": "Board-Diskussion",
+  "c3dc326fa2a98d67": "Größe der Board-Diskussion ändern",
+  "97eb0da3517283f6": "Memory-Dateien",
+  "db11bc284834c292": "Größe der Memory-Dateiliste ändern",
+  "6716906442d6a724": "Größe des Project Workspace ändern"
 }

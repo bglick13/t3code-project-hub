@@ -14336,5 +14336,14 @@
   "e02fee2f0f3bec5a": "Coordinator questions",
   "25f457f910ba96b7": "Recommended",
   "12f84ff993cc2d54": "Answered. Pick another option to change your answer.",
-  "a9360bc756c73c16": "The Coordinator is asking"
+  "a9360bc756c73c16": "The Coordinator is asking",
+  "6ad84e2af41efa89": "Resize artifact list",
+  "e0e31781bdd5ba2e": "Artifact comments",
+  "998885532d0d1c0e": "Resize comments",
+  "35394350ff907d1e": "Show comments ({count})",
+  "1df97209660238f6": "Board discussion",
+  "c3dc326fa2a98d67": "Resize board discussion",
+  "97eb0da3517283f6": "Memory files",
+  "db11bc284834c292": "Resize memory file list",
+  "6716906442d6a724": "Resize Project Workspace"
 }

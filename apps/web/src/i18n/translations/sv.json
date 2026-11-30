@@ -14327,5 +14327,14 @@
   "e02fee2f0f3bec5a": "Frågor från Coordinator",
   "25f457f910ba96b7": "Rekommenderad",
   "12f84ff993cc2d54": "Besvarad. Välj ett annat alternativ för att ändra ditt svar.",
-  "a9360bc756c73c16": "Coordinator frågar"
+  "a9360bc756c73c16": "Coordinator frågar",
+  "6ad84e2af41efa89": "Ändra storlek på Artifacts-listan",
+  "e0e31781bdd5ba2e": "Artifact-kommentarer",
+  "998885532d0d1c0e": "Ändra storlek på kommentarerna",
+  "35394350ff907d1e": "Visa kommentarer ({count})",
+  "1df97209660238f6": "Board-diskussion",
+  "c3dc326fa2a98d67": "Ändra storlek på Board-diskussionen",
+  "97eb0da3517283f6": "Memory-filer",
+  "db11bc284834c292": "Ändra storlek på Memory-fillistan",
+  "6716906442d6a724": "Ändra storlek på Project Workspace"
 }

@@ -14248,5 +14248,14 @@
   "e02fee2f0f3bec5a": "Coordinator からの質問",
   "25f457f910ba96b7": "推奨",
   "12f84ff993cc2d54": "回答済み。別の選択肢を選ぶと回答を変更できます。",
-  "a9360bc756c73c16": "Coordinator からの質問"
+  "a9360bc756c73c16": "Coordinator からの質問",
+  "6ad84e2af41efa89": "Artifacts リストのサイズを変更",
+  "e0e31781bdd5ba2e": "Artifact のコメント",
+  "998885532d0d1c0e": "コメントのサイズを変更",
+  "35394350ff907d1e": "コメントを表示 ({count})",
+  "1df97209660238f6": "Board のディスカッション",
+  "c3dc326fa2a98d67": "Board のディスカッションのサイズを変更",
+  "97eb0da3517283f6": "Memory ファイル",
+  "db11bc284834c292": "Memory ファイルリストのサイズを変更",
+  "6716906442d6a724": "Project Workspace のサイズを変更"
 }

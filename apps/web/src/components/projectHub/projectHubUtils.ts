@@ -68,6 +68,13 @@ export function requestProjectHubTabFocus(
   return next;
 }
 
+/** Sizing for the resizable list column of the Hub's list | detail tabs. */
+export const HUB_LIST_DEFAULT_WIDTH = 288;
+export const HUB_LIST_DEFAULT_FRACTION = 0.3;
+export const HUB_LIST_MIN_WIDTH = 200;
+export const HUB_LIST_MAX_WIDTH = 520;
+export const HUB_DETAIL_MIN_WIDTH = 360;
+
 export const PROJECT_HUB_TABS: ReadonlyArray<{
   readonly value: ProjectHubTab;
   readonly label: string;

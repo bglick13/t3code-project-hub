@@ -35,6 +35,7 @@ import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { isElectron } from "~/env";
 import { cn } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import {
   resolveProjectHubEnvironmentOptions,
@@ -50,6 +51,7 @@ import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../stat
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ResizablePane } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -88,6 +90,10 @@ import {
   type ProjectHubTab,
   type ProjectHubTabFocusRequest,
 } from "./projectHubUtils";
+
+const WORKSPACE_MIN_WIDTH = 420;
+const WORKSPACE_MAX_WIDTH = 1600;
+const COORDINATOR_MIN_WIDTH = 360;
 
 function ProjectHubOnboarding({
   environmentId,
@@ -407,6 +413,7 @@ export function ProjectHubSplitWorkspace({
   const nextFocusSeq = focusRequest?.seq ?? 0;
   const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
   const [activeTab, setActiveTab] = useState<ProjectHubTab>(resolvedTab);
+  const isWideLayout = useMediaQuery("lg");
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
     requestedTab ? "workspace" : "coordinator",
   );
@@ -620,7 +627,7 @@ export function ProjectHubSplitWorkspace({
       <section
         aria-label={gt("Project Coordinator")}
         className={cn(
-          "min-h-0 min-w-0 flex-1 flex-col bg-background lg:flex lg:w-1/2",
+          "min-h-0 min-w-0 flex-1 flex-col bg-background lg:flex",
           mobilePane === "coordinator" ? "flex" : "hidden",
         )}
       >
@@ -722,10 +729,20 @@ export function ProjectHubSplitWorkspace({
         )}
       </section>
 
-      <aside
+      <ResizablePane
+        as="aside"
         aria-label={gt("Project Workspace")}
+        resizable={isWideLayout}
+        storageKey="t3code.projectHub.workspaceWidth"
+        edge="left"
+        defaultWidth={WORKSPACE_MAX_WIDTH}
+        defaultWidthFraction={0.5}
+        minWidth={WORKSPACE_MIN_WIDTH}
+        maxWidth={WORKSPACE_MAX_WIDTH}
+        contentMinWidth={COORDINATOR_MIN_WIDTH}
+        resizeLabel={gt("Resize Project Workspace")}
         className={cn(
-          "min-h-0 min-w-0 flex-1 flex-col bg-background lg:flex lg:w-1/2 lg:border-s",
+          "flex-col bg-background lg:flex lg:border-s",
           mobilePane === "workspace" ? "flex" : "hidden",
         )}
       >
@@ -855,7 +872,7 @@ export function ProjectHubSplitWorkspace({
             )}
           </>
         )}
-      </aside>
+      </ResizablePane>
     </div>
   );
 }

@@ -14320,5 +14320,14 @@
   "e02fee2f0f3bec5a": "Questions du Coordinator",
   "25f457f910ba96b7": "Recommandé",
   "12f84ff993cc2d54": "Répondu. Choisissez une autre option pour modifier votre réponse.",
-  "a9360bc756c73c16": "Le Coordinator demande"
+  "a9360bc756c73c16": "Le Coordinator demande",
+  "6ad84e2af41efa89": "Redimensionner la liste des Artifacts",
+  "e0e31781bdd5ba2e": "Commentaires de l’artifact",
+  "998885532d0d1c0e": "Redimensionner les commentaires",
+  "35394350ff907d1e": "Afficher les commentaires ({count})",
+  "1df97209660238f6": "Discussion du Board",
+  "c3dc326fa2a98d67": "Redimensionner la discussion du Board",
+  "97eb0da3517283f6": "Fichiers Memory",
+  "db11bc284834c292": "Redimensionner la liste des fichiers Memory",
+  "6716906442d6a724": "Redimensionner le Project Workspace"
 }

@@ -819,3 +819,76 @@ it("R3-1: keeps a successful create when the initial comment list failed", async
     failListComments = false;
   }
 });
+
+const LAYOUT_STORAGE_KEYS = [
+  "t3code.projectHub.artifactListWidth",
+  "t3code.projectHub.artifactCommentsWidth",
+];
+
+it("collapses the comments rail for an uncommented artifact and remembers resized widths", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  const renderTab = (artifactId: string) =>
+    render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={artifactId}
+        />
+      </div>,
+    );
+
+  try {
+    {
+      await using screen = await renderTab(RUNBOOK_ARTIFACT_ID);
+      await expect
+        .element(screen.getByText("Drain workers before restarting the server."))
+        .toBeVisible();
+      const showComments = screen.getByRole("button", { name: "Show comments (0)" });
+      await expect.element(showComments).toBeVisible();
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize comments" }))
+        .not.toBeInTheDocument();
+
+      await userEvent.click(showComments);
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize comments" }))
+        .toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^Comments \(0\)$/ }));
+      await expect.element(showComments).toBeVisible();
+
+      const listHandle = screen.getByRole("separator", { name: "Resize artifact list" });
+      await expect.element(listHandle).toHaveAttribute("aria-valuenow", "288");
+      await act(() => listHandle.element().focus());
+      await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+      await expect.element(listHandle).toHaveAttribute("aria-valuenow", "320");
+      expect(localStorage.getItem("t3code.projectHub.artifactListWidth")).toBe("320");
+    }
+
+    {
+      await using screen = await renderTab(ARTIFACT_ID);
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize artifact list" }))
+        .toHaveAttribute("aria-valuenow", "320");
+      // An artifact with comment threads opens the rail without a click.
+      const commentsHandle = screen.getByRole("separator", { name: "Resize comments" });
+      await expect.element(commentsHandle).toHaveAttribute("aria-valuenow", "340");
+      await act(() => commentsHandle.element().focus());
+      await userEvent.keyboard("{ArrowLeft}");
+      await expect.element(commentsHandle).toHaveAttribute("aria-valuenow", "356");
+      expect(localStorage.getItem("t3code.projectHub.artifactCommentsWidth")).toBe("356");
+
+      // Too narrow for both columns: the rail swaps with the document instead of squeezing it.
+      await page.viewport(900, 900);
+      await expect.element(commentsHandle).not.toBeInTheDocument();
+      await expect.element(screen.getByRole("button", { name: /^Document$/ })).toBeVisible();
+    }
+  } finally {
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(1440, 900);
+  }
+});

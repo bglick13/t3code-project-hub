@@ -21,9 +21,11 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
 
+import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ResizablePane } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -31,7 +33,15 @@ import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
 import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
-import { formatByteSize, formatHubTimestamp } from "./projectHubUtils";
+import {
+  formatByteSize,
+  formatHubTimestamp,
+  HUB_DETAIL_MIN_WIDTH,
+  HUB_LIST_DEFAULT_FRACTION,
+  HUB_LIST_DEFAULT_WIDTH,
+  HUB_LIST_MAX_WIDTH,
+  HUB_LIST_MIN_WIDTH,
+} from "./projectHubUtils";
 
 export function ProjectHubMemoryTab({
   environmentId,
@@ -43,6 +53,7 @@ export function ProjectHubMemoryTab({
   readonly snapshot: ProjectHubSnapshot;
 }) {
   const gt = useGT();
+  const isSplitLayout = useMediaQuery("md");
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
 
@@ -312,8 +323,21 @@ export function ProjectHubMemoryTab({
         pinnedDraft !== loadedFile.pinned));
 
   return (
-    <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border md:grid-cols-12 md:divide-x md:divide-y-0">
-      <aside className="flex min-h-0 flex-col md:col-span-4 lg:col-span-3">
+    <div className="flex min-h-0 flex-1 flex-col divide-y divide-border md:flex-row md:divide-x md:divide-y-0">
+      <ResizablePane
+        as="aside"
+        aria-label={gt("Memory files")}
+        resizable={isSplitLayout}
+        storageKey="t3code.projectHub.memoryListWidth"
+        edge="right"
+        defaultWidth={HUB_LIST_DEFAULT_WIDTH}
+        defaultWidthFraction={HUB_LIST_DEFAULT_FRACTION}
+        minWidth={HUB_LIST_MIN_WIDTH}
+        maxWidth={HUB_LIST_MAX_WIDTH}
+        contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+        resizeLabel={gt("Resize memory file list")}
+        className="flex flex-col"
+      >
         <div className="flex flex-col gap-2 border-b border-border p-3">
           <div className="flex items-center gap-1.5">
             <div className="min-w-0 flex-1">
@@ -467,9 +491,9 @@ export function ProjectHubMemoryTab({
             )}
           </div>
         </ScrollArea>
-      </aside>
+      </ResizablePane>
 
-      <div className="flex min-h-0 flex-1 flex-col md:col-span-8 lg:col-span-9">
+      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
         {selectedPath === null ? (
           <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
             <T>Select a memory file or create a new one.</T>
