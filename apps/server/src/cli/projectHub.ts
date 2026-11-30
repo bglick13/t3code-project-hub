@@ -13,8 +13,9 @@ import * as Schema from "effect/Schema";
 import { Argument, Command, Flag } from "effect/cli";
 import * as CliError from "effect/cli/CliError";
 
+import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
-import { projectLocationFlags } from "./config.ts";
+import { authLocationFlags, type CliAuthLocationFlags } from "./config.ts";
 
 const encodePrettyJson = Schema.encodeSync(fromJsonStringPretty(Schema.Unknown));
 
@@ -56,6 +57,15 @@ const allowDefaultBaseDirFlag = Flag.Boolean("allow-default-base-dir").pipe(
   Flag.withDefault(false),
 );
 
+const hubLocationFlags = {
+  baseDir: authLocationFlags.baseDir,
+  devUrl: authLocationFlags.devUrl.pipe(
+    Flag.withDescription(
+      "Read a dev server's state (~/.t3/dev) instead of userdata (equivalent to VITE_DEV_SERVER_URL). Like the server, ignored when --base-dir or T3CODE_HOME sets the home.",
+    ),
+  ),
+} as const;
+
 const loadTransferModules = () =>
   Effect.promise(() =>
     Promise.all([
@@ -68,26 +78,27 @@ const loadTransferModules = () =>
 const failCliUserError = (message: string) =>
   Effect.fail(new CliError.UserError({ cause: message }));
 
-const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(function* (
-  baseDirFlag: Option.Option<string>,
+// Same state-dir rule as the server: a dev URL selects `dev` unless the home is explicit.
+export const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(function* (
+  flags: CliAuthLocationFlags,
 ) {
   const path = yield* Path.Path;
-  const trimmedFlag = baseDirFlag.pipe(
-    Option.map((value) => value.trim()),
-    Option.filter((value) => value.length > 0),
-  );
+  const baseDirFlag = flags.baseDir.pipe(Option.filter((value) => value.trim().length > 0));
   const envHome = yield* Config.String("T3CODE_HOME").pipe(
     Config.option,
-    Config.map(
-      Option.flatMap((value) => {
-        const trimmed = value.trim();
-        return trimmed.length > 0 ? Option.some(trimmed) : Option.none();
-      }),
-    ),
+    Config.map(Option.filter((value) => value.trim().length > 0)),
   );
-  const selectedHome = Option.firstSomeOf([trimmedFlag, envHome]);
-  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(selectedHome));
-  const stateDir = path.join(baseDir, "userdata");
+  const explicitBaseDir = Option.orElse(baseDirFlag, () => envHome);
+  const envDevUrl = yield* Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option);
+  const devUrl = Option.firstSomeOf([flags.devUrl ?? Option.none(), envDevUrl]);
+  const baseDir = yield* resolveBaseDir(Option.getOrUndefined(explicitBaseDir));
+  const { stateDir } = yield* ServerConfig.deriveServerPaths(
+    baseDir,
+    Option.getOrUndefined(devUrl),
+    {
+      baseDirIsExplicit: Option.isSome(explicitBaseDir),
+    },
+  );
   const hubRootDir = path.join(stateDir, "project-hub");
   const hubDbPath = path.join(hubRootDir, "project-hub.sqlite");
   return {
@@ -95,7 +106,7 @@ const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(function* (
     stateDir,
     hubRootDir,
     hubDbPath,
-    hasExplicitBaseDirFlag: Option.isSome(trimmedFlag),
+    hasExplicitBaseDirFlag: Option.isSome(baseDirFlag),
   };
 });
 
@@ -127,7 +138,7 @@ const withOptionalQuietLogs = <A, E, R>(
   quiet ? effect.pipe(Effect.provideService(References.MinimumLogLevel, "Error")) : effect;
 
 const listCommand = Command.make("list", {
-  ...projectLocationFlags,
+  ...hubLocationFlags,
   json: jsonFlag,
 }).pipe(
   Command.withDescription(
@@ -137,9 +148,7 @@ const listCommand = Command.make("list", {
     Effect.fn("cli.projectHub.list")(function* (flags) {
       yield* withOptionalQuietLogs(
         Effect.gen(function* () {
-          const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(
-            flags.baseDir,
-          );
+          const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(flags);
           const fs = yield* FileSystem.FileSystem;
           const [, , TransferModule] = yield* loadTransferModules();
           yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir).pipe(
@@ -192,7 +201,7 @@ const listCommand = Command.make("list", {
 );
 
 const exportCommand = Command.make("export", {
-  ...projectLocationFlags,
+  ...hubLocationFlags,
   json: jsonFlag,
   targetSchemaVersion: targetSchemaVersionFlag,
   projectId: Argument.String("projectId").pipe(
@@ -226,9 +235,7 @@ const exportCommand = Command.make("export", {
           const targetSchemaVersion: 8 | 9 | 10 | 11 | 12 | 13 | undefined =
             requestedTargetSchemaVersion;
 
-          const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(
-            flags.baseDir,
-          );
+          const { baseDir, stateDir, hubRootDir, hubDbPath } = yield* resolveHubPaths(flags);
           const fs = yield* FileSystem.FileSystem;
           const [, , TransferModule] = yield* loadTransferModules();
           yield* TransferModule.assertSafeHubRootHierarchy(baseDir, stateDir, hubRootDir, {
@@ -302,7 +309,7 @@ const exportCommand = Command.make("export", {
 );
 
 const importCommand = Command.make("import", {
-  ...projectLocationFlags,
+  ...hubLocationFlags,
   json: jsonFlag,
   overwrite: overwriteFlag,
   allowLossyDowngrade: allowLossyDowngradeFlag,
@@ -322,9 +329,8 @@ const importCommand = Command.make("import", {
     Effect.fn("cli.projectHub.import")(function* (flags) {
       yield* withOptionalQuietLogs(
         Effect.gen(function* () {
-          const { baseDir, stateDir, hubRootDir, hasExplicitBaseDirFlag } = yield* resolveHubPaths(
-            flags.baseDir,
-          );
+          const { baseDir, stateDir, hubRootDir, hasExplicitBaseDirFlag } =
+            yield* resolveHubPaths(flags);
           if (!hasExplicitBaseDirFlag && !flags.allowDefaultBaseDir) {
             return yield* failCliUserError(
               "Refusing to mutate the default T3 Code home without explicit confirmation. Pass --base-dir <dir> to target a specific T3 Code home, or pass --allow-default-base-dir to import into the default home (stop the destination server first).",
