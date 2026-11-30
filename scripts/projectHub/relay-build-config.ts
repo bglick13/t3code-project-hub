@@ -9,7 +9,8 @@
 //   RELAY_CONFIG=<pinned json> node scripts/projectHub/relay-build-config.ts apply --entry <entry> --github-env <file>
 //
 // resolve reads the repository variables HUB_RELAY_URL, HUB_CLERK_PUBLISHABLE_KEY,
-// HUB_CLERK_JWT_TEMPLATE, HUB_CLERK_CLI_OAUTH_CLIENT_ID (our relay), PUBLIC_RELAY and
+// HUB_CLERK_JWT_TEMPLATE, HUB_CLERK_CLI_OAUTH_CLIENT_ID, HUB_HOSTED_APP_URL (our relay and the
+// hosted app that approves agent sign-ins through it), PUBLIC_RELAY and
 // CLERK_PUBLISHABLE_KEY (T3's key) from the environment, and T3 Connect's other identifiers
 // from .env.example.
 //
@@ -42,6 +43,7 @@ export const HUB_RELAY_ENV_MAP = {
   HUB_CLERK_PUBLISHABLE_KEY: "T3CODE_CLERK_PUBLISHABLE_KEY",
   HUB_CLERK_JWT_TEMPLATE: "T3CODE_CLERK_JWT_TEMPLATE",
   HUB_CLERK_CLI_OAUTH_CLIENT_ID: "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID",
+  HUB_HOSTED_APP_URL: "T3CODE_HOSTED_APP_URL",
 } as const;
 
 const T3_CONNECT_EXAMPLE_KEYS = [
@@ -79,6 +81,27 @@ export interface RelayBuildConfig extends PinnedRelayBuildConfig {
 }
 
 const isSingleLine = (value: string) => !/[\r\n]/u.test(value);
+
+/** Our hosted app's https origin, or why it cannot be: T3's app signs in against T3's relay. */
+function validateHubHostedAppUrl(value: string) {
+  let url: URL;
+  try {
+    url = new URL(value);
+  } catch {
+    return { ok: false, error: `(${value}) is not a URL.` } as const;
+  }
+  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash) {
+    return { ok: false, error: `(${value}) must be a bare https origin.` } as const;
+  }
+  const host = url.hostname.toLowerCase().replace(/\.+$/u, "");
+  if (host === "t3.codes" || host.endsWith(".t3.codes")) {
+    return {
+      ok: false,
+      error: `(${value}) is T3's hosted app, which cannot reach hosts on our relay.`,
+    } as const;
+  }
+  return { ok: true, origin: url.origin } as const;
+}
 
 export function resolveRelayBuildConfig(input: {
   readonly flavor: RelayBuildFlavor;
@@ -185,6 +208,12 @@ export function resolveRelayBuildConfig(input: {
       const clerk = validateSelfHostedClerkKey(clerkKey, t3ClerkKeys);
       if (!clerk.ok) errors.push(`HUB_CLERK_PUBLISHABLE_KEY ${clerk.error}`);
     }
+    const hostedAppUrl = env.T3CODE_HOSTED_APP_URL;
+    if (hostedAppUrl !== undefined && isSingleLine(hostedAppUrl)) {
+      const hostedApp = validateHubHostedAppUrl(hostedAppUrl);
+      if (hostedApp.ok) env.T3CODE_HOSTED_APP_URL = hostedApp.origin;
+      else errors.push(`HUB_HOSTED_APP_URL ${hostedApp.error}`);
+    }
     const clientId = env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID;
     if (clientId !== undefined && t3OAuthClients.includes(clientId)) {
       errors.push(
@@ -227,7 +256,7 @@ export function resolveRelayBuildConfig(input: {
 
   if (missing.length > 0) {
     errors.push(
-      `HUB_* relay variables are partly set; missing ${missing.join(", ")}. Set all four or none, so a build never mixes our relay or Clerk with T3's.`,
+      `HUB_* relay variables are partly set; missing ${missing.join(", ")}. Set all of them or none, so a build never mixes our relay, Clerk or hosted app with T3's.`,
     );
     return finish("hub", {});
   }
@@ -245,7 +274,10 @@ export function formatGithubEnv(config: PinnedRelayBuildConfig): string {
   return `${lines.join("\n")}\n`;
 }
 
-const ALLOWED_BUILD_ENV: ReadonlySet<string> = new Set(T3_CONNECT_ENV_VARS);
+const ALLOWED_BUILD_ENV: ReadonlySet<string> = new Set([
+  ...T3_CONNECT_ENV_VARS,
+  "T3CODE_HOSTED_APP_URL",
+]);
 const MODES: ReadonlySet<string> = new Set<RelayBuildMode>(["hub", "t3-connect", "none"]);
 
 /** Reads one entry back from the Plan job's pinned JSON, refusing anything resolve never writes. */

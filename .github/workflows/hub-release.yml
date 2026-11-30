@@ -316,6 +316,7 @@ jobs:
           HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
           HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
           HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+          HUB_HOSTED_APP_URL: ${{ vars.HUB_HOSTED_APP_URL }}
         run: |
           set -euo pipefail
           entries=()
@@ -949,6 +950,10 @@ jobs:
           for value in "$T3CODE_RELAY_URL" "$T3CODE_CLERK_PUBLISHABLE_KEY" "$T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"; do
             check "t3 executable" "$value" "$root/t3"
           done
+          # Agent sign-in approvals open this app; T3's app cannot reach hosts on our relay.
+          if [[ "$HUB_RELAY_MODE" == "hub" ]]; then
+            check "t3 executable" "${T3CODE_HOSTED_APP_URL:-}" "$root/t3"
+          fi
           for value in "$T3CODE_RELAY_URL" "$T3CODE_CLERK_PUBLISHABLE_KEY"; do
             check "web client" "$value" "$root/client"
           done

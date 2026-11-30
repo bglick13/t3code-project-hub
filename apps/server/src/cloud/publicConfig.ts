@@ -19,6 +19,7 @@ declare const __T3CODE_BUILD_CLERK_CLI_OAUTH_CLIENT_ID__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_URL__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_DATASET__: string | undefined;
 declare const __T3CODE_BUILD_RELAY_CLIENT_OTLP_TRACES_TOKEN__: string | undefined;
+declare const __T3CODE_BUILD_HOSTED_APP_URL__: string | undefined;
 
 const CLOUD_CLI_OAUTH_LOOPBACK_PORT = 34338;
 const CLOUD_CLI_OAUTH_SCOPES = CONNECT_OAUTH_SCOPES;
@@ -110,50 +111,74 @@ export function makeRelayUrlConfig(fallback = buildTimeRelayUrl) {
 
 export const relayUrlConfig = makeRelayUrlConfig();
 
-export const hostedAppUrlConfig = makePublicValueConfig(
-  "T3CODE_HOSTED_APP_URL",
-  DEFAULT_HOSTED_APP_URL,
-).pipe(Config.mapEffect(validateHostedAppUrl));
+/** A build-time hosted app URL counts only as a bare https origin; anything else is ignored. */
+export function buildTimeHostedAppOrigin(value: string | undefined): string {
+  const origin = value === undefined ? null : hostedAppOrigin(value.trim());
+  return origin?.startsWith("https:") ? origin : "";
+}
+
+const buildTimeHostedAppUrl = buildTimeHostedAppOrigin(
+  typeof __T3CODE_BUILD_HOSTED_APP_URL__ === "undefined"
+    ? undefined
+    : __T3CODE_BUILD_HOSTED_APP_URL__,
+);
 
 const NIGHTLY_HOSTED_APP_URL = "https://nightly.app.t3.codes";
 
+/** The hosted app this build links to and falls back to when T3CODE_HOSTED_APP_URL is invalid. */
+export const defaultHostedAppUrl = buildTimeHostedAppUrl || DEFAULT_HOSTED_APP_URL;
+
 /**
  * Where agent sign-ins on the T3 Connect address are approved. A nightly build defaults to the
- * nightly hosted app, which ships the same approval page; app.t3.codes serves stable.
+ * nightly hosted app, which ships the same approval page; app.t3.codes serves stable. A build
+ * that bakes in its own hosted app (a fork on its own relay) uses that for both channels.
  */
-export const agentApprovalAppUrlConfig = makePublicValueConfig(
-  "T3CODE_HOSTED_APP_URL",
-  typeof __T3CODE_BUILD_CHANNEL__ !== "undefined" && __T3CODE_BUILD_CHANNEL__ === "nightly"
+export const defaultAgentApprovalAppUrl =
+  buildTimeHostedAppUrl ||
+  (typeof __T3CODE_BUILD_CHANNEL__ !== "undefined" && __T3CODE_BUILD_CHANNEL__ === "nightly"
     ? NIGHTLY_HOSTED_APP_URL
-    : DEFAULT_HOSTED_APP_URL,
-).pipe(Config.mapEffect(validateHostedAppUrl));
+    : DEFAULT_HOSTED_APP_URL);
 
-function validateHostedAppUrl(value: string) {
+export function makeHostedAppUrlConfig(fallback: string) {
+  return makePublicValueConfig("T3CODE_HOSTED_APP_URL", fallback).pipe(
+    Config.mapEffect(validateHostedAppUrl),
+  );
+}
+
+export const hostedAppUrlConfig = makeHostedAppUrlConfig(defaultHostedAppUrl);
+
+export const agentApprovalAppUrlConfig = makeHostedAppUrlConfig(defaultAgentApprovalAppUrl);
+
+function hostedAppOrigin(value: string): string | null {
   try {
     const url = new URL(value);
     const isLoopbackHttp =
       url.protocol === "http:" &&
       (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
-    if (
-      (url.protocol !== "https:" && !isLoopbackHttp) ||
+    return (url.protocol !== "https:" && !isLoopbackHttp) ||
       url.pathname !== "/" ||
       url.search !== "" ||
       url.hash !== ""
-    ) {
-      throw new Error("invalid hosted app origin");
-    }
-    return Effect.succeed(url.origin);
+      ? null
+      : url.origin;
   } catch {
-    return Effect.fail(
-      new Config.ConfigError(
-        new Schema.SchemaError(
-          new SchemaIssue.InvalidValue({
-            message: "Hosted app URL must be an absolute HTTPS origin (or HTTP loopback origin).",
-          }),
-        ),
-      ),
-    );
+    return null;
   }
+}
+
+function validateHostedAppUrl(value: string) {
+  const origin = hostedAppOrigin(value);
+  return origin !== null
+    ? Effect.succeed(origin)
+    : Effect.fail(
+        new Config.ConfigError(
+          new Schema.SchemaError(
+            new SchemaIssue.InvalidValue({
+              message: "Hosted app URL must be an absolute HTTPS origin (or HTTP loopback origin).",
+            }),
+          ),
+        ),
+      );
 }
 
 function makePublicValueConfig(name: string, fallback: string) {
