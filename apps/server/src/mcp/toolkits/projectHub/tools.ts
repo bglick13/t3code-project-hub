@@ -223,12 +223,13 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} when you need the user to decide; they answer in one tap, needs level attention|urgent, and the pick arrives as a user_message inbox event with payload.outboxAnswer), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
+    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} when you need the user to decide; they answer in one tap, needs level attention|urgent, and the pick arrives as a user_message inbox event with payload.outboxAnswer), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
       ...PROJECT_HUB_READ_ACTIONS,
       "schedule_timer",
+      "update_timer",
       "cancel_timer",
       "notify_user",
       "trigger_dream",

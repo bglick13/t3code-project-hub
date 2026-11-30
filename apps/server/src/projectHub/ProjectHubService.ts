@@ -516,6 +516,7 @@ export class ProjectHubService extends Context.Service<
       readonly cancelOnEventKey?: string | null | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
     }) => Effect.Effect<ProjectHubTimer, ProjectHubDomainError>;
+    readonly updateTimer: ProjectTimerService.ProjectTimerService["Service"]["update"];
     readonly cancelTimer: (
       projectId: ProjectId,
       timerId: string,
@@ -765,6 +766,10 @@ const make = Effect.gen(function* () {
             }),
           )
         : yield* configService.updateExisting(input);
+    if (input.attentionPolicy?.quietHours !== undefined) {
+      // Fixed-time timers without their own timezone follow the Quiet Hours timezone.
+      yield* timers.reconcileFixedTimeDeadlines(input.projectId);
+    }
     if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
       yield* circuitBreakerOpt.value.onConfigUpdated(input.projectId);
     }
@@ -2816,6 +2821,7 @@ const make = Effect.gen(function* () {
       return yield* board.releaseLease({ ...input, force: input.force ?? true });
     }),
     createTimer: timers.create,
+    updateTimer: timers.update,
     cancelTimer: timers.cancel,
     publishOutbox: outbox.publish,
     markOutboxRead: outbox.markRead,
@@ -2946,6 +2952,7 @@ export const layerDisabled = Layer.succeed(
     failTask: disabledFail,
     releaseLease: disabledFail,
     createTimer: disabledFail,
+    updateTimer: disabledFail,
     cancelTimer: Effect.fn("ProjectHubService.disabled.cancelTimer")(function* () {
       yield* Effect.void;
     }),

@@ -223,6 +223,30 @@ it("hides allowCrossProjectMessages switch against pre-T-210 servers lacking cap
   }
 });
 
+it("names the timezone a new daily fixed-time timer runs in", async () => {
+  mockProjectHubFederationCapability = true;
+  for (const [snapshot, label] of [
+    [
+      makeSnapshot(true, {
+        mode: "balanced",
+        digestIntervalMinutes: 60,
+        quietHours: { enabled: false, startHour: 22, endHour: 7, timezone: "Asia/Tokyo" },
+      }),
+      "Runs daily in Asia/Tokyo",
+    ],
+    [makeSnapshot(true, undefined, "Europe/Paris"), "Runs daily in Europe/Paris"],
+    [makeSnapshot(true), "Runs daily in the server's local timezone"],
+  ] as const) {
+    await using _screen = await render(
+      <ProjectHubOverviewTab environmentId={ENV_ID} projectId={PROJECT_ID} snapshot={snapshot} />,
+    );
+    await userEvent.click(page.getByRole("button", { name: "Add Timer" }));
+    await userEvent.click(page.getByRole("combobox", { name: "Timer type" }));
+    await userEvent.click(page.getByRole("option", { name: "Daily Fixed Time" }));
+    await expect.element(page.getByText(label)).toBeVisible();
+  }
+});
+
 it("edits Politeness level, Do Not Disturb, and Quiet Hours directly from Overview", async () => {
   mockProjectHubFederationCapability = true;
   updateConfigSpy.mockClear();

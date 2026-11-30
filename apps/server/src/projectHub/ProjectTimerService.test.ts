@@ -44,3 +44,15 @@ it.effect("fixed_time fires at its time of day in the schedule's zone, across DS
     ).toBe("2026-11-29T22:00:00.000Z");
   }),
 );
+
+it.effect("fixed_time keeps a weekly slot that a DST gap pushes past midnight", () =>
+  Effect.gen(function* () {
+    // Nuuk skips Saturday 23:00-24:00 on 2026-03-28, so Saturday 23:30 lands on Sunday 00:30 (01:30Z).
+    expect(
+      yield* nextFire(
+        { timeOfDay: "23:30", weekdays: [6], timezone: "America/Nuuk" },
+        "2026-03-29T01:00:00.000Z",
+      ),
+    ).toBe("2026-03-29T01:30:00.000Z");
+  }),
+);

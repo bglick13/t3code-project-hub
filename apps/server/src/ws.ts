@@ -2606,6 +2606,8 @@ export const layerWsRpc = (
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubTimerCreate]: (input) =>
           projectHub.createTimer(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubTimerUpdate]: (input) =>
+          projectHub.updateTimer(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubTimerCancel]: (input) =>
           projectHub
             .cancelTimer(input.projectId, input.timerId)

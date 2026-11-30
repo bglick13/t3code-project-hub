@@ -1465,6 +1465,15 @@ it.effect(
         });
         expect(toolFailureOf(peerCancelTimer)).toMatchObject({ code: "capability_denied" });
 
+        const peerUpdateTimer = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
+          environmentId: fx.macDesc.environmentId,
+          projectId: fx.macProjectId,
+          action: "update_timer",
+          timerId: existingTimer.id,
+          title: "Hijacked",
+        });
+        expect(toolFailureOf(peerUpdateTimer)).toMatchObject({ code: "capability_denied" });
+
         const peerNotifyUser = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
           environmentId: fx.macDesc.environmentId,
           projectId: fx.macProjectId,

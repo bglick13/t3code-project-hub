@@ -11,6 +11,7 @@ import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Semaphore from "effect/Semaphore";
 
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -88,6 +89,12 @@ const resolveTimeZone = (candidates: ReadonlyArray<string | undefined>): DateTim
   return DateTime.zoneMakeOffset(0);
 };
 
+const sameSchedule = (a: ProjectHubTimerSchedule, b: ProjectHubTimerSchedule): boolean => {
+  const canonical = (schedule: ProjectHubTimerSchedule) =>
+    JSON.stringify(schedule, Object.keys(schedule).toSorted());
+  return canonical(a) === canonical(b);
+};
+
 /** `fallbackTimeZone` applies to fixed_time schedules without their own `timezone`. */
 export const computeNextFireAt = (
   schedule: ProjectHubTimerSchedule,
@@ -136,7 +143,8 @@ export const computeNextFireAt = (
           : new Set(schedule.weekdays);
       const timeZone = resolveTimeZone([schedule.timezone, fallbackTimeZone]);
       const today = DateTime.toParts(DateTime.makeZonedUnsafe(fromMs, { timeZone }));
-      for (let dayOffset = 0; dayOffset <= 7; dayOffset++) {
+      // Start a day early: a DST gap can push yesterday's slot past midnight into today.
+      for (let dayOffset = -1; dayOffset <= 7; dayOffset++) {
         // Calendar-day arithmetic on a UTC date so DST shifts never skip or repeat a day.
         const date = DateTime.toPartsUtc(
           DateTime.add(
@@ -185,6 +193,25 @@ export class ProjectTimerService extends Context.Service<
       { readonly timer: ProjectHubTimer; readonly created: boolean },
       ProjectHubValidationError | ProjectHubStorageError
     >;
+    /** Edits an enabled timer in place, keeping its id; a deadline already due stays due. */
+    readonly update: (input: {
+      readonly projectId: ProjectId;
+      readonly timerId: string;
+      readonly title?: string | undefined;
+      readonly promptHint?: string | undefined;
+      readonly schedule?: ProjectHubTimerSchedule | undefined;
+      readonly cancelOnEventKey?: string | null | undefined;
+    }) => Effect.Effect<
+      ProjectHubTimer,
+      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+    >;
+    /**
+     * Moves enabled fixed_time deadlines that disagree with their schedule (for example after the
+     * inherited timezone changed). Deadlines already due are left to fire.
+     */
+    readonly reconcileFixedTimeDeadlines: (
+      projectId?: ProjectId | undefined,
+    ) => Effect.Effect<number, ProjectHubStorageError>;
     readonly list: (
       projectId: ProjectId,
     ) => Effect.Effect<ReadonlyArray<ProjectHubTimer>, ProjectHubStorageError>;
@@ -207,6 +234,17 @@ const make = Effect.gen(function* () {
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
   const nextUuid = yield* makeUuidGenerator;
+  // Serializes the ticker with edits, so an edit never races a fire of the same row.
+  const scheduleMutex = Semaphore.makeUnsafe(1);
+
+  const fallbackTimeZoneFor = (projectId: ProjectId) =>
+    configService
+      .get(projectId)
+      .pipe(
+        Effect.map(
+          (config) => config?.attentionPolicy.quietHours?.timezone ?? resolveSystemIanaTimezone(),
+        ),
+      );
 
   const nextFireAtFor = (
     projectId: ProjectId,
@@ -215,17 +253,9 @@ const make = Effect.gen(function* () {
   ): Effect.Effect<string, ProjectHubValidationError | ProjectHubStorageError> =>
     schedule.type !== "fixed_time" || schedule.timezone !== undefined
       ? computeNextFireAt(schedule, fromMs)
-      : configService
-          .get(projectId)
-          .pipe(
-            Effect.flatMap((config) =>
-              computeNextFireAt(
-                schedule,
-                fromMs,
-                config?.attentionPolicy.quietHours?.timezone ?? resolveSystemIanaTimezone(),
-              ),
-            ),
-          );
+      : fallbackTimeZoneFor(projectId).pipe(
+          Effect.flatMap((timeZone) => computeNextFireAt(schedule, fromMs, timeZone)),
+        );
 
   // Non-`hub_` durable handoff table keeps ProjectHubDb schema migrations untouched.
   yield* db.sql`
@@ -404,6 +434,121 @@ const make = Effect.gen(function* () {
       return { timer: decodeRow(outcome.row), created: outcome.created };
     });
 
+  const update: ProjectTimerService["Service"]["update"] = Effect.fn("ProjectTimerService.update")(
+    function* (input) {
+      if (input.promptHint?.trim().startsWith(UPSTREAM_SYNC_WATCHDOG_TIMER_PREFIX)) {
+        return yield* new ProjectHubValidationError({
+          field: "promptHint",
+          reason: "Reserved upstream sync watchdog prefix cannot be set via timer update.",
+        });
+      }
+      const fallbackTimeZone = yield* fallbackTimeZoneFor(input.projectId);
+      const nowMs = yield* nowEpochMs;
+      const currentIso = isoFromEpochMs(nowMs);
+
+      const row = yield* db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const existingRows = yield* db.sql<TimerRow>`
+              SELECT * FROM hub_timers
+              WHERE project_id = ${input.projectId} AND id = ${input.timerId} AND enabled = 1
+            `;
+            const existing = existingRows[0];
+            if (existing === undefined) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectHubTimer",
+                id: input.timerId,
+              });
+            }
+            const timer = decodeRow(existing);
+            if (isUpstreamSyncWatchdogTimer(timer)) {
+              return yield* new ProjectHubValidationError({
+                field: "timerId",
+                reason:
+                  "The upstream sync watchdog timer is managed by DevOps and cannot be edited.",
+              });
+            }
+            const schedule = input.schedule ?? timer.schedule;
+            const scheduleChanged =
+              input.schedule !== undefined && !sameSchedule(input.schedule, timer.schedule);
+            const alreadyDue = timer.nextFireAt !== null && timer.nextFireAt <= currentIso;
+            const nextFireAt =
+              scheduleChanged && !alreadyDue
+                ? yield* computeNextFireAt(schedule, nowMs, fallbackTimeZone)
+                : timer.nextFireAt;
+            const updatedRows = yield* db.sql<TimerRow>`
+              UPDATE hub_timers
+              SET
+                title = ${input.title ?? timer.title},
+                prompt_hint = ${input.promptHint ?? timer.promptHint},
+                schedule_json = ${encodeJson(schedule)},
+                cancel_on_event_key = ${
+                  input.cancelOnEventKey === undefined
+                    ? timer.cancelOnEventKey
+                    : input.cancelOnEventKey
+                },
+                next_fire_at = ${nextFireAt},
+                updated_at = ${currentIso}
+              WHERE id = ${timer.id}
+              RETURNING *
+            `;
+            return updatedRows[0]!;
+          }),
+        )
+        .pipe(
+          scheduleMutex.withPermits(1),
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(new ProjectHubStorageError({ operation: "timer.update", cause })),
+          }),
+        );
+
+      yield* configService.notifyChange({ projectId: input.projectId, area: "timers" });
+      return decodeRow(row);
+    },
+  );
+
+  const reconcileFixedTimeDeadlines: ProjectTimerService["Service"]["reconcileFixedTimeDeadlines"] =
+    Effect.fn("ProjectTimerService.reconcileFixedTimeDeadlines")(
+      function* (projectId) {
+        const currentIso = yield* nowIso;
+        const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
+        const rows = yield* db.sql<TimerRow>`
+          SELECT * FROM hub_timers
+          WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at > ${currentIso}
+        `.pipe(
+          Effect.mapError(
+            (cause) => new ProjectHubStorageError({ operation: "timer.reconcile", cause }),
+          ),
+        );
+        const changedProjects = new Set<ProjectId>();
+        for (const row of rows) {
+          const timer = decodeRow(row);
+          if (timer.schedule.type !== "fixed_time") continue;
+          if (projectId !== undefined && timer.projectId !== projectId) continue;
+          const expected = yield* nextFireAtFor(timer.projectId, timer.schedule, nowMs).pipe(
+            Effect.catchTags({ ProjectHubValidationError: () => Effect.succeed(null) }),
+          );
+          if (expected === null || expected === timer.nextFireAt) continue;
+          yield* db.sql`
+            UPDATE hub_timers
+            SET next_fire_at = ${expected}, updated_at = ${currentIso}
+            WHERE id = ${timer.id} AND enabled = 1 AND next_fire_at = ${timer.nextFireAt}
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "timer.reconcile", cause }),
+            ),
+          );
+          changedProjects.add(timer.projectId);
+        }
+        for (const changed of changedProjects) {
+          yield* configService.notifyChange({ projectId: changed, area: "timers" });
+        }
+        return changedProjects.size;
+      },
+      (effect) => scheduleMutex.withPermits(1)(effect),
+    );
+
   const list: ProjectTimerService["Service"]["list"] = Effect.fn("ProjectTimerService.list")(
     function* (projectId) {
       const rows = yield* db.sql<TimerRow>`
@@ -459,12 +604,13 @@ const make = Effect.gen(function* () {
 
   const fireDueTimers: ProjectTimerService["Service"]["fireDueTimers"] = Effect.fn(
     "ProjectTimerService.fireDueTimers",
-  )(function* (overrideNowIso) {
-    const currentIso = overrideNowIso ?? (yield* nowIso);
-    const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
-    // Re-enabling a Hub fires each overdue timer once: recurring timers advance from now rather
-    // than replaying missed slots, and the inbox batches the events into one Coordinator wake.
-    const dueRows = yield* db.sql<TimerRow>`
+  )(
+    function* (overrideNowIso) {
+      const currentIso = overrideNowIso ?? (yield* nowIso);
+      const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
+      // Re-enabling a Hub fires each overdue timer once: recurring timers advance from now rather
+      // than replaying missed slots, and the inbox batches the events into one Coordinator wake.
+      const dueRows = yield* db.sql<TimerRow>`
       SELECT * FROM hub_timers
       WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ${currentIso}
         AND NOT EXISTS (
@@ -473,32 +619,34 @@ const make = Effect.gen(function* () {
         )
       ORDER BY next_fire_at ASC
     `.pipe(
-      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "timer.fireDue", cause })),
-    );
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "timer.fireDue", cause }),
+        ),
+      );
 
-    const fired: ProjectHubTimer[] = [];
-    for (const row of dueRows) {
-      const timer = decodeRow(row);
-      const nextAfterFire =
-        timer.schedule.type === "once"
-          ? null
-          : yield* nextFireAtFor(timer.projectId, timer.schedule, nowMs).pipe(
-              Effect.catchTags({ ProjectHubValidationError: () => Effect.succeed(null) }),
-            );
-      const stillEnabled = nextAfterFire !== null;
+      const fired: ProjectHubTimer[] = [];
+      for (const row of dueRows) {
+        const timer = decodeRow(row);
+        const nextAfterFire =
+          timer.schedule.type === "once"
+            ? null
+            : yield* nextFireAtFor(timer.projectId, timer.schedule, nowMs).pipe(
+                Effect.catchTags({ ProjectHubValidationError: () => Effect.succeed(null) }),
+              );
+        const stillEnabled = nextAfterFire !== null;
 
-      const queuedDreamId = timer.kind === "dream" ? yield* nextUuid() : null;
-      const dreamReason = timer.promptHint.trim() || timer.title;
-      const isWatchdog = isUpstreamSyncWatchdogTimer(timer);
-      const watchdogPeriodKey = isWatchdog
-        ? watchdogRunPeriodKey(timer.projectId, timer.nextFireAt ?? currentIso)
-        : null;
+        const queuedDreamId = timer.kind === "dream" ? yield* nextUuid() : null;
+        const dreamReason = timer.promptHint.trim() || timer.title;
+        const isWatchdog = isUpstreamSyncWatchdogTimer(timer);
+        const watchdogPeriodKey = isWatchdog
+          ? watchdogRunPeriodKey(timer.projectId, timer.nextFireAt ?? currentIso)
+          : null;
 
-      // Advance the timer and (for dream/watchdog timers) persist a durable 'queued' run atomically.
-      yield* db.sql
-        .withTransaction(
-          Effect.gen(function* () {
-            yield* db.sql`
+        // Advance the timer and (for dream/watchdog timers) persist a durable 'queued' run atomically.
+        yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              yield* db.sql`
               UPDATE hub_timers
               SET
                 enabled = ${stillEnabled ? 1 : 0},
@@ -507,8 +655,8 @@ const make = Effect.gen(function* () {
                 updated_at = ${currentIso}
               WHERE id = ${timer.id}
             `;
-            if (queuedDreamId !== null) {
-              yield* db.sql`
+              if (queuedDreamId !== null) {
+                yield* db.sql`
                 INSERT INTO hub_dream_runs (
                   id,
                   project_id,
@@ -537,9 +685,9 @@ const make = Effect.gen(function* () {
                   NULL
                 )
               `;
-            }
-            if (watchdogPeriodKey !== null) {
-              yield* db.sql`
+              }
+              if (watchdogPeriodKey !== null) {
+                yield* db.sql`
                 INSERT OR IGNORE INTO project_hub_watchdog_runs (
                   period_key,
                   project_id,
@@ -558,49 +706,60 @@ const make = Effect.gen(function* () {
                   NULL
                 )
               `;
-            }
-          }),
-        )
-        .pipe(
-          Effect.mapError(
-            (cause) => new ProjectHubStorageError({ operation: "timer.fireDue.update", cause }),
-          ),
-        );
+              }
+            }),
+          )
+          .pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "timer.fireDue.update", cause }),
+            ),
+          );
 
-      if (timer.kind === "dream") {
-        yield* configService.notifyChange({ projectId: timer.projectId, area: "dreams" });
-      } else if (!isWatchdog) {
-        yield* inboxService.enqueue({
-          projectId: timer.projectId,
-          kind: "timer_fired",
-          sourceType: "timer",
-          sourceId: timer.id,
-          dedupeKey: `timer:${timer.id}:${timer.nextFireAt ?? currentIso}`,
-          priority: timer.kind === "followup" ? 25 : 60,
-          payload: {
-            timerId: timer.id,
-            kind: timer.kind,
-            title: timer.title,
-            promptHint: timer.promptHint,
-          },
+        if (timer.kind === "dream") {
+          yield* configService.notifyChange({ projectId: timer.projectId, area: "dreams" });
+        } else if (!isWatchdog) {
+          yield* inboxService.enqueue({
+            projectId: timer.projectId,
+            kind: "timer_fired",
+            sourceType: "timer",
+            sourceId: timer.id,
+            dedupeKey: `timer:${timer.id}:${timer.nextFireAt ?? currentIso}`,
+            priority: timer.kind === "followup" ? 25 : 60,
+            payload: {
+              timerId: timer.id,
+              kind: timer.kind,
+              title: timer.title,
+              promptHint: timer.promptHint,
+            },
+          });
+        }
+
+        yield* configService.notifyChange({ projectId: timer.projectId, area: "timers" });
+        fired.push({
+          ...timer,
+          enabled: stillEnabled,
+          lastFiredAt: currentIso,
+          nextFireAt: nextAfterFire,
+          updatedAt: currentIso,
         });
       }
+      return fired;
+    },
+    (effect) => scheduleMutex.withPermits(1)(effect),
+  );
 
-      yield* configService.notifyChange({ projectId: timer.projectId, area: "timers" });
-      fired.push({
-        ...timer,
-        enabled: stillEnabled,
-        lastFiredAt: currentIso,
-        nextFireAt: nextAfterFire,
-        updatedAt: currentIso,
-      });
-    }
-    return fired;
-  });
+  // Corrects deadlines stored by older builds (every fixed_time timer was due at 00:00 UTC).
+  yield* reconcileFixedTimeDeadlines().pipe(
+    Effect.catch((cause) =>
+      Effect.logWarning("Project Hub timer deadline reconciliation failed", { cause }),
+    ),
+  );
 
   return ProjectTimerService.of({
     create,
     ensureUpstreamSyncWatchdogTimer,
+    update,
+    reconcileFixedTimeDeadlines,
     list,
     cancel,
     cancelByEventKey,

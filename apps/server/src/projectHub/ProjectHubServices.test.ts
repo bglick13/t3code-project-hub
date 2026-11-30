@@ -1242,6 +1242,122 @@ it.effect("fixed_time timers without a timezone use the Hub's Quiet Hours timezo
   }).pipe(Effect.provide(makeTestEnv("timer-timezone"))),
 );
 
+it.effect(
+  "stale fixed_time deadlines move on restart and when the inherited timezone changes",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const timers = yield* ProjectTimerService.ProjectTimerService;
+      const projectId = ProjectId.make("proj-timer-reconcile");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      const setQuietHoursTimezone = (timezone: string) =>
+        hub.updateConfig({
+          projectId,
+          attentionPolicy: { quietHours: { enabled: false, startHour: 22, endHour: 7, timezone } },
+        });
+      yield* setQuietHoursTimezone("UTC");
+      const fixedTime = (title: string, timezone?: string) =>
+        timers.create({
+          projectId,
+          kind: "dream",
+          title,
+          promptHint: "",
+          schedule: { type: "fixed_time", timeOfDay: "03:00", ...(timezone ? { timezone } : {}) },
+        });
+      const inherited = yield* fixedTime("Inherited");
+      const ownZone = yield* fixedTime("Own zone", "America/New_York");
+      const overdue = yield* fixedTime("Overdue");
+      expect(inherited.nextFireAt).toBe("1970-01-01T03:00:00.000Z");
+      expect(ownZone.nextFireAt).toBe("1970-01-01T08:00:00.000Z");
+
+      // Older builds stored every fixed_time deadline at 00:00 UTC.
+      yield* TestClock.adjust("2 hours");
+      yield* db.sql`UPDATE hub_timers SET next_fire_at = '1970-01-02T00:00:00.000Z' WHERE id = ${inherited.id}`;
+      yield* db.sql`UPDATE hub_timers SET next_fire_at = '1970-01-01T00:00:00.000Z' WHERE id = ${overdue.id}`;
+      const nextFireById = () =>
+        timers
+          .list(projectId)
+          .pipe(Effect.map((list) => Object.fromEntries(list.map((t) => [t.id, t.nextFireAt]))));
+
+      // A fresh service instance stands in for a server restart.
+      yield* Effect.provide(
+        Effect.void,
+        Layer.fresh(ProjectTimerService.layer).pipe(Layer.provide(NodeCrypto.layer)),
+      );
+      expect(yield* nextFireById()).toEqual({
+        [inherited.id]: "1970-01-01T03:00:00.000Z",
+        [ownZone.id]: "1970-01-01T08:00:00.000Z",
+        // Already due and unfired: it still fires on the next tick.
+        [overdue.id]: "1970-01-01T00:00:00.000Z",
+      });
+
+      yield* setQuietHoursTimezone("Asia/Tokyo");
+      expect(yield* nextFireById()).toEqual({
+        [inherited.id]: "1970-01-01T18:00:00.000Z",
+        [ownZone.id]: "1970-01-01T08:00:00.000Z",
+        [overdue.id]: "1970-01-01T00:00:00.000Z",
+      });
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("timer-reconcile"))),
+);
+
+it.effect("timer update edits in place and keeps a due run due", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const timers = yield* ProjectTimerService.ProjectTimerService;
+    const projectId = ProjectId.make("proj-timer-update");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const timer = yield* timers.create({
+      projectId,
+      kind: "dream",
+      title: "Nightly dream",
+      promptHint: "",
+      schedule: { type: "fixed_time", timeOfDay: "03:00", timezone: "UTC" },
+    });
+
+    const moved = yield* hub.updateTimer({
+      projectId,
+      timerId: timer.id,
+      schedule: { type: "fixed_time", timeOfDay: "06:00", timezone: "UTC" },
+    });
+    expect(moved).toMatchObject({ id: timer.id, nextFireAt: "1970-01-01T06:00:00.000Z" });
+    const renamed = yield* hub.updateTimer({
+      projectId,
+      timerId: timer.id,
+      title: "Renamed dream",
+      schedule: { timezone: "UTC", timeOfDay: "06:00", type: "fixed_time" },
+    });
+    expect(renamed).toMatchObject({ title: "Renamed dream", nextFireAt: moved.nextFireAt });
+
+    // Due at 06:00 but not yet fired at 07:00: the edit keeps the pending run.
+    yield* TestClock.adjust("7 hours");
+    const whileDue = yield* hub.updateTimer({
+      projectId,
+      timerId: timer.id,
+      schedule: { type: "fixed_time", timeOfDay: "09:00", timezone: "UTC" },
+    });
+    expect(whileDue.nextFireAt).toBe("1970-01-01T06:00:00.000Z");
+    const fired = yield* timers.fireDueTimers();
+    expect(fired.map((t) => [t.id, t.nextFireAt])).toEqual([
+      [timer.id, "1970-01-01T09:00:00.000Z"],
+    ]);
+    expect((yield* timers.list(projectId)).map((t) => t.id)).toEqual([timer.id]);
+
+    yield* timers.cancel(projectId, timer.id);
+    const afterCancel = yield* Effect.flip(
+      hub.updateTimer({ projectId, timerId: timer.id, title: "Resurrected" }),
+    );
+    expect(afterCancel._tag).toBe("ProjectHubNotFoundError");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("timer-update"))),
+);
+
 it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>
   Effect.gen(function* () {
     const db = yield* ProjectHubDb.ProjectHubDb;

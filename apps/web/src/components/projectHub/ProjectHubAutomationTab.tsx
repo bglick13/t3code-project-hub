@@ -268,6 +268,10 @@ function serializeDreamConfig(dreamConfig: ProjectHubDreamConfig): string {
   });
 }
 
+function formatIntervalMinutes(everyMs: number): string {
+  return String(Math.round(everyMs / 60_000));
+}
+
 function parseBoundedInt(raw: string, min: number, max: number): number | null {
   const trimmed = raw.trim();
   if (!/^\d+$/.test(trimmed)) return null;
@@ -363,6 +367,9 @@ export function ProjectHubAutomationTab({
   const canCreateTimer = useAtomValue(
     serverEnvironment.projectHubTimerCreate.permissionAtom(environmentId),
   );
+  const canUpdateTimer = useAtomValue(
+    serverEnvironment.projectHubTimerUpdate.permissionAtom(environmentId),
+  );
   const canCancelTimer = useAtomValue(
     serverEnvironment.projectHubTimerCancel.permissionAtom(environmentId),
   );
@@ -380,6 +387,9 @@ export function ProjectHubAutomationTab({
     reportFailure: false,
   });
   const createTimer = useAtomCommand(serverEnvironment.projectHubTimerCreate, {
+    reportFailure: false,
+  });
+  const updateTimer = useAtomCommand(serverEnvironment.projectHubTimerUpdate, {
     reportFailure: false,
   });
   const cancelTimer = useAtomCommand(serverEnvironment.projectHubTimerCancel, {
@@ -971,7 +981,7 @@ export function ProjectHubAutomationTab({
   };
 
   const handleCreateTimer = async () => {
-    if (!canCreateTimer) return;
+    if (editingTimer === null ? !canCreateTimer : !canUpdateTimer) return;
     const trimmedTitle = timerTitle.trim();
     if (!trimmedTitle) {
       toastManager.add({ type: "error", title: gt("Enter a timer title") });
@@ -993,49 +1003,58 @@ export function ProjectHubAutomationTab({
       return;
     }
 
-    // Weekdays have no form field, so an edit keeps the replaced timer's.
-    const replacedWeekdays =
-      editingTimer?.schedule.type === "fixed_time" ? editingTimer.schedule.weekdays : undefined;
+    const editedSchedule = editingTimer?.schedule;
+    // Weekdays have no form field, and the minutes field rounds, so an edit keeps what it can't show.
     const schedule =
-      builtSchedule.schedule.type === "fixed_time" && replacedWeekdays !== undefined
-        ? { ...builtSchedule.schedule, weekdays: replacedWeekdays }
-        : builtSchedule.schedule;
+      builtSchedule.schedule.type === "fixed_time" &&
+      editedSchedule?.type === "fixed_time" &&
+      editedSchedule.weekdays !== undefined
+        ? { ...builtSchedule.schedule, weekdays: editedSchedule.weekdays }
+        : builtSchedule.schedule.type === "interval" &&
+            editedSchedule?.type === "interval" &&
+            timerMinutes === formatIntervalMinutes(editedSchedule.everyMs)
+          ? editedSchedule
+          : builtSchedule.schedule;
+    const promptHint = timerPromptHint.trim();
+    const cancelOnEventKey = timerCancelKey.trim();
 
     setCreatingTimer(true);
-    const result = await createTimer({
-      environmentId,
-      input: {
-        projectId,
-        kind: timerKind,
-        title: trimmedTitle,
-        promptHint: timerPromptHint.trim(),
-        schedule,
-        ...(timerCancelKey.trim() ? { cancelOnEventKey: timerCancelKey.trim() } : {}),
-      },
-    });
-    // Create first, then cancel the replaced timer, so a failure never leaves no schedule.
-    const replaced =
-      result._tag === "Success" && editingTimer !== null
-        ? await cancelTimer({ environmentId, input: { projectId, timerId: editingTimer.id } })
-        : null;
+    const result =
+      editingTimer === null
+        ? await createTimer({
+            environmentId,
+            input: {
+              projectId,
+              kind: timerKind,
+              title: trimmedTitle,
+              promptHint,
+              schedule,
+              ...(cancelOnEventKey ? { cancelOnEventKey } : {}),
+            },
+          })
+        : await updateTimer({
+            environmentId,
+            input: {
+              projectId,
+              timerId: editingTimer.id,
+              title: trimmedTitle,
+              promptHint,
+              schedule,
+              cancelOnEventKey: cancelOnEventKey || null,
+            },
+          });
     setCreatingTimer(false);
-    if (replaced !== null && replaced._tag !== "Success") {
-      toastManager.add({
-        type: "error",
-        title: gt("New schedule saved, but the old timer is still active"),
-        description: formatEnvironmentQueryError(replaced.cause, resolveMessage),
-      });
-      closeTimerForm();
-    } else if (result._tag === "Success") {
+    if (result._tag === "Success") {
       toastManager.add({
         type: "success",
-        title: replaced !== null ? gt("Timer updated") : gt("Timer scheduled"),
+        title: editingTimer !== null ? gt("Timer updated") : gt("Timer scheduled"),
       });
       closeTimerForm();
     } else {
       toastManager.add({
         type: "error",
-        title: gt("Failed to schedule timer"),
+        title:
+          editingTimer !== null ? gt("Failed to update timer") : gt("Failed to schedule timer"),
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
@@ -1053,7 +1072,7 @@ export function ProjectHubAutomationTab({
       setTimerTimezone(timer.schedule.timezone ?? "");
     } else if (timer.schedule.type === "interval") {
       setDreamScheduleKind("interval");
-      setTimerMinutes(String(Math.round(timer.schedule.everyMs / 60_000)));
+      setTimerMinutes(formatIntervalMinutes(timer.schedule.everyMs));
     }
     setShowTimerForm(true);
   };
@@ -2175,8 +2194,7 @@ export function ProjectHubAutomationTab({
                   disabled={
                     creatingTimer ||
                     !timerTitle.trim() ||
-                    !canCreateTimer ||
-                    (editingTimer !== null && !canCancelTimer)
+                    (editingTimer === null ? !canCreateTimer : !canUpdateTimer)
                   }
                   onClick={() => void handleCreateTimer()}
                 >
@@ -2256,7 +2274,7 @@ export function ProjectHubAutomationTab({
                           size="icon-xs"
                           variant="ghost"
                           aria-label={gt("Edit timer {title}", { title: timer.title })}
-                          disabled={!canCreateTimer || !canCancelTimer}
+                          disabled={!canUpdateTimer}
                           onClick={() => handleEditTimer(timer)}
                         >
                           <PencilIcon />

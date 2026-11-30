@@ -127,6 +127,7 @@ export const CLIENT_GUARDED_RPC_SCOPES = {
   [WS_METHODS.projectHubBoardReleaseLease]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubTimerCreate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubTimerCancel]: AuthOrchestrationOperateScope,
+  [WS_METHODS.projectHubTimerUpdate]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubOutboxMarkRead]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubOutboxDismiss]: AuthOrchestrationOperateScope,
   [WS_METHODS.projectHubOutboxAnswer]: AuthOrchestrationOperateScope,

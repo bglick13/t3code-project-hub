@@ -1515,6 +1515,16 @@ export const ProjectHubTimerCreateInput = Schema.Struct({
 });
 export type ProjectHubTimerCreateInput = typeof ProjectHubTimerCreateInput.Type;
 
+export const ProjectHubTimerUpdateInput = Schema.Struct({
+  projectId: ProjectId,
+  timerId: TrimmedNonEmptyString,
+  title: Schema.optional(TrimmedNonEmptyString),
+  promptHint: Schema.optional(Schema.String),
+  schedule: Schema.optional(ProjectHubTimerSchedule),
+  cancelOnEventKey: Schema.optional(Schema.NullOr(Schema.String)),
+});
+export type ProjectHubTimerUpdateInput = typeof ProjectHubTimerUpdateInput.Type;
+
 export const ProjectHubTimerCancelInput = Schema.Struct({
   projectId: ProjectId,
   timerId: TrimmedNonEmptyString,

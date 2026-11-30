@@ -2246,6 +2246,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:timer-create",
       tag: WS_METHODS.projectHubTimerCreate,
     }),
+    projectHubTimerUpdate: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:timer-update",
+      tag: WS_METHODS.projectHubTimerUpdate,
+    }),
     projectHubTimerCancel: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:timer-cancel",
       tag: WS_METHODS.projectHubTimerCancel,

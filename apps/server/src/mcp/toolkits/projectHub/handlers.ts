@@ -1553,7 +1553,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
                 message:
-                  "Only this project's local Project Hub Coordinator thread may invoke `project_hub` control mutations (`schedule_timer`, `cancel_timer`, `notify_user`).",
+                  "Only this project's local Project Hub Coordinator thread may invoke `project_hub` control mutations (`schedule_timer`, `update_timer`, `cancel_timer`, `notify_user`).",
               });
             }
             if (input.action === "schedule_timer") {
@@ -1573,6 +1573,21 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                       ? {}
                       : { cancelOnEventKey: input.cancelOnEventKey }),
                     createdByThreadId: threadId,
+                  })
+                  .pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            if (input.action === "update_timer") {
+              const timerId = yield* required(input.timerId, "timerId");
+              return {
+                timer: yield* hub.timers
+                  .update({
+                    projectId,
+                    timerId,
+                    title: input.title,
+                    promptHint: input.promptHint,
+                    schedule: input.schedule,
+                    cancelOnEventKey: input.cancelOnEventKey,
                   })
                   .pipe(Effect.mapError(mapDomainError)),
               };

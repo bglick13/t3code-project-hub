@@ -17,6 +17,7 @@ const mockState = vi.hoisted(() => ({
   updateConfig: vi.fn(),
   resetCircuitBreaker: vi.fn(),
   createTimer: vi.fn(),
+  updateTimer: vi.fn(),
   cancelTimer: vi.fn(),
   triggerDream: vi.fn(),
   revertDreamRun: vi.fn(),
@@ -48,6 +49,7 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
         return mockState.resetCircuitBreaker;
       }
       if (command === serverEnvironment.projectHubTimerCreate) return mockState.createTimer;
+      if (command === serverEnvironment.projectHubTimerUpdate) return mockState.updateTimer;
       if (command === serverEnvironment.projectHubTimerCancel) return mockState.cancelTimer;
       if (command === serverEnvironment.projectHubDreamTrigger) return mockState.triggerDream;
       if (command === serverEnvironment.projectHubDreamRevert) return mockState.revertDreamRun;
@@ -78,6 +80,7 @@ function resetMocks() {
     },
   });
   mockState.createTimer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.updateTimer.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
   mockState.cancelTimer.mockReset().mockResolvedValue({ _tag: "Success", value: undefined });
   mockState.triggerDream.mockReset().mockResolvedValue({
     _tag: "Success",
@@ -566,6 +569,86 @@ it("handles inherited dream model labels, expired breaker cooldowns, missing bef
   expect(inboxSection.textContent).toContain("All (49)");
   expect(inboxSection.textContent).toContain("Pending (3)");
   expect(inboxSection.textContent).toContain("Completed (45)");
+});
+
+it("edits dream timers in place, keeping weekdays and an exact interval the form cannot show", async () => {
+  resetMocks();
+  await page.viewport(1280, 900);
+  const container = document.createElement("div");
+  container.className = "flex h-[840px] w-[1120px] flex-col";
+  const base = makeSnapshot();
+  const dreamTimer = (
+    id: string,
+    title: string,
+    schedule: ProjectHubSnapshot["timers"][number]["schedule"],
+  ) => ({
+    ...base.timers[0]!,
+    id,
+    kind: "dream" as const,
+    title,
+    promptHint: "",
+    cancelOnEventKey: null,
+    schedule,
+  });
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    timers: [
+      dreamTimer("dream-weekly", "Weekly dream", {
+        type: "fixed_time",
+        timeOfDay: "03:00",
+        weekdays: [1, 3],
+        timezone: "Europe/Paris",
+      }),
+      dreamTimer("dream-interval", "Agent dream", { type: "interval", everyMs: 90_000 }),
+    ],
+  };
+
+  await using screen = await render(
+    <ProjectHubAutomationTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+    { container },
+  );
+
+  await userEvent.click(screen.getByRole("button", { name: "Edit timer Agent dream" }));
+  await userEvent.click(screen.getByRole("button", { name: "Save Timer" }));
+  await vi.waitFor(() => {
+    expect(mockState.updateTimer).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: PROJECT_ID,
+        timerId: "dream-interval",
+        title: "Agent dream",
+        promptHint: "",
+        schedule: { type: "interval", everyMs: 90_000 },
+        cancelOnEventKey: null,
+      },
+    });
+  });
+
+  await userEvent.click(screen.getByRole("button", { name: "Edit timer Weekly dream" }));
+  await userEvent.clear(screen.getByLabelText("Timer time of day"));
+  await userEvent.type(screen.getByLabelText("Timer time of day"), "04:30");
+  await userEvent.click(screen.getByRole("button", { name: "Save Timer" }));
+  await vi.waitFor(() => {
+    expect(mockState.updateTimer).toHaveBeenLastCalledWith({
+      environmentId: ENV_ID,
+      input: expect.objectContaining({
+        timerId: "dream-weekly",
+        schedule: {
+          type: "fixed_time",
+          timeOfDay: "04:30",
+          timezone: "Europe/Paris",
+          weekdays: [1, 3],
+        },
+      }),
+    });
+  });
+  expect(mockState.createTimer).not.toHaveBeenCalled();
+  expect(mockState.cancelTimer).not.toHaveBeenCalled();
 });
 
 it("displays Deterministic (no LLM) when neither dream override nor coordinator model is configured", async () => {

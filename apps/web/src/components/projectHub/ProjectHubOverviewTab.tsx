@@ -169,6 +169,7 @@ export function ProjectHubOverviewTab({
   const serverAttention: ProjectHubAttentionPolicy =
     config?.attentionPolicy ?? DEFAULT_ATTENTION_POLICY;
   const serverAttentionMode: ProjectHubAttentionMode = serverAttention.mode;
+  const fixedTimeTimezone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone;
   const serverAttentionKey = serializeAttentionPolicy(serverAttention);
   const workerModelPreferences: ProjectHubWorkerModelPreferences =
     config?.workerModelPreferences ?? DEFAULT_WORKER_MODEL_PREFERENCES;
@@ -1732,6 +1733,13 @@ export function ProjectHubOverviewTab({
                     />
                   )}
                 </div>
+                {timerMode === "fixed_time" ? (
+                  <p className="text-xs text-muted-foreground">
+                    {fixedTimeTimezone === undefined
+                      ? gt("Runs daily in the server's local timezone")
+                      : gt("Runs daily in {timezone}", { timezone: fixedTimeTimezone })}
+                  </p>
+                ) : null}
                 <Input
                   size="sm"
                   value={timerTitle}
