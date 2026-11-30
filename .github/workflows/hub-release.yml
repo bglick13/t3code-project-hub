@@ -305,6 +305,8 @@ jobs:
           HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
           HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
           HUB_HOSTED_APP_URL: ${{ vars.HUB_HOSTED_APP_URL }}
+          HUB_TELEMETRY_KEY: ${{ vars.HUB_TELEMETRY_KEY }}
+          HUB_TELEMETRY_HOST: ${{ vars.HUB_TELEMETRY_HOST }}
         run: |
           set -euo pipefail
           entries=()
@@ -925,6 +927,12 @@ jobs:
           # Agent sign-in approvals open this app; T3's app cannot reach hosts on our relay.
           if [[ "$HUB_RELAY_MODE" == "hub" ]]; then
             check "t3 executable" "${T3CODE_HOSTED_APP_URL:-}" "$root/t3"
+          fi
+          # Our analytics destination, when the Plan job pinned one.
+          if [[ -n "${T3CODE_TELEMETRY_KEY:-}" ]]; then
+            for value in "$T3CODE_TELEMETRY_KEY" "$T3CODE_TELEMETRY_HOST"; do
+              check "t3 executable" "$value" "$root/t3"
+            done
           fi
           for value in "$T3CODE_RELAY_URL" "$T3CODE_CLERK_PUBLISHABLE_KEY"; do
             check "web client" "$value" "$root/client"

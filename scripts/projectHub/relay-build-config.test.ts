@@ -270,6 +270,72 @@ describe("resolveRelayBuildConfig", () => {
     ).toEqual(["iOS builds are personal-flavor only."]);
   });
 
+  it("bakes our analytics destination into personal desktop builds only", () => {
+    const TELEMETRY = {
+      HUB_TELEMETRY_KEY: "phc_ourProjectKey123",
+      HUB_TELEMETRY_HOST: "https://US.i.posthog.com/",
+    };
+    const ours = {
+      T3CODE_TELEMETRY_KEY: "phc_ourProjectKey123",
+      T3CODE_TELEMETRY_HOST: "https://us.i.posthog.com",
+    };
+    for (const config of [
+      personalDesktop({ ...HUB, ...TELEMETRY }),
+      personalDesktop({ ...T3_CLERK_VAR, ...TELEMETRY }),
+    ]) {
+      expect(config.errors).toEqual([]);
+      expect(config.env).toMatchObject(ours);
+    }
+    expect(personalIos({ ...HUB, ...TELEMETRY }).env).toEqual(HUB_ENV);
+    expect(publicDesktop({ ...T3_CLERK_VAR, ...TELEMETRY }).env).not.toHaveProperty(
+      "T3CODE_TELEMETRY_KEY",
+    );
+
+    const off = personalDesktop(HUB);
+    expect(off.errors).toEqual([]);
+    expect(off.env).toEqual(HUB_ENV);
+    expect(off.notices.join("\n")).toContain("sends no analytics");
+  });
+
+  it("refuses a partial, malformed or T3 analytics destination", () => {
+    const cases: ReadonlyArray<readonly [Record<string, string>, string]> = [
+      [{ HUB_TELEMETRY_KEY: "phc_ourKey" }, "missing HUB_TELEMETRY_HOST"],
+      [{ HUB_TELEMETRY_HOST: "https://us.i.posthog.com" }, "missing HUB_TELEMETRY_KEY"],
+      [
+        { HUB_TELEMETRY_KEY: "phx_secret", HUB_TELEMETRY_HOST: "https://us.i.posthog.com" },
+        "not a PostHog project key",
+      ],
+      [
+        {
+          HUB_TELEMETRY_KEY: "phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m",
+          HUB_TELEMETRY_HOST: "https://us.i.posthog.com",
+        },
+        "is T3's ingest key",
+      ],
+      [
+        { HUB_TELEMETRY_KEY: "phc_ourKey", HUB_TELEMETRY_HOST: "http://us.i.posthog.com" },
+        "bare https origin",
+      ],
+      [
+        { HUB_TELEMETRY_KEY: "phc_ourKey", HUB_TELEMETRY_HOST: "https://us.i.posthog.com/batch" },
+        "bare https origin",
+      ],
+      [
+        { HUB_TELEMETRY_KEY: "phc_ourKey", HUB_TELEMETRY_HOST: "https://Ingest.T3.codes." },
+        "is T3's ingest",
+      ],
+      [
+        { HUB_TELEMETRY_KEY: "phc_ourKey", HUB_TELEMETRY_HOST: "https://t3.codes" },
+        "is T3's ingest",
+      ],
+    ];
+    for (const [vars, error] of cases) {
+      const config = personalDesktop({ ...HUB, ...vars });
+      expect(config.errors.join("\n"), JSON.stringify(vars)).toContain(error);
+      expect(config.env).toEqual({});
+    }
+  });
+
   it("formats $GITHUB_ENV lines with the mode last, and refuses a multi-line value", () => {
     const config = { mode: "hub", env: { T3CODE_RELAY_URL: "https://relay.example.dev" } } as const;
     expect(formatGithubEnv(config)).toBe(
@@ -375,6 +441,23 @@ describe("relay-build-config CLI", () => {
     expect(JSON.parse(config)).toEqual({ "personal-ios": { mode: "none", env: {} } });
     expect(apply(config, "personal-ios").githubEnv).toBe("EXISTING=1\nHUB_RELAY_MODE=none\n");
     expect(apply(config, "personal-desktop").status).toBe(1);
+  });
+
+  it("pins and applies our analytics destination for the personal desktop build", () => {
+    const resolved = resolve(
+      { ...HUB, HUB_TELEMETRY_KEY: "phc_ourKey", HUB_TELEMETRY_HOST: "https://us.i.posthog.com" },
+      "personal-desktop",
+    );
+    expect(resolved.status).toBe(0);
+    expect(
+      NodeUtil.parseEnv(apply(pinnedConfig(resolved.output), "personal-desktop").githubEnv),
+    ).toEqual({
+      EXISTING: "1",
+      ...HUB_ENV,
+      T3CODE_TELEMETRY_KEY: "phc_ourKey",
+      T3CODE_TELEMETRY_HOST: "https://us.i.posthog.com",
+      HUB_RELAY_MODE: "hub",
+    });
   });
 
   it("fails and writes nothing when any entry is invalid", () => {

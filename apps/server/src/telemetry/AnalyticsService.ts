@@ -67,10 +67,18 @@ function retryDelayMs(failures: number, random: number): number {
   return Math.round(ceiling / 2 + (ceiling / 2) * random);
 }
 
-// This fork ships no ingest destination: nothing is sent unless both are set.
+// Source builds ship no ingest destination; hub-release bakes ours in (relay-build-config.ts).
+// Nothing is sent unless both resolve, and the environment overrides either one.
+declare const __T3CODE_BUILD_TELEMETRY_KEY__: string | undefined;
+declare const __T3CODE_BUILD_TELEMETRY_HOST__: string | undefined;
+const buildTelemetryKey =
+  typeof __T3CODE_BUILD_TELEMETRY_KEY__ === "undefined" ? "" : __T3CODE_BUILD_TELEMETRY_KEY__;
+const buildTelemetryHost =
+  typeof __T3CODE_BUILD_TELEMETRY_HOST__ === "undefined" ? "" : __T3CODE_BUILD_TELEMETRY_HOST__;
+
 const TelemetryDestinationConfig = Config.all({
-  ingestKey: Config.String("T3CODE_TELEMETRY_KEY").pipe(Config.withDefault("")),
-  ingestHost: Config.String("T3CODE_TELEMETRY_HOST").pipe(Config.withDefault("")),
+  ingestKey: Config.String("T3CODE_TELEMETRY_KEY").pipe(Config.withDefault(buildTelemetryKey)),
+  ingestHost: Config.String("T3CODE_TELEMETRY_HOST").pipe(Config.withDefault(buildTelemetryHost)),
 });
 
 const hasDestination = (destination: { readonly ingestKey: string; readonly ingestHost: string }) =>
