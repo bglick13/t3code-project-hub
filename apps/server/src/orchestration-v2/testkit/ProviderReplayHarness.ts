@@ -515,6 +515,7 @@ export function layerWithRegistry<Error>(
   const layerCheckpointRollbackServiceProvided = CheckpointRollbackService.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
+        StateOwnership.layerOwned,
         layerCheckpointServiceProvided,
         layerEventSinkProvided,
         IdAllocator.layer,

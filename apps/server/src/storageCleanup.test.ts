@@ -18,9 +18,11 @@ import { SCAN_CACHE_FILE_NAME } from "./usage/usageScanCache.ts";
 import { TestClock } from "effect/testing";
 import * as SqlClient from "effect/sql/SqlClient";
 import * as Sqlite from "./persistence/Sqlite.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import { checkpointRefForScopeOrdinal } from "./orchestration-v2/CheckpointService.ts";
 import {
   DEFAULT_SERVER_SETTINGS,
+  EnvironmentId,
   type WorktreeKeepWhen,
   type StorageCleanupSettings,
   type TerminalSummary,
@@ -338,6 +340,7 @@ const cleanupFixture = (
     worktreeOnDelete: true,
   },
   sqlOverride?: SqlClient.SqlClient,
+  copiedFrom: EnvironmentId | null = null,
 ) =>
   Effect.gen(function* () {
     const fs = yield* FileSystem.FileSystem;
@@ -544,6 +547,7 @@ const cleanupFixture = (
         remove: (input: Parameters<TaskFolders.TaskFolders["Service"]["remove"]>[0]) =>
           taskFolders.remove(input),
       } as unknown as TaskFolders.TaskFolders["Service"]),
+      Effect.provide(StateOwnership.layerCopiedFrom(copiedFrom)),
     );
     return {
       service: Context.get(context, StorageCleanup.StorageCleanup),
@@ -3062,6 +3066,33 @@ describe("storage cleanup reports and local file policies", () => {
           ],
         });
         expect(yield* fixture.fs.exists(fixture.worktree)).toBe(false);
+      }),
+    ),
+  );
+  it.effect("leaves checkouts alone and refuses Run Now on copied state", () =>
+    runCleanupTest(
+      Effect.gen(function* () {
+        yield* TestClock.setTime(NOW_MS);
+        const fixture = yield* cleanupFixture(
+          undefined,
+          undefined,
+          EnvironmentId.make("env-original"),
+        );
+        fixture.setThreads([
+          shell({ branch: "feature", worktreePath: fixture.worktree, archivedAt: at(-DAY_MS) }),
+        ]);
+        yield* fixture.activate(Stream.empty);
+        const [report] = yield* fixture.service.reports.pipe(
+          Stream.filter((report) => report !== null),
+          Stream.take(1),
+          Stream.runCollect,
+        );
+        yield* fixture.service.drain;
+        expect(report).toMatchObject({ trigger: "automatic", entries: [] });
+        expect(yield* fixture.fs.exists(fixture.worktree)).toBe(true);
+        const error = yield* Effect.flip(fixture.service.runNow);
+        expect(error).toMatchObject({ _tag: "CopiedStateError", refused: "storage-cleanup" });
+        expect(error.message).toContain("does not clean up worktrees or checkpoints");
       }),
     ),
   );

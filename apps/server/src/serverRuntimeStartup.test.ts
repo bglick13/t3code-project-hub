@@ -155,12 +155,7 @@ it.effect.each([
           },
         }),
       }),
-      Layer.succeed(
-        StateOwnership.StateOwnership,
-        StateOwnership.StateOwnership.of({
-          copiedFrom: copied ? EnvironmentId.make("original-environment") : null,
-        }),
-      ),
+      StateOwnership.layerCopiedFrom(copied ? EnvironmentId.make("original-environment") : null),
       Layer.mock(ServerEnvironment.ServerEnvironment)({
         getDescriptor: Effect.succeed({
           environmentId: EnvironmentId.make("bootstrap-environment"),

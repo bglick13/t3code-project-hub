@@ -463,6 +463,25 @@ export class ServerPrepareTriageError extends Schema.TaggedError<ServerPrepareTr
   }
 }
 
+export const ADOPT_COPIED_STATE_ENV = "T3CODE_ADOPT_COPIED_STATE";
+
+const copiedStateRefusals = {
+  resume: "does not continue the original server's provider conversations. Start a new thread here",
+  rollback: "does not rewind conversations it inherited from the original server",
+  "storage-cleanup":
+    "does not clean up worktrees or checkpoints, which the original server may still use",
+} as const;
+
+/** Raised for work a server on copied state refuses because it would change the original's. */
+export class CopiedStateError extends Schema.TaggedError<CopiedStateError>()("CopiedStateError", {
+  copiedFrom: Schema.String,
+  refused: Schema.Literals(["resume", "rollback", "storage-cleanup"]),
+}) {
+  override get message(): string {
+    return `This server is running on state copied from environment ${this.copiedFrom}, so it ${copiedStateRefusals[this.refused]}. Restart with ${ADOPT_COPIED_STATE_ENV}=1 only if this is the real server.`;
+  }
+}
+
 export const ServerTraceDiagnosticsErrorKind = Schema.Literals([
   "trace-file-not-found",
   "trace-file-read-failed",

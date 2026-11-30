@@ -17,6 +17,7 @@ import {
   ProviderSessionId,
   ProviderThreadId,
   ThreadId,
+  EnvironmentId,
 } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as DateTime from "effect/DateTime";
@@ -31,6 +32,7 @@ import * as Layer from "effect/Layer";
 
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as GitWorkflow from "../git/GitWorkflowService.ts";
 import { withTurnStartReservation, withWorkspaceLease } from "../workspace/workspaceLease.ts";
@@ -54,6 +56,7 @@ const unrelatedProject = Option.some({
 const layerCheckpointRollbackService = CheckpointRollbackService.layer.pipe(
   Layer.provide(
     Layer.mergeAll(
+      StateOwnership.layerOwned,
       NodeServices.layer,
       layerNoTaskFolders,
       Layer.mock(ServerConfig.ServerConfig)({ worktreesDir: "/synthetic-worktrees" } as never),
@@ -63,6 +66,65 @@ const layerCheckpointRollbackService = CheckpointRollbackService.layer.pipe(
     ),
   ),
 );
+
+it.effect.each([
+  { name: "refuses an inherited conversation", startedHere: false },
+  { name: "allows a conversation it started", startedHere: true },
+])("on copied state, $name before reading it or opening a session", ({ startedHere }) => {
+  const threadId = ThreadId.make("thread:rollback-copied");
+  const providerThreadId = ProviderThreadId.make("provider-thread:rollback-copied");
+  const getThread = vi.fn(() => Effect.succeed({ worktreePath: null } as never));
+  const getCheckpointRollbackContext = vi.fn(() => Effect.die("stop after the ownership check"));
+  const open = vi.fn(() => Effect.die("provider session open must not run"));
+  const restore = vi.fn(() => Effect.die("checkpoint restore must not run"));
+  const testLayer = CheckpointRollbackService.layer.pipe(
+    Layer.provide(
+      Layer.mergeAll(
+        NodeServices.layer,
+        layerNoTaskFolders,
+        Layer.mock(ServerConfig.ServerConfig)({ worktreesDir: "/synthetic-worktrees" } as never),
+        ServerSettings.layerTest(),
+        Layer.mock(GitWorkflow.GitWorkflowService)({}),
+        Layer.mock(ProjectStore.ProjectStoreV2)({}),
+        ThreadCommandExecutor.layer,
+        Layer.mock(CheckpointService.CheckpointServiceV2)({ restore }),
+        Layer.mock(EventSink.EventSinkV2)({}),
+        IdAllocator.layer,
+        Layer.mock(ProjectionStore.ProjectionStoreV2)({ getThread, getCheckpointRollbackContext }),
+        Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({ open }),
+        Layer.mock(RuntimePolicy.RuntimePolicyV2)({}),
+      ),
+    ),
+    Layer.provideMerge(StateOwnership.layerCopiedFrom(EnvironmentId.make("env-original"))),
+  );
+  return Effect.gen(function* () {
+    if (startedHere) {
+      const ownership = yield* StateOwnership.StateOwnership;
+      ownership.claimConversation({ id: providerThreadId, nativeThreadRef: null });
+    }
+    const service = yield* CheckpointRollbackService.CheckpointRollbackServiceV2;
+    const exit = yield* Effect.exit(
+      service.execute({
+        threadId,
+        providerThreadId,
+        checkpointId: CheckpointId.make("checkpoint:rollback-copied"),
+        scopeId: CheckpointScopeId.make("checkpoint-scope:rollback-copied"),
+      }),
+    );
+    assert.equal(getThread.mock.calls.length, startedHere ? 1 : 0);
+    assert.equal(getCheckpointRollbackContext.mock.calls.length, startedHere ? 1 : 0);
+    assert.equal(open.mock.calls.length, 0);
+    assert.equal(restore.mock.calls.length, 0);
+    if (startedHere) return;
+    assert.isTrue(exit._tag === "Failure");
+    const error = yield* Effect.flip(Effect.suspend(() => exit));
+    assert.equal(error.reason, "copied-state");
+    assert.include(
+      CheckpointRollbackService.rollbackFailureClientMessage(error),
+      "does not rewind conversations it inherited",
+    );
+  }).pipe(Effect.provide(testLayer));
+});
 
 it.effect.each(["initial", "waiting"])(
   "rejects a non-ready checkpoint from %s before opening a session or restoring files",
@@ -235,6 +297,7 @@ it.effect.each([
     const testLayer = CheckpointRollbackService.layer.pipe(
       Layer.provide(
         Layer.mergeAll(
+          StateOwnership.layerOwned,
           ThreadCommandExecutor.layer,
           NodeServices.layer,
           layerNoTaskFolders,
@@ -459,6 +522,7 @@ it.effect.each([
       const testLayer = CheckpointRollbackService.layer.pipe(
         Layer.provide(
           Layer.mergeAll(
+            StateOwnership.layerOwned,
             ThreadCommandExecutor.layer,
             NodeServices.layer,
             Layer.mock(ServerConfig.ServerConfig)({ worktreesDir } as never),

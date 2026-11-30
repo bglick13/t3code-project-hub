@@ -431,7 +431,8 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
-    const { copiedFrom } = yield* StateOwnership.StateOwnership;
+    const stateOwnership = yield* StateOwnership.StateOwnership;
+    const { copiedFrom } = stateOwnership;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1072,18 +1073,18 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      // On a copy, a session this process did not open is the original server's: resuming its
-      // native conversation would continue the original's transcript.
-      const inheritedSession =
-        copiedFrom !== null && !(yield* providerSessions.isLive(providerSessionId));
-      if (inheritedSession && providerThread.nativeThreadRef !== null) {
+      // On a copy, a native conversation this process did not start is the original server's:
+      // resuming it would continue the original's transcript, even through a live shared session.
+      if (copiedFrom !== null && !stateOwnership.claimConversation(providerThread)) {
         yield* settleStartFailure({
           signal: "copied-state-resume-refused",
           title: "Copied state: conversation not resumed",
-          error: new StateOwnership.CopiedStateError({ copiedFrom }),
+          error: new StateOwnership.CopiedStateError({ copiedFrom, refused: "resume" }),
         });
         return;
       }
+      const inheritedSession =
+        copiedFrom !== null && !(yield* providerSessions.isLive(providerSessionId));
       const existingSessionProjection = inheritedSession
         ? undefined
         : projection.providerSessions.find((candidate) => candidate.id === providerSessionId);

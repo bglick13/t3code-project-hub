@@ -2,6 +2,7 @@
 import * as NodeFSP from "node:fs/promises";
 import {
   CheckpointScopeId,
+  CopiedStateError,
   GitCommandError,
   OrchestrationV2AppThreadJson,
   OrchestrationV2ProviderSessionJson,
@@ -43,6 +44,7 @@ import * as SubscriptionRef from "effect/SubscriptionRef";
 import { parse as parseYaml } from "yaml";
 
 import * as ServerConfig from "./config.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import * as GitManager from "./git/GitManager.ts";
 import * as GitWorkflowService from "./git/GitWorkflowService.ts";
 import * as ProjectStore from "./orchestration-v2/ProjectStore.ts";
@@ -320,7 +322,7 @@ export function storageCleanupPullRequestMerged(
 export class StorageCleanup extends Context.Service<
   StorageCleanup,
   {
-    readonly runNow: Effect.Effect<StorageCleanupReport, ServerSettingsError>;
+    readonly runNow: Effect.Effect<StorageCleanupReport, ServerSettingsError | CopiedStateError>;
     readonly latestReport: Effect.Effect<StorageCleanupReport | null>;
     readonly reports: Stream.Stream<StorageCleanupReport | null>;
     readonly drain: Effect.Effect<void>;
@@ -344,6 +346,8 @@ const make = Effect.gen(function* () {
   const fs = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
   const taskFolders = yield* TaskFolders.TaskFolders;
+  // A copy shares the original server's checkouts and repositories, whose threads it cannot see.
+  const { copiedFrom } = yield* StateOwnership.StateOwnership;
   const orphanSizes = new Map<string, number | null>();
 
   const isWindows = yield* HostProcess.isWindows;
@@ -2159,14 +2163,12 @@ const make = Effect.gen(function* () {
   let keptDeletedWorktrees: ReadonlyArray<string> = [];
   let deletions = 0;
   let sweptDeletions = 0;
-  const sweep = Effect.fn("StorageCleanup.sweep")(function* (
+  const cleanGitStorage = Effect.fn("StorageCleanup.cleanGitStorage")(function* (
+    serverSettings: ServerSettings,
+    now: number,
+    entries: StorageCleanupReportEntry[],
     trigger: StorageCleanupReport["trigger"],
   ) {
-    const deletionsAtStart = deletions;
-    const now = yield* Clock.currentTimeMillis;
-    const serverSettings = yield* settingsService.getSettings;
-    const settings = serverSettings.storageCleanup;
-    const entries: StorageCleanupReportEntry[] = [];
     yield* cleanCheckpointRefs().pipe(
       Effect.catch((cause) => Effect.logWarning("checkpoint ref cleanup failed", { cause })),
     );
@@ -2190,7 +2192,7 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
-    const deletedWorktrees = yield* cleanWorktrees(serverSettings, now, entries, trigger).pipe(
+    return yield* cleanWorktrees(serverSettings, now, entries, trigger).pipe(
       Effect.catch((error) =>
         Effect.gen(function* () {
           entries.push({
@@ -2209,6 +2211,19 @@ const make = Effect.gen(function* () {
         }),
       ),
     );
+  });
+  const sweep = Effect.fn("StorageCleanup.sweep")(function* (
+    trigger: StorageCleanupReport["trigger"],
+  ) {
+    const deletionsAtStart = deletions;
+    const now = yield* Clock.currentTimeMillis;
+    const serverSettings = yield* settingsService.getSettings;
+    const settings = serverSettings.storageCleanup;
+    const entries: StorageCleanupReportEntry[] = [];
+    const deletedWorktrees =
+      copiedFrom === null
+        ? yield* cleanGitStorage(serverSettings, now, entries, trigger)
+        : { waiting: true, kept: [] };
     deletedWorktreeWaits = deletedWorktrees.waiting;
     keptDeletedWorktrees = deletedWorktrees.kept;
     sweptDeletions = deletionsAtStart;
@@ -2308,6 +2323,8 @@ const make = Effect.gen(function* () {
     Effect.flatMap((queued) => (queued ? Effect.void : worker.enqueue(undefined))),
   );
   const runNow = Effect.gen(function* () {
+    if (copiedFrom !== null)
+      return yield* new CopiedStateError({ copiedFrom, refused: "storage-cleanup" });
     const completion = yield* Deferred.make<StorageCleanupReport, ServerSettingsError>();
     yield* worker.enqueue(completion);
     return yield* Deferred.await(completion);

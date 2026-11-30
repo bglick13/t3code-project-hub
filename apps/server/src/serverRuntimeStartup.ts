@@ -466,9 +466,6 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
-  // A copy runs only the effects it creates: what it inherited stays pending for the owner.
-  const copyStartedAt = copiedFrom === null ? null : DateTime.formatIso(yield* DateTime.now);
-
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
@@ -575,10 +572,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorkerWithRelay({
+          // A copy runs only the effects it creates: what it inherited stays pending for the owner.
           runWorker:
-            copyStartedAt === null
+            copiedFrom === null
               ? EffectWorker.runDaemon
-              : EffectWorker.runDaemonWithOptions({ createdAfter: copyStartedAt }),
+              : EffectWorker.runDaemonWithOptions({ ownBootOnly: true }),
           startRelay: agentAwarenessRelay.start(),
           workerFiberRef: effectWorkerFiber,
         }),

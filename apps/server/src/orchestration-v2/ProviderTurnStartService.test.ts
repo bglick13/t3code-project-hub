@@ -497,6 +497,8 @@ function makeLocalCommandHarness(input: {
   readonly nativeThreadId?: string;
   /** The server runs on state copied from this environment. */
   readonly copiedFrom?: EnvironmentId;
+  /** The provider session is already open in this process, as a shared Codex session can be. */
+  readonly sessionLive?: boolean;
   readonly previousMessages?: ReadonlyArray<string>;
   readonly createdBy?: "agent" | "system";
   readonly scheduledTaskId?: ScheduledTaskId;
@@ -1370,10 +1372,7 @@ function makeLocalCommandHarness(input: {
   const layer = ProviderTurnStart.layer.pipe(
     Layer.provide(
       Layer.mergeAll(
-        Layer.succeed(
-          StateOwnership.StateOwnership,
-          StateOwnership.StateOwnership.of({ copiedFrom: input.copiedFrom ?? null }),
-        ),
+        StateOwnership.layerCopiedFrom(input.copiedFrom ?? null),
         Layer.mock(ContextHandoffService.ContextHandoffServiceV2)({
           prepareProviderHandoff,
         }),
@@ -1443,7 +1442,7 @@ function makeLocalCommandHarness(input: {
         }),
         Layer.mock(ProviderSessionManager.ProviderSessionManagerV2)({
           open,
-          isLive: () => Effect.succeed(false),
+          isLive: () => Effect.succeed(input.sessionLive === true),
           get: () =>
             Effect.succeed(
               input.previousTurn?.liveSession === false
@@ -3643,33 +3642,64 @@ effectIt.effect.each([
   }),
 );
 
+const originalEnvironment = EnvironmentId.make("env-original");
 effectIt.effect.each([
-  { name: "owns its state", copiedFrom: undefined, opens: true },
-  { name: "runs on copied state", copiedFrom: EnvironmentId.make("env-original"), opens: false },
-])("resumes a native conversation it did not open only when it $name", ({ copiedFrom, opens }) =>
+  { name: "owns its state", copiedFrom: undefined, sessionLive: false, opens: true },
+  {
+    name: "runs on copied state",
+    copiedFrom: originalEnvironment,
+    sessionLive: false,
+    opens: false,
+  },
+  {
+    name: "runs on copied state with the shared session already live",
+    copiedFrom: originalEnvironment,
+    sessionLive: true,
+    opens: false,
+  },
+])(
+  "resumes a native conversation it did not open only when it $name",
+  ({ copiedFrom, sessionLive, opens }) =>
+    Effect.gen(function* () {
+      const harness = makeLocalCommandHarness({
+        text: "Continue",
+        nativeThreadId: "original-conversation",
+        sessionLive,
+        ...(copiedFrom === undefined ? {} : { copiedFrom }),
+      });
+
+      // This harness's open always fails; only whether start reaches it matters here.
+      yield* Effect.exit(harness.start);
+
+      if (opens) {
+        expect(harness.open).toHaveBeenCalledWith(
+          expect.objectContaining({ initialNativeThreadId: "original-conversation" }),
+        );
+        return;
+      }
+      expect(harness.open).not.toHaveBeenCalled();
+      expect(harness.startRootRun).not.toHaveBeenCalled();
+      const projection = harness.projection();
+      expect(projection.runs.at(-1)?.status).toBe("failed");
+      expect(projection.turnItems).toMatchObject([
+        { type: "error", title: "Copied state: conversation not resumed" },
+      ]);
+    }),
+);
+
+effectIt.effect("starts a fresh native conversation on copied state", () =>
   Effect.gen(function* () {
     const harness = makeLocalCommandHarness({
-      text: "Continue",
-      nativeThreadId: "original-conversation",
-      ...(copiedFrom === undefined ? {} : { copiedFrom }),
+      text: "Start",
+      copiedFrom: originalEnvironment,
+      sessionLive: true,
     });
 
-    // This harness's open always fails; only whether start reaches it matters here.
     yield* Effect.exit(harness.start);
 
-    if (opens) {
-      expect(harness.open).toHaveBeenCalledWith(
-        expect.objectContaining({ initialNativeThreadId: "original-conversation" }),
-      );
-      return;
-    }
-    expect(harness.open).not.toHaveBeenCalled();
-    expect(harness.startRootRun).not.toHaveBeenCalled();
-    const projection = harness.projection();
-    expect(projection.runs.at(-1)?.status).toBe("failed");
-    expect(projection.turnItems).toMatchObject([
-      { type: "error", title: "Copied state: conversation not resumed" },
-    ]);
+    expect(harness.open).toHaveBeenCalledWith(
+      expect.not.objectContaining({ initialNativeThreadId: expect.anything() }),
+    );
   }),
 );
 

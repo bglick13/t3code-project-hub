@@ -818,12 +818,12 @@ export interface OrchestrationEffectWorkerV2Shape {
   readonly awaitWork: Effect.Effect<void>;
   readonly runOnce: (input?: {
     readonly maxRunningTitleGenerations?: number;
-    readonly createdAfter?: string;
+    readonly ownBootOnly?: boolean;
   }) => Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly runRecoveryOnce: Effect.Effect<boolean, OrchestrationEffectWorkerError>;
   readonly nextClaimableAt: (input?: {
     readonly maxRunningTitleGenerations?: number;
-    readonly createdAfter?: string;
+    readonly ownBootOnly?: boolean;
   }) => Effect.Effect<Option.Option<DateTime.Utc>, OrchestrationEffectWorkerError>;
   readonly drain: (maxEffects?: number) => Effect.Effect<number, OrchestrationEffectWorkerError>;
 }
@@ -1090,8 +1090,8 @@ export const layer = layerWithOptions();
 export interface OrchestrationEffectDaemonOptions {
   readonly concurrency?: number;
   readonly livenessPollIntervalMs?: number;
-  /** Leaves effects created before this ISO time pending, for state copied from another server. */
-  readonly createdAfter?: string;
+  /** Runs only effects this process enqueued, for state copied from another server. */
+  readonly ownBootOnly?: boolean;
 }
 
 const DEFAULT_EFFECT_WORKER_CONCURRENCY = 4;
@@ -1117,7 +1117,7 @@ export const runDaemonWithOptions = (options: OrchestrationEffectDaemonOptions =
       // Title generation can run for minutes; leave at least one worker free for turn work.
       const claimLimits = {
         ...(concurrency > 1 ? { maxRunningTitleGenerations: concurrency - 1 } : {}),
-        ...(options.createdAfter === undefined ? {} : { createdAfter: options.createdAfter }),
+        ...(options.ownBootOnly === true ? { ownBootOnly: true } : {}),
       };
       // Notifications wake promptly; availableAt persists retry timing, and liveness polling recovers missed wakeups.
       const runWorker = Effect.gen(function* () {

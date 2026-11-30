@@ -17,10 +17,7 @@ it.effect.each([
     yield* Effect.scoped(ProjectHubLayer.startRuntime).pipe(
       Effect.provide(
         Layer.mergeAll(
-          Layer.succeed(
-            StateOwnership.StateOwnership,
-            StateOwnership.StateOwnership.of({ copiedFrom }),
-          ),
+          StateOwnership.layerCopiedFrom(copiedFrom),
           Layer.mock(ProjectHubRuntime.ProjectHubRuntime)({
             start: () => Effect.sync(() => started.push("runtime")),
           }),
