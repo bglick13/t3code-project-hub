@@ -998,6 +998,8 @@ export const layerClientApi = HttpApiBuilder.group(
             .release({
               userId,
               environmentId: params.environmentId,
+              // A removed user can't provision again, so record the release and make repeats free.
+              ...(isAllowedRelayUser(config, userId) ? {} : { markReleased: true }),
             })
             .pipe(Effect.catch(() => relayInternalErrorResponse("upstream_unavailable")));
           return { ok: released };
@@ -1829,12 +1831,17 @@ const requireDpopProof = Effect.fn("relay.api.require_dpop_proof")(function* (op
   });
 });
 
+const isAllowedRelayUser = (
+  config: RelayConfiguration.RelayConfiguration["Service"],
+  userId: string,
+) => config.allowedUserIds === undefined || config.allowedUserIds.has(userId);
+
 /** Runs before any tunnel, push, or database work, keyed on the Clerk user who owns it. */
 export const requireAllowedRelayUser = Effect.fnUntraced(function* (
   config: RelayConfiguration.RelayConfiguration["Service"],
   userId: string,
 ) {
-  if (config.allowedUserIds === undefined || config.allowedUserIds.has(userId)) return;
+  if (isAllowedRelayUser(config, userId)) return;
   const traceId = yield* currentTraceId;
   yield* Effect.annotateCurrentSpan({
     "relay.trace_id": traceId,

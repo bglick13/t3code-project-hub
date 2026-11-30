@@ -1067,6 +1067,30 @@ describe("ManagedEndpointProvider", () => {
     }).pipe(Effect.provide(layer));
   });
 
+  it.effect("answers a repeat release of a marked tunnel without calling Cloudflare", () => {
+    const tunnelCalls: TunnelCall[] = [];
+    const allocations = makeAllocations();
+    const layer = layerProvider(
+      makePersistentTunnelClient(tunnelCalls),
+      makeDnsClient(),
+      allocations,
+    );
+
+    return Effect.gen(function* () {
+      const provider = yield* ManagedEndpointProvider.ManagedEndpointProvider;
+      const key = { userId: "user_ABC", environmentId: "env_ABC" } as const;
+      yield* provider.provision({
+        ...key,
+        origin: { localHttpHost: "127.0.0.1", localHttpPort: 3773 },
+      });
+      expect(yield* provider.release({ ...key, markReleased: true })).toBe(true);
+      const callsAfterRelease = tunnelCalls.length;
+      expect(yield* provider.release({ ...key, markReleased: true })).toBe(true);
+      expect(yield* provider.release(key)).toBe(true);
+      expect(tunnelCalls.slice(callsAfterRelease)).toEqual([]);
+    }).pipe(Effect.provide(layer));
+  });
+
   it.effect("keeps the tunnel alive when a concurrent provision outdates the release claim", () => {
     const tunnelCalls: TunnelCall[] = [];
     const allocations = makeAllocations();

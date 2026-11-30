@@ -40,9 +40,16 @@ export const legacyTunnelGraceMinutesConfig = Config.option(
   ),
 );
 
-/** Clerk user ids split on commas and whitespace; a blank value is unset. */
+const CLERK_USER_ID = /^user_[A-Za-z0-9]+$/u;
+
+/**
+ * Clerk user ids split on commas and whitespace. Only an empty or ASCII-blank value is unset;
+ * anything else keeps just the well-formed ids, so a value like a lone NBSP admits no one.
+ */
 export const parseAllowedUserIds = (value: string): ReadonlySet<string> | undefined =>
-  value.trim() === "" ? undefined : new Set(value.split(/[\s,]+/u).filter((id) => id !== ""));
+  /^[ \t\r\n]*$/u.test(value)
+    ? undefined
+    : new Set(value.split(/[\s,]+/u).filter((id) => CLERK_USER_ID.test(id)));
 
 export const allowedUserIdsConfig = Config.String("RELAY_ALLOWED_USER_IDS").pipe(
   Config.withDefault(""),

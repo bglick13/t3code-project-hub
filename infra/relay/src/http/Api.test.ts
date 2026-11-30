@@ -756,16 +756,27 @@ describe("relay user allowlist routes", () => {
     }).pipe(Effect.scoped);
   });
 
-  const clientCalls = { link: 0, deprovisionChecks: 0, released: 0 };
+  const clientCalls = {
+    link: 0,
+    deprovisionChecks: 0,
+    released: 0,
+    releaseMarked: [] as Array<boolean | undefined>,
+  };
   const clientHandlers = () => {
     clientCalls.link = 0;
     clientCalls.deprovisionChecks = 0;
     clientCalls.released = 0;
+    clientCalls.releaseMarked = [];
     const settings = allowlistSettings("user_allowed");
     const provider = Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {
       prepareDeprovision: () => Effect.sync(() => ((clientCalls.deprovisionChecks += 1), null)),
       deprovision: () => Effect.succeed(true),
-      release: () => Effect.sync(() => ((clientCalls.released += 1), true)),
+      release: (input) =>
+        Effect.sync(() => {
+          clientCalls.released += 1;
+          clientCalls.releaseMarked.push(input.markReleased);
+          return true;
+        }),
     });
     const requestServices = Layer.mergeAll(
       Layer.mock(EnvironmentLinks.EnvironmentLinks, { getForUser: () => Effect.succeed(null) }),
@@ -854,6 +865,15 @@ describe("relay user allowlist routes", () => {
       });
       expect(released).toEqual({ status: 200, body: { ok: true } });
       expect(clientCalls.released).toBe(1);
+      // Marking the release lets a repeat skip Cloudflare.
+      expect(clientCalls.releaseMarked).toEqual([true]);
+      clerkUser("user_allowed");
+      yield* send(app, "/v1/client/environment-links/environment-1/tunnel", {
+        method: "DELETE",
+        headers: bearer,
+      });
+      expect(clientCalls.releaseMarked).toEqual([true, undefined]);
+      clerkUser("user_removed");
       const listed = yield* send(app, "/v1/environments", { method: "GET", headers: bearer });
       expect(listed.status).toBe(403);
     }).pipe(Effect.scoped, resetClerk),

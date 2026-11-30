@@ -28,4 +28,13 @@ describe("RELAY_ALLOWED_USER_IDS", () => {
     expect(parseAllowedUserIds(",")).toEqual(new Set());
     expect(parseAllowedUserIds(" , ,\t")).toEqual(new Set());
   });
+
+  it("treats Unicode-only whitespace and malformed ids as deny-all, not unset", () => {
+    expect(parseAllowedUserIds("\u00a0")).toEqual(new Set());
+    expect(parseAllowedUserIds("\u2003\u3000\ufeff")).toEqual(new Set());
+    expect(parseAllowedUserIds("not-a-user-id")).toEqual(new Set());
+    expect(parseAllowedUserIds("\u00a0user_a,user_b\u00a0 junk")).toEqual(
+      new Set(["user_a", "user_b"]),
+    );
+  });
 });

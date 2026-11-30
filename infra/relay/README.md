@@ -167,12 +167,14 @@ The `production` GitHub environment must define these Actions secrets:
 The Project Hub fork deploys with
 [`hub-relay-deploy.yml`](../../.github/workflows/hub-relay-deploy.yml) from the `relay-prod`
 environment, which must also define the `RELAY_ALLOWED_USER_IDS` variable: Clerk user ids
-(`user_…`) separated by commas or whitespace. The preflight fails without it. The relay answers
+(`user_…`) separated by commas or whitespace. The preflight fails unless it names at least one,
+and the Worker admits no one when a non-blank value names none. The relay answers
 403 to every other Clerk user, including relay access tokens issued before a user was removed, and
 stops recovering tunnels for and delivering agent activity to environments a removed user linked.
 A removed user can still unlink those environments and release their tunnels. The Worker itself
 admits every Clerk user when the variable is unset. That workflow does not pass
 `CLERK_WEBHOOK_SIGNING_SECRET`, so deleting a user in Clerk does not remove their links there.
+Push and Live Activity jobs already queued when a user is removed can still be delivered.
 
 The account-scoped repository credentials are consumed by Alchemy while provisioning relay stages; they
 are not bound into the relay Worker. The production deployment uses an Axiom personal access token,

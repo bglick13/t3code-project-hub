@@ -117,7 +117,8 @@ jobs:
             echo "::error::relay-prod is missing vars: ${missing[*]} (CLERK_PUBLISHABLE_KEY comes from RELAY_CLERK_PUBLISHABLE_KEY)."
             exit 1
           fi
-          if [[ -z "${RELAY_ALLOWED_USER_IDS//[[:space:],]/}" ]]; then
+          # Same id shape the Worker keeps; a value with none (say, only an NBSP) admits no one there.
+          if ! LC_ALL=C grep -Eq '(^|[[:space:],])user_[A-Za-z0-9]+([[:space:],]|$)' <<<"$RELAY_ALLOWED_USER_IDS"; then
             echo "::error::relay-prod must set RELAY_ALLOWED_USER_IDS to the Clerk user ids (user_…) this relay admits, separated by commas or whitespace. Unset, the relay admits every user of its Clerk instance."
             exit 1
           fi
