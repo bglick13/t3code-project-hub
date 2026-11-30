@@ -1,0 +1,108 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>B3 Project Hub</title>
+    <meta
+      name="description"
+      content="B3 Project Hub: run coding agents on your own machines and steer them from desktop, web, or phone."
+    />
+    <style>
+      :root {
+        color-scheme: light dark;
+        --bg: #fafaf9;
+        --fg: #1c1917;
+        --muted: #57534e;
+        --accent: #0f766e;
+        --accent-fg: #ffffff;
+        --line: #e7e5e4;
+      }
+      @media (prefers-color-scheme: dark) {
+        :root {
+          --bg: #0c0a09;
+          --fg: #f5f5f4;
+          --muted: #a8a29e;
+          --accent: #2dd4bf;
+          --accent-fg: #042f2e;
+          --line: #292524;
+        }
+      }
+      body {
+        margin: 0;
+        background: var(--bg);
+        color: var(--fg);
+        font:
+          16px/1.6 system-ui,
+          -apple-system,
+          "Segoe UI",
+          sans-serif;
+      }
+      main {
+        max-width: 40rem;
+        margin: 0 auto;
+        padding: 18vh 1.25rem 3rem;
+      }
+      h1 {
+        margin: 0;
+        font-size: 2.25rem;
+        line-height: 1.2;
+        letter-spacing: -0.02em;
+      }
+      .notice {
+        margin: 0.5rem 0 2rem;
+        color: var(--muted);
+        font-size: 0.95rem;
+      }
+      .actions {
+        display: flex;
+        flex-wrap: wrap;
+        gap: 0.75rem;
+        margin: 2rem 0;
+      }
+      .actions a {
+        padding: 0.6rem 1.1rem;
+        border: 1px solid var(--line);
+        border-radius: 0.5rem;
+        color: var(--fg);
+        text-decoration: none;
+        font-weight: 600;
+      }
+      .actions a.primary {
+        background: var(--accent);
+        border-color: var(--accent);
+        color: var(--accent-fg);
+      }
+      footer {
+        border-top: 1px solid var(--line);
+        padding-top: 1rem;
+        color: var(--muted);
+        font-size: 0.875rem;
+      }
+    </style>
+  </head>
+  <body>
+    <main>
+      <h1>B3 Project Hub</h1>
+      <p class="notice">
+        An unofficial fork based on the T3 Code source code. Not affiliated with T3 Tools, Inc.
+      </p>
+      <p>
+        Run coding agents like Claude Code and Codex on your own machines, then follow and steer
+        them from the desktop app, the web app, or your phone. Your code and agent sessions stay on
+        the computers you run them on.
+      </p>
+      <nav class="actions" aria-label="Get B3 Project Hub">
+        <a class="primary" href="https://app.b3hub.dev">Open the web app</a>
+        <a href="https://github.com/bglick13/project-hub/releases">Download for desktop</a>
+      </nav>
+      <p>
+        On iPhone, B3 Project Hub is in an invite-only TestFlight beta. Desktop builds for macOS,
+        Windows, and Linux are on the GitHub releases page.
+      </p>
+      <footer>
+        B3 Project Hub is open source under the MIT License. It is not an official T3 Code product.
+      </footer>
+    </main>
+  </body>
+</html>
