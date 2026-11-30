@@ -231,7 +231,7 @@ node apps/server/dist/bin.mjs project-hub export <MAC_PROJECT_ID> /tmp/t3code-hu
 scp /tmp/t3code-hub-bundle.json devbox:/tmp/t3code-hub-bundle.json
 ```
 
-To export from a dev server instead, pick its state the way the server does. A dev server in the main checkout keeps state in `~/.t3/dev`: drop `--base-dir` and pass `--dev-url <its URL>` (or set `VITE_DEV_SERVER_URL`). A linked worktree's dev server uses `<worktree>/.t3/userdata`: pass `--base-dir <worktree>/.t3`.
+To export from a dev server instead, pick its state the way the server does. A dev server in the main checkout keeps state in `~/.t3/dev`: drop `--base-dir`, unset an inherited `T3CODE_HOME=~/.t3` (the dev runner drops it, and the CLI refuses it next to a dev URL rather than read the live `userdata`), and pass `--dev-url <its URL>` (or set `VITE_DEV_SERVER_URL`), e.g. `env -u T3CODE_HOME node apps/server/dist/bin.mjs project-hub export <PROJECT_ID> /tmp/t3code-hub-bundle.json --dev-url http://localhost:5733`. A linked worktree's dev server uses `<worktree>/.t3/userdata`: pass `--base-dir <worktree>/.t3`.
 
 Keep the Mac project's Project Hub disabled (or keep the Mac Coordinator stopped) so only the Devbox Coordinator runs once cutover completes.
 

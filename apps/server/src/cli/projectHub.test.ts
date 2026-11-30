@@ -1,15 +1,22 @@
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { describe, expect, it } from "@effect/vitest";
 import * as HostProcess from "@t3tools/shared/HostProcess";
+import * as Cause from "effect/Cause";
 import * as ConfigProvider from "effect/ConfigProvider";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
+import * as FileSystem from "effect/FileSystem";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import { Command } from "effect/cli";
 
-import { resolveHubPaths } from "./projectHub.ts";
+import { projectHubCommand, resolveHubPaths } from "./projectHub.ts";
 
 const fakeHome = "/fake-home";
 const devUrl = new URL("http://localhost:5733");
+
+const failureMessage = <A, E>(exit: Exit.Exit<A, E>) =>
+  Exit.isFailure(exit) ? String(Cause.squash(exit.cause)) : "succeeded";
 
 const resolveWith = (
   flags: { readonly baseDir?: string; readonly devUrl?: URL },
@@ -62,6 +69,62 @@ describe("project-hub state dir", () => {
       );
       expect(fromEnv.stateDir).toBe(join("/env-home", "userdata"));
       expect(fromEnv.hasExplicitBaseDirFlag).toBe(false);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses a blank --base-dir instead of falling back to T3CODE_HOME", () =>
+    Effect.gen(function* () {
+      const exit = yield* resolveWith({ baseDir: " ", devUrl }, { T3CODE_HOME: "/alternate" }).pipe(
+        Effect.exit,
+      );
+      expect(failureMessage(exit)).toContain("--base-dir is blank");
+    }),
+  );
+
+  it.effect("ignores an invalid ambient VITE_DEV_SERVER_URL when a flag already decides", () =>
+    Effect.gen(function* () {
+      const { join } = yield* Path.Path;
+      const env = { VITE_DEV_SERVER_URL: "unset" };
+      expect((yield* resolveWith({ baseDir: "/worktree/.t3" }, env)).stateDir).toBe(
+        join("/worktree/.t3", "userdata"),
+      );
+      expect((yield* resolveWith({ devUrl }, env)).stateDir).toBe(join(fakeHome, ".t3", "dev"));
+      expect(Exit.isFailure(yield* resolveWith({}, env).pipe(Effect.exit))).toBe(true);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+
+  it.effect("refuses a dev URL beside an inherited T3CODE_HOME=~/.t3, leaving userdata alone", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-" });
+      const t3Home = join(home, ".t3");
+      const liveHub = join(t3Home, "userdata", "project-hub");
+      const devHub = join(t3Home, "dev", "project-hub");
+      yield* fs.makeDirectory(liveHub, { recursive: true });
+      yield* fs.makeDirectory(devHub, { recursive: true });
+      yield* fs.writeFileString(join(liveHub, "project-hub.sqlite"), "live");
+
+      const exit = yield* Command.runWith(projectHubCommand, { version: "0.0.0" })([
+        "import",
+        "project-1",
+        join(home, "bundle.json"),
+        "--dev-url",
+        devUrl.href,
+        "--allow-default-base-dir",
+        "--overwrite",
+      ]).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_HOME: t3Home } })),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.exit,
+      );
+
+      expect(failureMessage(exit)).toContain("Unset T3CODE_HOME");
+      expect(yield* fs.readDirectory(liveHub)).toEqual(["project-hub.sqlite"]);
+      expect(yield* fs.readFileString(join(liveHub, "project-hub.sqlite"))).toBe("live");
+      expect(yield* fs.readDirectory(devHub)).toEqual([]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

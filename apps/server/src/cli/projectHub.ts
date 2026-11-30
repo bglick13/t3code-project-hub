@@ -61,7 +61,7 @@ const hubLocationFlags = {
   baseDir: authLocationFlags.baseDir,
   devUrl: authLocationFlags.devUrl.pipe(
     Flag.withDescription(
-      "Read a dev server's state (~/.t3/dev) instead of userdata (equivalent to VITE_DEV_SERVER_URL). Like the server, ignored when --base-dir or T3CODE_HOME sets the home.",
+      "Read a dev server's state (~/.t3/dev) instead of userdata (equivalent to VITE_DEV_SERVER_URL). Like the server, ignored when --base-dir or T3CODE_HOME sets the home; refused when T3CODE_HOME is the default ~/.t3, which the dev runner drops.",
     ),
   ),
 } as const;
@@ -83,15 +83,36 @@ export const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(funct
   flags: CliAuthLocationFlags,
 ) {
   const path = yield* Path.Path;
-  const baseDirFlag = flags.baseDir.pipe(Option.filter((value) => value.trim().length > 0));
+  const baseDirFlag = flags.baseDir;
+  if (Option.isSome(baseDirFlag) && baseDirFlag.value.trim().length === 0) {
+    return yield* failCliUserError(
+      "--base-dir is blank. Pass a T3 Code home directory, or drop the flag.",
+    );
+  }
   const envHome = yield* Config.String("T3CODE_HOME").pipe(
     Config.option,
     Config.map(Option.filter((value) => value.trim().length > 0)),
   );
   const explicitBaseDir = Option.orElse(baseDirFlag, () => envHome);
-  const envDevUrl = yield* Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option);
-  const devUrl = Option.firstSomeOf([flags.devUrl ?? Option.none(), envDevUrl]);
+  const flagDevUrl = flags.devUrl ?? Option.none();
+  // An explicit --base-dir or --dev-url already decides, so a stale ambient URL can't break them.
+  const devUrl =
+    Option.isSome(baseDirFlag) || Option.isSome(flagDevUrl)
+      ? flagDevUrl
+      : yield* Config.URL("VITE_DEV_SERVER_URL").pipe(Config.option);
   const baseDir = yield* resolveBaseDir(Option.getOrUndefined(explicitBaseDir));
+  // `vp run dev` drops an inherited T3CODE_HOME=~/.t3 and serves ~/.t3/dev. Honouring it here
+  // would point a dev-URL command at the live userdata, so that target needs --base-dir.
+  if (
+    Option.isSome(devUrl) &&
+    Option.isNone(baseDirFlag) &&
+    Option.isSome(envHome) &&
+    baseDir === (yield* resolveBaseDir(undefined))
+  ) {
+    return yield* failCliUserError(
+      `T3CODE_HOME=${envHome.value} selects ${path.join(baseDir, "userdata")} (the live install), not the dev server's ${path.join(baseDir, "dev")}. Unset T3CODE_HOME to use the dev server's state, or pass --base-dir ${baseDir} to target userdata explicitly.`,
+    );
+  }
   const { stateDir } = yield* ServerConfig.deriveServerPaths(
     baseDir,
     Option.getOrUndefined(devUrl),
