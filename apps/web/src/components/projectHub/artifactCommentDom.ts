@@ -348,12 +348,13 @@ export function computeHighlightOverlayRects(
   contentRoot: HTMLElement,
   overlayContainer: HTMLElement,
   intervals: ReadonlyArray<ResolvedHighlightInterval>,
+  segments?: ReadonlyArray<AnnotatableTextSegment>,
 ): ReadonlyArray<ArtifactHighlightOverlayRect> {
   if (intervals.length === 0) {
     return [];
   }
 
-  const { segments } = collectAnnotatableTextNodes(contentRoot);
+  segments ??= collectAnnotatableTextNodes(contentRoot).segments;
   if (segments.length === 0) {
     return [];
   }

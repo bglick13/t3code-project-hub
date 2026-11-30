@@ -232,6 +232,7 @@ const mockReplyComment = vi.fn();
 const mockResolveComment = vi.fn();
 let createCommentGate: Promise<void> | null = null;
 let failListComments = false;
+let runbookThreads: Array<ProjectArtifactCommentThread> = [];
 
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
@@ -252,7 +253,7 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         return { _tag: "Success", value: { versions: [makeRunbookContent().version] } };
       }
       if (label.endsWith("artifact-list-comments") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
-        return { _tag: "Success", value: { comments: [] } };
+        return { _tag: "Success", value: { comments: [...runbookThreads] } };
       }
       if (label.endsWith("artifact-read")) {
         const version = input.version === 1 ? 1 : 2;
@@ -825,5 +826,175 @@ it("R3-1: keeps a successful create when the initial comment list failed", async
       .not.toBeNull();
   } finally {
     failListComments = false;
+  }
+});
+
+const LAYOUT_STORAGE_KEYS = [
+  "t3code.projectHub.artifactListWidth",
+  "t3code.projectHub.artifactCommentsWidth",
+];
+
+it("collapses the comments rail for an uncommented artifact and remembers resized widths", async () => {
+  await page.viewport(1440, 900);
+  mockThreads = makeInitialThreads();
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  const renderTab = (artifactId: string) =>
+    render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={artifactId}
+        />
+      </div>,
+    );
+
+  try {
+    {
+      await using screen = await renderTab(RUNBOOK_ARTIFACT_ID);
+      await expect
+        .element(screen.getByText("Drain workers before restarting the server."))
+        .toBeVisible();
+      const showComments = screen.getByRole("button", { name: "Show comments (0)" });
+      await expect.element(showComments).toBeVisible();
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize comments" }))
+        .not.toBeInTheDocument();
+
+      await userEvent.click(showComments);
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize comments" }))
+        .toBeInTheDocument();
+      await userEvent.click(screen.getByRole("button", { name: /^Comments \(0\)$/ }));
+      await expect.element(showComments).toBeVisible();
+
+      const listHandle = screen.getByRole("separator", { name: "Resize artifact list" });
+      await expect.element(listHandle).toHaveAttribute("aria-valuenow", "288");
+      await act(() => listHandle.element().focus());
+      await userEvent.keyboard("{ArrowRight}{ArrowRight}");
+      await expect.element(listHandle).toHaveAttribute("aria-valuenow", "320");
+      expect(localStorage.getItem("t3code.projectHub.artifactListWidth")).toBe("320");
+    }
+
+    {
+      await using screen = await renderTab(ARTIFACT_ID);
+      await expect
+        .element(screen.getByRole("separator", { name: "Resize artifact list" }))
+        .toHaveAttribute("aria-valuenow", "320");
+      // An artifact with comment threads opens the rail without a click.
+      const commentsHandle = screen.getByRole("separator", { name: "Resize comments" });
+      await expect.element(commentsHandle).toHaveAttribute("aria-valuenow", "340");
+      await act(() => commentsHandle.element().focus());
+      await userEvent.keyboard("{ArrowLeft}");
+      await expect.element(commentsHandle).toHaveAttribute("aria-valuenow", "356");
+      expect(localStorage.getItem("t3code.projectHub.artifactCommentsWidth")).toBe("356");
+
+      // Too narrow for both columns: the rail swaps with the document instead of squeezing it.
+      await page.viewport(900, 900);
+      await expect.element(commentsHandle).not.toBeInTheDocument();
+      const documentView = screen.getByRole("button", { name: /^Document$/ });
+      await expect.element(documentView).toBeVisible();
+      await userEvent.click(documentView);
+      await expect.element(documentView).toHaveAttribute("aria-pressed", "true");
+      const commentsView = screen.getByRole("button", {
+        name: /^Comments \(\d+\)$/,
+        pressed: false,
+      });
+      await expect.element(commentsView).toHaveAttribute("aria-pressed", "false");
+    }
+  } finally {
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(1440, 900);
+  }
+});
+
+it("moves keyboard focus to the thread when activating a highlight hides the document", async () => {
+  await page.viewport(900, 900);
+  mockThreads = makeInitialThreads();
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /^Document$/ }));
+    const highlight = await vi.waitFor(() => {
+      const overlay = document.querySelector<HTMLElement>(
+        '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"][tabindex="0"]',
+      );
+      expect(overlay).not.toBeNull();
+      return overlay!;
+    });
+    await act(() => highlight.focus());
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(screen.getByRole("region", { name: "Artifact comments" })).toBeVisible();
+    const card = document.querySelector('[data-artifact-comment-card="anchor-open-1"]')!;
+    expect(document.activeElement).toBe(card.querySelector("button"));
+  } finally {
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(1440, 900);
+  }
+});
+
+it("scopes an opened or closed comments rail to its artifact and focuses the rail opened from the strip", async () => {
+  await page.viewport(1440, 900);
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  // Neither artifact has comments yet.
+  mockThreads = [];
+  runbookThreads = [];
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot({ includeRunbook: true })}
+          requestedArtifactId={RUNBOOK_ARTIFACT_ID}
+        />
+      </div>,
+    );
+    const commentsRail = screen.getByRole("region", { name: "Artifact comments" });
+
+    await userEvent.click(screen.getByRole("button", { name: "Show comments (0)" }));
+    await expect.element(commentsRail).toBeVisible();
+    await expect.element(commentsRail).toHaveFocus();
+
+    // Opening the rail on the runbook does not open it for the next uncommented artifact.
+    await userEvent.click(screen.getByRole("button", { name: /Architecture Spec/i }));
+    await expect
+      .element(screen.getByText("The worker pool uses SQLite WAL for crash recovery."))
+      .toBeVisible();
+    await expect.element(screen.getByRole("button", { name: "Show comments (0)" })).toBeVisible();
+    await expect.element(commentsRail).not.toBeInTheDocument();
+
+    // Closing the rail on a commented artifact does not suppress it on the next one.
+    mockThreads = makeInitialThreads();
+    runbookThreads = makeInitialThreads().slice(0, 1);
+    await userEvent.click(screen.getByRole("button", { name: /Deploy Runbook/i }));
+    await expect.element(commentsRail).toBeVisible();
+    await userEvent.click(
+      screen.getByRole("button", { name: /^Comments \(\d+\)$/, pressed: true }),
+    );
+    await expect.element(commentsRail).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("button", { name: /Architecture Spec/i }));
+    await expect.element(commentsRail).toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: /^Comments \(\d+\)$/ }))
+      .toHaveAttribute("aria-pressed", "true");
+  } finally {
+    mockThreads = makeInitialThreads();
+    runbookThreads = [];
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
   }
 });

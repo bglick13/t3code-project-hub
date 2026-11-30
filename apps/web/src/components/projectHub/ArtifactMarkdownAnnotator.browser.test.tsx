@@ -161,3 +161,44 @@ it("keeps Markdown links clickable under a covering highlight while plain highli
   linkOverlay.click();
   expect(onSelectThread).toHaveBeenCalledExactlyOnceWith("link-comment");
 });
+
+it("re-measures highlight geometry on resize without re-anchoring the comments", async () => {
+  await page.viewport(1280, 800);
+  const onAnchorsResolved = vi.fn();
+  const threads = [makeThread("plain-comment", "Rollbacks restore the previous release")];
+  const annotator = (width: number, nextThreads = threads) => (
+    <div style={{ width }}>
+      <ArtifactMarkdownAnnotator
+        artifactKey="art-links:1"
+        artifactVersion={1}
+        markdown={MARKDOWN}
+        cwd={undefined}
+        environmentId={ENV_ID}
+        threads={nextThreads}
+        showResolved={false}
+        activeThreadId={null}
+        scrollTarget={null}
+        pendingDraftAnchor={null}
+        canComment
+        onStartComment={() => {}}
+        onSelectThread={() => {}}
+        onAnchorsResolved={onAnchorsResolved}
+      />
+    </div>
+  );
+  const highlightCount = () =>
+    document.querySelectorAll('[data-artifact-comment-id="plain-comment"]').length;
+
+  await using screen = await render(annotator(900));
+  await expect.poll(highlightCount).toBe(1);
+  const anchoredCalls = onAnchorsResolved.mock.calls.length;
+
+  // A narrow column wraps the quote onto several lines.
+  await screen.rerender(annotator(140));
+  await expect.poll(highlightCount).toBeGreaterThan(1);
+  expect(onAnchorsResolved).toHaveBeenCalledTimes(anchoredCalls);
+
+  // New threads still re-anchor.
+  await screen.rerender(annotator(140, [...threads]));
+  await expect.poll(() => onAnchorsResolved.mock.calls.length).toBeGreaterThan(anchoredCalls);
+});

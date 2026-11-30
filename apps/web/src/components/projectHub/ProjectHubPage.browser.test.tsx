@@ -619,3 +619,81 @@ it("preserves Catch-Up Brief when requestedTab changes while acknowledgeVisit is
     .element(page.getByText("#7 Preserve catch-up brief across StrictMode"))
     .toBeVisible();
 });
+
+const HUB_LAYOUT_STORAGE_KEYS = [
+  "t3code.projectHub.workspaceWidth",
+  "t3code.projectHub.artifactListWidth",
+  "t3code.projectHub.memoryListWidth",
+];
+// Every Hub split keeps 360px for the pane beside the resizable one.
+const HUB_CONTENT_MIN_WIDTH = 360;
+
+it.each([
+  { viewport: 768, sidebar: false, splitsPage: false, splitsList: true },
+  { viewport: 1024, sidebar: true, splitsPage: false, splitsList: true },
+  // A 780px Hub row fits both page minimums exactly, leaving the divider nowhere to go.
+  { viewport: 1036, sidebar: true, splitsPage: false, splitsList: true },
+  { viewport: 1280, sidebar: true, splitsPage: true, splitsList: false },
+  // A half-width Workspace (591px) fits both list minimums but not room for the divider to move.
+  { viewport: 1440, sidebar: true, splitsPage: true, splitsList: false },
+  { viewport: 1440, sidebar: false, splitsPage: true, splitsList: true },
+])(
+  "splits Hub panes at $viewport px (sidebar: $sidebar) only where both minimums fit",
+  async ({ viewport, sidebar, splitsPage, splitsList }) => {
+    resetCatchUpTestState();
+    for (const key of HUB_LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(viewport, 900);
+    try {
+      for (const [tab, listLabel] of [
+        ["artifacts", "Resize artifact list"],
+        ["memory", "Resize memory file list"],
+      ] as const) {
+        await using screen = await render(
+          <div className="flex h-screen w-screen">
+            {sidebar ? <div style={{ width: 256, flexShrink: 0 }} /> : null}
+            <div className="flex min-w-0 flex-1 flex-col">
+              <ProjectHubSplitWorkspace
+                environmentId={ENV_ID}
+                projectId={PROJECT_ID}
+                projectName="T3 Code"
+                workspaceRoot="/tmp/t3code"
+                snapshot={makeCatchUpSnapshot()}
+                requestedTab={tab}
+                navigationKey={`layout-${tab}`}
+                focusRequest={null}
+                environmentOptions={[]}
+                onSelectEnvironment={() => {}}
+              />
+            </div>
+          </div>,
+        );
+        const workspaceHandle = screen.getByRole("separator", { name: "Resize Project Workspace" });
+        const listHandle = screen.getByRole("separator", { name: listLabel });
+        const paneToggle = screen.getByRole("group", { name: "Project Hub pane" });
+        if (splitsPage) {
+          await expect.element(workspaceHandle).toBeInTheDocument();
+          await expect.element(paneToggle).not.toBeInTheDocument();
+        } else {
+          await expect.element(workspaceHandle).not.toBeInTheDocument();
+          await expect.element(paneToggle).toBeVisible();
+        }
+        if (splitsList) await expect.element(listHandle).toBeInTheDocument();
+        else await expect.element(listHandle).not.toBeInTheDocument();
+
+        for (const handle of screen.container.querySelectorAll<HTMLElement>('[role="separator"]')) {
+          const pane = handle.parentElement!;
+          const row = pane.parentElement!;
+          const paneWidth = pane.getBoundingClientRect().width;
+          const min = Number(handle.getAttribute("aria-valuemin"));
+          const max = Number(handle.getAttribute("aria-valuemax"));
+          expect(max - min).toBeGreaterThanOrEqual(48);
+          expect(paneWidth).toBeGreaterThanOrEqual(min);
+          expect(row.clientWidth - paneWidth).toBeGreaterThanOrEqual(HUB_CONTENT_MIN_WIDTH);
+        }
+      }
+    } finally {
+      for (const key of HUB_LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+      await page.viewport(1280, 900);
+    }
+  },
+);

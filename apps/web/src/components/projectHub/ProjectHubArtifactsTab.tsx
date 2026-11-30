@@ -21,11 +21,14 @@ import {
   PinIcon,
   PlusIcon,
 } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 
+import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -43,6 +46,11 @@ import {
   formatByteSize,
   formatHubTimestamp,
   formatJsonContent,
+  HUB_DETAIL_MIN_WIDTH,
+  HUB_LIST_DEFAULT_FRACTION,
+  HUB_LIST_DEFAULT_WIDTH,
+  HUB_LIST_MAX_WIDTH,
+  HUB_LIST_MIN_WIDTH,
   parseCsvTokens,
   slugifyTitle,
 } from "./projectHubUtils";
@@ -62,6 +70,9 @@ interface ArtifactCommentsState {
 }
 
 const NO_COMMENT_THREADS: ReadonlyArray<ProjectArtifactCommentThread> = [];
+const COMMENTS_RAIL_DEFAULT_WIDTH = 340;
+const COMMENTS_RAIL_MIN_WIDTH = 260;
+const COMMENTS_RAIL_MAX_WIDTH = 560;
 
 function upsertArtifactCommentThread(
   threads: ReadonlyArray<ProjectArtifactCommentThread>,
@@ -102,6 +113,9 @@ export function ProjectHubArtifactsTab({
   const gt = useGT();
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
+  const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
+    HUB_LIST_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
+  );
 
   const activeArtifacts = [...snapshot.artifacts]
     .filter((a) => a.archivedAt === null)
@@ -142,7 +156,15 @@ export function ProjectHubArtifactsTab({
   }));
   const [loadingComments, setLoadingComments] = useState(false);
   const [showResolvedComments, setShowResolvedComments] = useState(false);
-  const [showCommentsPane, setShowCommentsPane] = useState(true);
+  // Without a choice for the selected artifact, the rail opens only when it has comment threads.
+  const [commentsPaneChoice, setCommentsPaneChoice] = useState<{
+    readonly artifactId: string | null;
+    readonly open: boolean;
+  } | null>(null);
+  const { fits: commentsRailFits, observeRow: observeCommentsRailRow } = useSplitFits(
+    COMMENTS_RAIL_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
+  );
+  const commentsRailRef = useRef<HTMLDivElement | null>(null);
   const [narrowPaneView, setNarrowPaneView] = useState<"document" | "comments">("document");
   const [scrollTarget, setScrollTarget] = useState<{
     readonly threadId: string;
@@ -363,14 +385,27 @@ export function ProjectHubArtifactsTab({
       selector,
     });
     setActiveCommentId(null);
-    setShowCommentsPane(true);
+    setCommentsPaneChoice({ artifactId: selectedArtifactId, open: true });
     setNarrowPaneView("comments");
   };
 
   const handleSelectHighlight = (anchorId: string) => {
-    setActiveCommentId(anchorId);
-    setShowCommentsPane(true);
-    setNarrowPaneView("comments");
+    const selectThread = () => {
+      setActiveCommentId(anchorId);
+      setCommentsPaneChoice({ artifactId: selectedArtifactId, open: true });
+      setNarrowPaneView("comments");
+    };
+    if (commentsRailFits) {
+      selectThread();
+      return;
+    }
+    // A tight pane hides the document, and the focused highlight with it, so focus follows the thread.
+    flushSync(selectThread);
+    const rail = commentsRailRef.current;
+    const card = rail?.querySelector<HTMLElement>(
+      `[data-artifact-comment-card="${CSS.escape(anchorId)}"] button`,
+    );
+    (card ?? rail)?.focus();
   };
 
   const handleFocusThreadCard = (anchorId: string) => {
@@ -564,6 +599,21 @@ export function ProjectHubArtifactsTab({
   const displayArtifact = selectedMeta ?? loaded?.artifact ?? null;
   const openCommentCount = commentThreads.filter((t) => t.anchor.resolvedAt === null).length;
   const isMarkdownPreview = loaded !== null && loaded.artifact.kind === "markdown" && !rawView;
+  const showCommentsPane =
+    commentsPaneChoice !== null && commentsPaneChoice.artifactId === selectedArtifactId
+      ? commentsPaneChoice.open
+      : commentThreads.length > 0;
+  // A tight detail pane swaps between document and comments instead of squeezing both.
+  const commentsSwapWithDocument = showCommentsPane && !commentsRailFits;
+  const toggleCommentsPane = () => {
+    if (!showCommentsPane) setNarrowPaneView("comments");
+    setCommentsPaneChoice({ artifactId: selectedArtifactId, open: !showCommentsPane });
+  };
+  const openCommentsRailFromStrip = () => {
+    // The strip unmounts as the rail opens, so hand keyboard focus to the rail.
+    flushSync(toggleCommentsPane);
+    commentsRailRef.current?.focus();
+  };
   const activePendingDraftAnchor =
     pendingDraft !== null &&
     loaded !== null &&
@@ -732,8 +782,27 @@ export function ProjectHubArtifactsTab({
         </div>
       ) : null}
 
-      <div className="grid min-h-0 flex-1 grid-cols-1 divide-y divide-border md:grid-cols-12 md:divide-x md:divide-y-0">
-        <aside className="flex min-h-0 flex-col md:col-span-4 lg:col-span-3">
+      <div
+        ref={observeSplitRow}
+        className={cn(
+          "flex min-h-0 flex-1 divide-border",
+          splitFits ? "flex-row divide-x" : "flex-col divide-y",
+        )}
+      >
+        <ResizablePane
+          as="aside"
+          aria-label={gt("Artifacts")}
+          resizable={splitFits}
+          storageKey="t3code.projectHub.artifactListWidth"
+          edge="right"
+          defaultWidth={HUB_LIST_DEFAULT_WIDTH}
+          defaultWidthFraction={HUB_LIST_DEFAULT_FRACTION}
+          minWidth={HUB_LIST_MIN_WIDTH}
+          maxWidth={HUB_LIST_MAX_WIDTH}
+          contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+          resizeLabel={gt("Resize artifact list")}
+          className="flex flex-col"
+        >
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex flex-col gap-1 p-2">
               {filteredArtifacts.length === 0 ? (
@@ -786,9 +855,9 @@ export function ProjectHubArtifactsTab({
               )}
             </div>
           </ScrollArea>
-        </aside>
+        </ResizablePane>
 
-        <div className="flex min-h-0 flex-1 flex-col md:col-span-8 lg:col-span-9">
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {displayArtifact === null ? (
             <div className="flex flex-1 flex-col items-center justify-center gap-2 p-6 text-sm text-muted-foreground">
               <FileCodeIcon className="size-6 opacity-50" />
@@ -821,13 +890,8 @@ export function ProjectHubArtifactsTab({
                     <Button
                       size="xs"
                       variant={showCommentsPane ? "secondary" : "outline"}
-                      onClick={() => {
-                        setShowCommentsPane((prev) => {
-                          const next = !prev;
-                          if (next) setNarrowPaneView("comments");
-                          return next;
-                        });
-                      }}
+                      aria-pressed={showCommentsPane}
+                      onClick={toggleCommentsPane}
                     >
                       <MessageSquareIcon />
                       <T>
@@ -877,33 +941,37 @@ export function ProjectHubArtifactsTab({
                 </div>
               </div>
 
-              {isMarkdownPreview && showCommentsPane ? (
+              {isMarkdownPreview ? (
                 <div className="flex min-h-0 flex-1 flex-col">
-                  <div className="flex items-center gap-1.5 border-b border-border px-4 py-1.5 xl:hidden">
-                    <Button
-                      size="xs"
-                      variant={narrowPaneView === "document" ? "secondary" : "ghost"}
-                      onClick={() => setNarrowPaneView("document")}
-                    >
-                      <T>Document</T>
-                    </Button>
-                    <Button
-                      size="xs"
-                      variant={narrowPaneView === "comments" ? "secondary" : "ghost"}
-                      onClick={() => setNarrowPaneView("comments")}
-                    >
-                      <T>
-                        Comments (<Var>{openCommentCount}</Var>)
-                      </T>
-                    </Button>
-                  </div>
+                  {commentsSwapWithDocument ? (
+                    <div className="flex items-center gap-1.5 border-b border-border px-4 py-1.5">
+                      <Button
+                        size="xs"
+                        variant={narrowPaneView === "document" ? "secondary" : "ghost"}
+                        aria-pressed={narrowPaneView === "document"}
+                        onClick={() => setNarrowPaneView("document")}
+                      >
+                        <T>Document</T>
+                      </Button>
+                      <Button
+                        size="xs"
+                        variant={narrowPaneView === "comments" ? "secondary" : "ghost"}
+                        aria-pressed={narrowPaneView === "comments"}
+                        onClick={() => setNarrowPaneView("comments")}
+                      >
+                        <T>
+                          Comments (<Var>{openCommentCount}</Var>)
+                        </T>
+                      </Button>
+                    </div>
+                  ) : null}
 
-                  <div className="grid min-h-0 flex-1 grid-cols-1 xl:grid-cols-[minmax(0,1fr)_340px] xl:divide-x xl:divide-border">
+                  <div ref={observeCommentsRailRow} className="flex min-h-0 flex-1">
                     <div
                       className={
-                        narrowPaneView === "comments"
-                          ? "hidden min-h-0 flex-col xl:flex"
-                          : "flex min-h-0 flex-col"
+                        commentsSwapWithDocument && narrowPaneView === "comments"
+                          ? "hidden"
+                          : "flex min-h-0 min-w-0 flex-1 flex-col"
                       }
                     >
                       <ScrollArea className="min-h-0 flex-1">
@@ -963,37 +1031,75 @@ export function ProjectHubArtifactsTab({
                       </ScrollArea>
                     </div>
 
-                    <div
-                      className={
-                        narrowPaneView === "document"
-                          ? "hidden min-h-0 flex-col xl:flex"
-                          : "flex min-h-0 flex-col"
-                      }
-                    >
-                      <ArtifactCommentRail
-                        environmentId={environmentId}
-                        workspaceRoot={workspaceRoot}
-                        viewingVersion={loaded.version.version}
-                        threads={commentThreads}
-                        resolvedAnchors={resolvedAnchors}
-                        loading={loadingComments}
-                        showResolved={showResolvedComments}
-                        onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
-                        activeThreadId={activeCommentId}
-                        onFocusThread={handleFocusThreadCard}
-                        pendingDraftAnchor={activePendingDraftAnchor}
-                        submittingDraft={submittingDraft}
-                        onCancelDraft={() => setPendingDraft(null)}
-                        onSubmitDraft={handleSubmitDraft}
-                        submittingReplyAnchorId={submittingReplyAnchorId}
-                        resolvingAnchorId={resolvingAnchorId}
-                        canCreateComment={canCreateComment}
-                        canReplyComment={canReplyComment}
-                        canResolveComment={canResolveComment}
-                        onSubmitReply={handleSubmitReply}
-                        onToggleResolve={handleToggleResolve}
-                      />
-                    </div>
+                    {showCommentsPane ? (
+                      <ResizablePane
+                        resizable={!commentsSwapWithDocument}
+                        storageKey="t3code.projectHub.artifactCommentsWidth"
+                        edge="left"
+                        defaultWidth={COMMENTS_RAIL_DEFAULT_WIDTH}
+                        minWidth={COMMENTS_RAIL_MIN_WIDTH}
+                        maxWidth={COMMENTS_RAIL_MAX_WIDTH}
+                        contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+                        resizeLabel={gt("Resize comments")}
+                        className={cn(
+                          "flex-col",
+                          commentsSwapWithDocument
+                            ? narrowPaneView === "document"
+                              ? "hidden"
+                              : "flex"
+                            : "flex border-l border-border",
+                        )}
+                      >
+                        <div
+                          ref={commentsRailRef}
+                          role="region"
+                          aria-label={gt("Artifact comments")}
+                          tabIndex={-1}
+                          className="flex min-h-0 flex-1 flex-col outline-none"
+                        >
+                          <ArtifactCommentRail
+                            environmentId={environmentId}
+                            workspaceRoot={workspaceRoot}
+                            viewingVersion={loaded.version.version}
+                            threads={commentThreads}
+                            resolvedAnchors={resolvedAnchors}
+                            loading={loadingComments}
+                            showResolved={showResolvedComments}
+                            onToggleShowResolved={() => setShowResolvedComments((prev) => !prev)}
+                            activeThreadId={activeCommentId}
+                            onFocusThread={handleFocusThreadCard}
+                            pendingDraftAnchor={activePendingDraftAnchor}
+                            submittingDraft={submittingDraft}
+                            onCancelDraft={() => setPendingDraft(null)}
+                            onSubmitDraft={handleSubmitDraft}
+                            submittingReplyAnchorId={submittingReplyAnchorId}
+                            resolvingAnchorId={resolvingAnchorId}
+                            canCreateComment={canCreateComment}
+                            canReplyComment={canReplyComment}
+                            canResolveComment={canResolveComment}
+                            onSubmitReply={handleSubmitReply}
+                            onToggleResolve={handleToggleResolve}
+                          />
+                        </div>
+                      </ResizablePane>
+                    ) : (
+                      <div className="flex w-9 shrink-0 flex-col items-center gap-1 border-l border-border py-2">
+                        <Button
+                          size="icon-xs"
+                          variant="ghost"
+                          aria-label={gt("Show comments ({count})", { count: openCommentCount })}
+                          aria-expanded={false}
+                          onClick={openCommentsRailFromStrip}
+                        >
+                          <MessageSquareIcon />
+                        </Button>
+                        {openCommentCount > 0 ? (
+                          <span className="text-xs tabular-nums text-muted-foreground">
+                            {openCommentCount}
+                          </span>
+                        ) : null}
+                      </div>
+                    )}
                   </div>
                 </div>
               ) : (

@@ -991,3 +991,47 @@ it("hides Board task actions from a session without task permissions", async () 
   }
   boardPermissions.allowed = true;
 });
+
+it("stacks the discussion under the tasks when the Workspace pane cannot fit both columns", async () => {
+  await page.viewport(1440, 900);
+  localStorage.removeItem("t3code.projectHub.boardDiscussionWidth");
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] flex-col";
+  try {
+    await using screen = await render(
+      <ProjectHubBoardTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/project"
+        snapshot={makeSnapshot()}
+      />,
+      { container },
+    );
+    const handle = screen.getByRole("separator", { name: "Resize board discussion" });
+    // Splitting needs 280px of tasks, 300px of discussion, and 48px for the divider to travel.
+    for (const { width, split } of [
+      { width: 768, split: true },
+      { width: 512, split: false },
+      { width: 591, split: false },
+      { width: 627, split: false },
+      { width: 640, split: true },
+    ]) {
+      container.style.width = `${width}px`;
+      if (!split) {
+        await expect.element(handle).not.toBeInTheDocument();
+        continue;
+      }
+      await expect.element(handle).toBeInTheDocument();
+      // The row re-measures in its next resize observation, before paint.
+      await vi.waitFor(() => {
+        const discussion = handle.element().parentElement!;
+        const discussionWidth = discussion.getBoundingClientRect().width;
+        expect(discussionWidth).toBeGreaterThanOrEqual(300);
+        expect(discussion.parentElement!.clientWidth - discussionWidth).toBeGreaterThanOrEqual(280);
+        expect(Number(handle.element().getAttribute("aria-valuemax"))).toBeGreaterThanOrEqual(348);
+      });
+    }
+  } finally {
+    localStorage.removeItem("t3code.projectHub.boardDiscussionWidth");
+  }
+});
