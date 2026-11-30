@@ -923,6 +923,7 @@ function ConfiguredCloudLinkRow({
           }
         />
       ) : null}
+      <ConnectRelayNotice linkedRelayUrl={cloudLinkState.data?.relayUrl} />
     </>
   );
 }
@@ -963,7 +964,6 @@ export function CloudLinkRow({
         canManageRelay={canManageRelay}
         connectDeviceApproval={connectDeviceApproval}
       />
-      <ConnectRelayNotice />
     </>
   );
 }

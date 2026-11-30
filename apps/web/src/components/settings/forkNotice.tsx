@@ -10,9 +10,14 @@ export function ForkNoticeRow() {
   return <SettingsRow title={FORK_PRODUCT_NAME} description={forkNoticeText(messages)} />;
 }
 
-export function ConnectRelayNotice() {
+// Prefer the environment's linked relay: the server may use a different relay than this build.
+export function ConnectRelayNotice({
+  linkedRelayUrl,
+}: {
+  readonly linkedRelayUrl?: string | null | undefined;
+}) {
   const messages = useMessages();
-  const text = relayNoticeText(resolveCloudPublicConfig().relayUrl, messages);
+  const text = relayNoticeText(linkedRelayUrl ?? resolveCloudPublicConfig().relayUrl, messages);
   if (text === null) return null;
   return <p className="px-4 pb-3 text-xs text-muted-foreground sm:px-5">{text}</p>;
 }
