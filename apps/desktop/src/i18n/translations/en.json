@@ -16,6 +16,7 @@
   "3874c9f538653a6d": "Quit",
   "0eec8b51246f5e2c": "The server wrote no output.",
   "6cb1b68bddf39b35": "Version {version}. T3 Code tries again in the background. Logs: {logDir}",
+  "009e9fbd67152248": "An unofficial fork based on the {upstream} source code. Not affiliated with {company}.",
   "895f988b9de16f88": "WSL backend is still unavailable",
   "eeb7ea62dc4706c1": "T3 Code will use the Windows backend for this launch and retry WSL the next time the app starts.",
   "b5435aa5b470bafd": "WSL backend couldn't start",
@@ -130,6 +131,5 @@
   "8af79268f2349f4c": "Copy Email Address",
   "a9f9254d458e49fe": "Copy Image",
   "9c1b20fbc881de5d": "Desktop config",
-  "1b14230874f19eb9": "Images",
-  "009e9fbd67152248": "An unofficial fork based on the {upstream} source code. Not affiliated with {company}."
+  "1b14230874f19eb9": "Images"
 }

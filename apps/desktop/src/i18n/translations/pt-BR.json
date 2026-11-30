@@ -16,6 +16,7 @@
   "3874c9f538653a6d": "Sair",
   "0eec8b51246f5e2c": "O servidor não gerou saída.",
   "6cb1b68bddf39b35": "Versão {version}. O T3 Code tenta novamente em segundo plano. Logs: {logDir}",
+  "009e9fbd67152248": "Um fork não oficial baseado no código-fonte do {upstream}. Sem afiliação com a {company}.",
   "895f988b9de16f88": "O backend do WSL continua indisponível",
   "eeb7ea62dc4706c1": "O T3 Code vai usar o backend do Windows nesta execução e tentar o WSL de novo na próxima vez que o app iniciar.",
   "b5435aa5b470bafd": "O backend do WSL não pôde iniciar",
@@ -130,6 +131,5 @@
   "8af79268f2349f4c": "Copiar endereço de e-mail",
   "a9f9254d458e49fe": "Copiar imagem",
   "9c1b20fbc881de5d": "Configuração do desktop",
-  "1b14230874f19eb9": "Imagens",
-  "009e9fbd67152248": "Um fork não oficial baseado no código-fonte do {upstream}. Sem afiliação com a {company}."
+  "1b14230874f19eb9": "Imagens"
 }

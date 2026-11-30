@@ -16,6 +16,7 @@
   "3874c9f538653a6d": "Quitter",
   "0eec8b51246f5e2c": "Le serveur n’a écrit aucune sortie.",
   "6cb1b68bddf39b35": "Version {version}. T3 Code réessaie en arrière-plan. Journaux : {logDir}",
+  "009e9fbd67152248": "Un fork non officiel basé sur le code source de {upstream}. Non affilié à {company}.",
   "895f988b9de16f88": "Le backend WSL est toujours indisponible",
   "eeb7ea62dc4706c1": "T3 Code utilisera le backend Windows pour ce lancement et réessaiera WSL au prochain démarrage de l’app.",
   "b5435aa5b470bafd": "Le backend WSL n’a pas pu démarrer",
@@ -130,6 +131,5 @@
   "8af79268f2349f4c": "Copier l’adresse e-mail",
   "a9f9254d458e49fe": "Copier l’image",
   "9c1b20fbc881de5d": "Configuration du bureau",
-  "1b14230874f19eb9": "Images",
-  "009e9fbd67152248": "Un fork non officiel basé sur le code source de {upstream}. Non affilié à {company}."
+  "1b14230874f19eb9": "Images"
 }
