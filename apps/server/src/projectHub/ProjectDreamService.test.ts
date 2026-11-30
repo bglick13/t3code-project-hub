@@ -997,8 +997,13 @@ const runDreamWithMockModel = (input: {
     }).pipe(Effect.provide(env));
   });
 
+const withinPromptBudget = (prompt: string) =>
+  expect(ProjectDreamService.estimateDreamTokens(prompt)).toBeLessThanOrEqual(
+    ProjectDreamService.DREAM_PROMPT_MAX_TOKENS,
+  );
+
 it.effect(
-  "a 65 KB MEMORY.md reaches the dream model whole, under the prompt cap, and is split",
+  "a 65 KB MEMORY.md reaches the dream model whole, inside the token budget, and is split",
   () =>
     runDreamWithMockModel({
       projectId: ProjectId.make("proj-big-memory"),
@@ -1012,9 +1017,9 @@ it.effect(
           expect(BIG_MEMORY.length).toBeGreaterThan(64_000);
           expect(run.status).toBe("completed");
           expect(prompt).toContain(BIG_MEMORY.trimEnd());
-          expect(prompt.length).toBeLessThanOrEqual(ProjectDreamService.DREAM_PROMPT_MAX_CHARS);
+          withinPromptBudget(prompt);
           expect(prompt).toContain("Your main job this run is to split it");
-          expect(prompt).not.toContain("[truncated for the dream prompt");
+          expect(prompt).not.toContain("[truncated for the dream prompt:");
 
           const after = yield* read("MEMORY.md");
           expect(after.length).toBeLessThan(2_000);
@@ -1025,43 +1030,101 @@ it.effect(
     }),
 );
 
-it.effect(
-  "pinned files past the prompt budget are clipped, capped, and never rewritten blind",
-  () => {
-    const bigPinned = (tag: string) => `# ${tag}\n${"x".repeat(240_000)}\nEND OF ${tag}\n`;
-    return runDreamWithMockModel({
-      projectId: ProjectId.make("proj-pinned-overflow"),
-      files: [
-        { relPath: "MEMORY.md", content: BIG_MEMORY },
-        { relPath: "topics/runbook.md", content: bigPinned("RUNBOOK"), pinned: true },
-        { relPath: "topics/charter.md", content: bigPinned("CHARTER"), pinned: true },
-      ],
-      updates: [
-        { relPath: "topics/runbook.md", content: "# RUNBOOK\nRewritten from a partial view.\n" },
-        { relPath: "MEMORY.md", content: LEAN_MEMORY },
-      ],
-      check: ({ prompt, run, read }) =>
-        Effect.gen(function* () {
-          expect(run.status).toBe("completed");
-          expect(prompt.length).toBeLessThanOrEqual(ProjectDreamService.DREAM_PROMPT_MAX_CHARS);
-          expect(prompt).toContain(BIG_MEMORY.trimEnd());
-          expect(prompt).toContain("[truncated for the dream prompt");
-          expect(prompt).toContain("Do not rewrite them");
-
-          // Files list by path, so the charter fits whole and the runbook is the one clipped.
-          const plan = ProjectDreamService.planDreamMemoryFiles([
-            memoryFile("MEMORY.md", BIG_MEMORY, true),
-            memoryFile("topics/charter.md", bigPinned("CHARTER"), true),
-            memoryFile("topics/runbook.md", bigPinned("RUNBOOK"), true),
-          ]);
-          expect([...plan.truncatedRelPaths]).toEqual(["topics/runbook.md"]);
-          expect(prompt).toContain("END OF CHARTER");
-          expect(yield* read("topics/runbook.md")).toContain("END OF RUNBOOK");
-          expect(yield* read("MEMORY.md")).toContain("topics/history.md");
-        }),
-    });
-  },
+// Token-dense like release digests: hashes and dates, about 1.7 bytes per token.
+const DIGEST_LINES = Array.from(
+  { length: 4_000 },
+  (_, i) =>
+    `- v0.${i}.0 2026-${String((i % 12) + 1).padStart(2, "0")}-${String((i % 28) + 1).padStart(2, "0")} ${i.toString(16).padStart(8, "0")}${"a1b2c3d4e5f60718293a4b5c6d7e8f90".slice(0, 24)} #${10_000 + i}`,
 );
+const DENSE_MEMORY = `# Project Memory Index\n\n## Releases\n${DIGEST_LINES.join("\n")}\n\n${OPEN_REQUESTS}- LAST LINE SENTINEL\n`;
+
+it.effect("an index too big for the budget is consolidated a part per run and loses nothing", () =>
+  runDreamWithMockModel({
+    projectId: ProjectId.make("proj-dense-memory"),
+    files: [
+      { relPath: "MEMORY.md", content: DENSE_MEMORY },
+      { relPath: "topics/digests.md", content: DIGEST_LINES.slice(0, 1_500).join("\n") },
+    ],
+    updates: [
+      { relPath: "topics/releases-early.md", content: "# Early releases\n(moved)\n" },
+      {
+        relPath: "MEMORY.md",
+        content: "# Project Memory Index\n\n- Early releases: topics/releases-early.md\n",
+      },
+    ],
+    check: ({ prompt, run, read }) =>
+      Effect.gen(function* () {
+        expect(DENSE_MEMORY.length).toBeGreaterThan(200_000);
+        expect(ProjectDreamService.estimateDreamTokens(DENSE_MEMORY)).toBeGreaterThan(
+          ProjectDreamService.DREAM_PROMPT_MAX_TOKENS,
+        );
+        expect(run.status).toBe("completed");
+        withinPromptBudget(prompt);
+        expect(prompt).toContain("too long to show whole");
+        // MEMORY.md comes right after the rules and its shown part is never cut mid-way.
+        expect(prompt.indexOf("## MEMORY.md")).toBeLessThan(prompt.indexOf("Project Goal:"));
+        expect(prompt).toContain(DIGEST_LINES[0]);
+        expect(prompt).not.toContain("LAST LINE SENTINEL");
+
+        const after = yield* read("MEMORY.md");
+        expect(after.startsWith("# Project Memory Index\n\n- Early releases")).toBe(true);
+        expect(after).toContain(DIGEST_LINES.at(-1));
+        expect(after).toContain("- Keep the relay on our own domain.");
+        expect(after).toContain("LAST LINE SENTINEL");
+        expect(after.length).toBeLessThan(DENSE_MEMORY.length);
+      }),
+  }),
+);
+
+it.effect("pinned files past the budget are clipped and never rewritten blind", () => {
+  const bigPinned = (tag: string) => `# ${tag}\n${"x".repeat(240_000)}\nEND OF ${tag}\n`;
+  return runDreamWithMockModel({
+    projectId: ProjectId.make("proj-pinned-overflow"),
+    files: [
+      { relPath: "MEMORY.md", content: BIG_MEMORY },
+      { relPath: "topics/runbook.md", content: bigPinned("RUNBOOK"), pinned: true },
+      { relPath: "topics/charter.md", content: bigPinned("CHARTER"), pinned: true },
+    ],
+    updates: [
+      { relPath: "topics/runbook.md", content: "# RUNBOOK\nRewritten from a partial view.\n" },
+      { relPath: "MEMORY.md", content: LEAN_MEMORY },
+    ],
+    check: ({ prompt, run, read }) =>
+      Effect.gen(function* () {
+        expect(run.status).toBe("completed");
+        withinPromptBudget(prompt);
+        expect(prompt).toContain(BIG_MEMORY.trimEnd());
+        expect(prompt).toContain("[truncated for the dream prompt:");
+        expect(yield* read("topics/runbook.md")).toContain("END OF RUNBOOK");
+        expect(yield* read("MEMORY.md")).toContain("topics/history.md");
+      }),
+  });
+});
+
+it.effect("a clipped episodic note keeps its Open User Requests", () => {
+  const note = `# Session\n${"Long session log line.\n".repeat(800)}\n${OPEN_REQUESTS}- Ship the export fix.\n`;
+  const shortNote = `# Ops\n${OPEN_REQUESTS}- Rotate the relay key.\n`;
+  return runDreamWithMockModel({
+    projectId: ProjectId.make("proj-episodic-guard"),
+    files: [
+      { relPath: "episodic/2026-11-30.md", content: note, pinned: true },
+      { relPath: "topics/ops.md", content: shortNote },
+    ],
+    updates: [
+      { relPath: "episodic/2026-11-30.md", content: "# Session\nSummarized.\n" },
+      // Shown whole, but the rewrite drops its Open User Requests: rejected by the invariant.
+      { relPath: "topics/ops.md", content: "# Ops\nAll done.\n" },
+    ],
+    check: ({ prompt, run, read }) =>
+      Effect.gen(function* () {
+        expect(run.status).toBe("completed");
+        expect(prompt).toContain("[truncated for the dream prompt:");
+        expect(prompt).not.toContain("- Ship the export fix.");
+        expect(yield* read("episodic/2026-11-30.md")).toBe(note);
+        expect(yield* read("topics/ops.md")).toBe(shortNote);
+      }),
+  });
+});
 
 const memoryFile = (relPath: string, content: string, pinned = false) => ({
   projectId: ProjectId.make("proj-render"),
@@ -1077,22 +1140,33 @@ const memoryFile = (relPath: string, content: string, pinned = false) => ({
   content,
 });
 
-it("dream memory plan keeps MEMORY.md whole, then fills pinned and other files to the budget", () => {
-  const plan = ProjectDreamService.planDreamMemoryFiles(
-    [
-      memoryFile("topics/a.md", "a".repeat(30)),
-      memoryFile("INSTRUCTIONS.md", "i".repeat(40), true),
-      memoryFile("MEMORY.md", "m".repeat(150), true),
-      memoryFile("episodic/2026-11-30.md", "skipped"),
-    ],
-    266,
+it("dream prompt plan puts MEMORY.md first and whole, and tracks what else was shown whole", () => {
+  const plan = ProjectDreamService.planDreamPrompt(
+    {
+      projectId: ProjectId.make("proj-render"),
+      dreamRunId: "run-1",
+      trigger: "manual",
+      goal: "g".repeat(400),
+      modelSelection: null,
+      lastDreamAt: null,
+      memoryIndexBudgetChars: 1_200,
+      currentMemoryFiles: [
+        memoryFile("topics/a.md", "a".repeat(3_000)),
+        memoryFile("INSTRUCTIONS.md", "i".repeat(40), true),
+        memoryFile("MEMORY.md", "m".repeat(150), true),
+      ],
+      episodicMemoryFiles: [],
+      completedTasks: [],
+      recentArtifacts: [],
+    },
+    2_000,
   );
-  expect(plan.lines).toEqual([
-    `### MEMORY.md (rev 1, pinned)\n${"m".repeat(150)}`,
-    `### INSTRUCTIONS.md (rev 1, pinned)\n${"i".repeat(40)}`,
-    `### topics/a.md (rev 1)\n${"a".repeat(10)}\n...[truncated for the dream prompt: showing 10 of 30 characters]`,
-  ]);
-  expect([...plan.truncatedRelPaths]).toEqual(["topics/a.md"]);
+  expect(plan.prompt.indexOf("m".repeat(150))).toBeLessThan(plan.prompt.indexOf("Project Goal:"));
+  expect(ProjectDreamService.estimateDreamTokens(plan.prompt)).toBeLessThanOrEqual(2_000);
+  expect([...plan.fullyShownRelPaths].toSorted()).toEqual(["INSTRUCTIONS.md", "MEMORY.md"]);
+  expect(plan.prompt).toContain("### topics/a.md (rev 1)\n");
+  expect(plan.prompt).toContain("[truncated for the dream prompt: showing");
+  expect(plan.memoryIndexRemainder).toBeNull();
 });
 
 it.effect(

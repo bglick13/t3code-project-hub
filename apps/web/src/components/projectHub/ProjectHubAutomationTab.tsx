@@ -1625,7 +1625,7 @@ export function ProjectHubAutomationTab({
                       <Var>{formatHubTimestamp(nightlyDreamTimer.nextFireAt, resolveMessage)}</Var>
                     </T>
                   ) : (
-                    <T>Consolidates once a day at this time.</T>
+                    <T>Off. Turn on automatic dreaming to consolidate once a day at this time.</T>
                   )}
                 </span>
               </div>

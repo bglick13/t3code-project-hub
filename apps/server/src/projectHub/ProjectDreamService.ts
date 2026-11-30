@@ -76,12 +76,14 @@ const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const MAX_EPISODIC_FILES = 20;
 const MAX_RECENT_ARTIFACTS = 15;
 const MAX_ARTIFACT_PREVIEW_CHARS = 1_000;
-// Hard cap on the whole dream prompt: about 120K tokens, leaving output room in a 200K context.
-export const DREAM_PROMPT_MAX_CHARS = 480_000;
-// Memory files get this share. MEMORY.md (at most MAX_MEMORY_FILE_BYTES) always fits whole;
-// pinned and then other files fill the rest, and a file clipped here is never rewritten.
-const DREAM_PROMPT_MEMORY_BUDGET_CHARS = 360_000;
-const MAX_EPISODIC_PROMPT_CHARS = 4_000;
+// Dense memory (hashes, dates, digests) measured 1.69 UTF-8 bytes per token; 1.6 stays under it.
+const DREAM_BYTES_PER_TOKEN = 1.6;
+// Our prompt's share: with a provider system prompt the input stays near 140K tokens, leaving
+// output room in a 200K window.
+export const DREAM_PROMPT_MAX_TOKENS = 120_000;
+// MEMORY.md goes first; an index past this share is consolidated a part per run.
+const DREAM_MEMORY_INDEX_MAX_TOKENS = 60_000;
+const MAX_EPISODIC_PROMPT_TOKENS = 2_500;
 const DEFAULT_LIST_LIMIT = 30;
 const MAX_LIST_LIMIT = 100;
 const INDEX_BUDGET_SUFFIX = "\n...[capped to index budget]\n";
@@ -921,128 +923,190 @@ const isProviderUnavailableError = (error: TextGenerationError): boolean => {
 
 const DREAM_PROMPT_TRUNCATION_MARKER = "[truncated for the dream prompt";
 
-const clipForDreamPrompt = (content: string, maxChars: number): string =>
-  content.length <= maxChars
-    ? content
-    : `${content.slice(0, maxChars)}\n...${DREAM_PROMPT_TRUNCATION_MARKER}: showing ${maxChars} of ${content.length} characters]`;
+export const estimateDreamTokens = (text: string): number =>
+  Math.ceil(Buffer.byteLength(text, "utf8") / DREAM_BYTES_PER_TOKEN);
 
-export interface DreamMemoryFilePlan {
-  readonly lines: ReadonlyArray<string>;
-  /** Files shown only in part; the dream must not rewrite them. */
-  readonly truncatedRelPaths: ReadonlySet<string>;
-}
+const sliceToTokens = (text: string, tokens: number): string =>
+  Buffer.from(text, "utf8")
+    .subarray(0, Math.max(0, Math.floor(tokens * DREAM_BYTES_PER_TOKEN)))
+    .toString("utf8")
+    .replace(/�+$/, "");
 
-/** MEMORY.md first, then pinned files, then the rest, each whole while the budget lasts. */
-export const planDreamMemoryFiles = (
-  files: ReadonlyArray<ProjectMemoryFile>,
-  budgetChars: number = DREAM_PROMPT_MEMORY_BUDGET_CHARS,
-): DreamMemoryFilePlan => {
-  const rank = (f: ProjectMemoryFile) => (f.relPath === "MEMORY.md" ? 0 : f.pinned ? 1 : 2);
-  const ordered = files
-    .filter((f) => !f.relPath.startsWith("episodic/"))
-    .sort((a, b) => rank(a) - rank(b));
-  let remaining = budgetChars;
-  const truncatedRelPaths = new Set<string>();
-  const lines = ordered.map((f) => {
-    const header = `### ${f.relPath} (rev ${f.revision}${f.pinned ? ", pinned" : ""})`;
-    const body = rank(f) === 0 ? f.content : clipForDreamPrompt(f.content, Math.max(0, remaining));
-    if (body !== f.content) truncatedRelPaths.add(f.relPath);
-    remaining -= f.content.length + header.length + 1;
-    return `${header}\n${body}`;
-  });
-  return { lines, truncatedRelPaths };
+const clipToTokens = (
+  content: string,
+  tokens: number,
+): { readonly body: string; readonly whole: boolean } => {
+  if (estimateDreamTokens(content) <= tokens) return { body: content, whole: true };
+  const shown = sliceToTokens(content, tokens - 40);
+  return {
+    body: `${shown}\n...${DREAM_PROMPT_TRUNCATION_MARKER}: showing ${shown.length} of ${content.length} characters]`,
+    whole: false,
+  };
 };
 
-const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
-  const sections: string[] = [
+export interface DreamPromptPlan {
+  readonly prompt: string;
+  /** Existing files the model saw whole; it may rewrite only these (and MEMORY.md). */
+  readonly fullyShownRelPaths: ReadonlySet<string>;
+  /** The unseen tail of an oversized MEMORY.md, kept verbatim below the model's new index. */
+  readonly memoryIndexRemainder: string | null;
+}
+
+/**
+ * Builds the dream prompt inside a token budget: rules, then MEMORY.md (never cut), then pinned
+ * and other memory files, episodic notes, tasks and artifacts while the budget lasts.
+ */
+export const planDreamPrompt = (
+  input: ProjectDreamInput,
+  maxTokens: number = DREAM_PROMPT_MAX_TOKENS,
+): DreamPromptPlan => {
+  const fullyShownRelPaths = new Set<string>();
+  const head: string[] = [
     "You are the Project Hub Sleep-Time Memory Consolidator ('Dreaming').",
     "Distill recent episodic logs, completed Board tasks, and published Artifacts into concise, durable project memory updates.",
     "",
     "Strict rules:",
     `- Keep \`MEMORY.md\` strictly under ${input.memoryIndexBudgetChars} characters. It is a lean pointer index linking to \`decisions.md\` and \`topics/*.md\`.`,
     "- NEVER modify `INSTRUCTIONS.md` or write under `episodic/weekly/` (weekly rollups are managed automatically).",
-    "- NEVER drop or truncate any existing `## Open User Requests` (or `## Open User Requests (Pinned Across Rotations)`) section in `MEMORY.md`.",
+    "- NEVER drop or truncate any `## Open User Requests` (or `## Open User Requests (Pinned Across Rotations)`) section in any file. Writes that drop one are rejected.",
+    `- Only rewrite an existing file that is shown in full below. Files marked \`${DREAM_PROMPT_TRUNCATION_MARKER}\` or not shown are partial to you; updates to them are dropped.`,
     "- Record durable architectural/product decisions in `decisions.md` and deeper subject notes in `topics/*.md`.",
     "- If stale workspace paths are listed under Detected Code Drift, update or prune those pointers cleanly.",
     "- Only emit updates for files that actually need changes. Return an empty `updates` array if nothing meaningful changed.",
     `- Optionally propose up to ${MAX_PROPOSED_TASKS_PER_RUN} concrete follow-up Board tasks in \`proposedTasks\` (or \`null\` when none are needed).`,
     '- Reply ONLY with valid JSON matching: {"summary": string, "updates": [{"relPath": string, "content": string, "summary": string | null, "reason": string | null}], "proposedTasks": [{"title": string, "description": string, "labels": string[] | null}] | null}. Use `null` for optional fields when unchanged or omitted.',
-    "",
-    `Project Goal: ${input.goal || "(not set)"}`,
-    `Last Dream At: ${input.lastDreamAt ?? "never"}`,
   ];
 
-  if (input.reason) {
-    sections.push(`Trigger Reason: ${input.reason}`);
-  }
-
-  if (input.codeDriftFindings && input.codeDriftFindings.length > 0) {
-    sections.push(
+  let memoryIndexRemainder: string | null = null;
+  const index = input.currentMemoryFiles.find((f) => f.relPath === "MEMORY.md");
+  if (index !== undefined) {
+    let indexBody = index.content;
+    if (estimateDreamTokens(index.content) > DREAM_MEMORY_INDEX_MAX_TOKENS) {
+      const slice = sliceToTokens(index.content, DREAM_MEMORY_INDEX_MAX_TOKENS);
+      const lineEnd = slice.lastIndexOf("\n");
+      indexBody = lineEnd > 0 ? slice.slice(0, lineEnd + 1) : slice;
+      memoryIndexRemainder = index.content.slice(indexBody.length);
+    } else {
+      fullyShownRelPaths.add("MEMORY.md");
+    }
+    if (memoryIndexRemainder !== null) {
+      head.push(
+        "",
+        `## Priority: \`MEMORY.md\` is ${index.content.length} characters, too long to show whole`,
+        `Below is its first ${indexBody.length} characters. Your main job this run: move the detail of that part into \`topics/*.md\` (decisions into \`decisions.md\`) and return \`MEMORY.md\` as a lean index for that part only. The server keeps the rest of the file, unseen, below your index, and later dreams continue with it. Copy any \`## Open User Requests\` lines you see verbatim.`,
+      );
+    } else if (index.content.length > input.memoryIndexBudgetChars) {
+      head.push(
+        "",
+        `## Priority: \`MEMORY.md\` is ${index.content.length} characters, over its ${input.memoryIndexBudgetChars}-character budget`,
+        "Your main job this run is to split it. You have its full text below. Move its detail into `topics/*.md` (and decisions into `decisions.md`), then rewrite `MEMORY.md` as a lean index that links to them. Copy the `## Open User Requests` section verbatim. Do not skip this because the file is long.",
+      );
+    }
+    head.push(
       "",
-      "## Detected Code Drift (Missing Workspace Paths)",
-      ...input.codeDriftFindings.map(
-        (finding) =>
-          `- \`${finding.citedPath}\` (cited in ${finding.memoryRelPaths.map((p) => `\`${p}\``).join(", ")})`,
-      ),
+      `## MEMORY.md (rev ${index.revision}${memoryIndexRemainder === null ? "" : `, first ${indexBody.length} of ${index.content.length} characters`})`,
+      indexBody,
     );
   }
 
-  const memoryIndex = input.currentMemoryFiles.find((f) => f.relPath === "MEMORY.md");
-  if (memoryIndex !== undefined && memoryIndex.content.length > input.memoryIndexBudgetChars) {
-    sections.push(
-      "",
-      `## Priority: \`MEMORY.md\` is ${memoryIndex.content.length} characters, over its ${input.memoryIndexBudgetChars}-character budget`,
-      "Your main job this run is to split it. You have its full text below. Move its detail into `topics/*.md` (and decisions into `decisions.md`), then rewrite `MEMORY.md` as a lean index that links to them. Copy the `## Open User Requests` section verbatim. Do not skip this because the file is long.",
+  // Reserve room for the omission notes the tail may add.
+  let remaining = maxTokens - estimateDreamTokens(head.join("\n")) - 200;
+  const tail: string[] = [];
+  const add = (text: string): boolean => {
+    const cost = estimateDreamTokens(text) + 1;
+    if (cost > remaining) return false;
+    tail.push(text);
+    remaining -= cost;
+    return true;
+  };
+  const addFile = (header: string, content: string, relPath: string, capTokens: number) => {
+    const headerCost = estimateDreamTokens(header) + 2;
+    if (remaining - headerCost < 64) return false;
+    const { body, whole } = clipToTokens(content, Math.min(capTokens, remaining - headerCost));
+    tail.push(`${header}\n${body}`);
+    remaining -= headerCost + estimateDreamTokens(body);
+    if (whole) fullyShownRelPaths.add(relPath);
+    return true;
+  };
+  const addLines = (title: string, lines: ReadonlyArray<string>) => {
+    if (lines.length === 0 || !add(`\n${title}`)) return;
+    const shown = lines.findIndex((line) => !add(line));
+    if (shown !== -1)
+      tail.push(`- ...[${lines.length - shown} more omitted for the prompt budget]`);
+  };
+
+  add("");
+  add(`Project Goal: ${clipToTokens(input.goal || "(not set)", 2_000).body}`);
+  add(`Last Dream At: ${input.lastDreamAt ?? "never"}`);
+  if (input.reason) add(`Trigger Reason: ${clipToTokens(input.reason, 1_000).body}`);
+  addLines(
+    "## Detected Code Drift (Missing Workspace Paths)",
+    (input.codeDriftFindings ?? []).map(
+      (finding) =>
+        `- \`${finding.citedPath}\` (cited in ${finding.memoryRelPaths.map((p) => `\`${p}\``).join(", ")})`,
+    ),
+  );
+
+  const others = input.currentMemoryFiles
+    .filter((f) => f.relPath !== "MEMORY.md" && !f.relPath.startsWith("episodic/"))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  if (others.length > 0 && add("\n## Other Memory Files")) {
+    const omitted = others.filter(
+      (f) =>
+        !addFile(
+          `### ${f.relPath} (rev ${f.revision}${f.pinned ? ", pinned" : ""})`,
+          f.content,
+          f.relPath,
+          Number.POSITIVE_INFINITY,
+        ),
     );
+    if (omitted.length > 0) {
+      tail.push(`- ...[${omitted.length} more files not shown for the prompt budget]`);
+    }
   }
 
-  const memoryPlan = planDreamMemoryFiles(input.currentMemoryFiles);
-  if (memoryPlan.truncatedRelPaths.size > 0) {
-    sections.push(
-      "",
-      `Files marked \`${DREAM_PROMPT_TRUNCATION_MARKER}\` are shown only in part. Do not rewrite them; updates to them are dropped.`,
+  if (
+    input.episodicMemoryFiles.length > 0 &&
+    add("\n## Recent Episodic Memory (`episodic/*.md`)")
+  ) {
+    const omitted = input.episodicMemoryFiles.filter(
+      (f) =>
+        !addFile(
+          `### ${f.relPath} (updated ${f.updatedAt})`,
+          f.content,
+          f.relPath,
+          MAX_EPISODIC_PROMPT_TOKENS,
+        ),
     );
-  }
-  sections.push("", "## Current Memory Files", ...memoryPlan.lines);
-
-  if (input.episodicMemoryFiles.length > 0) {
-    sections.push(
-      "",
-      "## Recent Episodic Memory (`episodic/*.md`)",
-      ...input.episodicMemoryFiles.map(
-        (f) =>
-          `### ${f.relPath} (updated ${f.updatedAt})\n${clipForDreamPrompt(f.content, MAX_EPISODIC_PROMPT_CHARS)}`,
-      ),
-    );
+    if (omitted.length > 0) {
+      tail.push(`- ...[${omitted.length} more episodic notes not shown for the prompt budget]`);
+    }
   }
 
-  if (input.completedTasks.length > 0) {
-    sections.push(
-      "",
-      "## Completed Tasks Since Last Dream",
-      ...input.completedTasks.map(
-        (t) =>
-          `- #${t.seq} ${t.title} (completed ${t.completedAt ?? t.updatedAt})${t.resultSummary ? `: ${t.resultSummary}` : ""}`,
-      ),
-    );
-  }
+  addLines(
+    "## Completed Tasks Since Last Dream",
+    input.completedTasks.map(
+      (t) =>
+        `- #${t.seq} ${t.title} (completed ${t.completedAt ?? t.updatedAt})${t.resultSummary ? `: ${t.resultSummary}` : ""}`,
+    ),
+  );
+  addLines(
+    "## New/Updated Artifacts Since Last Dream",
+    input.recentArtifacts.map(
+      ({ meta, contentPreview }) =>
+        `- \`${meta.slug}\` (${meta.kind}, v${meta.currentVersion}): ${meta.title}${meta.summary ? `: ${meta.summary}` : ""}\n  Preview: ${contentPreview.slice(0, 400)}`,
+    ),
+  );
 
-  if (input.recentArtifacts.length > 0) {
-    sections.push(
-      "",
-      "## New/Updated Artifacts Since Last Dream",
-      ...input.recentArtifacts.map(
-        ({ meta, contentPreview }) =>
-          `- \`${meta.slug}\` (${meta.kind}, v${meta.currentVersion}): ${meta.title}${meta.summary ? `: ${meta.summary}` : ""}\n  Preview: ${contentPreview.slice(0, 400)}`,
-      ),
-    );
-  }
-
-  const prompt = sections.join("\n");
-  if (prompt.length <= DREAM_PROMPT_MAX_CHARS) return prompt;
-  const marker = `\n...[dream prompt cut at ${DREAM_PROMPT_MAX_CHARS} characters]`;
-  return `${prompt.slice(0, DREAM_PROMPT_MAX_CHARS - marker.length)}${marker}`;
+  return {
+    prompt: [...head, ...tail].join("\n"),
+    fullyShownRelPaths,
+    memoryIndexRemainder,
+  };
 };
+
+const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string =>
+  planDreamPrompt(input).prompt;
 
 const firstMeaningfulLine = (content: string): string => {
   for (const rawLine of content.split(/\r?\n/)) {
@@ -2786,26 +2850,27 @@ const make = Effect.gen(function* () {
           });
         }
 
-        const executionResult = yield* executor
-          .consolidate({
-            projectId: input.projectId,
-            dreamRunId,
-            trigger: input.trigger,
-            goal: config.goal,
-            modelSelection,
-            lastDreamAt,
-            memoryIndexBudgetChars: MEMORY_INDEX_BUDGET_CHARS,
-            currentMemoryFiles,
-            episodicMemoryFiles,
-            completedTasks,
-            recentArtifacts,
-            ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
-            ...(input.reason === undefined ? {} : { reason: input.reason }),
-          })
-          .pipe(
-            Effect.map((output) => ({ ok: true as const, output })),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-          );
+        const dreamInput: ProjectDreamInput = {
+          projectId: input.projectId,
+          dreamRunId,
+          trigger: input.trigger,
+          goal: config.goal,
+          modelSelection,
+          lastDreamAt,
+          memoryIndexBudgetChars: MEMORY_INDEX_BUDGET_CHARS,
+          currentMemoryFiles,
+          episodicMemoryFiles,
+          completedTasks,
+          recentArtifacts,
+          ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        };
+        // The same plan the executor's prompt is built from: what the model saw whole.
+        const promptPlan = planDreamPrompt(dreamInput);
+        const executionResult = yield* executor.consolidate(dreamInput).pipe(
+          Effect.map((output) => ({ ok: true as const, output })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
 
         if (!executionResult.ok) {
           return yield* persistFailure(formatDreamErrorMessage(executionResult.error));
@@ -2822,9 +2887,10 @@ const make = Effect.gen(function* () {
           string,
           { readonly relPath: string; readonly update: ProjectDreamMemoryUpdate }
         >();
-        // The model saw these only in part, so rewriting them would drop what it never read.
-        const partiallyShownFolded = new Set(
-          [...planDreamMemoryFiles(currentMemoryFiles).truncatedRelPaths].map(
+        // An existing file the model did not see whole can't be rewritten without losing what it
+        // never read; MEMORY.md shown in part is handled by keeping its unseen remainder.
+        const fullyShownFolded = new Set(
+          [...promptPlan.fullyShownRelPaths, "MEMORY.md"].map(
             ProjectMemoryService.foldMemoryRelPath,
           ),
         );
@@ -2843,7 +2909,7 @@ const make = Effect.gen(function* () {
             continue;
           }
           const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
-          if (partiallyShownFolded.has(folded)) {
+          if (existingPathByFolded.has(folded) && !fullyShownFolded.has(folded)) {
             yield* Effect.logWarning("Dream update to a partially shown memory file dropped", {
               projectId: input.projectId,
               relPath: checked.value.relPath,
@@ -2885,11 +2951,18 @@ const make = Effect.gen(function* () {
           if (relPath === "MEMORY.md") {
             const previousMemory = currentContentByPath.get("MEMORY.md");
             const previousOpenRequests = extractOpenUserRequestsBlock(previousMemory);
-            const protectedMemory = enforceMemoryIndexBudgetPreservingOpenRequests(
-              previousMemory,
-              update.content,
-              MEMORY_INDEX_BUDGET_CHARS,
-            );
+            const protectedMemory =
+              promptPlan.memoryIndexRemainder === null
+                ? enforceMemoryIndexBudgetPreservingOpenRequests(
+                    previousMemory,
+                    update.content,
+                    MEMORY_INDEX_BUDGET_CHARS,
+                  )
+                : // The model rewrote only the part it saw; the rest stays as it was, uncapped.
+                  preserveOpenUserRequestsInMemory(
+                    previousMemory,
+                    `${update.content.trimEnd()}\n\n${promptPlan.memoryIndexRemainder.trimStart()}`,
+                  );
             finalContent = protectedMemory.content;
             if (previousOpenRequests !== null && previousOpenRequests.body.length > 0) {
               const finalOpenRequests = extractOpenUserRequestsBlock(finalContent);
@@ -2901,6 +2974,26 @@ const make = Effect.gen(function* () {
               preservedOpenUserRequests = true;
             } else if (protectedMemory.preserved) {
               preservedOpenUserRequests = true;
+            }
+          }
+
+          if (relPath !== "MEMORY.md") {
+            const previousOpenRequests = extractOpenUserRequestsBlock(
+              currentContentByPath.get(relPath),
+            );
+            if (
+              previousOpenRequests !== null &&
+              previousOpenRequests.body.length > 0 &&
+              !areAllPinnedLinesPreserved(
+                previousOpenRequests,
+                extractOpenUserRequestsBlock(finalContent),
+              )
+            ) {
+              yield* Effect.logWarning("Dream update dropping Open User Requests rejected", {
+                projectId: input.projectId,
+                relPath,
+              });
+              continue;
             }
           }
 

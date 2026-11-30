@@ -374,3 +374,98 @@ it("config patches cannot carry the server-owned dream watermark", () => {
   });
   expect(decoded.dreamConfig).toEqual({ enabled: true });
 });
+
+it.effect("event-key cancellation never turns off the nightly dream", () =>
+  Effect.gen(function* () {
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const projectId = ProjectId.make("proj-event-cancel");
+    const taskKey = "task:t-1:completed";
+
+    yield* hub.enable({
+      projectId,
+      createCoordinatorThread: false,
+      dreamConfig: { enabled: false },
+    });
+    const handMade = yield* hub.timers.create({
+      projectId,
+      kind: "dream",
+      title: "Nightly dream",
+      promptHint: "",
+      schedule: { type: "fixed_time", timeOfDay: "03:00" },
+      cancelOnEventKey: taskKey,
+    });
+    yield* hub.updateConfig({ projectId, dreamConfig: { enabled: true } });
+
+    // Adoption clears the key, and a key written behind the service's back is ignored too.
+    expect((yield* dreamTimers(hub, projectId))[0]?.cancelOnEventKey).toBeNull();
+    yield* db.sql`UPDATE hub_timers SET cancel_on_event_key = ${taskKey} WHERE id = ${handMade.id}`;
+    expect(yield* hub.timers.cancelByEventKey(projectId, taskKey)).toBe(0);
+    expect(yield* enabledDreamIds(hub, projectId)).toEqual([handMade.id]);
+
+    const error = yield* Effect.flip(
+      hub.timers.update({ projectId, timerId: handMade.id, cancelOnEventKey: taskKey }),
+    );
+    expect(error._tag).toBe("ProjectHubValidationError");
+  }).pipe(Effect.provide(makeEnv(allReady))),
+);
+
+it.effect("export and import keep which timer is the nightly dream", () =>
+  Effect.gen(function* () {
+    const sourceId = ProjectId.make("proj-transfer-source");
+    const targetId = ProjectId.make("proj-transfer-target");
+
+    const exported = yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      yield* hub.enable({
+        projectId: sourceId,
+        createCoordinatorThread: false,
+        dreamConfig: { enabled: false },
+      });
+      yield* hub.updateConfig({ projectId: sourceId, nightlyDreamTime: "05:30" });
+      const ownedId = (yield* hub.getSnapshot(sourceId)).nightlyDreamTimerId;
+      expect(ownedId).not.toBeNull();
+      return { bundle: yield* hub.exportBundle(sourceId), ownedId };
+    }).pipe(Effect.provide(makeEnv(allReady)));
+
+    yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      yield* hub.importBundle(targetId, exported.bundle);
+      expect((yield* hub.getSnapshot(targetId)).nightlyDreamTimerId).toBe(exported.ownedId);
+
+      yield* hub.updateConfig({ projectId: targetId, dreamConfig: { enabled: true } });
+      expect(yield* dreamTimers(hub, targetId)).toMatchObject([
+        { id: exported.ownedId, enabled: true, schedule: { timeOfDay: "05:30" } },
+      ]);
+    }).pipe(Effect.provide(makeEnv(allReady)));
+  }),
+);
+
+it.effect("an adopted hand-made nightly timer survives export and import", () =>
+  Effect.gen(function* () {
+    const sourceId = ProjectId.make("proj-transfer-adopted-source");
+    const targetId = ProjectId.make("proj-transfer-adopted-target");
+
+    const exported = yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      yield* hub.enable({
+        projectId: sourceId,
+        createCoordinatorThread: false,
+        dreamConfig: { enabled: false },
+      });
+      const handMade = yield* dailyDream(hub, sourceId, "Nightly dream", "04:45");
+      yield* hub.updateConfig({ projectId: sourceId, dreamConfig: { enabled: true } });
+      const bundle = yield* hub.exportBundle(sourceId);
+      expect(bundle.payload.nightlyDreamTimerId).toBe(handMade.id);
+      return { bundle, handMadeId: handMade.id };
+    }).pipe(Effect.provide(makeEnv(allReady)));
+
+    yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      yield* hub.importBundle(targetId, exported.bundle);
+      yield* hub.updateConfig({ projectId: targetId, dreamConfig: { enabled: true } });
+      expect(yield* enabledDreamIds(hub, targetId)).toEqual([exported.handMadeId]);
+      expect(yield* dreamTimers(hub, targetId)).toHaveLength(1);
+    }).pipe(Effect.provide(makeEnv(allReady)));
+  }),
+);
