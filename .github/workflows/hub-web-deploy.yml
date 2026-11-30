@@ -80,7 +80,8 @@ jobs:
       - name: Checkout
         uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6.1.0
         with:
-          persist-credentials: false
+          # No persist-credentials: false. Removing auth runs `git submodule foreach`, which fails
+          # on the gitlinks under .repos/ that sparse checkout leaves without a .gitmodules entry.
           sparse-checkout: |
             /*
             !/.repos/
