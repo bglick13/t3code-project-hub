@@ -1,0 +1,212 @@
+import type { EnvironmentServerConfig } from "@t3tools/client-runtime/connection";
+import type { EnvironmentThreadShell } from "@t3tools/client-runtime/state/shell";
+import {
+  DEFAULT_CLIENT_SETTINGS,
+  EnvironmentId,
+  ProjectId,
+  ProviderInstanceId,
+  ThreadId,
+  type ProjectHubSummary,
+} from "@t3tools/contracts";
+import { Atom } from "effect/reactivity";
+import { describe, expect, it, vi } from "vite-plus/test";
+import { userEvent } from "vite-plus/test/browser";
+
+import { render } from "../../test/render";
+import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
+import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
+import { makeThreadFixture } from "../test-fixtures";
+import {
+  useProjects,
+  useQuietThreadShell,
+  useQuietThreadShells,
+  useServerConfigs,
+} from "../state/entities";
+import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
+import type { Project } from "../types";
+import {
+  projectHubSummariesAcrossAtom,
+  projectHubSummariesLoadedAcrossAtom,
+} from "./projectHub/projectHubUtils";
+import Sidebar from "./Sidebar";
+import { SidebarProvider } from "./ui/sidebar";
+
+vi.mock("../state/entities", { spy: true });
+vi.mock("../state/environments", { spy: true });
+vi.mock("../hooks/useProjectHubRouteKey", { spy: true });
+vi.mock(import("./projectHub/projectHubUtils"), async (original) => ({
+  ...(await original()),
+  projectHubSummariesAcrossAtom: vi.fn(),
+  projectHubSummariesLoadedAcrossAtom: vi.fn(),
+}));
+vi.mock("./sidebar/SidebarChrome", () => ({
+  SidebarChromeHeader: () => null,
+  SidebarChromeFooter: () => null,
+}));
+
+const local = EnvironmentId.make("local");
+
+function project(id: string): Project {
+  return {
+    id: ProjectId.make(id),
+    environmentId: local,
+    title: id,
+    workspaceRoot: `/projects/${id}`,
+    repositoryIdentity: null,
+    defaultModelSelection: null,
+    createdAt: "2026-01-01T00:00:00.000Z",
+    updatedAt: "2026-01-01T00:00:00.000Z",
+    scripts: [],
+  };
+}
+
+function summary(
+  projectId: string,
+  overrides: Partial<ProjectHubSummary> = {},
+): readonly [string, ProjectHubSummary] {
+  return [
+    `${local}:${projectId}`,
+    {
+      projectId: ProjectId.make(projectId),
+      enabled: true,
+      goal: "",
+      coordinatorThreadId: null,
+      unreadOutboxCount: 0,
+      urgentUnreadCount: 0,
+      unreadUrgentOutbox: [],
+      readyTaskCount: 0,
+      claimedTaskCount: 0,
+      blockedTaskCount: 0,
+      ...overrides,
+    } as ProjectHubSummary,
+  ];
+}
+
+function setup(input: {
+  projects: readonly Project[];
+  summaries: ReadonlyArray<readonly [string, ProjectHubSummary]>;
+  loaded?: boolean;
+  activeKey?: string | null;
+  coordinators?: readonly EnvironmentThreadShell[];
+}): Disposable {
+  const stack = new DisposableStack();
+  const previousSettings = getClientSettings();
+  stack.defer(() => __setClientSettingsForTests(previousSettings));
+  __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
+  localStorage.removeItem("t3code:sidebar:hubs-expanded");
+  localStorage.removeItem("t3code:sidebar:hub-setup-dismissed");
+  vi.mocked(usePrimaryEnvironmentId).mockReturnValue(local);
+  vi.mocked(useConnectedEnvironmentIds).mockReturnValue([local]);
+  vi.mocked(useProjects).mockReturnValue([...input.projects]);
+  vi.mocked(useQuietThreadShells).mockReturnValue([]);
+  vi.mocked(useQuietThreadShell).mockImplementation(
+    (ref) => input.coordinators?.find((thread) => thread.id === ref?.threadId) ?? null,
+  );
+  vi.mocked(useServerConfigs).mockReturnValue(
+    new Map([
+      [
+        local,
+        {
+          scratchWorkspaceRoot: null,
+          shellThreadFamilies: false,
+          environment: { capabilities: { projectHub: true } },
+        } as unknown as EnvironmentServerConfig,
+      ],
+    ]),
+  );
+  vi.mocked(projectHubSummariesAcrossAtom).mockReturnValue(Atom.make(new Map(input.summaries)));
+  vi.mocked(projectHubSummariesLoadedAcrossAtom).mockReturnValue(Atom.make(input.loaded ?? true));
+  vi.mocked(useProjectHubRouteKey).mockReturnValue(input.activeKey ?? null);
+  return stack;
+}
+
+const renderSidebar = () =>
+  render(
+    <SidebarProvider>
+      <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+    </SidebarProvider>,
+  );
+
+describe("sidebar Hubs section", () => {
+  it("lists every enabled Hub, unread first, and opens the clicked one", async () => {
+    const coordinatorId = ThreadId.make("infra-coordinator");
+    const coordinator = {
+      ...makeThreadFixture({
+        environmentId: local,
+        id: coordinatorId,
+        projectId: ProjectId.make("infra"),
+      }),
+      runtime: {
+        status: "running" as const,
+        activeRunId: null,
+        providerInstanceId: ProviderInstanceId.make("codex"),
+        providerName: "Codex",
+        lastError: null,
+        updatedAt: "2026-01-01T00:00:00.000Z",
+      },
+    } as EnvironmentThreadShell;
+    using _setup = setup({
+      projects: [project("t3code"), project("marketing"), project("infra"), project("no-hub")],
+      summaries: [
+        summary("t3code"),
+        summary("marketing", { unreadOutboxCount: 2 }),
+        summary("infra", { coordinatorThreadId: coordinatorId }),
+        summary("no-hub", { enabled: false }),
+      ],
+      activeKey: `${local}:t3code`,
+      coordinators: [coordinator],
+    });
+    await using screen = await renderSidebar();
+
+    const rows = screen.getByTestId("sidebar-hub-row");
+    expect(rows.elements().map((row) => row.textContent)).toEqual([
+      "MGmarketing2",
+      "IAinfra, working",
+      "T3t3code",
+    ]);
+    await expect.element(rows.nth(2)).toHaveAttribute("aria-current", "page");
+    await expect.element(rows.nth(0)).not.toHaveAttribute("aria-current");
+    expect(screen.container.querySelector('[aria-label^="Open Project Hub for"]')).toBeNull();
+
+    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+    await userEvent.click(rows.nth(0));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/project-hub/$environmentId/$projectId",
+      params: { environmentId: local, projectId: "marketing" },
+    });
+
+    await userEvent.click(screen.getByTestId("sidebar-hubs-toggle"));
+    expect(screen.getByTestId("sidebar-hub-row").elements()).toHaveLength(0);
+    await expect.element(screen.getByTestId("sidebar-hubs-toggle")).toHaveTextContent("Hubs32");
+  });
+
+  it("offers setup in the same slot until the first Hub, and stays gone once dismissed", async () => {
+    using _setup = setup({ projects: [project("t3code")], summaries: [] });
+    await using screen = await renderSidebar();
+
+    const card = screen.getByTestId("sidebar-hub-setup");
+    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+    await userEvent.click(card.getByRole("button", { name: "Set up a Hub" }));
+    expect(navigate).toHaveBeenCalledExactlyOnceWith({
+      to: "/project-hub/$environmentId/$projectId",
+      params: { environmentId: local, projectId: "t3code" },
+    });
+
+    await userEvent.click(card.getByRole("button", { name: "Dismiss" }));
+    await expect.element(card).not.toBeInTheDocument();
+    await screen.rerender(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    expect(screen.container.querySelector('[data-testid="sidebar-hub-setup"]')).toBeNull();
+  });
+
+  it("does not offer setup before the summaries arrive", async () => {
+    using _setup = setup({ projects: [project("t3code")], summaries: [], loaded: false });
+    await using screen = await renderSidebar();
+
+    await expect.element(screen.getByRole("button", { name: "New thread" })).toBeVisible();
+    expect(screen.container.querySelector('[data-testid="sidebar-hub-setup"]')).toBeNull();
+  });
+});

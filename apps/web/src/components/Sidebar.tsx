@@ -118,6 +118,7 @@ import {
 import {
   buildSidebarProjectPickerEntries,
   projectGroupsSpanEnvironments,
+  buildSidebarHubEntries,
   resolveSidebarProjectHubTarget,
   resolveSidebarProjectScopeKeys,
   getSidebarProjectSettingsKey,
@@ -289,7 +290,13 @@ import {
   SidebarProjectFolderHeader,
   sidebarFolderRowId,
 } from "./sidebar/SidebarProjectFolderHeader";
-import { projectHubSummariesAcrossAtom, projectHubSummaryKey } from "./projectHub/projectHubUtils";
+import {
+  projectHubSummariesAcrossAtom,
+  projectHubSummariesLoadedAcrossAtom,
+  projectHubSummaryKey,
+} from "./projectHub/projectHubUtils";
+import { SidebarHubSection, SidebarHubSetupCard } from "./sidebar/SidebarHubSection";
+import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import {
   SidebarDragBoundary,
   SidebarSectionHeader,
@@ -1077,6 +1084,10 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectHubSummaries = useAtomValue(
     projectHubSummariesAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
   );
+  const projectHubSummariesLoaded = useAtomValue(
+    projectHubSummariesLoadedAcrossAtom(JSON.stringify(projectHubEnvironmentIds)),
+  );
+  const projectHubRouteKey = useProjectHubRouteKey();
   const queuePendingFileDrop = useSidebarPendingFileDropStore((s) => s.queuePendingFileDrop);
   const clearPendingFileDrop = useSidebarPendingFileDropStore((s) => s.clearPendingFileDrop);
   const [renamingThreadRef, setRenamingThreadRef] = useState<ScopedThreadRef | null>(null);
@@ -1332,6 +1343,13 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         environmentId: target.environmentId,
         projectId: target.projectId,
       },
+    });
+  });
+  const openProjectHubRef = useStableCallback((projectRef: ScopedProjectRef) => {
+    if (isMobile) setOpenMobile(false);
+    void router.navigate({
+      to: "/project-hub/$environmentId/$projectId",
+      params: { environmentId: projectRef.environmentId, projectId: projectRef.projectId },
     });
   });
   const startThreadInProjectFolder = useStableCallback((group: SidebarProjectSnapshot) => {
@@ -3174,37 +3192,26 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const hubCapableProjectGroups = projectGroups.filter(
     (group) => resolveProjectHubTarget(group) !== null,
   );
-  const activeProjectHubGroup =
-    (scopedProjectGroups.length === 1 && resolveProjectHubTarget(scopedProjectGroups[0]!) !== null
-      ? scopedProjectGroups[0]
-      : undefined) ??
-    (preferredHubProjectRef
-      ? hubCapableProjectGroups.find(
-          (group) =>
-            (group.environmentId === preferredHubProjectRef.environmentId &&
-              group.id === preferredHubProjectRef.projectId) ||
-            group.memberProjectRefs.some(
-              (ref) =>
-                ref.environmentId === preferredHubProjectRef.environmentId &&
-                ref.projectId === preferredHubProjectRef.projectId,
-            ),
-        )
-      : undefined) ??
-    hubCapableProjectGroups[0] ??
-    null;
-  let activeProjectHubUnreadCount = 0;
-  let activeProjectHubUrgentCount = 0;
-  if (activeProjectHubGroup) {
-    for (const ref of activeProjectHubGroup.memberProjectRefs) {
-      const summary = projectHubSummaries.get(
-        projectHubSummaryKey(ref.environmentId, ref.projectId),
-      );
-      if (summary?.enabled) {
-        activeProjectHubUnreadCount += summary.unreadOutboxCount;
-        activeProjectHubUrgentCount += summary.urgentUnreadCount;
-      }
-    }
-  }
+  const hubEntries = buildSidebarHubEntries({
+    groups: projectGroups,
+    getSummary: (ref) =>
+      projectHubSummaries.get(projectHubSummaryKey(ref.environmentId, ref.projectId)),
+    resolveEnvironmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,
+  });
+  const hubSetupGroup =
+    hubEntries.length === 0 && projectHubSummariesLoaded
+      ? ((preferredHubProjectRef
+          ? hubCapableProjectGroups.find((group) =>
+              group.memberProjectRefs.some(
+                (ref) =>
+                  ref.environmentId === preferredHubProjectRef.environmentId &&
+                  ref.projectId === preferredHubProjectRef.projectId,
+              ),
+            )
+          : undefined) ??
+        hubCapableProjectGroups[0] ??
+        null)
+      : null;
   return (
     <SidebarFolderDrop>
       <SidebarChromeHeader isElectron={isElectron} />
@@ -3215,27 +3222,6 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
           <SidebarGroup className="z-[1]">
             <SidebarThreadHeader
               hasProjects={projectGroups.length > 0}
-              projectHub={
-                activeProjectHubGroup ? (
-                  <SidebarHeaderIconButton
-                    label={gt("Open Project Hub for {project}", {
-                      project: activeProjectHubGroup.displayName,
-                    })}
-                    onClick={() => openProjectHub(activeProjectHubGroup)}
-                  >
-                    <OrbitIcon className="size-4" />
-                    {activeProjectHubUnreadCount > 0 ? (
-                      <span
-                        aria-hidden="true"
-                        className={cn(
-                          "absolute right-1 top-1 size-1.5 rounded-full",
-                          activeProjectHubUrgentCount > 0 ? "bg-destructive" : "bg-warning",
-                        )}
-                      />
-                    ) : null}
-                  </SidebarHeaderIconButton>
-                ) : null
-              }
               projectScope={
                 <Combobox
                   items={projectScopeItems}
@@ -3529,6 +3515,16 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
         }
       >
         <SidebarGroup className="flex-1" role="presentation">
+          {!isSearchingThreads && hubEntries.length > 0 ? (
+            <SidebarHubSection
+              entries={hubEntries}
+              activeKey={projectHubRouteKey}
+              onOpen={openProjectHubRef}
+            />
+          ) : null}
+          {!isSearchingThreads && hubSetupGroup ? (
+            <SidebarHubSetupCard onSetUp={() => openProjectHub(hubSetupGroup)} />
+          ) : null}
           {isSearchingThreads ? (
             threadSearchResults.length > 0 ? (
               <DndContext
