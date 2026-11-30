@@ -1,4 +1,3 @@
-import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -13,6 +12,7 @@ import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
 import {
   answerOutboxNotificationChoice,
+  isRelayLinkedEnvironment,
   type OutboxChoiceHostView,
   type OutboxNotificationChoice,
   outboxChoiceFromResponse,
@@ -55,8 +55,7 @@ function waitForAtom<A, B>(
   });
 }
 
-/** Whether a saved, enabled environment has this id, once the catalog has loaded. */
-async function isPairedEnvironment(
+async function isRelayLinked(
   registry: AtomRegistry.AtomRegistry,
   environmentId: string,
 ): Promise<boolean> {
@@ -66,13 +65,13 @@ async function isPairedEnvironment(
     (value) => (value.isReady ? value : undefined),
     Date.now() + CONNECT_TIMEOUT_MS,
   );
-  return (
-    catalog !== undefined &&
-    new Set(enabledEnvironmentIds(catalog)).has(EnvironmentId.make(environmentId))
-  );
+  return catalog !== undefined && isRelayLinkedEnvironment(catalog, environmentId);
 }
 
-/** Reads the tapped question's project from its own host, so the push cannot vouch for itself. */
+/**
+ * Reads the tapped question's project from its own host, so the push cannot vouch for itself. The
+ * hub is read fresh on the current session: a cached snapshot could predate a host rollback.
+ */
 async function loadHostView(
   registry: AtomRegistry.AtomRegistry,
   choice: OutboxNotificationChoice,
@@ -80,21 +79,29 @@ async function loadHostView(
   const deadline = Date.now() + CONNECT_TIMEOUT_MS;
   const environmentId = EnvironmentId.make(choice.environmentId);
   const projectId = ProjectId.make(choice.projectId);
-  const [hub, project] = await Promise.all([
-    waitForAtom(
-      registry,
-      serverEnvironment.projectHubLive({ environmentId, input: { projectId } }),
-      (result) => Option.getOrUndefined(AsyncResult.value(result)),
-      deadline,
-    ),
-    waitForAtom(
-      registry,
-      environmentProjects.projectAtom({ environmentId, projectId }),
-      (value) => value ?? undefined,
-      deadline,
-    ),
-  ]);
-  if (hub === undefined || project === undefined) return null;
+  const project = await waitForAtom(
+    registry,
+    environmentProjects.projectAtom({ environmentId, projectId }),
+    (value) => value ?? undefined,
+    deadline,
+  );
+  if (project === undefined) return null;
+  const connected = await waitForAtom(
+    registry,
+    environmentCatalog.stateAtom(environmentId),
+    (result) =>
+      AsyncResult.getOrElse(result, () => null)?.phase === "connected" ? true : undefined,
+    deadline,
+  );
+  if (connected === undefined) return null;
+  const read = await runAtomCommand(
+    registry,
+    serverEnvironment.projectHubRead,
+    { environmentId, input: { projectId } },
+    { reportFailure: false },
+  );
+  if (read._tag !== "Success" || Option.isNone(read.value)) return null;
+  const hub = read.value.value;
   return {
     projectTitle: project.title,
     outbox: hub.status === "supported" ? hub.snapshot.outbox : null,
@@ -112,7 +119,7 @@ export function handleOutboxNotificationResponse(
   if (choice === null) return;
   void answerOutboxNotificationChoice({
     choice,
-    isPaired: (environmentId) => isPairedEnvironment(registry, environmentId),
+    isRelayLinked: (environmentId) => isRelayLinked(registry, environmentId),
     loadHost: (target) => loadHostView(registry, target),
     answer: (target) =>
       runAtomCommand(

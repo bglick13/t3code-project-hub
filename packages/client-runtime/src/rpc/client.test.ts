@@ -36,6 +36,7 @@ import {
   runStream,
   subscribe,
   subscribeDynamicWithSession,
+  readProjectHubInCurrentSession,
   subscribeProjectHub,
   subscribeProjectHubSummaries,
   refreshVcsBranch,
@@ -821,6 +822,43 @@ describe("Project Hub capability-gated subscriptions", () => {
         expect(unsupportedCalls).toBe(0);
         expect(supportedCalls).toBe(1);
         expect(observed[1]).toEqual({ status: "supported", snapshot: upgradedSnapshot });
+      }),
+  );
+
+  it.effect(
+    "reads the hub from the current session, not a snapshot an earlier session cached",
+    () =>
+      Effect.gen(function* () {
+        const { activeSession, supervisor } = yield* makeHarness();
+        const projectId = ProjectId.make("proj-1");
+        const read = readProjectHubInCurrentSession({ projectId }).pipe(
+          Effect.provideService(EnvironmentSupervisor.EnvironmentSupervisor, supervisor),
+        );
+        const supportedSnapshot = makeProjectHubSnapshot(projectId, 1);
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session({
+              [WS_METHODS.projectHubSubscribe]: () => Stream.make(supportedSnapshot),
+            } as unknown as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({
+              environment: { capabilities: { projectHub: true } },
+            } as ServerConfig),
+          }),
+        );
+        expect(yield* read).toEqual(
+          Option.some({ status: "supported", snapshot: supportedSnapshot }),
+        );
+
+        // A rolled-back host's session answers for itself.
+        yield* SubscriptionRef.set(
+          activeSession,
+          Option.some({
+            ...session({} as WsRpcProtocolClient),
+            initialConfig: Effect.succeed({ environment: { capabilities: {} } } as ServerConfig),
+          }),
+        );
+        expect(yield* read).toEqual(Option.some({ status: "unsupported" }));
       }),
   );
 

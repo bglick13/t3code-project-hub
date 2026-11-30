@@ -870,6 +870,18 @@ const make = Effect.gen(function* () {
           ORDER BY COALESCE(delivered_at, created_at) ASC, id ASC
           LIMIT ${safeLimit}
         )
+        UNION
+        SELECT * FROM (
+          -- A push keeps its question after it is marked read, so a tap can still find it.
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND status = 'read'
+            AND level IN ('attention', 'urgent')
+            AND options_json IS NOT NULL
+            AND answered_at IS NULL
+          ORDER BY read_at DESC, id ASC
+          LIMIT ${safeLimit}
+        )
       )
       ORDER BY created_at DESC
     `.pipe(
@@ -953,6 +965,11 @@ const make = Effect.gen(function* () {
             entity: "OutboxMessage",
             id: input.messageId,
           });
+        }
+        // A guarded answer comes from a push the user may have dismissed meanwhile. The check is
+        // atomic with dismiss, which takes the same write permit.
+        if (input.expectedRevision !== undefined && row.status === "dismissed") {
+          return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: row.id });
         }
         const options = decodeOutboxOptions(row.options_json);
         const chosen = options.find((option) => option.id === input.optionId);

@@ -204,10 +204,14 @@ export function relayChoiceNotificationBody(
     labels.length > RELAY_CHOICE_LETTERS.length
   )
     return null;
-  const shown = labels.map((label) => truncateRelayText(label, MAX_RELAY_CHOICE_LABEL_LENGTH));
+  // One line per option: a line break inside text could pass for another letter.
+  const oneLine = (text: string) => text.replace(/\s+/g, " ");
+  const shown = labels.map((label) =>
+    truncateRelayText(oneLine(label), MAX_RELAY_CHOICE_LABEL_LENGTH),
+  );
   if (new Set(shown).size !== shown.length) return null;
   return [
-    truncateRelayText(headline, MAX_RELAY_SUMMARY_TEXT_LENGTH),
+    truncateRelayText(oneLine(headline), MAX_RELAY_SUMMARY_TEXT_LENGTH),
     ...shown.map((label, index) => `${RELAY_CHOICE_LETTERS[index]}. ${label}`),
   ].join("\n");
 }

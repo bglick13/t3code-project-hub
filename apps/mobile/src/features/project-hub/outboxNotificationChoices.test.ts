@@ -1,5 +1,12 @@
-import { ProjectHubRequestError, ProjectId, type ProjectOutboxMessage } from "@t3tools/contracts";
+import { BearerConnectionTarget, RelayConnectionTarget } from "@t3tools/client-runtime/connection";
+import {
+  EnvironmentId,
+  ProjectHubRequestError,
+  ProjectId,
+  type ProjectOutboxMessage,
+} from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import * as Option from "effect/Option";
 import { AsyncResult } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 
@@ -8,6 +15,7 @@ import {
   answerOutboxNotificationChoice,
   checkOutboxChoice,
   hubChoiceCategories,
+  isRelayLinkedEnvironment,
   type OutboxChoiceHostView,
   outboxChoiceFromResponse,
   registerHubChoiceCategories,
@@ -214,19 +222,61 @@ describe("checkOutboxChoice", () => {
   });
 });
 
+describe("isRelayLinkedEnvironment", () => {
+  const devbox = EnvironmentId.make("env-devbox");
+  const relay = new RelayConnectionTarget({ environmentId: devbox, label: "Devbox" });
+  const local = new BearerConnectionTarget({
+    environmentId: devbox,
+    label: "Devbox",
+    connectionId: "local-1",
+  });
+  const catalog = (entry: {
+    readonly target: RelayConnectionTarget | BearerConnectionTarget;
+    readonly enabled?: boolean;
+    readonly alternateRoutes?: ReadonlyArray<{
+      readonly target: RelayConnectionTarget;
+      readonly profile: Option.Option<never>;
+    }>;
+  }) => ({
+    isReady: true,
+    entries: new Map([[devbox, { profile: Option.none(), enabled: true, ...entry }]]),
+  });
+
+  it("accepts only an environment saved from T3 Connect", () => {
+    expect(isRelayLinkedEnvironment(catalog({ target: relay }), "env-devbox")).toBe(true);
+    expect(
+      isRelayLinkedEnvironment(
+        catalog({
+          target: local,
+          alternateRoutes: [{ target: relay, profile: Option.none() }],
+        }),
+        "env-devbox",
+      ),
+    ).toBe(true);
+  });
+
+  it("refuses a local pairing that only claims the publisher's id", () => {
+    expect(isRelayLinkedEnvironment(catalog({ target: local }), "env-devbox")).toBe(false);
+    expect(isRelayLinkedEnvironment(catalog({ target: relay }), "env-laptop")).toBe(false);
+    expect(isRelayLinkedEnvironment(catalog({ target: relay, enabled: false }), "env-devbox")).toBe(
+      false,
+    );
+  });
+});
+
 describe("answerOutboxNotificationChoice", () => {
   const run = (
     result: AsyncResult.Success<unknown, unknown> | AsyncResult.Failure<unknown, unknown>,
     hostView: OutboxChoiceHostView | null = host,
     tapped: OutboxNotificationChoice = choice,
-    paired: ReadonlyArray<string> = ["env-devbox"],
+    linked: ReadonlyArray<string> = ["env-devbox"],
   ) => {
     const alert = vi.fn();
     const answer = vi.fn(() => Promise.resolve(result));
     const loadHost = vi.fn(() => Promise.resolve(hostView));
     const outcome = answerOutboxNotificationChoice({
       choice: tapped,
-      isPaired: (environmentId) => Promise.resolve(paired.includes(environmentId)),
+      isRelayLinked: (environmentId) => Promise.resolve(linked.includes(environmentId)),
       loadHost,
       answer,
       alert,
@@ -253,11 +303,11 @@ describe("answerOutboxNotificationChoice", () => {
     expect(alert).toHaveBeenCalledWith("Check this question in the app", expect.any(String));
   });
 
-  it("only opens the app for an environment this phone has not paired", async () => {
+  it("only opens the app for an environment this phone did not save from T3 Connect", async () => {
     const { outcome, alert, answer, loadHost } = run(AsyncResult.success({}), host, choice, [
       "env-laptop",
     ]);
-    expect(await outcome).toBe("unpaired");
+    expect(await outcome).toBe("unlinked");
     expect(loadHost).not.toHaveBeenCalled();
     expect(answer).not.toHaveBeenCalled();
     expect(alert).not.toHaveBeenCalled();

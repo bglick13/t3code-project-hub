@@ -1,4 +1,7 @@
+import { hasRelayRoute } from "@t3tools/client-runtime/connection";
+import type { EnvironmentCatalogState } from "@t3tools/client-runtime/state/connections";
 import type { AtomCommandResult } from "@t3tools/client-runtime/state/runtime";
+import { EnvironmentId } from "@t3tools/contracts";
 import type { ProjectOutboxMessage } from "@t3tools/contracts";
 import {
   clipRelayHeadline,
@@ -128,6 +131,23 @@ export function outboxChoiceFromResponse(response: unknown): OutboxNotificationC
   };
 }
 
+/**
+ * Whether the phone saved this environment from T3 Connect, which links an id only to the host
+ * whose key the relay authenticated. A local pairing that merely claims the same id does not count.
+ */
+export function isRelayLinkedEnvironment(
+  catalog: EnvironmentCatalogState,
+  environmentId: string,
+): boolean {
+  const entry = catalog.entries.get(EnvironmentId.make(environmentId));
+  return (
+    entry !== undefined &&
+    entry.enabled &&
+    entry.unsupportedReason === undefined &&
+    hasRelayRoute(entry)
+  );
+}
+
 /** What the tapped question's host itself reports, read over the phone's own session. */
 export interface OutboxChoiceHostView {
   readonly projectTitle: string;
@@ -190,8 +210,8 @@ function staleAnswerCode(cause: Cause.Cause<unknown>): "conflict" | "not_found" 
  */
 export async function answerOutboxNotificationChoice(input: {
   readonly choice: OutboxNotificationChoice;
-  /** Whether the phone has this environment paired; a push for any other only opens the app. */
-  readonly isPaired: (environmentId: string) => Promise<boolean>;
+  /** Whether the phone saved this environment from T3 Connect; any other push only opens the app. */
+  readonly isRelayLinked: (environmentId: string) => Promise<boolean>;
   /** Null when the host did not connect in time. */
   readonly loadHost: (choice: OutboxNotificationChoice) => Promise<OutboxChoiceHostView | null>;
   readonly answer: (
@@ -199,7 +219,7 @@ export async function answerOutboxNotificationChoice(input: {
   ) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly alert: (title: string, message: string) => void;
   readonly resolveMessage?: MessageResolver;
-}): Promise<"answered" | "stale" | "unverified" | "unpaired" | "failed"> {
+}): Promise<"answered" | "stale" | "unverified" | "unlinked" | "failed"> {
   const resolve = input.resolveMessage ?? m;
   const failedTitle = resolve(msg("Could not send your answer"));
   const alertAnswered = () =>
@@ -214,7 +234,7 @@ export async function answerOutboxNotificationChoice(input: {
       resolve(msg("Question no longer available")),
       resolve(msg("This question was removed before your tap, so nothing was sent.")),
     );
-  if (!(await input.isPaired(input.choice.environmentId))) return "unpaired";
+  if (!(await input.isRelayLinked(input.choice.environmentId))) return "unlinked";
   const host = await input.loadHost(input.choice);
   if (host === null) {
     input.alert(

@@ -110,6 +110,12 @@ describe("relayChoiceNotificationBody", () => {
     expect(body?.split("\n").map((line) => line.length)).toEqual([120, 63, 5]);
   });
 
+  it("keeps each option on its own line, so a label cannot pass for another letter", () => {
+    expect(relayChoiceNotificationBody("Ship\nit?", ["Yes\nB. Delete prod", "No\r\n"])).toBe(
+      "Ship it?\nA. Yes B. Delete prod\nB. No",
+    );
+  });
+
   it("refuses options that read the same once shortened, and counts it cannot letter", () => {
     const prefix = "Deploy the release candidate after the migration finishes to ";
     expect(relayChoiceNotificationBody("Where?", [`${prefix}production`, `${prefix}staging`])).toBe(

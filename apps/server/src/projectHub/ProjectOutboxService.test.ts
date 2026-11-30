@@ -913,6 +913,12 @@ it.effect("getSnapshot keeps the question that leads the Coordinator's push", ()
     expect(snapshot.outbox.some((item) => item.id === lead?.id)).toBe(true);
     expect(snapshot.guardsOutboxAnswerRevision).toBe(true);
 
+    // The push stays pinned to it after it is marked read, still unanswered.
+    if (lead === null) return yield* Effect.die("the question should lead");
+    yield* outbox.markRead(projectId, lead.id);
+    const afterRead = yield* hub.getSnapshot(projectId);
+    expect(afterRead.outbox.find((item) => item.id === lead.id)?.status).toBe("read");
+
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("lead-snapshot"))),
 );
@@ -2351,6 +2357,44 @@ it.effect("an answer sent against an older revision cannot overwrite a newer one
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("question-stale-answer"))),
+);
+
+it.effect("a push's guarded answer cannot reach a question dismissed before the tap", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+    const projectId = ProjectId.make("proj-outbox-dismissed-answer");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ship now?",
+      body: "",
+      options: [
+        { id: "yes", label: "Yes" },
+        { id: "no", label: "No" },
+      ],
+    });
+    yield* outbox.dismiss(projectId, question.id);
+
+    const refused = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: question.id, optionId: "yes", expectedRevision: 0 }),
+    );
+    expect(refused._tag).toBe("ProjectHubNotFoundError");
+    const [row] = yield* outbox.list(projectId, 10);
+    expect(row?.status).toBe("dismissed");
+    expect(row?.answer).toBeNull();
+    const answerEvents = (yield* inbox.listRecent(projectId, 50)).filter(
+      (event) => (event.payload as { readonly outboxAnswer?: unknown }).outboxAnswer !== undefined,
+    );
+    expect(answerEvents).toEqual([]);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("question-dismissed-answer"))),
 );
 
 it.effect("outboxOptionsProblem rejects option sets the UI cannot offer as one tap", () =>
