@@ -66,6 +66,21 @@ export const PROJECT_HUB_READ_ACTIONS = [
   "list_hubs",
 ] as const;
 
+// A thread reaches its own project's Hub; see resolveCallerProject in handlers.ts.
+const HUB_ACCESS =
+  "Threads use their own project's Hub; a full-access Coordinator or an MCP client may pass projectId for another.";
+
+const ArtifactFileFields = {
+  attachmentId: Schema.optional(TrimmedNonEmptyString),
+  sourcePath: Schema.optional(TrimmedNonEmptyString),
+};
+
+const BootstrapArtifactInput = Schema.Struct({
+  ...ProjectHubBootstrapArtifactInput.fields,
+  content: Schema.optional(Schema.String),
+  ...ArtifactFileFields,
+});
+
 const sharedDeps = [
   McpInvocationContext.McpInvocationContext,
   ThreadManagementService.ThreadManagementService,
@@ -73,8 +88,7 @@ const sharedDeps = [
 ] as const;
 
 const ProjectMemoryTool = Tool.make("project_memory", {
-  description:
-    "Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md), search (query), history (relPath), write (relPath, content, expectedRevision?, summary?, pinned?, reason?), append (relPath, text, reason?), revert (relPath, targetRevision, reason?).",
+  description: `Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md), search (query), history (relPath), write (relPath, content, expectedRevision?, summary?, pinned?, reason?), append (relPath, text, reason?), revert (relPath, targetRevision, reason?). ${HUB_ACCESS}`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([...PROJECT_MEMORY_READ_ACTIONS, "write", "append", "revert"]),
@@ -105,8 +119,7 @@ const ProjectMemoryTool = Tool.make("project_memory", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectArtifactTool = Tool.make("project_artifact", {
-  description:
-    "Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content, summary?, tags?, pinned?, changeNote?), pin (artifactId, pinned), archive (artifactId, archived), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved).",
+  description: `Project Hub shared versioned artifacts. Actions: list (kind?, tag?, pinnedOnly?), read (artifactIdOrSlug, version?), history (artifactId), publish (slug, title, kind, content|attachmentId|sourcePath, summary?, tags?, pinned?, changeNote?; attachmentId is a text file ≤10 MB uploaded via t3_attachment_prepare_upload, for large files; sourcePath is an absolute path, for threads on this machine), pin (artifactId, pinned), archive (artifactId, archived), list_comments (artifactId, includeResolved?), reply_comment (anchorId, body, mentions?), resolve_comment (anchorId, resolved). ${HUB_ACCESS}`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -131,6 +144,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
     pinnedOnly: Schema.optional(Schema.Boolean),
     archived: Schema.optional(Schema.Boolean),
     content: Schema.optional(Schema.String),
+    ...ArtifactFileFields,
     changeNote: Schema.optional(Schema.String),
     version: Schema.optional(PositiveInt),
     anchorId: Schema.optional(TrimmedNonEmptyString),
@@ -156,8 +170,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectBoardTool = Tool.make("project_board", {
-  description:
-    'Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (a linkedBranch delivery waits in review, pass headSha; once merged, land it with land: true, deliveryId: task.review.deliveryId), fail_task.',
+  description: `Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (a linkedBranch delivery waits in review, pass headSha; once merged, land it with land: true, deliveryId: task.review.deliveryId), fail_task. Threads use their own project's Hub; an MCP client may pass projectId; a full-access Coordinator may read another Hub's board.`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -227,7 +240,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & federation controls. This Hub's timers, including its nightly dream, live only here (not in repo files, cron or OS schedulers). Actions: status, list_timers (both report nightlyDreamTimerId), list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place, so never schedule+cancel to move a timer), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} when you need the user to decide; they answer in one tap, needs level attention|urgent, and the pick arrives as a user_message inbox event with payload.outboxAnswer), trigger_dream (reason?), update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields keep their value; dreamConfig.enabled turns Dreaming and its nightly dream on or off, reusing an existing daily dream timer; move the nightly dream with nightlyDreamTime), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?; omitted models and Dreaming get defaults), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
+    "Project Hub coordinator & federation controls. This Hub's timers, including its nightly dream, live only here (not in repo files, cron or OS schedulers). Who: reads, as project_memory; list_hubs, anyone; changes (timers, notify_user, trigger_dream, update_config, start_coordinator), this Hub's Coordinator, or at full access another Coordinator or an MCP client; bootstrap_project, a Coordinator or MCP client at full access; message_project, Coordinators. Actions: status, list_timers (both report nightlyDreamTimerId), list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place, so never schedule+cancel to move a timer), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} when you need the user to decide; they answer in one tap, needs level attention|urgent, and the pick arrives as a user_message inbox event with payload.outboxAnswer), trigger_dream (reason?), update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields keep their value; dreamConfig.enabled turns Dreaming and its nightly dream on or off, reusing an existing daily dream timer; move the nightly dream with nightlyDreamTime), start_coordinator (starts a missing Coordinator, which then reads any held handoff), bootstrap_project (projects with no Hub only; projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts? (slug, title, kind?, content|attachmentId|sourcePath), tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread? (false: seed without starting it, check, then start_coordinator), handoffPrompt?, allowCrossProjectMessages? (default true), dedupeKey?, targetEnvironmentId?; omitted models and Dreaming get defaults; returns its channels), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -238,6 +251,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
       "notify_user",
       "trigger_dream",
       "update_config",
+      "start_coordinator",
       "bootstrap_project",
       "message_project",
     ]),
@@ -264,7 +278,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     memory: Schema.optional(Schema.String),
     allowCrossProjectMessages: Schema.optional(Schema.Boolean),
     channels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
-    artifacts: Schema.optional(Schema.Array(ProjectHubBootstrapArtifactInput)),
+    artifacts: Schema.optional(Schema.Array(BootstrapArtifactInput)),
     tasks: Schema.optional(Schema.Array(ProjectHubBootstrapTaskInput)),
     createCoordinatorThread: Schema.optional(Schema.Boolean),
     coordinatorModelSelection: Schema.optional(ModelSelection),

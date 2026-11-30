@@ -32,6 +32,7 @@ import * as HttpRouter from "effect/http/HttpRouter";
 import { McpSchema, McpServer } from "effect/ai";
 import * as NodeOS from "node:os";
 
+import * as ServerConfig from "../../../config.ts";
 import * as ServerEnvironment from "../../../environment/ServerEnvironment.ts";
 import * as ProjectionStore from "../../../orchestration-v2/ProjectionStore.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
@@ -62,6 +63,16 @@ import { ProjectHubToolkit } from "./tools.ts";
 
 const isOrchestratorMcpFailure = Schema.is(OrchestratorMcpFailure);
 
+const testServerConfig = ServerConfig.layerTest(NodeOS.tmpdir(), {
+  prefix: "t3-project-hub-mcp-config-",
+});
+const projectHubHandlersLayer = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+  Layer.provide(testServerConfig),
+);
+const projectHubToolkitLayer = McpHttpServer.layerProjectHubToolkit.pipe(
+  Layer.provide(testServerConfig),
+);
+
 const makeTestLayer = (
   projectId: ProjectId,
   threadId: ThreadId,
@@ -89,9 +100,7 @@ const makeTestLayer = (
         mockThreads,
         NodeCrypto.layer,
       );
-      return McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
-        Layer.provideMerge(base),
-      );
+      return projectHubHandlersLayer.pipe(Layer.provideMerge(base));
     }),
   ).pipe(Layer.provideMerge(NodeServices.layer));
 
@@ -838,7 +847,7 @@ const makeCrossEnvFixture = (suffix: string) =>
       actorKind: "coordinator",
     });
 
-    const macPeerTools = McpHttpServer.layerProjectHubToolkit.pipe(
+    const macPeerTools = projectHubToolkitLayer.pipe(
       Layer.provide(macThreadsLayer),
       Layer.provide(macRemoteProbeLayer),
       Layer.provide(Layer.succeedContext(macHubCtx)),
@@ -858,7 +867,7 @@ const makeCrossEnvFixture = (suffix: string) =>
       getThreadShell: (id) => Effect.succeed(devboxShells.get(id) ?? null),
     });
 
-    const devboxServerLayer = McpHttpServer.layerProjectHubToolkit.pipe(
+    const devboxServerLayer = projectHubToolkitLayer.pipe(
       Layer.provideMerge(McpHttpServer.layerInProcessMcpServer),
       Layer.provide(PeerForwarding.layer),
       Layer.provide(Layer.succeedContext(linking)),
@@ -924,12 +933,12 @@ it.effect(
         const fx = yield* makeCrossEnvFixture("full-access");
         yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
 
-        // Local Project Hub is NOT enabled on Devbox; omitting environmentId is denied with remote hint.
+        // Local Project Hub is NOT enabled on Devbox; omitting environmentId is denied and says how to enable it.
         const localMissing = yield* fx.callFromDevbox(fx.workerFullId, "project_memory", {
           action: "read",
         });
         expect(toolFailureOf(localMissing)).toMatchObject({ code: "capability_denied" });
-        expect(toolFailureOf(localMissing)?.message).toContain("environmentId");
+        expect(toolFailureOf(localMissing)?.message).toContain("bootstrap_project");
 
         // Read Coordinator's MEMORY.md across the peer link.
         const memRead = yield* fx.callFromDevbox(fx.workerFullId, "project_memory", {
@@ -1268,9 +1277,7 @@ it.effect(
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
         const hubCtx = yield* Layer.build(hubLayer);
-        const serverLayer = McpHttpServer.layerMcpTransport(
-          McpHttpServer.layerProjectHubToolkit,
-        ).pipe(
+        const serverLayer = McpHttpServer.layerMcpTransport(projectHubToolkitLayer).pipe(
           Layer.provide(Layer.succeedContext(settingsCtx)),
           Layer.provide(Layer.succeedContext(hubCtx)),
           Layer.provide(
@@ -1640,7 +1647,7 @@ it.effect(
           ],
         ]);
 
-        const localLayer = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        const localLayer = projectHubHandlersLayer.pipe(
           Layer.provideMerge(
             Layer.mergeAll(
               ProjectHubLayer.layerTest(localRoot),
@@ -1999,7 +2006,7 @@ it.effect(
         }),
       );
 
-      const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+      const env = projectHubHandlersLayer.pipe(
         Layer.provideMerge(failingPostsHubLayer),
         Layer.provideMerge(baseEnv),
       );
@@ -2172,7 +2179,7 @@ it.effect(
             ),
         });
 
-        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        const env = projectHubHandlersLayer.pipe(
           Layer.provideMerge(
             ProjectHubLayer.layerTest(rootDir).pipe(
               Layer.provide(Layer.mergeAll(threadLaunchMock, projectServiceMock)),
@@ -2221,9 +2228,10 @@ it.effect(
               Effect.provideService(McpInvocationContext.McpInvocationContext, scopeOf(threadId)),
             );
 
-          // 1. Non-Coordinator worker MUST fail closed on list_hubs, bootstrap_project, and message_project.
+          // 1. A worker may read the Hub directory but fails closed on bootstrap_project and message_project.
+          const workerList = yield* call(workerA, { action: "list_hubs" });
+          expect(workerList?.isFailure, JSON.stringify(workerList)).toBe(false);
           for (const forbidden of [
-            { action: "list_hubs" },
             { action: "bootstrap_project", projectId: projB, goal: "Unauthorized" },
             { action: "message_project", targetProjectId: projB, body: "Unauthorized" },
           ]) {
@@ -2236,10 +2244,14 @@ it.effect(
 
           // 2. Peer-linked thread (linkOrigin) CANNOT act as Coordinator for federation actions.
           yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: linkedCoord });
-          const linkedList = yield* call(linkedCoord, { action: "list_hubs" });
-          expect(linkedList?.isFailure).toBe(true);
-          if (linkedList?.isFailure && isOrchestratorMcpFailure(linkedList.result)) {
-            expect(linkedList.result.code).toBe("capability_denied");
+          const linkedBootstrap = yield* call(linkedCoord, {
+            action: "bootstrap_project",
+            projectId: projB,
+            goal: "Unauthorized",
+          });
+          expect(linkedBootstrap?.isFailure).toBe(true);
+          if (linkedBootstrap?.isFailure && isOrchestratorMcpFailure(linkedBootstrap.result)) {
+            expect(linkedBootstrap.result.code).toBe("capability_denied");
           }
           yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
 
@@ -2399,12 +2411,12 @@ it.effect(
         });
         yield* linkTo(fx.devboxLinks, fx.macPeer, "full-access");
 
-        // 1. Regular worker on Devbox (even with full-access link) CANNOT call list_hubs or message_project on Mac.
+        // 1. Regular worker on Devbox (even with full-access link) may list Mac's Hubs but CANNOT message_project there.
         const workerListRemote = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
           environmentId: fx.macDesc.environmentId,
           action: "list_hubs",
         });
-        expect(toolFailureOf(workerListRemote)).toMatchObject({ code: "capability_denied" });
+        expect(workerListRemote.isError, JSON.stringify(workerListRemote.content)).toBe(false);
 
         const workerMsgRemote = yield* fx.callFromDevbox(fx.workerFullId, "project_hub", {
           environmentId: fx.macDesc.environmentId,
@@ -2570,7 +2582,7 @@ it.effect(
           listShells: () => Effect.succeed([] as never),
         });
 
-        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        const env = projectHubHandlersLayer.pipe(
           Layer.provideMerge(
             ProjectHubLayer.layerTest(rootDir).pipe(Layer.provide(projectServiceMock)),
           ),
@@ -2710,18 +2722,19 @@ it.effect(
             expect(planMsg.result.code).toBe("capability_denied");
           }
 
-          // Finding 2a: standalone full-access OAuth client and unverified peer callers are rejected.
+          // Finding 2a: a standalone OAuth client or unverified peer names no source project, so it
+          // cannot message_project; it may still read the Hub directory (bootstrap is covered below).
           for (const scope of [standaloneOAuthScope, unverifiedPeerScope]) {
-            for (const params of [
-              { action: "list_hubs" },
-              { action: "bootstrap_project", projectId: projFresh, goal: "Blocked" },
-              { action: "message_project", targetProjectId: projB, body: "Blocked" },
-            ]) {
-              const res = yield* callWithScope(scope, params);
-              expect(res?.isFailure).toBe(true);
-              if (res?.isFailure && isOrchestratorMcpFailure(res.result)) {
-                expect(res.result.code).toBe("capability_denied");
-              }
+            const listed = yield* callWithScope(scope, { action: "list_hubs" });
+            expect(listed?.isFailure, JSON.stringify(listed)).toBe(false);
+            const res = yield* callWithScope(scope, {
+              action: "message_project",
+              targetProjectId: projB,
+              body: "Blocked",
+            });
+            expect(res?.isFailure).toBe(true);
+            if (res?.isFailure && isOrchestratorMcpFailure(res.result)) {
+              expect(res.result.code).toBe("capability_denied");
             }
           }
 
@@ -3117,7 +3130,7 @@ it.effect(
           Layer.provide(mockThreads),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
-        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        const env = projectHubHandlersLayer.pipe(
           Layer.provideMerge(Layer.mergeAll(hubLayer, mockThreads, NodeCrypto.layer)),
         );
 
@@ -3492,7 +3505,7 @@ it.effect(
           Layer.provide(mockThreads),
           Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
         );
-        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        const env = projectHubHandlersLayer.pipe(
           Layer.provideMerge(Layer.mergeAll(hubLayer, mockThreads, NodeCrypto.layer)),
         );
 
@@ -3765,7 +3778,7 @@ it.effect(
           Layer.provide(Layer.mergeAll(dispatcherLayer, support)),
           Layer.provideMerge(hubLayer),
         );
-        const env = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+        const env = projectHubHandlersLayer.pipe(
           Layer.provideMerge(runtimeLayer),
           Layer.provideMerge(support),
         );

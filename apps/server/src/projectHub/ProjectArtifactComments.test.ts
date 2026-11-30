@@ -25,6 +25,7 @@ import * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../mcp/McpToolAccess.ts";
 import * as McpToolAccessTestkit from "../mcp/McpToolAccess.testkit.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ServerConfig from "../config.ts";
 import * as ProjectHubHandlers from "../mcp/toolkits/projectHub/handlers.ts";
 import { ProjectHubToolkit } from "../mcp/toolkits/projectHub/tools.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
@@ -472,6 +473,9 @@ it.effect(
         };
 
         const baseLayer = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provide(
+            ServerConfig.layerTest(rootDir, { prefix: "t3-artifact-comments-config-" }),
+          ),
           Layer.provideMerge(
             Layer.mergeAll(makeTestLayer(rootDir), fakeThreadManagement, Digest.layer),
           ),

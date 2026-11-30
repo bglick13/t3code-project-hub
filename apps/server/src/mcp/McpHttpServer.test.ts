@@ -2760,6 +2760,9 @@ it.effect(
           Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
           Layer.provide(projectServiceMock),
           Layer.provide(McpToolAccessTestkit.liveThreadsLayer),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-project-hub-config-" }),
+          ),
         );
 
         yield* HttpRouter.serve(

@@ -275,6 +275,10 @@ export class ProjectHubService extends Context.Service<
       readonly projectId: ProjectId;
       readonly reason?: string | undefined;
     }) => Effect.Effect<ProjectInboxEvent, ProjectHubDomainError>;
+    /** Launches an enabled Hub's missing Coordinator, which then handles any pending inbox (such as a held bootstrap handoff). */
+    readonly startCoordinator: (input: {
+      readonly projectId: ProjectId;
+    }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly resetCircuitBreaker: (input: {
       readonly projectId: ProjectId;
     }) => Effect.Effect<ProjectHubResetCircuitBreakerResult, ProjectHubDomainError>;
@@ -718,6 +722,7 @@ const make = Effect.gen(function* () {
 
   const enable: ProjectHubService["Service"]["enable"] = Effect.fn("ProjectHubService.enable")(
     function* (input) {
+      let launchedCoordinator = false;
       const saved = yield* rotation.withProjectLock(
         input.projectId,
         Effect.gen(function* () {
@@ -757,6 +762,7 @@ const make = Effect.gen(function* () {
               .pipe(Effect.orElseSucceed(() => null));
             if (launched !== null) {
               coordinatorThreadId = launched.threadId;
+              launchedCoordinator = true;
             }
           }
 
@@ -806,6 +812,10 @@ const make = Effect.gen(function* () {
       }
       if (input.coordinatorModelSelection != null) {
         yield* applyCoordinatorModel(input.projectId);
+      }
+      // Work queued while the Hub had no Coordinator, such as a held bootstrap handoff, waits for one.
+      if (launchedCoordinator && (yield* inbox.countPending(input.projectId)) > 0) {
+        yield* inbox.notifyEnqueued(input.projectId, 0);
       }
 
       return saved;
@@ -1536,6 +1546,7 @@ const make = Effect.gen(function* () {
             return {
               ...storedResult,
               config: finalConfig,
+              channels: yield* board.listChannels(input.projectId),
             } satisfies ProjectHubBootstrapResult;
           }
         }
@@ -1553,7 +1564,7 @@ const make = Effect.gen(function* () {
             entity: "ProjectHub",
             id: input.projectId,
             reason:
-              "Project Hub is already configured for this project; bootstrap_project only initializes unconfigured Hubs.",
+              "Project Hub is already configured for this project; bootstrap_project only initializes unconfigured Hubs. Change an existing Hub with `project_hub update_config`.",
           });
         }
 
@@ -1896,7 +1907,7 @@ const make = Effect.gen(function* () {
                     entity: "ProjectHub",
                     id: input.projectId,
                     reason:
-                      "Project Hub is already configured for this project; bootstrap_project only initializes unconfigured Hubs.",
+                      "Project Hub is already configured for this project; bootstrap_project only initializes unconfigured Hubs. Change an existing Hub with `project_hub update_config`.",
                   });
                 }
 
@@ -2235,6 +2246,7 @@ const make = Effect.gen(function* () {
         return {
           ...txOutcome.result,
           config: finalConfig,
+          channels: yield* board.listChannels(input.projectId),
         } satisfies ProjectHubBootstrapResult;
       }),
     );
@@ -2515,6 +2527,31 @@ const make = Effect.gen(function* () {
     },
   );
 
+  const startCoordinator: ProjectHubService["Service"]["startCoordinator"] = Effect.fn(
+    "ProjectHubService.startCoordinator",
+  )(function* (input) {
+    const config = yield* configService.get(input.projectId);
+    if (config === null) {
+      return yield* new ProjectHubNotFoundError({
+        entity: "ProjectHubConfig",
+        id: input.projectId,
+      });
+    }
+    if (!config.enabled) {
+      return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+    }
+    if (config.coordinatorThreadId !== null) return config;
+    const started = yield* enable({ projectId: input.projectId, createCoordinatorThread: true });
+    if (started.coordinatorThreadId === null) {
+      return yield* new ProjectHubValidationError({
+        field: "coordinatorModelSelection",
+        reason:
+          "no ready provider model can run the Coordinator; set coordinatorModelSelection with update_config, then retry",
+      });
+    }
+    return started;
+  });
+
   const resetCircuitBreaker: ProjectHubService["Service"]["resetCircuitBreaker"] = Effect.fn(
     "ProjectHubService.resetCircuitBreaker",
   )(function* (input) {
@@ -2677,6 +2714,7 @@ const make = Effect.gen(function* () {
     bootstrapProject,
     sendCrossProjectMessage,
     wake,
+    startCoordinator,
     resetCircuitBreaker,
     rotateCoordinator,
     getSnapshot,
@@ -2987,6 +3025,7 @@ export const layerDisabled = Layer.succeed(
     bootstrapProject: disabledFail,
     sendCrossProjectMessage: disabledFail,
     wake: disabledFail,
+    startCoordinator: disabledFail,
     resetCircuitBreaker: disabledFail,
     rotateCoordinator: disabledFail,
     getSnapshot: Effect.fn("ProjectHubService.disabled.getSnapshot")(function* (projectId) {

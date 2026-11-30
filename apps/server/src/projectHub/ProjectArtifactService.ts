@@ -35,7 +35,7 @@ import {
   nowIso,
 } from "./projectHubUtils.ts";
 
-const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
+export const MAX_ARTIFACT_BYTES = 10 * 1024 * 1024;
 const SLUG_PATTERN = /^[a-z0-9][a-z0-9._-]{0,127}$/;
 const VIEWPORT_HEIGHT_UNIT =
   /(?<![\w.+/]|[\w-]-)(?:\d+(?:\.\d+)?|\.\d+)[sld]?v(?:h|b|max)(?![\w-])/i;

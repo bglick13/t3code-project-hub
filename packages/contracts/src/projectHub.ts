@@ -1277,6 +1277,8 @@ export const ProjectHubBootstrapResult = Schema.Struct({
   publishedArtifacts: Schema.Array(ProjectArtifactMeta),
   createdTasks: Schema.Array(ProjectBoardTask),
   handoffEvent: Schema.NullOr(ProjectInboxEvent),
+  /** Every channel the new Hub has. Optional: older linked servers do not send it. */
+  channels: Schema.optional(Schema.Array(ProjectBoardChannel)),
 });
 export type ProjectHubBootstrapResult = typeof ProjectHubBootstrapResult.Type;
 
