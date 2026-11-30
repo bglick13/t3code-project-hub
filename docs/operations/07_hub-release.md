@@ -4,13 +4,13 @@ The fork's release train is [`.github/workflows/hub-release.yml`](../../.github/
 
 electron-updater reads Releases without credentials, so while the repository is private every check gets a 404. The app treats that, an empty feed, a track with no release yet, and a release without its feed file as nothing to offer: no error and no app row in the Update dialog. A failed connection is still an error, even when electron-updater's retry of `latest-mac.yml` then 404s.
 
-Hub versions do not line up with the npm `t3` releases a track switch checks (`0.1.13-hub.2` sorts below `0.1.13`), so the Hub switches tracks to whatever its own feed offers on the new track.
+Hub versions are not on npm (`0.1.13-hub.2` sorts below `0.1.13`), so a Hub build's track switch looks up the newest release on the new track in this repository's releases. It reads that release's database migration head from its `t3-manifest.json` asset. The desktop app takes whatever its own feed offers on the new track. A remote is blocked from crossing tracks when the release has no manifest asset, because nothing proves the release can open its database.
 
 macOS installs an update only into a Developer ID signed and notarized app. The macOS job signs with `CSC_LINK` and `CSC_KEY_PASSWORD` and notarizes with `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. A publishing run fails without all five. Jobs in the `hub-release` environment also read repository-level secrets, so any of them can live at either level.
 
 ## CLI runtime archives
 
-Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz` and `SHA256SUMS` in upstream's layout. The brand overlay points `CLI_RELEASE_REPOSITORY` in [`cliRelease.ts`](../../packages/shared/src/cliRelease.ts) at `releaseRepository` in `brand/brand.json`. So when a Hub desktop sets up an SSH host, it installs the desktop's own version from this repository. The remote's `t3 update`, `t3 service install`, and updates started from a client download from here too. Builds without the overlay, like local dev and `devbox-release.sh`, still use upstream's releases.
+Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz`, `SHA256SUMS`, and `t3-manifest.json` in upstream's layout. The brand overlay points `CLI_RELEASE_REPOSITORY` in [`cliRelease.ts`](../../packages/shared/src/cliRelease.ts) at `releaseRepository` in `brand/brand.json`. So when a Hub desktop sets up an SSH host, it installs the desktop's own version from this repository. The remote's `t3 update`, `t3 service install`, and updates started from a client download from here too. Builds without the overlay, like local dev and `devbox-release.sh`, still use upstream's releases. That is why `build-ios-testflight.ts` builds an app only from a tree with the personal overlay.
 
 - No `darwin-arm64` archive is published yet, so a Mac cannot be an SSH host for a Hub desktop.
 - `scripts/install.sh` still looks up upstream's releases. To install a Hub build by hand, run it with `T3CODE_VERSION=<version>` and `T3CODE_RELEASE_BASE_URL=https://github.com/bglick13/t3code-project-hub/releases/download`.

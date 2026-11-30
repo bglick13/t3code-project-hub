@@ -242,9 +242,13 @@ describe("brand/brand.json", () => {
           NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
         );
       expect(patched, flavor).toContain(
-        `const CLI_RELEASE_REPOSITORY = "${manifest.releaseRepository}";`,
+        `const CLI_RELEASE_REPOSITORY: string = "${manifest.releaseRepository}";`,
       );
-      expect(patched, flavor).not.toContain("pingdotgg");
+      // Upstream's name stays only for the comparison that turns npm lookups off.
+      expect(patched.match(/pingdotgg/gu), flavor).toHaveLength(1);
+      expect(patched, flavor).toContain(
+        "CLI_RELEASES_ON_NPM = CLI_RELEASE_REPOSITORY === UPSTREAM_CLI_RELEASE_REPOSITORY;",
+      );
     }
     expect(manifest.urls.releases).toBe(
       `https://github.com/${manifest.releaseRepository}/releases`,

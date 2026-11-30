@@ -3,7 +3,14 @@ import {
   ServerNpmReleaseInput,
   type ServerNpmRelease,
 } from "@t3tools/contracts";
-import { npmReleaseDatabaseMigration } from "@t3tools/shared/cliRelease";
+import {
+  CLI_RELEASE_MANIFEST_FILE,
+  CLI_RELEASES_ON_NPM,
+  cliReleaseAssetUrl,
+  cliReleaseIndexPageUrl,
+  newestCliReleaseVersion,
+  npmReleaseDatabaseMigration,
+} from "@t3tools/shared/cliRelease";
 import { resolveCommandPath } from "@t3tools/shared/shell";
 import * as Cache from "effect/Cache";
 import * as Context from "effect/Context";
@@ -27,6 +34,14 @@ const decodeError = Schema.decodeUnknownOption(
   Schema.fromJsonString(Schema.Struct({ error: Schema.Struct({ code: Schema.String }) })),
 );
 const decodeInput = Schema.decodeUnknownEffect(ServerNpmReleaseInput);
+const decodeReleaseIndex = Schema.decodeUnknownOption(
+  Schema.fromJsonString(
+    Schema.Array(
+      Schema.Struct({ tag_name: Schema.String, draft: Schema.optionalKey(Schema.Boolean) }),
+    ),
+  ),
+);
+const RELEASE_INDEX_MAX_PAGES = 10;
 
 export class NpmRelease extends Context.Service<
   NpmRelease,
@@ -55,9 +70,42 @@ function toRelease(spec: string, json: string) {
   });
 }
 
-export const make = Effect.fn("NpmRelease.make")(function* () {
+export const make = Effect.fn("NpmRelease.make")(function* (
+  options: { readonly releasesOnNpm?: boolean } = {},
+) {
   const runner = yield* ProcessRunner.ProcessRunner;
   const http = yield* HttpClient.HttpClient;
+  // A fork's versions are not on npm, so its own GitHub releases answer, manifest asset included.
+  const lookupGitHub = Effect.fn("NpmRelease.lookupGitHub")(function* (spec: string) {
+    const unreachable = new ServerNpmReleaseError({
+      reason: "This build's GitHub releases could not be read.",
+    });
+    const fetchText = Effect.fn("NpmRelease.fetchGitHub")(
+      function* (url: string) {
+        const response = yield* http.get(url);
+        if (response.status === 404) return Option.none<string>();
+        if (response.status < 200 || response.status >= 300) return yield* unreachable;
+        return Option.some(yield* response.text);
+      },
+      Effect.timeout(Duration.seconds(15)),
+      Effect.mapError(() => unreachable),
+    );
+    let version: string | undefined = spec === "latest" || spec === "nightly" ? undefined : spec;
+    for (let page = 1; version === undefined && page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
+      const body = yield* fetchText(cliReleaseIndexPageUrl(page));
+      const releases = Option.isSome(body)
+        ? Option.getOrUndefined(decodeReleaseIndex(body.value))
+        : [];
+      if (releases === undefined) return yield* unreachable;
+      if (releases.length === 0) return null;
+      version = newestCliReleaseVersion(releases, spec === "latest" ? "stable" : "nightly");
+    }
+    if (version === undefined) return null;
+    const manifest = yield* fetchText(cliReleaseAssetUrl(version, CLI_RELEASE_MANIFEST_FILE));
+    // Releases from before the manifest asset report no migration, which blocks a track crossing.
+    if (Option.isNone(manifest)) return spec === version ? null : { version };
+    return yield* toRelease(version, manifest.value);
+  });
   const lookupPublic = Effect.fn("NpmRelease.lookupPublic")(function* (spec: string) {
     const unreachable = new ServerNpmReleaseError({
       reason: "npm is not installed and the public npm registry could not be reached.",
@@ -79,6 +127,7 @@ export const make = Effect.fn("NpmRelease.make")(function* () {
     capacity: 32,
     timeToLive: Duration.minutes(1),
     lookup: Effect.fn("NpmRelease.lookup")(function* (spec: string) {
+      if (!(options.releasesOnNpm ?? CLI_RELEASES_ON_NPM)) return yield* lookupGitHub(spec);
       // Without npm there is no configured registry to honor, so use the public one.
       const npmPath = yield* resolveCommandPath("npm");
       if (npmPath === null) return yield* lookupPublic(spec);

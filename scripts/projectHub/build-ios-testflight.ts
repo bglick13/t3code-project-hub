@@ -1867,6 +1867,16 @@ const probeCommandExists = Effect.fn("projectHub.iosTestFlight.probeCommandExist
   );
 });
 
+/** Why a mode that builds an app cannot use this tree: Metro embeds the source as it is, so an
+ * unbranded tree ships upstream's release repository and copy under the Hub identity. */
+export function personalOverlayProblem(
+  mode: IosTestFlightBuildMode,
+  markerFlavor: string | undefined,
+): string | null {
+  if (mode === "prebuild-only" || markerFlavor === "personal") return null;
+  return `--mode ${mode} needs a worktree made by \`node scripts/projectHub/brand-overlay.ts apply --flavor personal\`${markerFlavor === undefined ? "" : ` (this one carries "${markerFlavor}")`}, or the app would install and update servers from upstream's releases.`;
+}
+
 export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight")(function* (
   options: BuildIosTestFlightOptions,
   repoRootOverride?: string,
@@ -1919,6 +1929,9 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
       errors.push("Working tree is dirty. Commit/stash changes or pass --allow-dirty.");
     }
   }
+
+  const overlayProblem = personalOverlayProblem(options.mode, readBrandMarker(repoRoot)?.flavor);
+  if (overlayProblem !== null) (options.dryRun ? warnings : errors).push(overlayProblem);
 
   const remotes = yield* inspectGitRemotes(repoRoot, options.upstreamRemote, options.forkRemote);
   const remoteSafety = evaluateRemoteSafety({

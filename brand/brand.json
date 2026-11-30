@@ -216,8 +216,8 @@
     },
     {
       "file": "packages/shared/src/cliRelease.ts",
-      "find": "const CLI_RELEASE_REPOSITORY = \"pingdotgg/t3code\";",
-      "replace": "const CLI_RELEASE_REPOSITORY = \"{{releaseRepository}}\";"
+      "find": "const CLI_RELEASE_REPOSITORY: string = UPSTREAM_CLI_RELEASE_REPOSITORY;",
+      "replace": "const CLI_RELEASE_REPOSITORY: string = \"{{releaseRepository}}\";"
     },
     {
       "file": "scripts/build-desktop-artifact.ts",
