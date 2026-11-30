@@ -14314,7 +14314,7 @@
   "b31cc535367e397c": "Aktiviere „Live-Daten in Artefakten“ unter Einstellungen > Labs.",
   "91ace52ae45ffc63": "Live-Daten sind aus",
   "cc32752dd79ebe3c": "An",
-  "e85563ed056dfb8e": "Artefakt-Dashboards erhalten Projektdaten nur in Browsern, die Artefakt-Skripte vom Netzwerk abschirmen: in der Desktop-App sowie in Chrome oder Edge ab Version 152. Anderswo zeigen sie keine Daten.",
+  "0ea1fa8c0815b940": "Artefakt-Dashboards erhalten Projektdaten nur in Browsern, die Artefakt-Skripte vom Netzwerk abschirmen: in der Desktop-App sowie in Chrome oder Edge ab Version 152 auf dem Desktop. Anderswo zeigen sie keine Daten.",
   "3cc13d8efdad8ed3": "Artefakt-Dashboards erhalten Projektdaten in jedem Browser. Wo der Browser es nicht verhindern kann, könnten Artefakt-Skripte diese Daten per WebRTC über das Netzwerk senden; nutze das nur mit Artefakten, denen du vertraust.",
   "3ca0f9a7943296b0": "Artefakt-Dashboards erhalten keine Projektdaten.",
   "366db38b3e3c027c": "Die ausgewählten Rechner verwenden unterschiedliche Einstellungen für Live-Daten.",

@@ -14321,7 +14321,7 @@
   "b31cc535367e397c": "Slå på ”Livedata i artefakter” under Inställningar > Labs.",
   "91ace52ae45ffc63": "Livedata är av",
   "cc32752dd79ebe3c": "På",
-  "e85563ed056dfb8e": "Artefaktpaneler tar bara emot projektdata i webbläsare som stänger ute artefaktskript från nätverket: skrivbordsappen samt Chrome eller Edge 152 eller senare. På andra ställen visar de ingen data.",
+  "0ea1fa8c0815b940": "Artefaktpaneler tar bara emot projektdata i webbläsare som stänger ute artefaktskript från nätverket: skrivbordsappen samt Chrome eller Edge 152 eller senare på skrivbordet. På andra ställen visar de ingen data.",
   "3cc13d8efdad8ed3": "Artefaktpaneler tar emot projektdata i alla webbläsare. Där webbläsaren inte kan blockera det kan artefaktskript skicka den datan över nätverket via WebRTC; använd bara med artefakter du litar på.",
   "3ca0f9a7943296b0": "Artefaktpaneler tar inte emot någon projektdata.",
   "366db38b3e3c027c": "De valda datorerna använder olika inställningar för livedata.",

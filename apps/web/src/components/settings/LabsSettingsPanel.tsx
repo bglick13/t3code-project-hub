@@ -245,7 +245,7 @@ const ARTIFACT_LIVE_DATA_MODE_LABELS: Record<ArtifactLiveDataMode, string> = {
 };
 const ARTIFACT_LIVE_DATA_MODE_DESCRIPTIONS: Record<ArtifactLiveDataMode, string> = {
   auto: msg(
-    "Artifact dashboards receive project data only in browsers that block artifact scripts from the network: the desktop app, and Chrome or Edge 152 or later. Elsewhere they show no data.",
+    "Artifact dashboards receive project data only in browsers that block artifact scripts from the network: the desktop app, and desktop Chrome or Edge 152 or later. Elsewhere they show no data.",
   ),
   on: msg(
     "Artifact dashboards receive project data in every browser. Where the browser cannot block it, artifact scripts may send that data over the network via WebRTC; use only with artifacts you trust.",

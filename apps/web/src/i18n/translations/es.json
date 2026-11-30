@@ -14309,7 +14309,7 @@
   "b31cc535367e397c": "Activa «Datos en vivo en artefactos» en Ajustes > Labs.",
   "91ace52ae45ffc63": "Los datos en vivo están desactivados",
   "cc32752dd79ebe3c": "Activado",
-  "e85563ed056dfb8e": "Los paneles de artefactos reciben datos del proyecto solo en navegadores que bloquean el acceso a la red de los scripts de artefactos: la app de escritorio y Chrome o Edge 152 o posterior. En los demás no muestran datos.",
+  "0ea1fa8c0815b940": "Los paneles de artefactos reciben datos del proyecto solo en navegadores que bloquean el acceso a la red de los scripts de artefactos: la app de escritorio y Chrome o Edge 152 o posterior en escritorio. En los demás no muestran datos.",
   "3cc13d8efdad8ed3": "Los paneles de artefactos reciben datos del proyecto en cualquier navegador. Donde el navegador no puede impedirlo, los scripts de los artefactos podrían enviar esos datos por la red mediante WebRTC; úsalo solo con artefactos de confianza.",
   "3ca0f9a7943296b0": "Los paneles de artefactos no reciben datos del proyecto.",
   "366db38b3e3c027c": "Las máquinas seleccionadas usan distintos ajustes de datos en vivo.",

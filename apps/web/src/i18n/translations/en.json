@@ -14330,7 +14330,7 @@
   "b31cc535367e397c": "Turn on Live data in artifacts in Settings > Labs.",
   "91ace52ae45ffc63": "Live data is off",
   "cc32752dd79ebe3c": "On",
-  "e85563ed056dfb8e": "Artifact dashboards receive project data only in browsers that block artifact scripts from the network: the desktop app, and Chrome or Edge 152 or later. Elsewhere they show no data.",
+  "0ea1fa8c0815b940": "Artifact dashboards receive project data only in browsers that block artifact scripts from the network: the desktop app, and desktop Chrome or Edge 152 or later. Elsewhere they show no data.",
   "3cc13d8efdad8ed3": "Artifact dashboards receive project data in every browser. Where the browser cannot block it, artifact scripts may send that data over the network via WebRTC; use only with artifacts you trust.",
   "3ca0f9a7943296b0": "Artifact dashboards receive no project data.",
   "366db38b3e3c027c": "The selected machines use different live data settings.",

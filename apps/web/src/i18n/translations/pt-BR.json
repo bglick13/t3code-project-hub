@@ -14314,7 +14314,7 @@
   "b31cc535367e397c": "Ative “Dados ao vivo em artefatos” em Configurações > Labs.",
   "91ace52ae45ffc63": "Os dados ao vivo estão desativados",
   "cc32752dd79ebe3c": "Ativado",
-  "e85563ed056dfb8e": "Painéis de artefatos recebem dados do projeto apenas em navegadores que bloqueiam o acesso à rede dos scripts de artefatos: o app para desktop e o Chrome ou Edge 152 ou posterior. Nos demais, não mostram dados.",
+  "0ea1fa8c0815b940": "Painéis de artefatos recebem dados do projeto apenas em navegadores que bloqueiam o acesso à rede dos scripts de artefatos: o app para desktop e o Chrome ou Edge 152 ou posterior no computador. Nos demais, não mostram dados.",
   "3cc13d8efdad8ed3": "Painéis de artefatos recebem dados do projeto em qualquer navegador. Onde o navegador não consegue bloquear, scripts de artefatos podem enviar esses dados pela rede via WebRTC; use apenas com artefatos em que você confia.",
   "3ca0f9a7943296b0": "Painéis de artefatos não recebem dados do projeto.",
   "366db38b3e3c027c": "As máquinas selecionadas usam configurações diferentes de dados ao vivo.",

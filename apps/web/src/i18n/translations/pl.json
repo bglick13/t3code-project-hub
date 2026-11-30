@@ -14330,7 +14330,7 @@
   "b31cc535367e397c": "Włącz Dane na żywo w artefaktach w Ustawienia > Labs.",
   "91ace52ae45ffc63": "Dane na żywo są wyłączone",
   "cc32752dd79ebe3c": "Włączone",
-  "e85563ed056dfb8e": "Pulpity artefaktów odbierają dane projektu tylko w przeglądarkach, które odcinają skryptom artefaktów dostęp do sieci: w aplikacji na komputer oraz w Chrome lub Edge 152 i nowszych. W innych nie pokazują danych.",
+  "0ea1fa8c0815b940": "Pulpity artefaktów odbierają dane projektu tylko w przeglądarkach, które odcinają skryptom artefaktów dostęp do sieci: w aplikacji na komputer oraz w Chrome lub Edge 152 i nowszych na komputerze. W innych nie pokazują danych.",
   "3cc13d8efdad8ed3": "Pulpity artefaktów odbierają dane projektu w każdej przeglądarce. Tam, gdzie przeglądarka nie może tego zablokować, skrypty artefaktów mogą wysłać te dane przez sieć za pomocą WebRTC; używaj tylko z artefaktami, którym ufasz.",
   "3ca0f9a7943296b0": "Pulpity artefaktów nie odbierają danych projektu.",
   "366db38b3e3c027c": "Wybrane komputery używają różnych ustawień danych na żywo.",
