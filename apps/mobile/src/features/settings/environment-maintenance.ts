@@ -7,9 +7,10 @@ import {
 } from "@t3tools/contracts";
 import {
   CLI_RELEASE_INDEX_PAGE_SIZE,
-  CLI_RELEASES_PAGE_URL,
   cliReleaseChannelOf,
   cliReleaseIndexPageUrl,
+  cliReleaseRepositoryOf,
+  cliReleasesPageUrl,
   newestCliReleaseVersion,
 } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
@@ -67,11 +68,18 @@ async function fetchReleases(url: string, accept: string, signal: AbortSignal) {
   return response;
 }
 
-export async function findEnvironmentUpdate(currentVersion: string, signal: AbortSignal) {
+/** `server` is what the environment reports: its version and the repository it installs from. */
+export async function findEnvironmentUpdate(
+  server: { readonly serverVersion: string; readonly releaseRepository?: string | undefined },
+  signal: AbortSignal,
+) {
+  const currentVersion = server.serverVersion;
+  const repository = cliReleaseRepositoryOf(server.releaseRepository);
   const channel = cliReleaseChannelOf(currentVersion);
+  const releasesPage = cliReleasesPageUrl(repository);
   // Public release pages avoid the anonymous API quota shared by devices on the same network.
   const response = await fetchReleases(
-    channel === "stable" ? `${CLI_RELEASES_PAGE_URL}/latest` : `${CLI_RELEASES_PAGE_URL}.atom`,
+    channel === "stable" ? `${releasesPage}/latest` : `${releasesPage}.atom`,
     channel === "stable" ? "application/json" : "application/atom+xml",
     signal,
   );
@@ -92,7 +100,7 @@ export async function findEnvironmentUpdate(currentVersion: string, signal: Abor
     // Ten pages, as `t3 update` reads.
     for (let page = 1; page <= 10; page++) {
       const response = await fetchReleases(
-        cliReleaseIndexPageUrl(page),
+        cliReleaseIndexPageUrl(page, repository),
         "application/vnd.github+json",
         signal,
       );

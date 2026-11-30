@@ -292,6 +292,23 @@ describe("brand/brand.json", () => {
         applyPatch(NodeFS.readFileSync(source, "utf8"), patch, manifest),
       );
       expect(releaseRepositoryProblem(root)).toBeNull();
+
+      // Upstream's assignment live, the fork's only in a comment, as the review reproduced.
+      const upstream = NodeFS.readFileSync(
+        NodePath.join(repoRoot, "packages/shared/src/cliRelease.ts"),
+        "utf8",
+      );
+      const forkLine = renderTemplate(patch.replace, manifest);
+      for (const tampered of [
+        upstream.replace(patch.find, `${patch.find}\n// ${forkLine}`),
+        upstream.replace(patch.find, `${patch.find}\n/*\n${forkLine}\n*/`),
+        upstream.replace(patch.find, `${patch.find} // ${forkLine}`),
+        // Two live declarations do not compile, and neither one is trusted.
+        upstream.replace(patch.find, `${forkLine}\n${patch.find}`),
+      ]) {
+        NodeFS.writeFileSync(source, tampered);
+        expect(releaseRepositoryProblem(root)).toContain(manifest.releaseRepository);
+      }
     } finally {
       NodeFS.rmSync(root, { recursive: true, force: true });
     }

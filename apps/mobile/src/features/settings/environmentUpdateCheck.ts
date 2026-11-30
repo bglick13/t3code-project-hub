@@ -1,5 +1,5 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
-import type { EnvironmentId } from "@t3tools/contracts";
+import type { EnvironmentId, ExecutionEnvironmentDescriptor } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Option from "effect/Option";
 import * as Schema from "effect/Schema";
@@ -8,6 +8,12 @@ import { msg } from "gt-react-native";
 
 import { m } from "../../i18n/messages";
 import { findEnvironmentUpdate } from "./environment-maintenance";
+
+/** The environment's descriptor fields a release check reads. */
+export type EnvironmentReleaseSource = Pick<
+  ExecutionEnvironmentDescriptor,
+  "serverVersion" | "releaseRepository"
+>;
 
 export interface EnvironmentReleaseCheck {
   readonly fromVersion: string;
@@ -34,15 +40,16 @@ const asError = (cause: unknown) =>
 /**
  * Looks up the newest T3 Code release for one environment. The atom is not
  * kept alive, so leaving the screen interrupts the lookup and aborts its fetch.
- * The argument reads the server version, which an outdated server only
- * reports through a separate description request.
+ * The argument reads the server's version and release repository, which an
+ * outdated server only reports through a separate description request.
  */
 export const environmentReleaseCheckAtom = Atom.family((environmentId: EnvironmentId) =>
-  Atom.fn((readServerVersion: () => Promise<string>) =>
+  Atom.fn((readServer: () => Promise<EnvironmentReleaseSource>) =>
     Effect.gen(function* () {
-      const fromVersion = yield* Effect.tryPromise({ try: readServerVersion, catch: asError });
+      const server = yield* Effect.tryPromise({ try: readServer, catch: asError });
+      const fromVersion = server.serverVersion;
       const targetVersion = yield* Effect.tryPromise({
-        try: (signal) => findEnvironmentUpdate(fromVersion, signal),
+        try: (signal) => findEnvironmentUpdate(server, signal),
         catch: asError,
       }).pipe(
         Effect.timeoutOrElse({

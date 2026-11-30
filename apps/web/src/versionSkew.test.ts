@@ -13,6 +13,7 @@ import {
   isServerUpdateFailureDismissed,
   isVersionMismatchDismissed,
   manualServerUpdateCommand,
+  resolveServerConfigVersionMismatch,
   resolveVersionMismatch,
 } from "./versionSkew";
 
@@ -98,6 +99,33 @@ describe("versionSkew", () => {
       });
     },
   );
+
+  it("warns when a fork server is behind a fork client on the same core release", () => {
+    branding.APP_VERSION = "0.1.13-hub.10";
+    expect(resolveVersionMismatch("0.1.13-hub.2")).toMatchObject({
+      serverVersion: "0.1.13-hub.2",
+    });
+    expect(resolveVersionMismatch("0.1.13-hub.10")).toBeNull();
+    expect(resolveVersionMismatch("0.1.13-hub.11")).toBeNull();
+  });
+
+  it("reports no mismatch for a server on another release repository", () => {
+    const config = (releaseRepository?: string) => ({
+      environment: {
+        environmentId: EnvironmentId.make("remote"),
+        label: "remote",
+        platform: { os: "linux" as const, arch: "x64" as const },
+        serverVersion: "0.0.30",
+        ...(releaseRepository === undefined ? {} : { releaseRepository }),
+        capabilities: { repositoryIdentity: true },
+      },
+    });
+    // This build installs from upstream, so a fork server cannot take its version.
+    expect(resolveServerConfigVersionMismatch(config("bglick13/t3code-project-hub"))).toBeNull();
+    expect(resolveServerConfigVersionMismatch(config())).toMatchObject({
+      serverVersion: "0.0.30",
+    });
+  });
 
   // regression: #7579 versions were compared as strings, not semver
   it("treats a nightly server built past the client as ahead, not skew", () => {

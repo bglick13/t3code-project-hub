@@ -13,7 +13,23 @@ export const CLI_RELEASES_ON_NPM = CLI_RELEASE_REPOSITORY === UPSTREAM_CLI_RELEA
 export function cliReleaseRepositoryOf(reported: string | undefined): string {
   return (reported ?? UPSTREAM_CLI_RELEASE_REPOSITORY).toLowerCase();
 }
-export const CLI_RELEASES_PAGE_URL = `https://github.com/${CLI_RELEASE_REPOSITORY}/releases`;
+
+/**
+ * The repository a server installs from when a version resolved from `releaseRepository` is not
+ * published there, or null when both are the same. A fork and upstream publish different versions,
+ * so every path that sends a server a version or a track checks this with the server's own report.
+ */
+export function foreignCliReleaseRepository(
+  serverRepository: string | undefined,
+  releaseRepository: string | undefined,
+): string | null {
+  const repository = cliReleaseRepositoryOf(serverRepository);
+  return repository === cliReleaseRepositoryOf(releaseRepository) ? null : repository;
+}
+/** `repository`'s public releases page; this build's own by default. */
+export function cliReleasesPageUrl(repository: string = CLI_RELEASE_REPOSITORY): string {
+  return `https://github.com/${repository}/releases`;
+}
 export const CLI_RELEASE_CHECKSUMS_FILE = "SHA256SUMS";
 /** A fork release's stand-in for its npm manifest: `version` and `t3code.databaseMigration`. */
 export const CLI_RELEASE_MANIFEST_FILE = "t3-manifest.json";
@@ -146,8 +162,11 @@ export const CLI_RELEASE_INDEX_PAGE_SIZE = 100;
 
 /** Read every page before picking: GitHub lists by creation date, and a backfill can bury the highest
  * version past the first page that has any match. */
-export function cliReleaseIndexPageUrl(page: number): string {
-  return `https://api.github.com/repos/${CLI_RELEASE_REPOSITORY}/releases?per_page=${CLI_RELEASE_INDEX_PAGE_SIZE}&page=${page}`;
+export function cliReleaseIndexPageUrl(
+  page: number,
+  repository: string = CLI_RELEASE_REPOSITORY,
+): string {
+  return `https://api.github.com/repos/${repository}/releases?per_page=${CLI_RELEASE_INDEX_PAGE_SIZE}&page=${page}`;
 }
 
 /** Draft assets are not downloadable. Highest, not first: a backfilled older release lists first. */

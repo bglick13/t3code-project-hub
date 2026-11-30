@@ -882,9 +882,15 @@ export function releaseRepositoryProblem(root: string): string | null {
   }
   const patch = manifest.patches.find((entry) => entry.file === RELEASE_REPOSITORY_SOURCE);
   if (patch === undefined) return `brand/brand.json has no patch for ${RELEASE_REPOSITORY_SOURCE}.`;
-  return text.includes(renderTemplate(patch.replace, manifest))
+  // Only a live declaration counts, so comments are dropped before looking.
+  const live = text
+    .replace(/\/\*[\s\S]*?\*\//gu, "")
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/u, "").trim())
+    .filter((line) => /^export const CLI_RELEASE_REPOSITORY\b/u.test(line));
+  return live.length === 1 && live[0] === renderTemplate(patch.replace, manifest).trim()
     ? null
-    : `${RELEASE_REPOSITORY_SOURCE} does not name ${manifest.releaseRepository} as its release repository. Apply the personal brand overlay again.`;
+    : `${RELEASE_REPOSITORY_SOURCE} does not declare ${manifest.releaseRepository} as its one release repository. Apply the personal brand overlay again.`;
 }
 
 export function brandOverlayBuildProblems(root: string): ReadonlyArray<string> {

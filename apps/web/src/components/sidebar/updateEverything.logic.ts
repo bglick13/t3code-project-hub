@@ -10,9 +10,10 @@ import {
   type ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
 import {
+  CLI_RELEASE_REPOSITORY,
   cliReleaseChannelOf,
-  cliReleaseRepositoryOf,
   desktopUpdateChannelOf,
+  foreignCliReleaseRepository,
 } from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { msg } from "gt-react";
@@ -111,6 +112,12 @@ export function collectServerUpdateTargets(
       skip(unavailable ?? resolve(msg("not connected")));
       continue;
     }
+    // `targetVersion` is this app's own build or its feed's, published in this app's repository.
+    const foreign = foreignReleaseReason(config, CLI_RELEASE_REPOSITORY, resolve);
+    if (foreign !== null) {
+      skip(foreign);
+      continue;
+    }
     const selfUpdate = resolveServerSelfUpdateCapability(config);
     const managedDenial = managedMachineUpdateDenial(
       config,
@@ -151,6 +158,21 @@ export function collectServerUpdateTargets(
     targets.push(target);
   }
   return { targets, skipped };
+}
+
+/** Why a server cannot take a version or track resolved from `releaseRepository`, if it cannot. */
+function foreignReleaseReason(
+  config: NonNullable<UpdateEverythingMachine["serverConfig"]>,
+  releaseRepository: string | undefined,
+  resolve: MessageResolver,
+): string | null {
+  const repository = foreignCliReleaseRepository(
+    config.environment.releaseRepository,
+    releaseRepository,
+  );
+  return repository === null
+    ? null
+    : resolve(msg("installs releases from {repository}", { repository }));
 }
 
 function unavailableReason(
@@ -359,6 +381,13 @@ export function collectChannelSwitchTargets(
         ? {}
         : { targetDatabaseMigration: release.databaseMigration }),
     });
+    // Before the track-only path too: saving a track still points that host at this release's train.
+    const foreign =
+      config === null ? null : foreignReleaseReason(config, release.releaseRepository, resolve);
+    if (foreign !== null) {
+      skip(foreign);
+      continue;
+    }
     const serverVersion = config?.environment.serverVersion;
     const sameTrack = serverVersion !== undefined && isOnTrack(serverVersion, release.channel);
     if (
@@ -385,12 +414,6 @@ export function collectChannelSwitchTargets(
     const managedDenial = managedMachineUpdateDenial(config, release.version, resolve);
     if (managedDenial !== undefined) {
       skip(managedDenial);
-      continue;
-    }
-    // A fork and upstream publish different versions, so neither release exists for the other.
-    const repository = cliReleaseRepositoryOf(config.environment.releaseRepository);
-    if (repository !== cliReleaseRepositoryOf(release.releaseRepository)) {
-      skip(resolve(msg("installs releases from {repository}", { repository })));
       continue;
     }
     const move = trackSwitchMove(config, sameTrack, resolve);

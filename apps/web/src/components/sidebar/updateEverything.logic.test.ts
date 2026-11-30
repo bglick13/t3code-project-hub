@@ -62,6 +62,29 @@ function withoutDesktopControl(base: UpdateEverythingMachine): UpdateEverythingM
 }
 
 describe("collectServerUpdateTargets", () => {
+  it("skips a server on another release repository, which does not publish this app's version", () => {
+    const base = machine("hub-service", "0.0.40", "boot-service");
+    const { targets, skipped } = collectServerUpdateTargets(
+      [
+        {
+          ...base,
+          serverConfig: {
+            ...base.serverConfig!,
+            environment: {
+              ...base.serverConfig!.environment,
+              releaseRepository: "bglick13/t3code-project-hub",
+            },
+          },
+        },
+      ],
+      "0.0.50",
+    );
+    expect(targets).toEqual([]);
+    expect(skipped.map((entry) => [entry.label, entry.reason])).toEqual([
+      ["hub-service", "installs releases from bglick13/t3code-project-hub"],
+    ]);
+  });
+
   it("updates remote servers that can move to the target and names every skipped one", () => {
     const { targets, skipped } = collectServerUpdateTargets(
       [
@@ -286,6 +309,42 @@ describe("collectChannelSwitchTargets", () => {
     expect(fromUpstream.targets.map((target) => target.serverLabel)).toEqual(["upstream-service"]);
     expect(fromUpstream.skipped.map((entry) => [entry.label, entry.reason])).toEqual([
       ["hub-service", `installs releases from ${fork}`],
+    ]);
+  });
+
+  it("never sends a foreign host a track-only request", () => {
+    const fork = "bglick13/t3code-project-hub";
+    const { targets, skipped } = collectChannelSwitchTargets(
+      // Already current on Stable, so it would get only a request to save its track.
+      [host(machine("upstream-desktop", "0.1.3", "desktop-managed"), 69, "darwin")],
+      { channel: "latest", version: "0.1.3", databaseMigration: 69, releaseRepository: fork },
+    );
+    expect(targets).toEqual([]);
+    expect(skipped.map((entry) => [entry.label, entry.reason])).toEqual([
+      ["upstream-desktop", "installs releases from pingdotgg/t3code"],
+    ]);
+  });
+
+  it("moves a fork host on the same core to a newer build of its train", () => {
+    const fork = "bglick13/t3code-project-hub";
+    const hubHost: UpdateEverythingMachine = {
+      ...host(machine("hub-service", "0.1.13-hub.2", "boot-service"), 69),
+    };
+    const forkService: UpdateEverythingMachine = {
+      ...hubHost,
+      serverConfig: {
+        ...hubHost.serverConfig!,
+        environment: { ...hubHost.serverConfig!.environment, releaseRepository: fork },
+      },
+    };
+    const { targets } = collectChannelSwitchTargets([forkService], {
+      channel: "latest",
+      version: "0.1.13-hub.10",
+      databaseMigration: 69,
+      releaseRepository: fork,
+    });
+    expect(targets.map((target) => [target.serverLabel, target.targetVersion])).toEqual([
+      ["hub-service", "0.1.13-hub.10"],
     ]);
   });
 
