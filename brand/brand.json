@@ -4,6 +4,7 @@
     "repository": "https://github.com/bglick13/t3code-project-hub",
     "releases": "https://github.com/bglick13/t3code-project-hub/releases"
   },
+  "releaseRepository": "bglick13/t3code-project-hub",
   "localeVariants": {
     "de": [["T3-Code", "{{displayNameHyphenated}}"]]
   },
@@ -212,6 +213,11 @@
       "file": "apps/web/src/branding.ts",
       "find": "\"https://t3.codes/mobile\"",
       "replace": "\"{{urls.releases}}\""
+    },
+    {
+      "file": "packages/shared/src/cliRelease.ts",
+      "find": "const CLI_RELEASE_REPOSITORY = \"pingdotgg/t3code\";",
+      "replace": "const CLI_RELEASE_REPOSITORY = \"{{releaseRepository}}\";"
     },
     {
       "file": "scripts/build-desktop-artifact.ts",

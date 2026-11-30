@@ -943,7 +943,13 @@ jobs:
             echo "::error::The archive's web client does not embed the pinned ${HUB_RELAY_MODE} Clerk JWT template ($template)."
             exit 1
           fi
-          echo "- Linux ${{ matrix.arch }} relay: \`$T3CODE_RELAY_URL\` (${HUB_RELAY_MODE}) in the executable and web client" >> "$GITHUB_STEP_SUMMARY"
+          # Updates the remote runs (t3 update, client-driven updates) download from this repository.
+          release_repo="$(node -p 'require("./brand/brand.json").releaseRepository')"
+          if ! grep -qaF -- "$release_repo" "$root/t3"; then
+            echo "::error::The archive's t3 executable does not name the release repository $release_repo, so its updates would come from upstream."
+            exit 1
+          fi
+          echo "- Linux ${{ matrix.arch }} relay: \`$T3CODE_RELAY_URL\` (${HUB_RELAY_MODE}) in the executable and web client; releases from \`$release_repo\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload CLI archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2

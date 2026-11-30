@@ -232,6 +232,71 @@ describe("brand/brand.json", () => {
     }
   });
 
+  it("sends CLI installs, the SSH runner's install and server updates to this fork's releases", () => {
+    const file = "packages/shared/src/cliRelease.ts";
+    for (const flavor of FLAVORS) {
+      const patched = overlayPatches(manifest, flavor)
+        .filter((patch) => patch.file === file)
+        .reduce(
+          (text, patch) => applyPatch(text, patch, manifest),
+          NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
+        );
+      expect(patched, flavor).toContain(
+        `const CLI_RELEASE_REPOSITORY = "${manifest.releaseRepository}";`,
+      );
+      expect(patched, flavor).not.toContain("pingdotgg");
+    }
+    expect(manifest.urls.releases).toBe(
+      `https://github.com/${manifest.releaseRepository}/releases`,
+    );
+    // A second hard-coded repository in any of these would escape the overlay.
+    for (const consumer of [
+      "packages/ssh/src/tunnel.ts",
+      "apps/desktop/src/ssh/DesktopSshEnvironment.ts",
+      "apps/server/src/cloud/pinnedRuntime.ts",
+      "apps/server/src/cloud/selfUpdate.ts",
+      "apps/server/src/cloud/bootService.ts",
+      "apps/server/src/cli/update.ts",
+      "apps/mobile/src/features/settings/environment-maintenance.ts",
+    ]) {
+      expect(
+        NodeFS.readFileSync(NodePath.join(repoRoot, consumer), "utf8"),
+        consumer,
+      ).not.toContain("pingdotgg");
+    }
+  });
+
+  it("rejects a release repository that is upstream's or not an owner/repo slug", () => {
+    for (const releaseRepository of [
+      "pingdotgg/t3code",
+      "PingDotGG/T3Code",
+      "https://github.com/a/b",
+      "",
+    ]) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-release-repo-"));
+      try {
+        NodeFS.mkdirSync(NodePath.join(root, "brand"));
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, FORK_NOTICE_SOURCE)), {
+          recursive: true,
+        });
+        NodeFS.copyFileSync(
+          NodePath.join(repoRoot, FORK_NOTICE_SOURCE),
+          NodePath.join(root, FORK_NOTICE_SOURCE),
+        );
+        const json = JSON.parse(
+          NodeFS.readFileSync(NodePath.join(repoRoot, "brand/brand.json"), "utf8"),
+        ) as Record<string, unknown>;
+        NodeFS.writeFileSync(
+          NodePath.join(root, "brand/brand.json"),
+          JSON.stringify({ ...json, releaseRepository }),
+        );
+        expect(() => readManifest(root), releaseRepository).toThrow(/releaseRepository/u);
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
+    }
+  });
+
   it("rebrands the stack-rebase author, and limits sign-in to email code and turns analytics, relay traces and feedback off only in the public flavor", () => {
     const patched = (flavor: BrandFlavor, file: string) =>
       overlayPatches(manifest, flavor)
