@@ -418,7 +418,7 @@ const isProjectHubNotEnabledError = Schema.is(ProjectHubNotEnabledError);
 const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
 
-const decodeHandoffTombstone = (
+export const decodeHandoffTombstone = (
   raw: string | null | undefined,
 ): ProjectHubHandoffTombstone | null => {
   if (raw == null || raw.trim().length === 0) return null;
@@ -797,11 +797,21 @@ export class ProjectHubConfigService extends Context.Service<
       ProjectHubConfig,
       ProjectHubNotFoundError | ProjectHubConflictError | ProjectHubStorageError
     >;
-    /** Disables the Hub and records where it moved (`export --handoff`). */
+    /**
+     * Disables the Hub and records where it moved (`export --handoff`). Repeating it for the same
+     * destination keeps the first tombstone; a different destination is a conflict.
+     */
     readonly markHandedOff: (input: {
       readonly projectId: ProjectId;
       readonly movedTo: string;
-    }) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
+    }) => Effect.Effect<
+      ProjectHubConfig,
+      ProjectHubNotFoundError | ProjectHubConflictError | ProjectHubStorageError
+    >;
+    /** Whether `threadId` is the Coordinator of a Hub that is persisted as disabled. */
+    readonly isDisabledHubCoordinator: (
+      threadId: ThreadId,
+    ) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly getPendingRotationAttempt: (
       projectId: ProjectId,
     ) => Effect.Effect<PendingCoordinatorRotationAttempt | null, ProjectHubStorageError>;
@@ -1211,11 +1221,29 @@ const make = Effect.gen(function* () {
     "ProjectHubConfigService.markHandedOff",
   )(function* (input) {
     const movedAt = yield* nowIso;
-    const tombstone: ProjectHubHandoffTombstone = { movedTo: input.movedTo.trim(), movedAt };
+    const movedTo = input.movedTo.trim();
+    const tombstone: ProjectHubHandoffTombstone = { movedTo, movedAt };
     const saved = yield* writeMutex.withPermits(1)(
       sql
         .withTransaction(
           Effect.gen(function* () {
+            const existing = yield* getRow(input.projectId);
+            if (existing === null) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectHubConfig",
+                id: input.projectId,
+              });
+            }
+            const current = decodeRow(existing);
+            const prior = current.handoffTombstone;
+            if (prior != null) {
+              if (prior.movedTo === movedTo) return current;
+              return yield* new ProjectHubConflictError({
+                entity: "ProjectHubConfig",
+                id: input.projectId,
+                reason: `this Project Hub already moved to environment '${prior.movedTo}' at ${prior.movedAt}. Hand it off from '${prior.movedTo}' instead.`,
+              });
+            }
             yield* sql`
               UPDATE hub_projects
               SET
@@ -1226,18 +1254,14 @@ const make = Effect.gen(function* () {
               WHERE project_id = ${input.projectId}
             `;
             const row = yield* getRow(input.projectId);
-            if (row === null) {
-              return yield* new ProjectHubNotFoundError({
-                entity: "ProjectHubConfig",
-                id: input.projectId,
-              });
-            }
-            return decodeRow(row);
+            return row === null ? current : decodeRow(row);
           }),
         )
         .pipe(
           Effect.mapError((cause) =>
-            isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+            isProjectHubNotFoundError(cause) ||
+            isProjectHubConflictError(cause) ||
+            isProjectHubStorageError(cause)
               ? cause
               : new ProjectHubStorageError({ operation: "config.markHandedOff", cause }),
           ),
@@ -1247,6 +1271,21 @@ const make = Effect.gen(function* () {
     yield* notifyChange({ projectId: input.projectId, area: "config" });
     return saved;
   });
+
+  const isDisabledHubCoordinator: ProjectHubConfigService["Service"]["isDisabledHubCoordinator"] =
+    Effect.fn("ProjectHubConfigService.isDisabledHubCoordinator")(function* (threadId) {
+      const rows = yield* sql<{ readonly project_id: string }>`
+        SELECT project_id FROM hub_projects
+        WHERE coordinator_thread_id = ${threadId} AND enabled = 0
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "config.isDisabledHubCoordinator", cause }),
+        ),
+      );
+      return rows.length > 0;
+    });
 
   const getPendingRotationAttempt: ProjectHubConfigService["Service"]["getPendingRotationAttempt"] =
     Effect.fn("ProjectHubConfigService.getPendingRotationAttempt")(function* (projectId) {
@@ -2045,6 +2084,7 @@ const make = Effect.gen(function* () {
     listEnabledProjectIds,
     listEnabledConfigs,
     markHandedOff,
+    isDisabledHubCoordinator,
     upsert,
     updateExisting,
     getPendingRotationAttempt,

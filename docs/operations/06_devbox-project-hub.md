@@ -8,7 +8,7 @@ The devbox server hosts the Coordinator and every Hub on it, including the agent
 
 - Fork servers (built from the fork trunk `fork/main`, which includes T-206) share `~/.t3/userdata/{environment-id,statev2.sqlite,secrets}` with upstream T3 Code without modifying `Migrations.ts`.
 - Project Hub state lives exclusively under `~/.t3/userdata/project-hub/` (`project-hub.sqlite` + `projects/<projectId>/{memory,artifacts}`).
-- `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments. The one exception is `export --handoff <environment>`, which after a successful export disables the source Hub and records where it moved.
+- `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments. The one exception is `export --handoff <environment>`, which disables the source Hub and records where it moved. It refuses to run while a server owns that state dir, and holds the server's lock until it finishes.
 - `t3 project-hub export` and `t3 project-hub import` transfer only Project Hub state (never `statev2.sqlite`, `secrets`, `settings.json`, or `environment-id`). `bundleSha256` covers `{ formatVersion, exportedAt, sourceProjectId, payload }` for integrity verification (detecting corruption or tampering; it is not a cryptographic signature).
 - Each release is a self-contained, immutable directory `~/.t3/fork-releases/<sha12>-<timestamp>/` (`dist/` plus its own production `node_modules/` from `pnpm deploy --prod`). The service runs whatever `~/.t3/fork-releases/current` points to when it starts, so rebuilding never touches a running or rollback release.
 
@@ -213,7 +213,7 @@ Board #45 owns the real fix for both (adopt upstream's `t3 service` launcher fro
 
 > **Important preconditions:**
 >
-> 1. **Prevent split-brain:** Stop the Mac T3 Code server **before** taking the final cutover export, and take it with `--handoff` so the Mac Hub stays disabled with a "moved to" tombstone. Re-enabling a tombstoned Hub (web, mobile, or `confirmMovedTo` on the RPC) requires confirming the destination it moved to. Export verifies every memory file and artifact blob against its SQLite snapshot SHA-256/byte size and fails loudly if the source Hub mutates mid-export.
+> 1. **Prevent split-brain:** Stop the Mac T3 Code server **before** taking the final cutover export (`--handoff` refuses to run otherwise), and take it with `--handoff` so the Mac Hub stays disabled with a "moved to" tombstone. The bundle is written only after the tombstone commits; if the export is interrupted, re-run the same command with the same destination to finish it. Re-enabling a tombstoned Hub (web, mobile, or `confirmMovedTo` on the RPC) requires confirming the destination it moved to. Export verifies every memory file and artifact blob against its SQLite snapshot SHA-256/byte size and fails loudly if the source Hub mutates mid-export.
 > 2. **Destination offline during import:** The destination (Devbox) T3 Code server **must be stopped** while running `t3 project-hub import` so SQLite and staged directory swap/rollback remain consistent for process-crash recovery.
 
 ### Step A — Quiesce Mac and export bundle
@@ -284,7 +284,7 @@ fi
   && rm -f "$BUNDLE"
 ```
 
-Pass `--overwrite` to `project-hub import` only when intentionally replacing an existing Project Hub on the destination project (both DB row and on-disk directory are checked).
+Pass `--overwrite` to `project-hub import` only when intentionally replacing an existing Project Hub on the destination project (both DB row and on-disk directory are checked). Overwriting a Hub that was handed off (for example, moving a Hub back to the Mac) keeps its tombstone and imports it disabled; add `--confirm-moved-to <environment>` naming where it moved to import it enabled.
 
 **Process-crash recovery:** Before the first live directory rename (`targetDir -> backupDir`), `project-hub import` writes `~/.t3/userdata/project-hub/projects/.import-state-<uuid>.json.tmp`, calls `fsync` on the `.tmp` file, and atomically renames `.import-state-<uuid>.json.tmp` → `.import-state-<uuid>.json` (`phase: "pending_sql"`, `targetProjectId`, `hadExistingTargetDir`, `priorUpdatedAt`, `expectedUpdatedAt`, `targetDir`, `backupDir`, `stagingDir`). This guarantees unambiguous **process-crash recovery** (for example, `SIGKILL` or an unexpected process exit while `t3code-project-hub.service` is stopped; note that hardware power-loss atomicity additionally depends on host filesystem and directory sync barriers). Before restarting `t3code-project-hub.service`, inspect `~/.t3/userdata/project-hub/projects/`:
 

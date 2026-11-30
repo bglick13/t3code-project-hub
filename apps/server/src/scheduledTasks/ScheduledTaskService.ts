@@ -328,6 +328,8 @@ function iso(value: DateTime.DateTime): string {
 }
 
 const RUN_OUTCOME_WAIT_MS = 24 * 60 * 60 * 1_000;
+const DISABLED_HUB_COORDINATOR_ERROR =
+  "This thread is the Coordinator of a Project Hub that is disabled on this server, so the task did not run.";
 const HELD_OCCURRENCE_ERROR =
   "A previous occurrence is held in the thread queue. Resume or remove it to run this task again.";
 const UNSUCCESSFUL_RUN_ERRORS = {
@@ -1109,6 +1111,26 @@ export const layer = Layer.effect(
             Option.isNone(parsedNextRunAt) ||
             DateTime.toEpochMillis(parsedNextRunAt.value) > DateTime.toEpochMillis(startedAt))
         ) {
+          return { task: active, threadId: null, dispatchFailed: false };
+        }
+        // Waking the Coordinator of a disabled or handed-off Hub would run that Hub here again.
+        if (
+          active.threadId !== null &&
+          Option.isSome(projectHubFeeders) &&
+          (yield* projectHubFeeders.value.isDisabledHubCoordinator(ThreadId.make(active.threadId)))
+        ) {
+          if (webhook !== undefined) {
+            return yield* new WebhookDeliverySkipped({ reason: DISABLED_HUB_COORDINATOR_ERROR });
+          }
+          if (trigger !== "scheduled") {
+            return yield* taskError(DISABLED_HUB_COORDINATOR_ERROR, { taskId: active.id });
+          }
+          yield* rescheduleMissedRun(
+            active,
+            startedAt,
+            "Project Hub disabled",
+            DISABLED_HUB_COORDINATOR_ERROR,
+          );
           return { task: active, threadId: null, dispatchFailed: false };
         }
         // A thread that stays busy would otherwise collect one copy of the

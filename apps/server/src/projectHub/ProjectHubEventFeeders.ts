@@ -1070,6 +1070,8 @@ export class ProjectHubEventFeeders extends Context.Service<
       input: WebhookDeliveryFeedInput,
     ) => Effect.Effect<"none" | "pending" | "processed" | "error">;
     readonly isEnabledFast: (projectId: ProjectId) => boolean;
+    /** Reads persisted state, so a Hub disabled by another process (`export --handoff`) counts. */
+    readonly isDisabledHubCoordinator: (threadId: ThreadId) => Effect.Effect<boolean>;
     readonly onPullRequestWatchTransition: (
       input: PullRequestWatchTransitionInput,
     ) => Effect.Effect<FeedResult>;
@@ -1333,6 +1335,18 @@ const make = Effect.gen(function* () {
       return false;
     }
   };
+
+  const isDisabledHubCoordinator: ProjectHubEventFeeders["Service"]["isDisabledHubCoordinator"] = (
+    threadId,
+  ) =>
+    configService.isDisabledHubCoordinator(threadId).pipe(
+      Effect.catch((cause) =>
+        Effect.logWarning("ProjectHub could not read Coordinator Hub state", {
+          threadId,
+          cause,
+        }).pipe(Effect.as(false)),
+      ),
+    );
 
   const isHubEnabled = (projectId: ProjectId): Effect.Effect<boolean> =>
     Effect.sync(() => configService.isEnabledSync(projectId)).pipe(
@@ -1885,6 +1899,7 @@ const make = Effect.gen(function* () {
     drainPendingDevOpsIntake,
     persistWebhookDevOpsIntake,
     isEnabledFast,
+    isDisabledHubCoordinator,
     onPullRequestWatchTransition,
     onPullRequestEnded,
     onThreadPullRequestsSynced,

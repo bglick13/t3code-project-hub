@@ -19,6 +19,7 @@ import {
   ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
   ProjectHubDreamConfig,
+  type ProjectHubHandoffTombstone,
   ProjectHubMaxWakesPerHour,
   ProjectHubReviewPolicy,
   ProjectHubTimerKind,
@@ -375,8 +376,18 @@ export interface ProjectHubExportOptions {
   readonly targetSchemaVersion?: 8 | 9 | 10 | 11 | 12 | 13 | undefined;
 }
 
+export interface ProjectHubExportFileOptions extends ProjectHubExportOptions {
+  /**
+   * Tombstone the source Hub as moved to this environment. The bundle is fsynced before the
+   * tombstone commits and published only after it, and imports enabled at the destination.
+   */
+  readonly handoffTo?: string | undefined;
+}
+
 export interface ProjectHubImportOptions {
   readonly overwrite?: boolean | undefined;
+  /** Clears a handoff tombstone on the overwritten Hub; it must name the tombstone's destination. */
+  readonly confirmMovedTo?: string | undefined;
   readonly allowLossyDowngrade?: boolean | undefined;
   readonly preserveCoordinatorThreadId?: boolean | undefined;
   readonly coordinatorThreadId?: ThreadId | null | undefined;
@@ -415,6 +426,8 @@ export interface ProjectHubImportSummary {
   readonly artifactCommentAnchorCount: number;
   readonly artifactCommentReplyCount: number;
   readonly resetClaimedTasks: number;
+  /** Kept from the overwritten Hub, so the import landed disabled. */
+  readonly handoffTombstone: ProjectHubHandoffTombstone | null;
 }
 
 interface HubProjectRow {
@@ -2360,12 +2373,13 @@ export class ProjectHubTransferService extends Context.Service<
     readonly exportProjectHubBundleToFile: (
       projectId: ProjectId,
       outFile: string,
-      options?: ProjectHubExportOptions,
+      options?: ProjectHubExportFileOptions,
     ) => Effect.Effect<
       {
         readonly outFile: string;
         readonly bundle: ProjectHubTransferBundle;
         readonly byteSize: number;
+        readonly handoffTombstone: ProjectHubHandoffTombstone | null;
       },
       | ProjectHubNotFoundError
       | ProjectHubValidationError
@@ -2435,8 +2449,11 @@ const make = Effect.gen(function* () {
     return null;
   });
 
-  const exportProjectHubBundle: ProjectHubTransferService["Service"]["exportProjectHubBundle"] =
-    Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(function* (projectId, options) {
+  const exportProjectHubBundle = Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(
+    function* (
+      projectId: ProjectId,
+      options?: ProjectHubExportOptions & { readonly asHandoff?: boolean },
+    ) {
       const targetSchemaVersion = options?.targetSchemaVersion;
       if (
         targetSchemaVersion !== undefined &&
@@ -2831,7 +2848,8 @@ const make = Effect.gen(function* () {
 
       const payload: ProjectHubBundlePayload = {
         config: {
-          enabled: projectRow.enabled === 1,
+          // A handoff retry re-exports the already-disabled source; the destination still runs it.
+          enabled: options?.asHandoff === true || projectRow.enabled === 1,
           goal: projectRow.goal,
           sourceCoordinatorThreadId: projectRow.coordinator_thread_id as ThreadId | null,
           coordinatorModelSelection:
@@ -3047,7 +3065,8 @@ const make = Effect.gen(function* () {
         bundleSha256,
         payload,
       };
-    });
+    },
+  );
 
   const importProjectHubBundle: ProjectHubTransferService["Service"]["importProjectHubBundle"] =
     Effect.fn("ProjectHubTransferService.importProjectHubBundle")(
@@ -3175,6 +3194,7 @@ const make = Effect.gen(function* () {
         let swapped = false;
         let backedUp = false;
         let wroteTransferState = false;
+        let preservedTombstone: ProjectHubHandoffTombstone | null = null;
 
         // Rollback helper shares the enclosing importProjectHubBundle span.
         const restoreAndCleanup = Effect.fnUntraced(function* (phase: "error" | "interrupt") {
@@ -3416,6 +3436,21 @@ const make = Effect.gen(function* () {
                         "project hub already exists on destination (pass overwrite to replace)",
                     });
                   }
+                  // Overwriting a handed-off Hub must not quietly bring it back to life here.
+                  const existingTombstone = ProjectHubConfigService.decodeHandoffTombstone(
+                    (yield* db.sql<{ readonly handoff_tombstone_json?: string | null }>`
+                      SELECT * FROM hub_projects WHERE project_id = ${targetProjectId}
+                    `)[0]?.handoff_tombstone_json,
+                  );
+                  if (options?.confirmMovedTo !== undefined) {
+                    yield* ProjectHubConfigService.assertHandoffReenableConfirmed({
+                      projectId: targetProjectId,
+                      tombstone: existingTombstone,
+                      confirmMovedTo: options.confirmMovedTo,
+                    });
+                  } else {
+                    preservedTombstone = existingTombstone;
+                  }
                   yield* db.sql`
                     DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
                   `;
@@ -3430,7 +3465,7 @@ const make = Effect.gen(function* () {
 
                 const projectColumns: Array<readonly [string, string | number | null]> = [
                   ["project_id", targetProjectId],
-                  ["enabled", payload.config.enabled ? 1 : 0],
+                  ["enabled", payload.config.enabled && preservedTombstone === null ? 1 : 0],
                   ["goal", payload.config.goal],
                   ["coordinator_thread_id", resolvedInitialCoordinatorThreadId],
                   [
@@ -3496,6 +3531,9 @@ const make = Effect.gen(function* () {
                       ? null
                       : encodeJson(payload.config.activeCatchUpBrief),
                   ]);
+                }
+                if (preservedTombstone !== null) {
+                  projectColumns.push(["handoff_tombstone_json", encodeJson(preservedTombstone)]);
                 }
                 yield* insertDynamicRow(db.sql, "hub_projects", projectColumns);
 
@@ -4091,7 +4129,11 @@ const make = Effect.gen(function* () {
         let coordinatorLaunchStatus: ProjectHubCoordinatorLaunchStatus = "skipped";
         let coordinatorLaunchError: string | null = null;
 
-        if (finalCoordinatorThreadId === null && options?.createCoordinatorThread === true) {
+        if (
+          finalCoordinatorThreadId === null &&
+          options?.createCoordinatorThread === true &&
+          preservedTombstone === null
+        ) {
           if (Option.isNone(threadLaunchOpt)) {
             coordinatorLaunchStatus = "unavailable";
             coordinatorLaunchError =
@@ -4189,6 +4231,7 @@ const make = Effect.gen(function* () {
           artifactCommentAnchorCount: importedArtifactCommentAnchorCount,
           artifactCommentReplyCount: importedArtifactCommentReplyCount,
           resetClaimedTasks,
+          handoffTombstone: preservedTombstone,
         } satisfies ProjectHubImportSummary;
       },
     );
@@ -4197,7 +4240,30 @@ const make = Effect.gen(function* () {
     Effect.fn("ProjectHubTransferService.exportProjectHubBundleToFile")(
       function* (projectId, outFile, options) {
         const resolvedOutFile = path.resolve(outFile);
-        const bundle = yield* exportProjectHubBundle(projectId, options);
+        const handoffTo = options?.handoffTo?.trim();
+        if (handoffTo !== undefined) {
+          if (handoffTo.length === 0) {
+            return yield* new ProjectHubValidationError({
+              field: "handoffTo",
+              reason: "must name the destination environment",
+            });
+          }
+          // Fail before writing anything; markHandedOff re-checks inside its transaction.
+          const existing = (yield* configService.get(projectId))?.handoffTombstone;
+          if (existing != null && existing.movedTo !== handoffTo) {
+            return yield* new ProjectHubConflictError({
+              entity: "ProjectHubConfig",
+              id: projectId,
+              reason: `this Project Hub already moved to environment '${existing.movedTo}' at ${existing.movedAt}. Hand it off from '${existing.movedTo}' instead.`,
+            });
+          }
+        }
+        const bundle = yield* exportProjectHubBundle(projectId, {
+          ...(options?.targetSchemaVersion === undefined
+            ? {}
+            : { targetSchemaVersion: options.targetSchemaVersion }),
+          asHandoff: handoffTo !== undefined,
+        });
         const encoded = yield* encodeBundlePrettyJson(bundle).pipe(
           Effect.mapError(
             (cause) =>
@@ -4206,40 +4272,42 @@ const make = Effect.gen(function* () {
         );
         const serialized = `${encoded}\n`;
         const byteSize = Buffer.byteLength(serialized, "utf8");
+        const outDir = path.dirname(resolvedOutFile);
         const tempFile = path.join(
-          path.dirname(resolvedOutFile),
+          outDir,
           `.${path.basename(resolvedOutFile)}.tmp-${yield* nextUuid()}`,
         );
+        const storageError = (operation: string) => (cause: unknown) =>
+          new ProjectHubStorageError({ operation: `transfer.exportFile.${operation}`, cause });
+        const fsyncPath = (target: string) =>
+          Effect.scoped(fs.open(target, { flag: "r" }).pipe(Effect.flatMap((file) => file.sync)));
 
         yield* fs
-          .makeDirectory(path.dirname(resolvedOutFile), { recursive: true })
-          .pipe(
-            Effect.mapError(
-              (cause) =>
-                new ProjectHubStorageError({ operation: "transfer.exportFile.mkdir", cause }),
-            ),
-          );
+          .makeDirectory(outDir, { recursive: true })
+          .pipe(Effect.mapError(storageError("mkdir")));
 
-        yield* Effect.gen(function* () {
+        // Handoff order: durable temp bundle -> tombstone commit -> publish. A crash before the
+        // commit leaves the Hub running here; after it, a retry to the same destination
+        // re-exports the frozen source and publishes.
+        const handoffTombstone = yield* Effect.gen(function* () {
           yield* fs
             .writeFileString(tempFile, serialized)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectHubStorageError({ operation: "transfer.exportFile.write", cause }),
-              ),
-            );
-          yield* fs
-            .rename(tempFile, resolvedOutFile)
-            .pipe(
-              Effect.mapError(
-                (cause) =>
-                  new ProjectHubStorageError({ operation: "transfer.exportFile.rename", cause }),
-              ),
-            );
+            .pipe(Effect.mapError(storageError("write")));
+          yield* fsyncPath(tempFile).pipe(Effect.mapError(storageError("fsync")));
+          const tombstone =
+            handoffTo === undefined
+              ? null
+              : ((yield* configService.markHandedOff({ projectId, movedTo: handoffTo }))
+                  .handoffTombstone ?? null);
+          yield* fs.rename(tempFile, resolvedOutFile).pipe(Effect.mapError(storageError("rename")));
+          if (tombstone !== null) {
+            // Best effort: some platforms cannot fsync a directory.
+            yield* fsyncPath(outDir).pipe(Effect.ignore);
+          }
+          return tombstone;
         }).pipe(Effect.onError(() => fs.remove(tempFile, { force: true }).pipe(Effect.ignore)));
 
-        return { outFile: resolvedOutFile, bundle, byteSize };
+        return { outFile: resolvedOutFile, bundle, byteSize, handoffTombstone };
       },
     );
 

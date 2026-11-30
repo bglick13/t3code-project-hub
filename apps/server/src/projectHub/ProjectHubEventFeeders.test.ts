@@ -1104,6 +1104,7 @@ it.effect(
           if (callCount === 3) throw new Error("sync defect in isEnabledFast");
           return true;
         },
+        isDisabledHubCoordinator: () => Effect.succeed(false),
         onPullRequestWatchTransition: () => Effect.die(new Error("pr watch defect")),
         onPullRequestEnded: () => Effect.die(new Error("pr end defect")),
         onThreadPullRequestsSynced: () => Effect.die(new Error("pr sync defect")),
@@ -1174,6 +1175,7 @@ it.effect(
             return persistResult;
           }),
         isEnabledFast: () => true,
+        isDisabledHubCoordinator: () => Effect.succeed(false),
         onPullRequestWatchTransition: () => Effect.succeed({ enqueued: false, reason: "error" }),
         onPullRequestEnded: () => Effect.succeed({ enqueued: false, reason: "error" }),
         onThreadPullRequestsSynced: () => Effect.succeed([]),

@@ -3007,3 +3007,85 @@ it.effect(
       }).pipe(Effect.provide(hubLayer), TestClock.withLive);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );
+
+it.effect("startup resume and stage dispatch skip a disabled or handed-off Hub", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-devops-handoff-" });
+    const projectId = ProjectId.make("proj-devops-handoff");
+    const launched: Array<ThreadLaunchService.ThreadLaunchInput> = [];
+    const workerRuns = new Map<string, ReadonlyArray<MockRun>>();
+    const hubLayer = layerTestPinned(tmpDir).pipe(
+      Layer.provide(makeMockProjectService(projectId, tmpDir)),
+      Layer.provide(
+        makeRecordingThreadLaunch(launched, {
+          onLaunched: (threadId) =>
+            workerRuns.set(threadId, [{ id: `run-${threadId}`, status: "running" }]),
+        }),
+      ),
+      Layer.provide(mockLocalEnvironment),
+      Layer.provide(makeMockProjectionStore(workerRuns)),
+    );
+
+    yield* Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const devOps = yield* ProjectHubDevOpsLoops.ProjectHubDevOpsLoops;
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      yield* config.upsert({ projectId, enabled: true, goal: "Handoff" });
+      yield* devOps.setPolicy({ projectId, policy: { enabled: true, maxConcurrentLoops: 5 } });
+      const waiters = yield* watchWaiters();
+
+      // An execution reserved before the server stopped, whose workflow start was lost.
+      const trigger = {
+        projectId,
+        dedupeKey: "manual:resume-after-handoff",
+        source: "manual" as const,
+        repository: null,
+        branch: null,
+        commitSha: null,
+        prNumber: null,
+        jobId: null,
+        failureName: "resume-after-handoff",
+        summary: "Failure reported for 'resume-after-handoff'.",
+        url: null,
+      };
+      const now = "2026-11-28T00:00:00.000Z";
+      yield* db.sql`
+        INSERT INTO project_hub_devops_executions (
+          project_id, loop_key, dedupe_key, execution_id, status, result_json, created_at, updated_at, completed_at
+        ) VALUES (${projectId}, 'loop-handoff', ${trigger.dedupeKey}, NULL, 'active', NULL, ${now}, ${now}, NULL)
+      `.pipe(Effect.provideService(SqlClient.SafeIntegers, false));
+      yield* db.sql`
+        INSERT INTO project_hub_workflow_idempotency (
+          project_id, operation, idempotency_key, entity_id, metadata_json, created_at
+        ) VALUES (${projectId}, 'devops_execution_trigger', 'loop-handoff', 'loop-handoff', ${JSON.stringify(trigger)}, ${now})
+      `.pipe(Effect.provideService(SqlClient.SafeIntegers, false));
+
+      yield* config.markHandedOff({ projectId, movedTo: "vps-west" });
+      yield* devOps.reconcilePendingIntake(projectId);
+      assert.equal(yield* Queue.size(waiters), 0);
+
+      // A workflow the engine runs on its own creates no task and dispatches no stage worker.
+      const resumed = yield* Effect.flip(
+        ProjectHubDevOpsLoops.DevOpsFailureRemediationWorkflow.execute({
+          ...trigger,
+          dedupeKey: "manual:engine-resumed",
+          failureName: "engine-resumed",
+        }),
+      );
+      assert.equal(resumed._tag, "ProjectHubNotEnabledError");
+      assert.equal((yield* board.listTasks(projectId)).length, 0);
+      assert.equal(launched.length, 0);
+
+      // Once re-enabled here, the reserved execution resumes.
+      yield* config.upsert({ projectId, enabled: true, confirmMovedTo: "vps-west" });
+      yield* devOps.reconcilePendingIntake(projectId);
+      const diagnose = yield* Queue.take(waiters);
+      expect((yield* board.getTask(projectId, diagnose.taskId)).title).toContain(
+        "resume-after-handoff",
+      );
+      assert.equal(launched.length, 1);
+    }).pipe(Effect.provide(hubLayer));
+  }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
