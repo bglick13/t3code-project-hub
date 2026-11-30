@@ -24,12 +24,14 @@ const HUB = {
   HUB_CLERK_PUBLISHABLE_KEY: HUB_KEY,
   HUB_CLERK_JWT_TEMPLATE: "t3-relay",
   HUB_CLERK_CLI_OAUTH_CLIENT_ID: "ourClientId",
+  HUB_HOSTED_APP_URL: "https://app.example.dev/",
 };
 const HUB_ENV = {
   T3CODE_RELAY_URL: "https://relay.example.dev",
   T3CODE_CLERK_PUBLISHABLE_KEY: HUB_KEY,
   T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
   T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "ourClientId",
+  T3CODE_HOSTED_APP_URL: "https://app.example.dev",
 };
 const T3_CLERK_VAR = { CLERK_PUBLISHABLE_KEY: T3_KEY };
 
@@ -82,7 +84,7 @@ describe("resolveRelayBuildConfig", () => {
       personalIos({ HUB_RELAY_URL: HUB.HUB_RELAY_URL, HUB_CLERK_JWT_TEMPLATE: "t3-relay" }),
     ]) {
       expect(config.errors.join("\n")).toContain(
-        "missing HUB_CLERK_PUBLISHABLE_KEY, HUB_CLERK_CLI_OAUTH_CLIENT_ID",
+        "missing HUB_CLERK_PUBLISHABLE_KEY, HUB_CLERK_CLI_OAUTH_CLIENT_ID, HUB_HOSTED_APP_URL",
       );
       expect(config.env).toEqual({});
     }
@@ -110,6 +112,27 @@ describe("resolveRelayBuildConfig", () => {
         expect(config.errors.join("\n"), url).toContain("is T3's relay");
       }
     }
+  });
+
+  it("requires our own hosted app as a bare https origin, never T3's", () => {
+    for (const url of [
+      "https://app.t3.codes",
+      "https://nightly.app.t3.codes/",
+      "https://T3.CODES.",
+      "http://app.example.dev",
+      "https://app.example.dev/approve-agent",
+      "https://app.example.dev/?x=1",
+      "app.example.dev",
+    ]) {
+      const config = personalDesktop({ ...HUB, HUB_HOSTED_APP_URL: url });
+      expect(config.errors.join("\n"), url).toContain("HUB_HOSTED_APP_URL");
+      expect(config.env, url).toEqual({});
+    }
+    const canonical = personalDesktop({
+      ...HUB,
+      HUB_HOSTED_APP_URL: "https://App.Example.dev:443",
+    });
+    expect(canonical.env.T3CODE_HOSTED_APP_URL).toBe("https://app.example.dev");
   });
 
   it("rejects a relay URL the clients would refuse", () => {

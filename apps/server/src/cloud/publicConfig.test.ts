@@ -4,7 +4,9 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
 import {
+  buildTimeHostedAppOrigin,
   hostedAppUrlConfig,
+  makeHostedAppUrlConfig,
   makeCloudCliOAuthConfig,
   makeRelayUrlConfig,
   resolveRelayClientTracingConfig,
@@ -36,6 +38,30 @@ it.effect("rejects malformed or insecure hosted app URLs", () =>
     }
   }),
 );
+
+it.effect("defaults to the build's hosted app, which the runtime env still overrides", () =>
+  Effect.gen(function* () {
+    const config = makeHostedAppUrlConfig(buildTimeHostedAppOrigin(" https://app.example.dev/ "));
+    assert.equal(yield* config.pipe(provideEnv({})), "https://app.example.dev");
+    assert.equal(
+      yield* config.pipe(provideEnv({ T3CODE_HOSTED_APP_URL: "https://runtime.example.dev" })),
+      "https://runtime.example.dev",
+    );
+  }),
+);
+
+it("ignores a build-time hosted app URL that is not a bare https origin", () => {
+  for (const value of [
+    undefined,
+    "",
+    "http://app.example.dev",
+    "http://localhost:5173",
+    "https://app.example.dev/nested",
+    "app.example.dev",
+  ]) {
+    assert.equal(buildTimeHostedAppOrigin(value), "", String(value));
+  }
+});
 
 it.effect("derives direct Clerk OAuth endpoints from statically injected public config", () =>
   Effect.gen(function* () {
