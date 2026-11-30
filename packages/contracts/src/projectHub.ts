@@ -539,9 +539,19 @@ export function resolveReviewRoundPolicy(
   };
 }
 
+// Left by `t3 project-hub export --handoff`: the Hub moved to another environment, so this one stays
+// disabled until someone re-enables it with confirmMovedTo naming that destination.
+export const ProjectHubHandoffTombstone = Schema.Struct({
+  movedTo: TrimmedNonEmptyString,
+  movedAt: IsoDateTime,
+});
+export type ProjectHubHandoffTombstone = typeof ProjectHubHandoffTombstone.Type;
+
 export const ProjectHubConfig = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
+  // Servers predating the handoff guard omit this; absent and null both mean "not handed off".
+  handoffTombstone: Schema.optional(Schema.NullOr(ProjectHubHandoffTombstone)),
   goal: Schema.String,
   coordinatorThreadId: Schema.NullOr(ThreadId),
   coordinatorModelSelection: Schema.NullOr(ModelSelection),
@@ -583,6 +593,7 @@ export type ProjectOutboxUrgentAlert = typeof ProjectOutboxUrgentAlert.Type;
 export const ProjectHubSummary = Schema.Struct({
   projectId: ProjectId,
   enabled: Schema.Boolean,
+  handoffTombstone: Schema.optional(Schema.NullOr(ProjectHubHandoffTombstone)),
   goal: Schema.String,
   coordinatorThreadId: Schema.NullOr(ThreadId),
   unreadOutboxCount: NonNegativeInt,
@@ -1148,6 +1159,8 @@ export const ProjectHubEnableInput = Schema.Struct({
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   createCoordinatorThread: Schema.optional(Schema.Boolean),
+  // Required to re-enable a handed-off Hub; must equal its tombstone's movedTo.
+  confirmMovedTo: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProjectHubEnableInput = typeof ProjectHubEnableInput.Type;
 
@@ -1165,6 +1178,7 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   inboxCoalesceMs: Schema.optional(NonNegativeInt),
+  confirmMovedTo: Schema.optional(TrimmedNonEmptyString),
 });
 export type ProjectHubUpdateConfigInput = typeof ProjectHubUpdateConfigInput.Type;
 

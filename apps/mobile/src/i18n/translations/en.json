@@ -6245,5 +6245,18 @@
   "d46f66beab1f3429": "Could not send your answer",
   "c6249f63eb54b775": "{label}, recommended",
   "12f84ff993cc2d54": "Answered. Pick another option to change your answer.",
-  "a9360bc756c73c16": "The Coordinator is asking"
+  "a9360bc756c73c16": "The Coordinator is asking",
+  "bfd6c30908b9538c": "Re-enable Project Hub on this environment?",
+  "57e3e2c3c6480f0e": "This Hub moved to {destination} on {movedAt}. If the Hub on {destination} is still enabled, both will coordinate the same project. Disable it there first.",
+  "ca808ba48328eee3": "Re-enable here",
+  "6aa74154b8e6cccc": "Re-enable Project Hub here",
+  "e27699a8d78a22da": ["This Project Hub moved to ", { "i": 1, "k": "_gt_value_1", "v": "v" }],
+  "cb775c36ff284634": [
+    "It was handed off on ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " and is disabled here so only one server coordinates this project. Re-enable it here only if the Hub on",
+    " ",
+    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    " is disabled or gone."
+  ]
 }

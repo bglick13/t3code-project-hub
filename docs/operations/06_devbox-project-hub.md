@@ -8,7 +8,7 @@ The devbox server hosts the Coordinator and every Hub on it, including the agent
 
 - Fork servers (built from the fork trunk `fork/main`, which includes T-206) share `~/.t3/userdata/{environment-id,statev2.sqlite,secrets}` with upstream T3 Code without modifying `Migrations.ts`.
 - Project Hub state lives exclusively under `~/.t3/userdata/project-hub/` (`project-hub.sqlite` + `projects/<projectId>/{memory,artifacts}`).
-- `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments.
+- `t3 project-hub list` and `t3 project-hub export` open `project-hub.sqlite` strictly read-only and never touch unrelated directories or sweep attachments. The one exception is `export --handoff <environment>`, which after a successful export disables the source Hub and records where it moved.
 - `t3 project-hub export` and `t3 project-hub import` transfer only Project Hub state (never `statev2.sqlite`, `secrets`, `settings.json`, or `environment-id`). `bundleSha256` covers `{ formatVersion, exportedAt, sourceProjectId, payload }` for integrity verification (detecting corruption or tampering; it is not a cryptographic signature).
 - Each release is a self-contained, immutable directory `~/.t3/fork-releases/<sha12>-<timestamp>/` (`dist/` plus its own production `node_modules/` from `pnpm deploy --prod`). The service runs whatever `~/.t3/fork-releases/current` points to when it starts, so rebuilding never touches a running or rollback release.
 
@@ -213,19 +213,20 @@ Board #45 owns the real fix for both (adopt upstream's `t3 service` launcher fro
 
 > **Important preconditions:**
 >
-> 1. **Prevent split-brain:** Stop or quiesce the Mac T3 Code server (or disable the Mac project's Project Hub) **before** taking the final cutover export, and keep only **one** active Coordinator (the Devbox) after cutover. Export verifies every memory file and artifact blob against its SQLite snapshot SHA-256/byte size and fails loudly if the source Hub mutates mid-export.
+> 1. **Prevent split-brain:** Stop the Mac T3 Code server **before** taking the final cutover export, and take it with `--handoff` so the Mac Hub stays disabled with a "moved to" tombstone. Re-enabling a tombstoned Hub (web, mobile, or `confirmMovedTo` on the RPC) requires confirming the destination it moved to. Export verifies every memory file and artifact blob against its SQLite snapshot SHA-256/byte size and fails loudly if the source Hub mutates mid-export.
 > 2. **Destination offline during import:** The destination (Devbox) T3 Code server **must be stopped** while running `t3 project-hub import` so SQLite and staged directory swap/rollback remain consistent for process-crash recovery.
 
 ### Step A — Quiesce Mac and export bundle
 
-On your Mac (after stopping the Mac T3 Code server or disabling the Mac project's Hub so no new Coordinator turns, timers, or memory writes occur):
+On your Mac (after stopping the Mac T3 Code server so no new Coordinator turns, timers, or memory writes occur):
 
 ```sh
 # 1. Discover the source projectId (opens project-hub.sqlite read-only)
 node apps/server/dist/bin.mjs project-hub list --base-dir ~/.t3
 
-# 2. Export a verified portable bundle (SHA-256 checked, no secrets or statev2.sqlite)
-node apps/server/dist/bin.mjs project-hub export <MAC_PROJECT_ID> /tmp/t3code-hub-bundle.json --base-dir ~/.t3
+# 2. Export a verified portable bundle (SHA-256 checked, no secrets or statev2.sqlite) and
+#    tombstone the Mac Hub as moved to the devbox
+node apps/server/dist/bin.mjs project-hub export <MAC_PROJECT_ID> /tmp/t3code-hub-bundle.json --base-dir ~/.t3 --handoff devbox
 
 # 3. Copy the bundle to the devbox
 scp /tmp/t3code-hub-bundle.json devbox:/tmp/t3code-hub-bundle.json
@@ -233,7 +234,7 @@ scp /tmp/t3code-hub-bundle.json devbox:/tmp/t3code-hub-bundle.json
 
 To export from a dev server instead, pick its state the way the server does. A dev server in the main checkout keeps state in `~/.t3/dev`: drop `--base-dir`, unset an inherited `T3CODE_HOME=~/.t3` (the dev runner drops it, and the CLI refuses it next to a dev URL rather than read the live `userdata`), and pass `--dev-url <its URL>` (or set `VITE_DEV_SERVER_URL`), e.g. `env -u T3CODE_HOME node apps/server/dist/bin.mjs project-hub export <PROJECT_ID> /tmp/t3code-hub-bundle.json --dev-url http://localhost:5733`. A linked worktree's dev server uses `<worktree>/.t3/userdata`: pass `--base-dir <worktree>/.t3`.
 
-Keep the Mac project's Project Hub disabled (or keep the Mac Coordinator stopped) so only the Devbox Coordinator runs once cutover completes.
+The Mac Hub now shows "This Project Hub moved to devbox" and runs no Coordinator, timers, or dreams, so only the Devbox Coordinator runs once cutover completes. `project-hub list` reports it as `moved to devbox`.
 
 ### Step B — Stop Devbox fork service, back up, and import
 

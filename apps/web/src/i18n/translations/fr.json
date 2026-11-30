@@ -14322,5 +14322,19 @@
   "e02fee2f0f3bec5a": "Questions du Coordinator",
   "25f457f910ba96b7": "Recommandé",
   "12f84ff993cc2d54": "Répondu. Choisissez une autre option pour modifier votre réponse.",
-  "a9360bc756c73c16": "Le Coordinator demande"
+  "a9360bc756c73c16": "Le Coordinator demande",
+  "e462f2b236f1bdbe": "Réactiver Project Hub dans cet environnement ?\nCe Hub a été déplacé vers {destination} le {movedAt}. Si le Hub sur {destination} est toujours activé, les deux coordonneront le même projet. Désactivez-le d’abord là-bas.",
+  "e27699a8d78a22da": [
+    "Ce Project Hub a été déplacé vers ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" }
+  ],
+  "cb775c36ff284634": [
+    "Il a été transféré le ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " et est désactivé ici pour qu’un seul serveur coordonne ce projet. Ne le réactivez ici que si le Hub sur",
+    " ",
+    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    " est désactivé ou n’existe plus."
+  ],
+  "5e872b982917099f": "Réactiver Project Hub ici"
 }

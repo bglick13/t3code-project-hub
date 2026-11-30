@@ -13,6 +13,7 @@ import {
   ModelSelection,
   ProjectHubActiveCatchUpBriefReceipt,
   ProjectHubAttentionPolicy,
+  ProjectHubHandoffTombstone,
   ProjectHubReviewPolicy,
   resolveSystemIanaTimezone,
   type ProjectHubAcknowledgeVisitResult,
@@ -45,6 +46,7 @@ import { modelSelectionsEqual } from "@t3tools/shared/model";
 
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
+  ProjectHubConflictError,
   ProjectHubNotEnabledError,
   ProjectHubNotFoundError,
   ProjectHubStorageError,
@@ -387,6 +389,7 @@ interface HubProjectRow {
   readonly max_wakes_per_hour?: number | null;
   readonly last_user_visit_at?: string | null;
   readonly active_catch_up_brief_json?: string | null;
+  readonly handoff_tombstone_json?: string | null;
   readonly inbox_coalesce_ms: number;
   readonly created_at: string;
   readonly updated_at: string;
@@ -395,6 +398,7 @@ interface HubProjectRow {
 interface HubSummaryRow {
   readonly project_id: string;
   readonly enabled: number;
+  readonly handoff_tombstone_json?: string | null;
   readonly goal: string;
   readonly coordinator_thread_id: string | null;
   readonly unread_outbox_count: number;
@@ -408,9 +412,44 @@ interface HubSummaryRow {
 
 const decodeModelSelectionOption = Schema.decodeUnknownOption(ModelSelection);
 const decodeReviewPolicyOption = Schema.decodeUnknownOption(ProjectHubReviewPolicy);
+const decodeHandoffTombstoneOption = Schema.decodeUnknownOption(ProjectHubHandoffTombstone);
+const isProjectHubConflictError = Schema.is(ProjectHubConflictError);
 const isProjectHubNotEnabledError = Schema.is(ProjectHubNotEnabledError);
 const isProjectHubNotFoundError = Schema.is(ProjectHubNotFoundError);
 const isProjectHubStorageError = Schema.is(ProjectHubStorageError);
+
+const decodeHandoffTombstone = (
+  raw: string | null | undefined,
+): ProjectHubHandoffTombstone | null => {
+  if (raw == null || raw.trim().length === 0) return null;
+  try {
+    return Option.getOrNull(decodeHandoffTombstoneOption(decodeJson<unknown>(raw)));
+  } catch {
+    return null;
+  }
+};
+
+/**
+ * Enabling a handed-off Hub would leave two servers coordinating one project, so it needs
+ * confirmMovedTo to name the tombstone's destination.
+ */
+export const assertHandoffReenableConfirmed = (input: {
+  readonly projectId: ProjectId;
+  readonly tombstone: ProjectHubHandoffTombstone | null | undefined;
+  readonly confirmMovedTo: string | undefined;
+}): Effect.Effect<void, ProjectHubConflictError> => {
+  const { tombstone } = input;
+  if (tombstone == null || input.confirmMovedTo?.trim() === tombstone.movedTo) {
+    return Effect.void;
+  }
+  return Effect.fail(
+    new ProjectHubConflictError({
+      entity: "ProjectHubConfig",
+      id: input.projectId,
+      reason: `this Project Hub moved to environment '${tombstone.movedTo}' at ${tombstone.movedAt}. Re-enabling it here runs a second Hub for the same project; disable the Hub on '${tombstone.movedTo}' first, then pass confirmMovedTo "${tombstone.movedTo}" to re-enable it here.`,
+    }),
+  );
+};
 
 const normalizeReviewMaxRounds = (value: unknown, fallback: number): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return fallback;
@@ -679,6 +718,7 @@ const encodeStoredRotationState = (state: StoredRotationState): string =>
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
   projectId: row.project_id as ProjectId,
   enabled: row.enabled === 1,
+  handoffTombstone: decodeHandoffTombstone(row.handoff_tombstone_json),
   goal: row.goal,
   coordinatorThreadId: row.coordinator_thread_id as ThreadId | null,
   coordinatorModelSelection:
@@ -736,7 +776,8 @@ export class ProjectHubConfigService extends Context.Service<
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
-    }) => Effect.Effect<ProjectHubConfig, ProjectHubStorageError>;
+      readonly confirmMovedTo?: string | undefined;
+    }) => Effect.Effect<ProjectHubConfig, ProjectHubConflictError | ProjectHubStorageError>;
     readonly updateExisting: (input: {
       readonly projectId: ProjectId;
       readonly enabled?: boolean | undefined;
@@ -751,6 +792,15 @@ export class ProjectHubConfigService extends Context.Service<
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
+      readonly confirmMovedTo?: string | undefined;
+    }) => Effect.Effect<
+      ProjectHubConfig,
+      ProjectHubNotFoundError | ProjectHubConflictError | ProjectHubStorageError
+    >;
+    /** Disables the Hub and records where it moved (`export --handoff`). */
+    readonly markHandedOff: (input: {
+      readonly projectId: ProjectId;
+      readonly movedTo: string;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly getPendingRotationAttempt: (
       projectId: ProjectId,
@@ -951,6 +1001,15 @@ const make = Effect.gen(function* () {
 
           const now = yield* nowIso;
           const enabled = input.enabled ?? existing?.enabled ?? true;
+          const existingTombstone = existing?.handoffTombstone ?? null;
+          if (enabled) {
+            yield* assertHandoffReenableConfirmed({
+              projectId: input.projectId,
+              tombstone: existingTombstone,
+              confirmMovedTo: input.confirmMovedTo,
+            });
+          }
+          const handoffTombstone = enabled ? null : existingTombstone;
           const goal = input.goal ?? existing?.goal ?? "";
           const coordinatorThreadId =
             input.coordinatorThreadId !== undefined
@@ -1048,6 +1107,7 @@ const make = Effect.gen(function* () {
               allow_cross_project_messages,
               max_wakes_per_hour,
               active_catch_up_brief_json,
+              handoff_tombstone_json,
               inbox_coalesce_ms,
               created_at,
               updated_at
@@ -1065,6 +1125,7 @@ const make = Effect.gen(function* () {
               ${allowCrossProjectMessages ? 1 : 0},
               ${maxWakesPerHour},
               ${activeCatchUpBriefJson},
+              ${handoffTombstone === null ? null : encodeJson(handoffTombstone)},
               ${inboxCoalesceMs},
               ${createdAt},
               ${now}
@@ -1082,6 +1143,7 @@ const make = Effect.gen(function* () {
               allow_cross_project_messages = excluded.allow_cross_project_messages,
               max_wakes_per_hour = excluded.max_wakes_per_hour,
               active_catch_up_brief_json = excluded.active_catch_up_brief_json,
+              handoff_tombstone_json = excluded.handoff_tombstone_json,
               inbox_coalesce_ms = excluded.inbox_coalesce_ms,
               updated_at = excluded.updated_at
           `;
@@ -1089,6 +1151,7 @@ const make = Effect.gen(function* () {
           return {
             projectId: input.projectId,
             enabled,
+            handoffTombstone,
             goal,
             coordinatorThreadId,
             coordinatorModelSelection,
@@ -1107,7 +1170,9 @@ const make = Effect.gen(function* () {
       )
       .pipe(
         Effect.mapError((cause) =>
-          isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+          isProjectHubNotFoundError(cause) ||
+          isProjectHubConflictError(cause) ||
+          isProjectHubStorageError(cause)
             ? cause
             : new ProjectHubStorageError({ operation: "config.upsert", cause }),
         ),
@@ -1140,6 +1205,47 @@ const make = Effect.gen(function* () {
     "ProjectHubConfigService.updateExisting",
   )(function* (input) {
     return yield* writeMutex.withPermits(1)(upsertLocked(input, true));
+  });
+
+  const markHandedOff: ProjectHubConfigService["Service"]["markHandedOff"] = Effect.fn(
+    "ProjectHubConfigService.markHandedOff",
+  )(function* (input) {
+    const movedAt = yield* nowIso;
+    const tombstone: ProjectHubHandoffTombstone = { movedTo: input.movedTo.trim(), movedAt };
+    const saved = yield* writeMutex.withPermits(1)(
+      sql
+        .withTransaction(
+          Effect.gen(function* () {
+            yield* sql`
+              UPDATE hub_projects
+              SET
+                enabled = 0,
+                handoff_tombstone_json = ${encodeJson(tombstone)},
+                active_catch_up_brief_json = NULL,
+                updated_at = ${movedAt}
+              WHERE project_id = ${input.projectId}
+            `;
+            const row = yield* getRow(input.projectId);
+            if (row === null) {
+              return yield* new ProjectHubNotFoundError({
+                entity: "ProjectHubConfig",
+                id: input.projectId,
+              });
+            }
+            return decodeRow(row);
+          }),
+        )
+        .pipe(
+          Effect.mapError((cause) =>
+            isProjectHubNotFoundError(cause) || isProjectHubStorageError(cause)
+              ? cause
+              : new ProjectHubStorageError({ operation: "config.markHandedOff", cause }),
+          ),
+        ),
+    );
+    enabledProjectIds.delete(input.projectId);
+    yield* notifyChange({ projectId: input.projectId, area: "config" });
+    return saved;
   });
 
   const getPendingRotationAttempt: ProjectHubConfigService["Service"]["getPendingRotationAttempt"] =
@@ -1848,10 +1954,7 @@ const make = Effect.gen(function* () {
   )(function* () {
     const rows = yield* sql<HubSummaryRow>`
       SELECT
-        p.project_id,
-        p.enabled,
-        p.goal,
-        p.coordinator_thread_id,
+        p.*,
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level IN ('digest', 'attention', 'urgent')) AS unread_outbox_count,
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'urgent') AS urgent_unread_count,
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'attention') AS attention_unread_count,
@@ -1919,6 +2022,7 @@ const make = Effect.gen(function* () {
     return rows.map((row): ProjectHubSummary => ({
       projectId: row.project_id as ProjectId,
       enabled: row.enabled === 1,
+      handoffTombstone: decodeHandoffTombstone(row.handoff_tombstone_json),
       goal: row.goal,
       coordinatorThreadId: row.coordinator_thread_id as ThreadId | null,
       unreadOutboxCount: Number(row.unread_outbox_count),
@@ -1940,6 +2044,7 @@ const make = Effect.gen(function* () {
     getMaxWakesPerHourSync,
     listEnabledProjectIds,
     listEnabledConfigs,
+    markHandedOff,
     upsert,
     updateExisting,
     getPendingRotationAttempt,

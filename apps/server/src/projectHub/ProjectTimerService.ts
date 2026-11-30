@@ -439,6 +439,10 @@ const make = Effect.gen(function* () {
     const dueRows = yield* db.sql<TimerRow>`
       SELECT * FROM hub_timers
       WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ${currentIso}
+        AND NOT EXISTS (
+          SELECT 1 FROM hub_projects p
+          WHERE p.project_id = hub_timers.project_id AND p.enabled = 0
+        )
       ORDER BY next_fire_at ASC
     `.pipe(
       Effect.mapError((cause) => new ProjectHubStorageError({ operation: "timer.fireDue", cause })),

@@ -1,5 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
-import type { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import type { EnvironmentId, ProjectHubHandoffTombstone, ProjectId } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
 import { ScrollView, View } from "react-native";
@@ -17,6 +17,7 @@ export function ProjectHubOnboarding(props: {
   readonly projectId: ProjectId;
   readonly projectName: string;
   readonly initialGoal: string;
+  readonly handoffTombstone: ProjectHubHandoffTombstone | null;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -29,8 +30,10 @@ export function ProjectHubOnboarding(props: {
     reportFailure: false,
   });
 
-  const handleEnable = async () => {
-    if (!canEnable || enabling) return;
+  const tombstone = props.handoffTombstone;
+  const movedAt = tombstone === null ? "" : new Date(tombstone.movedAt).toLocaleString();
+
+  const enable = async () => {
     setEnabling(true);
     const result = await enableHub({
       environmentId: props.environmentId,
@@ -38,6 +41,7 @@ export function ProjectHubOnboarding(props: {
         projectId: props.projectId,
         goal: goal.trim(),
         createCoordinatorThread: true,
+        ...(tombstone === null ? {} : { confirmMovedTo: tombstone.movedTo }),
       },
     });
     setEnabling(false);
@@ -47,6 +51,24 @@ export function ProjectHubOnboarding(props: {
         formatEnvironmentQueryError(result.cause, resolveMessage),
       );
     }
+  };
+
+  const handleEnable = () => {
+    if (!canEnable || enabling) return;
+    if (tombstone === null) {
+      void enable();
+      return;
+    }
+    Dialog.confirm({
+      title: gt("Re-enable Project Hub on this environment?"),
+      message: gt(
+        "This Hub moved to {destination} on {movedAt}. If the Hub on {destination} is still enabled, both will coordinate the same project. Disable it there first.",
+        { destination: tombstone.movedTo, movedAt },
+      ),
+      confirmText: gt("Re-enable here"),
+      destructive: true,
+      onConfirm: () => void enable(),
+    });
   };
 
   const pillars: ReadonlyArray<{
@@ -95,6 +117,29 @@ export function ProjectHubOnboarding(props: {
       contentContainerClassName="gap-4 px-5 py-6"
       keyboardShouldPersistTaps="handled"
     >
+      {tombstone !== null ? (
+        <View className="flex-row items-start gap-3 rounded-2xl border border-warning-border bg-warning p-4">
+          <SymbolView
+            name="exclamationmark.triangle"
+            size={18}
+            tintColorClassName="accent-warning-foreground"
+          />
+          <View className="min-w-0 flex-1 gap-1">
+            <Text textRole="footnote" className="font-t3-semibold text-foreground">
+              <T>
+                This Project Hub moved to <Var>{tombstone.movedTo}</Var>
+              </T>
+            </Text>
+            <Text textRole="label" className="text-foreground-muted">
+              <T>
+                It was handed off on <Var>{movedAt}</Var> and is disabled here so only one server
+                coordinates this project. Re-enable it here only if the Hub on{" "}
+                <Var>{tombstone.movedTo}</Var> is disabled or gone.
+              </T>
+            </Text>
+          </View>
+        </View>
+      ) : null}
       <View className="gap-4 rounded-2xl border border-border bg-card p-5">
         <View className="flex-row items-start gap-3">
           <View className="h-10 w-10 items-center justify-center rounded-xl bg-subtle">
@@ -151,13 +196,19 @@ export function ProjectHubOnboarding(props: {
         </View>
 
         <Button
-          label={enabling ? gt("Enabling Project Hub…") : gt("Enable Project Hub")}
+          label={
+            enabling
+              ? gt("Enabling Project Hub…")
+              : tombstone !== null
+                ? gt("Re-enable Project Hub here")
+                : gt("Enable Project Hub")
+          }
           icon="square.grid.2x2"
           tone="primary"
           fullWidth
           disabled={!canEnable || enabling}
           loading={enabling}
-          onPress={() => void handleEnable()}
+          onPress={handleEnable}
         />
       </View>
     </ScrollView>

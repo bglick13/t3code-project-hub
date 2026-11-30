@@ -6237,5 +6237,21 @@
   "d46f66beab1f3429": "Nie udało się wysłać odpowiedzi",
   "c6249f63eb54b775": "{label}, zalecane",
   "12f84ff993cc2d54": "Odpowiedziano. Wybierz inną opcję, aby zmienić odpowiedź.",
-  "a9360bc756c73c16": "Koordynator pyta"
+  "a9360bc756c73c16": "Koordynator pyta",
+  "bfd6c30908b9538c": "Ponownie włączyć Project Hub w tym środowisku?",
+  "57e3e2c3c6480f0e": "Ten Hub został przeniesiony do {destination} dnia {movedAt}. Jeśli Hub w {destination} jest nadal włączony, oba będą koordynować ten sam projekt. Najpierw wyłącz go tam.",
+  "ca808ba48328eee3": "Włącz ponownie tutaj",
+  "6aa74154b8e6cccc": "Włącz ponownie Project Hub tutaj",
+  "e27699a8d78a22da": [
+    "Ten Project Hub został przeniesiony do ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" }
+  ],
+  "cb775c36ff284634": [
+    "Został przekazany dnia ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " i jest tu wyłączony, aby tylko jeden serwer koordynował ten projekt. Włącz go tu ponownie tylko wtedy, gdy Hub w",
+    " ",
+    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    " jest wyłączony lub już nie istnieje."
+  ]
 }

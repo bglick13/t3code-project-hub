@@ -50,6 +50,13 @@ const targetSchemaVersionFlag = Flag.Int("target-schema-version").pipe(
   Flag.optional,
 );
 
+const handoffFlag = Flag.String("handoff").pipe(
+  Flag.withDescription(
+    "After exporting, disable this Hub with a tombstone saying it moved to <environment> (id or label), so only the destination runs it. Re-enabling it here then requires confirming that destination.",
+  ),
+  Flag.optional,
+);
+
 const allowDefaultBaseDirFlag = Flag.Boolean("allow-default-base-dir").pipe(
   Flag.withDescription(
     "Allow importing into the default T3 Code home (~/.t3 or T3CODE_HOME) without passing --base-dir.",
@@ -214,7 +221,11 @@ const listCommand = Command.make("list", {
           }
 
           for (const summary of summaries) {
-            const status = summary.enabled ? "enabled" : "disabled";
+            const status = summary.enabled
+              ? "enabled"
+              : summary.handoffTombstone
+                ? `moved to ${summary.handoffTombstone.movedTo} at ${summary.handoffTombstone.movedAt}`
+                : "disabled";
             const goal =
               summary.goal.trim().length > 0 ? `: ${summary.goal.trim().slice(0, 80)}` : "";
             yield* Console.log(
@@ -232,6 +243,7 @@ const exportCommand = Command.make("export", {
   ...hubLocationFlags,
   json: jsonFlag,
   targetSchemaVersion: targetSchemaVersionFlag,
+  handoff: handoffFlag,
   projectId: Argument.String("projectId").pipe(
     Argument.withDescription("Source project ID to export from Project Hub."),
   ),
@@ -240,7 +252,7 @@ const exportCommand = Command.make("export", {
   ),
 }).pipe(
   Command.withDescription(
-    "Export a Project Hub (config, memory, artifacts, board, timers, outbox, pending inbox) into a SHA-256 verified portable bundle (opens project-hub.sqlite read-only).",
+    "Export a Project Hub (config, memory, artifacts, board, timers, outbox, pending inbox) into a SHA-256 verified portable bundle (opens project-hub.sqlite read-only unless --handoff).",
   ),
   Command.withHandler(
     Effect.fn("cli.projectHub.export")(function* (flags) {
@@ -274,17 +286,32 @@ const exportCommand = Command.make("export", {
             return yield* failCliUserError(`No Project Hub database found at ${hubDbPath}.`);
           }
 
+          const handoffTo = flags.handoff.pipe(
+            Option.map((value) => value.trim()),
+            Option.filter((value) => value.length > 0),
+          );
+          if (Option.isSome(flags.handoff) && Option.isNone(handoffTo)) {
+            return yield* failCliUserError(
+              "--handoff needs the destination environment id or label.",
+            );
+          }
           const expandedOutFile = yield* expandHomePath(flags.outFile);
-          const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
-            readonly: true,
-          });
+          const { ProjectHubConfigService, ProjectHubTransferService, layer } =
+            yield* makeTransferLayer(hubRootDir, { readonly: Option.isNone(handoffTo) });
           const result = yield* Effect.gen(function* () {
             const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-            return yield* transfer.exportProjectHubBundleToFile(
+            const exported = yield* transfer.exportProjectHubBundleToFile(
               ProjectId.make(flags.projectId),
               expandedOutFile,
               targetSchemaVersion === undefined ? undefined : { targetSchemaVersion },
             );
+            const handoffTombstone = Option.isSome(handoffTo)
+              ? (yield* (yield* ProjectHubConfigService.ProjectHubConfigService).markHandedOff({
+                  projectId: ProjectId.make(flags.projectId),
+                  movedTo: handoffTo.value,
+                })).handoffTombstone
+              : null;
+            return { ...exported, handoffTombstone: handoffTombstone ?? null };
           }).pipe(
             Effect.provide(layer),
             Effect.catch((error) => failCliUserError(error.message)),
@@ -302,6 +329,7 @@ const exportCommand = Command.make("export", {
                 byteSize: result.byteSize,
                 sourceProjectId: result.bundle.sourceProjectId,
                 bundleSha256: result.bundle.bundleSha256,
+                handoffTombstone: result.handoffTombstone,
                 counts: {
                   memoryFiles: payload.memoryFiles.length,
                   memoryRevisions: payload.memoryRevisions.length,
@@ -327,6 +355,11 @@ const exportCommand = Command.make("export", {
               `  Bundle SHA-256 (integrity): ${result.bundle.bundleSha256}`,
               `  Size: ${result.byteSize} bytes`,
               `  Contents: ${payload.memoryFiles.length} memory files (${payload.memoryRevisions.length} revisions), ${payload.artifacts.length} artifacts (${payload.artifactVersions.length} versions), ${payload.channels.length} channels, ${payload.tasks.length} tasks, ${payload.posts.length} posts, ${payload.timers.length} timers, ${outboxCount} outbox messages, ${inboxCount} queued inbox events`,
+              ...(result.handoffTombstone === null
+                ? []
+                : [
+                    `  Handoff: this Hub is now disabled here and marked as moved to '${result.handoffTombstone.movedTo}'. Restart this server if it is running so every loop sees the tombstone.`,
+                  ]),
             ].join("\n"),
           );
         }),
