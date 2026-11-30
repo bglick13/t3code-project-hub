@@ -38,6 +38,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as EffectAcpErrors from "effect-acp/errors";
 
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import {
   CLAUDE_PROVIDER,
   CLAUDE_QUERY_ENDED_BEFORE_TURN_DETAIL,
@@ -399,6 +400,7 @@ export const layer: Layer.Layer<
   | Path.Path
   | ServerConfig.ServerConfig
   | ServerSettings.ServerSettingsService
+  | StateOwnership.StateOwnership
   | GitWorkflowService.GitWorkflowService
   | ProjectService.ProjectService
   | ProjectSetupScriptRunner.ProjectSetupScriptRunner
@@ -429,6 +431,7 @@ export const layer: Layer.Layer<
     const restoreMissingWorktree = yield* makeRestoreMissingWorktree;
     const worktreeRestore = yield* ThreadWorktreeRestore;
     const turnItemPositions = yield* TurnItemPositionStore.TurnItemPositionStoreV2;
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
 
     // Build draining callbacks outside startup scope so they cannot retain full thread history.
     const makeRunControls = (input: {
@@ -1069,9 +1072,21 @@ export const layer: Layer.Layer<
       }
       const resolvedRuntimePolicy = resolvedPolicy.success;
       if (!(yield* isCurrentAttemptInStatus("starting"))) return;
-      const existingSessionProjection = projection.providerSessions.find(
-        (candidate) => candidate.id === providerSessionId,
-      );
+      // On a copy, a session this process did not open is the original server's: resuming its
+      // native conversation would continue the original's transcript.
+      const inheritedSession =
+        copiedFrom !== null && !(yield* providerSessions.isLive(providerSessionId));
+      if (inheritedSession && providerThread.nativeThreadRef !== null) {
+        yield* settleStartFailure({
+          signal: "copied-state-resume-refused",
+          title: "Copied state: conversation not resumed",
+          error: new StateOwnership.CopiedStateError({ copiedFrom }),
+        });
+        return;
+      }
+      const existingSessionProjection = inheritedSession
+        ? undefined
+        : projection.providerSessions.find((candidate) => candidate.id === providerSessionId);
       // A run that ended without completing can leave its provider turn projected as
       // running when the agent ignored Stop or an interrupt timed out. Every attempt
       // of such a run owns a possible abandoned turn, including attempts a steering

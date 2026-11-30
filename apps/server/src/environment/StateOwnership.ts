@@ -4,6 +4,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 import * as SqlClient from "effect/sql/SqlClient";
 
 import * as ServerEnvironment from "./ServerEnvironment.ts";
@@ -15,7 +16,8 @@ const adoptCopiedState = Config.Boolean(ADOPT_COPIED_STATE_ENV).pipe(Config.with
 /**
  * Whether this server's database was written by another server, found by the environment ID the
  * database records against this server's own. A copy shares the original's worktrees and provider
- * sessions, so it must not start agent work by itself.
+ * sessions, so it starts no work by itself. It also changes nothing it inherited: the same check
+ * fires when a real server lost its environment-id, and adopting must find that work intact.
  */
 export class StateOwnership extends Context.Service<
   StateOwnership,
@@ -43,7 +45,7 @@ const make = Effect.gen(function* () {
   `;
   if (owner !== undefined && owner.environment_id !== environmentId && !adopt) {
     yield* Effect.logWarning(
-      `This server's database was copied from environment ${owner.environment_id}. Its in-flight sessions are marked interrupted and not resumed, and Project Hubs, scheduled tasks, workflows and pull request watches stay off. Start once with ${ADOPT_COPIED_STATE_ENV}=1 to make this server the owner, only if the original server will never run on this state again.`,
+      `This server is running on state copied from environment ${owner.environment_id}; automatic work is paused. Unfinished runs and effects stay as they are without resuming, and Project Hubs, scheduled tasks, webhooks, workflows, pull request watches, settlement and auto-pull stay off. If this is the real server (its environment-id was lost or restored), restart it once with ${ADOPT_COPIED_STATE_ENV}=1 to adopt the state and resume that work. Never adopt a copy while the original server can still run.`,
       { environmentId, copiedFrom: owner.environment_id },
     );
     return StateOwnership.of({ copiedFrom: EnvironmentId.make(owner.environment_id) });
@@ -70,5 +72,14 @@ const make = Effect.gen(function* () {
 }).pipe(Effect.withSpan("StateOwnership.make"));
 
 export const layer = Layer.effect(StateOwnership, make);
+
+/** Raised for work a copy refuses because it would continue the original server's. */
+export class CopiedStateError extends Schema.TaggedError<CopiedStateError>()("CopiedStateError", {
+  copiedFrom: Schema.String,
+}) {
+  override get message(): string {
+    return `This server is running on state copied from environment ${this.copiedFrom}, so it does not resume the original server's provider conversations. Start a new thread here, or restart with ${ADOPT_COPIED_STATE_ENV}=1 if this is the real server.`;
+  }
+}
 
 export const layerOwned = Layer.succeed(StateOwnership, StateOwnership.of({ copiedFrom: null }));

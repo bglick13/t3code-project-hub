@@ -2597,34 +2597,38 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
     }),
   );
 
-  it.effect("cancels every unsettled effect, replay-safe ones too, for copied state", () =>
+  it.effect("leaves effects created before a copied server started pending", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;
       const runId = RunId.make("run:foundation-copied-state");
       yield* outbox.enqueue([
         {
-          id: "effect:foundation-copied-state:continue",
-          commandId: CommandId.make("command:foundation-copied-state:continue"),
+          id: "effect:foundation-copied-state:inherited",
+          commandId: CommandId.make("command:foundation-copied-state:inherited"),
           threadId: ThreadId.make("thread:foundation-copied-state:a"),
           request: { type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 0 },
         },
+      ]);
+      yield* TestClock.adjust("1 minute");
+      const createdAfter = DateTime.formatIso(yield* DateTime.now);
+      yield* outbox.enqueue([
         {
-          id: "effect:foundation-copied-state:start",
-          commandId: CommandId.make("command:foundation-copied-state:start"),
+          id: "effect:foundation-copied-state:own",
+          commandId: CommandId.make("command:foundation-copied-state:own"),
           threadId: ThreadId.make("thread:foundation-copied-state:b"),
           request: { type: "provider-turn.start", runId },
         },
       ]);
-      assert.equal(yield* outbox.cancelAllUnsettled("copied"), 2);
-      assert.equal(yield* outbox.cancelAllUnsettled("copied"), 0);
-      for (const effectId of [
-        "effect:foundation-copied-state:continue",
-        "effect:foundation-copied-state:start",
-      ]) {
-        const effect = yield* outbox.get(effectId);
-        assert.equal(Option.getOrUndefined(effect)?.status, "cancelled");
-      }
-    }),
+      const claimed = yield* outbox.claimNext({ workerId: "copy", createdAfter });
+      assert.equal(Option.getOrUndefined(claimed)?.id, "effect:foundation-copied-state:own");
+      assert.isTrue(Option.isNone(yield* outbox.claimNext({ workerId: "copy", createdAfter })));
+      assert.isTrue(Option.isNone(yield* outbox.nextClaimableAt({ createdAfter })));
+      const inherited = yield* outbox.get("effect:foundation-copied-state:inherited");
+      assert.equal(Option.getOrUndefined(inherited)?.status, "pending");
+      // The owner, once it adopts the state, still finds the inherited effect.
+      const adopted = yield* outbox.claimNext({ workerId: "owner" });
+      assert.equal(Option.getOrUndefined(adopted)?.id, "effect:foundation-copied-state:inherited");
+    }).pipe(Effect.provide(layerIsolatedOutbox)),
   );
 
   it.effect("does not resolve awaitSettled waiters until the cancel is signalled", () =>

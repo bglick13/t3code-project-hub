@@ -14338,5 +14338,7 @@
   "e02fee2f0f3bec5a": "Pytania Koordynatora",
   "25f457f910ba96b7": "Zalecane",
   "12f84ff993cc2d54": "Odpowiedziano. Wybierz inną opcję, aby zmienić odpowiedź.",
-  "a9360bc756c73c16": "Koordynator pyta"
+  "a9360bc756c73c16": "Koordynator pyta",
+  "771c9f48777a244e": "{host} działa na skopiowanym stanie; automatyczna praca jest wstrzymana",
+  "f3dab9c40b88f322": "Jego baza danych pochodzi z innego serwera, więc nie wznawia niczego, co odziedziczył. Jeśli to właściwy serwer, uruchom go ponownie z {variable}, aby przejąć ten stan."
 }

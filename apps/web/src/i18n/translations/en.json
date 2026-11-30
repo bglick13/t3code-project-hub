@@ -14338,5 +14338,7 @@
   "e02fee2f0f3bec5a": "Coordinator questions",
   "25f457f910ba96b7": "Recommended",
   "12f84ff993cc2d54": "Answered. Pick another option to change your answer.",
-  "a9360bc756c73c16": "The Coordinator is asking"
+  "a9360bc756c73c16": "The Coordinator is asking",
+  "771c9f48777a244e": "{host} is running on copied state; automatic work is paused",
+  "f3dab9c40b88f322": "Its database came from another server, so it resumes nothing it inherited. If this is the real server, restart it with {variable} to adopt the state."
 }

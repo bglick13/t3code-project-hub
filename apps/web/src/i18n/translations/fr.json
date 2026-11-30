@@ -14322,5 +14322,7 @@
   "e02fee2f0f3bec5a": "Questions du Coordinator",
   "25f457f910ba96b7": "Recommandé",
   "12f84ff993cc2d54": "Répondu. Choisissez une autre option pour modifier votre réponse.",
-  "a9360bc756c73c16": "Le Coordinator demande"
+  "a9360bc756c73c16": "Le Coordinator demande",
+  "771c9f48777a244e": "{host} fonctionne sur un état copié ; le travail automatique est en pause",
+  "f3dab9c40b88f322": "Sa base de données provient d’un autre serveur : il ne reprend donc rien de ce qu’il a hérité. S’il s’agit du vrai serveur, redémarrez-le avec {variable} pour adopter cet état."
 }

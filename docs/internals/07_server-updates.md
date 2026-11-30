@@ -45,7 +45,12 @@ backend.
 - A database copied to another server still points at the original's worktrees and provider
   sessions. `statev2.sqlite` records the environment ID that owns it
   ([StateOwnership](../../apps/server/src/environment/StateOwnership.ts)). When it names another
-  environment, startup cancels the whole outbox and ends in-flight runs without continuing them,
-  and the scheduler, workflows, pull request watches, and Project Hubs stay off. This lasts until
-  `T3CODE_ADOPT_COPIED_STATE=1` makes the server the owner. The table is created at runtime, not as
-  a migration, because upstream shares this database.
+  environment, the server starts nothing automatic and changes nothing it inherited: no startup
+  recovery or shutdown reconciliation, an effect worker that claims only effects created after it
+  started, no scheduler, webhooks, workflows, settlement, auto-pull, relay activity, pull request
+  watches or Project Hubs, and a turn refused rather than resuming an inherited native conversation.
+  It must stay non-destructive because the same mismatch fires on the real server after its
+  `environment-id` was lost or restored: `T3CODE_ADOPT_COPIED_STATE=1` makes it the owner and normal
+  recovery picks the parked work back up. Detection misses a snapshot taken before the owner row
+  existed (the first server to boot it claims it) and a copy that includes `environment-id`. The
+  table is created at runtime, not as a migration, because upstream shares this database.

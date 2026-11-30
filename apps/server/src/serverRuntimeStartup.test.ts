@@ -72,6 +72,7 @@ it.effect.each([
       requeuedEffects: 0,
     };
     const imports = { importedThreadCount: 0, importedMessageCount: 0 };
+    const shutdownCalls: Array<string> = [];
     const dependencies = Layer.mergeAll(
       NodeCrypto.layer,
       Path.layer,
@@ -114,12 +115,15 @@ it.effect.each([
         reconcileShells: Effect.succeed(imports),
         importPendingTranscripts: Effect.succeed(imports),
       }),
-      // Copied state never continues, resends or delivers the original server's work.
+      // Copied state neither ends nor continues the original server's work, at startup or shutdown.
       Layer.mock(ProviderRuntimeRecovery.ProviderRuntimeRecoveryService)({
-        recover: copied ? Effect.die("resumed copied state") : Effect.succeed(recovery),
-        recoverCopiedState: copied ? Effect.succeed(recovery) : Effect.die("treated as a copy"),
-        prepareForShutdown: Effect.void,
-        reconcile: () => Effect.succeed(recovery),
+        recover: copied ? Effect.die("recovered copied state") : Effect.succeed(recovery),
+        prepareForShutdown: Effect.sync(() => void shutdownCalls.push("prepare")),
+        reconcile: (trigger) =>
+          Effect.sync(() => {
+            shutdownCalls.push(`reconcile:${trigger}`);
+            return recovery;
+          }),
       }),
       Layer.mock(Orchestrator.OrchestratorV2)({
         recoverDelegatedTasks: copied ? Effect.die("delivered copied results") : Effect.void,
@@ -256,6 +260,7 @@ it.effect.each([
       Effect.provide(ServerRuntimeStartup.layerWithOptions().pipe(Layer.provide(dependencies))),
       Effect.provideService(ServerActivation, Effect.never),
     );
+    assert.deepEqual(shutdownCalls, copied ? [] : ["prepare", "reconcile:shutdown"]);
   }),
 );
 

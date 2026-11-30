@@ -978,9 +978,7 @@ export const layer = Layer.effectContext(
           Effect.promise((): Promise<typeof WorkflowEngine> => import("./WorkflowEngine.ts")),
           (engine) => (definitions) =>
             engine
-              // Copied runs drive the original server's threads: with nothing registered, only
-              // their history is served.
-              .layer(copiedFrom === null ? definitions : [])
+              .layer(definitions)
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
                 Layer.provide(forge),
@@ -995,6 +993,9 @@ export const layer = Layer.effectContext(
       ),
       where,
     );
+    // Off on a copy, before any definition module is evaluated: its runs drive the original
+    // server's threads.
+    if (copiedFrom !== null) return gated.context;
     const enabled = yield* settings.getSettings.pipe(
       Effect.map((current) => current.workflowsEnabled),
       Effect.orElseSucceed(() => false),

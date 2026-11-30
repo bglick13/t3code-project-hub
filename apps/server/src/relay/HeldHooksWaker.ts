@@ -6,6 +6,7 @@ import * as Stream from "effect/Stream";
 import * as CloudManagedEndpointRuntime from "../cloud/ManagedEndpointRuntime.ts";
 import { readHoldWebhooksWhileOffline, readRelayConnection } from "../cloud/config.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import { makeRelayEnvironmentClient } from "./relayEnvironmentClient.ts";
 
 const wakeHeldHooks = Effect.fn("HeldHooksWaker.wake")(function* () {
@@ -19,7 +20,7 @@ const wakeHeldHooks = Effect.fn("HeldHooksWaker.wake")(function* () {
   return pending;
 });
 
-export const layer = Layer.effectDiscard(
+const layer = Layer.effectDiscard(
   Effect.gen(function* () {
     const runtime = yield* CloudManagedEndpointRuntime.CloudManagedEndpointRuntime;
     const wake = wakeHeldHooks().pipe(
@@ -38,5 +39,13 @@ export const layer = Layer.effectDiscard(
       Stream.runForEach(() => wake),
       Effect.forkScoped,
     );
+  }),
+);
+
+/** Held hooks would start runs, so a server on copied state leaves them held. */
+export const layerUnlessCopied = Layer.unwrap(
+  Effect.gen(function* () {
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
+    return copiedFrom === null ? layer : Layer.empty;
   }),
 );

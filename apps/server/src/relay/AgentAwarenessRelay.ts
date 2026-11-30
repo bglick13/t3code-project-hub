@@ -53,6 +53,7 @@ import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ThreadManagement from "../orchestration-v2/ThreadManagementService.ts";
 import { isSnoozed } from "../orchestration-v2/ThreadSettlementService.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import { forkParked } from "../serverActivation.ts";
 
 export class AgentAwarenessRelay extends Context.Service<
@@ -1133,4 +1134,23 @@ export const make = Effect.gen(function* () {
   });
 });
 
-export const layer = Layer.effect(AgentAwarenessRelay, make);
+const inert = AgentAwarenessRelay.of({
+  publishThread: Effect.fnUntraced(function* () {}),
+  publishState: Effect.fnUntraced(function* () {}),
+  releaseState: Effect.fnUntraced(function* () {
+    return yield* Effect.succeed(true);
+  }),
+  drain: Effect.void,
+  requestCatchUp: Effect.fnUntraced(function* () {}),
+  start: Effect.fnUntraced(function* () {}),
+});
+
+/** A server on copied state publishes nothing: its activity is the original server's. */
+export const layer = Layer.unwrap(
+  Effect.gen(function* () {
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
+    return copiedFrom === null
+      ? Layer.effect(AgentAwarenessRelay, make)
+      : Layer.succeed(AgentAwarenessRelay, inert);
+  }),
+);

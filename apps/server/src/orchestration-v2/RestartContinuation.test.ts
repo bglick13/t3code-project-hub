@@ -209,58 +209,6 @@ it.effect("recovers an admitted continuation after another crash before provider
   }),
 );
 
-it.effect.each(["owned", "copied"] as const)(
-  "ends a cut run on startup and continues it only on state this server owns: %s",
-  (ownership) =>
-    Effect.gen(function* () {
-      const projection = makeProjection();
-      const commits: Parameters<EventSink.EventSinkV2["Service"]["commitCommand"]>[0][] = [];
-      const cancelledAll: string[] = [];
-      const recovery = yield* ProviderRuntimeRecovery.make.pipe(
-        Effect.provide(
-          Layer.mergeAll(
-            ServerSettings.layerTest({ continueThreadsAfterServerUpdate: true }),
-            Layer.mock(ProjectionStore.ProjectionStoreV2)({
-              getRecoveryThreadIds: () => Effect.succeed([threadId]),
-              getRuntimeRecoveryProjection: () => Effect.succeed(projection),
-              getThreadRecords: () => Effect.succeed(projection),
-            }),
-            Layer.mock(EventSink.EventSinkV2)({
-              commitCommand: (input) =>
-                Effect.sync(() => {
-                  commits.push(input);
-                  return { committed: true, cancelledEffectCount: 0 } as never;
-                }),
-            }),
-            IdAllocator.layer,
-            Layer.mock(EffectWorker.OrchestrationEffectWorkerV2)({}),
-            Layer.mock(EffectOutbox.EffectOutboxV2)({
-              get: () => Effect.succeedNone,
-              listByCommandId: () => Effect.succeed([]),
-              cancelAllUnsettled: (reason) =>
-                Effect.sync(() => {
-                  cancelledAll.push(reason);
-                  return 2;
-                }),
-              reconcileAfterProcessLoss: Effect.succeed({ requeued: 0, cancelled: 0 }),
-            }),
-          ),
-        ),
-      );
-      const summary = yield* ownership === "owned" ? recovery.recover : recovery.recoverCopiedState;
-      assert.equal(summary.terminalizedRuns, 1);
-      assert.equal(summary.stoppedSessions, 1);
-      assert.deepEqual(
-        commits.flatMap((commit) => commit.effects.map((effect) => effect.request)),
-        ownership === "owned"
-          ? [{ type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 1 }]
-          : [],
-      );
-      assert.equal(cancelledAll.length, ownership === "owned" ? 0 : 1);
-      assert.equal(summary.retiredEffects, ownership === "owned" ? 0 : 2);
-    }),
-);
-
 it("does not continue settled root runs with restart-cancelled background work", () => {
   const projection = makeProjection();
   const settled = {

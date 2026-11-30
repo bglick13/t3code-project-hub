@@ -11,6 +11,7 @@ import * as HttpTraceContext from "effect/http/HttpTraceContext";
 import { withRelayClientTracing } from "@t3tools/shared/relayTracing";
 import * as HttpApiBuilder from "effect/http-api/HttpApiBuilder";
 
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as Metrics from "../observability/Metrics.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 import * as Workflows from "../workflows/Workflows.ts";
@@ -42,6 +43,7 @@ export const layer = HttpApiBuilder.group(
     const relayDeliveryProof = yield* RelayDeliveryProof.RelayDeliveryProof;
     const workflows = yield* Workflows.Workflows;
     const managedPolicy = yield* ManagedPolicy.ManagedPolicy;
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
     /**
      * The endpoint is raw so the signature is checked over the exact body
      * bytes; the service checks the token and signature.
@@ -59,6 +61,11 @@ export const layer = HttpApiBuilder.group(
         return json(405, { error: "method_not_allowed" }, "method_not_allowed", {
           allow: "GET, POST, PUT, PATCH",
         });
+      }
+      // Refused before anything is read or recorded: a copy's hooks are the original server's.
+      // T3 Connect holds a 503 for later delivery instead of dropping it.
+      if (copiedFrom !== null) {
+        return json(503, { error: "copied_state" }, "copied_state");
       }
       const contentLength = Number(request.headers["content-length"] ?? "0");
       if (!Number.isFinite(contentLength) || contentLength > WEBHOOK_MAX_BODY_BYTES) {

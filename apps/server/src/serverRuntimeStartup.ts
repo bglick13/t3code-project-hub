@@ -466,6 +466,9 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
+  // A copy runs only the effects it creates: what it inherited stays pending for the owner.
+  const copyStartedAt = copiedFrom === null ? null : DateTime.formatIso(yield* DateTime.now);
+
   const commandGate = yield* makeCommandGate;
   const httpListening = yield* Deferred.make<void>();
   const effectWorkerFiber = yield* Ref.make<Fiber.Fiber<void, never> | null>(null);
@@ -484,6 +487,8 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       if (workerFiber !== null) {
         yield* Fiber.interrupt(workerFiber).pipe(Effect.ignore);
       }
+      // Reconciling would end the runs a copy inherited, which belong to the original server.
+      if (copiedFrom !== null) return yield* providerSessions.shutdown;
       yield* providerRuntimeRecovery.prepareForShutdown.pipe(
         Effect.ensuring(providerSessions.shutdown),
       );
@@ -554,12 +559,11 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       ),
-      recover: runStartupPhase(
-        "orchestration-v2.recovery",
+      // A copy leaves inherited runs and sessions as they are, neither ended nor continued.
+      recover:
         copiedFrom === null
-          ? providerRuntimeRecovery.recover
-          : providerRuntimeRecovery.recoverCopiedState,
-      ),
+          ? runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover)
+          : Effect.succeed(null),
       // Delivering a child's result starts a turn in its parent.
       recoverDelegatedTasks:
         copiedFrom === null
@@ -571,7 +575,10 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorkerWithRelay({
-          runWorker: EffectWorker.runDaemon,
+          runWorker:
+            copyStartedAt === null
+              ? EffectWorker.runDaemon
+              : EffectWorker.runDaemonWithOptions({ createdAfter: copyStartedAt }),
           startRelay: agentAwarenessRelay.start(),
           workerFiberRef: effectWorkerFiber,
         }),
@@ -586,7 +593,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         : Effect.succeed({})
       ).pipe(Effect.map((targets): AutoBootstrapWelcomeTargets => targets)),
     });
-    yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
+    if (recovery !== null) yield* Effect.logInfo("V2 orchestration recovery completed", recovery);
     // Runs after activation: the status check fetches every enabled project's
     // remote, and awaiting it here held command readiness for that long.
     const projectStore = yield* ProjectStore.ProjectStoreV2;
@@ -611,10 +618,13 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
         yield* autoPullEnabledProjects;
       }
     }).pipe(Effect.forever);
-    yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
-      Effect.andThen(autoPullOnFetchInterval),
-      forkParked,
-    );
+    // Pulling moves the original server's checkouts.
+    if (copiedFrom === null) {
+      yield* runStartupPhase("projects.auto-pull", autoPullEnabledProjects).pipe(
+        Effect.andThen(autoPullOnFetchInterval),
+        forkParked,
+      );
+    }
 
     const importPendingTranscripts = legacyV1ThreadImporter.importPendingTranscripts.pipe(
       Effect.tap((summary) =>
