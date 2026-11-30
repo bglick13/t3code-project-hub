@@ -927,7 +927,7 @@ it("shows loading and retryable error states for scoped history without refetchi
 it("shows a delivered branch as In review with landing and reopen actions, and lands that delivery", async () => {
   await page.viewport(1200, 800);
   const base = makeSearchSnapshot();
-  const deliveredAt = "2026-11-28T16:00:00.000Z";
+  const deliveryId = "b9f1c2d4-0000-4000-8000-000000000024";
   const snapshot: ProjectHubSnapshot = {
     ...base,
     tasks: [
@@ -935,7 +935,12 @@ it("shows a delivered branch as In review with landing and reopen actions, and l
         ...base.tasks[1]!,
         status: "claimed",
         linkedBranch: "t3/oauth-pkce",
-        review: { branch: "t3/oauth-pkce", headSha: "abc1234def", deliveredAt },
+        review: {
+          deliveryId,
+          branch: "t3/oauth-pkce",
+          headSha: "abc1234def",
+          deliveredAt: "2026-11-28T16:00:00.000Z",
+        },
       },
     ],
   };
@@ -962,7 +967,7 @@ it("shows a delivered branch as In review with landing and reopen actions, and l
     expect(mockTaskCommand).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       taskId: "task-24",
-      land: { deliveredAt },
+      land: { deliveryId },
     }),
   );
 });

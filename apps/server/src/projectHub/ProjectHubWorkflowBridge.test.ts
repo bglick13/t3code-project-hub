@@ -539,7 +539,7 @@ it.effect(
               projectId,
               taskId,
               force: true,
-              land: { deliveredAt: delivered.task.review!.deliveredAt },
+              land: { deliveryId: delivered.task.review!.deliveryId },
             });
 
             const summary = yield* ReleasePipelineWorkflow.execute(payload);
@@ -1412,5 +1412,93 @@ it.effect(
         const versionsInDb = yield* artifacts.history(projectId, "concurrent-report");
         assert.equal(filesOnDisk.length, versionsInDb.length);
       }).pipe(Effect.provide(hubLayer));
+    }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
+);
+
+it.effect(
+  "a DevOps fix waiter persisted before waiters recorded a mode still resumes on delivery",
+  () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const tmpDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-wf-old-waiter-" });
+      const hubDir = path.join(tmpDir, "hub");
+      const projectId = ProjectId.make("proj-wf-old-waiter");
+      const deferredName = `project-hub/board-task/${ProjectHubWorkflowBridge.DEVOPS_FIX_TASK_WAIT_NAME}`;
+      const deferred = DurableDeferred.make(deferredName, {
+        success: ProjectHubWorkflowBridge.BoardTaskOutcome,
+        error: ProjectHubWorkflowBridge.ProjectHubWorkflowError,
+      });
+      const token = DurableDeferred.tokenFromExecutionId(deferred, {
+        workflow: ReleasePipelineWorkflow,
+        executionId: "exec-old-fix",
+      });
+
+      // Boot 1, before the upgrade: the waiter table has no until_state column.
+      const preUpgradeLayer = ProjectBoardService.layer.pipe(
+        Layer.provideMerge(
+          ProjectHubConfigService.layer.pipe(Layer.provideMerge(ProjectHubDb.layerAtDir(hubDir))),
+        ),
+        Layer.provide(NodeCrypto.layer),
+      );
+      const taskId = yield* Effect.gen(function* () {
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        yield* config.upsert({ projectId, enabled: true });
+        const task = yield* board.createTask({ projectId, title: "Candidate fix" });
+        yield* db.sql`
+          CREATE TABLE project_hub_workflow_waiters (
+            token TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL,
+            task_id TEXT NOT NULL,
+            deferred_name TEXT NOT NULL,
+            created_at TEXT NOT NULL
+          )
+        `;
+        yield* db.sql`
+          INSERT INTO project_hub_workflow_waiters (token, project_id, task_id, deferred_name, created_at)
+          VALUES (${token}, ${projectId}, ${task.id}, ${deferredName}, '2026-11-01T00:00:00.000Z')
+        `;
+        return task.id;
+      }).pipe(Effect.provide(preUpgradeLayer), Effect.scoped);
+
+      // Boot 2, upgraded: the worker delivers its branch and the waiter wakes with `delivered`.
+      yield* Effect.gen(function* () {
+        const board = yield* ProjectBoardService.ProjectBoardService;
+        const bridge = yield* ProjectHubWorkflowBridge.ProjectHubWorkflowBridge;
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const settled: Array<{ readonly deferredName: string; readonly exit: unknown }> = [];
+        const engine = {
+          deferredDone: (
+            _deferred: unknown,
+            options: { readonly deferredName: string; readonly exit: unknown },
+          ) =>
+            Effect.sync(() => {
+              settled.push({ deferredName: options.deferredName, exit: options.exit });
+            }),
+        } as unknown as WorkflowEngine.WorkflowEngine["Service"];
+
+        const [row] = yield* db.sql<{ readonly until_state: string }>`
+          SELECT until_state FROM project_hub_workflow_waiters WHERE token = ${token}
+        `;
+        assert.equal(row?.until_state, "landed");
+
+        yield* board.completeTask({
+          projectId,
+          taskId,
+          force: true,
+          linkedBranch: "t3/candidate-fix",
+        });
+        assert.equal(yield* bridge.reconcilePendingWaiters(engine, { projectId, taskId }), 1);
+        assert.equal(settled.length, 1);
+        assert.equal(settled[0]?.deferredName, deferredName);
+        const exit = settled[0]?.exit as Exit.Exit<ProjectHubWorkflowBridge.BoardTaskOutcome>;
+        assert.isTrue(Exit.isSuccess(exit) && exit.value.status === "delivered");
+        const remaining = yield* db.sql`
+          SELECT token FROM project_hub_workflow_waiters WHERE token = ${token}
+        `;
+        assert.equal(remaining.length, 0);
+      }).pipe(Effect.provide(makePersistentProjectHubLayer(hubDir)), Effect.scoped);
     }).pipe(Effect.provide(NodeServices.layer), Effect.scoped),
 );

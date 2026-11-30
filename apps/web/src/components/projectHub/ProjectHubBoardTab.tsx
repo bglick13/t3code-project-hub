@@ -498,7 +498,7 @@ export function ProjectHubBoardTab({
               taskId,
               ...(task.review === undefined
                 ? {}
-                : { land: { deliveredAt: task.review.deliveredAt } }),
+                : { land: { deliveryId: task.review.deliveryId } }),
             },
           })
         : action === "fail"

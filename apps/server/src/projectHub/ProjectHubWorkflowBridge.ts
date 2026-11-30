@@ -244,6 +244,18 @@ const toBoardTaskOutcome = (
 
 const boardTaskDeferredName = (name: string): string => `${BOARD_TASK_DEFERRED_PREFIX}${name}`;
 
+/** DevOps fix tasks are approved and merged after the loop, so their waiters resume on delivery. */
+export const DEVOPS_FIX_TASK_WAIT_NAME = "await-fix-task";
+
+// Fix waiters registered before waiters recorded a mode were stored as `landed` and would never wake.
+const waiterUntil = (
+  deferredName: string,
+  recorded: BoardTaskWaitUntil | null | undefined,
+): BoardTaskWaitUntil =>
+  deferredName === boardTaskDeferredName(DEVOPS_FIX_TASK_WAIT_NAME)
+    ? "delivered"
+    : (recorded ?? "landed");
+
 const makeBoardTaskDeferred = (deferredName: string) =>
   DurableDeferred.make(deferredName, {
     success: BoardTaskOutcome,
@@ -812,7 +824,7 @@ const make = Effect.gen(function* () {
       yield* ensureEnabled(input.projectId);
       return yield* withHubSql(
         Effect.gen(function* () {
-          const until = input.until ?? "landed";
+          const until = waiterUntil(input.deferredName, input.until);
           const currentTask = yield* board.getTask(input.projectId, input.taskId);
           const immediateOutcome = toBoardTaskOutcome(currentTask, until);
           if (immediateOutcome !== null) {
@@ -821,7 +833,7 @@ const make = Effect.gen(function* () {
 
           const createdAt = yield* nowIso;
           yield* db.sql`
-            INSERT OR IGNORE INTO project_hub_workflow_waiters (
+            INSERT INTO project_hub_workflow_waiters (
               token,
               project_id,
               task_id,
@@ -836,6 +848,7 @@ const make = Effect.gen(function* () {
               ${until},
               ${createdAt}
             )
+            ON CONFLICT(token) DO UPDATE SET until_state = excluded.until_state
           `.pipe(
             Effect.mapError(
               (cause) =>
@@ -909,7 +922,10 @@ const make = Effect.gen(function* () {
       return true;
     }
 
-    const outcome = toBoardTaskOutcome(lookup.task, waiter.until_state ?? "landed");
+    const outcome = toBoardTaskOutcome(
+      lookup.task,
+      waiterUntil(waiter.deferred_name, waiter.until_state),
+    );
     if (outcome === null) {
       return false;
     }

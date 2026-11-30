@@ -1224,6 +1224,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
           }
           if (input.action === "complete_task") {
             const taskId = yield* required(input.taskId, "taskId");
+            if (input.land === true && input.deliveryId === undefined) {
+              return yield* invalid(
+                "Landing needs the delivery you reviewed: `land: true, deliveryId: <task.review.deliveryId>`.",
+              );
+            }
             const result = yield* hub.board
               .completeTask({
                 projectId,
@@ -1238,13 +1243,11 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   : { resultArtifactIds: input.resultArtifactIds }),
                 ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
                 ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
-                ...(input.land === true
+                ...(input.land === true && input.deliveryId !== undefined
                   ? {
                       land: {
+                        deliveryId: input.deliveryId,
                         ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
-                        ...(input.deliveredAt === undefined
-                          ? {}
-                          : { deliveredAt: input.deliveredAt }),
                       },
                     }
                   : input.headSha === undefined

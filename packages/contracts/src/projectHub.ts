@@ -722,6 +722,8 @@ export type ProjectBoardTaskStatus = typeof ProjectBoardTaskStatus.Type;
 // A worker delivered `branch`, which is not on trunk yet. The task keeps status `claimed`
 // (no lease) so clients that predate this field still decode it; only landing completes it.
 export const ProjectBoardTaskReview = Schema.Struct({
+  // Unique per delivery, so landing names exactly the delivery that was reviewed.
+  deliveryId: TrimmedNonEmptyString,
   branch: Schema.String,
   headSha: Schema.NullOr(Schema.String),
   deliveredAt: IsoDateTime,
@@ -1466,8 +1468,8 @@ export type ProjectHubBoardUpdateTaskInput = typeof ProjectHubBoardUpdateTaskInp
 
 // Landing names the delivery it saw so a stale click cannot land a later, unreviewed delivery.
 export const ProjectBoardLandIntent = Schema.Struct({
+  deliveryId: TrimmedNonEmptyString,
   headSha: Schema.optional(TrimmedNonEmptyString),
-  deliveredAt: Schema.optional(IsoDateTime),
 });
 export type ProjectBoardLandIntent = typeof ProjectBoardLandIntent.Type;
 

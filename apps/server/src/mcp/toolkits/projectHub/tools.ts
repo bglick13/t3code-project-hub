@@ -153,7 +153,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
 
 const ProjectBoardTool = Tool.make("project_board", {
   description:
-    'Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (worker delivery: linkedBranch work waits in review, pass headSha; after merging to trunk, Coordinator lands it with land: true + reviewed headSha), fail_task.',
+    'Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (a linkedBranch delivery waits in review, pass headSha; once merged, land it with land: true, deliveryId: task.review.deliveryId), fail_task.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -194,7 +194,7 @@ const ProjectBoardTool = Tool.make("project_board", {
     reviewRound: Schema.optional(NonNegativeInt),
     headSha: Schema.optional(TrimmedNonEmptyString),
     land: Schema.optional(Schema.Boolean),
-    deliveredAt: Schema.optional(TrimmedNonEmptyString),
+    deliveryId: Schema.optional(TrimmedNonEmptyString),
     blocked: Schema.optional(Schema.Boolean),
     body: Schema.optional(TrimmedNonEmptyString),
     kind: Schema.optional(ProjectBoardPostKind),
