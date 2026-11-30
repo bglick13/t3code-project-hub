@@ -21,6 +21,11 @@
 // - personal, some HUB_* set: the build fails.
 // T3's identity (relay host, Clerk instance, OAuth client) comes from fork-safety.ts and
 // .env.example, never from the variables above, so changing them cannot redefine it.
+//
+// Personal desktop builds (and the CLI built from them) also bake in our product analytics
+// destination from HUB_TELEMETRY_KEY and HUB_TELEMETRY_HOST: both or neither, never T3's.
+// Without them the build sends no analytics or agent feedback. Web, hosted web and mobile
+// load no analytics SDK; they report through the server, so they need neither.
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 
@@ -31,6 +36,7 @@ import {
   isT3RelayUrl,
   clerkPublishableKeyHost,
   OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
+  OFFICIAL_T3_TELEMETRY_KEY,
   T3_CONNECT_ENV_VARS,
   validateSelfHostedClerkKey,
   validateSelfHostedRelayUrl,
@@ -82,25 +88,74 @@ export interface RelayBuildConfig extends PinnedRelayBuildConfig {
 
 const isSingleLine = (value: string) => !/[\r\n]/u.test(value);
 
-/** Our hosted app's https origin, or why it cannot be: T3's app signs in against T3's relay. */
-function validateHubHostedAppUrl(value: string) {
+/** A bare https origin off T3's domain, or why it is not. */
+function validateHubOrigin(value: string, t3Error: string) {
   let url: URL;
   try {
     url = new URL(value);
   } catch {
     return { ok: false, error: `(${value}) is not a URL.` } as const;
   }
-  if (url.protocol !== "https:" || url.pathname !== "/" || url.search || url.hash) {
+  if (
+    url.protocol !== "https:" ||
+    url.pathname !== "/" ||
+    url.search ||
+    url.hash ||
+    url.username ||
+    url.password
+  ) {
     return { ok: false, error: `(${value}) must be a bare https origin.` } as const;
   }
   const host = url.hostname.toLowerCase().replace(/\.+$/u, "");
   if (host === "t3.codes" || host.endsWith(".t3.codes")) {
-    return {
-      ok: false,
-      error: `(${value}) is T3's hosted app, which cannot reach hosts on our relay.`,
-    } as const;
+    return { ok: false, error: `(${value}) ${t3Error}` } as const;
   }
   return { ok: true, origin: url.origin } as const;
+}
+
+/** Our hosted app's https origin, or why it cannot be: T3's app signs in against T3's relay. */
+const validateHubHostedAppUrl = (value: string) =>
+  validateHubOrigin(value, "is T3's hosted app, which cannot reach hosts on our relay.");
+
+export const HUB_TELEMETRY_ENV_MAP = {
+  HUB_TELEMETRY_KEY: "T3CODE_TELEMETRY_KEY",
+  HUB_TELEMETRY_HOST: "T3CODE_TELEMETRY_HOST",
+} as const;
+
+/** Our analytics destination for a personal desktop build: both HUB_TELEMETRY_* or neither. */
+function resolveHubTelemetry(vars: Env) {
+  const key = vars.HUB_TELEMETRY_KEY?.trim() || undefined;
+  const host = vars.HUB_TELEMETRY_HOST?.trim() || undefined;
+  if (!key && !host) {
+    return {
+      env: {},
+      notices: ["HUB_TELEMETRY_* is unset, so this build sends no analytics or agent feedback."],
+      errors: [],
+    };
+  }
+  if (!key || !host) {
+    return {
+      env: {},
+      notices: [],
+      errors: [
+        `HUB_TELEMETRY_* is partly set; missing ${!key ? "HUB_TELEMETRY_KEY" : "HUB_TELEMETRY_HOST"}. Set both or neither.`,
+      ],
+    };
+  }
+  const errors: Array<string> = [];
+  if (!/^phc_[A-Za-z0-9]+$/u.test(key)) {
+    errors.push("HUB_TELEMETRY_KEY is not a PostHog project key (phc_...).");
+  } else if (key === OFFICIAL_T3_TELEMETRY_KEY) {
+    errors.push("HUB_TELEMETRY_KEY is T3's ingest key. Use our PostHog project's key.");
+  }
+  const origin = validateHubOrigin(host, "is T3's ingest, which must never receive our analytics.");
+  if (!origin.ok) errors.push(`HUB_TELEMETRY_HOST ${origin.error}`);
+  if (errors.length > 0 || !origin.ok) return { env: {}, notices: [], errors };
+  return {
+    env: { T3CODE_TELEMETRY_KEY: key, T3CODE_TELEMETRY_HOST: origin.origin },
+    notices: [`Analytics and agent feedback go to ${origin.origin}.`],
+    errors: [],
+  };
 }
 
 export function resolveRelayBuildConfig(input: {
@@ -122,7 +177,16 @@ export function resolveRelayBuildConfig(input: {
     value(input.envExample, "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID"),
   ];
 
-  const finish = (mode: RelayBuildMode, env: Record<string, string>): RelayBuildConfig => {
+  // Only the personal desktop server reports analytics; the public flavor forces DO_NOT_TRACK.
+  const telemetry =
+    input.flavor === "personal" && input.target === "desktop"
+      ? resolveHubTelemetry(input.vars)
+      : { env: {}, notices: [], errors: [] };
+  notices.push(...telemetry.notices);
+  errors.push(...telemetry.errors);
+
+  const finish = (mode: RelayBuildMode, relayEnv: Record<string, string>): RelayBuildConfig => {
+    const env = { ...relayEnv, ...telemetry.env };
     for (const [key, val] of Object.entries(env)) {
       if (!isSingleLine(val)) errors.push(`${key} must be a single line.`);
     }
@@ -277,6 +341,7 @@ export function formatGithubEnv(config: PinnedRelayBuildConfig): string {
 const ALLOWED_BUILD_ENV: ReadonlySet<string> = new Set([
   ...T3_CONNECT_ENV_VARS,
   "T3CODE_HOSTED_APP_URL",
+  ...Object.values(HUB_TELEMETRY_ENV_MAP),
 ]);
 const MODES: ReadonlySet<string> = new Set<RelayBuildMode>(["hub", "t3-connect", "none"]);
 

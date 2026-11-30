@@ -152,6 +152,12 @@ export default mergeConfig(
       define: {
         __T3CODE_BUILD_CHANNEL__: JSON.stringify(cliBuildChannel),
         __T3CODE_TELEMETRY_CHANNEL__: JSON.stringify(telemetryChannel),
+        __T3CODE_BUILD_TELEMETRY_KEY__: JSON.stringify(
+          process.env.T3CODE_TELEMETRY_KEY?.trim() ?? "",
+        ),
+        __T3CODE_BUILD_TELEMETRY_HOST__: JSON.stringify(
+          process.env.T3CODE_TELEMETRY_HOST?.trim() ?? "",
+        ),
         __T3CODE_BUILD_RELAY_URL__: JSON.stringify(repoEnv.T3CODE_RELAY_URL?.trim() ?? ""),
         __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__: JSON.stringify(
           repoEnv.T3CODE_CLERK_PUBLISHABLE_KEY?.trim() ?? "",

@@ -15,6 +15,7 @@ export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
 export const OFFICIAL_T3_CLERK_FRONTEND_API = "clerk.t3.codes";
 export const OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID = "hzxSgY2cH10sDU2r";
 export const OFFICIAL_T3_APPLE_TEAM_ID = "ARK85ZXQ4Z";
+export const OFFICIAL_T3_TELEMETRY_KEY = "phc_XOWci4oZP4VvLiEyrFqkFjP4CZn55mjYYBMREK5Wd6m";
 export const REQUIRED_DISABLED_REMOTE = "origin";
 
 export const SENSITIVE_CHECK_ENV_VARS = [
