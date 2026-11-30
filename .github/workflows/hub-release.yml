@@ -75,6 +75,7 @@ jobs:
       tag: ${{ steps.plan.outputs.tag }}
       publish: ${{ steps.plan.outputs.publish }}
       ios_build: ${{ steps.plan.outputs.ios_build }}
+      ios_version: ${{ steps.plan.outputs.ios_version }}
       update_feed: ${{ steps.plan.outputs.update_feed }}
       desktop: ${{ steps.plan.outputs.desktop }}
       ios: ${{ steps.plan.outputs.ios }}
@@ -105,6 +106,8 @@ jobs:
           # GitHub Actions check names, one per line, that must be green on trunk
           # HEAD before a scheduled nightly builds. Unset means no scheduled nightly.
           NIGHTLY_REQUIRED_CHECKS: ${{ vars.NIGHTLY_REQUIRED_CHECKS }}
+          # iOS marketing version (x.y.z). Unset means the app's own default in app.config.ts.
+          HUB_IOS_VERSION: ${{ vars.HUB_IOS_VERSION }}
         run: |
           set -euo pipefail
           sha="$GITHUB_SHA"
@@ -182,6 +185,22 @@ jobs:
             exit 1
           fi
           ios_build="$(date -u -d "$created" +%y%m%d%H%M)$(printf '%05d' "$GITHUB_RUN_NUMBER")"
+          # CFBundleShortVersionString. TestFlight offers the highest one, so HUB_IOS_VERSION can
+          # lift CI builds above an older manual train without editing upstream's default.
+          semver='^(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)\.(0|[1-9][0-9]*)$'
+          if [[ -n "$HUB_IOS_VERSION" ]]; then
+            if [[ ! "$HUB_IOS_VERSION" =~ $semver ]]; then
+              echo "::error::vars.HUB_IOS_VERSION must be a strict x.y.z version (2.6.0), got \"$HUB_IOS_VERSION\"."
+              exit 1
+            fi
+            ios_version="$HUB_IOS_VERSION"
+          else
+            ios_version="$(sed -nE 's/^  version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "([0-9]+\.[0-9]+\.[0-9]+)",$/\1/p' apps/mobile/app.config.ts)"
+            if [[ ! "$ios_version" =~ $semver ]]; then
+              echo "::error::Could not read the default iOS marketing version from apps/mobile/app.config.ts."
+              exit 1
+            fi
+          fi
 
           # electron-updater reads GitHub releases unauthenticated, so a private repo's feed
           # 404s on every check. Personal builds ship with updates off until the repo is public.
@@ -246,6 +265,7 @@ jobs:
             echo "tag=$tag"
             echo "publish=$publish"
             echo "ios_build=$ios_build"
+            echo "ios_version=$ios_version"
             echo "update_feed=$update_feed"
             echo "desktop=$(want desktop)"
             echo "ios=$(want ios)"
@@ -258,9 +278,9 @@ jobs:
             echo "- personal desktop auto-update: \`$update_feed\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
-      # The relay config is pinned below, but re-running all jobs re-runs this job and re-reads
-      # the variables. An earlier attempt's TestFlight build may be reused as VALID, so a changed
-      # config would split this release across two relays. Once this fails, every later attempt
+      # The relay config and iOS version are pinned in this job's outputs, but re-running all jobs
+      # re-runs this job and re-reads the variables. An earlier attempt's TestFlight build may be
+      # reused as VALID, so a changed config would split this release across two relays or versions. Once this fails, every later attempt
       # re-runs this job too, so only a new run recovers.
       - name: Refuse to re-plan a publish after iOS ran
         if: steps.plan.outputs.run == 'true' && steps.plan.outputs.publish == 'true' && github.run_attempt != '1'
@@ -272,7 +292,7 @@ jobs:
             ran="$(gh api --paginate "repos/$GITHUB_REPOSITORY/actions/runs/$GITHUB_RUN_ID/attempts/$attempt/jobs?per_page=100" \
               --jq '.jobs[] | select(.name == "iOS TestFlight" and .conclusion != null and .conclusion != "skipped") | .conclusion')"
             if [[ -n "$ran" ]]; then
-              echo "::error::Attempt $attempt already ran iOS TestFlight, and re-planning would re-resolve the relay config it used. This run can no longer recover: re-running its failed jobs re-runs this job, which fails the same way. Start a new run, which gets a new build number. Next time, re-run only the failed jobs, which keeps Plan's pinned config."
+              echo "::error::Attempt $attempt already ran iOS TestFlight, and re-planning would re-resolve the relay config and iOS version it used. This run can no longer recover: re-running its failed jobs re-runs this job, which fails the same way. Start a new run, which gets a new build number. Next time, re-run only the failed jobs, which keeps Plan's pinned config."
               exit 1
             fi
           done
@@ -675,6 +695,8 @@ jobs:
           APPLE_API_ISSUER: ${{ secrets.APPLE_API_ISSUER }}
           PUBLISH: ${{ needs.plan.outputs.publish }}
           BUILD_NUMBER: ${{ needs.plan.outputs.ios_build }}
+          # Pinned by Plan; the build script also reads it from the environment.
+          T3CODE_MOBILE_VERSION: ${{ needs.plan.outputs.ios_version }}
         run: |
           set -euo pipefail
           if [[ -z "$APPLE_API_KEY" || -z "$APPLE_API_KEY_ID" || -z "$APPLE_API_ISSUER" ]]; then
@@ -686,8 +708,7 @@ jobs:
           trap 'rm -rf "$key_dir"' EXIT
           key_path="$key_dir/AuthKey_${APPLE_API_KEY_ID}.p8"
           (umask 077 && printf '%s' "$APPLE_API_KEY" > "$key_path")
-          # The marketing version is the app's own; CFBundleVersion only has to increase.
-          marketing_version="$(sed -nE 's/^  version: repoEnv\.T3CODE_MOBILE_VERSION \?\? "([0-9]+\.[0-9]+\.[0-9]+)",$/\1/p' apps/mobile/app.config.ts)"
+          marketing_version="$T3CODE_MOBILE_VERSION"
           build_number="$BUILD_NUMBER"
           echo "- iOS $marketing_version ($build_number)" >> "$GITHUB_STEP_SUMMARY"
           # An earlier attempt of this run may already have uploaded this build number.
