@@ -6,8 +6,10 @@ import { observeResize } from "~/lib/observeResize";
 import { cn } from "~/lib/utils";
 
 const KEYBOARD_STEP = 16;
+/** A split whose divider could barely move is worse than stacking the panes. */
+export const SPLIT_MIN_TRAVEL = 48;
 
-/** Whether a flex row is wide enough to place both panes side by side at their minimums.
+/** Whether a flex row fits both panes at their minimums with room left to resize.
  * Splits key off the measured row, not the viewport, so an open sidebar or a narrow parent
  * pane stacks or swaps the panes instead of squeezing one below its minimum.
  */
@@ -20,7 +22,7 @@ export function useSplitFits(requiredWidth: number): {
     fits,
     observeRow: (row) => {
       if (!row) return;
-      const measure = () => setFits(row.clientWidth >= requiredWidth);
+      const measure = () => setFits(row.clientWidth >= requiredWidth + SPLIT_MIN_TRAVEL);
       measure();
       return observeResize(row, measure);
     },

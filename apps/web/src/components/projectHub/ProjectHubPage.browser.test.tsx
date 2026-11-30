@@ -631,8 +631,12 @@ const HUB_CONTENT_MIN_WIDTH = 360;
 it.each([
   { viewport: 768, sidebar: false, splitsPage: false, splitsList: true },
   { viewport: 1024, sidebar: true, splitsPage: false, splitsList: true },
+  // A 780px Hub row fits both page minimums exactly, leaving the divider nowhere to go.
+  { viewport: 1036, sidebar: true, splitsPage: false, splitsList: true },
   { viewport: 1280, sidebar: true, splitsPage: true, splitsList: false },
-  { viewport: 1440, sidebar: true, splitsPage: true, splitsList: true },
+  // A half-width Workspace (591px) fits both list minimums but not room for the divider to move.
+  { viewport: 1440, sidebar: true, splitsPage: true, splitsList: false },
+  { viewport: 1440, sidebar: false, splitsPage: true, splitsList: true },
 ])(
   "splits Hub panes at $viewport px (sidebar: $sidebar) only where both minimums fit",
   async ({ viewport, sidebar, splitsPage, splitsList }) => {
@@ -682,7 +686,7 @@ it.each([
           const paneWidth = pane.getBoundingClientRect().width;
           const min = Number(handle.getAttribute("aria-valuemin"));
           const max = Number(handle.getAttribute("aria-valuemax"));
-          expect(max).toBeGreaterThan(min);
+          expect(max - min).toBeGreaterThanOrEqual(48);
           expect(paneWidth).toBeGreaterThanOrEqual(min);
           expect(row.clientWidth - paneWidth).toBeGreaterThanOrEqual(HUB_CONTENT_MIN_WIDTH);
         }

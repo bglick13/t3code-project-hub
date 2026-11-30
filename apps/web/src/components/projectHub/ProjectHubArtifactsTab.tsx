@@ -390,9 +390,22 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleSelectHighlight = (anchorId: string) => {
-    setActiveCommentId(anchorId);
-    setCommentsPaneChoice({ artifactId: selectedArtifactId, open: true });
-    setNarrowPaneView("comments");
+    const selectThread = () => {
+      setActiveCommentId(anchorId);
+      setCommentsPaneChoice({ artifactId: selectedArtifactId, open: true });
+      setNarrowPaneView("comments");
+    };
+    if (commentsRailFits) {
+      selectThread();
+      return;
+    }
+    // A tight pane hides the document, and the focused highlight with it, so focus follows the thread.
+    flushSync(selectThread);
+    const rail = commentsRailRef.current;
+    const card = rail?.querySelector<HTMLElement>(
+      `[data-artifact-comment-card="${CSS.escape(anchorId)}"] button`,
+    );
+    (card ?? rail)?.focus();
   };
 
   const handleFocusThreadCard = (anchorId: string) => {

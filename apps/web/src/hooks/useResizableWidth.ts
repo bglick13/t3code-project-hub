@@ -60,7 +60,8 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     host?.style.setProperty(RESIZABLE_WIDTH_PROPERTY, `${clampedWidth}px`);
   });
 
-  const commitWidth = (nextStorageKey: string, nextWidth: number) => {
+  // Stable so a drag that ends after the bounds moved compares against the current clamp.
+  const commitWidth = useStableCallback((nextStorageKey: string, nextWidth: number) => {
     // A resize pinned at a bound must not overwrite a saved width the bounds are clamping.
     if (nextStorageKey === storageKey && nextWidth === clampedWidth) return;
     // Resizing remains usable for this session when browser storage is unavailable.
@@ -70,7 +71,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     } catch (error) {
       console.error("Could not persist panel width.", error);
     }
-  };
+  });
 
   const drag = useResizeDrag<HTMLElement>((event) => {
     const host = event.currentTarget.parentElement;
