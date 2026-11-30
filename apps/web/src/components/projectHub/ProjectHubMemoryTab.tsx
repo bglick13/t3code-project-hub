@@ -21,11 +21,11 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useState } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
+import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
-import { ResizablePane } from "../ResizablePane";
+import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -53,7 +53,9 @@ export function ProjectHubMemoryTab({
   readonly snapshot: ProjectHubSnapshot;
 }) {
   const gt = useGT();
-  const isSplitLayout = useMediaQuery("md");
+  const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
+    HUB_LIST_MIN_WIDTH + HUB_DETAIL_MIN_WIDTH,
+  );
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
 
@@ -323,11 +325,17 @@ export function ProjectHubMemoryTab({
         pinnedDraft !== loadedFile.pinned));
 
   return (
-    <div className="flex min-h-0 flex-1 flex-col divide-y divide-border md:flex-row md:divide-x md:divide-y-0">
+    <div
+      ref={observeSplitRow}
+      className={cn(
+        "flex min-h-0 flex-1 divide-border",
+        splitFits ? "flex-row divide-x" : "flex-col divide-y",
+      )}
+    >
       <ResizablePane
         as="aside"
         aria-label={gt("Memory files")}
-        resizable={isSplitLayout}
+        resizable={splitFits}
         storageKey="t3code.projectHub.memoryListWidth"
         edge="right"
         defaultWidth={HUB_LIST_DEFAULT_WIDTH}

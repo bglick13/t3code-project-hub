@@ -7,6 +7,26 @@ import { cn } from "~/lib/utils";
 
 const KEYBOARD_STEP = 16;
 
+/** Whether a flex row is wide enough to place both panes side by side at their minimums.
+ * Splits key off the measured row, not the viewport, so an open sidebar or a narrow parent
+ * pane stacks or swaps the panes instead of squeezing one below its minimum.
+ */
+export function useSplitFits(requiredWidth: number): {
+  readonly fits: boolean;
+  readonly observeRow: (row: HTMLElement | null) => (() => void) | undefined;
+} {
+  const [fits, setFits] = useState(true);
+  return {
+    fits,
+    observeRow: (row) => {
+      if (!row) return;
+      const measure = () => setFits(row.clientWidth >= requiredWidth);
+      measure();
+      return observeResize(row, measure);
+    },
+  };
+}
+
 export interface ResizablePaneProps {
   readonly resizable: boolean;
   readonly children: ReactNode;

@@ -903,3 +903,46 @@ it("shows loading and retryable error states for scoped history without refetchi
     ).not.toBeNull();
   });
 });
+
+it("stacks the discussion under the tasks when the Workspace pane cannot fit both columns", async () => {
+  await page.viewport(1440, 900);
+  localStorage.removeItem("t3code.projectHub.boardDiscussionWidth");
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] flex-col";
+  try {
+    await using screen = await render(
+      <ProjectHubBoardTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        workspaceRoot="/tmp/project"
+        snapshot={makeSnapshot()}
+      />,
+      { container },
+    );
+    const handle = screen.getByRole("separator", { name: "Resize board discussion" });
+    // Workspace widths with the app sidebar open at 1024, 1280 and 1440px, then 1440px without it.
+    for (const { width, split } of [
+      { width: 768, split: true },
+      { width: 512, split: false },
+      { width: 591, split: false },
+      { width: 720, split: true },
+    ]) {
+      container.style.width = `${width}px`;
+      if (!split) {
+        await expect.element(handle).not.toBeInTheDocument();
+        continue;
+      }
+      await expect.element(handle).toBeInTheDocument();
+      // The row re-measures in its next resize observation, before paint.
+      await vi.waitFor(() => {
+        const discussion = handle.element().parentElement!;
+        const discussionWidth = discussion.getBoundingClientRect().width;
+        expect(discussionWidth).toBeGreaterThanOrEqual(300);
+        expect(discussion.parentElement!.clientWidth - discussionWidth).toBeGreaterThanOrEqual(360);
+        expect(Number(handle.element().getAttribute("aria-valuemax"))).toBeGreaterThan(300);
+      });
+    }
+  } finally {
+    localStorage.removeItem("t3code.projectHub.boardDiscussionWidth");
+  }
+});
