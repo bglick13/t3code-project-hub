@@ -78,6 +78,12 @@ const loadTransferModules = () =>
 const failCliUserError = (message: string) =>
   Effect.fail(new CliError.UserError({ cause: message }));
 
+const sameRealPath = Effect.fn("cli.projectHub.sameRealPath")(function* (a: string, b: string) {
+  const fs = yield* FileSystem.FileSystem;
+  const real = (p: string) => fs.realPath(p).pipe(Effect.orElseSucceed(() => p));
+  return (yield* real(a)) === (yield* real(b));
+});
+
 // Same state-dir rule as the server: a dev URL selects `dev` unless the home is explicit.
 export const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(function* (
   flags: CliAuthLocationFlags,
@@ -103,11 +109,12 @@ export const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(funct
   const baseDir = yield* resolveBaseDir(Option.getOrUndefined(explicitBaseDir));
   // `vp run dev` drops an inherited T3CODE_HOME=~/.t3 and serves ~/.t3/dev. Honouring it here
   // would point a dev-URL command at the live userdata, so that target needs --base-dir.
+  // Compare real paths so a symlink to ~/.t3 can't slip past.
   if (
     Option.isSome(devUrl) &&
     Option.isNone(baseDirFlag) &&
     Option.isSome(envHome) &&
-    baseDir === (yield* resolveBaseDir(undefined))
+    (yield* sameRealPath(baseDir, yield* resolveBaseDir(undefined)))
   ) {
     return yield* failCliUserError(
       `T3CODE_HOME=${envHome.value} selects ${path.join(baseDir, "userdata")} (the live install), not the dev server's ${path.join(baseDir, "dev")}. Unset T3CODE_HOME to use the dev server's state, or pass --base-dir ${baseDir} to target userdata explicitly.`,

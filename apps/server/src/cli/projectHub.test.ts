@@ -127,4 +127,28 @@ describe("project-hub state dir", () => {
       expect(yield* fs.readDirectory(devHub)).toEqual([]);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+  it.effect("refuses a dev URL beside an inherited T3CODE_HOME that symlinks to ~/.t3", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const home = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-cli-" });
+      const t3Home = join(home, ".t3");
+      yield* fs.makeDirectory(join(t3Home, "userdata"), { recursive: true });
+      const alias = join(home, "t3-alias");
+      yield* fs.symlink(t3Home, alias);
+
+      const exit = yield* resolveHubPaths({
+        baseDir: Option.none(),
+        devUrl: Option.some(devUrl),
+      }).pipe(
+        Effect.provide(
+          ConfigProvider.layer(ConfigProvider.fromEnv({ env: { T3CODE_HOME: alias } })),
+        ),
+        Effect.provideService(HostProcess.HomeDirectory, home),
+        Effect.exit,
+      );
+
+      expect(failureMessage(exit)).toContain("Unset T3CODE_HOME");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });
