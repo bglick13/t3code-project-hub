@@ -7424,6 +7424,7 @@
   "0c290020463bc7e4": "Failed to load history",
   "ddfb3107c33d88d1": "{path}의 저장하지 않은 변경 사항을 삭제할까요?",
   "8d658dfb49d2482e": "Enter a file path (e.g. topics/architecture.md)",
+  "dfab2568e727003d": "{path}이(가) 이미 있습니다. 열어서 편집하세요.",
   "d8e1fc65fe73d448": "Saved {path} (r{revision})",
   "ec6ded27f07de607": "Failed to save memory file",
   "2e38acbcda0f82a7": "Reverted {path} to r{revision}",

@@ -7452,6 +7452,7 @@
   "0c290020463bc7e4": "Failed to load history",
   "ddfb3107c33d88d1": "Descartar alterações não salvas em {path}?",
   "8d658dfb49d2482e": "Enter a file path (e.g. topics/architecture.md)",
+  "dfab2568e727003d": "{path} já existe. Abra-o para editar.",
   "d8e1fc65fe73d448": "Saved {path} (r{revision})",
   "ec6ded27f07de607": "Failed to save memory file",
   "2e38acbcda0f82a7": "Reverted {path} to r{revision}",

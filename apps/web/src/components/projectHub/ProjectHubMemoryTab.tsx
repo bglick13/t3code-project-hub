@@ -21,7 +21,7 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { useContext, useEffect, useState, type MouseEvent } from "react";
+import { useContext, useEffect, useRef, useState, type MouseEvent } from "react";
 
 import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
@@ -70,6 +70,12 @@ export function ProjectHubMemoryTab({
   const [selectedPath, setSelectedPath] = useState<string | null>(
     () => sortedFiles[0]?.relPath ?? null,
   );
+  // Async results read this to drop responses for a file the user has since left.
+  const selectedPathRef = useRef(selectedPath);
+  const selectPath = (relPath: string | null) => {
+    selectedPathRef.current = relPath;
+    setSelectedPath(relPath);
+  };
   const [isNewFileMode, setIsNewFileMode] = useState(false);
   const [isEditing, setIsEditing] = useState(false);
   const [newFilePath, setNewFilePath] = useState("");
@@ -90,7 +96,10 @@ export function ProjectHubMemoryTab({
 
   const [showHistory, setShowHistory] = useState(false);
   const [loadingHistory, setLoadingHistory] = useState(false);
-  const [revisions, setRevisions] = useState<ReadonlyArray<ProjectMemoryRevision>>([]);
+  const [history, setHistory] = useState<{
+    readonly relPath: string;
+    readonly revisions: ReadonlyArray<ProjectMemoryRevision>;
+  } | null>(null);
   const [revertingRev, setRevertingRev] = useState<number | null>(null);
 
   const editing = isEditing || isNewFileMode;
@@ -101,6 +110,7 @@ export function ProjectHubMemoryTab({
         summaryDraft !== loadedFile.summary ||
         pinnedDraft !== loadedFile.pinned));
   // The selection changes before its read returns; writes must target the file whose content is loaded.
+  const visibleHistory = history !== null && history.relPath === selectedPath ? history : null;
   const writableFile =
     loadedFile !== null && loadedFile.relPath === selectedPath && !loadingFile ? loadedFile : null;
 
@@ -127,6 +137,7 @@ export function ProjectHubMemoryTab({
       environmentId,
       input: { projectId, relPath },
     });
+    if (selectedPathRef.current !== relPath) return;
     setLoadingFile(false);
     if (result._tag === "Success") {
       setLoadedFile(result.value);
@@ -146,9 +157,10 @@ export function ProjectHubMemoryTab({
       environmentId,
       input: { projectId, relPath, limit: 25 },
     });
+    if (selectedPathRef.current !== relPath) return;
     setLoadingHistory(false);
     if (result._tag === "Success") {
-      setRevisions(result.value.revisions);
+      setHistory({ relPath, revisions: result.value.revisions });
     } else {
       toastManager.add({
         type: "error",
@@ -188,29 +200,28 @@ export function ProjectHubMemoryTab({
     };
   }, [registry, environmentId, projectId, selectedPath, isNewFileMode]);
 
+  const confirmDiscardDraft = async () =>
+    !editing ||
+    !isDirty ||
+    (await readLocalApi()?.dialogs.confirm(
+      gt("Discard unsaved changes to {path}?", { path: selectedPath ?? "" }),
+    )) === true;
+
   const handleSelectFile = async (relPath: string) => {
-    if (
-      editing &&
-      isDirty &&
-      !(await readLocalApi()?.dialogs.confirm(
-        gt("Discard unsaved changes to {path}?", { path: selectedPath ?? "" }),
-      ))
-    ) {
-      return;
-    }
+    if (!(await confirmDiscardDraft())) return;
     setIsNewFileMode(false);
     setIsEditing(false);
     setShowHistory(false);
-    setRevisions([]);
+    setHistory(null);
     if (relPath === selectedPath && loadedFile?.relPath === relPath) {
       void fetchMemoryFile(relPath);
       return;
     }
     setLoadingFile(true);
-    setSelectedPath(relPath);
+    selectPath(relPath);
   };
 
-  const handleStartNewFile = () => {
+  const handleStartNewFile = async () => {
     const trimmed = newFilePath.trim();
     if (!trimmed) {
       toastManager.add({
@@ -219,8 +230,20 @@ export function ProjectHubMemoryTab({
       });
       return;
     }
+    const folded = trimmed.toLowerCase();
+    const existing = sortedFiles.find((file) => file.relPath.toLowerCase() === folded);
+    if (existing !== undefined) {
+      toastManager.add({
+        type: "error",
+        title: gt("{path} already exists. Open it to edit.", { path: existing.relPath }),
+      });
+      return;
+    }
+    if (!(await confirmDiscardDraft())) return;
     setIsNewFileMode(true);
-    setSelectedPath(trimmed);
+    setIsEditing(false);
+    setLoadingFile(false);
+    selectPath(trimmed);
     setLoadedFile(null);
     setLoadError(null);
     setContentDraft("");
@@ -228,7 +251,7 @@ export function ProjectHubMemoryTab({
     setPinnedDraft(false);
     setReasonDraft("Initial creation");
     setShowHistory(false);
-    setRevisions([]);
+    setHistory(null);
     setShowNewFileInput(false);
     setNewFilePath("");
   };
@@ -261,13 +284,6 @@ export function ProjectHubMemoryTab({
     });
     setSaving(false);
     if (result._tag === "Success") {
-      setIsNewFileMode(false);
-      setIsEditing(false);
-      setLoadedFile(result.value);
-      setContentDraft(result.value.content);
-      setSummaryDraft(result.value.summary);
-      setPinnedDraft(result.value.pinned);
-      setReasonDraft("");
       toastManager.add({
         type: "success",
         title: gt("Saved {path} (r{revision})", {
@@ -275,6 +291,14 @@ export function ProjectHubMemoryTab({
           revision: result.value.revision,
         }),
       });
+      if (selectedPathRef.current !== target.relPath) return;
+      setIsNewFileMode(false);
+      setIsEditing(false);
+      setLoadedFile(result.value);
+      setContentDraft(result.value.content);
+      setSummaryDraft(result.value.summary);
+      setPinnedDraft(result.value.pinned);
+      setReasonDraft("");
       if (showHistory) {
         void fetchHistory(result.value.relPath);
       }
@@ -314,7 +338,7 @@ export function ProjectHubMemoryTab({
       setIsNewFileMode(false);
       setIsEditing(false);
       setLoadingFile(sortedFiles.length > 0);
-      setSelectedPath(sortedFiles[0]?.relPath ?? null);
+      selectPath(sortedFiles[0]?.relPath ?? null);
       return;
     }
     setIsEditing(false);
@@ -345,32 +369,32 @@ export function ProjectHubMemoryTab({
     }
   };
 
-  const handleRevert = async (targetRevision: number) => {
-    if (!selectedPath) return;
+  const handleRevert = async (relPath: string, targetRevision: number) => {
     setRevertingRev(targetRevision);
     const result = await revertMemory({
       environmentId,
       input: {
         projectId,
-        relPath: selectedPath,
+        relPath,
         targetRevision,
         reason: `Reverted to r${targetRevision} from Project Hub UI`,
       },
     });
     setRevertingRev(null);
     if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Reverted {path} to r{revision}", {
+          path: relPath,
+          revision: targetRevision,
+        }),
+      });
+      if (selectedPathRef.current !== relPath) return;
       setLoadedFile(result.value);
       setContentDraft(result.value.content);
       setSummaryDraft(result.value.summary);
       setPinnedDraft(result.value.pinned);
-      toastManager.add({
-        type: "success",
-        title: gt("Reverted {path} to r{revision}", {
-          path: selectedPath,
-          revision: targetRevision,
-        }),
-      });
-      void fetchHistory(selectedPath);
+      void fetchHistory(relPath);
     } else {
       toastManager.add({
         type: "error",
@@ -477,14 +501,14 @@ export function ProjectHubMemoryTab({
                   value={newFilePath}
                   onChange={(event) => setNewFilePath(event.target.value)}
                   onKeyDown={(event) => {
-                    if (event.key === "Enter") handleStartNewFile();
+                    if (event.key === "Enter") void handleStartNewFile();
                     if (event.key === "Escape") setShowNewFileInput(false);
                   }}
                   placeholder="topics/notes.md"
                   aria-label={gt("New memory file path")}
                 />
               </div>
-              <Button size="xs" onClick={handleStartNewFile}>
+              <Button size="xs" onClick={() => void handleStartNewFile()}>
                 <T>Create</T>
               </Button>
               <Button size="xs" variant="ghost" onClick={() => setShowNewFileInput(false)}>
@@ -748,12 +772,12 @@ export function ProjectHubMemoryTab({
                           <Spinner size="xs" />
                           <T>Loading revisions...</T>
                         </div>
-                      ) : revisions.length === 0 ? (
+                      ) : visibleHistory === null || visibleHistory.revisions.length === 0 ? (
                         <p className="py-4 text-xs text-muted-foreground">
                           <T>No revisions recorded.</T>
                         </p>
                       ) : (
-                        revisions.map((rev) => {
+                        visibleHistory.revisions.map((rev) => {
                           const isCurrent = loadedFile?.revision === rev.revision;
                           return (
                             <div
@@ -785,7 +809,9 @@ export function ProjectHubMemoryTab({
                                     size="micro"
                                     variant="outline"
                                     disabled={revertingRev === rev.revision}
-                                    onClick={() => void handleRevert(rev.revision)}
+                                    onClick={() =>
+                                      void handleRevert(visibleHistory.relPath, rev.revision)
+                                    }
                                   >
                                     <RotateCcwIcon />
                                     {revertingRev === rev.revision ? (

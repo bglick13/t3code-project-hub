@@ -7461,6 +7461,7 @@
   "0c290020463bc7e4": "Failed to load history",
   "ddfb3107c33d88d1": "放弃对 {path} 的未保存更改？",
   "8d658dfb49d2482e": "Enter a file path (e.g. topics/architecture.md)",
+  "dfab2568e727003d": "{path} 已存在。请打开它进行编辑。",
   "d8e1fc65fe73d448": "Saved {path} (r{revision})",
   "ec6ded27f07de607": "Failed to save memory file",
   "2e38acbcda0f82a7": "Reverted {path} to r{revision}",
