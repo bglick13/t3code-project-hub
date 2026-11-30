@@ -3,7 +3,7 @@ import { m as resolveMessage } from "~/i18n/messages";
 import { useAtomValue } from "@effect/atom-react";
 import { settlePromise, squashAtomCommandFailure } from "@t3tools/client-runtime/state/runtime";
 import type { DesktopUpdateChannel } from "@t3tools/contracts";
-import { acceptsTrackSwitchRelease, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import { desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
 import { isMacPlatform } from "@t3tools/shared/keybindings";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { useState } from "react";
@@ -23,8 +23,10 @@ import {
 } from "../sidebar/updateEverything.logic";
 import { isHostedByThisApp, useUpdateEverything } from "../sidebar/useUpdateEverything";
 import {
+  acceptsLocalSwitchRelease,
   localUpdaterStaysPut,
   nothingToMove,
+  offeredLocalSwitchRelease,
   prepareLocalTrackSwitch,
 } from "./updateTrackSwitch.logic";
 import {
@@ -167,10 +169,16 @@ function SwitchPlan({
                 : {}),
               // Install only a build the database check covers, pinned so nothing replaces it.
               installLocal: async (reportError) => {
-                const { downloadedVersion } = await bridge.getUpdateState();
+                const current = await bridge.getUpdateState();
+                const { downloadedVersion } = current;
                 if (
                   downloadedVersion === null ||
-                  !acceptsTrackSwitchRelease(downloadedVersion, release.channel, release.version)
+                  !acceptsLocalSwitchRelease(
+                    current,
+                    downloadedVersion,
+                    release.channel,
+                    release.version,
+                  )
                 ) {
                   reportError(
                     gt("Could not install update"),
@@ -206,6 +214,7 @@ function SwitchPlan({
       onOpenChange={(open) => !open && !checking && onClose()}
       title={gt("Switch to {label}?", { label })}
       version={release.version}
+      localVersion={offeredLocalSwitchRelease(updateState, release.channel, release.version)}
       providerCount={0}
       rows={everything.rows}
       notes={[

@@ -12,6 +12,8 @@ name: Hub Release
 # Signing secrets are read only by jobs in the hub-release environment, which
 # admits only trunk and release tags. No pull_request trigger exists, so PR code
 # never runs here. Dry runs publish with a read-only token.
+#
+# Desktop self-update and the public flip checklist: docs/operations/07_hub-release.md.
 
 on:
   push:
@@ -76,7 +78,6 @@ jobs:
       publish: ${{ steps.plan.outputs.publish }}
       ios_build: ${{ steps.plan.outputs.ios_build }}
       ios_version: ${{ steps.plan.outputs.ios_version }}
-      update_feed: ${{ steps.plan.outputs.update_feed }}
       desktop: ${{ steps.plan.outputs.desktop }}
       ios: ${{ steps.plan.outputs.ios }}
       linux: ${{ steps.plan.outputs.linux }}
@@ -202,17 +203,6 @@ jobs:
             fi
           fi
 
-          # electron-updater reads GitHub releases unauthenticated, so a private repo's feed
-          # 404s on every check. Personal builds ship with updates off until the repo is public.
-          case "$(gh api "repos/$GITHUB_REPOSITORY" --jq '.private')" in
-            false) update_feed=true ;;
-            true) update_feed=false ;;
-            *)
-              echo "::error::Could not tell whether $GITHUB_REPOSITORY is private."
-              exit 1
-              ;;
-          esac
-
           if [[ "$publish" == "true" ]]; then
             if gh api "repos/$GITHUB_REPOSITORY/releases/tags/$tag" --jq '.html_url' 2>/dev/null; then
               echo "::notice::$tag is already published; this run changes nothing."
@@ -266,7 +256,6 @@ jobs:
             echo "publish=$publish"
             echo "ios_build=$ios_build"
             echo "ios_version=$ios_version"
-            echo "update_feed=$update_feed"
             echo "desktop=$(want desktop)"
             echo "ios=$(want ios)"
             echo "linux=$(want linux)"
@@ -275,7 +264,6 @@ jobs:
             echo "### $channel $version"
             echo "- commit: \`$sha\`"
             echo "- publish: \`$publish\`, targets: \`$targets\`, run: \`$run\`"
-            echo "- personal desktop auto-update: \`$update_feed\`"
           } >> "$GITHUB_STEP_SUMMARY"
 
       # The relay config and iOS version are pinned in this job's outputs, but re-running all jobs
@@ -432,15 +420,13 @@ jobs:
           RELAY_CONFIG: ${{ needs.plan.outputs.relay_config }}
         run: node scripts/projectHub/relay-build-config.ts apply --entry "${{ matrix.flavor }}-desktop" --github-env "$GITHUB_ENV"
 
-      # Personal builds follow this repository's releases once the repo is public
-      # (plan's update_feed); until then they ship with updates off, like public
-      # builds, which stay feedless until #43 decides their distribution.
+      # Personal builds follow this repository's releases. electron-updater reads them
+      # unauthenticated, so while the repo is private every check 404s and the app treats
+      # that as nothing to offer. Public builds stay feedless until #43 decides their distribution.
       - name: Load brand overlay env
-        env:
-          UPDATE_FEED: ${{ needs.plan.outputs.update_feed }}
         run: |
           eval "$(node scripts/projectHub/brand-overlay.ts env --flavor "${{ matrix.flavor }}")"
-          if [[ "${{ matrix.flavor }}" == "personal" && "$UPDATE_FEED" == "true" ]]; then
+          if [[ "${{ matrix.flavor }}" == "personal" ]]; then
             export T3CODE_DESKTOP_DISABLE_AUTO_UPDATE=0
             export T3CODE_DESKTOP_UPDATE_REPOSITORY="$GITHUB_REPOSITORY"
           fi
@@ -551,8 +537,6 @@ jobs:
           if-no-files-found: ignore
 
       - name: Collect release assets
-        env:
-          UPDATE_FEED: ${{ needs.plan.outputs.update_feed }}
         run: |
           set -euo pipefail
           shopt -s nullglob extglob
@@ -562,7 +546,7 @@ jobs:
             cp "$file" release-publish/
           done
           ls -la release-publish
-          if [[ "${{ matrix.flavor }}" != "personal" || "$UPDATE_FEED" != "true" ]]; then
+          if [[ "${{ matrix.flavor }}" != "personal" ]]; then
             # No updater reads this build, so no feed may ship with it.
             feeds=(release-publish/*.yml)
             if (( ${#feeds[@]} > 0 )); then
@@ -576,19 +560,7 @@ jobs:
               echo "::error::The personal build produced no $feed for electron-updater."
               exit 1
             fi
-            # Every file the feed names must ship beside it with the hash the feed records.
-            # shellcheck disable=SC2016 # JavaScript template literals, not shell expansions
-            node -e '
-              const fs = require("node:fs"), crypto = require("node:crypto");
-              const [dir, feed] = process.argv.slice(1);
-              const entries = [...fs.readFileSync(`${dir}/${feed}`, "utf8").matchAll(/^\s*- url: (\S+)\n\s*sha512: (\S+)$/gm)];
-              if (entries.length === 0) throw new Error(`${feed} lists no files`);
-              for (const [, url, sha512] of entries) {
-                const actual = crypto.createHash("sha512").update(fs.readFileSync(`${dir}/${url}`)).digest("base64");
-                if (actual !== sha512) throw new Error(`${url} does not match its sha512 in ${feed}`);
-                console.log(`${feed}: ${url} ok`);
-              }
-            ' release-publish "$feed"
+            node scripts/projectHub/update-feed-check.ts release-publish "$feed"
           fi
 
       - name: Upload desktop artifacts
