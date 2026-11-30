@@ -902,6 +902,42 @@ it("collapses the comments rail for an uncommented artifact and remembers resize
   }
 });
 
+it("moves keyboard focus to the thread when activating a highlight hides the document", async () => {
+  await page.viewport(900, 900);
+  mockThreads = makeInitialThreads();
+  for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  try {
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={makeSnapshot()}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await userEvent.click(screen.getByRole("button", { name: /^Document$/ }));
+    const highlight = await vi.waitFor(() => {
+      const overlay = document.querySelector<HTMLElement>(
+        '[data-artifact-comment-highlight="true"][data-artifact-comment-id="anchor-open-1"][tabindex="0"]',
+      );
+      expect(overlay).not.toBeNull();
+      return overlay!;
+    });
+    await act(() => highlight.focus());
+    await userEvent.keyboard("{Enter}");
+
+    await expect.element(screen.getByRole("region", { name: "Artifact comments" })).toBeVisible();
+    const card = document.querySelector('[data-artifact-comment-card="anchor-open-1"]')!;
+    expect(document.activeElement).toBe(card.querySelector("button"));
+  } finally {
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+    await page.viewport(1440, 900);
+  }
+});
+
 it("scopes an opened or closed comments rail to its artifact and focuses the rail opened from the strip", async () => {
   await page.viewport(1440, 900);
   for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);

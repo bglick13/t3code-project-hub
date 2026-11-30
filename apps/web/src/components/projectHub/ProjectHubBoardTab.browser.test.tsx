@@ -920,12 +920,13 @@ it("stacks the discussion under the tasks when the Workspace pane cannot fit bot
       { container },
     );
     const handle = screen.getByRole("separator", { name: "Resize board discussion" });
-    // Workspace widths with the app sidebar open at 1024, 1280 and 1440px, then 1440px without it.
+    // Splitting needs 280px of tasks, 300px of discussion, and 48px for the divider to travel.
     for (const { width, split } of [
       { width: 768, split: true },
       { width: 512, split: false },
       { width: 591, split: false },
-      { width: 720, split: true },
+      { width: 627, split: false },
+      { width: 640, split: true },
     ]) {
       container.style.width = `${width}px`;
       if (!split) {
@@ -938,8 +939,8 @@ it("stacks the discussion under the tasks when the Workspace pane cannot fit bot
         const discussion = handle.element().parentElement!;
         const discussionWidth = discussion.getBoundingClientRect().width;
         expect(discussionWidth).toBeGreaterThanOrEqual(300);
-        expect(discussion.parentElement!.clientWidth - discussionWidth).toBeGreaterThanOrEqual(360);
-        expect(Number(handle.element().getAttribute("aria-valuemax"))).toBeGreaterThan(300);
+        expect(discussion.parentElement!.clientWidth - discussionWidth).toBeGreaterThanOrEqual(280);
+        expect(Number(handle.element().getAttribute("aria-valuemax"))).toBeGreaterThanOrEqual(348);
       });
     }
   } finally {

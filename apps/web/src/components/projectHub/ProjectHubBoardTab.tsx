@@ -52,7 +52,6 @@ import { toastManager } from "../ui/toast";
 import {
   extractMentions,
   formatHubTimestamp,
-  HUB_DETAIL_MIN_WIDTH,
   parseCsvTokens,
   taskStatusBadgeVariant,
 } from "./projectHubUtils";
@@ -63,6 +62,7 @@ const BOARD_DISCUSSION_DEFAULT_WIDTH = 440;
 const BOARD_DISCUSSION_DEFAULT_FRACTION = 5 / 12;
 const BOARD_DISCUSSION_MIN_WIDTH = 300;
 const BOARD_DISCUSSION_MAX_WIDTH = 760;
+const BOARD_TASKS_MIN_WIDTH = 280;
 
 const TASK_STATUS_FILTERS: ReadonlyArray<{
   readonly value: TaskStatusFilter;
@@ -148,7 +148,7 @@ export function ProjectHubBoardTab({
 }) {
   const gt = useGT();
   const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
-    HUB_DETAIL_MIN_WIDTH + BOARD_DISCUSSION_MIN_WIDTH,
+    BOARD_TASKS_MIN_WIDTH + BOARD_DISCUSSION_MIN_WIDTH,
   );
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
@@ -1044,7 +1044,7 @@ export function ProjectHubBoardTab({
           defaultWidthFraction={BOARD_DISCUSSION_DEFAULT_FRACTION}
           minWidth={BOARD_DISCUSSION_MIN_WIDTH}
           maxWidth={BOARD_DISCUSSION_MAX_WIDTH}
-          contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+          contentMinWidth={BOARD_TASKS_MIN_WIDTH}
           resizeLabel={gt("Resize board discussion")}
           className="flex flex-col"
         >

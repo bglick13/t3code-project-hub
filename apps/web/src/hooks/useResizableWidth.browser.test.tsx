@@ -135,6 +135,29 @@ describe("useResizableWidth", () => {
       await expect.element(screen.getByRole("status")).toHaveTextContent("480");
     }));
 
+  it("keeps a saved width when a drag ends at a bound that moved mid-drag", () =>
+    withStoredWidth("700", async () => {
+      // This hook only needs browser storage and React; no navigation is involved.
+      await using screen = await render(<BoundedPanel maxWidth={664} />, { router: false });
+      await expect.element(screen.getByRole("status")).toHaveTextContent("664");
+      const handle = screen.getByRole("separator").element() as HTMLElement;
+      // Synthetic drag events have no active browser pointer to capture.
+      using _capture = vi.spyOn(handle, "setPointerCapture").mockImplementation(() => {});
+      const pointer = { bubbles: true, pointerId: 1, button: 0 };
+      await act(() => {
+        handle.dispatchEvent(new PointerEvent("pointerdown", { ...pointer, clientX: 500 }));
+      });
+      await screen.rerender(<BoundedPanel maxWidth={684} />);
+      await act(() => {
+        handle.dispatchEvent(new PointerEvent("pointerup", { ...pointer, clientX: 400 }));
+      });
+      expect(localStorage.getItem(STORAGE_KEY)).toBe("700");
+      expect(screen.container.style.getPropertyValue(RESIZABLE_WIDTH_PROPERTY)).toBe("684px");
+
+      await screen.rerender(<BoundedPanel maxWidth={760} />);
+      await expect.element(screen.getByRole("status")).toHaveTextContent("700");
+    }));
+
   it("saves a shrink from a clamped width and a later expand", () =>
     withStoredWidth("480", async () => {
       // This hook only needs browser storage and React; no navigation is involved.

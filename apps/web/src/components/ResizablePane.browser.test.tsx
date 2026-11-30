@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
 import { act, render } from "../../test/render";
-import { ResizablePane } from "./ResizablePane";
+import { ResizablePane, SPLIT_MIN_TRAVEL, useSplitFits } from "./ResizablePane";
 
 const STORAGE_KEY = "test:resizable-pane-right";
 
@@ -25,6 +25,27 @@ function Row() {
     </div>
   );
 }
+
+function SplitProbe({ width }: { width: number }) {
+  const { fits, observeRow } = useSplitFits(780);
+  return (
+    <div ref={observeRow} style={{ width }}>
+      {fits ? "split" : "stacked"}
+    </div>
+  );
+}
+
+describe("useSplitFits", () => {
+  it("stacks a row that fits both minimums but leaves the divider no room to move", async () => {
+    // This layout has no navigation or links.
+    await using screen = await render(<SplitProbe width={780} />, { router: false });
+    await expect.element(screen.getByText("stacked")).toBeInTheDocument();
+    await screen.rerender(<SplitProbe width={780 + SPLIT_MIN_TRAVEL - 1} />);
+    await expect.element(screen.getByText("stacked")).toBeInTheDocument();
+    await screen.rerender(<SplitProbe width={780 + SPLIT_MIN_TRAVEL} />);
+    await expect.element(screen.getByText("split")).toBeInTheDocument();
+  });
+});
 
 describe("ResizablePane", () => {
   it("grows a right-edge pane by dragging or arrowing right and keeps the content reserve", async () => {
