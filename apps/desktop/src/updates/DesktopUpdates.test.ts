@@ -24,6 +24,7 @@ import * as DesktopEnvironment from "../app/DesktopEnvironment.ts";
 import * as DesktopState from "../app/DesktopState.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
 import * as DesktopUpdates from "./DesktopUpdates.ts";
+import { ReleaseFeedProvider, UPDATE_FEED_EMPTY_CODE } from "./ReleaseFeedProvider.ts";
 import { flushCallbacks, makeHarness } from "./updatesTestHarness.ts";
 
 const encodeUpdateState = Schema.encodeEffect(DesktopUpdateStateSchema);
@@ -395,18 +396,12 @@ describe("DesktopUpdates", () => {
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });
 
-  it.effect("offers nothing, without an error, when the feed answers not found", () => {
-    // What electron-updater's GitHub provider throws for a private repository's releases.atom.
-    const notFound = Object.assign(new Error("HTTP error: Not Found"), {
-      name: "HttpError",
-      statusCode: 404,
-      code: "HTTP_ERROR_404",
-    });
+  it.effect("offers nothing, without an error, when the feed has nothing published", () => {
     const harness = makeHarness({
       checkForUpdates: Effect.fail(
         new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
           channel: "nightly",
-          cause: notFound,
+          cause: Object.assign(new Error("nothing published"), { code: UPDATE_FEED_EMPTY_CODE }),
         }),
       ),
     });
@@ -423,6 +418,96 @@ describe("DesktopUpdates", () => {
         assert.isNull(state.message);
         assert.isNull(state.availableVersion);
         assert.isNull(state.errorContext);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("keeps an undownloaded offer when a check's connection fails", () => {
+    // What electron-updater throws after nightly-mac.yml resets and its latest-mac.yml retry 404s,
+    // once ReleaseFeedProvider reports the reset instead of the 404.
+    let failNextCheck = false;
+    const harness = makeHarness({
+      checkForUpdates: Effect.suspend(() =>
+        failNextCheck
+          ? Effect.fail(
+              new ElectronUpdater.ElectronUpdaterCheckForUpdatesError({
+                channel: "nightly",
+                cause: Object.assign(new Error("socket hang up"), { code: "ECONNRESET" }),
+              }),
+            )
+          : Effect.void,
+      ),
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        harness.emit("update-available", { version: "1.2.4" });
+        yield* flushCallbacks;
+        assert.equal((yield* updates.getState).availableVersion, "1.2.4");
+
+        failNextCheck = true;
+        yield* updates.check("manual");
+
+        const state = yield* updates.getState;
+        assert.equal(state.status, "error");
+        assert.equal(state.errorContext, "check");
+        assert.equal(state.availableVersion, "1.2.4");
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("reads a GitHub feed through ReleaseFeedProvider", () => {
+    const harness = makeHarness({
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
+      appUpdateYml: "provider: github\nowner: pingdotgg\nrepo: t3code\n",
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+
+        assert.deepEqual(harness.feedUrls(), [
+          {
+            provider: "custom",
+            owner: "pingdotgg",
+            repo: "t3code",
+            updateProvider: ReleaseFeedProvider,
+          } as ElectronUpdater.ElectronUpdaterFeedUrl,
+        ]);
+        // Upstream's own builds follow the npm releases a track switch checks.
+        assert.isUndefined((yield* updates.getState).ownReleases);
+      }),
+    ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
+  });
+
+  it.effect("switches a fork's own build to Stable at whatever its feed offers", () => {
+    // npm's t3@latest is 0.1.13, which the fork's Stable 0.1.13-hub.2 sorts below.
+    const harness = makeHarness({
+      appVersion: "0.1.13-nightly.20261129.3",
+      beforeSetUpdateChannel: Effect.void,
+      env: { T3CODE_DESKTOP_MOCK_UPDATES: "false" },
+      appUpdateYml: "provider: github\nowner: bglick13\nrepo: t3code-project-hub\n",
+    });
+
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const updates = yield* DesktopUpdates.DesktopUpdates;
+        yield* updates.configure;
+        assert.isTrue((yield* updates.getState).ownReleases);
+
+        yield* updates.setChannel("latest", { minimumVersion: "0.1.13" });
+        harness.emit("update-available", { version: "0.1.13-nightly.20261130.5" });
+        yield* flushCallbacks;
+        assert.isNull((yield* updates.getState).availableVersion);
+
+        harness.emit("update-available", { version: "0.1.13-hub.2" });
+        yield* flushCallbacks;
+        const state = yield* updates.getState;
+        assert.equal(state.availableVersion, "0.1.13-hub.2");
+        assert.isTrue(state.ownReleases);
       }),
     ).pipe(Effect.provide(Layer.merge(TestClock.layer(), harness.layer)));
   });

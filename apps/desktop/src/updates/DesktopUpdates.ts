@@ -39,6 +39,7 @@ import * as IpcChannels from "../ipc/channels.ts";
 import * as DesktopAppSettings from "../settings/DesktopAppSettings.ts";
 import * as DesktopSshEnvironment from "../ssh/DesktopSshEnvironment.ts";
 import * as DesktopUpdatePolicy from "./DesktopUpdatePolicy.ts";
+import { isUpdateFeedEmpty, ReleaseFeedProvider } from "./ReleaseFeedProvider.ts";
 import {
   normalizeDesktopUpdateReleaseNotes,
   releaseNotesOfOfferedVersion,
@@ -60,6 +61,7 @@ import {
   resolveNotAppliedInstallVersion,
 } from "./updateMachine.ts";
 
+const UPSTREAM_UPDATE_REPOSITORY = "pingdotgg/t3code";
 const CHANNEL_CHANGE_RETRY_DELAY = Duration.seconds(1);
 const CHANNEL_CHANGE_RETRIES = 30;
 const AUTO_UPDATE_STARTUP_DELAY = "15 seconds";
@@ -280,23 +282,6 @@ function summarizeCause(cause: unknown, depth: number): string {
   return `${errorTag(cause)}${code}${message}${nested}`;
 }
 
-// GitHub answers 404 for every release of a private repository (a fork before it goes public), and
-// electron-updater reports a release without this channel's feed file, or a feed with no release,
-// by these codes. None leaves anything to install or for the user to fix.
-const UPDATE_FEED_NOT_FOUND_CODES: ReadonlySet<unknown> = new Set([
-  "HTTP_ERROR_404",
-  "ERR_UPDATER_CHANNEL_FILE_NOT_FOUND",
-  "ERR_UPDATER_NO_PUBLISHED_VERSIONS",
-]);
-
-function isUpdateFeedNotFound(cause: unknown): boolean {
-  return (
-    typeof cause === "object" &&
-    cause !== null &&
-    UPDATE_FEED_NOT_FOUND_CODES.has((cause as { readonly code?: unknown }).code)
-  );
-}
-
 export function describeUpdateErrorCause(cause: unknown): string {
   try {
     return summarizeCause(cause, 0)
@@ -434,13 +419,29 @@ export const make = Effect.gen(function* () {
   // through such a switch, and never below that release: version order alone cannot tell whether
   // a Stable knows a Nightly's migrations.
   const releaseFloorRef = yield* Ref.make(Option.none<string>());
+  // A fork's own GitHub releases are versioned apart from the npm package whose release a track
+  // switch checks (a `-hub.N` Stable sorts below that release), so any release on the track is
+  // past such a floor.
+  const ownReleases = Ref.get(appUpdateYmlConfigRef).pipe(
+    Effect.map(
+      (appUpdateYml) =>
+        !mockUpdates &&
+        policy.feedUrl === undefined &&
+        Option.exists(
+          appUpdateYml,
+          ({ provider, owner, repo }) =>
+            provider === "github" &&
+            `${owner}/${repo}`.toLowerCase() !== UPSTREAM_UPDATE_REPOSITORY,
+        ),
+    ),
+  );
   const offerable = (version: string, state: DesktopUpdateState) =>
-    Ref.get(releaseFloorRef).pipe(
+    Effect.all([Ref.get(releaseFloorRef), ownReleases]).pipe(
       Effect.map(
-        (floor) =>
+        ([floor, own]) =>
           desktopUpdateChannelOf(version) === state.channel &&
           (Option.isSome(floor)
-            ? compareSemverVersions(version, floor.value) >= 0
+            ? own || compareSemverVersions(version, floor.value) >= 0
             : desktopUpdateChannelOf(environment.appVersion) === state.channel),
       ),
     );
@@ -659,10 +660,8 @@ export const make = Effect.gen(function* () {
             "desktop.updates.handleCheckForUpdatesFailure",
           )(function* (error) {
             const failedAt = yield* currentIsoTimestamp;
-            if (isUpdateFeedNotFound(error.cause)) {
-              yield* updateState((current) =>
-                reduceDesktopUpdateStateOnNoUpdate(current, failedAt),
-              );
+            if (isUpdateFeedEmpty(error.cause)) {
+              yield* setState(yield* noOfferState(yield* Ref.get(updateStateRef), failedAt));
               yield* logUpdaterWarning("the update feed has nothing published for this build", {
                 cause: describeUpdateErrorCause(error.cause),
                 channel: error.channel,
@@ -867,9 +866,10 @@ export const make = Effect.gen(function* () {
   );
 
   const baseUpdateState = (channel: DesktopUpdateChannel, disabledReason: Option.Option<string>) =>
-    Ref.get(notAppliedVersionRef).pipe(
-      Effect.map((notAppliedVersion) => ({
+    Effect.all([Ref.get(notAppliedVersionRef), ownReleases]).pipe(
+      Effect.map(([notAppliedVersion, own]) => ({
         ...createBaseUpdateState(channel, disabledReason, environment),
+        ...(own ? { ownReleases: true as const } : {}),
         // Callers fall back to the channel's reason only when nothing else turns updates off.
         ...(Option.isSome(disabledReason) &&
         disabledReason.value === Option.getOrUndefined(channelBlockedReason(channel))
@@ -1228,8 +1228,8 @@ export const make = Effect.gen(function* () {
     // The rejected check reports this itself, as a warning.
     if (
       Option.isSome(activeAction) &&
-      activeAction.value === "check" &&
-      isUpdateFeedNotFound(cause)
+      (activeAction.value === "check" || activeAction.value === "channel") &&
+      isUpdateFeedEmpty(cause)
     ) {
       return;
     }
@@ -1390,6 +1390,17 @@ export const make = Effect.gen(function* () {
         yield* electronUpdater.setFeedURL({
           provider: "generic",
           url: policy.feedUrl,
+        } as ElectronUpdater.ElectronUpdaterFeedUrl);
+      } else if (
+        !environment.disableAutoUpdateByBuild &&
+        Option.isSome(appUpdateYmlConfig) &&
+        appUpdateYmlConfig.value.provider === "github"
+      ) {
+        // The same GitHub feed, but a feed with nothing published for this build is no error.
+        yield* electronUpdater.setFeedURL({
+          ...appUpdateYmlConfig.value,
+          provider: "custom",
+          updateProvider: ReleaseFeedProvider,
         } as ElectronUpdater.ElectronUpdaterFeedUrl);
       }
 

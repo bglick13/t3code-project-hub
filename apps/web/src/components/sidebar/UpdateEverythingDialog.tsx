@@ -45,6 +45,8 @@ interface UpdateEverythingDialogProps {
   readonly open: boolean;
   readonly onOpenChange: (open: boolean) => void;
   readonly version: string | null;
+  /** The build this app installs, when it differs from `version`; null until its feed offers one. */
+  readonly localVersion?: string | null;
   readonly providerCount: number;
   readonly rows: ReadonlyArray<UpdateEverythingRow>;
   readonly restarts: ReadonlyArray<RestartingMachine>;
@@ -96,6 +98,7 @@ const APP_LABELS = {
 
 function UpdateEverythingDialogContent({
   version,
+  localVersion = version,
   providerCount,
   rows,
   restarts,
@@ -195,11 +198,11 @@ function UpdateEverythingDialogContent({
                   <MiddleTruncate value={row.label} aria-hidden />
                 </span>
                 <span role="cell">
-                  {row.app === "this-app" && version !== null ? (
+                  {row.app === "this-app" && localVersion !== null ? (
                     <span className="font-mono text-xs">
                       <span className="whitespace-nowrap">{APP_VERSION}</span>
                       {" → "}
-                      <span className="whitespace-nowrap">{version}</span>
+                      <span className="whitespace-nowrap">{localVersion}</span>
                     </span>
                   ) : row.app !== null ? (
                     m(APP_LABELS[row.app])

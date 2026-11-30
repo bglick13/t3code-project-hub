@@ -559,19 +559,7 @@ jobs:
               echo "::error::The personal build produced no $feed for electron-updater."
               exit 1
             fi
-            # Every file the feed names must ship beside it with the hash the feed records.
-            # shellcheck disable=SC2016 # JavaScript template literals, not shell expansions
-            node -e '
-              const fs = require("node:fs"), crypto = require("node:crypto");
-              const [dir, feed] = process.argv.slice(1);
-              const entries = [...fs.readFileSync(`${dir}/${feed}`, "utf8").matchAll(/^\s*- url: (\S+)\n\s*sha512: (\S+)$/gm)];
-              if (entries.length === 0) throw new Error(`${feed} lists no files`);
-              for (const [, url, sha512] of entries) {
-                const actual = crypto.createHash("sha512").update(fs.readFileSync(`${dir}/${url}`)).digest("base64");
-                if (actual !== sha512) throw new Error(`${url} does not match its sha512 in ${feed}`);
-                console.log(`${feed}: ${url} ok`);
-              }
-            ' release-publish "$feed"
+            node scripts/projectHub/update-feed-check.ts release-publish "$feed"
           fi
 
       - name: Upload desktop artifacts

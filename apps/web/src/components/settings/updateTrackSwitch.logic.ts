@@ -7,6 +7,30 @@ import { m, type MessageResolver } from "../../i18n/messages";
 
 type TrackSwitchBridge = Pick<DesktopBridge, "setUpdateChannel">;
 
+/** Whether this app may install `found` in a switch to `channel` whose database check cleared
+ * `checked`. A build on a fork's own releases takes any build on the track, since those versions
+ * do not follow the npm releases the check reads. */
+export function acceptsLocalSwitchRelease(
+  state: Pick<DesktopUpdateState, "ownReleases"> | null | undefined,
+  found: string,
+  channel: DesktopUpdateChannel,
+  checked: string,
+): boolean {
+  return acceptsTrackSwitchRelease(found, channel, state?.ownReleases === true ? found : checked);
+}
+
+/** The build this app's switch to `channel` would install, once its feed has offered one. */
+export function offeredLocalSwitchRelease(
+  state: DesktopUpdateState | null | undefined,
+  channel: DesktopUpdateChannel,
+  checked: string,
+): string | null {
+  const offered = state?.downloadedVersion ?? state?.availableVersion ?? null;
+  return offered !== null && acceptsLocalSwitchRelease(state, offered, channel, checked)
+    ? offered
+    : null;
+}
+
 /** Saves the track, then, when this app must reinstall, finds a build the database check covers.
  * The saved track is the user's intent and stays even when no such build is ready yet: a track
  * saved toward Stable never offers an older build outside a guarded switch, and "Switch them"
@@ -43,7 +67,7 @@ export async function prepareLocalTrackSwitch(
   if (
     (local.status === "available" || local.status === "downloaded") &&
     found !== null &&
-    acceptsTrackSwitchRelease(found, input.channel, input.version)
+    acceptsLocalSwitchRelease(local, found, input.channel, input.version)
   ) {
     return { ok: true, local };
   }
