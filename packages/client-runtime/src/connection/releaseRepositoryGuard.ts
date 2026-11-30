@@ -1,9 +1,10 @@
-import { foreignCliReleaseRepository } from "@t3tools/shared/cliRelease";
+import { cliReleaseRepositoryOf, foreignCliReleaseRepository } from "@t3tools/shared/cliRelease";
 import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { msg } from "gt-i18n";
 
 import { MarkedText, translatableMessage } from "../errors/translatable.ts";
+import type { RpcSession } from "../rpc/session.ts";
 
 export class ForeignReleaseRepositoryError extends Schema.TaggedError<ForeignReleaseRepositoryError>()(
   "ForeignReleaseRepositoryError",
@@ -40,11 +41,34 @@ export const guardReleaseRepository = (input: {
           serverRepository,
           targetVersion: input.targetVersion,
           ...translatableMessage(
-            msg(
-              "This server installs releases from {repository}, which does not publish {version}.",
-              { repository: serverRepository, version: input.targetVersion },
-            ),
+            msg("This server installs releases from {repository}; {version} comes from {source}.", {
+              repository: serverRepository,
+              version: input.targetVersion,
+              source: cliReleaseRepositoryOf(input.releaseRepository),
+            }),
           ),
         }),
       );
 };
+
+/**
+ * The check for a request about to ride `session`: the repository comes from that session's own
+ * config, so the host checked is the host the request reaches. A session that never delivered its
+ * config fails here, so the request is not sent unchecked.
+ */
+export const guardSessionReleaseRepository = (
+  session: Pick<RpcSession, "initialConfig">,
+  input: {
+    readonly environmentId: string;
+    readonly releaseRepository: string | undefined;
+    readonly targetVersion: string;
+  },
+) =>
+  session.initialConfig.pipe(
+    Effect.flatMap((config) =>
+      guardReleaseRepository({
+        ...input,
+        serverRepository: config.environment.releaseRepository,
+      }),
+    ),
+  );

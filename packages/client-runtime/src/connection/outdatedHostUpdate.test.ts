@@ -410,7 +410,7 @@ describe("updateOutdatedHost", () => {
         _tag: "ForeignReleaseRepositoryError",
         serverRepository: "bglick13/t3code-project-hub",
         message:
-          "This server installs releases from bglick13/t3code-project-hub, which does not publish 0.0.46.",
+          "This server installs releases from bglick13/t3code-project-hub; 0.0.46 comes from pingdotgg/t3code.",
       });
       expect(opened).toBe(false);
     }),

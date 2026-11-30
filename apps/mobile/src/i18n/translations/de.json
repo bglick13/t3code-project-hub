@@ -557,7 +557,7 @@
   "c0794944a743d980": "Diese Adresse gibt sich als {host} aus, das bereits gespeichert ist. Füge sie stattdessen in den Einstellungen dieser Umgebung als Route hinzu.",
   "7eabeed193759388": "Die Routenreihenfolge muss jede gespeicherte Route genau einmal enthalten.",
   "2461bdd8e58e0a72": "T3 Connect-Umgebungen können hier nicht umbenannt werden.",
-  "27025e1e1a208f15": "Dieser Server installiert Releases aus {repository}, das {version} nicht veröffentlicht.",
+  "8a9ad2acd5f01388": "Dieser Server installiert Releases aus {repository}; {version} stammt aus {source}.",
   "18de69e3b6ac3891": "Verbindungsprofil {connectionId} ist keine Bearer-Verbindung.",
   "0a84ce2f4fb90d82": "Verbindungsprofil {connectionId} ist keine SSH-Verbindung.",
   "468d32c6b30df608": "Tailscale HTTPS",

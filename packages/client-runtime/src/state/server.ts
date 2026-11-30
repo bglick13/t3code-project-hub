@@ -82,7 +82,7 @@ import {
   withoutEnvironmentThemes,
 } from "./serverConfigProjection.ts";
 import { mFallback, msg } from "gt-i18n";
-import { guardReleaseRepository } from "../connection/releaseRepositoryGuard.ts";
+import { guardSessionReleaseRepository } from "../connection/releaseRepositoryGuard.ts";
 import type { MFunctionType } from "gt-i18n/types";
 
 export type { ServerConfigProjection } from "./serverConfigProjection.ts";
@@ -110,6 +110,18 @@ export type ServerUpdateState =
       /** `message` as marked text, so it follows the UI language; absent for plain error text. */
       readonly i18nMessage?: MarkedText;
     };
+
+/** A staging request, with the repository its version came from (undefined means upstream). */
+export type ServerUpdateStageInput = EnvironmentRpcInput<typeof WS_METHODS.serverUpdateServer> & {
+  readonly releaseRepository: string | undefined;
+};
+
+/** Keeps a refusal's marked text while fitting the update RPC's own error. */
+function asServerSelfUpdateError(error: { readonly message: string }): ServerSelfUpdateError {
+  const marked = errorI18nMessage(error);
+  const failure = new ServerSelfUpdateError({ reason: error.message });
+  return marked === undefined ? failure : withI18nMessage(failure, ...marked);
+}
 
 export interface ServerUpdateTarget {
   readonly environmentId: EnvironmentId;
@@ -1109,6 +1121,14 @@ export function createServerEnvironmentAtoms<R, E>(
         // The baseline only describes the accepting process if the request rides its session,
         // so the session read here is the one the request is sent on.
         const acceptingSession = currentSession().pipe(
+          // Checked on the session the request rides, after any readiness wait has picked it.
+          Effect.tap((session) =>
+            guardSessionReleaseRepository(session, {
+              environmentId: target.environmentId,
+              releaseRepository: target.releaseRepository,
+              targetVersion,
+            }),
+          ),
           Effect.tap((session) =>
             Effect.sync(() => {
               acceptedAt = accepting?.session === session ? accepting.at : undefined;
@@ -1133,14 +1153,6 @@ export function createServerEnvironmentAtoms<R, E>(
           target,
           Effect.gen(function* () {
             const currentConfig = atomRegistry.get(configValueAtom(target.environmentId));
-            if (currentConfig) {
-              yield* guardReleaseRepository({
-                environmentId: target.environmentId,
-                serverRepository: currentConfig.environment.releaseRepository,
-                releaseRepository: target.releaseRepository,
-                targetVersion,
-              });
-            }
             fromVersion = currentConfig?.environment.serverVersion ?? targetVersion;
             atomRegistry.set(stateAtom, {
               status: "running",
@@ -1928,9 +1940,28 @@ export function createServerEnvironmentAtoms<R, E>(
       tag: WS_METHODS.serverUpdateProvider,
     }),
     updateServer,
-    stageServerUpdate: createEnvironmentRpcCommand(runtime, {
+    stageServerUpdate: createEnvironmentRpcCommand<
+      R,
+      E,
+      typeof WS_METHODS.serverUpdateServer,
+      ServerUpdateStageInput
+    >(runtime, {
       label: "environment-data:server:stage-update",
       tag: WS_METHODS.serverUpdateServer,
+      // Staging downloads the build, so it is checked like the update it prepares.
+      execute: ({ releaseRepository, ...input }, _registry, environmentId) =>
+        currentSession().pipe(
+          Effect.tap((session) =>
+            guardSessionReleaseRepository(session, {
+              environmentId,
+              releaseRepository,
+              targetVersion: input.targetVersion,
+            }).pipe(Effect.mapError(asServerSelfUpdateError)),
+          ),
+          Effect.flatMap((session) =>
+            requestInSession(session, WS_METHODS.serverUpdateServer, input),
+          ),
+        ),
     }),
     upsertKeybinding: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:upsert-keybinding",
