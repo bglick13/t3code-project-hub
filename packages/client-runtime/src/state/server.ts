@@ -44,6 +44,7 @@ import { AsyncResult, Atom, AtomRegistry } from "effect/reactivity";
 
 import {
   createAtomCommandScheduler,
+  createEnvironmentCommand,
   createEnvironmentRpcCommand,
   createEnvironmentQueryAtomFamily,
   createEnvironmentRpcQueryAtomFamily,
@@ -67,6 +68,7 @@ import {
   runStreamInSession,
   subscribe,
   subscribeDynamicWithSession,
+  readProjectHubInCurrentSession,
   subscribeProjectHub,
   subscribeProjectHubSummaries,
   type EnvironmentRpcInput,
@@ -2261,6 +2263,11 @@ export function createServerEnvironmentAtoms<R, E>(
     projectHubOutboxDismiss: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:outbox-dismiss",
       tag: WS_METHODS.projectHubOutboxDismiss,
+    }),
+    projectHubRead: createEnvironmentCommand(runtime, {
+      label: "environment-data:server:project-hub:read",
+      execute: (input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>) =>
+        readProjectHubInCurrentSession(input),
     }),
     projectHubOutboxAnswer: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:outbox-answer",

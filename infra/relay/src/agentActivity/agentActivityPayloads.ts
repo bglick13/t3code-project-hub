@@ -1,7 +1,10 @@
-import type {
-  RelayAgentActivityAggregateRow,
-  RelayAgentActivityAggregateState,
-  RelayAgentActivityState,
+import {
+  MAX_RELAY_SUMMARY_TEXT_LENGTH,
+  relayChoiceNotificationBody,
+  truncateRelayText,
+  type RelayAgentActivityAggregateRow,
+  type RelayAgentActivityAggregateState,
+  type RelayAgentActivityState,
 } from "@t3tools/contracts/relay";
 import * as DateTime from "effect/DateTime";
 import * as Option from "effect/Option";
@@ -41,24 +44,13 @@ export function isExpiredAgentActivityState(
   return !Number.isFinite(expiresAt) || nowMs > expiresAt;
 }
 
-export const MAX_SUMMARY_TEXT_LENGTH = 120;
+export const MAX_SUMMARY_TEXT_LENGTH = MAX_RELAY_SUMMARY_TEXT_LENGTH;
 const MAX_STATUS_TEXT_LENGTH = 40;
 const MAX_DEEP_LINK_LENGTH = 512;
 // Banners render five rows; the expanded Dynamic Island shows the top three.
 export const MAX_ACTIVITY_ROWS = 5;
 
-export function truncateText(value: string, maxLength: number): string {
-  const trimmed = value.trim();
-  if (trimmed.length <= maxLength) {
-    return trimmed;
-  }
-  return (
-    trimmed
-      .slice(0, maxLength - 3)
-      .replace(/[\uD800-\uDBFF]$/, "")
-      .trimEnd() + "..."
-  );
-}
+export const truncateText = truncateRelayText;
 
 function sanitizeDeepLink(value: string): string {
   const trimmed = value.trim();
@@ -94,15 +86,58 @@ export function sanitizeAgentActivityAggregateState(
   };
 }
 
+// The headline plus four lettered options, each line within its own limit.
+const MAX_CHOICE_BODY_LENGTH = MAX_SUMMARY_TEXT_LENGTH * 4;
+
 export function sanitizeApnsNotificationPayload(
   notification: ApnsNotificationPayload,
 ): ApnsNotificationPayload {
   return {
     ...notification,
     title: truncateText(notification.title, MAX_SUMMARY_TEXT_LENGTH),
-    body: truncateText(notification.body, MAX_SUMMARY_TEXT_LENGTH),
+    body: truncateText(
+      notification.body,
+      notification.actionIds === undefined ? MAX_SUMMARY_TEXT_LENGTH : MAX_CHOICE_BODY_LENGTH,
+    ),
     deepLink: sanitizeDeepLink(notification.deepLink),
   };
+}
+
+export function choiceCategoryId(actionCount: number): string {
+  return `hub-choice-${actionCount}`;
+}
+
+/**
+ * A waiting row's choices become lettered buttons, with the option text listed in the body. Rows
+ * whose options cannot be shown faithfully keep the plain alert. `sourceEnvironmentId` is the
+ * environment whose credential published the row; the phone answers only on that environment.
+ */
+export function withActivityActions(
+  notification: ApnsNotificationPayload,
+  state: RelayAgentActivityState,
+  sourceEnvironmentId: string | undefined,
+): ApnsNotificationPayload {
+  const { actions, actionTarget } = state;
+  if (
+    actions === undefined ||
+    actionTarget === undefined ||
+    sourceEnvironmentId === undefined ||
+    state.environmentId !== sourceEnvironmentId ||
+    (state.phase !== "waiting_for_input" && state.phase !== "waiting_for_approval")
+  ) {
+    return notification;
+  }
+  const body = relayChoiceNotificationBody(
+    state.headline,
+    actions.map((action) => action.label),
+  );
+  if (body === null) return notification;
+  return sanitizeApnsNotificationPayload({
+    ...notification,
+    body,
+    actionIds: actions.map((action) => action.id),
+    actionTarget: { ...actionTarget, environmentId: sourceEnvironmentId },
+  });
 }
 
 export function notificationForActivity(

@@ -178,6 +178,8 @@ export function routeAgentNotificationResponseOnce(input: {
   readonly handledResponseIds: Set<string>;
   readonly response: unknown;
   readonly navigate: (deepLink: string) => void;
+  /** Acts on the tapped button, after the navigation; runs once per response like it. */
+  readonly onResponse?: (response: unknown) => void;
 }): void {
   const responseId = identifierFromNotificationResponse(input.response);
   if (responseId && input.handledResponseIds.has(responseId)) {
@@ -190,4 +192,5 @@ export function routeAgentNotificationResponseOnce(input: {
   if (responseId) {
     input.handledResponseIds.add(responseId);
   }
+  input.onResponse?.(input.response);
 }

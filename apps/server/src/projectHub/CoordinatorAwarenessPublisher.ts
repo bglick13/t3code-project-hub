@@ -1,5 +1,12 @@
 import type { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
-import type { RelayAgentActivityState } from "@t3tools/contracts/relay";
+import {
+  clipRelayHeadline,
+  coordinatorRelayThreadTitle,
+  RelayAgentActivityAction,
+  RelayAgentActivityActionTarget,
+  type RelayAgentActivityState,
+  relayChoiceNotificationBody,
+} from "@t3tools/contracts/relay";
 import { projectThreadAwarenessV2 } from "@t3tools/shared/agentAwareness";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
@@ -8,6 +15,7 @@ import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Queue from "effect/Queue";
+import * as Schema from "effect/Schema";
 import type * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
@@ -27,7 +35,6 @@ import { nowIso } from "./projectHubUtils.ts";
 const DEBOUNCE = "2 seconds";
 /** While a hand-back or a read is pending; matches the relay's own unlinked retry ceiling. */
 const RETRY = "60 seconds";
-const HEADLINE_MAX_LENGTH = 120;
 const ALERTING_PHASES = new Set<RelayAgentActivityState["phase"]>([
   "waiting_for_input",
   "waiting_for_approval",
@@ -43,13 +50,36 @@ export class CoordinatorAwarenessPublisher extends Context.Service<
   }
 >()("t3/projectHub/CoordinatorAwarenessPublisher") {}
 
-const clipHeadline = (text: string, fallback: string): string => {
-  const trimmed = text.trim();
-  if (trimmed.length === 0) return fallback;
-  return trimmed.length <= HEADLINE_MAX_LENGTH
-    ? trimmed
-    : `${trimmed.slice(0, HEADLINE_MAX_LENGTH - 1).trimEnd()}…`;
-};
+const isEncodableActions = Schema.is(
+  Schema.Struct({
+    actions: Schema.Array(RelayAgentActivityAction),
+    actionTarget: RelayAgentActivityActionTarget,
+  }),
+);
+
+/**
+ * A question the push can answer in one tap: lettered buttons run out after four, and the options
+ * must still read apart once shortened. An imported item's id can outgrow the relay's limit.
+ */
+function leadActions(
+  projectId: ProjectId,
+  headline: string,
+  lead: ProjectOutboxService.UnreadAttentionLead | null,
+): Pick<RelayAgentActivityState, "actions" | "actionTarget"> {
+  const question = lead?.failure === false ? lead.question : null;
+  if (lead == null || question == null) return {};
+  const encoded = {
+    actions: question.options.map((option) => ({ id: option.id, label: option.label })),
+    actionTarget: { projectId, outboxId: lead.id, revision: question.revision },
+  };
+  return isEncodableActions(encoded) &&
+    relayChoiceNotificationBody(
+      headline,
+      question.options.map((option) => option.label),
+    ) !== null
+    ? encoded
+    : {};
+}
 
 /**
  * The Coordinator's relay row, or null to show nothing while idle so no completion alerts. An
@@ -66,9 +96,9 @@ function resolveCoordinatorAwarenessState(input: {
   const run = projectThreadAwarenessV2({ environmentId, project: { title: projectTitle }, thread });
   const [phase, headline]: [RelayAgentActivityState["phase"] | null, string] =
     lead?.failure === true
-      ? ["failed", clipHeadline(lead.title, "Coordinator failed")]
+      ? ["failed", clipRelayHeadline(lead.title, "Coordinator failed")]
       : lead != null
-        ? ["waiting_for_input", clipHeadline(lead.title, "Coordinator needs you")]
+        ? ["waiting_for_input", clipRelayHeadline(lead.title, "Coordinator needs you")]
         : run?.phase === "waiting_for_input" || run?.phase === "waiting_for_approval"
           ? [run.phase, run.headline]
           : run?.phase === "starting" || run?.phase === "running"
@@ -80,12 +110,13 @@ function resolveCoordinatorAwarenessState(input: {
     environmentId,
     threadId: thread.id,
     projectTitle,
-    threadTitle: `Coordinator · ${projectTitle}`,
+    threadTitle: coordinatorRelayThreadTitle(projectTitle),
     phase,
     headline,
     modelTitle: thread.modelSelection.model,
     updatedAt: lead?.sentAt ?? DateTime.formatIso(thread.updatedAt),
     deepLink: `/project-hub/${encodeURIComponent(environmentId)}/${encodeURIComponent(projectId)}/overview`,
+    ...(phase === "waiting_for_input" ? leadActions(projectId, headline, lead) : {}),
   };
 }
 
@@ -101,6 +132,8 @@ const make = Effect.gen(function* () {
   let coordinatorIds = new Set<ThreadId>();
   // Notification-only devices alert on every attention publish, so a row keeps the state that
   // opened its episode until the phase changes, as a Live Activity's aggregate alerts only once.
+  // That includes a pinned question's buttons: once it is answered, a tap finds it answered on the
+  // host and sends nothing, and a question that takes the lead is answered in the app.
   const episodes = new Map<ThreadId, RelayAgentActivityState>();
   const wake = yield* Queue.dropping<void>(1);
 

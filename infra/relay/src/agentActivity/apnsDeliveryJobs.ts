@@ -1,4 +1,5 @@
 import {
+  RelayAgentActivityActionTarget,
   RelayAgentActivityAggregateState,
   RelayAgentAwarenessPhase,
 } from "@t3tools/contracts/relay";
@@ -29,6 +30,16 @@ const ApnsDeliveryJobContext = {
   deviceId: Schema.String,
 };
 
+/**
+ * The Outbox question a choice push answers. The relay stamps `environmentId` from the publishing
+ * environment's credential, never from the published state, and the phone answers only there.
+ */
+export const ApnsNotificationActionTarget = Schema.Struct({
+  ...RelayAgentActivityActionTarget.fields,
+  environmentId: Schema.String,
+});
+export type ApnsNotificationActionTarget = typeof ApnsNotificationActionTarget.Type;
+
 export const ApnsNotificationPayload = Schema.Struct({
   title: Schema.String,
   body: Schema.String,
@@ -37,6 +48,9 @@ export const ApnsNotificationPayload = Schema.Struct({
   deepLink: Schema.String,
   phase: Schema.optional(RelayAgentAwarenessPhase),
   updatedAt: Schema.optional(Schema.String),
+  /** Button order; the device letters them A–D under a `hub-choice-<n>` category. */
+  actionIds: Schema.optional(Schema.Array(Schema.String)),
+  actionTarget: Schema.optional(ApnsNotificationActionTarget),
 });
 export type ApnsNotificationPayload = typeof ApnsNotificationPayload.Type;
 
@@ -68,7 +82,10 @@ export type ApnsDeliveryJobPayload = typeof ApnsDeliveryJobPayload.Type;
 export const SignedApnsDeliveryJob = Schema.Struct({
   algorithm: Schema.Literal(APNS_DELIVERY_JOB_SIGNING_ALGORITHM),
   payload: ApnsDeliveryJobPayload,
+  /** Covers the payload without choice fields, which an older consumer strips before verifying. */
   signature: Schema.String,
+  /** Covers the whole payload; required whenever it carries choice fields. */
+  choiceSignature: Schema.optional(Schema.String),
 });
 export type SignedApnsDeliveryJob = typeof SignedApnsDeliveryJob.Type;
 
@@ -318,19 +335,38 @@ const signingKey = (secret: Redacted.Redacted<string>) =>
 const payloadBytes = (payload: ApnsDeliveryJobPayload) =>
   new TextEncoder().encode(stableStringify(payload));
 
+const hasChoice = (payload: ApnsDeliveryJobPayload) =>
+  payload.notification !== null &&
+  (payload.notification.actionIds !== undefined || payload.notification.actionTarget !== undefined);
+
+// A job queued before a relay rollback still verifies on the older consumer, which drops the
+// choice fields while decoding and then delivers the lettered body as a plain alert.
+function withoutChoice(payload: ApnsDeliveryJobPayload): ApnsDeliveryJobPayload {
+  if (payload.notification === null || !hasChoice(payload)) return payload;
+  const {
+    actionIds: _actionIds,
+    actionTarget: _actionTarget,
+    ...notification
+  } = payload.notification;
+  return { ...payload, notification };
+}
+
 export const signApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.sign")(function* (input: {
   readonly secret: Redacted.Redacted<string>;
   readonly payload: ApnsDeliveryJobPayload;
 }) {
   const mac = yield* Mac.Mac;
-  const signature = yield* signingKey(input.secret).pipe(
-    Effect.flatMap((key) => mac.sign(key, payloadBytes(input.payload))),
-    Effect.orDie,
-  );
+  const sign = (payload: ApnsDeliveryJobPayload) =>
+    signingKey(input.secret).pipe(
+      Effect.flatMap((key) => mac.sign(key, payloadBytes(payload))),
+      Effect.map(Base64Url.encode),
+      Effect.orDie,
+    );
   return {
     algorithm: APNS_DELIVERY_JOB_SIGNING_ALGORITHM,
     payload: input.payload,
-    signature: Base64Url.encode(signature),
+    signature: yield* sign(withoutChoice(input.payload)),
+    ...(hasChoice(input.payload) ? { choiceSignature: yield* sign(input.payload) } : {}),
   } satisfies SignedApnsDeliveryJob;
 });
 
@@ -345,14 +381,19 @@ export const verifySignedApnsDeliveryJob = Effect.fn("relay.apns_delivery_jobs.v
     if (invalid !== null) {
       return yield* invalid;
     }
-    const tag = Base64Url.decode(input.job.signature);
     const mac = yield* Mac.Mac;
+    const verify = (signature: string | undefined, signed: ApnsDeliveryJobPayload) => {
+      const tag = signature === undefined ? null : Base64Url.decode(signature);
+      return tag === null || !Result.isSuccess(tag)
+        ? Effect.succeed(false)
+        : signingKey(input.secret).pipe(
+            Effect.flatMap((key) => mac.verify(key, tag.success, payloadBytes(signed))),
+            Effect.orDie,
+          );
+    };
     const verified =
-      Result.isSuccess(tag) &&
-      (yield* signingKey(input.secret).pipe(
-        Effect.flatMap((key) => mac.verify(key, tag.success, payloadBytes(payload))),
-        Effect.orDie,
-      ));
+      (yield* verify(input.job.signature, withoutChoice(payload))) &&
+      (!hasChoice(payload) || (yield* verify(input.job.choiceSignature, payload)));
     if (!verified) {
       return yield* new ApnsDeliveryJobSignatureInvalid({
         jobId: payload.jobId,

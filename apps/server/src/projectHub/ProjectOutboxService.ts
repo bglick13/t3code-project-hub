@@ -22,6 +22,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
+  ProjectHubConflictError,
   ProjectHubNotFoundError,
   ProjectHubStorageError,
   ProjectHubValidationError,
@@ -251,6 +252,11 @@ export interface UnreadAttentionLead {
   readonly title: string;
   readonly failure: boolean;
   readonly sentAt: string;
+  /** Present only while the lead is an unanswered question. */
+  readonly question: {
+    readonly options: ReadonlyArray<ProjectOutboxOption>;
+    readonly revision: number;
+  } | null;
 }
 
 export class ProjectOutboxService extends Context.Service<
@@ -307,9 +313,13 @@ export class ProjectOutboxService extends Context.Service<
       readonly projectId: ProjectId;
       readonly messageId: string;
       readonly optionId: string;
+      readonly expectedRevision?: number | undefined;
     }) => Effect.Effect<
       ProjectOutboxMessage,
-      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubValidationError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
     >;
     readonly unreadCount: (projectId: ProjectId) => Effect.Effect<number, ProjectHubStorageError>;
     /**
@@ -848,6 +858,30 @@ const make = Effect.gen(function* () {
           ORDER BY COALESCE(answered_at, created_at) DESC
           LIMIT ${safeLimit}
         )
+        UNION
+        SELECT * FROM (
+          -- The oldest open questions, which lead the Coordinator's push, so a tap can find them.
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND status = 'delivered'
+            AND level IN ('attention', 'urgent')
+            AND options_json IS NOT NULL
+            AND answered_at IS NULL
+          ORDER BY COALESCE(delivered_at, created_at) ASC, id ASC
+          LIMIT ${safeLimit}
+        )
+        UNION
+        SELECT * FROM (
+          -- A push keeps its question after it is marked read, so a tap can still find it.
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND status = 'read'
+            AND level IN ('attention', 'urgent')
+            AND options_json IS NOT NULL
+            AND answered_at IS NULL
+          ORDER BY read_at DESC, id ASC
+          LIMIT ${safeLimit}
+        )
       )
       ORDER BY created_at DESC
     `.pipe(
@@ -932,6 +966,11 @@ const make = Effect.gen(function* () {
             id: input.messageId,
           });
         }
+        // A guarded answer comes from a push the user may have dismissed meanwhile. The check is
+        // atomic with dismiss, which takes the same write permit.
+        if (input.expectedRevision !== undefined && row.status === "dismissed") {
+          return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: row.id });
+        }
         const options = decodeOutboxOptions(row.options_json);
         const chosen = options.find((option) => option.id === input.optionId);
         if (chosen === undefined) {
@@ -946,8 +985,15 @@ const make = Effect.gen(function* () {
         if (row.answer_option_id === chosen.id) {
           return row;
         }
-        const previous = options.find((option) => option.id === row.answer_option_id);
         const previousRevision = row.answer_revision ?? 0;
+        if (input.expectedRevision !== undefined && input.expectedRevision !== previousRevision) {
+          return yield* new ProjectHubConflictError({
+            entity: "OutboxMessage",
+            id: row.id,
+            reason: "this question was already answered",
+          });
+        }
+        const previous = options.find((option) => option.id === row.answer_option_id);
         const revision = previousRevision + 1;
         const now = yield* nowIso;
         const detail = row.body.trim();
@@ -1042,8 +1088,12 @@ const make = Effect.gen(function* () {
       readonly title: string;
       readonly failure: number;
       readonly sent_at: string;
+      readonly options_json: string | null;
+      readonly answered_at: string | null;
+      readonly answer_revision: number | null;
     }>`
-      SELECT id, title, COALESCE(delivered_at, created_at) AS sent_at,
+      SELECT id, title, options_json, answered_at, answer_revision,
+        COALESCE(delivered_at, created_at) AS sent_at,
         (substr(id, 1, ${idPrefix.length}) = ${idPrefix}
           OR substr(COALESCE(dedupe_key, ''), 1, ${dedupeKeyPrefix.length}) = ${dedupeKeyPrefix})
           AS failure
@@ -1060,9 +1110,18 @@ const make = Effect.gen(function* () {
       ),
     );
     const row = rows[0];
-    return row === undefined
-      ? null
-      : { id: row.id, title: row.title, failure: Number(row.failure) === 1, sentAt: row.sent_at };
+    if (row === undefined) return null;
+    const options = decodeOutboxOptions(row.options_json);
+    return {
+      id: row.id,
+      title: row.title,
+      failure: Number(row.failure) === 1,
+      sentAt: row.sent_at,
+      question:
+        options.length > 0 && row.answered_at === null
+          ? { options, revision: row.answer_revision ?? 0 }
+          : null,
+    };
   });
 
   const urgentUnreadCount: ProjectOutboxService["Service"]["urgentUnreadCount"] = Effect.fn(

@@ -1155,6 +1155,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   ),
   // Resolved server/host IANA timezone so remote clients evaluate Quiet Hours 1:1 with the server.
   serverTimeZone: Schema.optional(ProjectHubIanaTimezone),
+  // True when outbox answers honor `expectedRevision`; older hosts drop it and overwrite.
+  guardsOutboxAnswerRevision: Schema.optional(Schema.Boolean),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;
@@ -1541,6 +1543,11 @@ export const ProjectHubOutboxAnswerInput = Schema.Struct({
   projectId: ProjectId,
   messageId: TrimmedNonEmptyString,
   optionId: TrimmedNonEmptyString,
+  /**
+   * The answer revision the caller saw (0 when unanswered). A different stored revision fails
+   * with a conflict instead of changing someone else's newer answer.
+   */
+  expectedRevision: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubOutboxAnswerInput = typeof ProjectHubOutboxAnswerInput.Type;
 

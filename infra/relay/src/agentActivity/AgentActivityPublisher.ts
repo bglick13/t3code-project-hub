@@ -46,6 +46,7 @@ export class AgentActivityPublisher extends Context.Service<
   AgentActivityPublisher,
   {
     readonly publish: (input: {
+      /** The environment the caller's relay credential authenticated. */
       readonly environmentId: string;
       readonly environmentPublicKey: string;
       readonly threadId: string;
@@ -76,6 +77,7 @@ const make = Effect.gen(function* () {
 
   const publishForDeliveryUser = Effect.fnUntraced(function* (input: {
     readonly deliveryUser: EnvironmentLinks.AgentAwarenessDeliveryUserRecord;
+    readonly environmentId: string;
     readonly state: RelayAgentActivityState | null;
     readonly nowMs: number;
   }) {
@@ -101,6 +103,7 @@ const make = Effect.gen(function* () {
           target,
           aggregate: liveActivityAggregate,
           state: input.deliveryUser.notificationsEnabled ? input.state : null,
+          sourceEnvironmentId: input.environmentId,
           nowMs: input.nowMs,
         });
       }),
@@ -236,6 +239,7 @@ const make = Effect.gen(function* () {
         (deliveryUser) =>
           publishForDeliveryUser({
             deliveryUser,
+            environmentId: input.environmentId,
             state: input.state,
             nowMs: now.epochMilliseconds,
           }),

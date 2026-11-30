@@ -9,7 +9,11 @@ import * as HttpClient from "effect/http/HttpClient";
 import * as HttpClientError from "effect/http/HttpClientError";
 import * as HttpClientRequest from "effect/http/HttpClientRequest";
 import { ApnsEnvironment, type ApnsCredentials } from "../Config.ts";
-import { MAX_SUMMARY_TEXT_LENGTH, truncateText } from "./agentActivityPayloads.ts";
+import {
+  choiceCategoryId,
+  MAX_SUMMARY_TEXT_LENGTH,
+  truncateText,
+} from "./agentActivityPayloads.ts";
 import type { ApnsLiveActivityAlert, ApnsNotificationPayload } from "./apnsDeliveryJobs.ts";
 import type { ApnsJwtEncodingError, ApnsJwtSigningError } from "./apnsJwt.ts";
 import * as ApnsProviderTokens from "./ApnsProviderTokens.ts";
@@ -25,6 +29,7 @@ const DISMISS_AFTER_SECONDS = 5 * 60;
 // Without final content, the card freezes at stale state; dismiss it promptly.
 const CONTENTLESS_DISMISS_AFTER_SECONDS = 15;
 const MAX_LIVE_ACTIVITY_PAYLOAD_BYTES = 4096;
+const MAX_PUSH_NOTIFICATION_PAYLOAD_BYTES = 4096;
 const MIN_FITTED_TEXT_LENGTH = 8;
 
 const ApnsLiveActivityEventSchema = Schema.Literals(["update", "end"]);
@@ -215,6 +220,8 @@ function makePushNotificationRequest(input: {
   readonly token: string;
   readonly notification: ApnsNotificationPayload;
 }): ApnsPushNotificationRequest {
+  const { actionTarget } = input.notification;
+  const actionIds = actionTarget ? input.notification.actionIds : undefined;
   return {
     token: input.token,
     priority: "10",
@@ -226,15 +233,34 @@ function makePushNotificationRequest(input: {
         },
         sound: "default",
         "thread-id": notificationThreadId(input.notification),
+        ...(actionIds ? { category: choiceCategoryId(actionIds.length) } : {}),
       },
       // Expo iOS exposes userInfo.body as notification.content.data for remote pushes.
       body: {
         environmentId: input.notification.environmentId,
         threadId: input.notification.threadId,
         deepLink: input.notification.deepLink,
+        ...(actionIds && actionTarget
+          ? {
+              outboxEnvironmentId: actionTarget.environmentId,
+              projectId: actionTarget.projectId,
+              outboxId: actionTarget.outboxId,
+              outboxRevision: actionTarget.revision,
+              actionIds,
+            }
+          : {}),
       },
     },
   };
+}
+
+/** Whether APNs accepts this alert, measured as the encoded request it becomes. */
+export function fitsPushNotificationLimit(notification: ApnsNotificationPayload): boolean {
+  const { payload } = makePushNotificationRequest({ token: "", notification });
+  return (
+    new TextEncoder().encode(JSON.stringify(payload)).byteLength <=
+    MAX_PUSH_NOTIFICATION_PAYLOAD_BYTES
+  );
 }
 
 // The request URL ends in the device token. The client span records the URL,

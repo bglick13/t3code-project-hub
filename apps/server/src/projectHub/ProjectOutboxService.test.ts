@@ -880,6 +880,49 @@ it.effect("getSnapshot keeps an answered question revisable after >50 newer rows
   }).pipe(Effect.provide(makeTestEnv("answered-snapshot"))),
 );
 
+it.effect("getSnapshot keeps the question that leads the Coordinator's push", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-lead-snapshot");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    // Past every newest-first window: 100 attention items, 50 recent rows, 50 questions.
+    for (let i = 0; i < 101; i += 1) {
+      yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: `Question ${i}`,
+        body: "",
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+        nowIso: `2026-11-27T${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00.000Z`,
+      });
+    }
+
+    const lead = yield* outbox.unreadAttentionLead(projectId, {
+      idPrefix: "none:",
+      dedupeKeyPrefix: "none:",
+    });
+    const snapshot = yield* hub.getSnapshot(projectId);
+    expect(lead?.title).toBe("Question 0");
+    expect(snapshot.outbox.some((item) => item.id === lead?.id)).toBe(true);
+    expect(snapshot.guardsOutboxAnswerRevision).toBe(true);
+
+    // The push stays pinned to it after it is marked read, still unanswered.
+    if (lead === null) return yield* Effect.die("the question should lead");
+    yield* outbox.markRead(projectId, lead.id);
+    const afterRead = yield* hub.getSnapshot(projectId);
+    expect(afterRead.outbox.find((item) => item.id === lead.id)?.status).toBe("read");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("lead-snapshot"))),
+);
+
 it.effect(
   "computeQuietHoursEndIso resolves 46-hour DST spring-forward quiet schedules (03->02)",
   () =>
@@ -2261,6 +2304,97 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("question-answer"))),
+);
+
+it.effect("an answer sent against an older revision cannot overwrite a newer one", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-outbox-stale-answer");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ship now?",
+      body: "",
+      options: [
+        { id: "yes", label: "Yes" },
+        { id: "no", label: "No" },
+      ],
+    });
+    const lead = yield* outbox.unreadAttentionLead(projectId, {
+      idPrefix: "none:",
+      dedupeKeyPrefix: "none:",
+    });
+    expect(lead?.question).toEqual({ options: question.options, revision: 0 });
+
+    // The push was sent at revision 0; the question was answered in the app before the tap.
+    yield* outbox.answer({ projectId, messageId: question.id, optionId: "yes" });
+    const stale = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: question.id, optionId: "no", expectedRevision: 0 }),
+    );
+    expect(stale._tag).toBe("ProjectHubConflictError");
+    expect((yield* outbox.list(projectId, 10))[0]?.answer?.optionId).toBe("yes");
+
+    // Repeating the standing answer is not a change, so it still succeeds.
+    const same = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "yes",
+      expectedRevision: 0,
+    });
+    expect(same.answer?.optionId).toBe("yes");
+    const current = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "no",
+      expectedRevision: 1,
+    });
+    expect(current.answer?.optionId).toBe("no");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("question-stale-answer"))),
+);
+
+it.effect("a push's guarded answer cannot reach a question dismissed before the tap", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+    const projectId = ProjectId.make("proj-outbox-dismissed-answer");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ship now?",
+      body: "",
+      options: [
+        { id: "yes", label: "Yes" },
+        { id: "no", label: "No" },
+      ],
+    });
+    yield* outbox.dismiss(projectId, question.id);
+
+    const refused = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: question.id, optionId: "yes", expectedRevision: 0 }),
+    );
+    expect(refused._tag).toBe("ProjectHubNotFoundError");
+    const [row] = yield* outbox.list(projectId, 10);
+    expect(row?.status).toBe("dismissed");
+    expect(row?.answer).toBeNull();
+    const answerEvents = (yield* inbox.listRecent(projectId, 50)).filter(
+      (event) => (event.payload as { readonly outboxAnswer?: unknown }).outboxAnswer !== undefined,
+    );
+    expect(answerEvents).toEqual([]);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("question-dismissed-answer"))),
 );
 
 it.effect("outboxOptionsProblem rejects option sets the UI cannot offer as one tap", () =>

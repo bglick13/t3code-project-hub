@@ -26,6 +26,7 @@ import {
   notificationForActivity,
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
+  withActivityActions,
 } from "./agentActivityPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
@@ -194,6 +195,7 @@ function shouldUpdateLiveActivity(input: {
 function notificationForState(input: {
   readonly target: LiveActivities.TargetRow;
   readonly state?: RelayAgentActivityState | null;
+  readonly sourceEnvironmentId?: string | undefined;
   readonly nowMs: number;
 }): ApnsNotificationPayload | null {
   const state = input.state;
@@ -202,7 +204,10 @@ function notificationForState(input: {
   }
   const preferences = parsePreferences(input.target.preferences_json);
   if (!shouldAlertForActivity({ ...state, preferences, nowMs: input.nowMs })) return null;
-  return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const plain = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const actionable = withActivityActions(plain, state, input.sourceEnvironmentId);
+  // Text caps count characters, so escaped or multibyte options can overflow APNs' 4 KB.
+  return actionable === plain || Apns.fitsPushNotificationLimit(actionable) ? actionable : plain;
 }
 
 // Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
@@ -278,6 +283,7 @@ function chooseDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
   readonly state?: RelayAgentActivityState | null;
+  readonly sourceEnvironmentId?: string | undefined;
   readonly nowMs: number;
   readonly replay?: boolean;
 }): ChosenDelivery | null {
@@ -484,6 +490,8 @@ export class ApnsDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly aggregate: RelayAgentActivityAggregateState | null;
       readonly state?: RelayAgentActivityState | null;
+      /** The publishing environment, from its relay credential; only its rows get buttons. */
+      readonly sourceEnvironmentId?: string | undefined;
       readonly nowMs: number;
       readonly replay?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;
@@ -1061,6 +1069,8 @@ const make = Effect.gen(function* () {
       }
       const notification = input.replay ? null : notificationForState(input);
       // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
+      // A ringing update keeps its card alert even for a choice question: pairing it with a
+      // separate button push could ring twice, or not at all when one of the two fails.
       const alert = input.replay
         ? null
         : delivery.kind === "live_activity_end"

@@ -669,6 +669,25 @@ export const subscribeProjectHub = (
       ),
   );
 
+/**
+ * The hub as the current session's host reports it now, for checks a value cached from an earlier
+ * session (before a host rollback, say) must not answer. None when the host sent no snapshot.
+ */
+export const readProjectHubInCurrentSession = Effect.fn("EnvironmentRpc.readProjectHub")(function* (
+  input: EnvironmentRpcInput<typeof WS_METHODS.projectHubSubscribe>,
+) {
+  const session = yield* currentSession();
+  const config = yield* session.initialConfig.pipe(Effect.mapError(mapInitialConfigDefect));
+  if (config.environment.capabilities.projectHub !== true) {
+    return Option.some<ProjectHubSubscriptionState>({ status: "unsupported" });
+  }
+  const snapshot = yield* Stream.runHead(session.client[WS_METHODS.projectHubSubscribe](input));
+  return Option.map(snapshot, (value): ProjectHubSubscriptionState => ({
+    status: "supported",
+    snapshot: value,
+  }));
+});
+
 export const request = <TTag extends Exclude<EnvironmentUnaryRpcTag, ClientGuardedRpcTag>>(
   tag: TTag,
   input: EnvironmentRpcInput<TTag>,

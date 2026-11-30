@@ -347,6 +347,141 @@ it.effect("keeps one row per unread episode, so a new lead never alerts again", 
   }).pipe(Effect.provide(makeTestEnv("episode"))),
 );
 
+it.effect("a leading question's options become the episode's push buttons", () =>
+  Effect.gen(function* () {
+    const { publisher, outbox, publications } = yield* makeHarness();
+    const option = (id: string) => ({ id, label: `Option ${id}` });
+    const actionsOf = (index: number) => {
+      const publication = publications[index];
+      const state = publication?.kind === "claim" ? publication.state : null;
+      return state === null ? undefined : { actions: state.actions, target: state.actionTarget };
+    };
+    const first = yield* outbox.publish({
+      projectId: PROJECT_ID,
+      level: "attention",
+      title: "Ship it?",
+      body: "",
+      options: [option("a"), option("b"), option("c")],
+      nowIso: "2026-11-29T12:01:00.000Z",
+    });
+    const second = yield* outbox.publish({
+      projectId: PROJECT_ID,
+      level: "urgent",
+      title: "Rotate keys?",
+      body: "",
+      options: [option("x"), option("y")],
+      nowIso: "2026-11-29T12:02:00.000Z",
+    });
+    yield* publisher.reconcile;
+    assert.deepEqual(actionsOf(0), {
+      actions: [option("a"), option("b"), option("c")],
+      target: { projectId: PROJECT_ID, outboxId: first.id, revision: 0 },
+    });
+
+    // The pinned question keeps the episode, buttons included, while the next one leads: a new
+    // row would ring notification-only devices again and could supersede a still-queued alert.
+    yield* outbox.answer({ projectId: PROJECT_ID, messageId: first.id, optionId: "a" });
+    yield* publisher.reconcile;
+    assert.lengthOf(publications, 1);
+
+    yield* outbox.answer({ projectId: PROJECT_ID, messageId: second.id, optionId: "x" });
+    yield* publisher.reconcile;
+    // Five options cannot fit four lettered buttons, so the push only opens the app.
+    yield* outbox.publish({
+      projectId: PROJECT_ID,
+      level: "urgent",
+      title: "Pick a region",
+      body: "",
+      options: ["1", "2", "3", "4", "5"].map(option),
+      nowIso: "2026-11-29T12:03:00.000Z",
+    });
+    yield* publisher.reconcile;
+    const wide = publications.at(-1);
+    assert.equal(wide?.kind === "claim" ? wide.state?.headline : null, "Pick a region");
+    assert.deepEqual(actionsOf(publications.length - 1), { actions: undefined, target: undefined });
+    yield* cleanUp;
+  }).pipe(Effect.provide(makeTestEnv("actions"))),
+);
+
+it.effect("reading a pinned question while a batched one waits publishes nothing new", () =>
+  Effect.gen(function* () {
+    const { publisher, outbox, publications } = yield* makeHarness();
+    // Quiet-hours promotion can deliver a batch with one timestamp.
+    const ask = (title: string) =>
+      outbox.publish({
+        projectId: PROJECT_ID,
+        level: "attention",
+        title,
+        body: "",
+        options: [
+          { id: "a", label: "Yes" },
+          { id: "b", label: "No" },
+        ],
+        nowIso: "2026-11-29T12:01:00.000Z",
+      });
+    yield* ask("Ship it?");
+    yield* ask("Rotate keys?");
+    yield* publisher.reconcile;
+    const pinned = publications[0];
+    const pinnedId = pinned?.kind === "claim" ? pinned.state?.actionTarget?.outboxId : undefined;
+    assert.isDefined(pinnedId);
+    yield* outbox.markRead(PROJECT_ID, pinnedId!);
+    yield* publisher.reconcile;
+
+    assert.lengthOf(publications, 1);
+    yield* cleanUp;
+  }).pipe(Effect.provide(makeTestEnv("batched"))),
+);
+
+it.effect("keeps the plain alert when a question's buttons cannot be encoded faithfully", () =>
+  Effect.gen(function* () {
+    const { publisher, outbox, publications } = yield* makeHarness();
+    const prefix = "Deploy the release candidate after the migration finishes to ";
+    yield* outbox.publish({
+      projectId: PROJECT_ID,
+      level: "attention",
+      title: "Where to?",
+      body: "",
+      options: [
+        { id: "prod", label: `${prefix}production` },
+        { id: "staging", label: `${prefix}staging` },
+      ],
+      nowIso: "2026-11-29T12:01:00.000Z",
+    });
+    yield* publisher.reconcile;
+    const shortened = publications.at(-1);
+    const shortenedState = shortened?.kind === "claim" ? shortened.state : null;
+    assert.equal(shortenedState?.headline, "Where to?");
+    assert.isUndefined(shortenedState?.actions);
+    yield* cleanUp;
+  }).pipe(Effect.provide(makeTestEnv("indistinct"))),
+);
+
+it.effect("keeps an imported question's row publishable when its id outgrows the relay", () =>
+  Effect.gen(function* () {
+    const { publisher, outbox, db, publications } = yield* makeHarness();
+    yield* outbox.publish({
+      projectId: PROJECT_ID,
+      level: "attention",
+      title: "Ship it?",
+      body: "",
+      options: [
+        { id: "yes", label: "Yes" },
+        { id: "no", label: "No" },
+      ],
+      nowIso: "2026-11-29T12:01:00.000Z",
+    });
+    // Bundle import keeps ids past the relay's limit, and a bad action target fails the publish.
+    yield* db.sql`UPDATE hub_outbox_messages SET id = ${"i".repeat(129)}`;
+    yield* publisher.reconcile;
+    const imported = publications.at(-1);
+    const importedState = imported?.kind === "claim" ? imported.state : null;
+    assert.equal(importedState?.headline, "Ship it?");
+    assert.isUndefined(importedState?.actionTarget);
+    yield* cleanUp;
+  }).pipe(Effect.provide(makeTestEnv("imported-id"))),
+);
+
 it.effect("a failure alert and a question still lead behind a backlog of older notices", () =>
   Effect.gen(function* () {
     const { publisher, outbox, db, phases } = yield* makeHarness();

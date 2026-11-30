@@ -40,6 +40,10 @@ import {
 } from "./features/agent-awareness/notificationNavigation";
 import { installProjectHubNotifications } from "./features/project-hub/projectHubNotifications";
 import {
+  handleOutboxNotificationResponse,
+  installHubChoiceCategories,
+} from "./features/project-hub/outboxNotificationAnswers";
+import {
   installAppShortcuts,
   republishAppShortcuts,
   recordAppShortcutNavigationState,
@@ -120,6 +124,7 @@ if (process.env.EXPO_PUBLIC_SHOWCASE === "1") {
 
 void SplashScreen.preventAutoHideAsync().catch(() => {});
 void hydrateWorkspaceSelections();
+void installHubChoiceCategories();
 
 const linkingConfig = {
   initialRouteName: "Home",
@@ -215,7 +220,9 @@ const appServiceDisposers = [
   installThreadOutboxDelivery(),
   installComposerAttachmentUploads(),
   startIncomingShareInbox(),
-  installAgentNotificationNavigation(linkToAppPath),
+  installAgentNotificationNavigation(linkToAppPath, (response) =>
+    handleOutboxNotificationResponse(response),
+  ),
   installProjectHubNotifications(),
   installAppShortcuts(linkToAppPath),
   installAppUpdateChecks(),

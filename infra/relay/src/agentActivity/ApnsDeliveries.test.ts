@@ -1,5 +1,5 @@
 import * as AgentActivityAlerts from "./agentActivityAlerts.ts";
-import { EnvironmentId, ThreadId } from "@t3tools/contracts";
+import { EnvironmentId, ProjectId, ThreadId } from "@t3tools/contracts";
 import type {
   RelayAgentActivityAggregateState,
   RelayAgentActivityState,
@@ -1432,5 +1432,180 @@ describe("signed APNs registration metadata", () => {
         }),
       ),
     );
+  });
+});
+
+describe("Outbox choice pushes", () => {
+  const choiceState: RelayAgentActivityState = {
+    ...state,
+    phase: "waiting_for_input",
+    headline: "Ship the release today?",
+    actions: [
+      { id: "yes", label: "Yes, ship it" },
+      { id: "wait", label: "Wait for review" },
+      { id: "no", label: "No" },
+    ],
+    actionTarget: {
+      projectId: ProjectId.make("project-1"),
+      outboxId: "outbox-1",
+      revision: 0,
+    },
+  };
+  const waitingAggregate: RelayAgentActivityAggregateState = {
+    ...aggregate,
+    activities: [{ ...aggregate.activities[0]!, phase: "waiting_for_input", status: "Input" }],
+  };
+  const notificationOnlyTarget = {
+    ...target,
+    push_token: "apns-device-token",
+    push_to_start_token: null,
+    activity_push_token: null,
+    remote_started_at: null,
+  };
+
+  it.effect("letters the options in the body of a notification-only push", () => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: notificationOnlyTarget,
+        aggregate: waitingAggregate,
+        state: choiceState,
+        sourceEnvironmentId: choiceState.environmentId,
+        nowMs: 5_000,
+      });
+
+      expect(queuedJobs).toHaveLength(1);
+      expect(queuedJobs[0]?.payload).toMatchObject({
+        kind: "push_notification",
+        notification: {
+          body: "Ship the release today?\nA. Yes, ship it\nB. Wait for review\nC. No",
+          actionIds: ["yes", "wait", "no"],
+          actionTarget: { ...choiceState.actionTarget, environmentId: choiceState.environmentId },
+        },
+      });
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+  });
+
+  it.effect.each([
+    { case: "no authenticated source", sourceEnvironmentId: undefined },
+    { case: "a different authenticated source", sourceEnvironmentId: "other-environment" },
+  ])("sends a plain alert for a choice row with $case", ({ sourceEnvironmentId }) => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: notificationOnlyTarget,
+        aggregate: waitingAggregate,
+        state: choiceState,
+        sourceEnvironmentId,
+        nowMs: 5_000,
+      });
+
+      const notification = queuedJobs[0]?.payload.notification;
+      expect(notification?.body).toBe("Input: Project");
+      expect(notification?.actionIds).toBeUndefined();
+      expect(notification?.actionTarget).toBeUndefined();
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+  });
+
+  it.effect("sends a plain alert when the lettered push would exceed 4 KB", () => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    // Each control character is one character but six bytes once JSON escapes it.
+    const escaped = (index: number) => `${index}${"\u0001".repeat(199)}`;
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: notificationOnlyTarget,
+        aggregate: waitingAggregate,
+        state: {
+          ...choiceState,
+          headline: "\u0001".repeat(200),
+          actions: [0, 1, 2, 3].map((index) => ({
+            id: `${"\u0002".repeat(63)}${index}`,
+            label: escaped(index),
+          })),
+          actionTarget: { ...choiceState.actionTarget!, outboxId: "\u0003".repeat(128) },
+        },
+        sourceEnvironmentId: choiceState.environmentId,
+        nowMs: 5_000,
+      });
+
+      expect(queuedJobs).toHaveLength(1);
+      const notification = queuedJobs[0]?.payload.notification;
+      expect(notification?.actionIds).toBeUndefined();
+      expect(notification?.body).toBe("Input: Project");
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+  });
+
+  it.effect("sends a plain alert when shortened options would read the same", () => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    const prefix = "Deploy the release candidate after the migration finishes to ";
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: notificationOnlyTarget,
+        aggregate: waitingAggregate,
+        state: {
+          ...choiceState,
+          actions: [
+            { id: "prod", label: `${prefix}production` },
+            { id: "staging", label: `${prefix}staging` },
+          ],
+        },
+        sourceEnvironmentId: choiceState.environmentId,
+        nowMs: 5_000,
+      });
+
+      expect(queuedJobs[0]?.payload.notification?.actionIds).toBeUndefined();
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+  });
+
+  it.effect("keeps the single card alert on a Live Activity device for a choice question", () => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: {
+          ...target,
+          push_token: "apns-device-token",
+          last_aggregate_json: JSON.stringify(aggregate),
+        },
+        aggregate: waitingAggregate,
+        state: choiceState,
+        sourceEnvironmentId: choiceState.environmentId,
+        nowMs: 5_000,
+      });
+
+      expect(queuedJobs.map((job) => job.payload.kind)).toEqual(["live_activity_update"]);
+      expect(queuedJobs[0]?.payload.alert).toEqual({ title: "Thread", body: "Input: Project" });
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+  });
+
+  it.effect("keeps the card alert for rows without actions, as older servers publish", () => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    const { actions: _actions, actionTarget: _actionTarget, ...plainState } = choiceState;
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: {
+          ...target,
+          push_token: "apns-device-token",
+          last_aggregate_json: JSON.stringify(aggregate),
+        },
+        aggregate: waitingAggregate,
+        state: plainState,
+        nowMs: 5_000,
+      });
+
+      expect(queuedJobs.map((job) => job.payload.kind)).toEqual(["live_activity_update"]);
+      expect(queuedJobs[0]?.payload.alert).toEqual({ title: "Thread", body: "Input: Project" });
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
   });
 });
