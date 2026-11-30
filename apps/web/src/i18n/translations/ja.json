@@ -7424,7 +7424,9 @@
   "a4ad0cd363c1cad2": "This thread is no longer available.",
   "7637801b594526d3": "Loading thread...",
   "0c290020463bc7e4": "Failed to load history",
+  "ddfb3107c33d88d1": "{path} の未保存の変更を破棄しますか？",
   "8d658dfb49d2482e": "Enter a file path (e.g. topics/architecture.md)",
+  "dfab2568e727003d": "{path} は既に存在します。開いて編集してください。",
   "d8e1fc65fe73d448": "Saved {path} (r{revision})",
   "ec6ded27f07de607": "Failed to save memory file",
   "2e38acbcda0f82a7": "Reverted {path} to r{revision}",
@@ -7460,6 +7462,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "編集",
   "150a57dcd79b7ff4": [
     {
       "i": 1,
@@ -7468,6 +7471,7 @@
     },
     " を読み込んでいます..."
   ],
+  "51f4446328a1c12a": "このメモリファイルは現在空です。",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9676,7 +9680,6 @@
   "0c99fa183ed512e8": "{platform} は一部で利用可能",
   "e6886a7f77b73a8e": "{platform} は利用不可",
   "b0b7610d9860d18d": "このマシンでは未設定です。",
-  "f5b66c481aa3e4df": "編集",
   "3b20ef0670ae4b0b": "SSH 経由のマシン",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock プール (アルファ版)",
