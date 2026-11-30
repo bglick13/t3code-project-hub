@@ -129,6 +129,13 @@ const ProjectHubBundleConfig = Schema.Struct({
   inboxCoalesceMs: NonNegativeInt,
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
+  // Written by `export --handoff`: only the destination may import this bundle enabled.
+  handoff: Schema.optional(
+    Schema.Struct({
+      sourceEnvironmentId: Schema.NullOr(Schema.String),
+      movedTo: TrimmedNonEmptyString,
+    }),
+  ),
 });
 
 const ProjectHubBundleMemoryFile = Schema.Struct({
@@ -382,12 +389,19 @@ export interface ProjectHubExportFileOptions extends ProjectHubExportOptions {
    * tombstone commits and published only after it, and imports enabled at the destination.
    */
   readonly handoffTo?: string | undefined;
+  /** This environment's id, recorded so the bundle cannot be imported enabled back here. */
+  readonly sourceEnvironmentId?: string | undefined;
 }
 
 export interface ProjectHubImportOptions {
   readonly overwrite?: boolean | undefined;
-  /** Clears a handoff tombstone on the overwritten Hub; it must name the tombstone's destination. */
+  /**
+   * Must name the handoff destination to import enabled over a tombstoned Hub, or to import a
+   * handoff bundle under another project id or on its source environment.
+   */
   readonly confirmMovedTo?: string | undefined;
+  /** This environment's id; without it a handoff bundle imports disabled. */
+  readonly currentEnvironmentId?: string | undefined;
   readonly allowLossyDowngrade?: boolean | undefined;
   readonly preserveCoordinatorThreadId?: boolean | undefined;
   readonly coordinatorThreadId?: ThreadId | null | undefined;
@@ -426,13 +440,14 @@ export interface ProjectHubImportSummary {
   readonly artifactCommentAnchorCount: number;
   readonly artifactCommentReplyCount: number;
   readonly resetClaimedTasks: number;
-  /** Kept from the overwritten Hub, so the import landed disabled. */
+  /** Kept from the overwritten Hub or the handoff bundle, so the import landed disabled. */
   readonly handoffTombstone: ProjectHubHandoffTombstone | null;
 }
 
 interface HubProjectRow {
   readonly project_id: string;
   readonly enabled: number;
+  readonly handoff_tombstone_json?: string | null;
   readonly goal: string;
   readonly coordinator_thread_id: string | null;
   readonly coordinator_model_json: string | null;
@@ -2452,7 +2467,12 @@ const make = Effect.gen(function* () {
   const exportProjectHubBundle = Effect.fn("ProjectHubTransferService.exportProjectHubBundle")(
     function* (
       projectId: ProjectId,
-      options?: ProjectHubExportOptions & { readonly asHandoff?: boolean },
+      options?: ProjectHubExportOptions & {
+        readonly asHandoff?: {
+          readonly movedTo: string;
+          readonly sourceEnvironmentId: string | null;
+        };
+      },
     ) {
       const targetSchemaVersion = options?.targetSchemaVersion;
       if (
@@ -2846,10 +2866,26 @@ const make = Effect.gen(function* () {
           ? null
           : decodeOptionalActiveCatchUpBriefReceipt(projectRow.active_catch_up_brief_json);
 
+      const asHandoff = options?.asHandoff;
+      // A retry re-exports the already-disabled source, so the pre-handoff flag comes from the
+      // tombstone. Older servers cannot verify the handoff record, so those bundles land disabled.
+      const exportedTombstone = ProjectHubConfigService.decodeHandoffTombstone(
+        projectRow.handoff_tombstone_json,
+      );
+      const exportedEnabled =
+        asHandoff === undefined
+          ? projectRow.enabled === 1
+          : targetSchemaVersion !== undefined
+            ? false
+            : exportedTombstone === null
+              ? projectRow.enabled === 1
+              : exportedTombstone.wasEnabled === true;
+      const handoffRecord =
+        asHandoff === undefined || targetSchemaVersion !== undefined ? undefined : asHandoff;
+
       const payload: ProjectHubBundlePayload = {
         config: {
-          // A handoff retry re-exports the already-disabled source; the destination still runs it.
-          enabled: options?.asHandoff === true || projectRow.enabled === 1,
+          enabled: exportedEnabled,
           goal: projectRow.goal,
           sourceCoordinatorThreadId: projectRow.coordinator_thread_id as ThreadId | null,
           coordinatorModelSelection:
@@ -2878,6 +2914,7 @@ const make = Effect.gen(function* () {
           inboxCoalesceMs: Number(projectRow.inbox_coalesce_ms),
           createdAt: projectRow.created_at,
           updatedAt: projectRow.updated_at,
+          ...(handoffRecord === undefined ? {} : { handoff: handoffRecord }),
         },
         memoryFiles,
         memoryRevisions: memoryRevisionRows.map((row) => ({
@@ -3195,6 +3232,34 @@ const make = Effect.gen(function* () {
         let backedUp = false;
         let wroteTransferState = false;
         let preservedTombstone: ProjectHubHandoffTombstone | null = null;
+        let keptCoordinatorThreadId: ThreadId | null = null;
+
+        // Only the destination, under the source's project id, may run a handoff bundle. Another
+        // project id or the source environment would be a second live copy.
+        const bundleHandoff = payload.config.handoff;
+        const currentEnvironmentId = options?.currentEnvironmentId?.trim();
+        if (
+          bundleHandoff !== undefined &&
+          (targetProjectId !== bundle.sourceProjectId ||
+            bundleHandoff.sourceEnvironmentId === null ||
+            currentEnvironmentId === undefined ||
+            currentEnvironmentId.length === 0 ||
+            currentEnvironmentId === bundleHandoff.sourceEnvironmentId)
+        ) {
+          const bundleTombstone: ProjectHubHandoffTombstone = {
+            movedTo: bundleHandoff.movedTo,
+            movedAt: bundle.exportedAt,
+          };
+          if (options?.confirmMovedTo === undefined) {
+            preservedTombstone = bundleTombstone;
+          } else {
+            yield* ProjectHubConfigService.assertHandoffReenableConfirmed({
+              projectId: targetProjectId,
+              tombstone: bundleTombstone,
+              confirmMovedTo: options.confirmMovedTo,
+            });
+          }
+        }
 
         // Rollback helper shares the enclosing importProjectHubBundle span.
         const restoreAndCleanup = Effect.fnUntraced(function* (phase: "error" | "interrupt") {
@@ -3437,10 +3502,14 @@ const make = Effect.gen(function* () {
                     });
                   }
                   // Overwriting a handed-off Hub must not quietly bring it back to life here.
+                  const existingHub = (yield* db.sql<{
+                    readonly handoff_tombstone_json?: string | null;
+                    readonly coordinator_thread_id: string | null;
+                  }>`
+                    SELECT * FROM hub_projects WHERE project_id = ${targetProjectId}
+                  `)[0];
                   const existingTombstone = ProjectHubConfigService.decodeHandoffTombstone(
-                    (yield* db.sql<{ readonly handoff_tombstone_json?: string | null }>`
-                      SELECT * FROM hub_projects WHERE project_id = ${targetProjectId}
-                    `)[0]?.handoff_tombstone_json,
+                    existingHub?.handoff_tombstone_json,
                   );
                   if (options?.confirmMovedTo !== undefined) {
                     yield* ProjectHubConfigService.assertHandoffReenableConfirmed({
@@ -3448,8 +3517,13 @@ const make = Effect.gen(function* () {
                       tombstone: existingTombstone,
                       confirmMovedTo: options.confirmMovedTo,
                     });
-                  } else {
+                  } else if (existingTombstone !== null) {
                     preservedTombstone = existingTombstone;
+                  }
+                  // The scheduled-task gate finds a disabled Hub by its Coordinator thread, so a
+                  // disabled landing keeps the old binding instead of freeing that thread to run.
+                  if (preservedTombstone !== null && existingHub?.coordinator_thread_id != null) {
+                    keptCoordinatorThreadId = ThreadId.make(existingHub.coordinator_thread_id);
                   }
                   yield* db.sql`
                     DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
@@ -3467,7 +3541,10 @@ const make = Effect.gen(function* () {
                   ["project_id", targetProjectId],
                   ["enabled", payload.config.enabled && preservedTombstone === null ? 1 : 0],
                   ["goal", payload.config.goal],
-                  ["coordinator_thread_id", resolvedInitialCoordinatorThreadId],
+                  [
+                    "coordinator_thread_id",
+                    keptCoordinatorThreadId ?? resolvedInitialCoordinatorThreadId,
+                  ],
                   [
                     "coordinator_model_json",
                     payload.config.coordinatorModelSelection === null
@@ -4123,7 +4200,8 @@ const make = Effect.gen(function* () {
           yield* fs.remove(transferStatePath, { force: true }).pipe(Effect.ignore);
         }
 
-        let finalCoordinatorThreadId = resolvedInitialCoordinatorThreadId;
+        let finalCoordinatorThreadId =
+          keptCoordinatorThreadId ?? resolvedInitialCoordinatorThreadId;
         let createdCoordinatorThreadId: ThreadId | null = null;
         let unpersistedCoordinatorThreadId: ThreadId | null = null;
         let coordinatorLaunchStatus: ProjectHubCoordinatorLaunchStatus = "skipped";
@@ -4262,7 +4340,14 @@ const make = Effect.gen(function* () {
           ...(options?.targetSchemaVersion === undefined
             ? {}
             : { targetSchemaVersion: options.targetSchemaVersion }),
-          asHandoff: handoffTo !== undefined,
+          ...(handoffTo === undefined
+            ? {}
+            : {
+                asHandoff: {
+                  movedTo: handoffTo,
+                  sourceEnvironmentId: options?.sourceEnvironmentId?.trim() || null,
+                },
+              }),
         });
         const encoded = yield* encodeBundlePrettyJson(bundle).pipe(
           Effect.mapError(

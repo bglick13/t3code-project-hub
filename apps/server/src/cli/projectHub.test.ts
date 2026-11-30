@@ -185,4 +185,40 @@ describe("project-hub export --handoff", () => {
       expect(ran).toBe(true);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
+
+  it.effect("refuses while a pre-lock server's runtime record names a live process", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-handoff-legacy-" });
+      const record = (extra: Record<string, unknown>) =>
+        fs.writeFileString(
+          join(stateDir, "server-runtime.json"),
+          JSON.stringify({
+            version: 1,
+            // The test runner's parent stands in for a live legacy server.
+            pid: process.ppid,
+            port: 3773,
+            origin: "http://127.0.0.1:3773",
+            startedAt: "2026-01-01T00:00:00.000Z",
+            ...extra,
+          }),
+        );
+      let ran = false;
+      const handoff = Effect.sync(() => {
+        ran = true;
+      });
+
+      yield* record({});
+      const refused = yield* Effect.exit(withHubServerStopped(stateDir, handoff));
+      expect(failureMessage(refused)).toContain(`Stop it, then retry --handoff`);
+      expect(failureMessage(refused)).toContain(`pid ${process.ppid}`);
+      expect(ran).toBe(false);
+
+      // A lock-aware server would still hold the lock, so its leftover record is stale.
+      yield* record({ ownerId: "owner-1" });
+      yield* withHubServerStopped(stateDir, handoff);
+      expect(ran).toBe(true);
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
 });

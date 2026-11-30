@@ -544,6 +544,8 @@ export function resolveReviewRoundPolicy(
 export const ProjectHubHandoffTombstone = Schema.Struct({
   movedTo: TrimmedNonEmptyString,
   movedAt: IsoDateTime,
+  // Whether the Hub was enabled before the handoff, so a retried export carries it. Absent means no.
+  wasEnabled: Schema.optional(Schema.Boolean),
 });
 export type ProjectHubHandoffTombstone = typeof ProjectHubHandoffTombstone.Type;
 
