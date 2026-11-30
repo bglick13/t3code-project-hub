@@ -10,7 +10,8 @@ import * as Option from "effect/Option";
 import * as Path from "effect/Path";
 import { Command } from "effect/cli";
 
-import { projectHubCommand, resolveHubPaths } from "./projectHub.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
+import { projectHubCommand, resolveHubPaths, withHubServerStopped } from "./projectHub.ts";
 
 const fakeHome = "/fake-home";
 const devUrl = new URL("http://localhost:5733");
@@ -149,6 +150,39 @@ describe("project-hub state dir", () => {
       );
 
       expect(failureMessage(exit)).toContain("Unset T3CODE_HOME");
+    }).pipe(Effect.provide(NodeServices.layer)),
+  );
+});
+
+describe("project-hub export --handoff", () => {
+  it.effect("refuses while a server owns the state dir, and holds the lock while it runs", () =>
+    Effect.gen(function* () {
+      const fs = yield* FileSystem.FileSystem;
+      const { join } = yield* Path.Path;
+      const stateDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-handoff-" });
+      const runtimeState = join(stateDir, "server-runtime.json");
+      let ran = false;
+      const handoff = Effect.sync(() => {
+        ran = true;
+      });
+
+      const refused = yield* Effect.scoped(
+        holdServerOwnershipLock(runtimeState).pipe(
+          Effect.andThen(Effect.exit(withHubServerStopped(stateDir, handoff))),
+        ),
+      );
+      expect(failureMessage(refused)).toContain("Stop it, then retry --handoff");
+      expect(ran).toBe(false);
+
+      // While the handoff runs, a server starting against the same state dir is refused.
+      const serverStart = yield* withHubServerStopped(
+        stateDir,
+        Effect.scoped(holdServerOwnershipLock(runtimeState)).pipe(Effect.exit),
+      );
+      expect(failureMessage(serverStart)).toContain("already owns");
+
+      yield* withHubServerStopped(stateDir, handoff);
+      expect(ran).toBe(true);
     }).pipe(Effect.provide(NodeServices.layer)),
   );
 });

@@ -1613,6 +1613,21 @@ const dispatchStageActivity = Effect.fn("ProjectHubDevOpsLoops.activity.dispatch
           if (Option.isSome(decoded)) return decoded.value;
         }
 
+        // A durable workflow can resume after its Hub was disabled or handed off.
+        const hub = yield* db.sql<{ readonly enabled: number }>`
+            SELECT enabled FROM hub_projects WHERE project_id = ${input.projectId}
+          `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({
+                operation: "devopsLoops.dispatchStage.readHubEnabled",
+                cause,
+              }),
+          ),
+        );
+        if (hub[0]?.enabled !== 1) {
+          return yield* new ProjectHubNotEnabledError({ projectId: input.projectId });
+        }
         const dispatched = yield* dispatcher.dispatchStage(input);
         const createdAt = yield* nowIso;
         yield* db.sql`
@@ -2745,6 +2760,9 @@ const make = Effect.gen(function* () {
             AND i.idempotency_key = e.loop_key
           WHERE e.status = 'active'
             AND (${projectId ?? null} IS NULL OR e.project_id = ${projectId ?? null})
+            AND EXISTS (
+              SELECT 1 FROM hub_projects p WHERE p.project_id = e.project_id AND p.enabled = 1
+            )
         `,
       ).pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<ActiveExecutionRow>));
       for (const row of rows) {
@@ -2791,6 +2809,9 @@ const make = Effect.gen(function* () {
           AND e.status = 'active'
           AND json_extract(i.metadata_json, '$.mode') = 'worker_thread'
           AND (${projectId ?? null} IS NULL OR i.project_id = ${projectId ?? null})
+          AND EXISTS (
+            SELECT 1 FROM hub_projects p WHERE p.project_id = i.project_id AND p.enabled = 1
+          )
       `,
     ).pipe(Effect.orElseSucceed(() => []));
     yield* Effect.forEach(

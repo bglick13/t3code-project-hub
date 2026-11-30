@@ -34,6 +34,7 @@ import { OrchestratorDispatchError } from "../orchestration-v2/Orchestrator.ts";
 import * as SecretRequests from "../secrets/SecretRequests.ts";
 import * as ManagedProjectFolders from "../project/ManagedProjectFolders.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
+import * as ProjectHubEventFeeders from "../projectHub/ProjectHubEventFeeders.ts";
 import * as ScheduledTaskService from "./ScheduledTaskService.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
 
@@ -1317,4 +1318,76 @@ it.effect(
         assert.deepEqual(yield* Ref.get(strategies), [{ type: "root" }]);
       }).pipe(Effect.provide(layer));
     }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
+);
+
+it.effect("a task bound to a disabled Hub's Coordinator thread does not dispatch", () =>
+  Effect.gen(function* () {
+    yield* TestClock.setTime(Date.parse("2026-11-01T07:00:00.000Z"));
+    const projectId = ProjectId.make("project:test");
+    const coordinator = ThreadId.make("thread:coordinator");
+    const hubDisabled = yield* Ref.make(true);
+    const sends = yield* Ref.make(0);
+    const layer = ScheduledTaskService.layer.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          ManagedPolicy.layerTest(),
+          Layer.mock(ThreadLaunchService.ThreadLaunchService)({}),
+          Layer.mock(ThreadManagementService.ThreadManagementService)({
+            sendToThread: () => Ref.update(sends, (n) => n + 1).pipe(Effect.as({} as never)),
+            getThreadShell: () => Effect.succeed(threadShell(projectId)),
+            getProjectThreadRecords: () => Effect.succeed({ runs: [] } as never),
+            waitForThread: () => Effect.never,
+          }),
+          Layer.mock(SecretRequests.SecretRequests)({}),
+          Layer.mock(ManagedProjectFolders.ManagedProjectFolders)({
+            namedProjectsRoot: "/projects",
+            isScratchProject: () => Effect.succeed(false),
+          }),
+          Layer.mock(ProjectHubEventFeeders.ProjectHubEventFeeders)({
+            isEnabledFast: () => false,
+            isDisabledHubCoordinator: (threadId) =>
+              Ref.get(hubDisabled).pipe(
+                Effect.map((disabled) => disabled && threadId === coordinator),
+              ),
+          }),
+          NodeCrypto.layer,
+          Scheduler.layer,
+        ),
+      ),
+    );
+    yield* Effect.gen(function* () {
+      const service = yield* ScheduledTaskService.ScheduledTaskService;
+      const { task } = yield* service.upsert({
+        id: ScheduledTaskId.make("task:coordinator"),
+        title: "Morning check-in",
+        prompt: "Check the board",
+        enabled: true,
+        schedule: { type: "once", runAt: "2026-11-01T07:01:00.000Z" },
+        projectId,
+        threadId: coordinator,
+        workspaceStrategy: { type: "root" },
+        modelSelection: { instanceId: ProviderInstanceId.make("codex"), model: "gpt-5.4" },
+        runtimeMode: "full-access",
+        interactionMode: "default",
+      });
+
+      const refused = yield* service.runNow({ id: task.id }).pipe(Effect.flip);
+      assert.include(refused.message, "Coordinator of a Project Hub");
+
+      const skipped = service.subscribeList().pipe(
+        Stream.map(({ tasks }) => tasks.find((candidate) => candidate.id === task.id)),
+        Stream.filter((current) => current?.lastRunStatus === "failed"),
+        Stream.runHead,
+      );
+      const recorded = yield* Effect.forkChild(skipped);
+      yield* TestClock.adjust("2 minutes");
+      const after = Option.getOrThrow(yield* Fiber.join(recorded));
+      assert.include(after?.lastRunError ?? "", "Coordinator of a Project Hub");
+      assert.strictEqual(yield* Ref.get(sends), 0);
+
+      yield* Ref.set(hubDisabled, false);
+      yield* service.runNow({ id: task.id });
+      assert.strictEqual(yield* Ref.get(sends), 1);
+    }).pipe(Effect.provide(layer));
+  }).pipe(Effect.provide(SqlitePersistence.layerMemory)),
 );

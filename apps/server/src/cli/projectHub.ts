@@ -15,6 +15,7 @@ import * as CliError from "effect/cli/CliError";
 
 import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
+import { holdServerOwnershipLock } from "../serverOwnership.ts";
 import { authLocationFlags, type CliAuthLocationFlags } from "./config.ts";
 
 const encodePrettyJson = Schema.encodeSync(fromJsonStringPretty(Schema.Unknown));
@@ -52,7 +53,14 @@ const targetSchemaVersionFlag = Flag.Int("target-schema-version").pipe(
 
 const handoffFlag = Flag.String("handoff").pipe(
   Flag.withDescription(
-    "After exporting, disable this Hub with a tombstone saying it moved to <environment> (id or label), so only the destination runs it. Re-enabling it here then requires confirming that destination.",
+    "Hand this Hub off to <environment> (id or label): stop this server first. The Hub here is disabled with a tombstone naming that destination, and the bundle imports enabled there. Re-run with the same destination to finish an interrupted handoff. Re-enabling it here then requires confirming that destination.",
+  ),
+  Flag.optional,
+);
+
+const confirmMovedToFlag = Flag.String("confirm-moved-to").pipe(
+  Flag.withDescription(
+    "When --overwrite replaces a Hub that was handed off, clear its tombstone by naming the environment it moved to. Without it the import keeps the tombstone and lands disabled.",
   ),
   Flag.optional,
 );
@@ -144,6 +152,28 @@ export const resolveHubPaths = Effect.fn("cli.projectHub.resolveHubPaths")(funct
     hasExplicitBaseDirFlag: Option.isSome(baseDirFlag),
   };
 });
+
+/**
+ * A running server caches Hub state, so a tombstone written behind it would not stop it. Holding
+ * its ownership lock also refuses a server started mid-handoff.
+ */
+export const withHubServerStopped = Effect.fn("cli.projectHub.withHubServerStopped")(function* <
+  A,
+  E,
+  R,
+>(stateDir: string, effect: Effect.Effect<A, E, R>) {
+  const path = yield* Path.Path;
+  yield* holdServerOwnershipLock(path.join(stateDir, "server-runtime.json")).pipe(
+    Effect.catchTags({
+      ServerAlreadyRunningError: () =>
+        failCliUserError(
+          `A T3 Code server is running against ${stateDir}. Stop it, then retry --handoff; a running server would keep coordinating this Hub.`,
+        ),
+      ServerOwnershipError: (error) => failCliUserError(error.message),
+    }),
+  );
+  return yield* effect;
+}, Effect.scoped);
 
 const makeTransferLayer = Effect.fn("cli.projectHub.makeTransferLayer")(function* (
   projectHubRootDir: string,
@@ -296,26 +326,26 @@ const exportCommand = Command.make("export", {
             );
           }
           const expandedOutFile = yield* expandHomePath(flags.outFile);
-          const { ProjectHubConfigService, ProjectHubTransferService, layer } =
-            yield* makeTransferLayer(hubRootDir, { readonly: Option.isNone(handoffTo) });
-          const result = yield* Effect.gen(function* () {
+          const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
+            readonly: Option.isNone(handoffTo),
+          });
+          const exportBundle = Effect.gen(function* () {
             const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
-            const exported = yield* transfer.exportProjectHubBundleToFile(
+            return yield* transfer.exportProjectHubBundleToFile(
               ProjectId.make(flags.projectId),
               expandedOutFile,
-              targetSchemaVersion === undefined ? undefined : { targetSchemaVersion },
+              {
+                ...(targetSchemaVersion === undefined ? {} : { targetSchemaVersion }),
+                ...(Option.isSome(handoffTo) ? { handoffTo: handoffTo.value } : {}),
+              },
             );
-            const handoffTombstone = Option.isSome(handoffTo)
-              ? (yield* (yield* ProjectHubConfigService.ProjectHubConfigService).markHandedOff({
-                  projectId: ProjectId.make(flags.projectId),
-                  movedTo: handoffTo.value,
-                })).handoffTombstone
-              : null;
-            return { ...exported, handoffTombstone: handoffTombstone ?? null };
           }).pipe(
             Effect.provide(layer),
             Effect.catch((error) => failCliUserError(error.message)),
           );
+          const result = Option.isNone(handoffTo)
+            ? yield* exportBundle
+            : yield* withHubServerStopped(stateDir, exportBundle);
 
           const { payload } = result.bundle;
           const outboxCount = payload.outboxMessages?.length ?? 0;
@@ -358,7 +388,7 @@ const exportCommand = Command.make("export", {
               ...(result.handoffTombstone === null
                 ? []
                 : [
-                    `  Handoff: this Hub is now disabled here and marked as moved to '${result.handoffTombstone.movedTo}'. Restart this server if it is running so every loop sees the tombstone.`,
+                    `  Handoff: this Hub is now disabled here and marked as moved to '${result.handoffTombstone.movedTo}' (${result.handoffTombstone.movedAt}).`,
                   ]),
             ].join("\n"),
           );
@@ -375,6 +405,7 @@ const importCommand = Command.make("import", {
   overwrite: overwriteFlag,
   allowLossyDowngrade: allowLossyDowngradeFlag,
   preserveCoordinatorThread: preserveCoordinatorThreadFlag,
+  confirmMovedTo: confirmMovedToFlag,
   allowDefaultBaseDir: allowDefaultBaseDirFlag,
   projectId: Argument.String("projectId").pipe(
     Argument.withDescription("Destination project ID on this environment."),
@@ -422,6 +453,9 @@ const importCommand = Command.make("import", {
                 overwrite: flags.overwrite,
                 allowLossyDowngrade: flags.allowLossyDowngrade,
                 preserveCoordinatorThreadId: flags.preserveCoordinatorThread,
+                ...(Option.isSome(flags.confirmMovedTo)
+                  ? { confirmMovedTo: flags.confirmMovedTo.value }
+                  : {}),
               },
             );
           }).pipe(
@@ -440,6 +474,11 @@ const importCommand = Command.make("import", {
             `  Coordinator thread: ${summary.coordinatorThreadId ?? "reset (create a fresh Coordinator thread on this host)"}`,
             `  Contents: ${summary.memoryFileCount} memory files (${summary.memoryRevisionCount} revisions), ${summary.artifactCount} artifacts (${summary.artifactVersionCount} versions), ${summary.channelCount} channels, ${summary.taskCount} tasks (${summary.resetClaimedTasks} claimed leases reset to ready), ${summary.postCount} posts, ${summary.timerCount} timers, ${summary.outboxMessageCount} outbox messages, ${summary.inboxEventCount} inbox events (${summary.resetProcessingInboxEvents} processing reset to pending)`,
           ];
+          if (summary.handoffTombstone !== null) {
+            lines.push(
+              `  Handoff: the replaced Hub had moved to '${summary.handoffTombstone.movedTo}', so the import kept that tombstone and is disabled. Re-run with --confirm-moved-to ${summary.handoffTombstone.movedTo} to import it enabled.`,
+            );
+          }
           if (summary.coordinatorLaunchError !== null) {
             lines.push(
               `  Coordinator launch warning (${summary.coordinatorLaunchStatus}): ${summary.coordinatorLaunchError}`,

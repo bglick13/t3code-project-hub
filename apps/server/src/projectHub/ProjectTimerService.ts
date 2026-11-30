@@ -436,6 +436,8 @@ const make = Effect.gen(function* () {
   )(function* (overrideNowIso) {
     const currentIso = overrideNowIso ?? (yield* nowIso);
     const nowMs = parseIsoEpochMs(currentIso) ?? (yield* nowEpochMs);
+    // Re-enabling a Hub fires each overdue timer once: recurring timers advance from now rather
+    // than replaying missed slots, and the inbox batches the events into one Coordinator wake.
     const dueRows = yield* db.sql<TimerRow>`
       SELECT * FROM hub_timers
       WHERE enabled = 1 AND next_fire_at IS NOT NULL AND next_fire_at <= ${currentIso}
