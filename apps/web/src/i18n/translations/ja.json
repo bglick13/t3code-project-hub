@@ -7459,6 +7459,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "編集",
   "150a57dcd79b7ff4": [
     {
       "i": 1,
@@ -7467,6 +7468,7 @@
     },
     " を読み込んでいます..."
   ],
+  "51f4446328a1c12a": "このメモリファイルは現在空です。",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9675,7 +9677,6 @@
   "0c99fa183ed512e8": "{platform} は一部で利用可能",
   "e6886a7f77b73a8e": "{platform} は利用不可",
   "b0b7610d9860d18d": "このマシンでは未設定です。",
-  "f5b66c481aa3e4df": "編集",
   "3b20ef0670ae4b0b": "SSH 経由のマシン",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock プール (アルファ版)",

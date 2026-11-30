@@ -8,6 +8,7 @@ import type {
   ProjectMemorySearchHit,
   ThreadId,
 } from "@t3tools/contracts";
+import { resolveMemoryLinkPath } from "@t3tools/shared/memoryLinks";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useContext, useEffect, useRef, useState } from "react";
 import { Pressable, ScrollView, View } from "react-native";
@@ -221,6 +222,12 @@ export function ProjectHubMemoryTab(props: {
                   environmentId={environmentId}
                   markdown={loadedFile.content}
                   onOpenThreadLink={props.onOpenThread}
+                  onOpenLocalLink={(href) => {
+                    const target = resolveMemoryLinkPath(selectedPath, href);
+                    if (target === null) return false;
+                    handleSelectFile(target);
+                    return true;
+                  }}
                 />
               ) : (
                 <Text textRole="footnote" className="text-foreground-muted">

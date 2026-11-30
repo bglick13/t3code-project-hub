@@ -7497,6 +7497,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "Edit",
   "150a57dcd79b7ff4": [
     "Loading ",
     {
@@ -7506,6 +7507,7 @@
     },
     "..."
   ],
+  "51f4446328a1c12a": "This memory file is currently empty.",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9740,7 +9742,6 @@
   "0c99fa183ed512e8": "{platform} available on some",
   "e6886a7f77b73a8e": "{platform} not available",
   "b0b7610d9860d18d": "Not set up on this machine.",
-  "f5b66c481aa3e4df": "Edit",
   "3b20ef0670ae4b0b": "Machine over SSH",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock pool (alpha)",

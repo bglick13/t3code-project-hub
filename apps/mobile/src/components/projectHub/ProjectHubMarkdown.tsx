@@ -31,12 +31,15 @@ export function ProjectHubMarkdown(props: {
   readonly markdown: string;
   readonly compact?: boolean;
   readonly onOpenThreadLink?: (threadId: ThreadId) => void;
+  /** Handles a link inside the hub (such as another memory file) and returns true, or false to open it normally. */
+  readonly onOpenLocalLink?: (href: string) => boolean;
 }) {
   const textStyle = useProjectHubMarkdownStyle(props.compact === true);
   const labeledMarkdown = useLiveThreadLinkLabels(props.markdown, props.environmentId);
   const openThreadLink = useOpenThreadLink(props.environmentId);
 
   const handleLinkPress = (href: string) => {
+    if (props.onOpenLocalLink?.(href)) return;
     const parsedThread = parseThreadLinkHref(href);
     if (parsedThread) {
       if (

@@ -8,10 +8,12 @@ import type {
   ProjectMemoryRevision,
   ProjectMemorySearchHit,
 } from "@t3tools/contracts";
+import { resolveMemoryLinkPath } from "@t3tools/shared/memoryLinks";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
   FileTextIcon,
   HistoryIcon,
+  PencilIcon,
   PinIcon,
   PlusIcon,
   RotateCcwIcon,
@@ -19,19 +21,19 @@ import {
   SearchIcon,
   XIcon,
 } from "lucide-react";
-import { useContext, useEffect, useState } from "react";
+import { useContext, useEffect, useState, type MouseEvent } from "react";
 
 import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import ChatMarkdown from "../ChatMarkdown";
 import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Spinner } from "../ui/spinner";
-import { Textarea } from "../ui/textarea";
 import { toastManager } from "../ui/toast";
 import {
   formatByteSize,
@@ -68,6 +70,7 @@ export function ProjectHubMemoryTab({
     () => sortedFiles[0]?.relPath ?? null,
   );
   const [isNewFileMode, setIsNewFileMode] = useState(false);
+  const [isEditing, setIsEditing] = useState(false);
   const [newFilePath, setNewFilePath] = useState("");
   const [showNewFileInput, setShowNewFileInput] = useState(false);
 
@@ -175,6 +178,7 @@ export function ProjectHubMemoryTab({
 
   const handleSelectFile = (relPath: string) => {
     setIsNewFileMode(false);
+    setIsEditing(false);
     setShowHistory(false);
     setRevisions([]);
     if (relPath === selectedPath && loadedFile?.relPath === relPath) {
@@ -208,7 +212,12 @@ export function ProjectHubMemoryTab({
     setNewFilePath("");
   };
 
-  const handleSave = async () => {
+  const writeFile = async (input: {
+    readonly content: string;
+    readonly summary: string;
+    readonly pinned: boolean;
+    readonly reason: string;
+  }) => {
     if (!selectedPath) return;
     setSaving(true);
     const result = await writeMemory({
@@ -216,16 +225,17 @@ export function ProjectHubMemoryTab({
       input: {
         projectId,
         relPath: selectedPath,
-        content: contentDraft,
-        summary: summaryDraft,
-        pinned: pinnedDraft,
+        content: input.content,
+        summary: input.summary,
+        pinned: input.pinned,
         ...(loadedFile !== null && !isNewFileMode ? { expectedRevision: loadedFile.revision } : {}),
-        ...(reasonDraft.trim() ? { reason: reasonDraft.trim() } : {}),
+        ...(input.reason.trim() ? { reason: input.reason.trim() } : {}),
       },
     });
     setSaving(false);
     if (result._tag === "Success") {
       setIsNewFileMode(false);
+      setIsEditing(false);
       setLoadedFile(result.value);
       setContentDraft(result.value.content);
       setSummaryDraft(result.value.summary);
@@ -248,6 +258,55 @@ export function ProjectHubMemoryTab({
         description: formatEnvironmentQueryError(result.cause, resolveMessage),
       });
     }
+  };
+
+  const handleSave = () =>
+    writeFile({
+      content: contentDraft,
+      summary: summaryDraft,
+      pinned: pinnedDraft,
+      reason: reasonDraft,
+    });
+
+  const handleTogglePinned = () => {
+    if (isEditing || isNewFileMode) {
+      setPinnedDraft((prev) => !prev);
+      return;
+    }
+    if (loadedFile === null) return;
+    void writeFile({
+      content: loadedFile.content,
+      summary: loadedFile.summary,
+      pinned: !loadedFile.pinned,
+      reason: "",
+    });
+  };
+
+  const handleCancelEdit = () => {
+    if (isNewFileMode) {
+      setIsNewFileMode(false);
+      setIsEditing(false);
+      setLoadingFile(sortedFiles.length > 0);
+      setSelectedPath(sortedFiles[0]?.relPath ?? null);
+      return;
+    }
+    setIsEditing(false);
+    if (loadedFile !== null) {
+      setContentDraft(loadedFile.content);
+      setSummaryDraft(loadedFile.summary);
+      setPinnedDraft(loadedFile.pinned);
+    }
+    setReasonDraft("");
+  };
+
+  const handleRenderedClick = (event: MouseEvent<HTMLDivElement>) => {
+    if (selectedPath === null || !(event.target instanceof Element)) return;
+    const href = event.target.closest("a[href]")?.getAttribute("href");
+    const target = href ? resolveMemoryLinkPath(selectedPath, href) : null;
+    if (target === null) return;
+    event.preventDefault();
+    event.stopPropagation();
+    handleSelectFile(target);
   };
 
   const handleToggleHistory = () => {
@@ -317,6 +376,7 @@ export function ProjectHubMemoryTab({
     }
   };
 
+  const editing = isEditing || isNewFileMode;
   const isDirty =
     isNewFileMode ||
     (loadedFile !== null &&
@@ -533,7 +593,8 @@ export function ProjectHubMemoryTab({
                 <Button
                   size="xs"
                   variant={pinnedDraft ? "secondary" : "ghost"}
-                  onClick={() => setPinnedDraft((prev) => !prev)}
+                  disabled={saving || (!editing && loadedFile === null)}
+                  onClick={handleTogglePinned}
                 >
                   <PinIcon />
                   {pinnedDraft ? <T>Pinned</T> : <T>Pin</T>}
@@ -548,29 +609,50 @@ export function ProjectHubMemoryTab({
                     <T>History</T>
                   </Button>
                 ) : null}
-                <Button size="xs" disabled={saving || !isDirty} onClick={() => void handleSave()}>
-                  <SaveIcon />
-                  {saving ? <T>Saving...</T> : <T>Save</T>}
-                </Button>
+                {editing ? (
+                  <>
+                    <Button size="xs" variant="ghost" disabled={saving} onClick={handleCancelEdit}>
+                      <T>Cancel</T>
+                    </Button>
+                    <Button
+                      size="xs"
+                      disabled={saving || !isDirty}
+                      onClick={() => void handleSave()}
+                    >
+                      <SaveIcon />
+                      {saving ? <T>Saving...</T> : <T>Save</T>}
+                    </Button>
+                  </>
+                ) : (
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={loadedFile === null}
+                    onClick={() => setIsEditing(true)}
+                  >
+                    <PencilIcon />
+                    <T>Edit</T>
+                  </Button>
+                )}
               </div>
             </div>
 
             <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex min-h-0 flex-1 flex-col gap-3 overflow-y-auto p-4">
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
                 {loadingFile ? (
-                  <div className="flex items-center gap-2 py-8 text-xs text-muted-foreground">
+                  <div className="flex items-center gap-2 p-4 py-8 text-xs text-muted-foreground">
                     <Spinner size="sm" />
                     <T>
                       Loading <Var>{selectedPath}</Var>...
                     </T>
                   </div>
                 ) : loadError ? (
-                  <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                  <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
                     {loadError}
                   </div>
-                ) : (
+                ) : editing ? (
                   <>
-                    <div className="grid grid-cols-1 gap-2 sm:grid-cols-2">
+                    <div className="grid grid-cols-1 gap-2 border-b border-border p-3 sm:grid-cols-2">
                       <Input
                         size="sm"
                         value={summaryDraft}
@@ -586,16 +668,41 @@ export function ProjectHubMemoryTab({
                         aria-label={gt("Revision reason")}
                       />
                     </div>
-                    <Textarea
-                      rows={18}
+                    {/* A full-pane editor surface; the Textarea primitive caps its height. */}
+                    <textarea
                       value={contentDraft}
                       onChange={(event) => setContentDraft(event.target.value)}
                       placeholder={gt(
                         "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
                       )}
                       aria-label={gt("Memory file content")}
-                      className="min-h-80 flex-1"
+                      spellCheck={false}
+                      className="min-h-0 flex-1 resize-none bg-transparent px-4 py-3 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/72"
                     />
+                  </>
+                ) : (
+                  <>
+                    {loadedFile?.summary ? (
+                      <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground">
+                        {loadedFile.summary}
+                      </p>
+                    ) : null}
+                    <ScrollArea className="min-h-0 flex-1">
+                      {loadedFile?.content.trim() ? (
+                        <div onClickCapture={handleRenderedClick}>
+                          <ChatMarkdown
+                            text={loadedFile.content}
+                            cwd={undefined}
+                            environmentId={environmentId}
+                            className="mx-auto max-w-4xl px-6 py-5"
+                          />
+                        </div>
+                      ) : (
+                        <p className="p-6 text-sm text-muted-foreground">
+                          <T>This memory file is currently empty.</T>
+                        </p>
+                      )}
+                    </ScrollArea>
                   </>
                 )}
               </div>

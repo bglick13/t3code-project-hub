@@ -7495,6 +7495,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "编辑",
   "150a57dcd79b7ff4": [
     "正在加载 ",
     {
@@ -7504,6 +7505,7 @@
     },
     "..."
   ],
+  "51f4446328a1c12a": "该记忆文件当前为空。",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9739,7 +9741,6 @@
   "0c99fa183ed512e8": "{platform} 在部分环境可用",
   "e6886a7f77b73a8e": "{platform} 不可用",
   "b0b7610d9860d18d": "此机器尚未配置。",
-  "f5b66c481aa3e4df": "编辑",
   "3b20ef0670ae4b0b": "通过 SSH 连接的机器",
   "121ccffacb6b8c6d": "Expo 模拟器",
   "130b55a1410a8030": "Simlock 池（早期测试）",

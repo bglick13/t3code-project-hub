@@ -7486,6 +7486,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "Editar",
   "150a57dcd79b7ff4": [
     "Carregando ",
     {
@@ -7495,6 +7496,7 @@
     },
     "..."
   ],
+  "51f4446328a1c12a": "Este arquivo de memória está vazio no momento.",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9725,7 +9727,6 @@
   "0c99fa183ed512e8": "{platform} disponível em alguns",
   "e6886a7f77b73a8e": "{platform} indisponível",
   "b0b7610d9860d18d": "Não configurado nesta máquina.",
-  "f5b66c481aa3e4df": "Editar",
   "3b20ef0670ae4b0b": "Máquina via SSH",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Pool do Simlock (alfa)",

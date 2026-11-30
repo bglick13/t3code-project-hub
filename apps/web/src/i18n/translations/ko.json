@@ -7458,6 +7458,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "편집",
   "150a57dcd79b7ff4": [
     {
       "i": 1,
@@ -7466,6 +7467,7 @@
     },
     " 불러오는 중..."
   ],
+  "51f4446328a1c12a": "이 메모리 파일은 현재 비어 있습니다.",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9676,7 +9678,6 @@
   "0c99fa183ed512e8": "일부에서 {platform} 사용 가능",
   "e6886a7f77b73a8e": "{platform} 사용할 수 없음",
   "b0b7610d9860d18d": "이 머신에 설정되지 않았습니다.",
-  "f5b66c481aa3e4df": "편집",
   "3b20ef0670ae4b0b": "SSH로 연결된 머신",
   "121ccffacb6b8c6d": "Expo Simulators",
   "130b55a1410a8030": "Simlock 풀(알파)",

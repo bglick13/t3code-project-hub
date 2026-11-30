@@ -7488,6 +7488,7 @@
   "556dc31bffdaccf9": "new file",
   "a89e8c8c0328bfd5": "unsaved",
   "1634284963571239": "History",
+  "f5b66c481aa3e4df": "Redigera",
   "150a57dcd79b7ff4": [
     "Läser in ",
     {
@@ -7497,6 +7498,7 @@
     },
     "..."
   ],
+  "51f4446328a1c12a": "Den här minnesfilen är för närvarande tom.",
   "2d341b22a243aadf": "Revision History",
   "73e33542c071fa0d": "Loading revisions...",
   "043c07bf8dcfdcd2": "No revisions recorded.",
@@ -9731,7 +9733,6 @@
   "0c99fa183ed512e8": "{platform} tillgänglig på vissa",
   "e6886a7f77b73a8e": "{platform} inte tillgänglig",
   "b0b7610d9860d18d": "Inte konfigurerad på den här datorn.",
-  "f5b66c481aa3e4df": "Redigera",
   "3b20ef0670ae4b0b": "Dator via SSH",
   "121ccffacb6b8c6d": "Expo-simulatorer",
   "130b55a1410a8030": "Simlock-pool (alfa)",
