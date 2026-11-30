@@ -104,6 +104,7 @@ jobs:
           HUB_CLERK_PUBLISHABLE_KEY: ${{ vars.HUB_CLERK_PUBLISHABLE_KEY }}
           HUB_CLERK_JWT_TEMPLATE: ${{ vars.HUB_CLERK_JWT_TEMPLATE }}
           HUB_CLERK_CLI_OAUTH_CLIENT_ID: ${{ vars.HUB_CLERK_CLI_OAUTH_CLIENT_ID }}
+          HUB_HOSTED_APP_URL: ${{ vars.HUB_HOSTED_APP_URL }}
         run: |
           set -euo pipefail
           resolved="$RUNNER_TEMP/relay-config.out"
