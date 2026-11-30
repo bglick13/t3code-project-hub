@@ -1,8 +1,10 @@
 import type {
   EnvironmentId,
+  ProjectHubSummary,
   ProjectId,
   ScopedProjectRef,
   SidebarProjectGroupingMode,
+  ThreadId,
 } from "@t3tools/contracts";
 import {
   buildProjectGroups,
@@ -14,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { msg } from "gt-react";
 
+import { orderItemsByPreferredIds } from "./components/Sidebar.logic";
 import { m, type MessageResolver } from "./i18n/messages";
 import type { Project } from "./types";
 
@@ -359,4 +362,69 @@ export function resolveProjectHubEnvironmentOptions(input: {
     });
   }
   return options;
+}
+
+export interface SidebarHubEntry {
+  readonly key: string;
+  readonly projectRef: ScopedProjectRef;
+  readonly group: SidebarProjectSnapshot;
+  /** Set only when another Hub row shares the name. */
+  readonly environmentLabel: string | null;
+  readonly unreadCount: number;
+  readonly urgentCount: number;
+  readonly coordinatorThreadId: ThreadId | null;
+}
+
+/**
+ * One row per enabled Hub in the user's saved order. Hubs not in it follow by name; unread never
+ * moves a row, so rows stay put as they are read.
+ */
+export function buildSidebarHubEntries(input: {
+  readonly groups: ReadonlyArray<SidebarProjectSnapshot>;
+  readonly order: readonly string[];
+  readonly getSummary: (projectRef: ScopedProjectRef) => ProjectHubSummary | undefined;
+  readonly resolveEnvironmentLabel: (environmentId: EnvironmentId) => string | null;
+}): SidebarHubEntry[] {
+  const rows: Array<Omit<SidebarHubEntry, "environmentLabel"> & { memberLabel: string }> = [];
+  const seen = new Set<string>();
+  for (const group of input.groups) {
+    for (const member of group.memberProjects) {
+      const projectRef = { environmentId: member.environmentId, projectId: member.id };
+      const key = `${member.environmentId}:${member.id}`;
+      const summary = input.getSummary(projectRef);
+      if (summary?.enabled !== true || seen.has(key)) continue;
+      seen.add(key);
+      rows.push({
+        key,
+        projectRef,
+        group,
+        memberLabel:
+          member.environmentLabel ??
+          input.resolveEnvironmentLabel(member.environmentId) ??
+          member.environmentId,
+        unreadCount: summary.unreadOutboxCount,
+        urgentCount: summary.urgentUnreadCount,
+        coordinatorThreadId: summary.coordinatorThreadId,
+      });
+    }
+  }
+  const nameCounts = new Map<string, number>();
+  for (const row of rows) {
+    nameCounts.set(row.group.displayName, (nameCounts.get(row.group.displayName) ?? 0) + 1);
+  }
+  const byName = rows
+    .map(({ memberLabel, ...row }) => ({
+      ...row,
+      environmentLabel: (nameCounts.get(row.group.displayName) ?? 0) > 1 ? memberLabel : null,
+    }))
+    .toSorted(
+      (a, b) =>
+        a.group.displayName.localeCompare(b.group.displayName) ||
+        (a.environmentLabel ?? "").localeCompare(b.environmentLabel ?? ""),
+    );
+  return orderItemsByPreferredIds({
+    items: byName,
+    preferredIds: input.order,
+    getId: (entry) => entry.key,
+  });
 }

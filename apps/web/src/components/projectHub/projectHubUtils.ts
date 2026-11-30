@@ -103,6 +103,17 @@ export const projectHubSummariesAcrossAtom = Atom.family((environmentIdsKey: str
   }).pipe(Atom.withLabel(`web-project-hub:summaries-across:${environmentIdsKey}`));
 });
 
+/** Until every environment has answered, an empty summaries map does not mean "no Hubs". */
+export const projectHubSummariesLoadedAcrossAtom = Atom.family((environmentIdsKey: string) => {
+  const environmentIds = JSON.parse(environmentIdsKey) as EnvironmentId[];
+  const atoms = environmentIds.map((environmentId) =>
+    serverEnvironment.projectHubSummariesLive({ environmentId, input: {} }),
+  );
+  return Atom.make((get) => atoms.every((atom) => AsyncResult.isSuccess(get(atom)))).pipe(
+    Atom.withLabel(`web-project-hub:summaries-loaded-across:${environmentIdsKey}`),
+  );
+});
+
 export function formatHubTimestamp(
   iso: string | null | undefined,
   resolve: MessageResolver = m,
