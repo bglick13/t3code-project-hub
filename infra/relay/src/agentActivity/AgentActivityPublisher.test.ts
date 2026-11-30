@@ -151,6 +151,92 @@ function makeApnsDeliveries(
 }
 
 describe("AgentActivityPublisher", () => {
+  const allowlistPublisher = (
+    upserts: string[],
+    listedUsers: string[],
+    allowedUserIds: ReadonlySet<string>,
+  ) =>
+    Effect.gen(function* () {
+      const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
+      return yield* publisher
+        .publish({
+          environmentId: state.environmentId,
+          environmentPublicKey: "key",
+          threadId: state.threadId,
+          state,
+          allowedUserIds,
+        })
+        .pipe(Effect.result);
+    }).pipe(
+      Effect.provide(
+        layerPublisher.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                AgentActivityRows.AgentActivityRows,
+                makeAgentActivityRows({
+                  upsert: () => Effect.sync(() => void upserts.push("upsert")),
+                }),
+              ),
+              Layer.succeed(
+                EnvironmentLinks.EnvironmentLinks,
+                makeEnvironmentLinks({
+                  listDeliveryUsersForEnvironment: () =>
+                    Effect.succeed([
+                      {
+                        userId: "user_removed",
+                        notificationsEnabled: true,
+                        liveActivitiesEnabled: true,
+                      },
+                      {
+                        userId: "user_allowed",
+                        notificationsEnabled: true,
+                        liveActivitiesEnabled: true,
+                      },
+                    ]),
+                }),
+              ),
+              Layer.succeed(
+                LiveActivities.LiveActivities,
+                makeLiveActivities({
+                  listTargets: ({ userId }) =>
+                    Effect.sync(() => {
+                      listedUsers.push(userId);
+                      return [];
+                    }),
+                }),
+              ),
+              Layer.succeed(ApnsDeliveries.ApnsDeliveries, makeApnsDeliveries()),
+            ),
+          ),
+        ),
+      ),
+    );
+
+  it.effect("refuses an environment whose owners are all unlisted before writing activity", () =>
+    Effect.gen(function* () {
+      const upserts: string[] = [];
+      const listedUsers: string[] = [];
+      const result = yield* allowlistPublisher(upserts, listedUsers, new Set(["user_other"]));
+      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(
+        AgentActivityPublisher.AgentActivityPublishUserNotAllowed,
+      );
+      expect(upserts).toEqual([]);
+      expect(listedUsers).toEqual([]);
+    }),
+  );
+
+  it.effect("delivers only to listed owners of a shared environment", () =>
+    Effect.gen(function* () {
+      const upserts: string[] = [];
+      const listedUsers: string[] = [];
+      const result = yield* allowlistPublisher(upserts, listedUsers, new Set(["user_allowed"]));
+      expect(result._tag).toBe("Success");
+      expect(upserts).toEqual(["upsert"]);
+      expect(listedUsers).toEqual(["user_allowed"]);
+    }),
+  );
+
   it.effect("routes Android publication and registration replay to FCM alongside iOS", () => {
     const android = { ...target("android"), platform: "android" as const, ios_major_version: null };
     const ios = target("ios");

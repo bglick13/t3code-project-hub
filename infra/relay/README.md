@@ -150,12 +150,6 @@ The `production` GitHub environment must define these Actions variables:
 - `CLERK_PUBLISHABLE_KEY`
 - `CLERK_JWT_AUDIENCE`
 - `CLERK_JWT_TEMPLATE`
-- `RELAY_ALLOWED_USER_IDS`, optional, Clerk user ids (`user_…`) separated by commas or
-  whitespace. When set, the relay answers 403 to every other Clerk user, including holders of
-  relay access tokens issued before the change. A value that names no ids admits nobody. Unset
-  admits every user of the Clerk instance. Environments and hooks a removed user already linked
-  keep working until the link is removed. With `CLERK_WEBHOOK_SIGNING_SECRET` set, deleting the
-  user in Clerk removes them.
 - `APNS_ENVIRONMENT`
 - `APNS_TEAM_ID`
 - `APNS_KEY_ID`
@@ -169,6 +163,16 @@ The `production` GitHub environment must define these Actions secrets:
 - `T3CHAT_LINK_SECRET`, optional, shared with T3 Chat's `T3CODE_LINK_SECRET`. Without it the
   T3 Chat account link is off. Local and preview stages can set `T3CHAT_URL` to point
   at another T3 Chat deployment; production uses `https://t3.chat`.
+
+The Project Hub fork deploys with
+[`hub-relay-deploy.yml`](../../.github/workflows/hub-relay-deploy.yml) from the `relay-prod`
+environment, which must also define the `RELAY_ALLOWED_USER_IDS` variable: Clerk user ids
+(`user_…`) separated by commas or whitespace. The preflight fails without it. The relay answers
+403 to every other Clerk user, including relay access tokens issued before a user was removed, and
+stops recovering tunnels for and delivering agent activity to environments a removed user linked.
+A removed user can still unlink those environments and release their tunnels. The Worker itself
+admits every Clerk user when the variable is unset. That workflow does not pass
+`CLERK_WEBHOOK_SIGNING_SECRET`, so deleting a user in Clerk does not remove their links there.
 
 The account-scoped repository credentials are consumed by Alchemy while provisioning relay stages; they
 are not bound into the relay Worker. The production deployment uses an Axiom personal access token,

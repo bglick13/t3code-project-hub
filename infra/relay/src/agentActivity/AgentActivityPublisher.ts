@@ -12,6 +12,7 @@ import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Schema from "effect/Schema";
 
 import { isTerminalPhase } from "./agentActivityPayloads.ts";
 
@@ -21,6 +22,16 @@ import * as EnvironmentLinks from "../environments/EnvironmentLinks.ts";
 import * as LiveActivities from "./LiveActivities.ts";
 import * as ApnsDeliveries from "./ApnsDeliveries.ts";
 import * as FcmDeliveries from "./FcmDeliveries.ts";
+
+/** Every owner that would receive this environment's activity is outside the relay allowlist. */
+export class AgentActivityPublishUserNotAllowed extends Schema.TaggedError<AgentActivityPublishUserNotAllowed>()(
+  "AgentActivityPublishUserNotAllowed",
+  { environmentId: Schema.String },
+) {
+  override get message(): string {
+    return `No owner of environment ${this.environmentId} is allowed on this relay.`;
+  }
+}
 
 export type AgentActivityPublishError =
   | FcmDeliveries.FcmDeliveryError
@@ -39,7 +50,12 @@ export class AgentActivityPublisher extends Context.Service<
       readonly environmentPublicKey: string;
       readonly threadId: string;
       readonly state: RelayAgentActivityState | null;
-    }) => Effect.Effect<RelayPublishResponse, AgentActivityPublishError>;
+      /** Unset delivers to every owner; set delivers only to listed owners. */
+      readonly allowedUserIds?: ReadonlySet<string> | undefined;
+    }) => Effect.Effect<
+      RelayPublishResponse,
+      AgentActivityPublishError | AgentActivityPublishUserNotAllowed
+    >;
     readonly replayForLiveActivityRegistration: (input: {
       readonly userId: string;
       readonly deviceId: string;
@@ -186,6 +202,20 @@ const make = Effect.gen(function* () {
         "relay.thread_id": input.threadId,
         "relay.agent_activity.phase": input.state?.phase ?? "deleted",
       });
+      const linkedUsers = yield* links.listDeliveryUsersForEnvironment({
+        environmentId: input.environmentId,
+        environmentPublicKey: input.environmentPublicKey,
+      });
+      const allowedUserIds = input.allowedUserIds;
+      const deliveryUsers =
+        allowedUserIds === undefined
+          ? linkedUsers
+          : linkedUsers.filter((deliveryUser) => allowedUserIds.has(deliveryUser.userId));
+      if (linkedUsers.length > 0 && deliveryUsers.length === 0) {
+        return yield* new AgentActivityPublishUserNotAllowed({
+          environmentId: input.environmentId,
+        });
+      }
       if (input.state) {
         // Retain terminal rows until cron pruning so completed threads remain visible alongside active ones.
         yield* rows.upsert({
@@ -200,10 +230,6 @@ const make = Effect.gen(function* () {
         });
       }
 
-      const deliveryUsers = yield* links.listDeliveryUsersForEnvironment({
-        environmentId: input.environmentId,
-        environmentPublicKey: input.environmentPublicKey,
-      });
       const now = yield* DateTime.now;
       const deliveriesByUser = yield* Effect.forEach(
         deliveryUsers,

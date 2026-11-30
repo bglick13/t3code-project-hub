@@ -10,6 +10,7 @@ import * as EnvironmentLinker from "../environments/EnvironmentLinker.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
 import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as Devices from "../agentActivity/Devices.ts";
+import * as MobileRegistrations from "../agentActivity/MobileRegistrations.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
 import { createClerkClient, verifyToken } from "@clerk/backend";
@@ -661,6 +662,347 @@ describe("relay user allowlist", () => {
       expect(proofsConsumed).toBe(1);
     }).pipe(Effect.scoped, resetClerk);
   });
+});
+
+const serveRelayApi = <App extends { readonly dispose: () => Promise<void> }>(make: () => App) =>
+  Effect.acquireRelease(Effect.sync(make), (app) => Effect.promise(() => app.dispose()));
+
+const send = (
+  app: { handler: (request: Request) => Promise<Response> },
+  path: string,
+  init: RequestInit,
+) =>
+  Effect.promise(async () => {
+    const response = await app.handler(new Request(`https://relay.example.test${path}`, init));
+    return { status: response.status, body: (await response.json()) as unknown };
+  });
+
+describe("relay user allowlist routes", () => {
+  const userNotAllowed = { _tag: "RelayUserNotAllowedError", code: "user_not_allowed" };
+  const resetClerk = Effect.ensuring(Effect.sync(() => vi.mocked(verifyToken).mockReset()));
+
+  it.effect("refuses device registration with a live relay token before the proof or write", () => {
+    let proofsConsumed = 0;
+    let registered = 0;
+    const handlers = RelayHttpApi.layerMobileApi.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.mock(MobileRegistrations.MobileRegistrations, {
+            registerDevice: () => Effect.sync(() => ((registered += 1), { ok: true as const })),
+          }),
+          Layer.mock(DpopProofs.DpopProofReplay, {
+            verifyAndConsume: () => Effect.sync(() => ((proofsConsumed += 1), "thumbprint")),
+          }),
+        ),
+      ),
+      Layer.provideMerge(
+        RelayHttpApi.layerDpopClientAuth.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                RelayConfiguration.RelayConfiguration,
+                allowlistSettings("user_allowed"),
+              ),
+              Layer.mock(RelayTokens.RelayTokens, {
+                resolveDpopAccessTokenScopes: () => null,
+                verifyDpopAccessToken: () =>
+                  Effect.succeed({
+                    sub: "user_removed",
+                    cnf: { jkt: "thumbprint" },
+                    scope: ["mobile:registration"],
+                  } as never),
+              }),
+            ),
+          ),
+        ),
+      ),
+    );
+    return Effect.gen(function* () {
+      const app = yield* serveRelayApi(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.mobile)).pipe(
+            Layer.provide(handlers),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      );
+      const response = yield* send(app, "/v1/mobile/devices", {
+        method: "POST",
+        headers: {
+          authorization: "DPoP relay-token",
+          dpop: "dpop-proof",
+          "content-type": "application/json",
+        },
+        body: JSON.stringify({
+          deviceId: "device-1",
+          label: "Phone",
+          platform: "ios",
+          iosMajorVersion: 18,
+          preferences: {
+            liveActivitiesEnabled: true,
+            notificationsEnabled: true,
+            notifyOnApproval: true,
+            notifyOnInput: true,
+            notifyOnCompletion: true,
+            notifyOnFailure: true,
+          },
+        }),
+      });
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject(userNotAllowed);
+      expect(proofsConsumed).toBe(0);
+      expect(registered).toBe(0);
+    }).pipe(Effect.scoped);
+  });
+
+  const clientCalls = { link: 0, deprovisionChecks: 0, released: 0 };
+  const clientHandlers = () => {
+    clientCalls.link = 0;
+    clientCalls.deprovisionChecks = 0;
+    clientCalls.released = 0;
+    const settings = allowlistSettings("user_allowed");
+    const provider = Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {
+      prepareDeprovision: () => Effect.sync(() => ((clientCalls.deprovisionChecks += 1), null)),
+      deprovision: () => Effect.succeed(true),
+      release: () => Effect.sync(() => ((clientCalls.released += 1), true)),
+    });
+    const requestServices = Layer.mergeAll(
+      Layer.mock(EnvironmentLinks.EnvironmentLinks, { getForUser: () => Effect.succeed(null) }),
+      provider,
+      Layer.mock(EnvironmentCredentials.EnvironmentCredentials, {}),
+      Layer.mock(RelayDb.RelayTransactions, {}),
+      Layer.mock(HookInbox.HookInbox, {}),
+    );
+    return RelayHttpApi.layerClientApi.pipe(
+      HttpRouter.provideRequest(requestServices),
+      Layer.provide(
+        Layer.mergeAll(
+          requestServices,
+          Layer.succeed(RelayConfiguration.RelayConfiguration, settings),
+          NodeCryptoLayer.layer,
+          Layer.mock(RelayTokens.RelayTokens, { resolveDpopAccessTokenScopes: () => null }),
+          Layer.mock(EnvironmentLinker.EnvironmentLinker, {
+            link: () =>
+              Effect.sync(() => (clientCalls.link += 1)).pipe(Effect.andThen(Effect.never)),
+          }),
+          Layer.mock(Devices.Devices, {}),
+          Layer.mock(T3ChatAccounts.T3ChatAccounts, { available: false }),
+          Layer.mock(ManagedTunnelLimits.ManagedTunnelLimits, {}),
+        ),
+      ),
+      Layer.provideMerge(
+        RelayHttpApi.layerClientAuth.pipe(
+          Layer.provide(Layer.succeed(RelayConfiguration.RelayConfiguration, settings)),
+        ),
+      ),
+    );
+  };
+  const clerkUser = (sub: string) =>
+    vi.mocked(verifyToken).mockResolvedValue({ sub, aud: relaySettings.clerkJwtAudience } as never);
+  const bearer = { authorization: "Bearer session-token" };
+
+  it.effect("refuses environment linking for an unlisted user before the linker runs", () =>
+    Effect.gen(function* () {
+      const app = yield* serveRelayApi(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+            Layer.provide(clientHandlers()),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      );
+      clerkUser("user_removed");
+      const response = yield* send(app, "/v1/client/environment-links", {
+        method: "POST",
+        headers: { ...bearer, "content-type": "application/json" },
+        body: yield* encodeLinkRequest({
+          proof: "link-proof",
+          notificationsEnabled: false,
+          liveActivitiesEnabled: false,
+          managedTunnelsEnabled: true,
+        }),
+      });
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject(userNotAllowed);
+      expect(clientCalls.link).toBe(0);
+    }).pipe(Effect.scoped, resetClerk),
+  );
+
+  it.effect("still lets an unlisted user unlink and release their own environments", () =>
+    Effect.gen(function* () {
+      const app = yield* serveRelayApi(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.client)).pipe(
+            Layer.provide(clientHandlers()),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      );
+      clerkUser("user_removed");
+      const unlinked = yield* send(app, "/v1/client/environment-links/environment-1", {
+        method: "DELETE",
+        headers: bearer,
+      });
+      expect(unlinked).toEqual({ status: 200, body: { ok: false } });
+      expect(clientCalls.deprovisionChecks).toBeGreaterThan(0);
+      const released = yield* send(app, "/v1/client/environment-links/environment-1/tunnel", {
+        method: "DELETE",
+        headers: bearer,
+      });
+      expect(released).toEqual({ status: 200, body: { ok: true } });
+      expect(clientCalls.released).toBe(1);
+      const listed = yield* send(app, "/v1/environments", { method: "GET", headers: bearer });
+      expect(listed.status).toBe(403);
+    }).pipe(Effect.scoped, resetClerk),
+  );
+
+  const serverHarness = (publicKey: string) => {
+    const calls = {
+      links: 0,
+      provisions: 0,
+      published: [] as Array<ReadonlySet<string> | undefined>,
+    };
+    const requestServices = Layer.mergeAll(
+      Layer.succeed(RelayConfiguration.RelayConfiguration, allowlistSettings("user_allowed")),
+      NodeCryptoLayer.layerSignature,
+      Layer.mock(EnvironmentLinks.EnvironmentLinks, {
+        getForUser: () => Effect.sync(() => ((calls.links += 1), null)),
+      }),
+      Layer.mock(ManagedEndpointAllocations.ManagedEndpointAllocations, {}),
+      Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {
+        provision: () =>
+          Effect.sync(() => (calls.provisions += 1)).pipe(Effect.andThen(Effect.never)),
+        reconcileOrigin: () =>
+          Effect.sync(() => (calls.provisions += 1)).pipe(Effect.andThen(Effect.never)),
+      }),
+    );
+    const handlers = RelayHttpApi.layerServerApi.pipe(
+      HttpRouter.provideRequest(requestServices),
+      Layer.provide(
+        Layer.mergeAll(
+          requestServices,
+          Layer.succeed(AgentActivityPublisher.AgentActivityPublisher, {
+            publish: (input) =>
+              Effect.sync(() => calls.published.push(input.allowedUserIds)).pipe(
+                Effect.andThen(
+                  Effect.fail(
+                    new AgentActivityPublisher.AgentActivityPublishUserNotAllowed({
+                      environmentId: input.environmentId,
+                    }),
+                  ),
+                ),
+              ),
+            replayForLiveActivityRegistration: () => Effect.succeed(null),
+            endIdleLiveActivities: Effect.void,
+          }),
+          Layer.succeed(EnvironmentPublishSignatures.EnvironmentPublishSignatures, {
+            verify: () => Effect.void,
+          }),
+          Layer.mock(HeldHooks.HeldHooks, {}),
+        ),
+      ),
+      Layer.provideMerge(
+        Layer.succeed(RelayEnvironmentAuth, {
+          environmentBearer: (effect) =>
+            Effect.provideService(effect, RelayEnvironmentPrincipal, {
+              environmentId: "environment-1",
+              environmentPublicKey: publicKey,
+            }),
+        }),
+      ),
+    );
+    return { calls, handlers };
+  };
+
+  // Live clock: the web handler verifies the proof against real time, not the test clock.
+  it.live.each(["register", "recover"] as const)(
+    "refuses %s tunnel recovery for a link whose owner is unlisted",
+    (action) =>
+      Effect.gen(function* () {
+        const keyPair = NodeCrypto.generateKeyPairSync("ed25519", {
+          privateKeyEncoding: { format: "pem", type: "pkcs8" },
+          publicKeyEncoding: { format: "pem", type: "spki" },
+        });
+        const { calls, handlers } = serverHarness(keyPair.publicKey);
+        const app = yield* serveRelayApi(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.server)).pipe(
+              Layer.provide(handlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        );
+        const issuedAt = Math.floor((yield* DateTime.now).epochMilliseconds / 1_000);
+        const origin = { localHttpHost: "127.0.0.1", localHttpPort: 3773 };
+        const tunnel = action === "register" ? { tunnelId: "existing-tunnel" } : {};
+        const proof = yield* signRelayJwt({
+          privateKey: keyPair.privateKey,
+          typ: RELAY_MANAGED_TUNNEL_RECOVERY_TYP,
+          payload: {
+            iss: "t3-env:environment-1",
+            aud: "https://relay.example.test",
+            sub: "environment-1",
+            jti: `${action}-proof`,
+            iat: issuedAt,
+            exp: issuedAt + 60,
+            action,
+            environmentId: "environment-1",
+            cloudUserId: "user_removed",
+            origin,
+            ...tunnel,
+          },
+        });
+        const response = yield* send(
+          app,
+          `/v1/environments/environment-1/tunnel${action === "register" ? "/recovery" : ""}`,
+          {
+            method: "POST",
+            headers: {
+              authorization: "Bearer environment-credential",
+              "content-type": "application/json",
+            },
+            body: JSON.stringify({ cloudUserId: "user_removed", origin, proof, ...tunnel }),
+          },
+        );
+        expect(response.status).toBe(403);
+        expect(response.body).toMatchObject(userNotAllowed);
+        expect(calls).toMatchObject({ links: 0, provisions: 0 });
+      }).pipe(Effect.scoped, Effect.provide(NodeCryptoLayer.layerSignature)),
+  );
+
+  it.effect("refuses agent activity from an environment whose owners are unlisted", () =>
+    Effect.gen(function* () {
+      const { calls, handlers } = serverHarness("environment-public-key");
+      const app = yield* serveRelayApi(() =>
+        HttpRouter.toWebHandler(
+          HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.server)).pipe(
+            Layer.provide(handlers),
+            Layer.provide(HttpServer.layerServices),
+          ),
+          { disableLogger: true },
+        ),
+      );
+      const response = yield* send(
+        app,
+        "/v1/environments/environment-1/threads/thread-1/agent-activity",
+        {
+          method: "POST",
+          headers: {
+            authorization: "Bearer environment-credential",
+            "content-type": "application/json",
+          },
+          body: '{"state":null,"proof":"signed-proof"}',
+        },
+      );
+      expect(response.status).toBe(403);
+      expect(response.body).toMatchObject(userNotAllowed);
+      expect(calls.published).toEqual([new Set(["user_allowed"])]);
+    }).pipe(Effect.scoped),
+  );
 });
 
 describe("relay DPoP failure mapping", () => {
@@ -1700,7 +2042,12 @@ describe("relay routing fallback", () => {
                 Layer.mock(ManagedEndpointProvider.ManagedEndpointProvider, {}),
               ),
             ),
-            Layer.provide([layerPublisher, layerSignatures, Layer.mock(HeldHooks.HeldHooks, {})]),
+            Layer.provide([
+              layerPublisher,
+              layerSignatures,
+              Layer.mock(HeldHooks.HeldHooks, {}),
+              Layer.succeed(RelayConfiguration.RelayConfiguration, relaySettings),
+            ]),
           ),
         ),
         Layer.provide(layerAuth),

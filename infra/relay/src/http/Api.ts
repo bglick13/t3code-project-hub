@@ -304,12 +304,21 @@ export const withoutCapturedParentSpan = <A, E, R>(
     return effect.pipe(Effect.ensuring(Effect.sync(() => fiber.setContext(context))));
   });
 
+// A user dropped from the allowlist can still remove their own links and tunnels.
+const ownResourceCleanupEndpoints: ReadonlySet<string> = new Set([
+  "unlinkEnvironment",
+  "releaseEnvironmentTunnel",
+]);
+
 export const layerClientAuth = Layer.effect(
   RelayClientAuth,
   Effect.gen(function* () {
     const config = yield* RelayConfiguration.RelayConfiguration;
     return {
-      clientBearer: Effect.fn("relay.auth.client.bearer")(function* (httpEffect, { credential }) {
+      clientBearer: Effect.fn("relay.auth.client.bearer")(function* (
+        httpEffect,
+        { credential, endpoint },
+      ) {
         const token = readHttpAuthorizationCredential(credential);
         const verified = yield* verifyRelayClientBearerToken(config, token).pipe(
           Effect.tapError((error) =>
@@ -330,7 +339,9 @@ export const layerClientAuth = Layer.effect(
           "relay.auth.mode": verified.mode,
           "relay.auth.subject": verified.sub,
         });
-        yield* requireAllowedRelayUser(config, verified.sub);
+        if (!ownResourceCleanupEndpoints.has(endpoint.identifier)) {
+          yield* requireAllowedRelayUser(config, verified.sub);
+        }
 
         return yield* httpEffect.pipe(
           withSpanAttributes({ "user.id": verified.sub }),
@@ -1210,6 +1221,7 @@ export const layerServerApi = HttpApiBuilder.group(
   RelayApi,
   "server",
   Effect.fnUntraced(function* (handlers) {
+    const config = yield* RelayConfiguration.RelayConfiguration;
     const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
     const publishSignatures = yield* EnvironmentPublishSignatures.EnvironmentPublishSignatures;
     const heldHooks = yield* HeldHooks.HeldHooks;
@@ -1241,9 +1253,12 @@ export const layerServerApi = HttpApiBuilder.group(
             environmentPublicKey: principal.environmentPublicKey,
             threadId: params.threadId,
             state: payload.state,
+            allowedUserIds: config.allowedUserIds,
           });
         },
         mapErrorTags({
+          AgentActivityPublishUserNotAllowed: (_error, traceId) =>
+            new RelayUserNotAllowedError({ code: "user_not_allowed", traceId }),
           EnvironmentPublishSignatureExpired: (_error, traceId) =>
             new RelayAgentActivityPublishProofExpiredError({
               code: "agent_activity_publish_proof_expired",
@@ -1368,6 +1383,7 @@ export const layerServerApi = HttpApiBuilder.group(
               tunnelId: payload.tunnelId,
               origin: payload.origin,
             });
+            yield* requireAllowedRelayUser(config, payload.cloudUserId);
             yield* appendRelayCredentialResponseHeaders;
             return yield* registerEnvironmentTunnelRecovery({
               userId: payload.cloudUserId,
@@ -1405,6 +1421,7 @@ export const layerServerApi = HttpApiBuilder.group(
               environmentPublicKey: principal.environmentPublicKey,
               origin: payload.origin,
             });
+            yield* requireAllowedRelayUser(config, payload.cloudUserId);
             yield* appendRelayCredentialResponseHeaders;
             return yield* recoverEnvironmentTunnelRecord({
               userId: payload.cloudUserId,
@@ -1812,7 +1829,7 @@ const requireDpopProof = Effect.fn("relay.api.require_dpop_proof")(function* (op
   });
 });
 
-/** Every route a Clerk user reaches passes here before any tunnel, push, or database work. */
+/** Runs before any tunnel, push, or database work, keyed on the Clerk user who owns it. */
 export const requireAllowedRelayUser = Effect.fnUntraced(function* (
   config: RelayConfiguration.RelayConfiguration["Service"],
   userId: string,

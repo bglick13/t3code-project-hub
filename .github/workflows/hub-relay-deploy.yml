@@ -60,7 +60,7 @@ jobs:
       # relay must advertise the key of the Clerk instance its secret key is from.
       CLERK_PUBLISHABLE_KEY: ${{ vars.RELAY_CLERK_PUBLISHABLE_KEY }}
       CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
-      # Optional. Clerk user ids the relay admits; unset admits every Clerk user.
+      # Clerk user ids the relay admits. The Worker admits everyone when unset, so preflight requires it.
       RELAY_ALLOWED_USER_IDS: ${{ vars.RELAY_ALLOWED_USER_IDS }}
       APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
       APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
@@ -115,6 +115,10 @@ jobs:
           done
           if (( ${#missing[@]} )); then
             echo "::error::relay-prod is missing vars: ${missing[*]} (CLERK_PUBLISHABLE_KEY comes from RELAY_CLERK_PUBLISHABLE_KEY)."
+            exit 1
+          fi
+          if [[ -z "${RELAY_ALLOWED_USER_IDS//[[:space:],]/}" ]]; then
+            echo "::error::relay-prod must set RELAY_ALLOWED_USER_IDS to the Clerk user ids (user_…) this relay admits, separated by commas or whitespace. Unset, the relay admits every user of its Clerk instance."
             exit 1
           fi
           upstream_key="$(sed -n 's/^T3CODE_CLERK_PUBLISHABLE_KEY=//p' .env.example)"
