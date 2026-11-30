@@ -14239,6 +14239,7 @@
   "1405d6b1627576b9": "project hub 아티팩트 studio 대시보드 실시간 데이터 보드 json webrtc 신뢰",
   "009e9fbd67152248": "{upstream} 소스 코드를 기반으로 한 비공식 포크입니다. {company}와(과) 관련이 없습니다.",
   "b916f97f0ee9024f": "{company}에서 운영하는 {relay} 릴레이를 사용합니다. {product}은(는) {shortCompany}와(과) 관련이 없습니다.",
+  "bfad605d5b814b53": "자체 호스팅 릴레이({host})를 사용합니다. {product}은(는) {shortCompany}와(과) 관련이 없습니다.",
   "0a8563d76a34e5ec": "Coordinator에게 “{label}”을(를) 보냈습니다",
   "092316789e3b8e0f": "답변 선택지",
   "e02fee2f0f3bec5a": "Coordinator의 질문",

@@ -14310,6 +14310,7 @@
   "1405d6b1627576b9": "project hub artefacto studio panel datos en vivo tablero json webrtc confianza",
   "009e9fbd67152248": "Un fork no oficial basado en el código fuente de {upstream}. Sin afiliación con {company}.",
   "b916f97f0ee9024f": "Usa el relay de {relay} operado por {company}. {product} no está afiliado a {shortCompany}.",
+  "bfad605d5b814b53": "Usa un relay autoalojado ({host}). {product} no está afiliado a {shortCompany}.",
   "0a8563d76a34e5ec": "Se envió «{label}» al Coordinator",
   "092316789e3b8e0f": "Opciones de respuesta",
   "e02fee2f0f3bec5a": "Preguntas del Coordinator",

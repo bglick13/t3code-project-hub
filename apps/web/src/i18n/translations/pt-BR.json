@@ -14315,6 +14315,7 @@
   "1405d6b1627576b9": "project hub artefato studio painel dados ao vivo quadro json webrtc confiança",
   "009e9fbd67152248": "Um fork não oficial baseado no código-fonte do {upstream}. Sem afiliação com a {company}.",
   "b916f97f0ee9024f": "Usa o relay do {relay} operado pela {company}. O {product} não tem afiliação com a {shortCompany}.",
+  "bfad605d5b814b53": "Usa um relay auto-hospedado ({host}). O {product} não tem afiliação com a {shortCompany}.",
   "0a8563d76a34e5ec": "“{label}” enviado ao Coordinator",
   "092316789e3b8e0f": "Opções de resposta",
   "e02fee2f0f3bec5a": "Perguntas do Coordinator",

@@ -14326,6 +14326,7 @@
   "1405d6b1627576b9": "project hub 工件 studio 仪表板 实时数据 看板 json webrtc 信任",
   "009e9fbd67152248": "基于 {upstream} 源代码的非官方分支，与 {company} 无关。",
   "b916f97f0ee9024f": "使用由 {company} 运营的 {relay} 中继。{product} 与 {shortCompany} 无关。",
+  "bfad605d5b814b53": "使用自托管中继（{host}）。{product} 与 {shortCompany} 无关。",
   "0a8563d76a34e5ec": "已将“{label}”发送给 Coordinator",
   "092316789e3b8e0f": "回答选项",
   "e02fee2f0f3bec5a": "Coordinator 的问题",

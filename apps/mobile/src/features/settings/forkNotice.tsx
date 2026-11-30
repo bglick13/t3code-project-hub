@@ -1,8 +1,9 @@
 // B3 Project Hub (fork) notices. The brand overlay leaves `**/forkNotice.*` alone.
-import { connectRelayNoticeText, forkNoticeText } from "@t3tools/shared/forkNotice";
+import { forkNoticeText, relayNoticeText } from "@t3tools/shared/forkNotice";
 import { useMessages } from "gt-react-native";
 
 import { AppText as Text } from "../../components/ui/AppText";
+import { resolveCloudPublicConfig } from "../cloud/publicConfig";
 
 export function ForkNoticeFooter() {
   const messages = useMessages();
@@ -15,5 +16,7 @@ export function ForkNoticeFooter() {
 
 export function ConnectRelayNotice(props: { readonly className?: string }) {
   const messages = useMessages();
-  return <Text className={props.className}>{connectRelayNoticeText(messages)}</Text>;
+  const text = relayNoticeText(resolveCloudPublicConfig().relay.url, messages);
+  if (text === null) return null;
+  return <Text className={props.className}>{text}</Text>;
 }

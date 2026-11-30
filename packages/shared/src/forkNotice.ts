@@ -3,6 +3,8 @@
 import { mFallback, msg } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
 
+import { isT3RelayUrl } from "./relayUrl.ts";
+
 /** The fork's name and notice live only here; the brand overlay (brand/brand.json) reads them. */
 export const FORK_PRODUCT_NAME = "B3 Project Hub";
 export const FORK_UPSTREAM_NAME = "T3 Code";
@@ -32,6 +34,24 @@ export function forkNoticeText(resolve: MFunctionType = mFallback): string {
   return resolve(FORK_NOTICE);
 }
 
-export function connectRelayNoticeText(resolve: MFunctionType = mFallback): string {
-  return resolve(CONNECT_RELAY_NOTICE);
+/** The relay line for a build's configured relay origin; `null` when it has none. */
+export function relayNoticeText(
+  relayUrl: string | null | undefined,
+  resolve: MFunctionType = mFallback,
+): string | null {
+  if (!relayUrl) return null;
+  if (isT3RelayUrl(relayUrl)) return resolve(CONNECT_RELAY_NOTICE);
+  let host: string;
+  try {
+    host = new URL(relayUrl).host;
+  } catch {
+    return null;
+  }
+  return resolve(
+    msg("Uses a self-hosted relay ({host}). {product} is not affiliated with {shortCompany}.", {
+      host,
+      product: FORK_PRODUCT_NAME,
+      shortCompany: FORK_CONNECT_RELAY_COMPANY,
+    }),
+  );
 }

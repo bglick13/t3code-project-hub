@@ -4,13 +4,13 @@ import * as Stream from "effect/Stream";
 import { ChildProcess, ChildProcessSpawner } from "effect/process";
 
 import { clerkFrontendApiHostnameFromPublishableKey } from "@t3tools/shared/relayAuth";
-import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+import { isT3RelayUrl, normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
+
+export { isT3RelayUrl } from "@t3tools/shared/relayUrl";
 
 export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
 export const PERSONAL_FORK_DEFAULT_REPO = "bglick13/t3code-project-hub";
 export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
-/** Every host under this domain counts as T3's, so a sibling relay host is rejected too. */
-export const OFFICIAL_T3_DOMAIN = "t3.codes";
 /** T3 Connect's production Clerk Frontend API and CLI OAuth client, as .env.example ships them. */
 export const OFFICIAL_T3_CLERK_FRONTEND_API = "clerk.t3.codes";
 export const OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID = "hzxSgY2cH10sDU2r";
@@ -31,28 +31,6 @@ export const T3_CONNECT_ENV_VARS = [
 ] as const;
 
 const canonicalHost = (host: string) => host.toLowerCase().replace(/\.+$/u, "");
-
-function urlHost(value: string): string | undefined {
-  try {
-    return canonicalHost(new URL(value.trim()).hostname);
-  } catch {
-    return undefined;
-  }
-}
-
-/**
- * True when `value` names a T3 relay host however it is spelled (case, trailing dot, port,
- * path, credentials). `extraRelayUrls` adds T3 hosts from elsewhere, such as .env.example.
- */
-export function isT3RelayUrl(
-  value: string,
-  extraRelayUrls: ReadonlyArray<string | undefined> = [],
-): boolean {
-  const host = urlHost(value);
-  if (host === undefined) return false;
-  if (host === OFFICIAL_T3_DOMAIN || host.endsWith(`.${OFFICIAL_T3_DOMAIN}`)) return true;
-  return extraRelayUrls.some((url) => url !== undefined && urlHost(url) === host);
-}
 
 /**
  * The Clerk Frontend API host a publishable key encodes (`pk_<env>_<base64(host + "$")>`),

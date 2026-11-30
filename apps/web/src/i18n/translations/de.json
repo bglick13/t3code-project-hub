@@ -14315,6 +14315,7 @@
   "1405d6b1627576b9": "project hub artefakt studio dashboard live daten board json webrtc vertrauen",
   "009e9fbd67152248": "Ein inoffizieller Fork auf Basis des Quellcodes von {upstream}. Nicht mit {company} verbunden.",
   "b916f97f0ee9024f": "Verwendet das {relay}-Relay, betrieben von {company}. {product} ist nicht mit {shortCompany} verbunden.",
+  "bfad605d5b814b53": "Verwendet ein selbst gehostetes Relay ({host}). {product} ist nicht mit {shortCompany} verbunden.",
   "0a8563d76a34e5ec": "„{label}“ an den Coordinator gesendet",
   "092316789e3b8e0f": "Antwortoptionen",
   "e02fee2f0f3bec5a": "Fragen des Coordinators",

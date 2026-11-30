@@ -14322,6 +14322,7 @@
   "1405d6b1627576b9": "project hub artefakt studio panel livedata tavla json webrtc förtroende",
   "009e9fbd67152248": "En inofficiell fork baserad på källkoden för {upstream}. Inte knuten till {company}.",
   "b916f97f0ee9024f": "Använder {relay}-reläet som drivs av {company}. {product} är inte knutet till {shortCompany}.",
+  "bfad605d5b814b53": "Använder ett egenvärdat relä ({host}). {product} är inte knutet till {shortCompany}.",
   "0a8563d76a34e5ec": "Skickade ”{label}” till Coordinator",
   "092316789e3b8e0f": "Svarsalternativ",
   "e02fee2f0f3bec5a": "Frågor från Coordinator",

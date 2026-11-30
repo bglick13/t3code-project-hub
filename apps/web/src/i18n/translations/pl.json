@@ -14331,6 +14331,7 @@
   "1405d6b1627576b9": "project hub artifact studio pulpit dane na żywo board json webrtc zaufanie",
   "009e9fbd67152248": "Nieoficjalny fork oparty na kodzie źródłowym {upstream}. Niepowiązany z {company}.",
   "b916f97f0ee9024f": "Korzysta z przekaźnika {relay} prowadzonego przez {company}. {product} nie jest powiązany z {shortCompany}.",
+  "bfad605d5b814b53": "Korzysta z samodzielnie hostowanego przekaźnika ({host}). {product} nie jest powiązany z {shortCompany}.",
   "0a8563d76a34e5ec": "Wysłano „{label}” do Koordynatora",
   "092316789e3b8e0f": "Opcje odpowiedzi",
   "e02fee2f0f3bec5a": "Pytania Koordynatora",

@@ -7,10 +7,10 @@ import * as NodePath from "node:path";
 import { describe, expect, it } from "vite-plus/test";
 
 import {
-  connectRelayNoticeText,
   FORK_PRODUCT_NAME,
   FORK_UPSTREAM_NAME,
   forkNoticeText,
+  relayNoticeText,
 } from "@t3tools/shared/forkNotice";
 import {
   applyPatch,
@@ -387,7 +387,11 @@ describe("brand/brand.json", () => {
   });
 
   it("ends each notice sentence with a single period", () => {
-    for (const text of [forkNoticeText(), connectRelayNoticeText()]) {
+    for (const text of [
+      forkNoticeText(),
+      relayNoticeText("https://relay.t3.codes") ?? "",
+      relayNoticeText("https://relay.example.test") ?? "",
+    ]) {
       expect(text).not.toMatch(/\.\./u);
       expect(text).toMatch(/[^.]\.$/u);
     }

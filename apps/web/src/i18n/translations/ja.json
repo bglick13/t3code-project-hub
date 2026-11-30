@@ -14243,6 +14243,7 @@
   "1405d6b1627576b9": "project hub アーティファクト studio ダッシュボード ライブデータ ボード json webrtc 信頼",
   "009e9fbd67152248": "{upstream} のソースコードをもとにした非公式フォークです。{company} とは関係ありません。",
   "b916f97f0ee9024f": "{company} が運営する {relay} リレーを使用します。{product} は {shortCompany} とは関係ありません。",
+  "bfad605d5b814b53": "セルフホストのリレー ({host}) を使用します。{product} は {shortCompany} とは関係ありません。",
   "0a8563d76a34e5ec": "「{label}」を Coordinator に送信しました",
   "092316789e3b8e0f": "回答の選択肢",
   "e02fee2f0f3bec5a": "Coordinator からの質問",
