@@ -29,6 +29,7 @@ import {
   parsePorcelainPaths,
   readManifest,
   rekeyCatalogs,
+  releaseRepositoryProblem,
   renderTemplate,
   selectModelFacingFiles,
   selectSubstitutionFiles,
@@ -229,6 +230,118 @@ describe("brand/brand.json", () => {
       expect(() =>
         renderTemplate(NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"), manifest),
       ).not.toThrow();
+    }
+  });
+
+  it("sends CLI installs, the SSH runner's install and server updates to this fork's releases", () => {
+    const file = "packages/shared/src/cliRelease.ts";
+    for (const flavor of FLAVORS) {
+      const patched = overlayPatches(manifest, flavor)
+        .filter((patch) => patch.file === file)
+        .reduce(
+          (text, patch) => applyPatch(text, patch, manifest),
+          NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
+        );
+      expect(patched, flavor).toContain(
+        `export const CLI_RELEASE_REPOSITORY: string = "${manifest.releaseRepository}";`,
+      );
+      // Upstream's name stays only for the comparison that turns npm lookups off.
+      expect(patched.match(/pingdotgg/gu), flavor).toHaveLength(1);
+      expect(patched, flavor).toContain(
+        "CLI_RELEASES_ON_NPM = CLI_RELEASE_REPOSITORY === UPSTREAM_CLI_RELEASE_REPOSITORY;",
+      );
+    }
+    expect(manifest.urls.releases).toBe(
+      `https://github.com/${manifest.releaseRepository}/releases`,
+    );
+    // A second hard-coded repository in any of these would escape the overlay.
+    for (const consumer of [
+      "packages/ssh/src/tunnel.ts",
+      "apps/desktop/src/ssh/DesktopSshEnvironment.ts",
+      "apps/server/src/cloud/pinnedRuntime.ts",
+      "apps/server/src/cloud/selfUpdate.ts",
+      "apps/server/src/cloud/bootService.ts",
+      "apps/server/src/cli/update.ts",
+      "apps/mobile/src/features/settings/environment-maintenance.ts",
+    ]) {
+      expect(
+        NodeFS.readFileSync(NodePath.join(repoRoot, consumer), "utf8"),
+        consumer,
+      ).not.toContain("pingdotgg");
+    }
+  });
+
+  it("checks the release repository in the source itself, whatever the marker says", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-release-source-"));
+    try {
+      for (const file of [
+        FORK_NOTICE_SOURCE,
+        "brand/brand.json",
+        "packages/shared/src/cliRelease.ts",
+      ]) {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, file)), { recursive: true });
+        NodeFS.copyFileSync(NodePath.join(repoRoot, file), NodePath.join(root, file));
+      }
+      expect(releaseRepositoryProblem(root)).toContain(manifest.releaseRepository);
+      const source = NodePath.join(root, "packages/shared/src/cliRelease.ts");
+      const patch = manifest.patches.find(
+        (entry) => entry.file === "packages/shared/src/cliRelease.ts",
+      )!;
+      NodeFS.writeFileSync(
+        source,
+        applyPatch(NodeFS.readFileSync(source, "utf8"), patch, manifest),
+      );
+      expect(releaseRepositoryProblem(root)).toBeNull();
+
+      // Upstream's assignment live, the fork's only in a comment, as the review reproduced.
+      const upstream = NodeFS.readFileSync(
+        NodePath.join(repoRoot, "packages/shared/src/cliRelease.ts"),
+        "utf8",
+      );
+      const forkLine = renderTemplate(patch.replace, manifest);
+      for (const tampered of [
+        upstream.replace(patch.find, `${patch.find}\n// ${forkLine}`),
+        upstream.replace(patch.find, `${patch.find}\n/*\n${forkLine}\n*/`),
+        upstream.replace(patch.find, `${patch.find} // ${forkLine}`),
+        // Two live declarations do not compile, and neither one is trusted.
+        upstream.replace(patch.find, `${forkLine}\n${patch.find}`),
+      ]) {
+        NodeFS.writeFileSync(source, tampered);
+        expect(releaseRepositoryProblem(root)).toContain(manifest.releaseRepository);
+      }
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
+    }
+  });
+
+  it("rejects a release repository that is upstream's or not an owner/repo slug", () => {
+    for (const releaseRepository of [
+      "pingdotgg/t3code",
+      "PingDotGG/T3Code",
+      "https://github.com/a/b",
+      "",
+    ]) {
+      const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-release-repo-"));
+      try {
+        NodeFS.mkdirSync(NodePath.join(root, "brand"));
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, FORK_NOTICE_SOURCE)), {
+          recursive: true,
+        });
+        NodeFS.copyFileSync(
+          NodePath.join(repoRoot, FORK_NOTICE_SOURCE),
+          NodePath.join(root, FORK_NOTICE_SOURCE),
+        );
+        const json = JSON.parse(
+          NodeFS.readFileSync(NodePath.join(repoRoot, "brand/brand.json"), "utf8"),
+        ) as Record<string, unknown>;
+        NodeFS.writeFileSync(
+          NodePath.join(root, "brand/brand.json"),
+          JSON.stringify({ ...json, releaseRepository }),
+        );
+        expect(() => readManifest(root), releaseRepository).toThrow(/releaseRepository/u);
+      } finally {
+        NodeFS.rmSync(root, { recursive: true, force: true });
+      }
     }
   });
 

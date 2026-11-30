@@ -196,3 +196,60 @@ it.effect.each(["--registry=https://example.com", "../other", "other-package@lat
       expect(Result.isFailure(yield* service.get({ spec }).pipe(Effect.result))).toBe(true);
     }),
 );
+
+it.effect("reads a fork's own GitHub releases and manifest asset instead of npm", () =>
+  Effect.gen(function* () {
+    const urls: string[] = [];
+    // A full first page with stable matches, and a higher stable that only page 2 lists.
+    const firstPage = [
+      { tag_name: "v0.1.13-nightly.20261130.13" },
+      { tag_name: "v0.1.13-hub.1" },
+      { tag_name: "v0.1.13-hub.11", draft: true },
+      { tag_name: "v0.1.13-hub.2" },
+      ...Array.from({ length: 96 }, (_, run) => ({
+        tag_name: `v0.1.12-nightly.20261001.${run + 1}`,
+      })),
+    ];
+    const respond = (url: string): Response => {
+      if (url.includes("/releases?") && url.endsWith("page=1")) {
+        return new Response(JSON.stringify(firstPage));
+      }
+      if (url.includes("/releases?") && url.endsWith("page=2")) {
+        return new Response(JSON.stringify([{ tag_name: "v0.1.13-hub.10" }]));
+      }
+      if (url.endsWith("/v0.1.13-hub.10/t3-manifest.json")) {
+        return new Response(
+          JSON.stringify({ version: "0.1.13-hub.10", t3code: { databaseMigration: 42 } }),
+        );
+      }
+      return new Response("Not Found", { status: 404 });
+    };
+    const service = yield* NpmRelease.make({ releasesOnNpm: false }).pipe(
+      Effect.provideService(ProcessRunner.ProcessRunner, {
+        run: () => Effect.die("a fork's release lookup must not run npm"),
+      }),
+      Effect.provideService(
+        HttpClient.HttpClient,
+        HttpClient.make((request) => {
+          urls.push(request.url);
+          return Effect.succeed(HttpClientResponse.fromWeb(request, respond(request.url)));
+        }),
+      ),
+      Effect.provideService(HostProcess.Environment, {}),
+      Effect.provide(NodeServices.layer),
+    );
+    expect(yield* service.get({ spec: "latest" })).toEqual({
+      version: "0.1.13-hub.10",
+      databaseMigration: 42,
+    });
+    // A release published before the manifest asset reports no migration.
+    expect(yield* service.get({ spec: "nightly" })).toEqual({
+      version: "0.1.13-nightly.20261130.13",
+    });
+    expect(yield* service.get({ spec: "0.1.12-hub.1" })).toBeNull();
+    expect(urls.every((url) => !url.includes("npmjs"))).toBe(true);
+    expect(urls).toContain(
+      "https://github.com/pingdotgg/t3code/releases/download/v0.1.13-hub.10/t3-manifest.json",
+    );
+  }),
+);

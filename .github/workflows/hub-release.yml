@@ -943,7 +943,30 @@ jobs:
             echo "::error::The archive's web client does not embed the pinned ${HUB_RELAY_MODE} Clerk JWT template ($template)."
             exit 1
           fi
-          echo "- Linux ${{ matrix.arch }} relay: \`$T3CODE_RELAY_URL\` (${HUB_RELAY_MODE}) in the executable and web client" >> "$GITHUB_STEP_SUMMARY"
+          # Installs and updates look up releases and download archives where this run publishes them.
+          release_repo="$(node -p 'require("./brand/brand.json").releaseRepository')"
+          if [[ "$release_repo" != "$GITHUB_REPOSITORY" ]]; then
+            echo "::error::brand/brand.json names release repository $release_repo, but this run publishes to $GITHUB_REPOSITORY."
+            exit 1
+          fi
+          node --input-type=module -e '
+            const { cliReleaseIndexPageUrl, cliReleaseDownloadBaseUrl } = await import("./packages/shared/src/cliRelease.ts");
+            const repo = process.env.GITHUB_REPOSITORY;
+            const checks = [
+              [cliReleaseIndexPageUrl(1), `https://api.github.com/repos/${repo}/releases?`],
+              [cliReleaseDownloadBaseUrl(process.env.VERSION), `https://github.com/${repo}/releases/download/v`],
+            ];
+            for (const [url, prefix] of checks) {
+              if (!url.startsWith(prefix)) {
+                console.log(`::error::The overlaid source resolves ${url}, not ${prefix}...`);
+                process.exit(1);
+              }
+            }'
+          if ! grep -qaF -- "$release_repo" "$root/t3"; then
+            echo "::error::The archive's t3 executable does not name the release repository $release_repo, so its updates would come from upstream."
+            exit 1
+          fi
+          echo "- Linux ${{ matrix.arch }} relay: \`$T3CODE_RELAY_URL\` (${HUB_RELAY_MODE}) in the executable and web client; releases from \`$release_repo\`" >> "$GITHUB_STEP_SUMMARY"
 
       - name: Upload CLI archive
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
@@ -976,6 +999,7 @@ jobs:
           ref: ${{ needs.plan.outputs.ref }}
           sparse-checkout: |
             apps/desktop/package.json
+            apps/server/src/persistence/Migrations/
             brand/
             packages/shared/src/forkNotice.ts
             scripts/
@@ -1003,6 +1027,23 @@ jobs:
           cd release-bundle/assets
           sha256sum t3-*.tar.gz > SHA256SUMS
           cat SHA256SUMS
+
+      # Fork versions are not on npm, so a track switch reads the migration head from this file.
+      - name: Write release manifest
+        env:
+          VERSION: ${{ needs.plan.outputs.version }}
+        run: |
+          set -euo pipefail
+          mkdir -p release-bundle/assets
+          migration="$(find apps/server/src/persistence/Migrations -maxdepth 1 -name '*.ts' -printf '%f\n' \
+            | sed -nE 's/^([0-9]+)_[A-Za-z0-9_]+\.ts$/\1/p' | sort -n | tail -n 1)"
+          if [[ -z "$migration" ]]; then
+            echo "::error::Found no server migrations for t3-manifest.json."
+            exit 1
+          fi
+          jq -n --arg version "$VERSION" --argjson migration "$((10#$migration))" \
+            '{version: $version, t3code: {databaseMigration: $migration}}' > release-bundle/assets/t3-manifest.json
+          cat release-bundle/assets/t3-manifest.json
 
       - name: Write release notes
         run: |

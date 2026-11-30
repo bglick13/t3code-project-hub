@@ -1,3 +1,4 @@
+import { CLI_RELEASE_REPOSITORY } from "@t3tools/shared/cliRelease";
 import { msg, useMessages } from "gt-react";
 import { useAtomValue } from "@effect/atom-react";
 import { connectionErrorText } from "@t3tools/client-runtime/connection";
@@ -210,7 +211,11 @@ export function useUpdateEverything(
                         server.environmentId,
                         stageServerUpdate({
                           environmentId: server.environmentId,
-                          input: { targetVersion: server.targetVersion, stageOnly: true },
+                          input: {
+                            targetVersion: server.targetVersion,
+                            stageOnly: true,
+                            releaseRepository: server.releaseRepository ?? CLI_RELEASE_REPOSITORY,
+                          },
                         }),
                       ]),
                   ),

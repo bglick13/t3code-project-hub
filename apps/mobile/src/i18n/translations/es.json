@@ -557,6 +557,7 @@
   "c0794944a743d980": "Esa dirección dice ser {host}, que ya está guardado. Añádela como ruta desde los ajustes de ese entorno.",
   "7eabeed193759388": "El orden de rutas debe incluir cada ruta guardada una vez.",
   "2461bdd8e58e0a72": "No se puede cambiar el nombre de los entornos de T3 Connect aquí.",
+  "8a9ad2acd5f01388": "Este servidor instala versiones de {repository}; {version} proviene de {source}.",
   "18de69e3b6ac3891": "El perfil de conexión {connectionId} no es una conexión bearer.",
   "0a84ce2f4fb90d82": "El perfil de conexión {connectionId} no es una conexión SSH.",
   "468d32c6b30df608": "Tailscale HTTPS",

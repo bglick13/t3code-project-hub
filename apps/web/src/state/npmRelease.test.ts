@@ -8,7 +8,11 @@ import * as Effect from "effect/Effect";
 import * as Schema from "effect/Schema";
 import { vi } from "vite-plus/test";
 
-import { npmReleaseAtom, npmReleaseFailureMessage } from "./npmRelease";
+import {
+  npmReleaseAtom,
+  npmReleaseFailureMessage,
+  releaseLookupRepositoryAtom,
+} from "./npmRelease";
 import { primaryEnvironmentIdAtom } from "./primaryEnvironment";
 import { serverEnvironment } from "./server";
 
@@ -27,13 +31,18 @@ const first = EnvironmentId.make("first");
 const second = EnvironmentId.make("second");
 const decodeServerConfig = Schema.decodeUnknownSync(ServerConfig);
 
-const configFor = (environmentId: EnvironmentId | null, supported = true) =>
+const configFor = (
+  environmentId: EnvironmentId | null,
+  supported = true,
+  releaseRepository?: string,
+) =>
   decodeServerConfig({
     environment: {
       environmentId,
       label: environmentId,
       platform: { os: "linux", arch: "x64" },
       serverVersion: version,
+      ...(releaseRepository === undefined ? {} : { releaseRepository }),
       capabilities: {
         repositoryIdentity: true,
         ...(supported ? { npmReleaseLookup: true } : {}),
@@ -165,4 +174,53 @@ it("only displays the safe release error, not arbitrary transport diagnostics", 
   expect(
     npmReleaseFailureMessage(Cause.fail(new Error("sensitive transport details"))),
   ).not.toContain("sensitive");
+});
+
+it.effect("labels the release with the repository the answering server installs from", () =>
+  Effect.gen(function* () {
+    const query = setup();
+    vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
+      Atom.make(configFor(environmentId, true, "bglick13/t3code-project-hub")),
+    );
+    query.mockReturnValue(Atom.make(AsyncResult.success({ version, databaseMigration: 42 })));
+    const registry = AtomRegistry.make();
+    const release = npmReleaseAtom("nightly");
+    const unmount = registry.mount(release);
+    try {
+      expect(yield* AtomRegistry.getResult(registry, release, { suspendOnWaiting: true })).toEqual({
+        version,
+        databaseMigration: 42,
+        releaseRepository: "bglick13/t3code-project-hub",
+      });
+    } finally {
+      unmount();
+      registry.dispose();
+    }
+  }),
+);
+
+it("names the GitHub repository a fork server looks up, and none for npm", () => {
+  setup();
+  vi.mocked(serverEnvironment.configValueAtom).mockImplementation((environmentId) =>
+    Atom.make(
+      configFor(
+        environmentId,
+        true,
+        environmentId === second ? "bglick13/t3code-project-hub" : undefined,
+      ),
+    ),
+  );
+  NodeAssert.ok(
+    Atom.isWritable<EnvironmentId | null, EnvironmentId | null>(primaryEnvironmentIdAtom),
+    "Expected the mocked primary environment atom to be writable.",
+  );
+  const registry = AtomRegistry.make();
+  try {
+    registry.set(primaryEnvironmentIdAtom, first);
+    expect(registry.get(releaseLookupRepositoryAtom)).toBeUndefined();
+    registry.set(primaryEnvironmentIdAtom, second);
+    expect(registry.get(releaseLookupRepositoryAtom)).toBe("bglick13/t3code-project-hub");
+  } finally {
+    registry.dispose();
+  }
 });

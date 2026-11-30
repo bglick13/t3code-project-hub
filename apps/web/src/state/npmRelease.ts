@@ -43,31 +43,51 @@ export function npmReleaseFailureMessage(
       );
 }
 
+/** The server that answers release lookups. */
+const lookupEnvironmentIdAtom = Atom.make((get) => {
+  const primary = get(primaryEnvironmentIdAtom);
+  // With the desktop's local server turned off there is no primary, so a connected server answers.
+  const candidates =
+    primary === null ? get(environmentSummaries.connectedEnvironmentIdsAtom) : [primary];
+  return (
+    candidates.find(
+      (id) => unsupportedLookup(get(serverEnvironment.configValueAtom(id))) === null,
+    ) ?? candidates[0]
+  );
+}).pipe(Atom.withLabel("npm-release:environment"));
+
+/** Where that server looks up releases: a fork's GitHub repository, or undefined for npm. */
+export const releaseLookupRepositoryAtom = Atom.make((get) => {
+  const environmentId = get(lookupEnvironmentIdAtom);
+  return environmentId === undefined
+    ? undefined
+    : (get(serverEnvironment.configValueAtom(environmentId))?.environment.releaseRepository ??
+        undefined);
+}).pipe(Atom.withLabel("npm-release:repository"));
+
 export const npmReleaseAtom = Atom.family((spec: string) =>
   Atom.make((get) => {
-    const primary = get(primaryEnvironmentIdAtom);
-    // With the desktop's local server turned off there is no primary, so a connected server answers.
-    const candidates =
-      primary === null ? get(environmentSummaries.connectedEnvironmentIdsAtom) : [primary];
-    const environmentId =
-      candidates.find(
-        (id) => unsupportedLookup(get(serverEnvironment.configValueAtom(id))) === null,
-      ) ?? candidates[0];
+    const environmentId = get(lookupEnvironmentIdAtom);
     if (environmentId === undefined) {
       return Effect.fail(
         new ServerNpmReleaseError({ reason: m(msg("Connect to a server to check releases.")) }),
       );
     }
-    const unsupported = unsupportedLookup(get(serverEnvironment.configValueAtom(environmentId)));
+    const config = get(serverEnvironment.configValueAtom(environmentId));
+    const unsupported = unsupportedLookup(config);
     if (unsupported !== null) return Effect.fail(unsupported);
-    return get
-      .result(serverEnvironment.npmRelease({ environmentId, input: { spec } }))
-      .pipe(
-        Effect.map((release) =>
-          release === null
-            ? null
-            : { version: release.version, databaseMigration: release.databaseMigration },
-        ),
-      );
+    // The release exists only where the answering server installs from; other servers may not.
+    const releaseRepository = config?.environment.releaseRepository;
+    return get.result(serverEnvironment.npmRelease({ environmentId, input: { spec } })).pipe(
+      Effect.map((release) =>
+        release === null
+          ? null
+          : {
+              version: release.version,
+              databaseMigration: release.databaseMigration,
+              ...(releaseRepository === undefined ? {} : { releaseRepository }),
+            },
+      ),
+    );
   }).pipe(Atom.withLabel(`npm-release:${spec}`)),
 );

@@ -49,7 +49,7 @@ export function OutdatedServerUpdateSection({
     startCheck(async () => {
       const description = await describe(environmentId);
       if (AsyncResult.isFailure(description)) throw squashAtomCommandFailure(description);
-      return description.value.serverVersion;
+      return description.value;
     });
   }
 
@@ -72,6 +72,7 @@ export function OutdatedServerUpdateSection({
               environmentId,
               input: { targetVersion },
               fromVersion: release.fromVersion,
+              releaseRepository: release.releaseRepository,
             });
           },
         },

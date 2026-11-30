@@ -557,6 +557,7 @@
   "c0794944a743d980": "Cette adresse prétend être {host}, déjà enregistré. Ajoutez-la plutôt comme route depuis les paramètres de cet environnement.",
   "7eabeed193759388": "L’ordre des routes doit lister chaque route enregistrée une seule fois.",
   "2461bdd8e58e0a72": "Les environnements T3 Connect ne peuvent pas être renommés ici.",
+  "8a9ad2acd5f01388": "Ce serveur installe les versions de {repository} ; {version} provient de {source}.",
   "18de69e3b6ac3891": "Le profil de connexion {connectionId} n’est pas une connexion bearer.",
   "0a84ce2f4fb90d82": "Le profil de connexion {connectionId} n’est pas une connexion SSH.",
   "468d32c6b30df608": "Tailscale HTTPS",

@@ -557,6 +557,7 @@
   "c0794944a743d980": "That address claims to be {host}, which is already saved. Add it as a route from that environment's settings instead.",
   "7eabeed193759388": "The route order must list every saved route once.",
   "2461bdd8e58e0a72": "T3 Connect environments cannot be renamed here.",
+  "8a9ad2acd5f01388": "This server installs releases from {repository}; {version} comes from {source}.",
   "18de69e3b6ac3891": "Connection profile {connectionId} is not a bearer connection.",
   "0a84ce2f4fb90d82": "Connection profile {connectionId} is not an SSH connection.",
   "468d32c6b30df608": "Tailscale HTTPS",

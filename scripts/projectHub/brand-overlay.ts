@@ -19,6 +19,8 @@ import { encodePngIco, WINDOWS_ICON_SIZES } from "../lib/icon-export.ts";
 import { PERSONAL_DESKTOP_OVERLAY_ENV_VARS } from "./desktop-overlay-env.ts";
 
 export const MARKER_FILE = ".brand-overlay.json";
+// Not imported from fork-safety.ts: `env` and `release-notes` run before `vp i`, without effect.
+const UPSTREAM_RELEASE_REPOSITORY = "pingdotgg/t3code";
 export const FLAVORS = ["personal", "public"] as const;
 export type BrandFlavor = (typeof FLAVORS)[number];
 
@@ -49,6 +51,8 @@ export interface BrandManifest {
   readonly notice: string;
   readonly shortName: string;
   readonly urls: Readonly<Record<string, string>>;
+  /** GitHub `owner/repo` whose Releases carry the CLI archives that installs, the SSH runner and updates download. */
+  readonly releaseRepository: string;
   readonly localeVariants: Readonly<Record<string, ReadonlyArray<readonly [string, string]>>>;
   readonly scopes: ReadonlyArray<string>;
   readonly exclude: ReadonlyArray<string>;
@@ -122,6 +126,15 @@ export function readManifest(repoRoot: string): BrandManifest {
   if (typeof manifest.shortName !== "string" || manifest.shortName.trim() === "") {
     throw new Error("brand/brand.json: shortName must be a non-empty string.");
   }
+  if (
+    typeof manifest.releaseRepository !== "string" ||
+    !/^[A-Za-z0-9-]+\/[A-Za-z0-9._-]+$/u.test(manifest.releaseRepository) ||
+    manifest.releaseRepository.toLowerCase() === UPSTREAM_RELEASE_REPOSITORY
+  ) {
+    throw new Error(
+      `brand/brand.json: releaseRepository must be this fork's "owner/repo", not ${UPSTREAM_RELEASE_REPOSITORY}.`,
+    );
+  }
   if (manifest.displayName.includes(manifest.upstreamName)) {
     throw new Error("FORK_PRODUCT_NAME must not contain FORK_UPSTREAM_NAME.");
   }
@@ -133,7 +146,7 @@ export function readManifest(repoRoot: string): BrandManifest {
   return manifest;
 }
 
-/** Fills `{{displayName}}`, `{{shortName}}`, `{{notice}}`, `{{urls.<name>}}`, `{{displayNameHyphenated}}`. */
+/** Fills `{{displayName}}`, `{{shortName}}`, `{{notice}}`, `{{releaseRepository}}`, `{{urls.<name>}}`, `{{displayNameHyphenated}}`. */
 export function renderTemplate(text: string, manifest: BrandManifest): string {
   return text.replace(/\{\{([A-Za-z.]+)\}\}/gu, (whole, key: string) => {
     if (key === "displayNameHyphenated") return manifest.displayName.replaceAll(" ", "-");
@@ -854,6 +867,32 @@ export function verifyOverlayText(root: string): VerifyReport {
 }
 
 /** For build scripts: the overlay problems that must stop a build, or none. */
+const RELEASE_REPOSITORY_SOURCE = "packages/shared/src/cliRelease.ts";
+
+/** Why `root` would not install and update servers from brand.json's release repository. Reads the
+ * value itself: with unrelated edits allowed, a stale marker proves nothing. */
+export function releaseRepositoryProblem(root: string): string | null {
+  let manifest: BrandManifest;
+  let text: string;
+  try {
+    manifest = readManifest(root);
+    text = NodeFS.readFileSync(NodePath.join(root, RELEASE_REPOSITORY_SOURCE), "utf8");
+  } catch (error) {
+    return `Could not check the release repository: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  const patch = manifest.patches.find((entry) => entry.file === RELEASE_REPOSITORY_SOURCE);
+  if (patch === undefined) return `brand/brand.json has no patch for ${RELEASE_REPOSITORY_SOURCE}.`;
+  // Only a live declaration counts, so comments are dropped before looking.
+  const live = text
+    .replace(/\/\*[\s\S]*?\*\//gu, "")
+    .split("\n")
+    .map((line) => line.replace(/\/\/.*$/u, "").trim())
+    .filter((line) => /^export const CLI_RELEASE_REPOSITORY\b/u.test(line));
+  return live.length === 1 && live[0] === renderTemplate(patch.replace, manifest).trim()
+    ? null
+    : `${RELEASE_REPOSITORY_SOURCE} does not declare ${manifest.releaseRepository} as its one release repository. Apply the personal brand overlay again.`;
+}
+
 export function brandOverlayBuildProblems(root: string): ReadonlyArray<string> {
   return verifyOverlayText(root).problems.map((problem) => `Brand overlay: ${problem}`);
 }
