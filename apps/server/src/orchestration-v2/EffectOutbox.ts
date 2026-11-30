@@ -245,6 +245,8 @@ export interface EffectOutboxV2Shape {
     readonly effectTypes: ReadonlyArray<OrchestrationEffectRequestV2["type"]>;
     readonly reason: string;
   }) => Effect.Effect<ReadonlyArray<string>, EffectOutboxError>;
+  /** Cancels every pending or running effect, for state copied from another server. */
+  readonly cancelAllUnsettled: (reason: string) => Effect.Effect<number, EffectOutboxError>;
   readonly signalCancellations: (effectIds: ReadonlyArray<string>) => Effect.Effect<void>;
   readonly awaitCancellation: (effectId: string) => Effect.Effect<void>;
   readonly clearCancellation: (effectId: string) => Effect.Effect<void>;
@@ -523,6 +525,24 @@ export const layer: Layer.Layer<EffectOutboxV2, never, SqlClient.SqlClient> = La
             RETURNING effect_id
           `;
           return rows.map(({ effect_id }) => effect_id);
+        },
+        Effect.mapError((cause) => new EffectOutboxError({ operation: "cancel-unsettled", cause })),
+      ),
+      cancelAllUnsettled: Effect.fn("EffectOutbox.cancelAllUnsettled")(
+        function* (reason) {
+          const now = DateTime.formatIso(yield* DateTime.now);
+          const rows = yield* sql<{ readonly effect_id: string }>`
+            UPDATE orchestration_v2_effect_outbox
+            SET
+              status = 'cancelled',
+              lease_owner = NULL,
+              completed_at = ${now},
+              updated_at = ${now},
+              last_error = ${reason}
+            WHERE status IN ('pending', 'running')
+            RETURNING effect_id
+          `;
+          return rows.length;
         },
         Effect.mapError((cause) => new EffectOutboxError({ operation: "cancel-unsettled", cause })),
       ),

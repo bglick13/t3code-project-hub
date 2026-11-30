@@ -1,7 +1,10 @@
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
+import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
 import type { WorkflowEngine } from "effect/workflow";
 
+import * as StateOwnership from "../environment/StateOwnership.ts";
+import * as CoordinatorAwarenessPublisher from "./CoordinatorAwarenessPublisher.ts";
 import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectCircuitBreakerService from "./ProjectCircuitBreakerService.ts";
@@ -141,10 +144,25 @@ export const layer = makeServicesLayer(
   ProjectCoordinatorRotationService.layerDefaultCoordinatorSessionRotationPort,
   ProjectDreamService.layerDefaultDreamExecutor,
   ProjectHubDevOpsLoops.layerDefaultUpstreamSyncDryRunExecutor,
-  ProjectHubDevOpsLoops.layerPersistentWorkflowRuntime(),
+  // Durable runs in a copy would dispatch workers into the original server's worktrees.
+  Layer.unwrap(
+    Effect.gen(function* () {
+      const { copiedFrom } = yield* StateOwnership.StateOwnership;
+      return copiedFrom === null
+        ? ProjectHubDevOpsLoops.layerPersistentWorkflowRuntime()
+        : ProjectHubDevOpsLoops.layerMemoryWorkflowRuntime;
+    }),
+  ),
   ProjectHubDevOpsLoops.layerDefaultDevOpsStageDispatcher,
   ProjectHubDevOpsLoops.layerDefaultCandidateFixVerifier,
 );
+
+/** Starts every Hub. On copied state none start: their Coordinators belong to the original server. */
+export const startRuntime = Effect.gen(function* () {
+  if ((yield* StateOwnership.StateOwnership).copiedFrom !== null) return;
+  yield* (yield* ProjectHubRuntime.ProjectHubRuntime).start();
+  yield* (yield* CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher).start();
+});
 
 export const layerTest = (
   rootDir: string,

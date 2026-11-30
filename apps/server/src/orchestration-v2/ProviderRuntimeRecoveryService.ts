@@ -85,6 +85,14 @@ export class ProviderRuntimeRecoveryService extends Context.Service<
     ) => Effect.Effect<ProviderRuntimeReconciliationSummary, ProviderRuntimeRecoveryError>;
     readonly prepareForShutdown: Effect.Effect<void, ProviderRuntimeRecoveryError>;
     readonly recover: Effect.Effect<ProviderRuntimeRecoverySummary, ProviderRuntimeRecoveryError>;
+    /**
+     * Startup on state copied from another server: what was in flight belongs to that server,
+     * so every run ends interrupted and nothing is continued, resent or replayed.
+     */
+    readonly recoverCopiedState: Effect.Effect<
+      ProviderRuntimeRecoverySummary,
+      ProviderRuntimeRecoveryError
+    >;
   }
 >()("t3/orchestration-v2/ProviderRuntimeRecoveryService") {}
 
@@ -1107,10 +1115,13 @@ export const make = Effect.gen(function* () {
     },
   );
 
-  const reconcile = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
+  const reconcileWith = Effect.fn("ProviderRuntimeRecoveryService.reconcile")(function* (
     trigger: "startup" | "shutdown",
+    allowContinuation: boolean,
   ) {
-    const continueAfterRestart = yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null));
+    const continueAfterRestart = allowContinuation
+      ? yield* settings.getSettings.pipe(Effect.orElseSucceed(() => null))
+      : null;
     const threadIds = yield* projections
       .getRecoveryThreadIds("runtime")
       .pipe(
@@ -1257,11 +1268,34 @@ export const make = Effect.gen(function* () {
     Effect.mapError((cause) => new ProviderRuntimeRecoveryError({ operation: "reconcile", cause })),
   );
 
+  const reconcile = (trigger: "startup" | "shutdown") => reconcileWith(trigger, true);
+
   const recover = Effect.gen(function* () {
     return (yield* reconcile("startup")) satisfies ProviderRuntimeRecoverySummary;
   });
 
-  return ProviderRuntimeRecoveryService.of({ reconcile, prepareForShutdown, recover });
+  const recoverCopiedState = Effect.gen(function* () {
+    // First, so the reconcile below finds no checkpoint or continuation left to wait on.
+    const cancelled = yield* outbox
+      .cancelAllUnsettled("Cancelled because this server's state was copied from another server.")
+      .pipe(
+        Effect.mapError(
+          (cause) => new ProviderRuntimeRecoveryError({ operation: "drain-outbox", cause }),
+        ),
+      );
+    const summary = yield* reconcileWith("startup", false);
+    return {
+      ...summary,
+      retiredEffects: summary.retiredEffects + cancelled,
+    } satisfies ProviderRuntimeRecoverySummary;
+  });
+
+  return ProviderRuntimeRecoveryService.of({
+    reconcile,
+    prepareForShutdown,
+    recover,
+    recoverCopiedState,
+  });
 });
 
 export const layer = Layer.effect(ProviderRuntimeRecoveryService, make);

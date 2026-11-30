@@ -2597,6 +2597,36 @@ it.layer(layerTest)("orchestration V2 foundation persistence", (it) => {
     }),
   );
 
+  it.effect("cancels every unsettled effect, replay-safe ones too, for copied state", () =>
+    Effect.gen(function* () {
+      const outbox = yield* EffectOutbox.EffectOutboxV2;
+      const runId = RunId.make("run:foundation-copied-state");
+      yield* outbox.enqueue([
+        {
+          id: "effect:foundation-copied-state:continue",
+          commandId: CommandId.make("command:foundation-copied-state:continue"),
+          threadId: ThreadId.make("thread:foundation-copied-state:a"),
+          request: { type: "provider-runtime.continue", sourceRunId: runId, processLossCount: 0 },
+        },
+        {
+          id: "effect:foundation-copied-state:start",
+          commandId: CommandId.make("command:foundation-copied-state:start"),
+          threadId: ThreadId.make("thread:foundation-copied-state:b"),
+          request: { type: "provider-turn.start", runId },
+        },
+      ]);
+      assert.equal(yield* outbox.cancelAllUnsettled("copied"), 2);
+      assert.equal(yield* outbox.cancelAllUnsettled("copied"), 0);
+      for (const effectId of [
+        "effect:foundation-copied-state:continue",
+        "effect:foundation-copied-state:start",
+      ]) {
+        const effect = yield* outbox.get(effectId);
+        assert.equal(Option.getOrUndefined(effect)?.status, "cancelled");
+      }
+    }),
+  );
+
   it.effect("does not resolve awaitSettled waiters until the cancel is signalled", () =>
     Effect.gen(function* () {
       const outbox = yield* EffectOutbox.EffectOutboxV2;

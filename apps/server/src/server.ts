@@ -11,7 +11,6 @@ import * as PullRequestSyncReactor from "./orchestration-v2/PullRequestSyncReact
 import * as PullRequestWatchReactor from "./orchestration-v2/PullRequestWatchReactor.ts";
 import * as CoordinatorAwarenessPublisher from "./projectHub/CoordinatorAwarenessPublisher.ts";
 import * as ProjectHubLayer from "./projectHub/ProjectHubLayer.ts";
-import * as ProjectHubRuntime from "./projectHub/ProjectHubRuntime.ts";
 import * as DelegatedTaskQuestionReactor from "./orchestration-v2/DelegatedTaskQuestionReactor.ts";
 import * as MilestoneHub from "./milestones/MilestoneHub.ts";
 import * as OrchestrationMilestones from "./milestones/OrchestrationMilestones.ts";
@@ -173,6 +172,7 @@ import * as Observability from "./observability/Observability.ts";
 import * as HeapSnapshot from "./observability/HeapSnapshot.ts";
 import * as EventLoopMonitor from "./observability/EventLoopMonitor.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import * as DirectEndpoints from "./environment/DirectEndpoints.ts";
 import * as RemoteOpenTargets from "./environment/RemoteOpenTargets.ts";
 import * as AuthHttp from "./auth/http.ts";
@@ -769,6 +769,8 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
   ),
   Layer.effectDiscard(
     Effect.gen(function* () {
+      // A watch wakes its thread, which in a copy works in the original server's worktree.
+      if ((yield* StateOwnership.StateOwnership).copiedFrom !== null) return;
       const service = yield* PullRequestWatchReactor.PullRequestWatchReactor;
       yield* service.start();
     }),
@@ -788,12 +790,7 @@ const layerRuntimeCoreDependenciesBase = Layer.mergeAll(
       yield* (yield* OrchestrationMilestones.OrchestrationMilestones).start();
     }),
   ).pipe(Layer.provide(OrchestrationMilestones.layer), Layer.provide(ProjectionStoreV2.layer)),
-  Layer.effectDiscard(
-    Effect.gen(function* () {
-      yield* (yield* ProjectHubRuntime.ProjectHubRuntime).start();
-      yield* (yield* CoordinatorAwarenessPublisher.CoordinatorAwarenessPublisher).start();
-    }),
-  ).pipe(
+  Layer.effectDiscard(ProjectHubLayer.startRuntime).pipe(
     // Memoized: the same AgentAwarenessRelay instance the runtime core starts.
     Layer.provide(
       CoordinatorAwarenessPublisher.layer.pipe(Layer.provide(AgentAwarenessRelay.layer)),
@@ -882,6 +879,9 @@ const layerRuntimeCoreDependencies = layerRuntimeCoreDependenciesBase.pipe(
   Layer.provideMerge(Layer.mergeAll(NativeAppIconResolver.layer, layerProjectFaviconResolver)),
   Layer.provideMerge(layerRepositoryIdentityResolver),
   Layer.provideMerge(CodexManagedTokenBroker.layer),
+  Layer.provideMerge(
+    StateOwnership.layer.pipe(Layer.provide(Layer.merge(layerPersistence, layerServerEnvironment))),
+  ),
   Layer.provideMerge(layerServerEnvironment),
   Layer.provideMerge(layerAuth),
   Layer.provideMerge(

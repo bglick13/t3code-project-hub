@@ -6,6 +6,7 @@ import * as Ref from "effect/Ref";
 import * as Scope from "effect/Scope";
 import * as Semaphore from "effect/Semaphore";
 
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import { forkParked, withoutParentSpan } from "../serverActivation.ts";
 
 export class Scheduler extends Context.Service<
@@ -60,3 +61,16 @@ const make = Effect.gen(function* () {
 });
 
 export const layer = Layer.effect(Scheduler, make);
+
+const layerIdle = Layer.succeed(
+  Scheduler,
+  Scheduler.of({ register: Effect.fnUntraced(function* () {}) }),
+);
+
+/** Due work starts agents, so a server on state copied from another server runs none. */
+export const layerUnlessCopied = Layer.unwrap(
+  Effect.gen(function* () {
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
+    return copiedFrom === null ? layer : layerIdle;
+  }),
+);

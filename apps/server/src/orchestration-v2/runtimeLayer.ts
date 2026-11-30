@@ -466,6 +466,6 @@ export const layerProduction = Layer.mergeAll(
 ).pipe(
   Layer.provide(ResourceCleanupService.layer.pipe(Layer.provide(layerScheduledTaskProvided))),
   Layer.provideMerge(layerProjectService),
-  Layer.provide(Scheduler.layer),
+  Layer.provide(Scheduler.layerUnlessCopied),
   Layer.provideMerge(layerEventInfrastructure),
 );

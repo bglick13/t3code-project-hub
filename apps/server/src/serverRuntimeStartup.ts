@@ -52,6 +52,7 @@ import { forkParked, forkParkedFiber } from "./serverActivation.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { getServerOwners } from "./telemetry/Identify.ts";
 import * as ServerEnvironment from "./environment/ServerEnvironment.ts";
+import * as StateOwnership from "./environment/StateOwnership.ts";
 import * as EnvironmentAuth from "./auth/EnvironmentAuth.ts";
 import { headlessServeOutput, resolveLocalOrigin } from "./startupAccess.ts";
 
@@ -461,6 +462,7 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
   const lifecycleEvents = yield* ServerLifecycleEvents.ServerLifecycleEvents;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
   const serverEnvironment = yield* ServerEnvironment.ServerEnvironment;
+  const { copiedFrom } = yield* StateOwnership.StateOwnership;
   const random = yield* SecureRandom.SecureRandom;
   const launcher = yield* ServiceLauncherClient.ServiceLauncherClient;
 
@@ -552,11 +554,20 @@ const make = Effect.fn("serverRuntimeStartup.make")(function* (options?: Startup
           ),
         ),
       ),
-      recover: runStartupPhase("orchestration-v2.recovery", providerRuntimeRecovery.recover),
-      recoverDelegatedTasks: runStartupPhase(
-        "orchestration-v2.delegated-tasks.recover",
-        orchestrator.recoverDelegatedTasks,
+      recover: runStartupPhase(
+        "orchestration-v2.recovery",
+        copiedFrom === null
+          ? providerRuntimeRecovery.recover
+          : providerRuntimeRecovery.recoverCopiedState,
       ),
+      // Delivering a child's result starts a turn in its parent.
+      recoverDelegatedTasks:
+        copiedFrom === null
+          ? runStartupPhase(
+              "orchestration-v2.delegated-tasks.recover",
+              orchestrator.recoverDelegatedTasks,
+            )
+          : Effect.void,
       startEffectWorker: runStartupPhase(
         "orchestration-v2.effect-worker.start",
         startEffectWorkerWithRelay({

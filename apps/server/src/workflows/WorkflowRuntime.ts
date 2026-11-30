@@ -31,6 +31,7 @@ import * as Stream from "effect/Stream";
 import * as SubscriptionRef from "effect/SubscriptionRef";
 
 import * as ServerConfig from "../config.ts";
+import * as StateOwnership from "../environment/StateOwnership.ts";
 import * as ProjectHubWorkflowBridge from "../projectHub/ProjectHubWorkflowBridge.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { engineTag, text, type WorkflowDefinition } from "./workflow.ts";
@@ -970,13 +971,16 @@ export const layer = Layer.effectContext(
     const settings = yield* ServerSettings.ServerSettingsService;
     const where = Option.getOrElse(override, () => config.workflowsDir);
     const changes = yield* settings.subscribeChanges;
+    const { copiedFrom } = yield* StateOwnership.StateOwnership;
     const gated = yield* gate(
       make(
         Effect.map(
           Effect.promise((): Promise<typeof WorkflowEngine> => import("./WorkflowEngine.ts")),
           (engine) => (definitions) =>
             engine
-              .layer(definitions)
+              // Copied runs drive the original server's threads: with nothing registered, only
+              // their history is served.
+              .layer(copiedFrom === null ? definitions : [])
               .pipe(
                 Layer.provide(WorkflowAgentThreads.layer),
                 Layer.provide(forge),

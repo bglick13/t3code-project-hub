@@ -42,3 +42,10 @@ backend.
 - Cap consecutive crash recoveries per unfinished turn so a crashing turn cannot loop forever.
 - Never auto-continue a turn that is archived, settled, snoozed, user-stopped, or waiting on a
   blocking user action (approval, question, or secret).
+- A database copied to another server still points at the original's worktrees and provider
+  sessions. `statev2.sqlite` records the environment ID that owns it
+  ([StateOwnership](../../apps/server/src/environment/StateOwnership.ts)). When it names another
+  environment, startup cancels the whole outbox and ends in-flight runs without continuing them,
+  and the scheduler, workflows, pull request watches, and Project Hubs stay off. This lasts until
+  `T3CODE_ADOPT_COPIED_STATE=1` makes the server the owner. The table is created at runtime, not as
+  a migration, because upstream shares this database.
