@@ -1,3 +1,7 @@
+import { DndContext, closestCenter, useSensor, useSensors, type DragEndEvent } from "@dnd-kit/core";
+import { restrictToParentElement, restrictToVerticalAxis } from "@dnd-kit/modifiers";
+import { SortableContext, useSortable, verticalListSortingStrategy } from "@dnd-kit/sortable";
+import { CSS } from "@dnd-kit/utilities";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import { groupIconFallbacks } from "@t3tools/client-runtime/state/project-grouping";
 import type { ScopedProjectRef } from "@t3tools/contracts";
@@ -10,7 +14,9 @@ import { cn } from "~/lib/utils";
 import { useLocalStorage } from "../../hooks/useLocalStorage";
 import { useQuietThreadShell } from "../../state/entities";
 import type { SidebarHubEntry } from "../../sidebarProjectGrouping";
+import { useUiStateStore } from "../../uiStateStore";
 import { resolveSidebarFolderDot } from "../Sidebar.logic";
+import { SidebarPointerSensor } from "../Sidebar.pointer";
 import { ProjectFavicon } from "../ProjectFavicon";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -19,6 +25,10 @@ import { FOLDER_DOT_CLASS_NAME, FOLDER_DOT_LABEL } from "./SidebarProjectFolderH
 
 const HUBS_EXPANDED_KEY = "t3code:sidebar:hubs-expanded";
 const HUB_SETUP_DISMISSED_KEY = "t3code:sidebar:hub-setup-dismissed";
+const noop = () => {};
+// useSensor memoizes options by identity, so they live at module scope.
+const HUB_SENSOR_OPTIONS = { distance: 6, onAttach: noop, onFinish: noop };
+const HUB_DRAG_MODIFIERS = [restrictToVerticalAxis, restrictToParentElement];
 
 /** Every enabled Hub, whatever the sidebar's project scope, so any of them is one click away. */
 export const SidebarHubSection = memo(function SidebarHubSection(props: {
@@ -28,6 +38,12 @@ export const SidebarHubSection = memo(function SidebarHubSection(props: {
 }) {
   const gt = useGT();
   const [expanded, setExpanded] = useLocalStorage(HUBS_EXPANDED_KEY, true, Schema.Boolean);
+  const reorderHubs = useUiStateStore((store) => store.reorderHubs);
+  const sensors = useSensors(useSensor(SidebarPointerSensor, HUB_SENSOR_OPTIONS));
+  const keys = props.entries.map((entry) => entry.key);
+  const handleDragEnd = ({ active, over }: DragEndEvent) => {
+    if (over && active.id !== over.id) reorderHubs(keys, String(active.id), String(over.id));
+  };
   let unreadCount = 0;
   let urgentCount = 0;
   for (const entry of props.entries) {
@@ -58,16 +74,25 @@ export const SidebarHubSection = memo(function SidebarHubSection(props: {
         </CollapsibleSectionHeader>
       </div>
       {expanded ? (
-        <ul className="flex flex-col gap-px">
-          {props.entries.map((entry) => (
-            <SidebarHubRow
-              key={entry.key}
-              entry={entry}
-              isActive={entry.key === props.activeKey}
-              onOpen={props.onOpen}
-            />
-          ))}
-        </ul>
+        <DndContext
+          sensors={sensors}
+          collisionDetection={closestCenter}
+          modifiers={HUB_DRAG_MODIFIERS}
+          onDragEnd={handleDragEnd}
+        >
+          <SortableContext items={keys} strategy={verticalListSortingStrategy}>
+            <ul className="flex flex-col gap-px">
+              {props.entries.map((entry) => (
+                <SidebarHubRow
+                  key={entry.key}
+                  entry={entry}
+                  isActive={entry.key === props.activeKey}
+                  onOpen={props.onOpen}
+                />
+              ))}
+            </ul>
+          </SortableContext>
+        </DndContext>
       ) : null}
     </section>
   );
@@ -80,6 +105,10 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
 }) {
   const m = useMessages();
   const { entry } = props;
+  // Pointer only: the sidebar's other sortable lists have no keyboard reordering either.
+  const { setNodeRef, listeners, transform, transition, isDragging } = useSortable({
+    id: entry.key,
+  });
   const coordinator = useQuietThreadShell(
     entry.coordinatorThreadId
       ? scopeThreadRef(entry.projectRef.environmentId, entry.coordinatorThreadId)
@@ -89,10 +118,15 @@ const SidebarHubRow = memo(function SidebarHubRow(props: {
   const status = coordinator ? resolveSidebarFolderDot([coordinator]) : null;
   const dot = status === "unread" ? null : status;
   return (
-    <li className="list-none">
+    <li
+      ref={setNodeRef}
+      style={{ transform: CSS.Translate.toString(transform), transition }}
+      className={cn("list-none", isDragging && "relative z-10")}
+    >
       <button
         type="button"
         data-testid="sidebar-hub-row"
+        {...listeners}
         aria-current={props.isActive ? "page" : undefined}
         onClick={() => props.onOpen(entry.projectRef)}
         className={cn(

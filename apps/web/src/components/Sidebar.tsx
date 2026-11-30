@@ -1061,6 +1061,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   const projectGroupsRef = useRef(projectGroups);
   const persistedProjectScopeKeys = useUiStateStore((store) => store.sidebarProjectScopeKeys);
   const setPersistedProjectScopeKeys = useUiStateStore((store) => store.setSidebarProjectScopeKeys);
+  const hubOrder = useUiStateStore((store) => store.hubOrder);
   const [projectScopeMenuState, dispatchProjectScopeMenu] = useReducer(
     reduceSidebarProjectScopeMenuState,
     { open: false, query: "" },
@@ -3194,6 +3195,7 @@ export default function Sidebar({ routeReveal }: { routeReveal: SidebarRouteReve
   );
   const hubEntries = buildSidebarHubEntries({
     groups: projectGroups,
+    order: hubOrder,
     getSummary: (ref) =>
       projectHubSummaries.get(projectHubSummaryKey(ref.environmentId, ref.projectId)),
     resolveEnvironmentLabel: (environmentId) => environmentLabelById.get(environmentId) ?? null,

@@ -16,6 +16,7 @@ import {
 } from "@t3tools/client-runtime/state/project-grouping";
 import { msg } from "gt-react";
 
+import { orderItemsByPreferredIds } from "./components/Sidebar.logic";
 import { m, type MessageResolver } from "./i18n/messages";
 import type { Project } from "./types";
 
@@ -374,9 +375,13 @@ export interface SidebarHubEntry {
   readonly coordinatorThreadId: ThreadId | null;
 }
 
-/** One row per enabled Hub, urgent unread first, then unread, then by name. */
+/**
+ * One row per enabled Hub in the user's saved order. Hubs not in it follow by name; unread never
+ * moves a row, so rows stay put as they are read.
+ */
 export function buildSidebarHubEntries(input: {
   readonly groups: ReadonlyArray<SidebarProjectSnapshot>;
+  readonly order: readonly string[];
   readonly getSummary: (projectRef: ScopedProjectRef) => ProjectHubSummary | undefined;
   readonly resolveEnvironmentLabel: (environmentId: EnvironmentId) => string | null;
 }): SidebarHubEntry[] {
@@ -407,17 +412,19 @@ export function buildSidebarHubEntries(input: {
   for (const row of rows) {
     nameCounts.set(row.group.displayName, (nameCounts.get(row.group.displayName) ?? 0) + 1);
   }
-  const rank = (row: Pick<SidebarHubEntry, "unreadCount" | "urgentCount">) =>
-    row.urgentCount > 0 ? 0 : row.unreadCount > 0 ? 1 : 2;
-  return rows
+  const byName = rows
     .map(({ memberLabel, ...row }) => ({
       ...row,
       environmentLabel: (nameCounts.get(row.group.displayName) ?? 0) > 1 ? memberLabel : null,
     }))
     .toSorted(
       (a, b) =>
-        rank(a) - rank(b) ||
         a.group.displayName.localeCompare(b.group.displayName) ||
         (a.environmentLabel ?? "").localeCompare(b.environmentLabel ?? ""),
     );
+  return orderItemsByPreferredIds({
+    items: byName,
+    preferredIds: input.order,
+    getId: (entry) => entry.key,
+  });
 }

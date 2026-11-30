@@ -12,7 +12,7 @@ import { Atom } from "effect/reactivity";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { userEvent } from "vite-plus/test/browser";
 
-import { render } from "../../test/render";
+import { act, render } from "../../test/render";
 import { useProjectHubRouteKey } from "../hooks/useProjectHubRouteKey";
 import { __setClientSettingsForTests, getClientSettings } from "../hooks/useSettings";
 import { makeThreadFixture } from "../test-fixtures";
@@ -24,6 +24,7 @@ import {
 } from "../state/entities";
 import { useConnectedEnvironmentIds, usePrimaryEnvironmentId } from "../state/environments";
 import type { Project } from "../types";
+import { useUiStateStore } from "../uiStateStore";
 import {
   projectHubSummariesAcrossAtom,
   projectHubSummariesLoadedAcrossAtom,
@@ -88,8 +89,11 @@ function setup(input: {
   loaded?: boolean;
   activeKey?: string | null;
   coordinators?: readonly EnvironmentThreadShell[];
+  hubOrder?: readonly string[];
 }): Disposable {
   const stack = new DisposableStack();
+  stack.defer(() => useUiStateStore.setState({ hubOrder: [] }));
+  useUiStateStore.setState({ hubOrder: [...(input.hubOrder ?? [])] });
   const previousSettings = getClientSettings();
   stack.defer(() => __setClientSettingsForTests(previousSettings));
   __setClientSettingsForTests(DEFAULT_CLIENT_SETTINGS);
@@ -127,8 +131,33 @@ const renderSidebar = () =>
     </SidebarProvider>,
   );
 
+const hubNames = (rows: { elements: () => Element[] }) =>
+  rows.elements().map((row) => row.querySelector("span.truncate")?.textContent);
+
+async function dragRow(from: Element, to: Element) {
+  const start = from.getBoundingClientRect();
+  const end = to.getBoundingClientRect();
+  const pointer = (type: string, y: number) =>
+    new PointerEvent(type, {
+      bubbles: true,
+      cancelable: true,
+      pointerId: 1,
+      isPrimary: true,
+      button: 0,
+      buttons: type === "pointerup" ? 0 : 1,
+      clientX: start.x + 10,
+      clientY: y,
+    });
+  await act(() => from.dispatchEvent(pointer("pointerdown", start.y + 4)));
+  await act(() =>
+    document.dispatchEvent(pointer("pointermove", start.y + 4 + Math.sign(end.y - start.y) * 10)),
+  );
+  await act(() => document.dispatchEvent(pointer("pointermove", end.y + 4)));
+  await act(() => document.dispatchEvent(pointer("pointerup", end.y + 4)));
+}
+
 describe("sidebar Hubs section", () => {
-  it("lists every enabled Hub, unread first, and opens the clicked one", async () => {
+  it("lists every enabled Hub by name, whatever is unread, and opens the clicked one", async () => {
     const coordinatorId = ThreadId.make("infra-coordinator");
     const coordinator = {
       ...makeThreadFixture({
@@ -160,16 +189,16 @@ describe("sidebar Hubs section", () => {
 
     const rows = screen.getByTestId("sidebar-hub-row");
     expect(rows.elements().map((row) => row.textContent)).toEqual([
-      "MGmarketing2",
       "IAinfra, working",
+      "MGmarketing2",
       "T3t3code",
     ]);
     await expect.element(rows.nth(2)).toHaveAttribute("aria-current", "page");
-    await expect.element(rows.nth(0)).not.toHaveAttribute("aria-current");
+    await expect.element(rows.nth(1)).not.toHaveAttribute("aria-current");
     expect(screen.container.querySelector('[aria-label^="Open Project Hub for"]')).toBeNull();
 
     const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
-    await userEvent.click(rows.nth(0));
+    await userEvent.click(rows.nth(1));
     expect(navigate).toHaveBeenCalledExactlyOnceWith({
       to: "/project-hub/$environmentId/$projectId",
       params: { environmentId: local, projectId: "marketing" },
@@ -178,6 +207,45 @@ describe("sidebar Hubs section", () => {
     await userEvent.click(screen.getByTestId("sidebar-hubs-toggle"));
     expect(screen.getByTestId("sidebar-hub-row").elements()).toHaveLength(0);
     await expect.element(screen.getByTestId("sidebar-hubs-toggle")).toHaveTextContent("Hubs32");
+  });
+
+  it("keeps a dragged order across renders and appends new Hubs by name", async () => {
+    using _setup = setup({
+      projects: [project("alpha"), project("beta"), project("gamma")],
+      summaries: [summary("alpha"), summary("beta"), summary("gamma", { unreadOutboxCount: 4 })],
+    });
+    await using screen = await renderSidebar();
+    const rows = screen.getByTestId("sidebar-hub-row");
+    expect(hubNames(rows)).toEqual(["alpha", "beta", "gamma"]);
+
+    const navigate = vi.spyOn(screen.router!, "navigate").mockResolvedValue(undefined);
+    await dragRow(rows.nth(2).element(), rows.nth(0).element());
+    await vi.waitFor(() => expect(hubNames(rows)).toEqual(["gamma", "alpha", "beta"]));
+    expect(navigate).not.toHaveBeenCalled();
+    expect(useUiStateStore.getState().hubOrder).toEqual([
+      `${local}:gamma`,
+      `${local}:alpha`,
+      `${local}:beta`,
+    ]);
+
+    // Reading a Hub and a new Hub appearing leave the saved rows where the user put them.
+    vi.mocked(useProjects).mockReturnValue([
+      project("alpha"),
+      project("beta"),
+      project("gamma"),
+      project("aardvark"),
+    ]);
+    vi.mocked(projectHubSummariesAcrossAtom).mockReturnValue(
+      Atom.make(
+        new Map([summary("alpha"), summary("beta"), summary("gamma"), summary("aardvark")]),
+      ),
+    );
+    await screen.rerender(
+      <SidebarProvider>
+        <Sidebar routeReveal={{ observedKey: null, pendingKey: null }} />
+      </SidebarProvider>,
+    );
+    await vi.waitFor(() => expect(hubNames(rows)).toEqual(["gamma", "alpha", "beta", "aardvark"]));
   });
 
   it("offers setup in the same slot until the first Hub, and stays gone once dismissed", async () => {
