@@ -3032,9 +3032,10 @@ const make = Effect.gen(function* () {
           createdAt: row.created_at,
           updatedAt: row.updated_at,
         })),
-        // The system timer is inferred on import, so only an adopted timer adds a field older
-        // servers would strip (and so fail the bundle digest).
+        // Older servers strip this field and then fail the bundle digest, so it is left out for
+        // them, and when import can infer the system timer from its reserved id.
         ...(nightlyDreamTimerId === null ||
+        targetSchemaVersion !== undefined ||
         nightlyDreamTimerId === ProjectTimerService.nightlyDreamSystemTimerId(projectId)
           ? {}
           : { nightlyDreamTimerId }),

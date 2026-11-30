@@ -457,6 +457,9 @@ it.effect("an adopted hand-made nightly timer survives export and import", () =>
       yield* hub.updateConfig({ projectId: sourceId, dreamConfig: { enabled: true } });
       const bundle = yield* hub.exportBundle(sourceId);
       expect(bundle.payload.nightlyDreamTimerId).toBe(handMade.id);
+      // Servers on schema 13 or older strip unknown fields before checking the digest.
+      const forOlder = yield* hub.exportBundle(sourceId, { targetSchemaVersion: 13 });
+      expect(Object.keys(forOlder.payload)).not.toContain("nightlyDreamTimerId");
       return { bundle, handMadeId: handMade.id };
     }).pipe(Effect.provide(makeEnv(allReady)));
 
