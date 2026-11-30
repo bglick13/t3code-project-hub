@@ -1,4 +1,5 @@
 import {
+  RelayAgentActivityActionTarget,
   RelayAgentActivityAggregateState,
   RelayAgentAwarenessPhase,
 } from "@t3tools/contracts/relay";
@@ -37,6 +38,9 @@ export const ApnsNotificationPayload = Schema.Struct({
   deepLink: Schema.String,
   phase: Schema.optional(RelayAgentAwarenessPhase),
   updatedAt: Schema.optional(Schema.String),
+  /** Button order; the device letters them A–D under a `hub-choice-<n>` category. */
+  actionIds: Schema.optional(Schema.Array(Schema.String)),
+  actionTarget: Schema.optional(RelayAgentActivityActionTarget),
 });
 export type ApnsNotificationPayload = typeof ApnsNotificationPayload.Type;
 

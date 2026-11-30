@@ -512,6 +512,32 @@ describe("routeAgentNotificationResponseOnce", () => {
     expect(navigate).toHaveBeenCalledTimes(2);
   });
 
+  it("opens the Hub and hands a button tap to its handler once, cold start included", async () => {
+    const response = {
+      actionIdentifier: "hub-choice-option-1",
+      ...responseWithData({ deepLink: "/project-hub/env/proj/overview" }, "choice-push"),
+    } as unknown as NotificationResponse;
+    const handledResponseIds = new Set<string>();
+    const navigate = vi.fn();
+    const onResponse = vi.fn();
+    const handleResponse = (response: unknown) =>
+      routeAgentNotificationResponseOnce({ handledResponseIds, response, navigate, onResponse });
+
+    await consumeLastAgentNotificationResponse({
+      getLastResponse: () => Promise.resolve(response),
+      clearLastResponse: () => Promise.resolve(),
+      handleResponse,
+    });
+    // The live listener reports the same cold-start tap again.
+    handleResponse(response);
+
+    expect(navigate).toHaveBeenCalledExactlyOnceWith("/project-hub/env/proj/overview");
+    expect(onResponse).toHaveBeenCalledExactlyOnceWith(response);
+    expect(navigate.mock.invocationCallOrder[0]).toBeLessThan(
+      onResponse.mock.invocationCallOrder[0]!,
+    );
+  });
+
   it("discards malformed destination ids without leaving the response pending", async () => {
     const response = responseWithData({
       environmentId: "env",

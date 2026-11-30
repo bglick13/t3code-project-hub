@@ -1,0 +1,112 @@
+import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
+import { EnvironmentId, ProjectId } from "@t3tools/contracts";
+import * as Option from "effect/Option";
+import { AsyncResult, type Atom, type AtomRegistry } from "effect/reactivity";
+import * as Notifications from "expo-notifications";
+import { Platform } from "react-native";
+
+import * as Dialog from "../../components/ui/Dialog";
+import { appAtomRegistry } from "../../state/atom-registry";
+import { environmentProjects } from "../../state/projects";
+import { serverEnvironment } from "../../state/server";
+import {
+  answerOutboxNotificationChoice,
+  type OutboxChoiceHostView,
+  type OutboxNotificationChoice,
+  outboxChoiceFromResponse,
+  registerHubChoiceCategories,
+} from "./outboxNotificationChoices";
+
+// A cold start reconnects saved environments in a few seconds; past this, answer in the app.
+const CONNECT_TIMEOUT_MS = 30_000;
+
+/** Registers the lettered button categories the relay names on Outbox question pushes. */
+export function installHubChoiceCategories(): Promise<void> {
+  return registerHubChoiceCategories(Notifications, Platform.OS);
+}
+
+/** Keeps the atom mounted until `pick` finds a value, or resolves undefined at the deadline. */
+function waitForAtom<A, B>(
+  registry: AtomRegistry.AtomRegistry,
+  atom: Atom.Atom<A>,
+  pick: (value: A) => B | undefined,
+  deadline: number,
+): Promise<B | undefined> {
+  return new Promise((resolve) => {
+    let settled = false;
+    let unsubscribe: (() => void) | undefined;
+    const finish = (value: B | undefined) => {
+      if (settled) return;
+      settled = true;
+      clearTimeout(timeout);
+      unsubscribe?.();
+      resolve(value);
+    };
+    const offer = (value: A) => {
+      const picked = pick(value);
+      if (picked !== undefined) finish(picked);
+    };
+    const timeout = setTimeout(() => finish(undefined), Math.max(0, deadline - Date.now()));
+    unsubscribe = registry.subscribe(atom, offer);
+    if (settled) unsubscribe();
+    else offer(registry.get(atom));
+  });
+}
+
+/** Reads the tapped question's project from its own host, so the push cannot vouch for itself. */
+async function loadHostView(
+  registry: AtomRegistry.AtomRegistry,
+  choice: OutboxNotificationChoice,
+): Promise<OutboxChoiceHostView | null> {
+  const deadline = Date.now() + CONNECT_TIMEOUT_MS;
+  const environmentId = EnvironmentId.make(choice.environmentId);
+  const projectId = ProjectId.make(choice.projectId);
+  const [hub, project] = await Promise.all([
+    waitForAtom(
+      registry,
+      serverEnvironment.projectHubLive({ environmentId, input: { projectId } }),
+      (result) => Option.getOrUndefined(AsyncResult.value(result)),
+      deadline,
+    ),
+    waitForAtom(
+      registry,
+      environmentProjects.projectAtom({ environmentId, projectId }),
+      (value) => value ?? undefined,
+      deadline,
+    ),
+  ]);
+  if (hub === undefined || project === undefined) return null;
+  return {
+    projectTitle: project.title,
+    outbox: hub.status === "supported" ? hub.snapshot.outbox : null,
+  };
+}
+
+/** Answers the Outbox question behind a lettered button tap; any other tap is ignored. */
+export function handleOutboxNotificationResponse(
+  response: unknown,
+  registry: AtomRegistry.AtomRegistry = appAtomRegistry,
+): void {
+  const choice = outboxChoiceFromResponse(response);
+  if (choice === null) return;
+  void answerOutboxNotificationChoice({
+    choice,
+    loadHost: (target) => loadHostView(registry, target),
+    answer: (target) =>
+      runAtomCommand(
+        registry,
+        serverEnvironment.projectHubOutboxAnswer,
+        {
+          environmentId: EnvironmentId.make(target.environmentId),
+          input: {
+            projectId: ProjectId.make(target.projectId),
+            messageId: target.messageId,
+            optionId: target.optionId,
+            expectedRevision: target.expectedRevision,
+          },
+        },
+        { reportFailure: false },
+      ),
+    alert: (title, message) => Dialog.alert(title, message),
+  });
+}

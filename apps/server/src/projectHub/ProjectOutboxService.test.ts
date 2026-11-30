@@ -2263,6 +2263,59 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
   }).pipe(Effect.provide(makeTestEnv("question-answer"))),
 );
 
+it.effect("an answer sent against an older revision cannot overwrite a newer one", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-outbox-stale-answer");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Ship now?",
+      body: "",
+      options: [
+        { id: "yes", label: "Yes" },
+        { id: "no", label: "No" },
+      ],
+    });
+    const lead = yield* outbox.unreadAttentionLead(projectId, {
+      idPrefix: "none:",
+      dedupeKeyPrefix: "none:",
+    });
+    expect(lead?.question).toEqual({ options: question.options, revision: 0 });
+
+    // The push was sent at revision 0; the question was answered in the app before the tap.
+    yield* outbox.answer({ projectId, messageId: question.id, optionId: "yes" });
+    const stale = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: question.id, optionId: "no", expectedRevision: 0 }),
+    );
+    expect(stale._tag).toBe("ProjectHubConflictError");
+    expect((yield* outbox.list(projectId, 10))[0]?.answer?.optionId).toBe("yes");
+
+    // Repeating the standing answer is not a change, so it still succeeds.
+    const same = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "yes",
+      expectedRevision: 0,
+    });
+    expect(same.answer?.optionId).toBe("yes");
+    const current = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "no",
+      expectedRevision: 1,
+    });
+    expect(current.answer?.optionId).toBe("no");
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("question-stale-answer"))),
+);
+
 it.effect("outboxOptionsProblem rejects option sets the UI cannot offer as one tap", () =>
   Effect.sync(() => {
     const a = { id: "a", label: "A" };

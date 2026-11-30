@@ -11,6 +11,8 @@ import * as OpenApi from "effect/http-api/OpenApi";
 import {
   DpopFailureReason,
   EnvironmentId,
+  NonNegativeInt,
+  ProjectId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "./baseSchemas.ts";
@@ -116,6 +118,24 @@ export const RelayDeviceUnregistrationParams = Schema.Struct({
 });
 export type RelayDeviceUnregistrationParams = typeof RelayDeviceUnregistrationParams.Type;
 
+const MIN_RELAY_AGENT_ACTIVITY_ACTIONS = 2;
+const MAX_RELAY_AGENT_ACTIVITY_ACTIONS = 4;
+
+export const RelayAgentActivityAction = Schema.Struct({
+  id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
+  label: TrimmedNonEmptyString.check(Schema.isMaxLength(200)),
+});
+export type RelayAgentActivityAction = typeof RelayAgentActivityAction.Type;
+
+/** The Project Hub Outbox question a row's actions answer, echoed to the device as is. */
+export const RelayAgentActivityActionTarget = Schema.Struct({
+  projectId: ProjectId,
+  outboxId: TrimmedNonEmptyString.check(Schema.isMaxLength(128)),
+  /** The question's answer revision when it was published; a newer one makes the tap stale. */
+  revision: NonNegativeInt,
+});
+export type RelayAgentActivityActionTarget = typeof RelayAgentActivityActionTarget.Type;
+
 export const RelayAgentActivityState = Schema.Struct({
   environmentId: EnvironmentId,
   threadId: ThreadId,
@@ -127,8 +147,70 @@ export const RelayAgentActivityState = Schema.Struct({
   modelTitle: TrimmedNonEmptyString,
   updatedAt: TrimmedNonEmptyString,
   deepLink: TrimmedNonEmptyString,
+  /**
+   * One-tap choices for a waiting row, shown as lettered push buttons in order. Relays and
+   * clients that predate them drop the field and send a plain alert.
+   */
+  actions: Schema.optional(
+    Schema.Array(RelayAgentActivityAction).check(
+      Schema.isMinLength(MIN_RELAY_AGENT_ACTIVITY_ACTIONS),
+      Schema.isMaxLength(MAX_RELAY_AGENT_ACTIVITY_ACTIONS),
+    ),
+  ),
+  actionTarget: Schema.optional(RelayAgentActivityActionTarget),
 });
 export type RelayAgentActivityState = typeof RelayAgentActivityState.Type;
+
+export const MAX_RELAY_SUMMARY_TEXT_LENGTH = 120;
+const MAX_RELAY_CHOICE_LABEL_LENGTH = 60;
+const RELAY_CHOICE_LETTERS = ["A", "B", "C", "D"] as const;
+
+export function truncateRelayText(value: string, maxLength: number): string {
+  const trimmed = value.trim();
+  if (trimmed.length <= maxLength) {
+    return trimmed;
+  }
+  return (
+    trimmed
+      .slice(0, maxLength - 3)
+      .replace(/[\uD800-\uDBFF]$/, "")
+      .trimEnd() + "..."
+  );
+}
+
+/** The headline a Coordinator row shows for its leading Outbox item. */
+export function clipRelayHeadline(text: string, fallback: string): string {
+  const trimmed = text.trim();
+  if (trimmed.length === 0) return fallback;
+  return trimmed.length <= MAX_RELAY_SUMMARY_TEXT_LENGTH
+    ? trimmed
+    : `${trimmed.slice(0, MAX_RELAY_SUMMARY_TEXT_LENGTH - 1).trimEnd()}…`;
+}
+
+export const coordinatorRelayThreadTitle = (projectTitle: string): string =>
+  `Coordinator · ${projectTitle}`;
+
+/**
+ * The alert body of a lettered choice push. The phone rebuilds it from the host's own question
+ * and answers in one tap only when it matches what was shown. Null when the options would not
+ * read as distinct choices once shortened.
+ */
+export function relayChoiceNotificationBody(
+  headline: string,
+  labels: ReadonlyArray<string>,
+): string | null {
+  if (
+    labels.length < MIN_RELAY_AGENT_ACTIVITY_ACTIONS ||
+    labels.length > RELAY_CHOICE_LETTERS.length
+  )
+    return null;
+  const shown = labels.map((label) => truncateRelayText(label, MAX_RELAY_CHOICE_LABEL_LENGTH));
+  if (new Set(shown).size !== shown.length) return null;
+  return [
+    truncateRelayText(headline, MAX_RELAY_SUMMARY_TEXT_LENGTH),
+    ...shown.map((label, index) => `${RELAY_CHOICE_LETTERS[index]}. ${label}`),
+  ].join("\n");
+}
 
 export const RelayAgentActivityAggregateRow = Schema.Struct({
   environmentId: EnvironmentId,

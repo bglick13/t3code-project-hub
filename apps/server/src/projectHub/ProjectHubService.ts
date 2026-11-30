@@ -544,6 +544,7 @@ export class ProjectHubService extends Context.Service<
       readonly projectId: ProjectId;
       readonly messageId: string;
       readonly optionId: string;
+      readonly expectedRevision?: number | undefined;
     }) => Effect.Effect<ProjectOutboxMessage, ProjectHubDomainError>;
     readonly triggerDream: (input: {
       readonly projectId: ProjectId;

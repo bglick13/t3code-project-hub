@@ -1541,6 +1541,11 @@ export const ProjectHubOutboxAnswerInput = Schema.Struct({
   projectId: ProjectId,
   messageId: TrimmedNonEmptyString,
   optionId: TrimmedNonEmptyString,
+  /**
+   * The answer revision the caller saw (0 when unanswered). A different stored revision fails
+   * with a conflict instead of changing someone else's newer answer.
+   */
+  expectedRevision: Schema.optional(NonNegativeInt),
 });
 export type ProjectHubOutboxAnswerInput = typeof ProjectHubOutboxAnswerInput.Type;
 

@@ -26,6 +26,7 @@ import {
   notificationForActivity,
   sanitizeAgentActivityAggregateState,
   sanitizeApnsNotificationPayload,
+  withActivityActions,
 } from "./agentActivityPayloads.ts";
 import { makeAggregateState, statusForPhase } from "./agentActivityAggregate.ts";
 import * as Apns from "./ApnsClient.ts";
@@ -202,7 +203,10 @@ function notificationForState(input: {
   }
   const preferences = parsePreferences(input.target.preferences_json);
   if (!shouldAlertForActivity({ ...state, preferences, nowMs: input.nowMs })) return null;
-  return notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const plain = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
+  const actionable = withActivityActions(plain, state);
+  // Text caps count characters, so escaped or multibyte options can overflow APNs' 4 KB.
+  return actionable === plain || Apns.fitsPushNotificationLimit(actionable) ? actionable : plain;
 }
 
 // Suppressed Live Activity updates must not fall back to alert pushes or unchanged replays would ring.
@@ -1061,6 +1065,8 @@ const make = Effect.gen(function* () {
       }
       const notification = input.replay ? null : notificationForState(input);
       // Use the end alert only when no companion notification will ring, preserving feedback for Live-Activity-only users.
+      // A ringing update keeps its card alert even for a choice question: pairing it with a
+      // separate button push could ring twice, or not at all when one of the two fails.
       const alert = input.replay
         ? null
         : delivery.kind === "live_activity_end"
