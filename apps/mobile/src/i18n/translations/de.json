@@ -6242,5 +6242,22 @@
   "12f84ff993cc2d54": "Beantwortet. Wähle eine andere Option, um deine Antwort zu ändern.",
   "a9360bc756c73c16": "Der Coordinator fragt",
   "771c9f48777a244e": "{host} läuft mit kopiertem Zustand; automatische Arbeit ist pausiert",
-  "f3dab9c40b88f322": "Seine Datenbank stammt von einem anderen Server, daher setzt er nichts Übernommenes fort. Wenn dies der echte Server ist, starte ihn mit {variable} neu, um den Zustand zu übernehmen."
+  "f3dab9c40b88f322": "Seine Datenbank stammt von einem anderen Server, daher setzt er nichts Übernommenes fort. Wenn dies der echte Server ist, starte ihn mit {variable} neu, um den Zustand zu übernehmen.",
+  "bfd6c30908b9538c": "Project Hub in dieser Umgebung wieder aktivieren?",
+  "57e3e2c3c6480f0e": "Dieser Hub wurde am {movedAt} nach {destination} verschoben. Wenn der Hub auf {destination} noch aktiv ist, koordinieren beide dasselbe Projekt. Deaktiviere ihn dort zuerst.",
+  "ca808ba48328eee3": "Hier wieder aktivieren",
+  "6aa74154b8e6cccc": "Project Hub hier wieder aktivieren",
+  "e27699a8d78a22da": [
+    "Dieser Project Hub wurde nach ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " verschoben"
+  ],
+  "cb775c36ff284634": [
+    "Er wurde am ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " übergeben und ist hier deaktiviert, damit nur ein Server dieses Projekt koordiniert. Aktiviere ihn hier nur wieder, wenn der Hub auf",
+    " ",
+    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    " deaktiviert oder nicht mehr vorhanden ist."
+  ]
 }

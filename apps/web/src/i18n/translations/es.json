@@ -14319,5 +14319,16 @@
   "12f84ff993cc2d54": "Respondida. Elige otra opción para cambiar tu respuesta.",
   "a9360bc756c73c16": "El Coordinator pregunta",
   "771c9f48777a244e": "{host} se ejecuta con un estado copiado; el trabajo automático está en pausa",
-  "f3dab9c40b88f322": "Su base de datos procede de otro servidor, así que no reanuda nada de lo heredado. Si este es el servidor real, reinícialo con {variable} para adoptar el estado."
+  "f3dab9c40b88f322": "Su base de datos procede de otro servidor, así que no reanuda nada de lo heredado. Si este es el servidor real, reinícialo con {variable} para adoptar el estado.",
+  "e462f2b236f1bdbe": "¿Reactivar Project Hub en este entorno?\nEste Hub se trasladó a {destination} el {movedAt}. Si el Hub de {destination} sigue activado, ambos coordinarán el mismo proyecto. Desactívalo allí primero.",
+  "e27699a8d78a22da": ["Este Project Hub se trasladó a ", { "i": 1, "k": "_gt_value_1", "v": "v" }],
+  "cb775c36ff284634": [
+    "Se transfirió el ",
+    { "i": 1, "k": "_gt_value_1", "v": "v" },
+    " y está desactivado aquí para que un solo servidor coordine este proyecto. Reactívalo aquí solo si el Hub de",
+    " ",
+    { "i": 2, "k": "_gt_value_2", "v": "v" },
+    " está desactivado o ya no existe."
+  ],
+  "5e872b982917099f": "Reactivar Project Hub aquí"
 }

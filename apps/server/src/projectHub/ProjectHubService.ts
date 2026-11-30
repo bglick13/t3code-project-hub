@@ -198,6 +198,7 @@ export class ProjectHubService extends Context.Service<
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
+      readonly confirmMovedTo?: string | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly updateConfig: (input: {
       readonly projectId: ProjectId;
@@ -213,6 +214,7 @@ export class ProjectHubService extends Context.Service<
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly inboxCoalesceMs?: number | undefined;
+      readonly confirmMovedTo?: string | undefined;
     }) => Effect.Effect<ProjectHubConfig, ProjectHubDomainError>;
     readonly acknowledgeUserVisit: (input: {
       readonly projectId: ProjectId;
@@ -669,6 +671,12 @@ const make = Effect.gen(function* () {
         input.projectId,
         Effect.gen(function* () {
           const existing = yield* configService.get(input.projectId);
+          // Refuse before launching a Coordinator thread that the guarded upsert would orphan.
+          yield* ProjectHubConfigService.assertHandoffReenableConfirmed({
+            projectId: input.projectId,
+            tombstone: existing?.handoffTombstone,
+            confirmMovedTo: input.confirmMovedTo,
+          });
           const modelSelection = yield* pickDefaultModelSelection(
             input.projectId,
             input.coordinatorModelSelection ?? existing?.coordinatorModelSelection,
@@ -716,6 +724,7 @@ const make = Effect.gen(function* () {
             ...(input.maxWakesPerHour === undefined
               ? {}
               : { maxWakesPerHour: input.maxWakesPerHour }),
+            ...(input.confirmMovedTo === undefined ? {} : { confirmMovedTo: input.confirmMovedTo }),
           });
           if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
             rotation.clearDeferredRotation(input.projectId);

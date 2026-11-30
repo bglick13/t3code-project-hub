@@ -10,6 +10,7 @@ import {
 import {
   EnvironmentId,
   ProjectId,
+  type ProjectHubHandoffTombstone,
   type ProjectHubSnapshot,
   type ThreadId,
 } from "@t3tools/contracts";
@@ -27,12 +28,16 @@ import {
   OrbitIcon,
   PlusIcon,
   ServerIcon,
+  TriangleAlertIcon,
   XIcon,
   ZapIcon,
 } from "lucide-react";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
 
+import { requestConfirmDialog } from "~/confirmDialog";
 import { isElectron } from "~/env";
+import { useClientSettings } from "~/hooks/useSettings";
+import { formatFullTimestamp } from "~/timestampFormat";
 import { cn } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
@@ -50,6 +55,7 @@ import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../stat
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -94,19 +100,34 @@ function ProjectHubOnboarding({
   projectId,
   projectName,
   initialGoal,
+  handoffTombstone,
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
   readonly projectName: string;
   readonly initialGoal: string;
+  readonly handoffTombstone: ProjectHubHandoffTombstone | null;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
+  const timestampFormat = useClientSettings((settings) => settings.timestampFormat);
   const [goal, setGoal] = useState(initialGoal);
   const [enabling, setEnabling] = useState(false);
   const enableHub = useAtomCommand(serverEnvironment.projectHubEnable);
+  const movedAt =
+    handoffTombstone === null ? "" : formatFullTimestamp(handoffTombstone.movedAt, timestampFormat);
 
   const handleEnable = async () => {
+    if (handoffTombstone !== null) {
+      const confirmed = await requestConfirmDialog(
+        gt(
+          "Re-enable Project Hub on this environment?\nThis Hub moved to {destination} on {movedAt}. If the Hub on {destination} is still enabled, both will coordinate the same project. Disable it there first.",
+          { destination: handoffTombstone.movedTo, movedAt },
+        ),
+        { variant: "destructive" },
+      );
+      if (confirmed !== true) return;
+    }
     setEnabling(true);
     const result = await enableHub({
       environmentId,
@@ -114,6 +135,7 @@ function ProjectHubOnboarding({
         projectId,
         goal: goal.trim(),
         createCoordinatorThread: true,
+        ...(handoffTombstone === null ? {} : { confirmMovedTo: handoffTombstone.movedTo }),
       },
     });
     setEnabling(false);
@@ -169,6 +191,23 @@ function ProjectHubOnboarding({
   return (
     <ScrollArea className="min-h-0 flex-1">
       <div className="mx-auto flex w-full max-w-3xl flex-col gap-6 p-6 sm:py-10">
+        {handoffTombstone !== null ? (
+          <Alert variant="warning">
+            <TriangleAlertIcon />
+            <AlertTitle>
+              <T>
+                This Project Hub moved to <Var>{handoffTombstone.movedTo}</Var>
+              </T>
+            </AlertTitle>
+            <AlertDescription>
+              <T>
+                It was handed off on <Var>{movedAt}</Var> and is disabled here so only one server
+                coordinates this project. Re-enable it here only if the Hub on{" "}
+                <Var>{handoffTombstone.movedTo}</Var> is disabled or gone.
+              </T>
+            </AlertDescription>
+          </Alert>
+        ) : null}
         <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-6">
           <div className="flex items-start gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-foreground">
@@ -228,7 +267,13 @@ function ProjectHubOnboarding({
           <div className="flex justify-end">
             <Button disabled={enabling} onClick={() => void handleEnable()}>
               <OrbitIcon />
-              {enabling ? <T>Enabling Project Hub...</T> : <T>Enable Project Hub</T>}
+              {enabling ? (
+                <T>Enabling Project Hub...</T>
+              ) : handoffTombstone !== null ? (
+                <T>Re-enable Project Hub here</T>
+              ) : (
+                <T>Enable Project Hub</T>
+              )}
             </Button>
           </div>
         </div>
@@ -1038,6 +1083,7 @@ export function ProjectHubPage() {
             projectId={projectId}
             projectName={projectName}
             initialGoal={snapshot.config?.goal ?? ""}
+            handoffTombstone={snapshot.config?.handoffTombstone ?? null}
           />
         )}
       </div>

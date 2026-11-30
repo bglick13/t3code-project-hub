@@ -145,6 +145,8 @@ it.effect(
         [11, "011_UserVisitTracking"],
         [12, "012_ArtifactCommentAnchors"],
         [13, "013_OutboxQuestionOptions"],
+        [14, "014_RelayClaims"],
+        [15, "015_HandoffTombstone"],
       ]);
 
       const columns = yield* db.sql<{ readonly name: string }>`
