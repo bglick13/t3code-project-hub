@@ -305,7 +305,7 @@ export function ProjectHubMemoryTab({
       content: writableFile.content,
       summary: writableFile.summary,
       pinned: !writableFile.pinned,
-      reason: writableFile.pinned ? gt("Unpinned") : gt("Pinned"),
+      reason: writableFile.pinned ? "Unpinned" : "Pinned",
     });
   };
 
