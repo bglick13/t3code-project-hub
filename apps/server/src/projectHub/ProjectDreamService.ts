@@ -3045,8 +3045,7 @@ const make = Effect.gen(function* () {
                 task.status === "waiting" ||
                 task.status === "ready" ||
                 task.status === "claimed" ||
-                task.status === "blocked" ||
-                task.status === "in_review";
+                task.status === "blocked";
               const isDreamProposed = task.labels.includes(DREAM_PROPOSED_TASK_LABEL);
               if (isOpen || isDreamProposed) {
                 const slug = normalizeProposedTaskSlug(task.title);

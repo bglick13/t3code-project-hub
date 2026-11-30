@@ -1,7 +1,7 @@
 import type {
   ProjectBoardPost,
   ProjectBoardPostKind,
-  ProjectBoardTaskStatus,
+  ProjectBoardTaskDisplayStatus,
   ThreadId,
 } from "@t3tools/contracts";
 
@@ -10,7 +10,7 @@ import type { NativeLayoutMetrics } from "../../lib/reserved-regions";
 export type ProjectHubMobileTab = "overview" | "board" | "memory" | "artifacts";
 export type ProjectHubCompactPane = "thread" | "hub";
 export type ProjectHubLayoutMode = "compact" | "split";
-export type ProjectHubBoardStatusFilter = "all" | ProjectBoardTaskStatus;
+export type ProjectHubBoardStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 export type ProjectHubBoardPostLookupNotice = "not_found" | "error";
 
 export type BoardPostResolutionOutcome =

@@ -4004,6 +4004,27 @@ const make = Effect.gen(function* () {
     event: ProjectBoardService.ProjectBoardDomainEvent,
   ) {
     switch (event.type) {
+      case "task_delivered": {
+        // Same inbox kind as completion so older clients still decode it; `review` marks delivery.
+        yield* inboxService
+          .enqueue({
+            projectId: event.projectId,
+            kind: "task_completed",
+            sourceType: "board",
+            sourceId: event.task.id,
+            dedupeKey: `task-delivered:${event.task.id}`,
+            priority: 30,
+            payload: {
+              taskId: event.task.id,
+              seq: event.task.seq,
+              title: event.task.title,
+              review: event.task.review ?? null,
+              resultSummary: event.task.resultSummary,
+            },
+          })
+          .pipe(Effect.ignore);
+        break;
+      }
       case "task_completed": {
         yield* timerService
           .cancelByEventKey(event.projectId, `task:${event.task.id}:completed`)
@@ -4020,8 +4041,6 @@ const make = Effect.gen(function* () {
               taskId: event.task.id,
               seq: event.task.seq,
               title: event.task.title,
-              status: event.task.status,
-              linkedBranch: event.task.linkedBranch,
               resultSummary: event.task.resultSummary,
               unblockedTaskSeqs: event.unblockedTasks.map((t) => t.seq),
             },

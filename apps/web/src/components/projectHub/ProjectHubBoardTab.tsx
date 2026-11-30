@@ -1,4 +1,4 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef } from "@t3tools/client-runtime/environment";
 import {
   filterProjectHubBoard,
@@ -6,14 +6,15 @@ import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectBoardPost,
-  ProjectBoardPostKind,
-  ProjectBoardTask,
-  ProjectBoardTaskStatus,
-  ProjectHubSnapshot,
-  ProjectId,
+import {
+  boardTaskDisplayStatus,
+  type EnvironmentId,
+  type ProjectBoardPost,
+  type ProjectBoardPostKind,
+  type ProjectBoardTask,
+  type ProjectBoardTaskDisplayStatus,
+  type ProjectHubSnapshot,
+  type ProjectId,
 } from "@t3tools/contracts";
 import { Link } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
@@ -24,6 +25,7 @@ import {
   HashIcon,
   MessageSquareIcon,
   PlusIcon,
+  RotateCcwIcon,
   SearchIcon,
   SendIcon,
   TagIcon,
@@ -55,7 +57,7 @@ import {
   taskStatusBadgeVariant,
 } from "./projectHubUtils";
 
-type TaskStatusFilter = "all" | ProjectBoardTaskStatus;
+type TaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 
 const TASK_STATUS_FILTERS: ReadonlyArray<{
   readonly value: TaskStatusFilter;
@@ -71,7 +73,7 @@ const TASK_STATUS_FILTERS: ReadonlyArray<{
   { value: "failed", label: msg("Failed", { $context: "board task status" }) },
 ];
 
-const TASK_STATUS_LABELS: Record<ProjectBoardTaskStatus, string> = {
+const TASK_STATUS_LABELS: Record<ProjectBoardTaskDisplayStatus, string> = {
   waiting: msg("Waiting", { $context: "board task status" }),
   ready: msg("Ready", { $context: "board task status" }),
   claimed: msg("Claimed", { $context: "board task status" }),
@@ -196,7 +198,14 @@ export function ProjectHubBoardTab({
   const completeTask = useAtomCommand(serverEnvironment.projectHubBoardCompleteTask);
   const failTask = useAtomCommand(serverEnvironment.projectHubBoardFailTask);
   const releaseLease = useAtomCommand(serverEnvironment.projectHubBoardReleaseLease);
+  const updateTask = useAtomCommand(serverEnvironment.projectHubBoardUpdateTask);
   const createPost = useAtomCommand(serverEnvironment.projectHubBoardPost);
+  const canOperateTasks = useAtomValue(
+    serverEnvironment.projectHubBoardCompleteTask.permissionAtom(environmentId),
+  );
+  const canUpdateTasks = useAtomValue(
+    serverEnvironment.projectHubBoardUpdateTask.permissionAtom(environmentId),
+  );
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Subscribes to global window keydown events for the '/' Board search focus shortcut.
   useEffect(() => {
@@ -474,24 +483,50 @@ export function ProjectHubBoardTab({
     }
   };
 
-  const handleTaskAction = async (taskId: string, action: "complete" | "fail" | "release") => {
+  const handleTaskAction = async (
+    task: ProjectBoardTask,
+    action: "complete" | "fail" | "release" | "reopen" | "cancel",
+  ) => {
+    const taskId = task.id;
     setBusyTaskId(taskId);
     const result =
       action === "complete"
-        ? await completeTask({ environmentId, input: { projectId, taskId } })
+        ? await completeTask({
+            environmentId,
+            input: {
+              projectId,
+              taskId,
+              ...(task.review === undefined
+                ? {}
+                : { land: { deliveredAt: task.review.deliveredAt } }),
+            },
+          })
         : action === "fail"
           ? await failTask({ environmentId, input: { projectId, taskId } })
-          : await releaseLease({ environmentId, input: { projectId, taskId } });
+          : action === "release"
+            ? await releaseLease({ environmentId, input: { projectId, taskId } })
+            : await updateTask({
+                environmentId,
+                input: {
+                  projectId,
+                  taskId,
+                  status: action === "reopen" ? "ready" : "canceled",
+                },
+              });
     setBusyTaskId(null);
     if (result._tag === "Success") {
       const label =
         action === "complete"
-          ? result.value.status === "in_review"
+          ? result.value.review !== undefined
             ? gt("Task in review until its branch lands")
             : gt("Task marked completed")
           : action === "fail"
             ? gt("Task marked failed")
-            : gt("Task lease released");
+            : action === "release"
+              ? gt("Task lease released")
+              : action === "reopen"
+                ? gt("Task reopened")
+                : gt("Task canceled");
       toastManager.add({ type: "success", title: label });
     } else {
       toastManager.add({
@@ -845,6 +880,12 @@ export function ProjectHubBoardTab({
                   const isFocused = focusedTaskId === task.id;
                   const isBusy = busyTaskId === task.id;
                   const channel = channelById.get(task.channelId);
+                  const displayStatus = boardTaskDisplayStatus(task);
+                  const inReview = task.review !== undefined;
+                  const isTerminal =
+                    task.status === "completed" ||
+                    task.status === "failed" ||
+                    task.status === "canceled";
                   return (
                     <div
                       key={task.id}
@@ -863,8 +904,8 @@ export function ProjectHubBoardTab({
                           <span className="min-w-0 max-w-full wrap-anywhere text-sm font-medium text-foreground">
                             {task.title}
                           </span>
-                          <Badge variant={taskStatusBadgeVariant(task.status)} size="sm">
-                            {resolveMessage(TASK_STATUS_LABELS[task.status])}
+                          <Badge variant={taskStatusBadgeVariant(displayStatus)} size="sm">
+                            {resolveMessage(TASK_STATUS_LABELS[displayStatus])}
                           </Badge>
                           {task.priority > 0 ? (
                             <Badge variant="outline" size="sm">
@@ -988,25 +1029,25 @@ export function ProjectHubBoardTab({
                           </T>
                         </span>
                         <div className="flex flex-wrap items-center gap-1.5">
-                          {task.status === "claimed" ? (
+                          {canOperateTasks && task.status === "claimed" && !inReview ? (
                             <Button
                               size="micro"
                               variant="outline"
                               disabled={isBusy}
-                              onClick={() => void handleTaskAction(task.id, "release")}
+                              onClick={() => void handleTaskAction(task, "release")}
                             >
                               <UnlockIcon />
                               <T>Release Lease</T>
                             </Button>
                           ) : null}
-                          {task.status !== "completed" && task.status !== "canceled" ? (
+                          {canOperateTasks && !isTerminal ? (
                             <Button
                               size="micro"
                               variant="outline"
                               disabled={isBusy}
-                              onClick={() => void handleTaskAction(task.id, "complete")}
+                              onClick={() => void handleTaskAction(task, "complete")}
                             >
-                              {task.status === "in_review" ? (
+                              {inReview ? (
                                 <>
                                   <PullRequestGlyph.merged />
                                   <T>Mark Landed</T>
@@ -1019,17 +1060,37 @@ export function ProjectHubBoardTab({
                               )}
                             </Button>
                           ) : null}
-                          {task.status !== "failed" &&
-                          task.status !== "completed" &&
-                          task.status !== "canceled" ? (
+                          {canUpdateTasks && (isTerminal || inReview) ? (
+                            <Button
+                              size="micro"
+                              variant="outline"
+                              disabled={isBusy}
+                              onClick={() => void handleTaskAction(task, "reopen")}
+                            >
+                              <RotateCcwIcon />
+                              {gt("Reopen", { $context: "reopen board task" })}
+                            </Button>
+                          ) : null}
+                          {canOperateTasks && !isTerminal ? (
                             <Button
                               size="micro"
                               variant="ghost-destructive"
                               disabled={isBusy}
-                              onClick={() => void handleTaskAction(task.id, "fail")}
+                              onClick={() => void handleTaskAction(task, "fail")}
                             >
                               <XCircleIcon />
                               <T>Fail</T>
+                            </Button>
+                          ) : null}
+                          {canUpdateTasks && !isTerminal ? (
+                            <Button
+                              size="micro"
+                              variant="ghost"
+                              disabled={isBusy}
+                              onClick={() => void handleTaskAction(task, "cancel")}
+                            >
+                              <XIcon />
+                              {gt("Cancel", { $context: "cancel board task" })}
                             </Button>
                           ) : null}
                         </div>

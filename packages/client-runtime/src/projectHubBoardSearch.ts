@@ -1,10 +1,11 @@
-import type {
-  ProjectBoardPost,
-  ProjectBoardTask,
-  ProjectBoardTaskStatus,
+import {
+  boardTaskDisplayStatus,
+  type ProjectBoardPost,
+  type ProjectBoardTask,
+  type ProjectBoardTaskDisplayStatus,
 } from "@t3tools/contracts";
 
-export type ProjectBoardTaskStatusFilter = "all" | ProjectBoardTaskStatus;
+export type ProjectBoardTaskStatusFilter = "all" | ProjectBoardTaskDisplayStatus;
 
 export type WorkerThreadTitleLookup =
   | ReadonlyMap<string, string>
@@ -84,6 +85,7 @@ export function matchesProjectBoardTask(
     task.title.toLowerCase(),
     task.description.toLowerCase(),
     task.status.toLowerCase(),
+    boardTaskDisplayStatus(task).replaceAll("_", " "),
   ];
 
   for (const label of task.labels) {
@@ -187,13 +189,15 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
     }
     tasksMatchingQueryAndLabel.push(task);
     counts.all += 1;
-    counts[task.status] += 1;
+    counts[boardTaskDisplayStatus(task)] += 1;
   }
 
   const tasks =
     input.statusFilter === "all"
       ? tasksMatchingQueryAndLabel
-      : tasksMatchingQueryAndLabel.filter((task) => task.status === input.statusFilter);
+      : tasksMatchingQueryAndLabel.filter(
+          (task) => boardTaskDisplayStatus(task) === input.statusFilter,
+        );
 
   const posts = hasSearchQuery
     ? input.posts.filter((post) => matchesProjectBoardPost(post, tokens, taskById))

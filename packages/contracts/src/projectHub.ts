@@ -708,19 +708,25 @@ export const ProjectBoardChannel = Schema.Struct({
 });
 export type ProjectBoardChannel = typeof ProjectBoardChannel.Type;
 
-// `in_review`: the worker delivered on `linkedBranch`, which is not on trunk yet.
-// `completed` means landed; dependents unblock only then.
 export const ProjectBoardTaskStatus = Schema.Literals([
   "waiting",
   "ready",
   "claimed",
   "blocked",
-  "in_review",
   "completed",
   "failed",
   "canceled",
 ]);
 export type ProjectBoardTaskStatus = typeof ProjectBoardTaskStatus.Type;
+
+// A worker delivered `branch`, which is not on trunk yet. The task keeps status `claimed`
+// (no lease) so clients that predate this field still decode it; only landing completes it.
+export const ProjectBoardTaskReview = Schema.Struct({
+  branch: Schema.String,
+  headSha: Schema.NullOr(Schema.String),
+  deliveredAt: IsoDateTime,
+});
+export type ProjectBoardTaskReview = typeof ProjectBoardTaskReview.Type;
 
 export const ProjectBoardTask = Schema.Struct({
   id: TrimmedNonEmptyString,
@@ -742,12 +748,19 @@ export const ProjectBoardTask = Schema.Struct({
   targetEnvironmentId: Schema.optional(Schema.NullOr(EnvironmentId)),
   // Servers predating T-301 omit reviewRound in snapshots; decode with default 0.
   reviewRound: NonNegativeInt.pipe(Schema.withDecodingDefault(Effect.succeed(0))),
+  review: Schema.optional(ProjectBoardTaskReview),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
   completedAt: Schema.NullOr(IsoDateTime),
 });
 export type ProjectBoardTask = typeof ProjectBoardTask.Type;
+
+export type ProjectBoardTaskDisplayStatus = ProjectBoardTaskStatus | "in_review";
+
+export const boardTaskDisplayStatus = (
+  task: Pick<ProjectBoardTask, "status" | "review">,
+): ProjectBoardTaskDisplayStatus => (task.review === undefined ? task.status : "in_review");
 
 export const ProjectBoardClaimResult = Schema.Struct({
   task: ProjectBoardTask,
@@ -1451,6 +1464,13 @@ export const ProjectHubBoardUpdateTaskInput = Schema.Struct({
 });
 export type ProjectHubBoardUpdateTaskInput = typeof ProjectHubBoardUpdateTaskInput.Type;
 
+// Landing names the delivery it saw so a stale click cannot land a later, unreviewed delivery.
+export const ProjectBoardLandIntent = Schema.Struct({
+  headSha: Schema.optional(TrimmedNonEmptyString),
+  deliveredAt: Schema.optional(IsoDateTime),
+});
+export type ProjectBoardLandIntent = typeof ProjectBoardLandIntent.Type;
+
 export const ProjectHubBoardTaskActionInput = Schema.Struct({
   projectId: ProjectId,
   taskId: TrimmedNonEmptyString,
@@ -1458,6 +1478,12 @@ export const ProjectHubBoardTaskActionInput = Schema.Struct({
   resultArtifactIds: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
 });
 export type ProjectHubBoardTaskActionInput = typeof ProjectHubBoardTaskActionInput.Type;
+
+export const ProjectHubBoardCompleteTaskInput = Schema.Struct({
+  ...ProjectHubBoardTaskActionInput.fields,
+  land: Schema.optional(ProjectBoardLandIntent),
+});
+export type ProjectHubBoardCompleteTaskInput = typeof ProjectHubBoardCompleteTaskInput.Type;
 
 export const ProjectHubTimerCreateInput = Schema.Struct({
   projectId: ProjectId,

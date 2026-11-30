@@ -1238,6 +1238,18 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   : { resultArtifactIds: input.resultArtifactIds }),
                 ...(input.linkedPrUrl === undefined ? {} : { linkedPrUrl: input.linkedPrUrl }),
                 ...(input.linkedBranch === undefined ? {} : { linkedBranch: input.linkedBranch }),
+                ...(input.land === true
+                  ? {
+                      land: {
+                        ...(input.headSha === undefined ? {} : { headSha: input.headSha }),
+                        ...(input.deliveredAt === undefined
+                          ? {}
+                          : { deliveredAt: input.deliveredAt }),
+                      },
+                    }
+                  : input.headSha === undefined
+                    ? {}
+                    : { headSha: input.headSha }),
               })
               .pipe(Effect.mapError(mapDomainError));
             return {

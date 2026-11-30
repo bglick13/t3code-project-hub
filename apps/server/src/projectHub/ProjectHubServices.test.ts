@@ -987,7 +987,7 @@ it.effect(
 );
 
 it.effect(
-  "board service: branch work stays in review until a second completion lands it on trunk",
+  "board service: a delivered branch stays open in review until an explicit landing of that delivery",
   () =>
     Effect.gen(function* () {
       const db = yield* ProjectHubDb.ProjectHubDb;
@@ -1013,36 +1013,98 @@ it.effect(
         taskId: parent.id,
         leaseToken: claim!.leaseToken,
         linkedBranch: "t3/branch-work",
+        headSha: "aaaaaaa1111111",
       });
-      expect(delivered.task.status).toBe("in_review");
-      expect(delivered.task.completedAt).toBeNull();
+      // Status stays a literal every client already decodes; `review` carries the new state.
+      expect(delivered.task.status).toBe("claimed");
+      expect(delivered.task.review).toMatchObject({
+        branch: "t3/branch-work",
+        headSha: "aaaaaaa1111111",
+      });
       expect(delivered.task.claimedByThreadId).toBeNull();
+      expect(delivered.task.completedAt).toBeNull();
       expect(delivered.unblockedTasks).toEqual([]);
       expect((yield* board.getTask(projectId, child.id)).status).toBe("waiting");
+      const firstDelivery = delivered.task.review!;
 
-      // Review sends it back, the fixer delivers again, then the Coordinator lands it.
-      const reopened = yield* board.updateTask({ projectId, taskId: parent.id, status: "ready" });
+      // A stale plain "Complete" never lands an in-review branch, and generic updates cannot either.
+      const plainComplete = yield* Effect.exit(
+        board.completeTask({ projectId, taskId: parent.id, force: true }),
+      );
+      expect(Exit.isFailure(plainComplete)).toBe(true);
+      const updateToCompleted = yield* Effect.exit(
+        board.updateTask({ projectId, taskId: parent.id, status: "completed", force: true }),
+      );
+      expect(Exit.isFailure(updateToCompleted)).toBe(true);
+      expect((yield* board.getTask(projectId, parent.id)).review).toEqual(firstDelivery);
+
+      // Review sends it back; reopening clears the review and the fixer delivers again.
+      const reopened = yield* board.updateTask({
+        projectId,
+        taskId: parent.id,
+        status: "ready",
+        force: true,
+      });
       expect(reopened.status).toBe("ready");
+      expect(reopened.review).toBeUndefined();
+      const landWhileReopened = yield* Effect.exit(
+        board.completeTask({
+          projectId,
+          taskId: parent.id,
+          force: true,
+          land: { deliveredAt: firstDelivery.deliveredAt },
+        }),
+      );
+      expect(Exit.isFailure(landWhileReopened)).toBe(true);
       const fixClaim = yield* board.claimTask({
         projectId,
         taskId: parent.id,
         claimedByThreadId: ThreadId.make("fixer"),
       });
+      yield* TestClock.adjust("1 second");
       const redelivered = yield* board.completeTask({
         projectId,
         taskId: parent.id,
         leaseToken: fixClaim!.leaseToken,
+        headSha: "bbbbbbb2222222",
       });
-      expect(redelivered.task.status).toBe("in_review");
+      expect(redelivered.task.review?.headSha).toBe("bbbbbbb2222222");
 
-      const landed = yield* board.completeTask({ projectId, taskId: parent.id, force: true });
+      // Write order 1: a landing aimed at the first delivery arrives after the redelivery.
+      for (const staleLand of [
+        { headSha: "aaaaaaa" },
+        { deliveredAt: firstDelivery.deliveredAt },
+      ]) {
+        const stale = yield* Effect.exit(
+          board.completeTask({ projectId, taskId: parent.id, force: true, land: staleLand }),
+        );
+        expect(Exit.isFailure(stale)).toBe(true);
+      }
+      expect((yield* board.getTask(projectId, parent.id)).status).toBe("claimed");
+
+      // Write order 2: landing the reviewed delivery wins, and a late delivery cannot reopen it.
+      const landed = yield* board.completeTask({
+        projectId,
+        taskId: parent.id,
+        force: true,
+        land: { headSha: "bbbbbbb" },
+      });
       expect(landed.task.status).toBe("completed");
+      expect(landed.task.review).toBeUndefined();
       expect(landed.task.completedAt).not.toBeNull();
       expect(landed.unblockedTasks.map((t) => t.id)).toEqual([child.id]);
-
-      // Completing a landed task again never moves it back into review.
+      const lateDelivery = yield* Effect.exit(
+        board.completeTask({
+          projectId,
+          taskId: parent.id,
+          leaseToken: fixClaim!.leaseToken,
+          headSha: "ccccccc3333333",
+        }),
+      );
+      expect(Exit.isFailure(lateDelivery)).toBe(true);
       const again = yield* board.completeTask({ projectId, taskId: parent.id, force: true });
       expect(again.task.status).toBe("completed");
+      expect(again.task.review).toBeUndefined();
 
       const noBranch = yield* board.createTask({ projectId, title: "Research only" });
       const research = yield* board.completeTask({ projectId, taskId: noBranch.id, force: true });
@@ -1050,6 +1112,70 @@ it.effect(
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("board-in-review"))),
+);
+
+it.effect(
+  "runtime: delivery and landing get separate inbox events; only landing cancels the completion timer",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const inbox = yield* ProjectInboxService.ProjectInboxService;
+      const timers = yield* ProjectTimerService.ProjectTimerService;
+      const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
+      const projectId = ProjectId.make("proj-delivery-inbox");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const task = yield* board.createTask({ projectId, title: "Branch work" });
+      const followup = yield* timers.create({
+        projectId,
+        kind: "interval",
+        title: "Chase the landing",
+        promptHint: "Check whether the branch landed",
+        schedule: { type: "interval", everyMs: 3_600_000 },
+        cancelOnEventKey: `task:${task.id}:completed`,
+      });
+      const isTimerEnabled = timers
+        .list(projectId)
+        .pipe(Effect.map((all) => all.find((t) => t.id === followup.id)?.enabled));
+
+      const delivered = yield* board.completeTask({
+        projectId,
+        taskId: task.id,
+        force: true,
+        linkedBranch: "t3/branch-work",
+      });
+      yield* runtime.handleBoardEvent({
+        type: "task_delivered",
+        projectId,
+        task: delivered.task,
+      });
+      expect(yield* isTimerEnabled).toBe(true);
+
+      const landed = yield* board.completeTask({
+        projectId,
+        taskId: task.id,
+        force: true,
+        land: { deliveredAt: delivered.task.review!.deliveredAt },
+      });
+      yield* runtime.handleBoardEvent({
+        type: "task_completed",
+        projectId,
+        task: landed.task,
+        unblockedTasks: [],
+      });
+      expect(yield* isTimerEnabled).toBe(false);
+
+      const keys = (yield* inbox.listRecent(projectId, 10))
+        .filter((event) => event.kind === "task_completed")
+        .map((event) => event.dedupeKey)
+        .toSorted();
+      expect(keys).toEqual([`task-completed:${task.id}`, `task-delivered:${task.id}`]);
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("delivery-inbox"))),
 );
 
 it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>
@@ -1089,7 +1215,7 @@ it.effect("board service failTask onlyIfOpen fails an open task once and never a
       linkedBranch: "t3/delivered",
     });
     expect(Exit.isFailure(yield* failIfOpen(inReview.id))).toBe(true);
-    expect((yield* board.getTask(projectId, inReview.id)).status).toBe("in_review");
+    expect((yield* board.getTask(projectId, inReview.id)).review?.branch).toBe("t3/delivered");
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("board-fail-if-open"))),

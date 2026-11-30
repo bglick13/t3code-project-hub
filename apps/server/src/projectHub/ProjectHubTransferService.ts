@@ -12,6 +12,7 @@ import {
   ProjectArtifactKind,
   ProjectBoardAuthorKind,
   ProjectBoardPostKind,
+  ProjectBoardTaskReview,
   ProjectBoardTaskStatus,
   ProjectDreamRunRevision,
   ProjectDreamRunStatus,
@@ -217,6 +218,7 @@ const ProjectHubBundleTask = Schema.Struct({
   linkedBranch: Schema.NullOr(Schema.String),
   targetEnvironmentId: Schema.optional(Schema.NullOr(Schema.String)),
   reviewRound: Schema.optional(NonNegativeInt),
+  review: Schema.optional(ProjectBoardTaskReview),
   createdByThreadId: Schema.NullOr(ThreadId),
   createdAt: IsoDateTime,
   updatedAt: IsoDateTime,
@@ -517,6 +519,7 @@ interface TaskRow {
   readonly linked_branch: string | null;
   readonly target_environment_id?: string | null;
   readonly review_round?: number | null;
+  readonly review_json?: string | null;
   readonly created_by_thread_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -642,6 +645,7 @@ interface HubSchemaCapabilities {
   readonly memoryRevisionHasPinned: boolean;
   readonly taskHasTargetEnvironmentId: boolean;
   readonly taskHasReviewRound: boolean;
+  readonly taskHasReview: boolean;
   readonly outboxHasDeliverAfter: boolean;
   readonly outboxHasDigestBatchId: boolean;
   readonly outboxHasOptions: boolean;
@@ -1471,6 +1475,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     memoryRevisionHasPinned: memoryRevCols.has("pinned"),
     taskHasTargetEnvironmentId: taskCols.has("target_environment_id"),
     taskHasReviewRound: taskCols.has("review_round"),
+    taskHasReview: taskCols.has("review_json"),
     outboxHasDeliverAfter: outboxCols.has("deliver_after"),
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
     outboxHasOptions: outboxCols.has("options_json") && outboxCols.has("answer_revision"),
@@ -2911,6 +2916,9 @@ const make = Effect.gen(function* () {
                 reviewRound: Math.trunc(row.review_round),
               }
             : {}),
+          ...(schema.taskHasReview && row.review_json != null
+            ? { review: decodeJson<ProjectBoardTaskReview>(row.review_json) }
+            : {}),
           createdByThreadId: row.created_by_thread_id as ThreadId | null,
           createdAt: row.created_at,
           updatedAt: row.updated_at,
@@ -3647,7 +3655,12 @@ const make = Effect.gen(function* () {
 
                 resetClaimedTasks = 0;
                 for (const task of payload.tasks) {
-                  const isClaimed = task.status === "claimed";
+                  // A delivered branch keeps its review; only live worker claims reset to ready.
+                  const inReview =
+                    task.status === "claimed" &&
+                    task.review !== undefined &&
+                    destSchema.taskHasReview;
+                  const isClaimed = task.status === "claimed" && !inReview;
                   if (isClaimed) resetClaimedTasks += 1;
                   const importedStatus = isClaimed ? "ready" : task.status;
                   const importedClaimedBy = isClaimed ? null : task.claimedByThreadId;
@@ -3680,6 +3693,9 @@ const make = Effect.gen(function* () {
                   }
                   if (destSchema.taskHasReviewRound) {
                     taskColumns.push(["review_round", task.reviewRound ?? 0]);
+                  }
+                  if (inReview) {
+                    taskColumns.push(["review_json", encodeJson(task.review)]);
                   }
                   yield* insertDynamicRow(db.sql, "hub_tasks", taskColumns);
                 }

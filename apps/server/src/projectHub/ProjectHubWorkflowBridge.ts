@@ -65,6 +65,13 @@ export const BoardTaskCompletedOutcome = Schema.Struct({
 });
 export type BoardTaskCompletedOutcome = typeof BoardTaskCompletedOutcome.Type;
 
+/** Only for waiters that opt in with `until: "delivered"`: the branch is delivered but not landed. */
+export const BoardTaskDeliveredOutcome = Schema.Struct({
+  status: Schema.Literal("delivered"),
+  task: ProjectBoardTask,
+});
+export type BoardTaskDeliveredOutcome = typeof BoardTaskDeliveredOutcome.Type;
+
 export const BoardTaskFailedOutcome = Schema.Struct({
   status: Schema.Literal("failed"),
   task: ProjectBoardTask,
@@ -81,6 +88,7 @@ export type BoardTaskCanceledOutcome = typeof BoardTaskCanceledOutcome.Type;
 
 export const BoardTaskOutcome = Schema.Union([
   BoardTaskCompletedOutcome,
+  BoardTaskDeliveredOutcome,
   BoardTaskFailedOutcome,
   BoardTaskCanceledOutcome,
 ]);
@@ -127,11 +135,14 @@ interface IdempotencyRow {
   readonly created_at: string;
 }
 
+export type BoardTaskWaitUntil = "landed" | "delivered";
+
 interface WaiterRow {
   readonly token: string;
   readonly project_id: string;
   readonly task_id: string;
   readonly deferred_name: string;
+  readonly until_state?: BoardTaskWaitUntil | null;
   readonly created_at: string;
 }
 
@@ -207,15 +218,20 @@ export interface EnqueueInboxEventInput {
   readonly payload: Schema.Json;
 }
 
-// Awaiting workflows resume when the worker delivers; landing an `in_review` branch is a later step.
 const isTerminalTaskStatus = (
   status: ProjectBoardTaskStatus,
-): status is "in_review" | "completed" | "failed" | "canceled" =>
-  status === "in_review" || status === "completed" || status === "failed" || status === "canceled";
+): status is "completed" | "failed" | "canceled" =>
+  status === "completed" || status === "failed" || status === "canceled";
 
-const toBoardTaskOutcome = (task: ProjectBoardTask): BoardTaskOutcome | null => {
-  if (task.status === "completed" || task.status === "in_review") {
+const toBoardTaskOutcome = (
+  task: ProjectBoardTask,
+  until: BoardTaskWaitUntil,
+): BoardTaskOutcome | null => {
+  if (task.status === "completed") {
     return { status: "completed", task };
+  }
+  if (until === "delivered" && task.review !== undefined) {
+    return { status: "delivered", task };
   }
   if (task.status === "failed") {
     return { status: "failed", task, reason: task.resultSummary };
@@ -300,6 +316,7 @@ export class ProjectHubWorkflowBridge extends Context.Service<
       readonly taskId: string;
       readonly deferredName: string;
       readonly token: DurableDeferred.Token;
+      readonly until?: BoardTaskWaitUntil | undefined;
     }) => Effect.Effect<BoardTaskWaitRegistration, ProjectHubWorkflowError>;
     readonly reconcilePendingWaiters: (
       engine: WorkflowEngine.WorkflowEngine["Service"],
@@ -356,6 +373,15 @@ const make = Effect.gen(function* () {
         CREATE INDEX IF NOT EXISTS idx_project_hub_workflow_waiters_task
           ON project_hub_workflow_waiters(project_id, task_id)
       `;
+      const waiterColumns = yield* db.sql<{ readonly name: string }>`
+        PRAGMA table_info(project_hub_workflow_waiters)
+      `;
+      if (!waiterColumns.some((column) => column.name === "until_state")) {
+        yield* db.sql`
+          ALTER TABLE project_hub_workflow_waiters
+            ADD COLUMN until_state TEXT NOT NULL DEFAULT 'landed'
+        `;
+      }
     }),
   ).pipe(
     Effect.mapError(
@@ -786,8 +812,9 @@ const make = Effect.gen(function* () {
       yield* ensureEnabled(input.projectId);
       return yield* withHubSql(
         Effect.gen(function* () {
+          const until = input.until ?? "landed";
           const currentTask = yield* board.getTask(input.projectId, input.taskId);
-          const immediateOutcome = toBoardTaskOutcome(currentTask);
+          const immediateOutcome = toBoardTaskOutcome(currentTask, until);
           if (immediateOutcome !== null) {
             return { _tag: "terminal" as const, outcome: immediateOutcome };
           }
@@ -799,12 +826,14 @@ const make = Effect.gen(function* () {
               project_id,
               task_id,
               deferred_name,
+              until_state,
               created_at
             ) VALUES (
               ${input.token},
               ${input.projectId},
               ${input.taskId},
               ${input.deferredName},
+              ${until},
               ${createdAt}
             )
           `.pipe(
@@ -816,7 +845,7 @@ const make = Effect.gen(function* () {
 
           // Re-check after inserting the waiter row so a terminal transition racing with registration cannot be missed.
           const rechecked = yield* board.getTask(input.projectId, input.taskId);
-          const racedOutcome = toBoardTaskOutcome(rechecked);
+          const racedOutcome = toBoardTaskOutcome(rechecked, until);
           if (racedOutcome !== null) {
             yield* deleteWaiter(input.token);
             return { _tag: "terminal" as const, outcome: racedOutcome };
@@ -880,7 +909,7 @@ const make = Effect.gen(function* () {
       return true;
     }
 
-    const outcome = toBoardTaskOutcome(lookup.task);
+    const outcome = toBoardTaskOutcome(lookup.task, waiter.until_state ?? "landed");
     if (outcome === null) {
       return false;
     }
@@ -921,7 +950,12 @@ const make = Effect.gen(function* () {
 
     // Subscribe before the startup sweep so events emitted during reconciliation are never dropped.
     const boardEventsFiber = yield* board.events.pipe(
-      Stream.filter((event) => event.type === "task_completed" || event.type === "task_failed"),
+      Stream.filter(
+        (event) =>
+          event.type === "task_completed" ||
+          event.type === "task_delivered" ||
+          event.type === "task_failed",
+      ),
       Stream.mapEffect((event) =>
         reconcilePendingWaiters(engine, {
           projectId: event.projectId,
@@ -1040,11 +1074,12 @@ export const createBoardTask = Effect.fn("ProjectHubWorkflowBridge.activity.crea
   },
 );
 
-export const awaitBoardTask = Effect.fn("ProjectHubWorkflowBridge.activity.awaitBoardTask")(
+const awaitBoardTaskOutcome = Effect.fn("ProjectHubWorkflowBridge.activity.awaitBoardTaskOutcome")(
   function* (input: {
     readonly name: string;
     readonly projectId: ProjectId;
     readonly taskId: string;
+    readonly until: BoardTaskWaitUntil;
   }) {
     const waitName = yield* requireNonEmpty("name", input.name);
     const bridge = yield* ProjectHubWorkflowBridge;
@@ -1064,6 +1099,7 @@ export const awaitBoardTask = Effect.fn("ProjectHubWorkflowBridge.activity.await
         taskId: input.taskId,
         deferredName,
         token,
+        until: input.until,
       }),
     });
     if (registration._tag === "terminal") {
@@ -1072,6 +1108,27 @@ export const awaitBoardTask = Effect.fn("ProjectHubWorkflowBridge.activity.await
     return yield* DurableDeferred.await(deferred);
   },
 );
+
+/** Waits until the task lands (`completed`), fails, or is canceled. */
+export const awaitBoardTask = (input: {
+  readonly name: string;
+  readonly projectId: ProjectId;
+  readonly taskId: string;
+}) =>
+  awaitBoardTaskOutcome({ ...input, until: "landed" }).pipe(
+    Effect.filterOrElse(
+      (outcome): outcome is Exclude<BoardTaskOutcome, BoardTaskDeliveredOutcome> =>
+        outcome.status !== "delivered",
+      () => Effect.die(new Error("landed waiter settled on a delivery")),
+    ),
+  );
+
+/** Like `awaitBoardTask`, but also resumes with `delivered` once a worker delivers its branch. */
+export const awaitBoardTaskDelivery = (input: {
+  readonly name: string;
+  readonly projectId: ProjectId;
+  readonly taskId: string;
+}) => awaitBoardTaskOutcome({ ...input, until: "delivered" });
 
 export const readArtifact = Effect.fn("ProjectHubWorkflowBridge.activity.readArtifact")(function* (
   input: ReadArtifactInput & { readonly name: string },

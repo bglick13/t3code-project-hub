@@ -1287,9 +1287,11 @@ const make = Effect.gen(function* () {
     );
 
     const readyTasks = tasks.filter((task) => task.status === "ready");
-    const claimedTasks = tasks.filter((task) => task.status === "claimed");
+    const claimedTasks = tasks.filter(
+      (task) => task.status === "claimed" && task.review === undefined,
+    );
     const blockedTasks = tasks.filter((task) => task.status === "blocked");
-    const inReviewTasks = tasks.filter((task) => task.status === "in_review");
+    const inReviewTasks = tasks.filter((task) => task.review !== undefined);
     const pinnedOpenUserRequests = extractOpenUserRequestsSection(memoryIndexFile?.content);
     const recentHumanDirectives = collectHumanUserDirectives(input.stats.recentMessages ?? []);
 

@@ -27,6 +27,11 @@ const mockScopedBoardListPosts = vi.fn<
   >
 >(async () => ({ _tag: "Success", value: { posts: [] } }));
 
+const mockTaskCommand = vi.fn<(input: Record<string, unknown>) => Promise<unknown>>(async () => ({
+  _tag: "Success",
+  value: { status: "completed" },
+}));
+
 vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   const actual = await original();
   return {
@@ -37,6 +42,13 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       payload: unknown,
       options: unknown,
     ) => {
+      const input =
+        payload !== null && typeof payload === "object" && "input" in payload
+          ? (payload as { input: Record<string, unknown> }).input
+          : null;
+      if (input !== null && ("land" in input || "status" in input)) {
+        return await mockTaskCommand(input);
+      }
       if (
         payload !== null &&
         typeof payload === "object" &&
@@ -58,15 +70,23 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   };
 });
 
+const boardPermissions = vi.hoisted(() => ({ allowed: true }));
+
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
   const { Atom } = await import("effect/reactivity");
   const noConfig = Atom.make(null);
+  const allowed = Atom.make(true);
+  const denied = Atom.make(false);
+  const permissionAtom = () => (boardPermissions.allowed ? allowed : denied);
+  const env = actual.serverEnvironment;
   return {
     ...actual,
     serverEnvironment: {
-      ...actual.serverEnvironment,
+      ...env,
       configValueAtom: (() => noConfig) as never,
+      projectHubBoardCompleteTask: { ...env.projectHubBoardCompleteTask, permissionAtom },
+      projectHubBoardUpdateTask: { ...env.projectHubBoardUpdateTask, permissionAtom },
     },
   };
 });
@@ -902,4 +922,67 @@ it("shows loading and retryable error states for scoped history without refetchi
       screen.container.querySelector('[data-board-post-id="post-live-general"]'),
     ).not.toBeNull();
   });
+});
+
+it("shows a delivered branch as In review with landing and reopen actions, and lands that delivery", async () => {
+  await page.viewport(1200, 800);
+  const base = makeSearchSnapshot();
+  const deliveredAt = "2026-11-28T16:00:00.000Z";
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    tasks: [
+      {
+        ...base.tasks[1]!,
+        status: "claimed",
+        linkedBranch: "t3/oauth-pkce",
+        review: { branch: "t3/oauth-pkce", headSha: "abc1234def", deliveredAt },
+      },
+    ],
+  };
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+    { container },
+  );
+
+  boardPermissions.allowed = true;
+  await expect.element(screen.getByText("In review", { exact: true }).first()).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Reopen" })).toBeVisible();
+  await expect.element(screen.getByRole("button", { name: "Cancel" })).toBeVisible();
+  expect(screen.container.textContent).not.toContain("Release Lease");
+
+  await userEvent.click(screen.getByRole("button", { name: "Mark Landed" }));
+  await vi.waitFor(() =>
+    expect(mockTaskCommand).toHaveBeenCalledWith({
+      projectId: PROJECT_ID,
+      taskId: "task-24",
+      land: { deliveredAt },
+    }),
+  );
+});
+
+it("hides Board task actions from a session without task permissions", async () => {
+  boardPermissions.allowed = false;
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={makeSearchSnapshot()}
+    />,
+    { container },
+  );
+  await expect.element(screen.getByText("OAuth PKCE Refresh").first()).toBeVisible();
+  for (const label of ["Complete", "Fail", "Cancel", "Reopen", "Release Lease"]) {
+    expect(screen.getByRole("button", { name: label }).elements()).toHaveLength(0);
+  }
+  boardPermissions.allowed = true;
 });

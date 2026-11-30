@@ -4,9 +4,11 @@ import {
   type ProjectBoardAuthorKind,
   type ProjectBoardChannel,
   type ProjectBoardClaimResult,
+  type ProjectBoardLandIntent,
   type ProjectBoardPost,
   type ProjectBoardPostKind,
   type ProjectBoardTask,
+  type ProjectBoardTaskReview,
   type ProjectBoardTaskStatus,
   type ProjectId,
   type ThreadId,
@@ -69,7 +71,12 @@ export interface ProjectBoardPostPeerDeliveryContext {
 export type ProjectBoardDomainEvent =
   | { readonly type: "task_ready"; readonly projectId: ProjectId; readonly task: ProjectBoardTask }
   | {
-      /** The worker finished: `task.status` is `in_review` (branch not on trunk) or `completed`. */
+      /** A worker delivered `task.review.branch`; the task stays open until it lands. */
+      readonly type: "task_delivered";
+      readonly projectId: ProjectId;
+      readonly task: ProjectBoardTask;
+    }
+  | {
       readonly type: "task_completed";
       readonly projectId: ProjectId;
       readonly task: ProjectBoardTask;
@@ -121,6 +128,7 @@ interface TaskRow {
   readonly linked_branch: string | null;
   readonly target_environment_id: string | null;
   readonly review_round?: number | null;
+  readonly review_json?: string | null;
   readonly created_by_thread_id: string | null;
   readonly created_at: string;
   readonly updated_at: string;
@@ -155,14 +163,39 @@ const normalizeReviewRound = (value: number | null | undefined): number => {
   return Math.max(0, Math.trunc(value));
 };
 
-/** Branch work waits in review until a second completion records that it landed on trunk. */
-const completionStatus = (
-  current: ProjectBoardTaskStatus,
-  linkedBranch: string | null,
-): "in_review" | "completed" =>
-  current !== "in_review" && current !== "completed" && (linkedBranch?.trim() ?? "") !== ""
-    ? "in_review"
-    : "completed";
+const decodeReview = (row: TaskRow): ProjectBoardTaskReview | null =>
+  row.review_json == null ? null : decodeJson<ProjectBoardTaskReview>(row.review_json);
+
+const sameHeadSha = (recorded: string, expected: string): boolean => {
+  const a = recorded.trim().toLowerCase();
+  const b = expected.trim().toLowerCase();
+  return a.length >= 7 && b.length >= 7 && (a.startsWith(b) || b.startsWith(a));
+};
+
+/** Why landing `intent` would not land the delivery under review, or null when it matches. */
+const landIntentMismatch = (
+  review: ProjectBoardTaskReview,
+  intent: ProjectBoardLandIntent,
+): string | null => {
+  if (intent.headSha === undefined && intent.deliveredAt === undefined) {
+    return "land needs the reviewed headSha or the review's deliveredAt";
+  }
+  if (intent.headSha !== undefined) {
+    if (review.headSha === null) {
+      return `this delivery recorded no headSha; land with deliveredAt ${review.deliveredAt}`;
+    }
+    if (!sameHeadSha(review.headSha, intent.headSha)) {
+      return `delivered head is ${review.headSha}, not ${intent.headSha}; review that delivery before landing`;
+    }
+  }
+  if (
+    intent.deliveredAt !== undefined &&
+    parseIsoEpochMs(intent.deliveredAt) !== parseIsoEpochMs(review.deliveredAt)
+  ) {
+    return `task was delivered again at ${review.deliveredAt}; review that delivery before landing`;
+  }
+  return null;
+};
 
 const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoardTask => ({
   id: row.id,
@@ -183,6 +216,9 @@ const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoar
   linkedBranch: row.linked_branch,
   targetEnvironmentId: (row.target_environment_id ?? null) as EnvironmentId | null,
   reviewRound: normalizeReviewRound(row.review_round),
+  ...(row.review_json == null
+    ? {}
+    : { review: decodeJson<ProjectBoardTaskReview>(row.review_json) }),
   createdByThreadId: row.created_by_thread_id as ThreadId | null,
   createdAt: row.created_at,
   updatedAt: row.updated_at,
@@ -306,7 +342,10 @@ export class ProjectBoardService extends Context.Service<
       readonly force?: boolean | undefined;
     }) => Effect.Effect<
       ProjectBoardTask,
-      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubClaimLostError
+      | ProjectHubValidationError
+      | ProjectHubStorageError
     >;
     readonly claimTask: (input: {
       readonly projectId: ProjectId;
@@ -347,12 +386,19 @@ export class ProjectBoardService extends Context.Service<
       readonly resultArtifactIds?: ReadonlyArray<string> | undefined;
       readonly linkedPrUrl?: string | null | undefined;
       readonly linkedBranch?: string | null | undefined;
+      /** Recorded on delivery so landing can check it reviewed this revision. */
+      readonly headSha?: string | undefined;
+      /** Lands a delivered branch; without it, a linkedBranch task is only delivered for review. */
+      readonly land?: ProjectBoardLandIntent | undefined;
     }) => Effect.Effect<
       {
         readonly task: ProjectBoardTask;
         readonly unblockedTasks: ReadonlyArray<ProjectBoardTask>;
       },
-      ProjectHubNotFoundError | ProjectHubClaimLostError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubClaimLostError
+      | ProjectHubConflictError
+      | ProjectHubStorageError
     >;
     readonly failTask: (input: {
       readonly projectId: ProjectId;
@@ -949,6 +995,12 @@ const make = Effect.gen(function* () {
     "ProjectBoardService.updateTask",
   )(function* (input) {
     const force = input.force === true;
+    if (input.status === "completed") {
+      return yield* new ProjectHubValidationError({
+        field: "status",
+        reason: "use complete_task, which records completion and unblocks dependents",
+      });
+    }
 
     const outcome = yield* db.sql
       .withTransaction(
@@ -1054,6 +1106,7 @@ const make = Effect.gen(function* () {
                   claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
                   lease_token = ${clearLease ? null : existing.lease_token},
                   lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+                  review_json = ${clearLease ? null : (existing.review_json ?? null)},
                   updated_at = ${currentIso}
                 WHERE project_id = ${input.projectId} AND id = ${existing.id}
                 RETURNING *
@@ -1073,6 +1126,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
                     lease_token = ${clearLease ? null : existing.lease_token},
                     lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+                    review_json = ${clearLease ? null : (existing.review_json ?? null)},
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
@@ -1094,6 +1148,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = ${clearLease ? null : existing.claimed_by_thread_id},
                     lease_token = ${clearLease ? null : existing.lease_token},
                     lease_expires_at = ${clearLease ? null : existing.lease_expires_at},
+                    review_json = ${clearLease ? null : (existing.review_json ?? null)},
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
@@ -1370,6 +1425,7 @@ const make = Effect.gen(function* () {
                   claimed_by_thread_id = NULL,
                   lease_token = NULL,
                   lease_expires_at = NULL,
+                  review_json = NULL,
                   updated_at = ${currentIso}
                 WHERE project_id = ${input.projectId} AND id = ${existing.id}
                 RETURNING *
@@ -1381,6 +1437,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    review_json = NULL,
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
@@ -1396,6 +1453,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    review_json = NULL,
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
@@ -1466,8 +1524,40 @@ const make = Effect.gen(function* () {
             input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
           const linkedBranch =
             input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
-          const nextStatus = completionStatus(existing.status, linkedBranch);
-          const completedAt = nextStatus === "completed" ? currentIso : null;
+
+          const currentReview = decodeReview(existing);
+          if (input.land !== undefined) {
+            if (currentReview === null) {
+              return {
+                _tag: "conflict" as const,
+                reason: `task is '${existing.status}' with no delivery in review; land applies only to a delivered branch`,
+              };
+            }
+            const mismatch = landIntentMismatch(currentReview, input.land);
+            if (mismatch !== null) {
+              return { _tag: "conflict" as const, reason: mismatch };
+            }
+          } else if (currentReview !== null) {
+            return {
+              _tag: "conflict" as const,
+              reason: `task is in review on '${currentReview.branch}'; land it (land: headSha or deliveredAt) once that delivery is on trunk, or reopen it`,
+            };
+          }
+          const deliveredBranch =
+            input.land === undefined && existing.status !== "completed"
+              ? (linkedBranch?.trim() ?? "")
+              : "";
+          const review: ProjectBoardTaskReview | null =
+            deliveredBranch === ""
+              ? null
+              : {
+                  branch: deliveredBranch,
+                  headSha: input.headSha?.trim() || null,
+                  deliveredAt: currentIso,
+                };
+          const nextStatus: ProjectBoardTaskStatus = review === null ? "completed" : "claimed";
+          const reviewJson = review === null ? null : encodeJson(review);
+          const completedAt = review === null ? currentIso : null;
 
           const updatedRows = force
             ? yield* db.sql<TaskRow>`
@@ -1476,6 +1566,7 @@ const make = Effect.gen(function* () {
                   claimed_by_thread_id = NULL,
                   lease_token = NULL,
                   lease_expires_at = NULL,
+                  review_json = ${reviewJson},
                   result_summary = ${resultSummary},
                   result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
                   linked_pr_url = ${linkedPrUrl},
@@ -1492,6 +1583,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    review_json = ${reviewJson},
                     result_summary = ${resultSummary},
                     result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
                     linked_pr_url = ${linkedPrUrl},
@@ -1512,6 +1604,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    review_json = ${reviewJson},
                     result_summary = ${resultSummary},
                     result_artifact_ids_json = ${encodeJson(resultArtifactIds)},
                     linked_pr_url = ${linkedPrUrl},
@@ -1531,9 +1624,9 @@ const make = Effect.gen(function* () {
             };
           }
 
-          if (nextStatus === "in_review") {
+          if (review !== null) {
             const task = yield* hydrateTaskRow(updatedRow);
-            return { _tag: "completed" as const, task, unblockedIds: [] as string[] };
+            return { _tag: "delivered" as const, task };
           }
 
           const dependentRows = yield* db.sql<{ readonly task_id: string }>`
@@ -1576,6 +1669,18 @@ const make = Effect.gen(function* () {
         taskId: input.taskId,
         reason: outcome.reason,
       });
+    }
+    if (outcome._tag === "conflict") {
+      return yield* new ProjectHubConflictError({
+        entity: "BoardTask",
+        id: input.taskId,
+        reason: outcome.reason,
+      });
+    }
+    if (outcome._tag === "delivered") {
+      yield* emitEvent({ type: "task_delivered", projectId: input.projectId, task: outcome.task });
+      yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+      return { task: outcome.task, unblockedTasks: [] };
     }
 
     const unblockedTasks: ProjectBoardTask[] = [];
@@ -1630,13 +1735,14 @@ const make = Effect.gen(function* () {
                   claimed_by_thread_id = NULL,
                   lease_token = NULL,
                   lease_expires_at = NULL,
+                  review_json = NULL,
                   result_summary = ${resultSummary},
                   updated_at = ${currentIso}
                 WHERE project_id = ${input.projectId}
                   AND id = ${existing.id}
                   AND (
                     ${input.onlyIfOpen === true ? 1 : 0} = 0
-                    OR status NOT IN ('in_review', 'completed', 'failed', 'canceled')
+                    OR (status NOT IN ('completed', 'failed', 'canceled') AND review_json IS NULL)
                   )
                 RETURNING *
               `
@@ -1647,6 +1753,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    review_json = NULL,
                     result_summary = ${resultSummary},
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}
@@ -1663,6 +1770,7 @@ const make = Effect.gen(function* () {
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
+                    review_json = NULL,
                     result_summary = ${resultSummary},
                     updated_at = ${currentIso}
                   WHERE project_id = ${input.projectId}

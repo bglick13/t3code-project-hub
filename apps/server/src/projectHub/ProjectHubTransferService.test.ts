@@ -243,7 +243,7 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       claimedByThreadId: ThreadId.make("thread:mac:worker-109"),
       leaseMs: 600_000,
     });
-    yield* board.completeTask({
+    const delivered1 = yield* board.completeTask({
       projectId,
       taskId: task1.id,
       leaseToken: claim1!.leaseToken,
@@ -252,7 +252,12 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       linkedBranch: "feat/project-hub",
     });
     // The branch lands on trunk, so the dependent task becomes claimable.
-    yield* board.completeTask({ projectId, taskId: task1.id });
+    yield* board.completeTask({
+      projectId,
+      taskId: task1.id,
+      force: true,
+      land: { deliveredAt: delivered1.task.review!.deliveredAt },
+    });
 
     const task2 = yield* board.createTask({
       projectId,
@@ -285,6 +290,14 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       description: "Depends on T-206",
       priority: 30,
       dependsOn: [task2.id],
+    });
+    // Delivered for review on export: import must keep the review, not reset it to ready.
+    yield* board.completeTask({
+      projectId,
+      taskId: task3.id,
+      force: true,
+      linkedBranch: "t3/laptop-closed",
+      headSha: "1234567abcdef",
     });
 
     yield* board.post({
@@ -528,6 +541,12 @@ it.effect(
             SELECT lease_token FROM hub_tasks WHERE id = ${task2.id}
           `;
           expect(rawTask2[0]?.lease_token).toBeNull();
+          const task3 = yield* board.getTask(destProjectId, exported.seeded.task3.id);
+          expect(task3.status).toBe("claimed");
+          expect(task3.review).toMatchObject({
+            branch: "t3/laptop-closed",
+            headSha: "1234567abcdef",
+          });
 
           // Enabled AND disabled timers preserved with exact enabled flag.
           const allTimers = yield* timers.list(destProjectId);

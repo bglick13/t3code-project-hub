@@ -1856,7 +1856,7 @@ const make = Effect.gen(function* () {
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'urgent') AS urgent_unread_count,
         (SELECT COUNT(*) FROM hub_outbox_messages o WHERE o.project_id = p.project_id AND o.status = 'delivered' AND o.level = 'attention') AS attention_unread_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'ready') AS ready_task_count,
-        (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'claimed') AS claimed_task_count,
+        (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'claimed' AND t.review_json IS NULL) AS claimed_task_count,
         (SELECT COUNT(*) FROM hub_tasks t WHERE t.project_id = p.project_id AND t.status = 'blocked') AS blocked_task_count,
         (SELECT COUNT(*) FROM hub_inbox_events i WHERE i.project_id = p.project_id AND i.status = 'pending') AS pending_inbox_count
       FROM hub_projects p
