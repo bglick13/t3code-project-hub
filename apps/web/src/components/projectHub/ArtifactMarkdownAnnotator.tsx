@@ -15,12 +15,14 @@ import { Button } from "../ui/button";
 import {
   areHighlightOverlayRectsEqual,
   type ArtifactHighlightInput,
+  type AnnotatableTextSegment,
   type ArtifactHighlightOverlayRect,
   collectAnnotatableTextNodes,
   computeHighlightOverlayRects,
   findCommentHighlightAtPoint,
   highlightOverlayClassForKind,
   isDocumentInteractiveTarget,
+  type ResolvedHighlightInterval,
   resolveHighlightSegments,
   selectionRangeToAnchorSelector,
 } from "./artifactCommentDom";
@@ -31,9 +33,15 @@ interface FloatingSelectionTrigger {
   readonly left: number;
 }
 
-function computeAnnotatorHighlights(
+interface ResolvedAnnotatorAnchors {
+  readonly resolvedMap: ReadonlyMap<string, ResolvedArtifactCommentAnchor>;
+  readonly segments: ReadonlyArray<AnnotatableTextSegment>;
+  readonly intervals: ReadonlyArray<ResolvedHighlightInterval>;
+}
+
+/** Walks the rendered text and re-anchors every thread; layout changes reuse the result. */
+function resolveAnnotatorAnchors(
   contentEl: HTMLDivElement,
-  hostEl: HTMLDivElement,
   params: {
     readonly key: string;
     readonly text: string;
@@ -43,14 +51,11 @@ function computeAnnotatorHighlights(
     readonly focusedThreadId: string | null;
     readonly draftAnchor: ArtifactCommentAnchorSelector | null;
   },
-): {
-  readonly resolvedMap: ReadonlyMap<string, ResolvedArtifactCommentAnchor>;
-  readonly nextRects: ReadonlyArray<ArtifactHighlightOverlayRect>;
-} | null {
+): ResolvedAnnotatorAnchors | null {
   if (params.text.length === 0 && params.key.length === 0) return null;
   contentEl.dataset.artifactKey = params.key;
 
-  const { plainText } = collectAnnotatableTextNodes(contentEl);
+  const { plainText, segments } = collectAnnotatableTextNodes(contentEl);
 
   const resolvedMap = new Map<string, ResolvedArtifactCommentAnchor>();
   const highlightInputs: Array<ArtifactHighlightInput> = [];
@@ -99,8 +104,7 @@ function computeAnnotatorHighlights(
   }
 
   const intervals = resolveHighlightSegments(plainText.length, highlightInputs);
-  const nextRects = computeHighlightOverlayRects(contentEl, hostEl, intervals);
-  return { resolvedMap, nextRects };
+  return { resolvedMap, segments, intervals };
 }
 
 const MemoizedMarkdownBody = memo(function MemoizedMarkdownBody({
@@ -163,45 +167,61 @@ export function ArtifactMarkdownAnnotator({
     quoteByThreadId.set(thread.anchor.id, thread.anchor.quote);
   }
 
-  const remeasureCurrentHighlights = useEffectEvent(() => {
+  // Resolved offsets live until the content or anchors change; layout only re-measures geometry.
+  const anchorsRef = useRef<ResolvedAnnotatorAnchors | null>(null);
+
+  const measureGeometry = useEffectEvent(() => {
     const contentEl = contentRef.current;
     const hostEl = contentHostRef.current;
-    if (contentEl === null || hostEl === null) return;
-    const measured = computeAnnotatorHighlights(contentEl, hostEl, {
-      key: artifactKey,
-      text: markdown,
-      artifactVersion,
-      commentThreads: threads,
-      includeResolved: showResolved,
-      focusedThreadId: activeThreadId,
-      draftAnchor: pendingDraftAnchor,
-    });
-    if (measured === null) return;
-    setOverlayRects((prev) =>
-      areHighlightOverlayRectsEqual(prev, measured.nextRects) ? prev : measured.nextRects,
+    const anchors = anchorsRef.current;
+    if (contentEl === null || hostEl === null || anchors === null) return;
+    const nextRects = computeHighlightOverlayRects(
+      contentEl,
+      hostEl,
+      anchors.intervals,
+      anchors.segments,
     );
-    reportAnchorsResolved(measured.resolvedMap);
+    setOverlayRects((prev) => (areHighlightOverlayRectsEqual(prev, nextRects) ? prev : nextRects));
+  });
+
+  const applyAnchors = useEffectEvent((anchors: ResolvedAnnotatorAnchors | null) => {
+    if (anchors === null) return;
+    anchorsRef.current = anchors;
+    measureGeometry();
+    reportAnchorsResolved(anchors.resolvedMap);
+  });
+
+  const reanchorHighlights = useEffectEvent(() => {
+    const contentEl = contentRef.current;
+    if (contentEl === null) return;
+    applyAnchors(
+      resolveAnnotatorAnchors(contentEl, {
+        key: artifactKey,
+        text: markdown,
+        artifactVersion,
+        commentThreads: threads,
+        includeResolved: showResolved,
+        focusedThreadId: activeThreadId,
+        draftAnchor: pendingDraftAnchor,
+      }),
+    );
   });
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Measures read-only DOM Range client rects and re-anchored offsets from rendered Markdown without mutating React-owned DOM nodes.
   useLayoutEffect(() => {
     const contentEl = contentRef.current;
-    const hostEl = contentHostRef.current;
-    if (contentEl === null || hostEl === null) return;
-    const measured = computeAnnotatorHighlights(contentEl, hostEl, {
-      key: artifactKey,
-      text: markdown,
-      artifactVersion,
-      commentThreads: threads,
-      includeResolved: showResolved,
-      focusedThreadId: activeThreadId,
-      draftAnchor: pendingDraftAnchor,
-    });
-    if (measured === null) return;
-    setOverlayRects((prev) =>
-      areHighlightOverlayRectsEqual(prev, measured.nextRects) ? prev : measured.nextRects,
+    if (contentEl === null) return;
+    applyAnchors(
+      resolveAnnotatorAnchors(contentEl, {
+        key: artifactKey,
+        text: markdown,
+        artifactVersion,
+        commentThreads: threads,
+        includeResolved: showResolved,
+        focusedThreadId: activeThreadId,
+        draftAnchor: pendingDraftAnchor,
+      }),
     );
-    reportAnchorsResolved(measured.resolvedMap);
   }, [
     artifactKey,
     artifactVersion,
@@ -218,16 +238,22 @@ export function ArtifactMarkdownAnnotator({
     if (hostEl === null) return;
 
     let rafId: number | null = null;
-    const scheduleMeasure = () => {
+    let contentChanged = false;
+    const scheduleMeasure = (reanchor: boolean) => {
+      if (reanchor) contentChanged = true;
       if (rafId !== null) return;
       rafId = window.requestAnimationFrame(() => {
         rafId = null;
-        remeasureCurrentHighlights();
+        const shouldReanchor = contentChanged;
+        contentChanged = false;
+        if (shouldReanchor) reanchorHighlights();
+        else measureGeometry();
       });
     };
+    const scheduleGeometry = () => scheduleMeasure(false);
 
     const disconnectResize = observeResize(hostEl, () => {
-      remeasureCurrentHighlights();
+      measureGeometry();
     });
 
     const mutationObserver =
@@ -238,7 +264,7 @@ export function ArtifactMarkdownAnnotator({
               (record) => overlayEl === null || !overlayEl.contains(record.target),
             );
             if (hasContentMutation) {
-              scheduleMeasure();
+              scheduleMeasure(true);
             }
           })
         : null;
@@ -248,12 +274,12 @@ export function ArtifactMarkdownAnnotator({
       subtree: true,
     });
 
-    window.addEventListener("resize", scheduleMeasure);
-    hostEl.addEventListener("scroll", scheduleMeasure, true);
+    window.addEventListener("resize", scheduleGeometry);
+    hostEl.addEventListener("scroll", scheduleGeometry, true);
 
     let cancelled = false;
     void document.fonts?.ready.then(() => {
-      if (!cancelled) scheduleMeasure();
+      if (!cancelled) scheduleGeometry();
     });
 
     return () => {
@@ -263,8 +289,8 @@ export function ArtifactMarkdownAnnotator({
       }
       disconnectResize();
       mutationObserver?.disconnect();
-      window.removeEventListener("resize", scheduleMeasure);
-      hostEl.removeEventListener("scroll", scheduleMeasure, true);
+      window.removeEventListener("resize", scheduleGeometry);
+      hostEl.removeEventListener("scroll", scheduleGeometry, true);
     };
   }, []);
 

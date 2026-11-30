@@ -40,7 +40,6 @@ import { useClientSettings } from "~/hooks/useSettings";
 import { formatFullTimestamp } from "~/timestampFormat";
 import { cn } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import {
   resolveProjectHubEnvironmentOptions,
@@ -57,7 +56,7 @@ import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/qu
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { Alert, AlertDescription, AlertTitle } from "../ui/alert";
-import { ResizablePane } from "../ResizablePane";
+import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Empty, EmptyDescription, EmptyHeader, EmptyMedia, EmptyTitle } from "../ui/empty";
@@ -458,7 +457,9 @@ export function ProjectHubSplitWorkspace({
   const nextFocusSeq = focusRequest?.seq ?? 0;
   const [syncedFocusSeq, setSyncedFocusSeq] = useState<number>(nextFocusSeq);
   const [activeTab, setActiveTab] = useState<ProjectHubTab>(resolvedTab);
-  const isWideLayout = useMediaQuery("lg");
+  const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
+    WORKSPACE_MIN_WIDTH + COORDINATOR_MIN_WIDTH,
+  );
   const [mobilePane, setMobilePane] = useState<"coordinator" | "workspace">(
     requestedTab ? "workspace" : "coordinator",
   );
@@ -636,8 +637,16 @@ export function ProjectHubSplitWorkspace({
   };
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col lg:flex-row">
-      <div className="flex shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5 lg:hidden">
+    <div
+      ref={observeSplitRow}
+      className={cn("flex min-h-0 min-w-0 flex-1", splitFits ? "flex-row" : "flex-col")}
+    >
+      <div
+        className={cn(
+          "shrink-0 items-center justify-between gap-2 border-b px-3 py-1.5",
+          splitFits ? "hidden" : "flex",
+        )}
+      >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
           <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-foreground">
             <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
@@ -672,8 +681,8 @@ export function ProjectHubSplitWorkspace({
       <section
         aria-label={gt("Project Coordinator")}
         className={cn(
-          "min-h-0 min-w-0 flex-1 flex-col bg-background lg:flex",
-          mobilePane === "coordinator" ? "flex" : "hidden",
+          "min-h-0 min-w-0 flex-1 flex-col bg-background",
+          splitFits || mobilePane === "coordinator" ? "flex" : "hidden",
         )}
       >
         <WorkspacePageHeader electron={isElectron} className="border-b">
@@ -692,7 +701,7 @@ export function ProjectHubSplitWorkspace({
             </WorkspaceBreadcrumbItem>
           </WorkspaceBreadcrumb>
 
-          <div className="hidden lg:contents">
+          <div className={splitFits ? "contents" : "hidden"}>
             <ProjectHubEnvironmentSwitcher
               currentEnvironmentId={environmentId}
               currentProjectId={projectId}
@@ -777,7 +786,7 @@ export function ProjectHubSplitWorkspace({
       <ResizablePane
         as="aside"
         aria-label={gt("Project Workspace")}
-        resizable={isWideLayout}
+        resizable={splitFits}
         storageKey="t3code.projectHub.workspaceWidth"
         edge="left"
         defaultWidth={WORKSPACE_MAX_WIDTH}
@@ -787,8 +796,8 @@ export function ProjectHubSplitWorkspace({
         contentMinWidth={COORDINATOR_MIN_WIDTH}
         resizeLabel={gt("Resize Project Workspace")}
         className={cn(
-          "flex-col bg-background lg:flex lg:border-s",
-          mobilePane === "workspace" ? "flex" : "hidden",
+          "flex-col bg-background",
+          splitFits ? "flex border-s" : mobilePane === "workspace" ? "flex" : "hidden",
         )}
       >
         {inspectedThreadId !== null ? (

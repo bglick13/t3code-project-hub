@@ -40,11 +40,11 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
     return Math.max(minWidth, Math.min(maxWidth, value));
   };
 
+  // The saved width stays unclamped so it returns once the bounds have room for it again.
   const readWidth = (): number | null => {
     if (typeof window === "undefined") return null;
     try {
-      const stored = getLocalStorageItem(storageKey, WidthSchema);
-      return stored === null ? null : clamp(stored);
+      return getLocalStorageItem(storageKey, WidthSchema);
     } catch (error) {
       console.error("Could not read persisted panel width.", error);
       return null;
@@ -61,6 +61,8 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
   });
 
   const commitWidth = (nextStorageKey: string, nextWidth: number) => {
+    // A resize pinned at a bound must not overwrite a saved width the bounds are clamping.
+    if (nextStorageKey === storageKey && nextWidth === clampedWidth) return;
     // Resizing remains usable for this session when browser storage is unavailable.
     setWidthState({ storageKey: nextStorageKey, width: nextWidth });
     try {
@@ -87,7 +89,7 @@ export function useResizableWidth(options: UseResizableWidthOptions): {
         return nextWidth;
       },
       finish(finalWidth, moved) {
-        if (moved) commitWidth(startStorageKey, finalWidth);
+        if (moved && finalWidth !== startWidth) commitWidth(startStorageKey, finalWidth);
         else restoreWidth(host);
       },
       cleanup(committed) {

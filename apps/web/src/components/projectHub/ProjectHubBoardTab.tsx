@@ -35,14 +35,14 @@ import {
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState } from "react";
 
-import { useMediaQuery } from "../../hooks/useMediaQuery";
 import { useThreadTitlesForProjectRefs } from "../../state/entities";
+import { cn } from "../../lib/utils";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
-import { ResizablePane } from "../ResizablePane";
+import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -162,7 +162,9 @@ export function ProjectHubBoardTab({
   readonly snapshot: ProjectHubSnapshot;
 }) {
   const gt = useGT();
-  const isSplitLayout = useMediaQuery("lg");
+  const { fits: splitFits, observeRow: observeSplitRow } = useSplitFits(
+    HUB_DETAIL_MIN_WIDTH + BOARD_DISCUSSION_MIN_WIDTH,
+  );
   const resolveMessage = useMessages();
   const registry = useContext(RegistryContext);
 
@@ -847,7 +849,13 @@ export function ProjectHubBoardTab({
         </div>
       ) : null}
 
-      <div className="flex min-h-0 flex-1 flex-col divide-y divide-border lg:flex-row lg:divide-x lg:divide-y-0">
+      <div
+        ref={observeSplitRow}
+        className={cn(
+          "flex min-h-0 flex-1 divide-border",
+          splitFits ? "flex-row divide-x" : "flex-col divide-y",
+        )}
+      >
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex flex-wrap items-center gap-1 border-b border-border px-4 py-2">
             {TASK_STATUS_FILTERS.map((filter) => {
@@ -1114,7 +1122,7 @@ export function ProjectHubBoardTab({
 
         <ResizablePane
           aria-label={gt("Board discussion")}
-          resizable={isSplitLayout}
+          resizable={splitFits}
           storageKey="t3code.projectHub.boardDiscussionWidth"
           edge="left"
           defaultWidth={BOARD_DISCUSSION_DEFAULT_WIDTH}
