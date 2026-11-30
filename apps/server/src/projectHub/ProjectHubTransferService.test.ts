@@ -112,6 +112,7 @@ const seedRichSourceHub = (projectId: ProjectId) =>
         },
       },
       createCoordinatorThread: false,
+      dreamConfig: { enabled: false },
     });
     yield* config.updateExisting({
       projectId,

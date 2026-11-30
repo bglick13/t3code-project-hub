@@ -58,6 +58,7 @@ import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectInboxService from "./ProjectInboxService.ts";
+import * as ProjectTimerService from "./ProjectTimerService.ts";
 import {
   decodeOutboxOptions,
   outboxAnswerProblem,
@@ -359,6 +360,8 @@ const ProjectHubBundlePayload = Schema.Struct({
   taskDeps: Schema.Array(ProjectHubBundleTaskDep),
   posts: Schema.Array(ProjectHubBundlePost),
   timers: Schema.Array(ProjectHubBundleTimer),
+  // Which bundled timer the Dreaming switch owns; absent in bundles from older servers.
+  nightlyDreamTimerId: Schema.optional(Schema.NullOr(TrimmedNonEmptyString)),
   outboxMessages: Schema.optional(Schema.Array(ProjectHubBundleOutboxMessage)),
   inboxEvents: Schema.optional(Schema.Array(ProjectHubBundleInboxEvent)),
   dreamRuns: Schema.optional(Schema.Array(ProjectHubBundleDreamRun)),
@@ -680,6 +683,7 @@ interface HubSchemaCapabilities {
   readonly hasDreamRunsTable: boolean;
   readonly hasArtifactCommentAnchorsTable: boolean;
   readonly hasArtifactCommentRepliesTable: boolean;
+  readonly hasNightlyDreamsTable: boolean;
 }
 
 const LegacyDreamRunRevisionSchema = Schema.Struct({
@@ -1508,6 +1512,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     outboxHasDigestBatchId: outboxCols.has("digest_batch_id"),
     outboxHasOptions: outboxCols.has("options_json") && outboxCols.has("answer_revision"),
     hasDreamRunsTable: tableSet.has("hub_dream_runs"),
+    hasNightlyDreamsTable: tableSet.has("project_hub_nightly_dreams"),
     hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
     hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
   } satisfies HubSchemaCapabilities;
@@ -1977,6 +1982,16 @@ const validateAndPrepareBundle = Effect.fn("ProjectHubTransferService.validateAn
       }
       yield* validateTimerSchedule(timer.schedule, `timers[${timer.id}].schedule`);
       seenTimerIds.add(timer.id);
+    }
+    const nightlyDreamTimerId = payload.nightlyDreamTimerId ?? null;
+    if (
+      nightlyDreamTimerId !== null &&
+      !payload.timers.some((timer) => timer.id === nightlyDreamTimerId && timer.kind === "dream")
+    ) {
+      return yield* new ProjectHubValidationError({
+        field: "nightlyDreamTimerId",
+        reason: `'${nightlyDreamTimerId}' is not a bundled dream timer`,
+      });
     }
 
     const outboxMessages = payload.outboxMessages ?? [];
@@ -2621,6 +2636,11 @@ const make = Effect.gen(function* () {
                   ORDER BY started_at ASC, id ASC
                 `
               : [];
+            const nightlyDreamRows = schema.hasNightlyDreamsTable
+              ? yield* db.sql<{ readonly timer_id: string }>`
+                  SELECT timer_id FROM project_hub_nightly_dreams WHERE project_id = ${projectId}
+                `
+              : [];
             const artifactCommentAnchorRows =
               !omitV12ArtifactComments && schema.hasArtifactCommentAnchorsTable
                 ? yield* db.sql<ArtifactCommentAnchorRow>`
@@ -2657,6 +2677,7 @@ const make = Effect.gen(function* () {
               outboxRows,
               inboxRows,
               dreamRunRows,
+              nightlyDreamTimerId: nightlyDreamRows[0]?.timer_id ?? null,
               artifactCommentAnchorRows,
               artifactCommentReplyRows,
             };
@@ -2685,6 +2706,7 @@ const make = Effect.gen(function* () {
         outboxRows,
         inboxRows,
         dreamRunRows,
+        nightlyDreamTimerId,
         artifactCommentAnchorRows,
         artifactCommentReplyRows,
       } = snapshot;
@@ -3010,6 +3032,13 @@ const make = Effect.gen(function* () {
           createdAt: row.created_at,
           updatedAt: row.updated_at,
         })),
+        // Older servers strip this field and then fail the bundle digest, so it is left out for
+        // them, and when import can infer the system timer from its reserved id.
+        ...(nightlyDreamTimerId === null ||
+        targetSchemaVersion !== undefined ||
+        nightlyDreamTimerId === ProjectTimerService.nightlyDreamSystemTimerId(projectId)
+          ? {}
+          : { nightlyDreamTimerId }),
         outboxMessages: outboxRows.map((row) => ({
           id: row.id,
           level: row.level,
@@ -3885,6 +3914,26 @@ const make = Effect.gen(function* () {
                       ${timer.createdAt},
                       ${timer.updatedAt}
                     )
+                  `;
+                }
+
+                // Restore which timer the Dreaming switch owns, so turning Dreaming on reuses it.
+                yield* ProjectTimerService.ensureNightlyDreamOwnershipTable(db.sql);
+                yield* db.sql`
+                  DELETE FROM project_hub_nightly_dreams WHERE project_id = ${targetProjectId}
+                `;
+                const sourceSystemTimerId = ProjectTimerService.nightlyDreamSystemTimerId(
+                  bundle.sourceProjectId,
+                );
+                const ownedTimerId =
+                  payload.nightlyDreamTimerId ??
+                  (payload.timers.some((timer) => timer.id === sourceSystemTimerId)
+                    ? sourceSystemTimerId
+                    : null);
+                if (ownedTimerId !== null) {
+                  yield* db.sql`
+                    INSERT INTO project_hub_nightly_dreams (project_id, timer_id)
+                    VALUES (${targetProjectId}, ${ownedTimerId})
                   `;
                 }
 

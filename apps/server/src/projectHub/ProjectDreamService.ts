@@ -76,6 +76,16 @@ const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const MAX_EPISODIC_FILES = 20;
 const MAX_RECENT_ARTIFACTS = 15;
 const MAX_ARTIFACT_PREVIEW_CHARS = 1_000;
+// Dense memory has measured close to one token per UTF-8 byte, so count bytes as tokens.
+const DREAM_BYTES_PER_TOKEN = 1;
+// Our prompt's share, leaving room for the provider's system prompt and output in a 200K window.
+export const DREAM_PROMPT_MAX_TOKENS = 120_000;
+// A MEMORY.md within this share is shown whole and may be rewritten; past it, the dream leaves
+// it out and reports that it needs manual or agentic consolidation.
+const DREAM_MEMORY_INDEX_MAX_TOKENS = 90_000;
+const MAX_EPISODIC_PROMPT_TOKENS = 2_500;
+const MEMORY_OVER_BUDGET_NOTICE =
+  "MEMORY.md exceeds the dream budget; needs manual or agentic consolidation.";
 const DEFAULT_LIST_LIMIT = 30;
 const MAX_LIST_LIMIT = 100;
 const INDEX_BUDGET_SUFFIX = "\n...[capped to index budget]\n";
@@ -430,6 +440,81 @@ export const extractOpenUserRequestsBlock = (
     endLine,
     endsInOpenBlock: swallowsAppendedContent(fullSection),
   };
+};
+
+interface MarkdownSection {
+  readonly heading: string;
+  readonly depth: number;
+  readonly startLine: number;
+  /** First line after the heading (setext headings span two lines). */
+  readonly bodyLine: number;
+  /** Exclusive: the next heading of the same or a higher level, or the end. */
+  readonly endLine: number;
+}
+
+/** Top-level heading sections; the GFM parser keeps headings inside fences out of it. */
+const listMarkdownSections = (markdown: string): ReadonlyArray<MarkdownSection> => {
+  const lineCount = markdown.split(MARKDOWN_LINE_BREAK).length;
+  const headings = parseGfmMarkdown(markdown).children.flatMap((block) =>
+    block.type === "heading" && block.position !== undefined
+      ? [
+          {
+            heading: markdownNodeText(block).trim(),
+            depth: block.depth,
+            startLine: block.position.start.line - 1,
+            bodyLine: block.position.end.line,
+          },
+        ]
+      : [],
+  );
+  return headings.map((heading, index) => ({
+    ...heading,
+    endLine:
+      headings.slice(index + 1).find((next) => next.depth <= heading.depth)?.startLine ?? lineCount,
+  }));
+};
+
+const isOpenUserRequestsSection = (section: MarkdownSection): boolean =>
+  OPEN_USER_REQUESTS_HEADING_PATTERN.test(section.heading);
+
+// Each Open User Requests section on its own: Markdown context (lists, code) ends at a heading.
+const openUserRequestsEntries = (
+  markdown: string | null | undefined,
+): ReadonlyArray<PinnedBodyLineEntry> => {
+  if (markdown == null || markdown.trim().length === 0) return [];
+  const lines = markdown.split(MARKDOWN_LINE_BREAK);
+  const entries: Array<PinnedBodyLineEntry> = [];
+  let coveredUntil = -1;
+  for (const section of listMarkdownSections(markdown)) {
+    if (!isOpenUserRequestsSection(section) || section.startLine < coveredUntil) continue;
+    coveredUntil = section.endLine;
+    // Drop only blank edge lines: leading spaces decide whether a bullet renders as code.
+    const body = lines.slice(section.bodyLine, section.endLine);
+    while (body.length > 0 && body[0]!.trim().length === 0) body.shift();
+    entries.push(...extractPinnedBodyEntries(body.join("\n")));
+  }
+  return entries;
+};
+
+/** True when every Open User Requests entry in `previous` (any matching section) is still in `next`. */
+export const keepsAllOpenUserRequests = (
+  previous: string | null | undefined,
+  next: string,
+): boolean => {
+  const candidates = openUserRequestsEntries(next);
+  const used = new Set<number>();
+  return openUserRequestsEntries(previous).every((entry) => {
+    const match = candidates.findIndex(
+      (candidate, index) =>
+        !used.has(index) &&
+        candidate.role === entry.role &&
+        candidate.blockquoteDepth === entry.blockquoteDepth &&
+        isPinnedLinePreserved(entry.text, candidate.text),
+    );
+    if (match === -1) return false;
+    used.add(match);
+    return true;
+  });
 };
 
 type PinnedLineRole = "literal" | "task" | "item" | "text";
@@ -913,82 +998,181 @@ const isProviderUnavailableError = (error: TextGenerationError): boolean => {
   );
 };
 
-const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
-  const sections: string[] = [
+const DREAM_PROMPT_TRUNCATION_MARKER = "[truncated for the dream prompt";
+
+export const estimateDreamTokens = (text: string): number =>
+  Math.ceil(Buffer.byteLength(text, "utf8") / DREAM_BYTES_PER_TOKEN);
+
+const sliceToTokens = (text: string, tokens: number): string =>
+  Buffer.from(text, "utf8")
+    .subarray(0, Math.max(0, Math.floor(tokens * DREAM_BYTES_PER_TOKEN)))
+    .toString("utf8")
+    .replace(/�+$/, "");
+
+const clipToTokens = (
+  content: string,
+  tokens: number,
+): { readonly body: string; readonly whole: boolean } => {
+  if (estimateDreamTokens(content) <= tokens) return { body: content, whole: true };
+  const shown = sliceToTokens(content, tokens - 40);
+  return {
+    body: `${shown}\n...${DREAM_PROMPT_TRUNCATION_MARKER}: showing ${shown.length} of ${content.length} characters]`,
+    whole: false,
+  };
+};
+
+export interface DreamPromptPlan {
+  readonly prompt: string;
+  /** Existing files the model saw whole; it may rewrite only these. */
+  readonly fullyShownRelPaths: ReadonlySet<string>;
+  /** MEMORY.md was left out: it alone exceeds its share of the budget. */
+  readonly memoryIndexOverBudget: boolean;
+}
+
+/**
+ * Builds the dream prompt inside a token budget: rules, then MEMORY.md (never cut), then pinned
+ * and other memory files, episodic notes, tasks and artifacts while the budget lasts.
+ */
+export const planDreamPrompt = (
+  input: ProjectDreamInput,
+  maxTokens: number = DREAM_PROMPT_MAX_TOKENS,
+): DreamPromptPlan => {
+  const fullyShownRelPaths = new Set<string>();
+  const head: string[] = [
     "You are the Project Hub Sleep-Time Memory Consolidator ('Dreaming').",
     "Distill recent episodic logs, completed Board tasks, and published Artifacts into concise, durable project memory updates.",
     "",
     "Strict rules:",
     `- Keep \`MEMORY.md\` strictly under ${input.memoryIndexBudgetChars} characters. It is a lean pointer index linking to \`decisions.md\` and \`topics/*.md\`.`,
     "- NEVER modify `INSTRUCTIONS.md` or write under `episodic/weekly/` (weekly rollups are managed automatically).",
-    "- NEVER drop or truncate any existing `## Open User Requests` (or `## Open User Requests (Pinned Across Rotations)`) section in `MEMORY.md`.",
+    "- NEVER drop or truncate any `## Open User Requests` (or `## Open User Requests (Pinned Across Rotations)`) section in any file. Writes that drop one are rejected.",
+    `- Only rewrite an existing file that is shown in full below. Files marked \`${DREAM_PROMPT_TRUNCATION_MARKER}\` or not shown are partial to you; updates to them are dropped.`,
     "- Record durable architectural/product decisions in `decisions.md` and deeper subject notes in `topics/*.md`.",
     "- If stale workspace paths are listed under Detected Code Drift, update or prune those pointers cleanly.",
     "- Only emit updates for files that actually need changes. Return an empty `updates` array if nothing meaningful changed.",
     `- Optionally propose up to ${MAX_PROPOSED_TASKS_PER_RUN} concrete follow-up Board tasks in \`proposedTasks\` (or \`null\` when none are needed).`,
     '- Reply ONLY with valid JSON matching: {"summary": string, "updates": [{"relPath": string, "content": string, "summary": string | null, "reason": string | null}], "proposedTasks": [{"title": string, "description": string, "labels": string[] | null}] | null}. Use `null` for optional fields when unchanged or omitted.',
-    "",
-    `Project Goal: ${input.goal || "(not set)"}`,
-    `Last Dream At: ${input.lastDreamAt ?? "never"}`,
   ];
 
-  if (input.reason) {
-    sections.push(`Trigger Reason: ${input.reason}`);
-  }
-
-  if (input.codeDriftFindings && input.codeDriftFindings.length > 0) {
-    sections.push(
+  const index = input.currentMemoryFiles.find((f) => f.relPath === "MEMORY.md");
+  const memoryIndexOverBudget =
+    index !== undefined && estimateDreamTokens(index.content) > DREAM_MEMORY_INDEX_MAX_TOKENS;
+  if (index !== undefined && memoryIndexOverBudget) {
+    head.push(
       "",
-      "## Detected Code Drift (Missing Workspace Paths)",
-      ...input.codeDriftFindings.map(
-        (finding) =>
-          `- \`${finding.citedPath}\` (cited in ${finding.memoryRelPaths.map((p) => `\`${p}\``).join(", ")})`,
-      ),
+      `## \`MEMORY.md\` is not shown (${Buffer.byteLength(index.content, "utf8")} bytes, over the dream budget)`,
+      "Do not write `MEMORY.md` this run; updates to it are dropped. Consolidate the other files as usual.",
     );
+  } else if (index !== undefined) {
+    fullyShownRelPaths.add("MEMORY.md");
+    if (index.content.length > input.memoryIndexBudgetChars) {
+      head.push(
+        "",
+        `## Priority: \`MEMORY.md\` is ${index.content.length} characters, over its ${input.memoryIndexBudgetChars}-character budget`,
+        "Your main job this run is to split it. You have its full text below. Move its detail into `topics/*.md` (and decisions into `decisions.md`), then rewrite `MEMORY.md` as a lean index that links to them. Copy the `## Open User Requests` section verbatim. Do not skip this because the file is long.",
+      );
+    }
+    head.push("", `## MEMORY.md (rev ${index.revision})`, index.content);
   }
 
-  sections.push(
-    "",
-    "## Current Memory Files",
-    ...input.currentMemoryFiles
-      .filter((f) => !f.relPath.startsWith("episodic/"))
-      .map((f) => `### ${f.relPath} (rev ${f.revision})\n${f.content.slice(0, 2_000)}`),
+  // Reserve room for the omission notes the tail may add.
+  let remaining = maxTokens - estimateDreamTokens(head.join("\n")) - 200;
+  const tail: string[] = [];
+  const add = (text: string): boolean => {
+    const cost = estimateDreamTokens(text) + 1;
+    if (cost > remaining) return false;
+    tail.push(text);
+    remaining -= cost;
+    return true;
+  };
+  const addFile = (header: string, content: string, relPath: string, capTokens: number) => {
+    const headerCost = estimateDreamTokens(header) + 2;
+    if (remaining - headerCost < 64) return false;
+    const { body, whole } = clipToTokens(content, Math.min(capTokens, remaining - headerCost));
+    tail.push(`${header}\n${body}`);
+    remaining -= headerCost + estimateDreamTokens(body);
+    if (whole) fullyShownRelPaths.add(relPath);
+    return true;
+  };
+  const addLines = (title: string, lines: ReadonlyArray<string>) => {
+    if (lines.length === 0 || !add(`\n${title}`)) return;
+    const shown = lines.findIndex((line) => !add(line));
+    if (shown !== -1)
+      tail.push(`- ...[${lines.length - shown} more omitted for the prompt budget]`);
+  };
+
+  add("");
+  add(`Project Goal: ${clipToTokens(input.goal || "(not set)", 2_000).body}`);
+  add(`Last Dream At: ${input.lastDreamAt ?? "never"}`);
+  if (input.reason) add(`Trigger Reason: ${clipToTokens(input.reason, 1_000).body}`);
+  addLines(
+    "## Detected Code Drift (Missing Workspace Paths)",
+    (input.codeDriftFindings ?? []).map(
+      (finding) =>
+        `- \`${finding.citedPath}\` (cited in ${finding.memoryRelPaths.map((p) => `\`${p}\``).join(", ")})`,
+    ),
   );
 
-  if (input.episodicMemoryFiles.length > 0) {
-    sections.push(
-      "",
-      "## Recent Episodic Memory (`episodic/*.md`)",
-      ...input.episodicMemoryFiles.map(
-        (f) => `### ${f.relPath} (updated ${f.updatedAt})\n${f.content.slice(0, 2_000)}`,
-      ),
+  const others = input.currentMemoryFiles
+    .filter((f) => f.relPath !== "MEMORY.md" && !f.relPath.startsWith("episodic/"))
+    .sort((a, b) => Number(b.pinned) - Number(a.pinned));
+  if (others.length > 0 && add("\n## Other Memory Files")) {
+    const omitted = others.filter(
+      (f) =>
+        !addFile(
+          `### ${f.relPath} (rev ${f.revision}${f.pinned ? ", pinned" : ""})`,
+          f.content,
+          f.relPath,
+          Number.POSITIVE_INFINITY,
+        ),
     );
+    if (omitted.length > 0) {
+      tail.push(`- ...[${omitted.length} more files not shown for the prompt budget]`);
+    }
   }
 
-  if (input.completedTasks.length > 0) {
-    sections.push(
-      "",
-      "## Completed Tasks Since Last Dream",
-      ...input.completedTasks.map(
-        (t) =>
-          `- #${t.seq} ${t.title} (completed ${t.completedAt ?? t.updatedAt})${t.resultSummary ? `: ${t.resultSummary}` : ""}`,
-      ),
+  if (
+    input.episodicMemoryFiles.length > 0 &&
+    add("\n## Recent Episodic Memory (`episodic/*.md`)")
+  ) {
+    const omitted = input.episodicMemoryFiles.filter(
+      (f) =>
+        !addFile(
+          `### ${f.relPath} (updated ${f.updatedAt})`,
+          f.content,
+          f.relPath,
+          MAX_EPISODIC_PROMPT_TOKENS,
+        ),
     );
+    if (omitted.length > 0) {
+      tail.push(`- ...[${omitted.length} more episodic notes not shown for the prompt budget]`);
+    }
   }
 
-  if (input.recentArtifacts.length > 0) {
-    sections.push(
-      "",
-      "## New/Updated Artifacts Since Last Dream",
-      ...input.recentArtifacts.map(
-        ({ meta, contentPreview }) =>
-          `- \`${meta.slug}\` (${meta.kind}, v${meta.currentVersion}): ${meta.title}${meta.summary ? `: ${meta.summary}` : ""}\n  Preview: ${contentPreview.slice(0, 400)}`,
-      ),
-    );
-  }
+  addLines(
+    "## Completed Tasks Since Last Dream",
+    input.completedTasks.map(
+      (t) =>
+        `- #${t.seq} ${t.title} (completed ${t.completedAt ?? t.updatedAt})${t.resultSummary ? `: ${t.resultSummary}` : ""}`,
+    ),
+  );
+  addLines(
+    "## New/Updated Artifacts Since Last Dream",
+    input.recentArtifacts.map(
+      ({ meta, contentPreview }) =>
+        `- \`${meta.slug}\` (${meta.kind}, v${meta.currentVersion}): ${meta.title}${meta.summary ? `: ${meta.summary}` : ""}\n  Preview: ${contentPreview.slice(0, 400)}`,
+    ),
+  );
 
-  return sections.join("\n");
+  return {
+    prompt: [...head, ...tail].join("\n"),
+    fullyShownRelPaths,
+    memoryIndexOverBudget,
+  };
 };
+
+const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string =>
+  planDreamPrompt(input).prompt;
 
 const firstMeaningfulLine = (content: string): string => {
   for (const rawLine of content.split(/\r?\n/)) {
@@ -2732,26 +2916,27 @@ const make = Effect.gen(function* () {
           });
         }
 
-        const executionResult = yield* executor
-          .consolidate({
-            projectId: input.projectId,
-            dreamRunId,
-            trigger: input.trigger,
-            goal: config.goal,
-            modelSelection,
-            lastDreamAt,
-            memoryIndexBudgetChars: MEMORY_INDEX_BUDGET_CHARS,
-            currentMemoryFiles,
-            episodicMemoryFiles,
-            completedTasks,
-            recentArtifacts,
-            ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
-            ...(input.reason === undefined ? {} : { reason: input.reason }),
-          })
-          .pipe(
-            Effect.map((output) => ({ ok: true as const, output })),
-            Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
-          );
+        const dreamInput: ProjectDreamInput = {
+          projectId: input.projectId,
+          dreamRunId,
+          trigger: input.trigger,
+          goal: config.goal,
+          modelSelection,
+          lastDreamAt,
+          memoryIndexBudgetChars: MEMORY_INDEX_BUDGET_CHARS,
+          currentMemoryFiles,
+          episodicMemoryFiles,
+          completedTasks,
+          recentArtifacts,
+          ...(preDreamCodeDrift.length > 0 ? { codeDriftFindings: preDreamCodeDrift } : {}),
+          ...(input.reason === undefined ? {} : { reason: input.reason }),
+        };
+        // The same plan the executor's prompt is built from: what the model saw whole.
+        const promptPlan = planDreamPrompt(dreamInput);
+        const executionResult = yield* executor.consolidate(dreamInput).pipe(
+          Effect.map((output) => ({ ok: true as const, output })),
+          Effect.catch((error) => Effect.succeed({ ok: false as const, error })),
+        );
 
         if (!executionResult.ok) {
           return yield* persistFailure(formatDreamErrorMessage(executionResult.error));
@@ -2768,6 +2953,11 @@ const make = Effect.gen(function* () {
           string,
           { readonly relPath: string; readonly update: ProjectDreamMemoryUpdate }
         >();
+        // An existing file the model did not see whole can't be rewritten without losing what it
+        // never read, and an oversized MEMORY.md is not shown at all.
+        const fullyShownFolded = new Set(
+          [...promptPlan.fullyShownRelPaths].map(ProjectMemoryService.foldMemoryRelPath),
+        );
         for (const update of executionResult.output.updates) {
           const checked = yield* canonicalizeDreamRelPath(update.relPath).pipe(
             Effect.map((ok) => ({ ok: true as const, value: ok })),
@@ -2783,6 +2973,13 @@ const make = Effect.gen(function* () {
             continue;
           }
           const folded = ProjectMemoryService.foldMemoryRelPath(checked.value.relPath);
+          if (existingPathByFolded.has(folded) && !fullyShownFolded.has(folded)) {
+            yield* Effect.logWarning("Dream update to a partially shown memory file dropped", {
+              projectId: input.projectId,
+              relPath: checked.value.relPath,
+            });
+            continue;
+          }
           const canonicalRelPath = existingPathByFolded.get(folded) ?? checked.value.relPath;
           dedupedUpdates.set(folded, {
             relPath: canonicalRelPath,
@@ -2835,6 +3032,20 @@ const make = Effect.gen(function* () {
             } else if (protectedMemory.preserved) {
               preservedOpenUserRequests = true;
             }
+          }
+
+          // Every Open User Requests entry, in any matching section, must survive the write.
+          if (!keepsAllOpenUserRequests(currentContentByPath.get(relPath), finalContent)) {
+            if (relPath === "MEMORY.md") {
+              return yield* persistFailure(
+                "memory.write: Failed to preserve pinned Open User Requests section in MEMORY.md",
+              );
+            }
+            yield* Effect.logWarning("Dream update dropping Open User Requests rejected", {
+              projectId: input.projectId,
+              relPath,
+            });
+            continue;
           }
 
           if (currentContentByPath.get(relPath) === finalContent) {
@@ -2970,6 +3181,28 @@ const make = Effect.gen(function* () {
               `Code drift (${postDreamCodeDrift.length} stale path(s)): ${driftPreview}${driftExtra}.`,
             );
           }
+        }
+        if (promptPlan.memoryIndexOverBudget) {
+          summaryParts.push(MEMORY_OVER_BUDGET_NOTICE);
+          // Once a day, even after the first notice is handled: it needs manual or agentic work.
+          yield* inboxService
+            .enqueueIfUnseen({
+              projectId: input.projectId,
+              kind: "dream_completed",
+              sourceType: "system",
+              sourceId: dreamRunId,
+              dedupeKey: `dream:memory-over-budget:${watermarkAt.slice(0, 10)}`,
+              priority: 40,
+              payload: { dreamRunId, notice: MEMORY_OVER_BUDGET_NOTICE },
+            })
+            .pipe(
+              Effect.catch((error) =>
+                Effect.logWarning("ProjectDreamService failed to report an over-budget MEMORY.md", {
+                  projectId: input.projectId,
+                  error: error.message,
+                }),
+              ),
+            );
         }
         let summary = summaryParts.join(" ");
         const revisionIds = appliedRevisions.map((entry) => entry.revisionId);
@@ -3266,6 +3499,21 @@ const make = Effect.gen(function* () {
     const completed: ProjectDreamRun[] = [];
     for (const row of rows) {
       const projectId = row.project_id as ProjectId;
+      // Dreaming switched off after a timer fired: drop the queued scheduled run, keep manual ones.
+      if (row.trigger === "scheduled") {
+        const config = yield* configService.get(projectId);
+        if (config?.enabled === true && !config.dreamConfig.enabled) {
+          yield* db.sql`
+            DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "dream.dropQueued", cause }),
+            ),
+          );
+          yield* configService.notifyChange({ projectId, area: "dreams" });
+          continue;
+        }
+      }
       const acquired = yield* acquireProjectSlot(projectId, "queued").pipe(
         Effect.as(true),
         Effect.catchTags({

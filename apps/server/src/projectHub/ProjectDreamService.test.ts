@@ -8,6 +8,7 @@ import { expect, it } from "@effect/vitest";
 import {
   type ModelSelection,
   type OrchestrationV2ThreadShell,
+  type ProjectDreamRun,
   ProjectHubSnapshot,
   ProjectId,
   ProviderInstanceId,
@@ -395,9 +396,10 @@ it.effect(
           projectId,
           goal: "Test idle & timer triggers",
           createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
         });
 
-        // Disabled by default.
+        // Disabled when the Hub opts out.
         const disabledCheck = yield* dreams.evaluateIdleEligibility(
           projectId,
           "2099-01-01T00:00:00.000Z",
@@ -918,6 +920,353 @@ it.effect(
     }),
 );
 
+const OPEN_REQUESTS =
+  "## Open User Requests (Pinned Across Rotations)\n- Keep the relay on our own domain.\n";
+// About 65 KB, like our own Hub's MEMORY.md when dreams could not read past 2,000 characters.
+const HISTORY = Array.from(
+  { length: 1_060 },
+  (_, i) =>
+    `- 2026-11-${String((i % 28) + 1).padStart(2, "0")}: shipped change ${i}; see the Board task for why.`,
+).join("\n");
+const BIG_MEMORY = `# Project Memory Index\n\n${OPEN_REQUESTS}\n## History\n${HISTORY}\n- LAST LINE SENTINEL\n`;
+const LEAN_MEMORY = `# Project Memory Index\n\n- History: topics/history.md\n\n${OPEN_REQUESTS}`;
+
+const runDreamWithMockModel = (input: {
+  readonly projectId: ProjectId;
+  readonly files: ReadonlyArray<{
+    readonly relPath: string;
+    readonly content: string;
+    readonly pinned?: boolean;
+  }>;
+  readonly updates: ReadonlyArray<{ readonly relPath: string; readonly content: string }>;
+  /** Dream again after the Coordinator handled every inbox event from the first run. */
+  readonly runTwice?: boolean;
+  readonly check: (result: {
+    readonly prompt: string;
+    readonly run: ProjectDreamRun;
+    readonly inbox: ReadonlyArray<{ readonly kind: string; readonly payload: unknown }>;
+    readonly read: (relPath: string) => Effect.Effect<string>;
+  }) => Effect.Effect<void>;
+}) =>
+  Effect.gen(function* () {
+    const prompts: Array<string> = [];
+    const mockTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
+      runStructured: ((request) =>
+        Effect.sync(() => {
+          prompts.push(request.prompt);
+          return {
+            summary: "Split MEMORY.md into topics",
+            updates: input.updates,
+            proposedTasks: null,
+          };
+        })) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+    });
+    const env = Layer.unwrap(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-dream-big-memory-" });
+        return ProjectHubLayer.layerTest(rootDir).pipe(Layer.provide(mockTextGeneration));
+      }),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+
+    yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      yield* hub.enable({
+        projectId: input.projectId,
+        createCoordinatorThread: false,
+        coordinatorModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-sol",
+        },
+        dreamConfig: { enabled: false },
+      });
+      for (const file of input.files) {
+        yield* memory.write({
+          projectId: input.projectId,
+          relPath: file.relPath,
+          content: file.content,
+          actorKind: "coordinator",
+          ...(file.pinned === undefined ? {} : { pinned: file.pinned }),
+        });
+      }
+      let run = yield* hub.triggerDream({ projectId: input.projectId });
+      if (input.runTwice === true) {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed' WHERE project_id = ${input.projectId}`;
+        run = yield* hub.triggerDream({ projectId: input.projectId });
+      }
+      expect(prompts).toHaveLength(input.runTwice === true ? 2 : 1);
+      yield* input.check({
+        prompt: prompts[0] ?? "",
+        run,
+        inbox: yield* hub.inbox.listRecent(input.projectId, 20).pipe(Effect.orDie),
+        read: (relPath) =>
+          memory.read(input.projectId, relPath).pipe(
+            Effect.map((file) => file.content),
+            Effect.orDie,
+          ),
+      });
+    }).pipe(Effect.provide(env));
+  });
+
+const withinPromptBudget = (prompt: string) =>
+  expect(ProjectDreamService.estimateDreamTokens(prompt)).toBeLessThanOrEqual(
+    ProjectDreamService.DREAM_PROMPT_MAX_TOKENS,
+  );
+
+it.effect(
+  "a 65 KB MEMORY.md reaches the dream model whole, inside the token budget, and is split",
+  () =>
+    runDreamWithMockModel({
+      projectId: ProjectId.make("proj-big-memory"),
+      files: [{ relPath: "MEMORY.md", content: BIG_MEMORY }],
+      updates: [
+        { relPath: "topics/history.md", content: `# History\n${HISTORY}\n` },
+        { relPath: "MEMORY.md", content: LEAN_MEMORY },
+      ],
+      check: ({ prompt, run, read }) =>
+        Effect.gen(function* () {
+          expect(BIG_MEMORY.length).toBeGreaterThan(64_000);
+          expect(run.status).toBe("completed");
+          expect(prompt).toContain(BIG_MEMORY.trimEnd());
+          withinPromptBudget(prompt);
+          expect(prompt).toContain("Your main job this run is to split it");
+          expect(prompt).not.toContain("[truncated for the dream prompt:");
+
+          const after = yield* read("MEMORY.md");
+          expect(after.length).toBeLessThan(2_000);
+          expect(after).toContain("topics/history.md");
+          expect(after).toContain("- Keep the relay on our own domain.");
+          expect(yield* read("topics/history.md")).toContain("shipped change 1059");
+        }),
+    }),
+);
+
+const OVER_BUDGET_MEMORY = `# Project Memory Index\n\n${OPEN_REQUESTS}\n## Releases\n${Array.from(
+  { length: 4_000 },
+  (_, i) => `- v0.${i}.0 shipped ${(i * 7919).toString(16)}`,
+).join("\n")}\n`;
+
+it.effect("a MEMORY.md over the dream budget is left out, never written, and reported", () =>
+  runDreamWithMockModel({
+    projectId: ProjectId.make("proj-memory-over-budget"),
+    files: [
+      { relPath: "MEMORY.md", content: OVER_BUDGET_MEMORY },
+      { relPath: "topics/relay.md", content: "# Relay\n- old host\n" },
+    ],
+    updates: [
+      { relPath: "MEMORY.md", content: "# Project Memory Index\n\n- Everything moved.\n" },
+      { relPath: "topics/relay.md", content: "# Relay\n- relay.example.dev\n" },
+    ],
+    runTwice: true,
+    check: ({ prompt, run, read, inbox }) =>
+      Effect.gen(function* () {
+        expect(Buffer.byteLength(OVER_BUDGET_MEMORY)).toBeGreaterThan(90_000);
+        // Two dreams on the same day, the first notice already handled: still one notice.
+        expect(
+          inbox.filter((event) => JSON.stringify(event.payload).includes('"notice"')),
+        ).toHaveLength(1);
+        expect(run.status).toBe("completed");
+        withinPromptBudget(prompt);
+        expect(prompt).toContain("`MEMORY.md` is not shown");
+        expect(prompt).not.toContain("- v0.10.0 shipped");
+        expect(yield* read("MEMORY.md")).toBe(OVER_BUDGET_MEMORY);
+        // Other files the model saw whole are still consolidated.
+        expect(yield* read("topics/relay.md")).toContain("relay.example.dev");
+        expect(run.summary).toContain(
+          "MEMORY.md exceeds the dream budget; needs manual or agentic consolidation.",
+        );
+        expect(inbox).toContainEqual(
+          expect.objectContaining({
+            kind: "dream_completed",
+            payload: expect.objectContaining({
+              notice: "MEMORY.md exceeds the dream budget; needs manual or agentic consolidation.",
+            }),
+          }),
+        );
+      }),
+  }),
+);
+
+it.effect("pinned files past the budget are clipped and never rewritten blind", () => {
+  const bigPinned = (tag: string) => `# ${tag}\n${"x".repeat(240_000)}\nEND OF ${tag}\n`;
+  return runDreamWithMockModel({
+    projectId: ProjectId.make("proj-pinned-overflow"),
+    files: [
+      { relPath: "MEMORY.md", content: BIG_MEMORY },
+      { relPath: "topics/runbook.md", content: bigPinned("RUNBOOK"), pinned: true },
+      { relPath: "topics/charter.md", content: bigPinned("CHARTER"), pinned: true },
+    ],
+    updates: [
+      { relPath: "topics/runbook.md", content: "# RUNBOOK\nRewritten from a partial view.\n" },
+      { relPath: "MEMORY.md", content: LEAN_MEMORY },
+    ],
+    check: ({ prompt, run, read }) =>
+      Effect.gen(function* () {
+        expect(run.status).toBe("completed");
+        withinPromptBudget(prompt);
+        expect(prompt).toContain(BIG_MEMORY.trimEnd());
+        expect(prompt).toContain("[truncated for the dream prompt:");
+        expect(yield* read("topics/runbook.md")).toContain("END OF RUNBOOK");
+        expect(yield* read("MEMORY.md")).toContain("topics/history.md");
+      }),
+  });
+});
+
+it.effect("a clipped episodic note keeps its Open User Requests", () => {
+  const note = `# Session\n${"Long session log line.\n".repeat(800)}\n${OPEN_REQUESTS}- Ship the export fix.\n`;
+  const shortNote = `# Ops\n${OPEN_REQUESTS}- Rotate the relay key.\n`;
+  return runDreamWithMockModel({
+    projectId: ProjectId.make("proj-episodic-guard"),
+    files: [
+      { relPath: "episodic/2026-11-30.md", content: note, pinned: true },
+      { relPath: "topics/ops.md", content: shortNote },
+    ],
+    updates: [
+      { relPath: "episodic/2026-11-30.md", content: "# Session\nSummarized.\n" },
+      // Shown whole, but the rewrite drops its Open User Requests: rejected by the invariant.
+      { relPath: "topics/ops.md", content: "# Ops\nAll done.\n" },
+    ],
+    check: ({ prompt, run, read }) =>
+      Effect.gen(function* () {
+        expect(run.status).toBe("completed");
+        expect(prompt).toContain("[truncated for the dream prompt:");
+        expect(prompt).not.toContain("- Ship the export fix.");
+        expect(yield* read("episodic/2026-11-30.md")).toBe(note);
+        expect(yield* read("topics/ops.md")).toBe(shortNote);
+      }),
+  });
+});
+
+it.effect(
+  "a rewrite that keeps one Open User Requests section but drops another is rejected",
+  () => {
+    const twoSections = [
+      "# Ops",
+      "",
+      "## Open User Requests",
+      "- Rotate the relay key.",
+      "",
+      "## Open User Requests (Pinned Across Rotations)",
+      "- Never email customers directly.",
+      "",
+    ].join("\n");
+    return runDreamWithMockModel({
+      projectId: ProjectId.make("proj-two-request-sections"),
+      files: [{ relPath: "topics/ops.md", content: twoSections }],
+      updates: [
+        {
+          relPath: "topics/ops.md",
+          content: "# Ops\n\n## Open User Requests\n- Rotate the relay key.\n",
+        },
+      ],
+      check: ({ run, read }) =>
+        Effect.gen(function* () {
+          expect(run.status).toBe("completed");
+          expect(yield* read("topics/ops.md")).toBe(twoSections);
+        }),
+    });
+  },
+);
+
+it("the dream token estimate counts one token per UTF-8 byte", () => {
+  // Anthropic counted ~1 token per byte on dense input (184,742 tokens for a 191,681-byte prompt).
+  expect(ProjectDreamService.estimateDreamTokens("a1b2c3d4")).toBe(8);
+  expect(ProjectDreamService.estimateDreamTokens("é")).toBe(2);
+  expect(ProjectDreamService.estimateDreamTokens("x".repeat(191_681))).toBeGreaterThan(184_742);
+});
+
+it.effect("a rewrite that indents a request into a code block is rejected", () => {
+  const twoSections = [
+    "# Ops",
+    "",
+    "## Open User Requests",
+    "- Rotate the relay key.",
+    "",
+    "## Open User Requests (Pinned Across Rotations)",
+    "- Never email customers directly.",
+    "",
+  ].join("\n");
+  return runDreamWithMockModel({
+    projectId: ProjectId.make("proj-indented-request"),
+    files: [{ relPath: "topics/ops.md", content: twoSections }],
+    updates: [
+      {
+        relPath: "topics/ops.md",
+        content: twoSections.replace(
+          "- Never email customers directly.",
+          "    - Never email customers directly.",
+        ),
+      },
+    ],
+    check: ({ run, read }) =>
+      Effect.gen(function* () {
+        expect(run.status).toBe("completed");
+        expect(yield* read("topics/ops.md")).toBe(twoSections);
+      }),
+  });
+});
+
+it("every Open User Requests section counts toward what a write must keep", () => {
+  const before =
+    "## Open User Requests\n- A\n\n## Notes\n- x\n\n## Open User Requests (Pinned Across Rotations)\n- B\n";
+  expect(ProjectDreamService.keepsAllOpenUserRequests(before, before)).toBe(true);
+  expect(
+    ProjectDreamService.keepsAllOpenUserRequests(before, "## Open User Requests\n- A\n- B\n"),
+  ).toBe(true);
+  expect(ProjectDreamService.keepsAllOpenUserRequests(before, "## Open User Requests\n- A\n")).toBe(
+    false,
+  );
+  expect(ProjectDreamService.keepsAllOpenUserRequests("# No requests\n", "")).toBe(true);
+  // Four spaces turn the bullet into an indented code block when rendered.
+  expect(
+    ProjectDreamService.keepsAllOpenUserRequests(before, before.replace("\n- B\n", "\n    - B\n")),
+  ).toBe(false);
+});
+
+const memoryFile = (relPath: string, content: string, pinned = false) => ({
+  projectId: ProjectId.make("proj-render"),
+  relPath,
+  revision: 1,
+  sha256: "",
+  byteSize: content.length,
+  summary: "",
+  pinned,
+  updatedByThreadId: null,
+  updatedByActor: "system" as const,
+  updatedAt: "2026-11-30T00:00:00.000Z",
+  content,
+});
+
+it("dream prompt plan puts MEMORY.md first and whole, and tracks what else was shown whole", () => {
+  const plan = ProjectDreamService.planDreamPrompt(
+    {
+      projectId: ProjectId.make("proj-render"),
+      dreamRunId: "run-1",
+      trigger: "manual",
+      goal: "g".repeat(400),
+      modelSelection: null,
+      lastDreamAt: null,
+      memoryIndexBudgetChars: 1_200,
+      currentMemoryFiles: [
+        memoryFile("topics/a.md", "a".repeat(8_000)),
+        memoryFile("INSTRUCTIONS.md", "i".repeat(40), true),
+        memoryFile("MEMORY.md", "m".repeat(150), true),
+      ],
+      episodicMemoryFiles: [],
+      completedTasks: [],
+      recentArtifacts: [],
+    },
+    6_000,
+  );
+  expect(plan.prompt.indexOf("m".repeat(150))).toBeLessThan(plan.prompt.indexOf("Project Goal:"));
+  expect(ProjectDreamService.estimateDreamTokens(plan.prompt)).toBeLessThanOrEqual(6_000);
+  expect([...plan.fullyShownRelPaths].toSorted()).toEqual(["INSTRUCTIONS.md", "MEMORY.md"]);
+  expect(plan.prompt).toContain("### topics/a.md (rev 1)\n");
+  expect(plan.prompt).toContain("[truncated for the dream prompt: showing");
+});
+
 it.effect(
   "Blocker #4: live configured Dream model runs through ProjectHubLayer via TextGeneration and TextGenerators",
   () =>
@@ -968,7 +1317,6 @@ it.effect(
             modelSelection: configuredSelection,
             idleMinutes: 30,
             minEvents: 1,
-            lastDreamAt: null,
           },
         });
 
@@ -1033,7 +1381,6 @@ it.effect(
             modelSelection: tgSelection,
             idleMinutes: 30,
             minEvents: 1,
-            lastDreamAt: null,
           },
         });
 
@@ -1080,7 +1427,16 @@ it.effect(
         const dreams = yield* ProjectDreamService.ProjectDreamService;
 
         const projectId = ProjectId.make("proj-durable-timer");
-        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        // Dreaming on, but without the nightly timer, so only this test's timer fires.
+        yield* hub.enable({
+          projectId,
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
+        yield* (yield* ProjectHubConfigService.ProjectHubConfigService).updateExisting({
+          projectId,
+          dreamConfig: { enabled: true },
+        });
 
         // Start a manual dream that holds the single-flight slot.
         const manualFiber = yield* Effect.forkChild(
@@ -1233,7 +1589,6 @@ it.effect(
             modelSelection: null,
             idleMinutes: 30,
             minEvents: 1,
-            lastDreamAt: null,
           },
         });
 
@@ -1272,7 +1627,6 @@ it.effect(
             modelSelection: null,
             idleMinutes: 15,
             minEvents: 2,
-            lastDreamAt: null,
           },
         });
 
@@ -2587,7 +2941,12 @@ it.effect(
           const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
 
           const projectId = ProjectId.make("proj-exit-race");
-          yield* configService.upsert({ projectId, enabled: true, goal: "Exit race test" });
+          yield* configService.upsert({
+            projectId,
+            enabled: true,
+            goal: "Exit race test",
+            dreamConfig: { enabled: true },
+          });
 
           yield* runtime.start();
           yield* Effect.yieldNow;
@@ -5633,7 +5992,6 @@ it.effect(
               modelSelection: configuredSelection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -5699,7 +6057,6 @@ it.effect(
               modelSelection: configuredSelection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -5740,7 +6097,6 @@ it.effect(
               modelSelection: configuredSelection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -6616,7 +6972,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -6763,7 +7118,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -7393,7 +7747,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 
@@ -7616,7 +7969,6 @@ it.effect(
               modelSelection: selection,
               idleMinutes: 30,
               minEvents: 1,
-              lastDreamAt: null,
             },
           });
 

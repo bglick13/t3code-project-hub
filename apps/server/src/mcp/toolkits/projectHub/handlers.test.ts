@@ -320,6 +320,37 @@ it.effect(
           expect(result.dreamRuns?.[0]?.status).toBe("completed");
         }
 
+        const reviewModel = {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-sol",
+          options: [{ id: "reasoningEffort", value: "high" }],
+        };
+        const [configured] = yield* toolkit
+          .handle("project_hub", {
+            action: "update_config",
+            workerModelPreferences: { review: reviewModel },
+            dreamConfig: { idleMinutes: 45 },
+            nightlyDreamTime: "04:15",
+            attentionPolicy: { mode: "quiet" },
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(configured?.isFailure, JSON.stringify(configured)).toBe(false);
+        const savedConfig = yield* hub.getConfig(projectId);
+        expect(savedConfig?.workerModelPreferences.review).toEqual(reviewModel);
+        expect(savedConfig?.workerModelPreferences.implementation?.model).toBe("gemini-4-neon");
+        expect(savedConfig?.dreamConfig).toMatchObject({ enabled: true, idleMinutes: 45 });
+        expect(savedConfig?.attentionPolicy.mode).toBe("quiet");
+        const nightly = (yield* hub.timers.list(projectId)).filter((t) => t.kind === "dream");
+        expect(nightly.map((t) => [t.enabled, t.schedule])).toEqual([
+          [true, { type: "fixed_time", timeOfDay: "04:15" }],
+        ]);
+
+        const [emptyConfig] = yield* toolkit
+          .handle("project_hub", { action: "update_config" })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(emptyConfig?.isFailure).toBe(true);
+        expect(JSON.stringify(emptyConfig?.result)).toContain("needs at least one of");
+
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
@@ -794,6 +825,7 @@ const makeCrossEnvFixture = (suffix: string) =>
       projectId: macProjectId,
       goal: "Unified Project Hub on Mac",
       createCoordinatorThread: false,
+      dreamConfig: { enabled: false },
     });
     yield* macHub.updateConfig({
       projectId: macProjectId,

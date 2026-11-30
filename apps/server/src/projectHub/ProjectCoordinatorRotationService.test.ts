@@ -1751,6 +1751,7 @@ it.effect(
           projectId,
           goal: "Never strand held pending inbox rows",
           createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
         });
         yield* hub.updateConfig({ projectId, coordinatorThreadId, inboxCoalesceMs: 60_000 });
 

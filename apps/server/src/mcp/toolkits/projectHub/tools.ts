@@ -1,5 +1,6 @@
 import {
   EnvironmentId,
+  ModelSelection,
   NonNegativeInt,
   OrchestratorMcpEnvironmentTarget,
   OrchestratorMcpFailure,
@@ -19,13 +20,16 @@ import {
   ProjectDreamRun,
   ProjectHubBootstrapArtifactInput,
   ProjectHubBootstrapResult,
+  ProjectHubAttentionPolicyPatch,
   ProjectHubBootstrapTaskInput,
   ProjectHubConfig,
   ProjectHubCrossProjectMessageResult,
   ProjectHubDirectoryEntry,
+  ProjectHubDreamConfigPatch,
   ProjectHubTimer,
   ProjectHubTimerKind,
   ProjectHubTimerSchedule,
+  ProjectHubWorkerModelPreferencesPatch,
   ProjectId,
   ProjectInboxEvent,
   ProjectMemoryFile,
@@ -223,7 +227,7 @@ const ProjectBoardTool = Tool.make("project_board", {
 
 export const ProjectHubControlTool = Tool.make("project_hub", {
   description:
-    "Project Hub coordinator & federation controls. Actions: status, list_timers, list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} when you need the user to decide; they answer in one tap, needs level attention|urgent, and the pick arrives as a user_message inbox event with payload.outboxAnswer), trigger_dream (reason?), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
+    "Project Hub coordinator & federation controls. This Hub's timers, including its nightly dream, live only here (not in repo files, cron or OS schedulers). Actions: status, list_timers (both report nightlyDreamTimerId), list_outbox, list_dreams (limit?), list_hubs (includeLinkedEnvironments?), schedule_timer (kind, title, promptHint, schedule, cancelOnEventKey?), update_timer (timerId, title?, promptHint?, schedule?, cancelOnEventKey?; edits in place, so never schedule+cancel to move a timer), cancel_timer (timerId), notify_user (level: silent|digest|attention|urgent, title, body, dedupeKey?, options?: 2-6 {id, label, recommended?} when you need the user to decide; they answer in one tap, needs level attention|urgent, and the pick arrives as a user_message inbox event with payload.outboxAnswer), trigger_dream (reason?), update_config (coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, nightlyDreamTime? HH:MM, attentionPolicy?; omitted fields keep their value; dreamConfig.enabled turns Dreaming and its nightly dream on or off, reusing an existing daily dream timer; move the nightly dream with nightlyDreamTime), bootstrap_project (projectId|targetProjectId, goal?, instructions?, memory?, channels?, artifacts?, tasks?, coordinatorModelSelection?, workerModelPreferences?, dreamConfig?, createCoordinatorThread?, handoffPrompt?, allowCrossProjectMessages?, dedupeKey?, targetEnvironmentId?; omitted models and Dreaming get defaults), message_project (targetProjectId|projectId, body, channelName?, subject?, postKind?, hopCount?, replyToEventId?, dedupeKey?, targetEnvironmentId?).",
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -233,6 +237,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
       "cancel_timer",
       "notify_user",
       "trigger_dream",
+      "update_config",
       "bootstrap_project",
       "message_project",
     ]),
@@ -262,6 +267,11 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     artifacts: Schema.optional(Schema.Array(ProjectHubBootstrapArtifactInput)),
     tasks: Schema.optional(Schema.Array(ProjectHubBootstrapTaskInput)),
     createCoordinatorThread: Schema.optional(Schema.Boolean),
+    coordinatorModelSelection: Schema.optional(ModelSelection),
+    workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
+    dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
+    nightlyDreamTime: Schema.optional(TrimmedNonEmptyString),
+    attentionPolicy: Schema.optional(ProjectHubAttentionPolicyPatch),
     handoffPrompt: Schema.optional(Schema.String),
     channelName: Schema.optional(TrimmedNonEmptyString),
     subject: Schema.optional(TrimmedNonEmptyString),
@@ -274,6 +284,7 @@ export const ProjectHubControlTool = Tool.make("project_hub", {
     pendingInboxCount: Schema.optional(NonNegativeInt),
     recentInbox: Schema.optional(Schema.Array(ProjectInboxEvent)),
     timers: Schema.optional(Schema.Array(ProjectHubTimer)),
+    nightlyDreamTimerId: Schema.optional(Schema.NullOr(Schema.String)),
     timer: Schema.optional(ProjectHubTimer),
     outbox: Schema.optional(Schema.Array(ProjectOutboxMessage)),
     outboxMessage: Schema.optional(ProjectOutboxMessage),

@@ -5,6 +5,7 @@ import {
   DEFAULT_CATCHUP_WINDOW_MS,
   DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
   DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  DEFAULT_PROJECT_HUB_MODEL_DEFAULTS,
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   evaluateAttentionSuppression,
@@ -49,6 +50,8 @@ import {
   type ProjectHubTimerKind,
   type ProjectHubTimerSchedule,
   type ProjectHubUpdateDevOpsPolicyInput,
+  type ProjectHubDreamConfigPatch,
+  type ProjectHubWorkerModelPreferences,
   type ProjectHubWorkerModelPreferencesPatch,
   type ProjectId,
   type ProjectInboxEvent,
@@ -197,6 +200,8 @@ export class ProjectHubService extends Context.Service<
       readonly goal?: string | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
+      /** A new Hub starts from NEW_HUB_DREAM_CONFIG; this patch applies on top of it. */
+      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
       readonly maxWakesPerHour?: number | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
@@ -210,7 +215,8 @@ export class ProjectHubService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
-      readonly dreamConfig?: ProjectHubConfig["dreamConfig"] | undefined;
+      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
+      readonly nightlyDreamTime?: string | undefined;
       readonly rotationConfig?: ProjectHubConfig["rotationConfig"] | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
@@ -238,6 +244,8 @@ export class ProjectHubService extends Context.Service<
       readonly artifacts?: ReadonlyArray<ProjectHubBootstrapArtifactInput> | undefined;
       readonly tasks?: ReadonlyArray<ProjectHubBootstrapTaskInput> | undefined;
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
+      readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
+      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
       readonly createCoordinatorThread?: boolean | undefined;
       readonly handoffPrompt?: string | undefined;
       readonly hopCount?: number | undefined;
@@ -626,6 +634,45 @@ const make = Effect.gen(function* () {
         }),
     );
 
+  const readyProviders = Option.isSome(providerRegistryOpt)
+    ? providerRegistryOpt.value.getProviders.pipe(
+        Effect.orElseSucceed(
+          () => [] as ReadonlyArray<import("@t3tools/contracts").ServerProvider>,
+        ),
+      )
+    : Effect.succeed([] as ReadonlyArray<import("@t3tools/contracts").ServerProvider>);
+
+  const isModelReady = (
+    providers: ReadonlyArray<import("@t3tools/contracts").ServerProvider>,
+    selection: ModelSelection,
+  ): boolean =>
+    providers.some(
+      (p) =>
+        p.instanceId === selection.instanceId &&
+        p.enabled &&
+        p.status === "ready" &&
+        p.models.some((m) => m.slug === selection.model),
+    );
+
+  // Opinionated worker defaults for a new Hub; a role whose model is not ready stays unset.
+  const defaultWorkerModelPreferences = Effect.fn(
+    "ProjectHubService.defaultWorkerModelPreferences",
+  )(function* (patch?: ProjectHubWorkerModelPreferencesPatch) {
+    const providers = yield* readyProviders;
+    const pick = (selection: ModelSelection) =>
+      isModelReady(providers, selection) ? selection : null;
+    return {
+      implementation:
+        patch?.implementation !== undefined
+          ? patch.implementation
+          : pick(DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.implementation),
+      review:
+        patch?.review !== undefined
+          ? patch.review
+          : pick(DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.review),
+    } satisfies ProjectHubWorkerModelPreferences;
+  });
+
   const pickDefaultModelSelection = Effect.fn("ProjectHubService.pickDefaultModelSelection")(
     function* (projectId: ProjectId, explicit?: ModelSelection | null) {
       if (explicit != null) return explicit;
@@ -639,11 +686,10 @@ const make = Effect.gen(function* () {
         }
       }
       if (Option.isSome(providerRegistryOpt)) {
-        const providers = yield* providerRegistryOpt.value.getProviders.pipe(
-          Effect.orElseSucceed(
-            () => [] as ReadonlyArray<import("@t3tools/contracts").ServerProvider>,
-          ),
-        );
+        const providers = yield* readyProviders;
+        if (isModelReady(providers, DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.coordinator)) {
+          return DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.coordinator;
+        }
         const available = providers.find(
           (p) => p.enabled && p.status === "ready" && p.models.length > 0,
         );
@@ -714,15 +760,28 @@ const make = Effect.gen(function* () {
             }
           }
 
+          // Defaults apply to a new Hub only; an existing Hub keeps its stored config.
+          const isNew = existing === null;
+          const workerModelPreferences = isNew
+            ? yield* defaultWorkerModelPreferences(input.workerModelPreferences)
+            : input.workerModelPreferences;
           const upserted = yield* configService.upsert({
             projectId: input.projectId,
             enabled: true,
             ...(input.goal === undefined ? {} : { goal: input.goal }),
             coordinatorThreadId,
             coordinatorModelSelection: modelSelection,
-            ...(input.workerModelPreferences === undefined
-              ? {}
-              : { workerModelPreferences: input.workerModelPreferences }),
+            ...(workerModelPreferences === undefined ? {} : { workerModelPreferences }),
+            ...(isNew
+              ? {
+                  dreamConfig: ProjectHubConfigService.mergeDreamConfig(
+                    ProjectHubConfigService.NEW_HUB_DREAM_CONFIG,
+                    input.dreamConfig,
+                  ),
+                }
+              : input.dreamConfig === undefined
+                ? {}
+                : { dreamConfig: input.dreamConfig }),
             ...(input.allowCrossProjectMessages === undefined
               ? {}
               : { allowCrossProjectMessages: input.allowCrossProjectMessages }),
@@ -738,6 +797,8 @@ const make = Effect.gen(function* () {
         }),
       );
 
+      // Every enable reconciles, so a retry repairs a timer write that failed after the config save.
+      yield* timers.reconcileNightlyDream({ projectId: input.projectId });
       yield* memory.seedDefaults(input.projectId, saved.goal);
       yield* board.seedDefaultChannels(input.projectId);
       if (input.maxWakesPerHour !== undefined && Option.isSome(circuitBreakerOpt)) {
@@ -754,6 +815,13 @@ const make = Effect.gen(function* () {
   const updateConfig: ProjectHubService["Service"]["updateConfig"] = Effect.fn(
     "ProjectHubService.updateConfig",
   )(function* (input) {
+    if (input.nightlyDreamTime !== undefined) {
+      // Reject a bad time before any config change lands.
+      yield* ProjectTimerService.computeNextFireAt(
+        { type: "fixed_time", timeOfDay: input.nightlyDreamTime },
+        0,
+      );
+    }
     const updated =
       input.coordinatorThreadId !== undefined
         ? yield* rotation.withProjectLock(
@@ -768,6 +836,10 @@ const make = Effect.gen(function* () {
             }),
           )
         : yield* configService.updateExisting(input);
+    yield* timers.reconcileNightlyDream({
+      projectId: input.projectId,
+      timeOfDay: input.nightlyDreamTime,
+    });
     if (input.attentionPolicy?.quietHours !== undefined) {
       // Fixed-time timers without their own timezone follow the Quiet Hours timezone.
       yield* timers.reconcileFixedTimeDeadlines(input.projectId);
@@ -1407,6 +1479,9 @@ const make = Effect.gen(function* () {
       },
     );
 
+    // Runs on the first commit and on every replay, so an interrupted bootstrap still gets one.
+    const ensureNightlyDream = () => timers.reconcileNightlyDream({ projectId: input.projectId });
+
     return yield* rotation.withProjectLock(
       input.projectId,
       Effect.gen(function* () {
@@ -1457,6 +1532,7 @@ const make = Effect.gen(function* () {
               allowReplayLaunch,
             );
             yield* memory.reconcileProjectDisk(input.projectId);
+            yield* ensureNightlyDream();
             return {
               ...storedResult,
               config: finalConfig,
@@ -1484,6 +1560,13 @@ const make = Effect.gen(function* () {
         const modelSelection = yield* pickDefaultModelSelection(
           input.projectId,
           input.coordinatorModelSelection,
+        );
+        const workerModelPreferences = yield* defaultWorkerModelPreferences(
+          input.workerModelPreferences,
+        );
+        const dreamConfig = ProjectHubConfigService.mergeDreamConfig(
+          ProjectHubConfigService.NEW_HUB_DREAM_CONFIG,
+          input.dreamConfig,
         );
         const now = yield* nowIso;
         const goal = input.goal ?? "";
@@ -1675,9 +1758,9 @@ const make = Effect.gen(function* () {
           goal,
           coordinatorThreadId: null,
           coordinatorModelSelection: modelSelection,
-          workerModelPreferences: ProjectHubConfigService.DEFAULT_WORKER_MODEL_PREFERENCES,
+          workerModelPreferences,
           attentionPolicy: ProjectHubConfigService.DEFAULT_ATTENTION_POLICY,
-          dreamConfig: ProjectHubConfigService.DEFAULT_DREAM_CONFIG,
+          dreamConfig,
           rotationConfig: ProjectHubConfigService.DEFAULT_ROTATION_CONFIG,
           reviewPolicy: ProjectHubConfigService.DEFAULT_REVIEW_POLICY,
           allowCrossProjectMessages,
@@ -1840,9 +1923,14 @@ const make = Effect.gen(function* () {
                     ${goal},
                     ${null},
                     ${modelSelection === null ? null : encodeJson(modelSelection)},
-                    ${null},
+                    ${
+                      workerModelPreferences.implementation === null &&
+                      workerModelPreferences.review === null
+                        ? null
+                        : encodeJson(workerModelPreferences)
+                    },
                     ${encodeJson(ProjectHubConfigService.DEFAULT_ATTENTION_POLICY)},
-                    ${encodeJson(ProjectHubConfigService.DEFAULT_DREAM_CONFIG)},
+                    ${encodeJson(dreamConfig)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_ROTATION_CONFIG)},
                     ${encodeJson(ProjectHubConfigService.DEFAULT_REVIEW_POLICY)},
                     ${allowCrossProjectMessages ? 1 : 0},
@@ -2130,6 +2218,7 @@ const make = Effect.gen(function* () {
           modelSelection,
           allowPostCommitLaunch,
         );
+        yield* ensureNightlyDream();
 
         if (!txOutcome.replayed) {
           yield* configService.notifyChange({ projectId: input.projectId, area: "config" });
@@ -2473,6 +2562,7 @@ const make = Effect.gen(function* () {
         memoryFiles: [],
         artifacts: [],
         timers: [],
+        nightlyDreamTimerId: null,
         outbox: [],
         recentInbox: [],
         inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
@@ -2491,6 +2581,7 @@ const make = Effect.gen(function* () {
       memoryFiles,
       artifactList,
       timerList,
+      nightlyDreamTimerId,
       outboxList,
       recentInbox,
       inboxCounts,
@@ -2502,6 +2593,7 @@ const make = Effect.gen(function* () {
       memory.list(projectId),
       artifacts.list(projectId),
       timers.list(projectId),
+      timers.nightlyDreamTimerId(projectId),
       outbox.listForSnapshot(projectId, 50),
       inbox.listForSnapshot(projectId, 40),
       inbox.countByStatus(projectId),
@@ -2517,6 +2609,7 @@ const make = Effect.gen(function* () {
       memoryFiles,
       artifacts: artifactList,
       timers: timerList,
+      nightlyDreamTimerId,
       outbox: outboxList,
       recentInbox: projectInboxForSnapshot(recentInbox, options),
       inboxCounts,
@@ -2864,6 +2957,7 @@ const emptySnapshot = (projectId: ProjectId): ProjectHubSnapshot => {
     memoryFiles: [],
     artifacts: [],
     timers: [],
+    nightlyDreamTimerId: null,
     outbox: [],
     recentInbox: [],
     inboxCounts: DEFAULT_PROJECT_INBOX_STATUS_COUNTS,

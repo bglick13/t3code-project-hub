@@ -599,6 +599,7 @@ it.effect("always-on loop: inbox coalescing, timers, outbox anti-nag, context bu
         projectId,
         goal: "Autonomous self-hosting loop",
         createCoordinatorThread: false,
+        dreamConfig: { enabled: false },
       });
       yield* config.updateExisting({ projectId, coordinatorThreadId });
 
@@ -1256,7 +1257,11 @@ it.effect(
       const hub = yield* ProjectHubService.ProjectHubService;
       const timers = yield* ProjectTimerService.ProjectTimerService;
       const projectId = ProjectId.make("proj-timer-reconcile");
-      yield* hub.enable({ projectId, createCoordinatorThread: false });
+      yield* hub.enable({
+        projectId,
+        createCoordinatorThread: false,
+        dreamConfig: { enabled: false },
+      });
       const setQuietHoursTimezone = (timezone: string) =>
         hub.updateConfig({
           projectId,
@@ -1316,7 +1321,11 @@ it.effect("timer update edits in place and keeps a due run due", () =>
     const hub = yield* ProjectHubService.ProjectHubService;
     const timers = yield* ProjectTimerService.ProjectTimerService;
     const projectId = ProjectId.make("proj-timer-update");
-    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* hub.enable({
+      projectId,
+      createCoordinatorThread: false,
+      dreamConfig: { enabled: false },
+    });
     const timer = yield* timers.create({
       projectId,
       kind: "dream",

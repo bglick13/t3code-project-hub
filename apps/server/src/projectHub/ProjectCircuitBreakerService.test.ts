@@ -220,8 +220,8 @@ it.effect(
           const newerWatermark = "2026-11-28T15:30:00.000Z";
           yield* config.setDreamLastRunAt(projectId, newerWatermark);
 
-          // Client holding an older snapshot saves dream settings -> must not rewind lastDreamAt.
-          const afterStaleSave = yield* hub.updateConfig({
+          // Clients can't send the watermark; a stale internal write still must not rewind it.
+          const afterStaleSave = yield* config.updateExisting({
             projectId,
             dreamConfig: {
               enabled: true,
@@ -236,8 +236,8 @@ it.effect(
           expect(afterStaleSave.dreamConfig.minEvents).toBe(8);
           expect(afterStaleSave.dreamConfig.lastDreamAt).toBe(newerWatermark);
 
-          // Client holding a pre-dream null watermark also must not clear lastDreamAt.
-          const afterNullSave = yield* hub.updateConfig({
+          // A pre-dream null watermark also must not clear lastDreamAt.
+          const afterNullSave = yield* config.updateExisting({
             projectId,
             dreamConfig: {
               enabled: false,

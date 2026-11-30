@@ -342,6 +342,11 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
   });
 
   // 3. Dreaming config edit, manual trigger, revision diff inspection, and confirmed revert.
+  await expect
+    .element(
+      screen.getByText("Off. Turn on automatic dreaming to consolidate once a day at this time."),
+    )
+    .toBeVisible();
   await userEvent.click(screen.getByRole("switch", { name: "Enable automatic dreaming" }));
   const idleInput = screen.getByLabelText("Dream idle minutes");
   await userEvent.clear(idleInput);
@@ -356,7 +361,6 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
         modelSelection: null,
         idleMinutes: 45,
         minEvents: 5,
-        lastDreamAt: "2026-11-28T14:00:00.000Z",
       },
     },
   });
