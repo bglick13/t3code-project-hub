@@ -1222,7 +1222,6 @@ const make = Effect.gen(function* () {
   )(function* (input) {
     const movedAt = yield* nowIso;
     const movedTo = input.movedTo.trim();
-    const tombstone: ProjectHubHandoffTombstone = { movedTo, movedAt };
     const saved = yield* writeMutex.withPermits(1)(
       sql
         .withTransaction(
@@ -1244,6 +1243,11 @@ const make = Effect.gen(function* () {
                 reason: `this Project Hub already moved to environment '${prior.movedTo}' at ${prior.movedAt}. Hand it off from '${prior.movedTo}' instead.`,
               });
             }
+            const tombstone: ProjectHubHandoffTombstone = {
+              movedTo,
+              movedAt,
+              wasEnabled: current.enabled,
+            };
             yield* sql`
               UPDATE hub_projects
               SET
@@ -1258,6 +1262,22 @@ const make = Effect.gen(function* () {
           }),
         )
         .pipe(
+          // WAL with synchronous=NORMAL can lose the last commit on power loss; the caller
+          // publishes the bundle next, so checkpoint (which fsyncs) before returning.
+          Effect.tap(() =>
+            sql<{ readonly busy: number }>`PRAGMA wal_checkpoint(TRUNCATE)`.pipe(
+              Effect.flatMap((rows) =>
+                rows[0]?.busy === 0
+                  ? Effect.void
+                  : Effect.fail(
+                      new ProjectHubStorageError({
+                        operation: "config.markHandedOff.checkpoint",
+                        cause: "database busy",
+                      }),
+                    ),
+              ),
+            ),
+          ),
           Effect.mapError((cause) =>
             isProjectHubNotFoundError(cause) ||
             isProjectHubConflictError(cause) ||

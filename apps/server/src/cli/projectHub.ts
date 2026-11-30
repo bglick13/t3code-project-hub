@@ -16,6 +16,7 @@ import * as CliError from "effect/cli/CliError";
 import * as ServerConfig from "../config.ts";
 import { expandHomePath, resolveBaseDir } from "../os-jank.ts";
 import { holdServerOwnershipLock } from "../serverOwnership.ts";
+import { isProcessAlive, readPersistedServerRuntimeState } from "../serverRuntimeState.ts";
 import { authLocationFlags, type CliAuthLocationFlags } from "./config.ts";
 
 const encodePrettyJson = Schema.encodeSync(fromJsonStringPretty(Schema.Unknown));
@@ -53,14 +54,14 @@ const targetSchemaVersionFlag = Flag.Int("target-schema-version").pipe(
 
 const handoffFlag = Flag.String("handoff").pipe(
   Flag.withDescription(
-    "Hand this Hub off to <environment> (id or label): stop this server first. The Hub here is disabled with a tombstone naming that destination, and the bundle imports enabled there. Re-run with the same destination to finish an interrupted handoff. Re-enabling it here then requires confirming that destination.",
+    "Hand this Hub off to <environment> (id or label): stop this server first. The Hub here is disabled with a tombstone naming that destination. The bundle imports there under the same project id as enabled as the Hub was here; anywhere else, or under another project id, it imports disabled. With --target-schema-version it always imports disabled. Re-run with the same destination to finish an interrupted handoff. Re-enabling it here then requires confirming that destination.",
   ),
   Flag.optional,
 );
 
 const confirmMovedToFlag = Flag.String("confirm-moved-to").pipe(
   Flag.withDescription(
-    "When --overwrite replaces a Hub that was handed off, clear its tombstone by naming the environment it moved to. Without it the import keeps the tombstone and lands disabled.",
+    "Name the environment a Hub was handed off to, to import it enabled anyway: when --overwrite replaces a handed-off Hub, or when a handoff bundle is imported under another project id or on the environment it left. Without it those imports land disabled with the tombstone.",
   ),
   Flag.optional,
 );
@@ -163,17 +164,41 @@ export const withHubServerStopped = Effect.fn("cli.projectHub.withHubServerStopp
   R,
 >(stateDir: string, effect: Effect.Effect<A, E, R>) {
   const path = yield* Path.Path;
-  yield* holdServerOwnershipLock(path.join(stateDir, "server-runtime.json")).pipe(
+  const runtimeStatePath = path.join(stateDir, "server-runtime.json");
+  const runningMessage = `A T3 Code server is running against ${stateDir}. Stop it, then retry --handoff; a running server would keep coordinating this Hub.`;
+  yield* holdServerOwnershipLock(runtimeStatePath).pipe(
     Effect.catchTags({
-      ServerAlreadyRunningError: () =>
-        failCliUserError(
-          `A T3 Code server is running against ${stateDir}. Stop it, then retry --handoff; a running server would keep coordinating this Hub.`,
-        ),
+      ServerAlreadyRunningError: () => failCliUserError(runningMessage),
       ServerOwnershipError: (error) => failCliUserError(error.message),
     }),
   );
+  // Servers predating the ownership lock only publish a runtime record. A lock-aware owner
+  // would hold the lock we now hold, so its live-looking record is stale.
+  const runtime = yield* readPersistedServerRuntimeState(runtimeStatePath);
+  if (
+    Option.isSome(runtime) &&
+    runtime.value.ownerId === undefined &&
+    runtime.value.pid > 0 &&
+    runtime.value.pid !== process.pid &&
+    isProcessAlive(runtime.value.pid)
+  ) {
+    return yield* failCliUserError(`${runningMessage} (pid ${runtime.value.pid})`);
+  }
   return yield* effect;
 }, Effect.scoped);
+
+/** The id the server persists in `<stateDir>/environment-id`; undefined before its first start. */
+const readEnvironmentId = Effect.fn("cli.projectHub.readEnvironmentId")(function* (
+  stateDir: string,
+) {
+  const fs = yield* FileSystem.FileSystem;
+  const path = yield* Path.Path;
+  const raw = yield* fs
+    .readFileString(path.join(stateDir, "environment-id"))
+    .pipe(Effect.orElseSucceed(() => ""));
+  const trimmed = raw.trim();
+  return trimmed.length > 0 ? trimmed : undefined;
+});
 
 const makeTransferLayer = Effect.fn("cli.projectHub.makeTransferLayer")(function* (
   projectHubRootDir: string,
@@ -326,6 +351,9 @@ const exportCommand = Command.make("export", {
             );
           }
           const expandedOutFile = yield* expandHomePath(flags.outFile);
+          const sourceEnvironmentId = Option.isNone(handoffTo)
+            ? undefined
+            : yield* readEnvironmentId(stateDir);
           const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
             readonly: Option.isNone(handoffTo),
           });
@@ -336,7 +364,9 @@ const exportCommand = Command.make("export", {
               expandedOutFile,
               {
                 ...(targetSchemaVersion === undefined ? {} : { targetSchemaVersion }),
-                ...(Option.isSome(handoffTo) ? { handoffTo: handoffTo.value } : {}),
+                ...(Option.isSome(handoffTo)
+                  ? { handoffTo: handoffTo.value, sourceEnvironmentId }
+                  : {}),
               },
             );
           }).pipe(
@@ -441,6 +471,7 @@ const importCommand = Command.make("import", {
             projectId: flags.projectId,
           }).pipe(Effect.catch((error) => failCliUserError(error.message)));
 
+          const currentEnvironmentId = yield* readEnvironmentId(stateDir);
           const { ProjectHubTransferService, layer } = yield* makeTransferLayer(hubRootDir, {
             readonly: false,
           });
@@ -453,6 +484,7 @@ const importCommand = Command.make("import", {
                 overwrite: flags.overwrite,
                 allowLossyDowngrade: flags.allowLossyDowngrade,
                 preserveCoordinatorThreadId: flags.preserveCoordinatorThread,
+                currentEnvironmentId,
                 ...(Option.isSome(flags.confirmMovedTo)
                   ? { confirmMovedTo: flags.confirmMovedTo.value }
                   : {}),
@@ -476,7 +508,7 @@ const importCommand = Command.make("import", {
           ];
           if (summary.handoffTombstone !== null) {
             lines.push(
-              `  Handoff: the replaced Hub had moved to '${summary.handoffTombstone.movedTo}', so the import kept that tombstone and is disabled. Re-run with --confirm-moved-to ${summary.handoffTombstone.movedTo} to import it enabled.`,
+              `  Handoff: this Hub moved to '${summary.handoffTombstone.movedTo}', so the import is disabled and keeps that tombstone (a handoff bundle imports enabled only on its destination, under its source project id). Re-run with --confirm-moved-to ${summary.handoffTombstone.movedTo} to import it enabled.`,
             );
           }
           if (summary.coordinatorLaunchError !== null) {

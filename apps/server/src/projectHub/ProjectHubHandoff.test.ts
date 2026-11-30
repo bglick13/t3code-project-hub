@@ -270,3 +270,189 @@ it.effect("isDisabledHubCoordinator reads the persisted Hub state", () =>
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("coordinator"))),
 );
+
+it.effect(
+  "a handoff bundle imports enabled only on another environment under the source project id",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+      const projectId = ProjectId.make("proj-handoff-copy");
+      const outDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-handoff-copy-" });
+      const outFile = path.join(outDir, "bundle.json");
+
+      yield* hub.enable({ projectId, goal: "One copy", createCoordinatorThread: false });
+      yield* transfer.exportProjectHubBundleToFile(projectId, outFile, {
+        handoffTo: "vps-west",
+        sourceEnvironmentId: "env-source",
+      });
+      const { bundle } = yield* ProjectHubTransferService.validateProjectHubBundleFile(
+        outFile,
+      ).pipe(Effect.provide(NodeCrypto.layer));
+      expect(bundle.payload.config.handoff).toEqual({
+        sourceEnvironmentId: "env-source",
+        movedTo: "vps-west",
+      });
+
+      const importElsewhere = (
+        suffix: string,
+        targetProjectId: ProjectId,
+        options: ProjectHubTransferService.ProjectHubImportOptions,
+      ) =>
+        Effect.gen(function* () {
+          const destDb = yield* ProjectHubDb.ProjectHubDb;
+          const destHub = yield* ProjectHubService.ProjectHubService;
+          const destTransfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          const destConfig = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const result = yield* destTransfer
+            .importProjectHubBundle(targetProjectId, bundle, options)
+            .pipe(Effect.result);
+          const imported = yield* destConfig.get(targetProjectId);
+          const reenable = yield* destHub
+            .enable({ projectId: targetProjectId, createCoordinatorThread: false })
+            .pipe(Effect.result);
+          yield* fs.remove(destDb.rootDir, { recursive: true, force: true });
+          return { result, imported, reenable };
+        }).pipe(Effect.provide(makeTestEnv(suffix), { local: true }));
+
+      // The intended path: another environment, same project id.
+      const destination = yield* importElsewhere("copy-dest", projectId, {
+        currentEnvironmentId: "env-destination",
+      });
+      expect(destination.imported?.enabled).toBe(true);
+      expect(destination.imported?.handoffTombstone).toBeNull();
+
+      // A second copy: another project id, the source environment, or an unknown environment.
+      for (const [suffix, targetProjectId, options] of [
+        ["copy-newid", ProjectId.make("proj-handoff-copy-2"), { currentEnvironmentId: "env-dest" }],
+        ["copy-source", projectId, { currentEnvironmentId: "env-source" }],
+        ["copy-unknown", projectId, {}],
+      ] as const) {
+        const copy = yield* importElsewhere(suffix, targetProjectId, options);
+        expect(copy.imported?.enabled).toBe(false);
+        expect(copy.imported?.handoffTombstone?.movedTo).toBe("vps-west");
+        expect(copy.reenable._tag).toBe("Failure");
+      }
+
+      // The explicit flag still imports a copy enabled; a wrong destination is refused.
+      const copyId = ProjectId.make("proj-handoff-copy-3");
+      const wrong = yield* importElsewhere("copy-wrong", copyId, { confirmMovedTo: "laptop" });
+      expect(wrong.result._tag).toBe("Failure");
+      expect(wrong.imported).toBeNull();
+      const confirmed = yield* importElsewhere("copy-confirmed", copyId, {
+        confirmMovedTo: "vps-west",
+      });
+      expect(confirmed.imported?.enabled).toBe(true);
+      expect(confirmed.imported?.handoffTombstone).toBeNull();
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("copy"))),
+);
+
+it.effect("a disabled Hub stays disabled through a handoff, including a retried one", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+    const projectId = ProjectId.make("proj-handoff-paused");
+    const outDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-handoff-paused-" });
+
+    yield* hub.enable({ projectId, goal: "Paused", createCoordinatorThread: false });
+    yield* hub.updateConfig({ projectId, enabled: false });
+
+    for (const name of ["first.json", "retry.json"]) {
+      const exported = yield* transfer.exportProjectHubBundleToFile(
+        projectId,
+        path.join(outDir, name),
+        { handoffTo: "vps-west", sourceEnvironmentId: "env-source" },
+      );
+      expect(exported.bundle.payload.config.enabled).toBe(false);
+      expect(exported.handoffTombstone?.wasEnabled).toBe(false);
+    }
+    expect((yield* config.get(projectId))?.handoffTombstone?.wasEnabled).toBe(false);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("paused"))),
+);
+
+it.effect("a handoff export for an older server lands disabled and omits the handoff record", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+    const projectId = ProjectId.make("proj-handoff-older");
+    const outDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-handoff-older-" });
+
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const exported = yield* transfer.exportProjectHubBundleToFile(
+      projectId,
+      path.join(outDir, "bundle.json"),
+      { handoffTo: "vps-west", sourceEnvironmentId: "env-source", targetSchemaVersion: 13 },
+    );
+    expect(exported.bundle.payload.config.enabled).toBe(false);
+    expect(exported.bundle.payload.config.handoff).toBeUndefined();
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("older"))),
+);
+
+it.effect("an unconfirmed overwrite of a handed-off Hub keeps its Coordinator gated", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+    const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+    const projectId = ProjectId.make("proj-handoff-gate");
+    const coordinator = ThreadId.make("thread-old-coordinator");
+
+    yield* config.upsert({ projectId, enabled: true, coordinatorThreadId: coordinator });
+    const bundle = yield* transfer.exportProjectHubBundle(projectId);
+    yield* config.markHandedOff({ projectId, movedTo: "vps-west" });
+
+    const kept = yield* transfer.importProjectHubBundle(projectId, bundle, { overwrite: true });
+    expect(kept.coordinatorThreadId).toBe(coordinator);
+    expect((yield* config.get(projectId))?.coordinatorThreadId).toBe(coordinator);
+    expect(yield* config.isDisabledHubCoordinator(coordinator)).toBe(true);
+
+    // A confirmed overwrite re-enables the Hub and resets the Coordinator as before.
+    const confirmed = yield* transfer.importProjectHubBundle(projectId, bundle, {
+      overwrite: true,
+      confirmMovedTo: "vps-west",
+    });
+    expect(confirmed.coordinatorThreadId).toBeNull();
+    expect(yield* config.isDisabledHubCoordinator(coordinator)).toBe(false);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("gate"))),
+);
+
+it.effect("the handoff tombstone is checkpointed into the database file before it returns", () =>
+  Effect.gen(function* () {
+    const fs = yield* FileSystem.FileSystem;
+    const path = yield* Path.Path;
+    const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-handoff-durable-" });
+    const walPath = path.join(rootDir, "project-hub.sqlite-wal");
+    const projectId = ProjectId.make("proj-handoff-durable");
+
+    yield* Effect.gen(function* () {
+      const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+      yield* config.upsert({ projectId, enabled: true });
+      expect(Number((yield* fs.stat(walPath)).size)).toBeGreaterThan(0);
+      yield* config.markHandedOff({ projectId, movedTo: "vps-west" });
+      // The commit lives in the fsynced main file, not only in a WAL power loss can drop.
+      expect(Number((yield* fs.stat(walPath)).size)).toBe(0);
+    }).pipe(
+      Effect.provide(
+        ProjectHubConfigService.layer.pipe(Layer.provideMerge(ProjectHubDb.layerAtDir(rootDir))),
+      ),
+    );
+  }).pipe(Effect.provide(NodeServices.layer)),
+);
