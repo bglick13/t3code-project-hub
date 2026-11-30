@@ -2,10 +2,13 @@ import * as HttpServer from "effect/http/HttpServer";
 import {
   RelayClientAuth,
   RelayClientPrincipal,
+  RelayDpopClientAuth,
+  RelayUserNotAllowedError,
   type RelayClientDeviceRecord,
 } from "@t3tools/contracts/relay";
 import * as EnvironmentLinker from "../environments/EnvironmentLinker.ts";
 import * as RelayTokens from "../auth/RelayTokens.ts";
+import * as DpopProofs from "../auth/DpopProofs.ts";
 import * as Devices from "../agentActivity/Devices.ts";
 // @effect-diagnostics-next-line nodeBuiltinImport:off -- Effect's Crypto has no generateKeyPairSync.
 import * as NodeCrypto from "node:crypto";
@@ -94,6 +97,7 @@ const relaySettings: RelayConfiguration.RelayConfiguration["Service"] = {
 
 const encodeLinkRequest = Schema.encodeEffect(Schema.fromJsonString(RelayEnvironmentLinkRequest));
 const decodeLinkUnavailableError = Schema.decodeUnknownEffect(RelayEnvironmentLinkUnavailableError);
+const decodeUserNotAllowedError = Schema.decodeUnknownEffect(RelayUserNotAllowedError);
 
 describe("managed endpoint provisioning errors", () => {
   it.effect("returns the failed stage without exposing provider secrets through HTTP", () => {
@@ -439,6 +443,224 @@ describe("relay client authentication", () => {
       ),
     ),
   );
+});
+
+const allowlistSettings = (allowedUserIds: string | undefined) => {
+  const ids =
+    allowedUserIds === undefined
+      ? undefined
+      : RelayConfiguration.parseAllowedUserIds(allowedUserIds);
+  return { ...relaySettings, ...(ids ? { allowedUserIds: ids } : {}) };
+};
+
+const runMiddleware = <A, E, R>(effect: Effect.Effect<A, E, R>, authorization: string) =>
+  effect.pipe(
+    Effect.provideService(
+      HttpServerRequest.HttpServerRequest,
+      HttpServerRequest.fromWeb(
+        new Request("https://relay.test/v1/environments", { headers: { authorization } }),
+      ),
+    ),
+    Effect.provideService(HttpServerRequest.ParsedSearchParams, {}),
+    Effect.provideService(HttpRouter.RouteContext, { params: {}, route: {} as never }),
+  );
+
+describe("relay user allowlist", () => {
+  const clerkSession = (sub: string) =>
+    vi.mocked(verifyToken).mockResolvedValue({ sub, aud: relaySettings.clerkJwtAudience } as never);
+  const resetClerk = Effect.ensuring(
+    Effect.sync(() => {
+      vi.mocked(verifyToken).mockReset();
+      vi.mocked(createClerkClient).mockReset();
+    }),
+  );
+
+  const clientBearer = (allowedUserIds: string | undefined) =>
+    Effect.gen(function* () {
+      let reached = false;
+      const auth = yield* RelayClientAuth;
+      const result = yield* auth
+        .clientBearer(
+          Effect.sync(() => {
+            reached = true;
+            return HttpServerResponse.empty();
+          }),
+          { credential: Redacted.make("session-token"), endpoint: {} as never, group: {} as never },
+        )
+        .pipe(Effect.result);
+      return { reached, result };
+    }).pipe(
+      (effect) => runMiddleware(effect, "Bearer session-token"),
+      Effect.provide(
+        RelayHttpApi.layerClientAuth.pipe(
+          Layer.provide(
+            Layer.succeed(RelayConfiguration.RelayConfiguration, allowlistSettings(allowedUserIds)),
+          ),
+        ),
+      ),
+    );
+
+  it.effect("admits a listed Clerk user", () =>
+    Effect.gen(function* () {
+      clerkSession("user_allowed");
+      const { reached, result } = yield* clientBearer("user_other, user_allowed");
+      expect(result._tag).toBe("Success");
+      expect(reached).toBe(true);
+    }).pipe(resetClerk),
+  );
+
+  it.effect("refuses an unlisted Clerk user before the route runs", () =>
+    Effect.gen(function* () {
+      clerkSession("user_stranger");
+      const { reached, result } = yield* clientBearer("user_allowed");
+      expect(reached).toBe(false);
+      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
+    }).pipe(resetClerk),
+  );
+
+  it.effect("refuses an unlisted headless CLI OAuth user", () =>
+    Effect.gen(function* () {
+      vi.mocked(verifyToken).mockRejectedValue(new Error("not a session JWT"));
+      vi.mocked(createClerkClient).mockReturnValue({
+        authenticateRequest: vi.fn().mockResolvedValue({
+          isAuthenticated: true,
+          toAuth: () => ({ userId: "user_stranger" }),
+        }),
+      } as never);
+      const { reached, result } = yield* clientBearer("user_allowed");
+      expect(reached).toBe(false);
+      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
+    }).pipe(resetClerk),
+  );
+
+  it.effect("admits every Clerk user when the list is unset", () =>
+    Effect.gen(function* () {
+      clerkSession("user_anyone");
+      const { reached, result } = yield* clientBearer(undefined);
+      expect(result._tag).toBe("Success");
+      expect(reached).toBe(true);
+    }).pipe(resetClerk),
+  );
+
+  it.effect("refuses everyone when a set list names no ids", () =>
+    Effect.gen(function* () {
+      clerkSession("user_allowed");
+      const { reached, result } = yield* clientBearer(" , ,");
+      expect(reached).toBe(false);
+      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
+    }).pipe(resetClerk),
+  );
+
+  it.effect("refuses relay DPoP tokens issued to a user no longer listed", () =>
+    Effect.gen(function* () {
+      let reached = false;
+      const auth = yield* RelayDpopClientAuth;
+      const result = yield* auth
+        .relayDpop(
+          Effect.sync(() => {
+            reached = true;
+            return HttpServerResponse.empty();
+          }),
+          { credential: Redacted.make("relay-token"), endpoint: {} as never, group: {} as never },
+        )
+        .pipe(Effect.result);
+      expect(reached).toBe(false);
+      expect(result._tag === "Failure" && result.failure).toBeInstanceOf(RelayUserNotAllowedError);
+    }).pipe(
+      (effect) => runMiddleware(effect, "DPoP relay-token"),
+      Effect.provide(
+        RelayHttpApi.layerDpopClientAuth.pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(
+                RelayConfiguration.RelayConfiguration,
+                allowlistSettings("user_allowed"),
+              ),
+              Layer.mock(RelayTokens.RelayTokens, {
+                resolveDpopAccessTokenScopes: () => null,
+                verifyDpopAccessToken: () =>
+                  Effect.succeed({
+                    sub: "user_stranger",
+                    cnf: { jkt: "thumbprint" },
+                    scope: ["environment:connect"],
+                  } as never),
+              }),
+            ),
+          ),
+        ),
+      ),
+    ),
+  );
+
+  it.effect("refuses an unlisted user's token exchange with 403 before consuming the proof", () => {
+    let proofsConsumed = 0;
+    const handlers = RelayHttpApi.layerTokenApi.pipe(
+      Layer.provide(
+        Layer.mergeAll(
+          Layer.succeed(RelayConfiguration.RelayConfiguration, allowlistSettings("user_allowed")),
+          NodeCryptoLayer.layer,
+          Layer.mock(DpopProofs.DpopProofReplay, {
+            verifyAndConsume: () =>
+              Effect.sync(() => {
+                proofsConsumed += 1;
+                return "thumbprint";
+              }),
+          }),
+          Layer.mock(RelayTokens.RelayTokens, {
+            resolveDpopAccessTokenScopes: () => ["environment:connect"],
+            issueDpopAccessToken: () => Effect.succeed("relay-access-token"),
+          }),
+        ),
+      ),
+    );
+    const exchange = (app: { handler: (request: Request) => Promise<Response> }) =>
+      Effect.promise(() =>
+        app.handler(
+          new Request("https://relay.example.test/v1/client/dpop-token", {
+            method: "POST",
+            headers: { "content-type": "application/x-www-form-urlencoded", dpop: "dpop-proof" },
+            body: new URLSearchParams({
+              grant_type: "urn:ietf:params:oauth:grant-type:token-exchange",
+              subject_token: "session-token",
+              subject_token_type: "urn:ietf:params:oauth:token-type:jwt",
+              requested_token_type: "urn:ietf:params:oauth:token-type:access_token",
+              resource: relaySettings.relayIssuer,
+              scope: "environment:connect",
+              client_id: "t3-web",
+            }).toString(),
+          }),
+        ),
+      );
+    return Effect.gen(function* () {
+      const app = yield* Effect.acquireRelease(
+        Effect.sync(() =>
+          HttpRouter.toWebHandler(
+            HttpApiBuilder.layer(HttpApi.make("RelayApi").add(RelayApi.groups.token)).pipe(
+              Layer.provide(handlers),
+              Layer.provide(HttpServer.layerServices),
+            ),
+            { disableLogger: true },
+          ),
+        ),
+        (app) => Effect.promise(() => app.dispose()),
+      );
+
+      clerkSession("user_stranger");
+      const denied = yield* exchange(app);
+      expect(denied.status).toBe(403);
+      const body = yield* Effect.promise(() => denied.json());
+      expect(body).toMatchObject({ _tag: "RelayUserNotAllowedError", code: "user_not_allowed" });
+      expect(proofsConsumed).toBe(0);
+      expect(relayProtectedErrorMessage(yield* decodeUserNotAllowedError(body))).toBe(
+        "This T3 Connect relay does not allow your account. Sign in with an allowed account, or ask the relay's operator to add yours.",
+      );
+
+      clerkSession("user_allowed");
+      const allowed = yield* exchange(app);
+      expect(allowed.status).toBe(200);
+      expect(proofsConsumed).toBe(1);
+    }).pipe(Effect.scoped, resetClerk);
+  });
 });
 
 describe("relay DPoP failure mapping", () => {

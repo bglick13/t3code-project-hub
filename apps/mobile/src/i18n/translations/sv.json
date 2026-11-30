@@ -600,6 +600,7 @@
   "e3705f42cd0b1dcf": "Reläet avvisade molnsessionens token.",
   "959152313af22f57": "Reläet avvisade DPoP-beviset.",
   "d49350357e471652": "Reläet avvisade den autentiserade begäran.",
+  "fd6d1684973c3bcf": "Det här T3 Connect-reläet tillåter inte ditt konto. Logga in med ett tillåtet konto eller be reläets operatör att lägga till ditt.",
   "bf1d32ae01074154": "Reläet avvisade ett utgånget bevis för miljölänken.",
   "e56b0fb1b1550445": "Reläet avvisade beviset för miljölänken ({reason}).",
   "4145793647e296fe": "Reläet har ingen aktiv länk för den här miljön. Om den avregistrerades från T3 Connect, länka den igen på den datorn.",

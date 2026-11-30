@@ -602,6 +602,7 @@
   "e3705f42cd0b1dcf": "Relay rejected the cloud session token.",
   "959152313af22f57": "Relay rejected the DPoP proof.",
   "d49350357e471652": "Relay rejected the authenticated request.",
+  "fd6d1684973c3bcf": "This T3 Connect relay does not allow your account. Sign in with an allowed account, or ask the relay's operator to add yours.",
   "bf1d32ae01074154": "Relay rejected an expired environment link proof.",
   "e56b0fb1b1550445": "Relay rejected the environment link proof ({reason}).",
   "4145793647e296fe": "Relay has no active link for this environment. If it was deregistered from T3 Connect, link it again on that machine.",

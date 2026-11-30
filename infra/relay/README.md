@@ -150,6 +150,12 @@ The `production` GitHub environment must define these Actions variables:
 - `CLERK_PUBLISHABLE_KEY`
 - `CLERK_JWT_AUDIENCE`
 - `CLERK_JWT_TEMPLATE`
+- `RELAY_ALLOWED_USER_IDS`, optional, Clerk user ids (`user_…`) separated by commas or
+  whitespace. When set, the relay answers 403 to every other Clerk user, including holders of
+  relay access tokens issued before the change. A value that names no ids admits nobody. Unset
+  admits every user of the Clerk instance. Environments and hooks a removed user already linked
+  keep working until the link is removed. With `CLERK_WEBHOOK_SIGNING_SECRET` set, deleting the
+  user in Clerk removes them.
 - `APNS_ENVIRONMENT`
 - `APNS_TEAM_ID`
 - `APNS_KEY_ID`

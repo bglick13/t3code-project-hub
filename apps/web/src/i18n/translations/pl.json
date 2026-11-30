@@ -602,6 +602,7 @@
   "e3705f42cd0b1dcf": "Relay odrzuciło token sesji chmury.",
   "959152313af22f57": "Relay odrzuciło dowód DPoP.",
   "d49350357e471652": "Relay odrzuciło uwierzytelnione żądanie.",
+  "fd6d1684973c3bcf": "To relay T3 Connect nie dopuszcza Twojego konta. Zaloguj się na dozwolone konto albo poproś operatora relay o dodanie Twojego.",
   "bf1d32ae01074154": "Relay odrzuciło wygasły dowód powiązania środowiska.",
   "e56b0fb1b1550445": "Relay odrzuciło dowód powiązania środowiska ({reason}).",
   "4145793647e296fe": "Relay nie ma aktywnego powiązania dla tego środowiska. Jeśli zostało wyrejestrowane z T3 Connect, powiąż je ponownie na tej maszynie.",

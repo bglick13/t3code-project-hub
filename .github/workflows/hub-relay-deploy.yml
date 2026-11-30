@@ -60,6 +60,8 @@ jobs:
       # relay must advertise the key of the Clerk instance its secret key is from.
       CLERK_PUBLISHABLE_KEY: ${{ vars.RELAY_CLERK_PUBLISHABLE_KEY }}
       CLERK_JWT_AUDIENCE: ${{ vars.CLERK_JWT_AUDIENCE }}
+      # Optional. Clerk user ids the relay admits; unset admits every Clerk user.
+      RELAY_ALLOWED_USER_IDS: ${{ vars.RELAY_ALLOWED_USER_IDS }}
       APNS_ENVIRONMENT: ${{ vars.APNS_ENVIRONMENT }}
       APNS_TEAM_ID: ${{ vars.APNS_TEAM_ID }}
       APNS_KEY_ID: ${{ vars.APNS_KEY_ID }}

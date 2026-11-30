@@ -47,6 +47,12 @@ export function relayProtectedErrorText(error: RelayProtectedError): MarkedText 
         case "not_authorized":
           return [msg("Relay rejected the authenticated request.")];
       }
+    case "RelayUserNotAllowedError":
+      return [
+        msg(
+          "This T3 Connect relay does not allow your account. Sign in with an allowed account, or ask the relay's operator to add yours.",
+        ),
+      ];
     case "RelayEnvironmentLinkProofExpiredError":
       return [msg("Relay rejected an expired environment link proof.")];
     case "RelayEnvironmentLinkProofInvalidError":

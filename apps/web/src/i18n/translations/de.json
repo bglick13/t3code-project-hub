@@ -602,6 +602,7 @@
   "e3705f42cd0b1dcf": "Das Relay hat das Cloud-Sitzungstoken abgelehnt.",
   "959152313af22f57": "Das Relay hat den DPoP-Nachweis abgelehnt.",
   "d49350357e471652": "Das Relay hat die authentifizierte Anfrage abgelehnt.",
+  "fd6d1684973c3bcf": "Dieses T3 Connect-Relay lässt dein Konto nicht zu. Melde dich mit einem zugelassenen Konto an oder bitte den Betreiber des Relays, deins hinzuzufügen.",
   "bf1d32ae01074154": "Das Relay hat einen abgelaufenen Nachweis für die Umgebungsverknüpfung abgelehnt.",
   "e56b0fb1b1550445": "Das Relay hat den Nachweis für die Umgebungsverknüpfung abgelehnt ({reason}).",
   "4145793647e296fe": "Das Relay hat keine aktive Verknüpfung für diese Umgebung. Falls sie bei T3 Connect abgemeldet wurde, verknüpfe sie auf diesem Rechner erneut.",

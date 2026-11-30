@@ -52,6 +52,7 @@ import {
   RelayManagedEndpointRecoveryProofPayload,
   type RelayDpopAccessTokenScope,
   RelayInternalError,
+  RelayUserNotAllowedError,
 } from "@t3tools/contracts/relay";
 import {
   normalizeRelayIssuer,
@@ -329,6 +330,7 @@ export const layerClientAuth = Layer.effect(
           "relay.auth.mode": verified.mode,
           "relay.auth.subject": verified.sub,
         });
+        yield* requireAllowedRelayUser(config, verified.sub);
 
         return yield* httpEffect.pipe(
           withSpanAttributes({ "user.id": verified.sub }),
@@ -378,6 +380,7 @@ export const layerEnvironmentAuth = Layer.effect(
 export const layerDpopClientAuth = Layer.effect(
   RelayDpopClientAuth,
   Effect.gen(function* () {
+    const config = yield* RelayConfiguration.RelayConfiguration;
     const relayTokens = yield* RelayTokens.RelayTokens;
     return {
       relayDpop: Effect.fn("relay.auth.dpop_client")(function* (httpEffect, { credential }) {
@@ -395,6 +398,8 @@ export const layerDpopClientAuth = Layer.effect(
           "relay.auth.mode": "dpop",
           "relay.auth.subject": verified.sub,
         });
+        // Tokens issued before the list changed stay valid for their TTL otherwise.
+        yield* requireAllowedRelayUser(config, verified.sub);
         return yield* httpEffect.pipe(
           withSpanAttributes({ "user.id": verified.sub }),
           Effect.provideService(RelayClientPrincipal, {
@@ -1065,6 +1070,7 @@ export const layerTokenApi = HttpApiBuilder.group(
         if (!verified.sub || !hasExpectedClerkAudience(verified.aud, config.clerkJwtAudience)) {
           return yield* relayAuthInvalidError("invalid_bearer");
         }
+        yield* requireAllowedRelayUser(config, verified.sub);
         const proofKeyThumbprint = yield* requireDpopProof().pipe(
           Effect.provideService(DpopProofs.DpopProofReplay, dpopProofs),
         );
@@ -1804,6 +1810,20 @@ const requireDpopProof = Effect.fn("relay.api.require_dpop_proof")(function* (op
     now,
     ...(options?.expectedAccessToken ? { expectedAccessToken: options.expectedAccessToken } : {}),
   });
+});
+
+/** Every route a Clerk user reaches passes here before any tunnel, push, or database work. */
+export const requireAllowedRelayUser = Effect.fnUntraced(function* (
+  config: RelayConfiguration.RelayConfiguration["Service"],
+  userId: string,
+) {
+  if (config.allowedUserIds === undefined || config.allowedUserIds.has(userId)) return;
+  const traceId = yield* currentTraceId;
+  yield* Effect.annotateCurrentSpan({
+    "relay.trace_id": traceId,
+    "relay.error.outbound_tag": "RelayUserNotAllowedError",
+  });
+  return yield* new RelayUserNotAllowedError({ code: "user_not_allowed", traceId });
 });
 
 const relayAuthInvalidError = Effect.fnUntraced(function* (reason: RelayAuthInvalidReason) {

@@ -65,6 +65,8 @@ function recoveryHint(error: RelayProtectedError): string {
       return "Unlink an unused environment in T3 Connect, then restart T3 Code on this machine.";
     case "RelayAuthInvalidError":
       return "Run `t3 connect login` to check this machine's authorization. If the stored credential was revoked, sign out with `t3 connect logout`, then run `t3 connect` again. Restart T3 Code after signing in.";
+    case "RelayUserNotAllowedError":
+      return "This relay admits only listed accounts. Sign in with an allowed account (`t3 connect logout`, then `t3 connect`), or ask the relay's operator to add yours.";
     case "RelayEnvironmentLinkProofInvalidError":
       if (error.reason === "environment_key_mismatch") {
         return "T3 Connect already has this environment linked with a different key. Unlink it in T3 Connect, then restart T3 Code on this machine.";

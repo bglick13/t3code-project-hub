@@ -438,6 +438,19 @@ export class RelayAuthInvalidError extends Schema.TaggedError<RelayAuthInvalidEr
   }
 }
 
+export class RelayUserNotAllowedError extends Schema.TaggedError<RelayUserNotAllowedError>()(
+  "RelayUserNotAllowedError",
+  {
+    code: Schema.Literal("user_not_allowed"),
+    traceId: TrimmedNonEmptyString,
+  },
+  { httpApiStatus: 403 },
+) {
+  override get message(): string {
+    return "Relay does not allow this account";
+  }
+}
+
 export class RelayEnvironmentLinkProofExpiredError extends Schema.TaggedError<RelayEnvironmentLinkProofExpiredError>()(
   "RelayEnvironmentLinkProofExpiredError",
   {
@@ -609,6 +622,7 @@ export class RelayInternalError extends Schema.TaggedError<RelayInternalError>()
 
 export const RelayProtectedError = Schema.Union([
   RelayAuthInvalidError,
+  RelayUserNotAllowedError,
   RelayEnvironmentLinkProofExpiredError,
   RelayEnvironmentLinkProofInvalidError,
   RelayEnvironmentConnectNotAuthorizedError,
@@ -679,7 +693,7 @@ export class RelayClientAuth extends HttpApiMiddleware.Service<
   RelayClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayClientAuth", {
-  error: RelayAuthInvalidError,
+  error: [RelayAuthInvalidError, RelayUserNotAllowedError],
   security: { clientBearer: RelayClientBearerAuthorization },
 }) {}
 
@@ -709,7 +723,7 @@ export class RelayDpopClientAuth extends HttpApiMiddleware.Service<
   RelayDpopClientAuth,
   { provides: RelayClientPrincipal }
 >()("RelayDpopClientAuth", {
-  error: RelayAuthInvalidError,
+  error: [RelayAuthInvalidError, RelayUserNotAllowedError],
   security: { relayDpop: RelayDpopAuthorization },
 }) {}
 
@@ -1162,7 +1176,7 @@ export const RelayExchangeDpopAccessTokenEndpoint = HttpApiEndpoint.post(
     headers: RelayDpopProofRequestHeaders,
     payload: RelayDpopAccessTokenRequest,
     success: RelayDpopAccessTokenResponse,
-    error: RelayAuthAndInternalErrors,
+    error: [...RelayAuthAndInternalErrors, RelayUserNotAllowedError],
   },
 )
   .annotate(OpenApi.Summary, "Exchange a Clerk token for a DPoP access token")

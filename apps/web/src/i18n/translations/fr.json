@@ -602,6 +602,7 @@
   "e3705f42cd0b1dcf": "Le relais a rejeté le jeton de session cloud.",
   "959152313af22f57": "Le relais a rejeté la preuve DPoP.",
   "d49350357e471652": "Le relais a rejeté la requête authentifiée.",
+  "fd6d1684973c3bcf": "Ce relais T3 Connect n’autorise pas votre compte. Connectez-vous avec un compte autorisé ou demandez à l’opérateur du relais d’ajouter le vôtre.",
   "bf1d32ae01074154": "Le relais a rejeté une preuve d’association d’environnement expirée.",
   "e56b0fb1b1550445": "Le relais a rejeté la preuve d’association d’environnement ({reason}).",
   "4145793647e296fe": "Le relais n’a aucune association active pour cet environnement. S’il a été désinscrit de T3 Connect, associez-le à nouveau sur cette machine.",
