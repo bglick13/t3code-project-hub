@@ -16,6 +16,7 @@ const NOW = "2026-11-30T18:00:00.000Z";
 const mockState = vi.hoisted(() => ({
   files: new Map<string, string>(),
   readGates: new Map<string, Promise<void>>(),
+  readHolds: new Map<string, Array<Promise<string>>>(),
   write: vi.fn(),
   history: vi.fn(),
   revert: vi.fn(),
@@ -52,8 +53,9 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       const input = (payload as { input?: { projectId?: unknown; relPath?: unknown } } | null)
         ?.input;
       if (input?.projectId === PROJECT_ID && typeof input.relPath === "string") {
+        const hold = mockState.readHolds.get(input.relPath)?.shift();
         await mockState.readGates.get(input.relPath);
-        const content = mockState.files.get(input.relPath);
+        const content = hold === undefined ? mockState.files.get(input.relPath) : await hold;
         return content === undefined
           ? { _tag: "Failure", cause: new Error(`missing ${input.relPath}`) }
           : { _tag: "Success", value: memoryFile(input.relPath, content) };
@@ -97,6 +99,10 @@ import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 function makeSnapshot(): ProjectHubSnapshot {
   const { content: _content, ...memoryMeta } = memoryFile("MEMORY.md", "");
   const { content: _decisionsContent, ...decisionsMeta } = memoryFile("decisions.md", "");
+  const { content: _architectureContent, ...architectureMeta } = memoryFile(
+    "topics/architecture.md",
+    "",
+  );
   return {
     projectId: PROJECT_ID,
     config: {
@@ -131,7 +137,7 @@ function makeSnapshot(): ProjectHubSnapshot {
     channels: [],
     tasks: [],
     recentPosts: [],
-    memoryFiles: [memoryMeta, decisionsMeta],
+    memoryFiles: [memoryMeta, decisionsMeta, architectureMeta],
     artifacts: [],
     timers: [],
     outbox: [],
@@ -186,6 +192,7 @@ function resetMocks() {
     ["topics/architecture.md", "# Architecture\n\nBack to [the index](../MEMORY.md)."],
   ]);
   mockState.readGates = new Map();
+  mockState.readHolds = new Map();
   mockState.confirm.mockReset().mockResolvedValue(false);
   mockState.history
     .mockReset()
@@ -440,8 +447,12 @@ it("ignores a stale History response so Revert never mixes files", async () => {
 
   await userEvent.click(screen.getByRole("button", { name: /^decisions\.md/ }));
   await expect.element(page.getByRole("heading", { name: "Decisions" })).toBeVisible();
+  mockState.history.mockResolvedValueOnce({
+    _tag: "Success",
+    value: { revisions: [revision("decisions.md", 2), revision("decisions.md", 1)] },
+  });
   await userEvent.click(page.getByRole("button", { name: "History" }));
-  await expect.element(page.getByText("decisions.md at r1")).toBeVisible();
+  await expect.element(page.getByText("decisions.md at r2")).toBeVisible();
 
   await act(async () => {
     memoryHistory.resolve({
@@ -452,8 +463,128 @@ it("ignores a stale History response so Revert never mixes files", async () => {
   });
 
   expect(page.getByText("MEMORY.md at r3").query()).toBeNull();
-  expect(page.getByRole("button", { name: "Revert" }).query()).toBeNull();
-  expect(mockState.revert).not.toHaveBeenCalled();
+  expect(page.getByText("decisions.md at r2").query()).not.toBeNull();
+  await userEvent.click(page.getByRole("button", { name: "Revert" }));
+  expect(mockState.revert).toHaveBeenCalledTimes(1);
+  expect(mockState.revert).toHaveBeenCalledWith(
+    expect.objectContaining({
+      input: expect.objectContaining({ relPath: "decisions.md", targetRevision: 2 }),
+    }),
+  );
+});
+
+it("keeps the newest History rows when an older response for the same file lands late", async () => {
+  resetMocks();
+  await using _screen = await renderTab();
+  await expect.element(page.getByRole("heading", { name: "Project Memory" })).toBeVisible();
+
+  const firstHistory = deferred<unknown>();
+  mockState.history.mockImplementationOnce(() => firstHistory.promise);
+  await userEvent.click(page.getByRole("button", { name: "History" }));
+  await userEvent.click(page.getByRole("button", { name: "History" }));
+
+  mockState.history.mockResolvedValueOnce({
+    _tag: "Success",
+    value: { revisions: [revision("MEMORY.md", 3), revision("MEMORY.md", 1)] },
+  });
+  await userEvent.click(page.getByRole("button", { name: "History" }));
+  await expect.element(page.getByText("MEMORY.md at r3")).toBeVisible();
+
+  await act(async () => {
+    firstHistory.resolve({ _tag: "Success", value: { revisions: [revision("MEMORY.md", 1)] } });
+    await firstHistory.promise;
+  });
+
+  expect(page.getByText("MEMORY.md at r3").query()).not.toBeNull();
+});
+
+it("drops a reload that lands after the user went A to B and back to A", async () => {
+  resetMocks();
+  await using screen = await renderTab();
+  await expect.element(page.getByRole("heading", { name: "Project Memory" })).toBeVisible();
+
+  const staleRead = deferred<string>();
+  mockState.readHolds.set("MEMORY.md", [staleRead.promise]);
+  await userEvent.click(screen.getByRole("button", { name: /^MEMORY\.md/ }));
+  await userEvent.click(screen.getByRole("button", { name: /^decisions\.md/ }));
+  await expect.element(page.getByRole("heading", { name: "Decisions" })).toBeVisible();
+
+  mockState.files.set("MEMORY.md", "# Fresh memory");
+  await userEvent.click(screen.getByRole("button", { name: /^MEMORY\.md/ }));
+  await expect.element(page.getByRole("heading", { name: "Fresh memory" })).toBeVisible();
+
+  await act(async () => {
+    staleRead.resolve("# Stale memory");
+    await staleRead.promise;
+  });
+
+  expect(page.getByRole("heading", { name: "Stale memory" }).query()).toBeNull();
+  expect(page.getByRole("heading", { name: "Fresh memory" }).query()).not.toBeNull();
+});
+
+it("locks the file while a Pin is in flight", async () => {
+  resetMocks();
+  await using _screen = await renderTab();
+  await expect.element(page.getByRole("heading", { name: "Project Memory" })).toBeVisible();
+
+  const write = deferred<unknown>();
+  mockState.write.mockImplementationOnce(() => write.promise);
+  await userEvent.click(page.getByRole("button", { name: "Pinned", exact: true }));
+  await expect.element(page.getByRole("button", { name: "Edit" })).toBeDisabled();
+
+  await act(async () => {
+    write.resolve({
+      _tag: "Success",
+      value: { ...memoryFile("MEMORY.md", MEMORY_MD, 2), pinned: false },
+    });
+    await write.promise;
+  });
+  await expect.element(page.getByRole("button", { name: "Pin", exact: true })).toBeEnabled();
+  await expect.element(page.getByRole("button", { name: "Edit" })).toBeEnabled();
+});
+
+it("keeps the editor read-only while a Save is in flight", async () => {
+  resetMocks();
+  await using _screen = await renderTab();
+  await userEvent.click(page.getByRole("button", { name: "Edit" }));
+  const editor = page.getByLabelText("Memory file content");
+  await userEvent.fill(editor, "# Saved draft");
+
+  const write = deferred<unknown>();
+  mockState.write.mockImplementationOnce(() => write.promise);
+  await userEvent.click(page.getByRole("button", { name: "Save" }));
+  await expect.element(editor).toHaveAttribute("readonly");
+  await expect.element(page.getByLabelText("Memory file summary")).toHaveAttribute("readonly");
+
+  await act(async () => {
+    write.resolve({ _tag: "Success", value: memoryFile("MEMORY.md", "# Saved draft", 2) });
+    await write.promise;
+  });
+  await expect.element(page.getByRole("heading", { name: "Saved draft" })).toBeVisible();
+});
+
+it("locks the file while a Revert is in flight", async () => {
+  resetMocks();
+  mockState.history.mockResolvedValue({
+    _tag: "Success",
+    value: { revisions: [revision("MEMORY.md", 2), revision("MEMORY.md", 1)] },
+  });
+  await using _screen = await renderTab();
+  await expect.element(page.getByRole("heading", { name: "Project Memory" })).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "History" }));
+
+  const revert = deferred<unknown>();
+  mockState.revert.mockImplementationOnce(() => revert.promise);
+  await userEvent.click(page.getByRole("button", { name: "Revert" }));
+  await expect.element(page.getByRole("button", { name: "Edit" })).toBeDisabled();
+  await expect.element(page.getByRole("button", { name: "Pinned", exact: true })).toBeDisabled();
+
+  await act(async () => {
+    revert.resolve({ _tag: "Success", value: memoryFile("MEMORY.md", "# Reverted", 3) });
+    await revert.promise;
+  });
+  await expect.element(page.getByRole("heading", { name: "Reverted" })).toBeVisible();
+  await expect.element(page.getByRole("button", { name: "Edit" })).toBeEnabled();
 });
 
 it("guards Create against dropping edits, stale spinners and existing paths", async () => {
@@ -477,6 +608,13 @@ it("guards Create against dropping edits, stale spinners and existing paths", as
       .poll(() => toastSpy.mock.calls.map(([toast]) => toast.title))
       .toContain("decisions.md already exists. Open it to edit.");
     await expect.element(page.getByLabelText("Memory file content")).toHaveValue("# Draft");
+    expect(screen.container.textContent).not.toContain("new file");
+
+    await userEvent.fill(page.getByLabelText("New memory file path"), "topics//architecture.md");
+    await userEvent.click(page.getByRole("button", { name: "Create" }));
+    await expect
+      .poll(() => toastSpy.mock.calls.map(([toast]) => toast.title))
+      .toContain("topics/architecture.md already exists. Open it to edit.");
     expect(screen.container.textContent).not.toContain("new file");
 
     // Leave the draft, start a read that never finishes, then create: the editor must appear.

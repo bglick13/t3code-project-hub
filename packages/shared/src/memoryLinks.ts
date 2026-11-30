@@ -32,3 +32,17 @@ export function resolveMemoryLinkPath(fromRelPath: string, href: string): string
   const resolved = segments.join("/");
   return MEMORY_FILE_EXTENSION.test(resolved) ? resolved : null;
 }
+
+/** Collapses empty and `.` segments the way the server stores a memory path. */
+export function normalizeMemoryPath(relPath: string): string {
+  return relPath
+    .trim()
+    .split("/")
+    .filter((segment) => segment !== "" && segment !== ".")
+    .join("/");
+}
+
+/** The server treats paths that differ only by case or Unicode normalization as the same file. */
+export function memoryPathKey(relPath: string): string {
+  return normalizeMemoryPath(relPath).normalize("NFC").toLowerCase();
+}

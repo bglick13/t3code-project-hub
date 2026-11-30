@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vite-plus/test";
 
-import { resolveMemoryLinkPath } from "./memoryLinks.ts";
+import { memoryPathKey, normalizeMemoryPath, resolveMemoryLinkPath } from "./memoryLinks.ts";
 
 describe("resolveMemoryLinkPath", () => {
   it("resolves links relative to the linking file's folder", () => {
@@ -26,5 +26,11 @@ describe("resolveMemoryLinkPath", () => {
     expect(resolveMemoryLinkPath("MEMORY.md", "../outside.md")).toBeNull();
     expect(resolveMemoryLinkPath("MEMORY.md", ".hidden/a.md")).toBeNull();
     expect(resolveMemoryLinkPath("MEMORY.md", "src/index.ts")).toBeNull();
+  });
+
+  it("normalizes paths the way the server stores and compares them", () => {
+    expect(normalizeMemoryPath(" topics//./architecture.md ")).toBe("topics/architecture.md");
+    expect(memoryPathKey("Topics//Architecture.md")).toBe(memoryPathKey("topics/architecture.md"));
+    expect(memoryPathKey("cafe\u0301.md")).toBe(memoryPathKey("caf\u00e9.md"));
   });
 });
