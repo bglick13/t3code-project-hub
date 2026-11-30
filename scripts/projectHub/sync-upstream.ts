@@ -26,6 +26,7 @@ import {
   type CommandResult,
   type PlannedCommand,
 } from "./fork-safety.ts";
+import { parseArrivedUpstreamWorkflows } from "./workflow-lockdown.ts";
 
 export interface SyncUpstreamOptions {
   readonly dryRun: boolean;
@@ -1471,6 +1472,7 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
   }
 
   const preLockfile = yield* runGitCapture(repoRoot, ["rev-parse", "HEAD:pnpm-lock.yaml"]);
+  const preRebaseHead = yield* runGitCapture(repoRoot, ["rev-parse", "HEAD"]);
 
   yield* Console.log(`> git rebase ${shellQuote(upstreamFullRef)}`);
   const rebaseStart = yield* Clock.currentTimeMillis;
@@ -1547,6 +1549,28 @@ export const runSyncUpstream = Effect.fn("projectHub.runSyncUpstream")(function*
       );
       return false;
     }
+  }
+
+  const arrivedWorkflowsResult = yield* runGitCapture(repoRoot, [
+    "diff",
+    "--name-status",
+    "-z",
+    preRebaseHead.stdout.trim(),
+    "HEAD",
+    "--",
+    ".github/workflows/",
+  ]);
+  const arrivedWorkflows =
+    preRebaseHead.exitCode === 0 && arrivedWorkflowsResult.exitCode === 0
+      ? parseArrivedUpstreamWorkflows(arrivedWorkflowsResult.stdout)
+      : [];
+  if (arrivedWorkflows.length > 0) {
+    yield* Console.error(
+      [
+        `WARNING: upstream added workflows that GitHub enables on the fork: ${arrivedWorkflows.join(", ")}.`,
+        `${options.push ? "Now" : "After pushing"}, disable them: node scripts/projectHub/workflow-lockdown.ts --apply`,
+      ].join("\n"),
+    );
   }
 
   return true;
