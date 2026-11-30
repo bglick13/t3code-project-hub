@@ -87,10 +87,9 @@ jobs:
             !/.repos/
           sparse-checkout-cone-mode: false
 
+      # Full install: the brand overlay regenerates every app's catalogs, mobile included.
       - name: Setup dependencies
         uses: ./.github/actions/setup-ci-deps
-        with:
-          install-args: --filter=@t3tools/scripts... --filter=@t3tools/web... --filter=@t3tools/hub-web...
 
       - name: Apply brand overlay
         run: |
