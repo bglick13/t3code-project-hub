@@ -16,6 +16,7 @@ import * as TestClock from "effect/testing/TestClock";
 
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
+import * as ProjectDreamService from "./ProjectDreamService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
@@ -471,4 +472,24 @@ it.effect("an adopted hand-made nightly timer survives export and import", () =>
       expect(yield* dreamTimers(hub, targetId)).toHaveLength(1);
     }).pipe(Effect.provide(makeEnv(allReady)));
   }),
+);
+
+it.effect("a nightly dream queued before Dreaming is turned off does not run", () =>
+  Effect.gen(function* () {
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const dreams = yield* ProjectDreamService.ProjectDreamService;
+    const projectId = ProjectId.make("proj-queued-then-off");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+    const fired = yield* hub.timers.fireDueTimers("1970-01-02T00:00:00.000Z");
+    expect(fired.map((timer) => timer.kind)).toEqual(["dream"]);
+    expect((yield* hub.listDreamRuns(projectId)).map((run) => run.status)).toEqual(["queued"]);
+
+    yield* hub.updateConfig({ projectId, dreamConfig: { enabled: false } });
+    expect(yield* dreams.processQueuedDreamsForProject(projectId)).toEqual([]);
+    expect(yield* hub.listDreamRuns(projectId)).toEqual([]);
+
+    // An explicit dream still runs with Dreaming off.
+    expect((yield* hub.triggerDream({ projectId })).status).toBe("completed");
+  }).pipe(Effect.provide(makeEnv([]))),
 );

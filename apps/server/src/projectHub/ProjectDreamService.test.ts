@@ -939,6 +939,8 @@ const runDreamWithMockModel = (input: {
     readonly pinned?: boolean;
   }>;
   readonly updates: ReadonlyArray<{ readonly relPath: string; readonly content: string }>;
+  /** Dream again after the Coordinator handled every inbox event from the first run. */
+  readonly runTwice?: boolean;
   readonly check: (result: {
     readonly prompt: string;
     readonly run: ProjectDreamRun;
@@ -988,8 +990,13 @@ const runDreamWithMockModel = (input: {
           ...(file.pinned === undefined ? {} : { pinned: file.pinned }),
         });
       }
-      const run = yield* hub.triggerDream({ projectId: input.projectId });
-      expect(prompts).toHaveLength(1);
+      let run = yield* hub.triggerDream({ projectId: input.projectId });
+      if (input.runTwice === true) {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        yield* db.sql`UPDATE hub_inbox_events SET status = 'completed' WHERE project_id = ${input.projectId}`;
+        run = yield* hub.triggerDream({ projectId: input.projectId });
+      }
+      expect(prompts).toHaveLength(input.runTwice === true ? 2 : 1);
       yield* input.check({
         prompt: prompts[0] ?? "",
         run,
@@ -1052,9 +1059,14 @@ it.effect("a MEMORY.md over the dream budget is left out, never written, and rep
       { relPath: "MEMORY.md", content: "# Project Memory Index\n\n- Everything moved.\n" },
       { relPath: "topics/relay.md", content: "# Relay\n- relay.example.dev\n" },
     ],
+    runTwice: true,
     check: ({ prompt, run, read, inbox }) =>
       Effect.gen(function* () {
         expect(Buffer.byteLength(OVER_BUDGET_MEMORY)).toBeGreaterThan(90_000);
+        // Two dreams on the same day, the first notice already handled: still one notice.
+        expect(
+          inbox.filter((event) => JSON.stringify(event.payload).includes('"notice"')),
+        ).toHaveLength(1);
         expect(run.status).toBe("completed");
         withinPromptBudget(prompt);
         expect(prompt).toContain("`MEMORY.md` is not shown");
@@ -1165,6 +1177,37 @@ it("the dream token estimate counts one token per UTF-8 byte", () => {
   expect(ProjectDreamService.estimateDreamTokens("x".repeat(191_681))).toBeGreaterThan(184_742);
 });
 
+it.effect("a rewrite that indents a request into a code block is rejected", () => {
+  const twoSections = [
+    "# Ops",
+    "",
+    "## Open User Requests",
+    "- Rotate the relay key.",
+    "",
+    "## Open User Requests (Pinned Across Rotations)",
+    "- Never email customers directly.",
+    "",
+  ].join("\n");
+  return runDreamWithMockModel({
+    projectId: ProjectId.make("proj-indented-request"),
+    files: [{ relPath: "topics/ops.md", content: twoSections }],
+    updates: [
+      {
+        relPath: "topics/ops.md",
+        content: twoSections.replace(
+          "- Never email customers directly.",
+          "    - Never email customers directly.",
+        ),
+      },
+    ],
+    check: ({ run, read }) =>
+      Effect.gen(function* () {
+        expect(run.status).toBe("completed");
+        expect(yield* read("topics/ops.md")).toBe(twoSections);
+      }),
+  });
+});
+
 it("every Open User Requests section counts toward what a write must keep", () => {
   const before =
     "## Open User Requests\n- A\n\n## Notes\n- x\n\n## Open User Requests (Pinned Across Rotations)\n- B\n";
@@ -1176,6 +1219,10 @@ it("every Open User Requests section counts toward what a write must keep", () =
     false,
   );
   expect(ProjectDreamService.keepsAllOpenUserRequests("# No requests\n", "")).toBe(true);
+  // Four spaces turn the bullet into an indented code block when rendered.
+  expect(
+    ProjectDreamService.keepsAllOpenUserRequests(before, before.replace("\n- B\n", "\n    - B\n")),
+  ).toBe(false);
 });
 
 const memoryFile = (relPath: string, content: string, pinned = false) => ({
@@ -1380,10 +1427,15 @@ it.effect(
         const dreams = yield* ProjectDreamService.ProjectDreamService;
 
         const projectId = ProjectId.make("proj-durable-timer");
+        // Dreaming on, but without the nightly timer, so only this test's timer fires.
         yield* hub.enable({
           projectId,
           createCoordinatorThread: false,
           dreamConfig: { enabled: false },
+        });
+        yield* (yield* ProjectHubConfigService.ProjectHubConfigService).updateExisting({
+          projectId,
+          dreamConfig: { enabled: true },
         });
 
         // Start a manual dream that holds the single-flight slot.
@@ -2889,7 +2941,12 @@ it.effect(
           const runtime = yield* ProjectHubRuntime.ProjectHubRuntime;
 
           const projectId = ProjectId.make("proj-exit-race");
-          yield* configService.upsert({ projectId, enabled: true, goal: "Exit race test" });
+          yield* configService.upsert({
+            projectId,
+            enabled: true,
+            goal: "Exit race test",
+            dreamConfig: { enabled: true },
+          });
 
           yield* runtime.start();
           yield* Effect.yieldNow;

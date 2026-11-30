@@ -477,22 +477,23 @@ const listMarkdownSections = (markdown: string): ReadonlyArray<MarkdownSection> 
 const isOpenUserRequestsSection = (section: MarkdownSection): boolean =>
   OPEN_USER_REQUESTS_HEADING_PATTERN.test(section.heading);
 
-// Every Open User Requests section in a file, read as one block.
-const combinedOpenUserRequestsBlock = (
+// Each Open User Requests section on its own: Markdown context (lists, code) ends at a heading.
+const openUserRequestsEntries = (
   markdown: string | null | undefined,
-): OpenUserRequestsBlock | null => {
-  if (markdown == null || markdown.trim().length === 0) return null;
+): ReadonlyArray<PinnedBodyLineEntry> => {
+  if (markdown == null || markdown.trim().length === 0) return [];
   const lines = markdown.split(MARKDOWN_LINE_BREAK);
-  const bodies: Array<string> = [];
+  const entries: Array<PinnedBodyLineEntry> = [];
   let coveredUntil = -1;
   for (const section of listMarkdownSections(markdown)) {
     if (!isOpenUserRequestsSection(section) || section.startLine < coveredUntil) continue;
-    bodies.push(lines.slice(section.bodyLine, section.endLine).join("\n").trim());
     coveredUntil = section.endLine;
+    // Drop only blank edge lines: leading spaces decide whether a bullet renders as code.
+    const body = lines.slice(section.bodyLine, section.endLine);
+    while (body.length > 0 && body[0]!.trim().length === 0) body.shift();
+    entries.push(...extractPinnedBodyEntries(body.join("\n")));
   }
-  const body = bodies.filter((part) => part.length > 0).join("\n\n");
-  if (body.length === 0) return null;
-  return { body, fullSection: body, startLine: 0, endLine: 0, endsInOpenBlock: false };
+  return entries;
 };
 
 /** True when every Open User Requests entry in `previous` (any matching section) is still in `next`. */
@@ -500,8 +501,20 @@ export const keepsAllOpenUserRequests = (
   previous: string | null | undefined,
   next: string,
 ): boolean => {
-  const before = combinedOpenUserRequestsBlock(previous);
-  return before === null || areAllPinnedLinesPreserved(before, combinedOpenUserRequestsBlock(next));
+  const candidates = openUserRequestsEntries(next);
+  const used = new Set<number>();
+  return openUserRequestsEntries(previous).every((entry) => {
+    const match = candidates.findIndex(
+      (candidate, index) =>
+        !used.has(index) &&
+        candidate.role === entry.role &&
+        candidate.blockquoteDepth === entry.blockquoteDepth &&
+        isPinnedLinePreserved(entry.text, candidate.text),
+    );
+    if (match === -1) return false;
+    used.add(match);
+    return true;
+  });
 };
 
 type PinnedLineRole = "literal" | "task" | "item" | "text";
@@ -3171,9 +3184,9 @@ const make = Effect.gen(function* () {
         }
         if (promptPlan.memoryIndexOverBudget) {
           summaryParts.push(MEMORY_OVER_BUDGET_NOTICE);
-          // Once a day is enough: the Coordinator has to consolidate it by hand or with an agent.
+          // Once a day, even after the first notice is handled: it needs manual or agentic work.
           yield* inboxService
-            .enqueue({
+            .enqueueIfUnseen({
               projectId: input.projectId,
               kind: "dream_completed",
               sourceType: "system",
@@ -3486,6 +3499,21 @@ const make = Effect.gen(function* () {
     const completed: ProjectDreamRun[] = [];
     for (const row of rows) {
       const projectId = row.project_id as ProjectId;
+      // Dreaming switched off after a timer fired: drop the queued scheduled run, keep manual ones.
+      if (row.trigger === "scheduled") {
+        const config = yield* configService.get(projectId);
+        if (config?.enabled === true && !config.dreamConfig.enabled) {
+          yield* db.sql`
+            DELETE FROM hub_dream_runs WHERE id = ${row.id} AND status = 'queued'
+          `.pipe(
+            Effect.mapError(
+              (cause) => new ProjectHubStorageError({ operation: "dream.dropQueued", cause }),
+            ),
+          );
+          yield* configService.notifyChange({ projectId, area: "dreams" });
+          continue;
+        }
+      }
       const acquired = yield* acquireProjectSlot(projectId, "queued").pipe(
         Effect.as(true),
         Effect.catchTags({
