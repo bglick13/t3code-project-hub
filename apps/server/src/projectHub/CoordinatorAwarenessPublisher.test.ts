@@ -378,14 +378,11 @@ it.effect("a leading question's options become the episode's push buttons", () =
       target: { projectId: PROJECT_ID, outboxId: first.id, revision: 0 },
     });
 
-    // Answering the pinned question hands the episode to the next question: one alert, its buttons.
+    // The pinned question keeps the episode, buttons included, while the next one leads: a new
+    // row would ring notification-only devices again and could supersede a still-queued alert.
     yield* outbox.answer({ projectId: PROJECT_ID, messageId: first.id, optionId: "a" });
     yield* publisher.reconcile;
-    assert.lengthOf(publications, 2);
-    assert.deepEqual(actionsOf(1), {
-      actions: [option("x"), option("y")],
-      target: { projectId: PROJECT_ID, outboxId: second.id, revision: 0 },
-    });
+    assert.lengthOf(publications, 1);
 
     yield* outbox.answer({ projectId: PROJECT_ID, messageId: second.id, optionId: "x" });
     yield* publisher.reconcile;
@@ -404,6 +401,36 @@ it.effect("a leading question's options become the episode's push buttons", () =
     assert.deepEqual(actionsOf(publications.length - 1), { actions: undefined, target: undefined });
     yield* cleanUp;
   }).pipe(Effect.provide(makeTestEnv("actions"))),
+);
+
+it.effect("reading a pinned question while a batched one waits publishes nothing new", () =>
+  Effect.gen(function* () {
+    const { publisher, outbox, publications } = yield* makeHarness();
+    // Quiet-hours promotion can deliver a batch with one timestamp.
+    const ask = (title: string) =>
+      outbox.publish({
+        projectId: PROJECT_ID,
+        level: "attention",
+        title,
+        body: "",
+        options: [
+          { id: "a", label: "Yes" },
+          { id: "b", label: "No" },
+        ],
+        nowIso: "2026-11-29T12:01:00.000Z",
+      });
+    yield* ask("Ship it?");
+    yield* ask("Rotate keys?");
+    yield* publisher.reconcile;
+    const pinned = publications[0];
+    const pinnedId = pinned?.kind === "claim" ? pinned.state?.actionTarget?.outboxId : undefined;
+    assert.isDefined(pinnedId);
+    yield* outbox.markRead(PROJECT_ID, pinnedId!);
+    yield* publisher.reconcile;
+
+    assert.lengthOf(publications, 1);
+    yield* cleanUp;
+  }).pipe(Effect.provide(makeTestEnv("batched"))),
 );
 
 it.effect("keeps the plain alert when a question's buttons cannot be encoded faithfully", () =>

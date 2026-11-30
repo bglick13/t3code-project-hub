@@ -858,6 +858,18 @@ const make = Effect.gen(function* () {
           ORDER BY COALESCE(answered_at, created_at) DESC
           LIMIT ${safeLimit}
         )
+        UNION
+        SELECT * FROM (
+          -- The oldest open questions, which lead the Coordinator's push, so a tap can find them.
+          SELECT * FROM hub_outbox_messages
+          WHERE project_id = ${projectId}
+            AND status = 'delivered'
+            AND level IN ('attention', 'urgent')
+            AND options_json IS NOT NULL
+            AND answered_at IS NULL
+          ORDER BY COALESCE(delivered_at, created_at) ASC, id ASC
+          LIMIT ${safeLimit}
+        )
       )
       ORDER BY created_at DESC
     `.pipe(

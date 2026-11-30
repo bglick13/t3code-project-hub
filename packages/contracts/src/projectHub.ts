@@ -1155,6 +1155,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   ),
   // Resolved server/host IANA timezone so remote clients evaluate Quiet Hours 1:1 with the server.
   serverTimeZone: Schema.optional(ProjectHubIanaTimezone),
+  // True when outbox answers honor `expectedRevision`; older hosts drop it and overwrite.
+  guardsOutboxAnswerRevision: Schema.optional(Schema.Boolean),
   revision: NonNegativeInt,
 });
 export type ProjectHubSnapshot = typeof ProjectHubSnapshot.Type;

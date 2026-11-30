@@ -132,8 +132,8 @@ const make = Effect.gen(function* () {
   let coordinatorIds = new Set<ThreadId>();
   // Notification-only devices alert on every attention publish, so a row keeps the state that
   // opened its episode until the phase changes, as a Live Activity's aggregate alerts only once.
-  // A pinned question gives way to another only once it is answered, read or dismissed; that next
-  // question opens a new episode, with one alert and its own buttons.
+  // That includes a pinned question's buttons: once it is answered, a tap finds it answered on the
+  // host and sends nothing, and a question that takes the lead is answered in the app.
   const episodes = new Map<ThreadId, RelayAgentActivityState>();
   const wake = yield* Queue.dropping<void>(1);
 
@@ -192,17 +192,8 @@ const make = Effect.gen(function* () {
           unreadable.add(config.projectId);
         } else if (read.state !== undefined) {
           const pinned = episodes.get(threadId);
-          const nextQuestion = read.state?.actionTarget?.outboxId;
           const state =
-            read.state !== null &&
-            pinned?.phase === read.state.phase &&
-            !(
-              pinned.actionTarget !== undefined &&
-              nextQuestion !== undefined &&
-              nextQuestion !== pinned.actionTarget.outboxId
-            )
-              ? pinned
-              : read.state;
+            read.state !== null && pinned?.phase === read.state.phase ? pinned : read.state;
           if (state !== null && ALERTING_PHASES.has(state.phase)) episodes.set(threadId, state);
           else episodes.delete(threadId);
           desired.set(threadId, { projectId: config.projectId, state });

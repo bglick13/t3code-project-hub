@@ -241,7 +241,7 @@ describe("AgentActivityPublisher", () => {
     const android = { ...target("android"), platform: "android" as const, ios_major_version: null };
     const ios = target("ios");
     const fcmCalls: Array<Parameters<FcmDeliveries.FcmDeliveries["Service"]["enqueue"]>[0]> = [];
-    const appleDevices: string[] = [];
+    const appleDevices: Array<[string, string | undefined]> = [];
     return Effect.gen(function* () {
       const publisher = yield* AgentActivityPublisher.AgentActivityPublisher;
       yield* publisher.publish({
@@ -258,7 +258,8 @@ describe("AgentActivityPublisher", () => {
         { target: android, state },
         { target: android, state: null, replay: true },
       ]);
-      expect(appleDevices).toEqual(["ios"]);
+      // Choice buttons name the environment the publish authenticated as.
+      expect(appleDevices).toEqual([["ios", state.environmentId]]);
     }).pipe(
       Effect.provide(
         AgentActivityPublisher.layer.pipe(
@@ -275,7 +276,7 @@ describe("AgentActivityPublisher", () => {
                 makeApnsDeliveries({
                   sendForTarget: (input) =>
                     Effect.sync(() => {
-                      appleDevices.push(input.target.device_id);
+                      appleDevices.push([input.target.device_id, input.sourceEnvironmentId]);
                       return null;
                     }),
                 }),

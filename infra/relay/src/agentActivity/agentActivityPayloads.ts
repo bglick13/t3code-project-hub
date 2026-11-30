@@ -109,16 +109,20 @@ export function choiceCategoryId(actionCount: number): string {
 
 /**
  * A waiting row's choices become lettered buttons, with the option text listed in the body. Rows
- * whose options cannot be shown faithfully keep the plain alert.
+ * whose options cannot be shown faithfully keep the plain alert. `sourceEnvironmentId` is the
+ * environment whose credential published the row; the phone answers only on that environment.
  */
 export function withActivityActions(
   notification: ApnsNotificationPayload,
   state: RelayAgentActivityState,
+  sourceEnvironmentId: string | undefined,
 ): ApnsNotificationPayload {
   const { actions, actionTarget } = state;
   if (
     actions === undefined ||
     actionTarget === undefined ||
+    sourceEnvironmentId === undefined ||
+    state.environmentId !== sourceEnvironmentId ||
     (state.phase !== "waiting_for_input" && state.phase !== "waiting_for_approval")
   ) {
     return notification;
@@ -132,7 +136,7 @@ export function withActivityActions(
     ...notification,
     body,
     actionIds: actions.map((action) => action.id),
-    actionTarget,
+    actionTarget: { ...actionTarget, environmentId: sourceEnvironmentId },
   });
 }
 

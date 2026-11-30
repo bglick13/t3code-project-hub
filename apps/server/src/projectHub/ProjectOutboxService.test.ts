@@ -880,6 +880,43 @@ it.effect("getSnapshot keeps an answered question revisable after >50 newer rows
   }).pipe(Effect.provide(makeTestEnv("answered-snapshot"))),
 );
 
+it.effect("getSnapshot keeps the question that leads the Coordinator's push", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+
+    const projectId = ProjectId.make("proj-lead-snapshot");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    // Past every newest-first window: 100 attention items, 50 recent rows, 50 questions.
+    for (let i = 0; i < 101; i += 1) {
+      yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: `Question ${i}`,
+        body: "",
+        options: [
+          { id: "yes", label: "Yes" },
+          { id: "no", label: "No" },
+        ],
+        nowIso: `2026-11-27T${String(10 + Math.floor(i / 60)).padStart(2, "0")}:${String(i % 60).padStart(2, "0")}:00.000Z`,
+      });
+    }
+
+    const lead = yield* outbox.unreadAttentionLead(projectId, {
+      idPrefix: "none:",
+      dedupeKeyPrefix: "none:",
+    });
+    const snapshot = yield* hub.getSnapshot(projectId);
+    expect(lead?.title).toBe("Question 0");
+    expect(snapshot.outbox.some((item) => item.id === lead?.id)).toBe(true);
+    expect(snapshot.guardsOutboxAnswerRevision).toBe(true);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("lead-snapshot"))),
+);
+
 it.effect(
   "computeQuietHoursEndIso resolves 46-hour DST spring-forward quiet schedules (03->02)",
   () =>

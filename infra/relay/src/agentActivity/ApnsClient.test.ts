@@ -154,6 +154,7 @@ describe("ApnsClient", () => {
     Effect.gen(function* () {
       const apns = yield* ApnsClient.ApnsClient;
       const actionTarget = {
+        environmentId: "env",
         projectId: ProjectId.make("project-1"),
         outboxId: "outbox-1",
         revision: 2,
@@ -176,6 +177,7 @@ describe("ApnsClient", () => {
         body: {
           environmentId: "env",
           deepLink: "/project-hub/env/project-1/overview",
+          outboxEnvironmentId: "env",
           projectId: "project-1",
           outboxId: "outbox-1",
           outboxRevision: 2,
@@ -216,6 +218,7 @@ describe("ApnsClient", () => {
             revision: 0,
           },
         },
+        "11111111-2222-3333-4444-555555555555",
       );
       const request = apns.makePushNotificationRequest({ token: "push-token", notification });
 
@@ -243,22 +246,26 @@ describe("ApnsClient", () => {
         threadId: "thread",
         deepLink: "/",
       };
-      const completed = withActivityActions(notification, {
-        environmentId: EnvironmentId.make("env"),
-        threadId: ThreadId.make("thread"),
-        projectTitle: "Project",
-        threadTitle: "Thread",
-        phase: "completed",
-        headline: "Done",
-        modelTitle: "model",
-        updatedAt: DateTime.formatIso(now),
-        deepLink: "/",
-        actions: [
-          { id: "a", label: "A" },
-          { id: "b", label: "B" },
-        ],
-        actionTarget: { projectId: ProjectId.make("p"), outboxId: "o", revision: 0 },
-      });
+      const completed = withActivityActions(
+        notification,
+        {
+          environmentId: EnvironmentId.make("env"),
+          threadId: ThreadId.make("thread"),
+          projectTitle: "Project",
+          threadTitle: "Thread",
+          phase: "completed",
+          headline: "Done",
+          modelTitle: "model",
+          updatedAt: DateTime.formatIso(now),
+          deepLink: "/",
+          actions: [
+            { id: "a", label: "A" },
+            { id: "b", label: "B" },
+          ],
+          actionTarget: { projectId: ProjectId.make("p"), outboxId: "o", revision: 0 },
+        },
+        "env",
+      );
       expect(completed).toBe(notification);
       const request = apns.makePushNotificationRequest({ token: "push-token", notification });
       expect(request.payload).not.toHaveProperty("aps.category");

@@ -195,6 +195,7 @@ function shouldUpdateLiveActivity(input: {
 function notificationForState(input: {
   readonly target: LiveActivities.TargetRow;
   readonly state?: RelayAgentActivityState | null;
+  readonly sourceEnvironmentId?: string | undefined;
   readonly nowMs: number;
 }): ApnsNotificationPayload | null {
   const state = input.state;
@@ -204,7 +205,7 @@ function notificationForState(input: {
   const preferences = parsePreferences(input.target.preferences_json);
   if (!shouldAlertForActivity({ ...state, preferences, nowMs: input.nowMs })) return null;
   const plain = notificationForActivity({ ...state, status: statusForPhase(state.phase) });
-  const actionable = withActivityActions(plain, state);
+  const actionable = withActivityActions(plain, state, input.sourceEnvironmentId);
   // Text caps count characters, so escaped or multibyte options can overflow APNs' 4 KB.
   return actionable === plain || Apns.fitsPushNotificationLimit(actionable) ? actionable : plain;
 }
@@ -282,6 +283,7 @@ function chooseDelivery(input: {
   readonly target: LiveActivities.TargetRow;
   readonly aggregate: RelayAgentActivityAggregateState | null;
   readonly state?: RelayAgentActivityState | null;
+  readonly sourceEnvironmentId?: string | undefined;
   readonly nowMs: number;
   readonly replay?: boolean;
 }): ChosenDelivery | null {
@@ -488,6 +490,8 @@ export class ApnsDeliveries extends Context.Service<
       readonly target: LiveActivities.TargetRow;
       readonly aggregate: RelayAgentActivityAggregateState | null;
       readonly state?: RelayAgentActivityState | null;
+      /** The publishing environment, from its relay credential; only its rows get buttons. */
+      readonly sourceEnvironmentId?: string | undefined;
       readonly nowMs: number;
       readonly replay?: boolean;
     }) => Effect.Effect<RelayDeliveryResult | null, ApnsDeliveryError>;

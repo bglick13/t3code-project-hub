@@ -1472,6 +1472,7 @@ describe("Outbox choice pushes", () => {
         target: notificationOnlyTarget,
         aggregate: waitingAggregate,
         state: choiceState,
+        sourceEnvironmentId: choiceState.environmentId,
         nowMs: 5_000,
       });
 
@@ -1481,9 +1482,32 @@ describe("Outbox choice pushes", () => {
         notification: {
           body: "Ship the release today?\nA. Yes, ship it\nB. Wait for review\nC. No",
           actionIds: ["yes", "wait", "no"],
-          actionTarget: choiceState.actionTarget,
+          actionTarget: { ...choiceState.actionTarget, environmentId: choiceState.environmentId },
         },
       });
+    }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
+  });
+
+  it.effect.each([
+    { case: "no authenticated source", sourceEnvironmentId: undefined },
+    { case: "a different authenticated source", sourceEnvironmentId: "other-environment" },
+  ])("sends a plain alert for a choice row with $case", ({ sourceEnvironmentId }) => {
+    const attempts: Array<DeliveryAttempts.DeliveryAttemptInput> = [];
+    const queuedJobs: Array<SignedApnsDeliveryJob> = [];
+    return Effect.gen(function* () {
+      const deliveries = yield* ApnsDeliveries.ApnsDeliveries;
+      yield* deliveries.sendForTarget({
+        target: notificationOnlyTarget,
+        aggregate: waitingAggregate,
+        state: choiceState,
+        sourceEnvironmentId,
+        nowMs: 5_000,
+      });
+
+      const notification = queuedJobs[0]?.payload.notification;
+      expect(notification?.body).toBe("Input: Project");
+      expect(notification?.actionIds).toBeUndefined();
+      expect(notification?.actionTarget).toBeUndefined();
     }).pipe(Effect.provide(layerFor({ attempts, queuedJobs })));
   });
 
@@ -1506,6 +1530,7 @@ describe("Outbox choice pushes", () => {
           })),
           actionTarget: { ...choiceState.actionTarget!, outboxId: "\u0003".repeat(128) },
         },
+        sourceEnvironmentId: choiceState.environmentId,
         nowMs: 5_000,
       });
 
@@ -1532,6 +1557,7 @@ describe("Outbox choice pushes", () => {
             { id: "staging", label: `${prefix}staging` },
           ],
         },
+        sourceEnvironmentId: choiceState.environmentId,
         nowMs: 5_000,
       });
 
@@ -1552,6 +1578,7 @@ describe("Outbox choice pushes", () => {
         },
         aggregate: waitingAggregate,
         state: choiceState,
+        sourceEnvironmentId: choiceState.environmentId,
         nowMs: 5_000,
       });
 

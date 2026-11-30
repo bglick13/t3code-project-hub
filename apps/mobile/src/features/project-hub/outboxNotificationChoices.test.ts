@@ -19,6 +19,8 @@ const choiceData = {
   environmentId: "env-devbox",
   threadId: "coordinator",
   deepLink: "/project-hub/env-devbox/proj-1/overview",
+  // Stamped by the relay from the publishing environment's credential.
+  outboxEnvironmentId: "env-devbox",
   projectId: "proj-1",
   outboxId: "outbox-1",
   outboxRevision: 0,
@@ -75,7 +77,11 @@ const question: ProjectOutboxMessage = {
   deliveredAt: "2026-11-30T00:00:00.000Z",
   readAt: null,
 };
-const host: OutboxChoiceHostView = { projectTitle: "Devbox", outbox: [question] };
+const host: OutboxChoiceHostView = {
+  projectTitle: "Devbox",
+  outbox: [question],
+  guardsAnswerRevision: true,
+};
 
 describe("hub choice categories", () => {
   it("registers lettered foreground buttons for two, three and four options on iOS", async () => {
@@ -133,6 +139,26 @@ describe("outboxChoiceFromResponse", () => {
     ).toBeNull();
   });
 
+  it("only answers on the environment the relay authenticated, which the tap also opens", () => {
+    // A push routed at one paired environment cannot aim its answer at another.
+    for (const data of [
+      { ...choiceData, outboxEnvironmentId: "env-laptop" },
+      {
+        ...choiceData,
+        environmentId: "env-laptop",
+        deepLink: "/project-hub/env-laptop/proj-1/overview",
+      },
+      { ...choiceData, deepLink: "/project-hub/env-laptop/proj-1/overview" },
+      { ...choiceData, deepLink: "/project-hub/env-devbox/proj-2/overview" },
+      { ...choiceData, deepLink: "/threads/env-devbox/coordinator" },
+    ]) {
+      expect(outboxChoiceFromResponse(response("hub-choice-option-0", data))).toBeNull();
+    }
+    // A relay that does not stamp the publisher sends no one-tap answers.
+    const { outboxEnvironmentId: _stamped, ...unstamped } = choiceData;
+    expect(outboxChoiceFromResponse(response("hub-choice-option-0", unstamped))).toBeNull();
+  });
+
   it("leaves the existing deep link routing intact for clients that predate buttons", () => {
     expect(extractAgentNotificationDeepLink(response("hub-choice-option-0"))).toBe(
       "/project-hub/env-devbox/proj-1/overview",
@@ -158,6 +184,10 @@ describe("checkOutboxChoice", () => {
     );
     expect(checkOutboxChoice({ ...choice, actionIds: ["ship", "wait"] }, host)).toBe("mismatch");
     expect(checkOutboxChoice(choice, { ...host, outbox: null })).toBe("mismatch");
+  });
+
+  it("refuses a host that would drop the revision guard and overwrite a newer answer", () => {
+    expect(checkOutboxChoice(choice, { ...host, guardsAnswerRevision: false })).toBe("outdated");
   });
 
   it("reports a question that is gone, in another project or already answered", () => {
@@ -189,12 +219,14 @@ describe("answerOutboxNotificationChoice", () => {
     result: AsyncResult.Success<unknown, unknown> | AsyncResult.Failure<unknown, unknown>,
     hostView: OutboxChoiceHostView | null = host,
     tapped: OutboxNotificationChoice = choice,
+    paired: ReadonlyArray<string> = ["env-devbox"],
   ) => {
     const alert = vi.fn();
     const answer = vi.fn(() => Promise.resolve(result));
     const loadHost = vi.fn(() => Promise.resolve(hostView));
     const outcome = answerOutboxNotificationChoice({
       choice: tapped,
+      isPaired: (environmentId) => Promise.resolve(paired.includes(environmentId)),
       loadHost,
       answer,
       alert,
@@ -219,6 +251,29 @@ describe("answerOutboxNotificationChoice", () => {
     expect(await outcome).toBe("unverified");
     expect(answer).not.toHaveBeenCalled();
     expect(alert).toHaveBeenCalledWith("Check this question in the app", expect.any(String));
+  });
+
+  it("only opens the app for an environment this phone has not paired", async () => {
+    const { outcome, alert, answer, loadHost } = run(AsyncResult.success({}), host, choice, [
+      "env-laptop",
+    ]);
+    expect(await outcome).toBe("unpaired");
+    expect(loadHost).not.toHaveBeenCalled();
+    expect(answer).not.toHaveBeenCalled();
+    expect(alert).not.toHaveBeenCalled();
+  });
+
+  it("asks for an answer in the app when the host cannot guard the revision", async () => {
+    const { outcome, alert, answer } = run(AsyncResult.success({}), {
+      ...host,
+      guardsAnswerRevision: false,
+    });
+    expect(await outcome).toBe("unverified");
+    expect(answer).not.toHaveBeenCalled();
+    expect(alert).toHaveBeenCalledWith(
+      "Check this question in the app",
+      "This environment needs an update to answer from a notification. Answer it in the Outbox.",
+    );
   });
 
   it("explains a stale tap instead of changing a newer answer", async () => {

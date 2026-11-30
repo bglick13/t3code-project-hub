@@ -1,3 +1,4 @@
+import { enabledEnvironmentIds } from "@t3tools/client-runtime/state/connections";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
 import { EnvironmentId, ProjectId } from "@t3tools/contracts";
 import * as Option from "effect/Option";
@@ -6,6 +7,7 @@ import * as Notifications from "expo-notifications";
 import { Platform } from "react-native";
 
 import * as Dialog from "../../components/ui/Dialog";
+import { environmentCatalog } from "../../connection/catalog";
 import { appAtomRegistry } from "../../state/atom-registry";
 import { environmentProjects } from "../../state/projects";
 import { serverEnvironment } from "../../state/server";
@@ -53,6 +55,23 @@ function waitForAtom<A, B>(
   });
 }
 
+/** Whether a saved, enabled environment has this id, once the catalog has loaded. */
+async function isPairedEnvironment(
+  registry: AtomRegistry.AtomRegistry,
+  environmentId: string,
+): Promise<boolean> {
+  const catalog = await waitForAtom(
+    registry,
+    environmentCatalog.catalogValueAtom,
+    (value) => (value.isReady ? value : undefined),
+    Date.now() + CONNECT_TIMEOUT_MS,
+  );
+  return (
+    catalog !== undefined &&
+    new Set(enabledEnvironmentIds(catalog)).has(EnvironmentId.make(environmentId))
+  );
+}
+
 /** Reads the tapped question's project from its own host, so the push cannot vouch for itself. */
 async function loadHostView(
   registry: AtomRegistry.AtomRegistry,
@@ -79,6 +98,8 @@ async function loadHostView(
   return {
     projectTitle: project.title,
     outbox: hub.status === "supported" ? hub.snapshot.outbox : null,
+    guardsAnswerRevision:
+      hub.status === "supported" && hub.snapshot.guardsOutboxAnswerRevision === true,
   };
 }
 
@@ -91,6 +112,7 @@ export function handleOutboxNotificationResponse(
   if (choice === null) return;
   void answerOutboxNotificationChoice({
     choice,
+    isPaired: (environmentId) => isPairedEnvironment(registry, environmentId),
     loadHost: (target) => loadHostView(registry, target),
     answer: (target) =>
       runAtomCommand(

@@ -14,6 +14,10 @@ import { msg } from "gt-react-native";
 
 import { m, type MessageResolver } from "../../i18n/messages";
 import { formatEnvironmentQueryError } from "../../state/query";
+import {
+  encodeProjectHubDeepLink,
+  extractAgentNotificationDeepLink,
+} from "../agent-awareness/notificationPayload";
 
 /** Remote-push categories are static, so the buttons are letters the body spells out. */
 const CHOICE_LETTERS = ["A", "B", "C", "D"] as const;
@@ -55,6 +59,7 @@ export function registerHubChoiceCategories(
 }
 
 export interface OutboxNotificationChoice {
+  /** The environment the relay authenticated as the push's publisher; the tap also opened it. */
   readonly environmentId: string;
   readonly projectId: string;
   readonly messageId: string;
@@ -73,7 +78,11 @@ const isRecord = (value: unknown): value is Record<string, unknown> =>
 const nonEmptyString = (value: unknown): value is string =>
   typeof value === "string" && value.length > 0;
 
-/** The Outbox answer a lettered button tap asks for, or null for any other tap. */
+/**
+ * The Outbox answer a lettered button tap asks for, or null for any other tap. The relay stamps
+ * `outboxEnvironmentId` from the publisher's credential; a push whose routing or deep link names
+ * another environment or project only opens the app.
+ */
 export function outboxChoiceFromResponse(response: unknown): OutboxNotificationChoice | null {
   if (!isRecord(response) || typeof response.actionIdentifier !== "string") return null;
   const match = CHOICE_ACTION_PATTERN.exec(response.actionIdentifier);
@@ -88,7 +97,8 @@ export function outboxChoiceFromResponse(response: unknown): OutboxNotificationC
   const optionId = actionIds[index];
   const revision = data.outboxRevision;
   if (
-    !nonEmptyString(data.environmentId) ||
+    !nonEmptyString(data.outboxEnvironmentId) ||
+    data.environmentId !== data.outboxEnvironmentId ||
     !nonEmptyString(data.projectId) ||
     !nonEmptyString(data.outboxId) ||
     !nonEmptyString(optionId) ||
@@ -97,12 +107,17 @@ export function outboxChoiceFromResponse(response: unknown): OutboxNotificationC
     typeof content.body !== "string" ||
     typeof revision !== "number" ||
     !Number.isInteger(revision) ||
-    revision < 0
+    revision < 0 ||
+    extractAgentNotificationDeepLink(response) !==
+      encodeProjectHubDeepLink({
+        environmentId: data.outboxEnvironmentId,
+        projectId: data.projectId,
+      })
   ) {
     return null;
   }
   return {
-    environmentId: data.environmentId,
+    environmentId: data.outboxEnvironmentId,
     projectId: data.projectId,
     messageId: data.outboxId,
     optionId,
@@ -118,9 +133,11 @@ export interface OutboxChoiceHostView {
   readonly projectTitle: string;
   /** Null when the host has no Project Hub to read. */
   readonly outbox: ReadonlyArray<ProjectOutboxMessage> | null;
+  /** Older hosts drop `expectedRevision` and would overwrite an answer given meanwhile. */
+  readonly guardsAnswerRevision: boolean;
 }
 
-export type OutboxChoiceCheck = "match" | "answered" | "missing" | "mismatch";
+export type OutboxChoiceCheck = "match" | "answered" | "missing" | "mismatch" | "outdated";
 
 /**
  * Whether the alert the user tapped is exactly this host's open question, letters included. The
@@ -131,6 +148,7 @@ export function checkOutboxChoice(
   host: OutboxChoiceHostView,
 ): OutboxChoiceCheck {
   if (host.outbox === null) return "mismatch";
+  if (!host.guardsAnswerRevision) return "outdated";
   const message = host.outbox.find((item) => item.id === choice.messageId);
   if (
     message === undefined ||
@@ -172,6 +190,8 @@ function staleAnswerCode(cause: Cause.Cause<unknown>): "conflict" | "not_found" 
  */
 export async function answerOutboxNotificationChoice(input: {
   readonly choice: OutboxNotificationChoice;
+  /** Whether the phone has this environment paired; a push for any other only opens the app. */
+  readonly isPaired: (environmentId: string) => Promise<boolean>;
   /** Null when the host did not connect in time. */
   readonly loadHost: (choice: OutboxNotificationChoice) => Promise<OutboxChoiceHostView | null>;
   readonly answer: (
@@ -179,7 +199,7 @@ export async function answerOutboxNotificationChoice(input: {
   ) => Promise<AtomCommandResult<unknown, unknown>>;
   readonly alert: (title: string, message: string) => void;
   readonly resolveMessage?: MessageResolver;
-}): Promise<"answered" | "stale" | "unverified" | "failed"> {
+}): Promise<"answered" | "stale" | "unverified" | "unpaired" | "failed"> {
   const resolve = input.resolveMessage ?? m;
   const failedTitle = resolve(msg("Could not send your answer"));
   const alertAnswered = () =>
@@ -194,6 +214,7 @@ export async function answerOutboxNotificationChoice(input: {
       resolve(msg("Question no longer available")),
       resolve(msg("This question was removed before your tap, so nothing was sent.")),
     );
+  if (!(await input.isPaired(input.choice.environmentId))) return "unpaired";
   const host = await input.loadHost(input.choice);
   if (host === null) {
     input.alert(
@@ -215,6 +236,16 @@ export async function answerOutboxNotificationChoice(input: {
         resolve(
           msg(
             "This alert did not match the question on its host, so your tap was not applied. Answer it in the Outbox.",
+          ),
+        ),
+      );
+      return "unverified";
+    case "outdated":
+      input.alert(
+        resolve(msg("Check this question in the app")),
+        resolve(
+          msg(
+            "This environment needs an update to answer from a notification. Answer it in the Outbox.",
           ),
         ),
       );

@@ -242,6 +242,7 @@ function makePushNotificationRequest(input: {
         deepLink: input.notification.deepLink,
         ...(actionIds && actionTarget
           ? {
+              outboxEnvironmentId: actionTarget.environmentId,
               projectId: actionTarget.projectId,
               outboxId: actionTarget.outboxId,
               outboxRevision: actionTarget.revision,

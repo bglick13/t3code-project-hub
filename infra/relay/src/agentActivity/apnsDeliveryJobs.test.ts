@@ -1,10 +1,15 @@
 import * as NodeCryptoLayer from "@effect/platform-node/NodeCrypto";
 import { describe, expect, it } from "@effect/vitest";
+import { ProjectId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Redacted from "effect/Redacted";
+import * as Schema from "effect/Schema";
 
 import {
+  ApnsDeliveryJobPayload,
+  ApnsNotificationPayload,
   makeApnsDeliveryJobPayload,
+  SignedApnsDeliveryJob,
   signApnsDeliveryJob,
   verifySignedApnsDeliveryJob,
 } from "./apnsDeliveryJobs.ts";
@@ -57,4 +62,102 @@ describe("apnsDeliveryJobs", () => {
       });
     }).pipe(Effect.provide(NodeCryptoLayer.layerMac)),
   );
+
+  describe("choice pushes", () => {
+    const {
+      actionIds: _actionIds,
+      actionTarget: _actionTarget,
+      ...legacyNotificationFields
+    } = ApnsNotificationPayload.fields;
+    // The queue job schema of a relay build that predates choice pushes.
+    const LegacySignedApnsDeliveryJob = Schema.Struct({
+      algorithm: Schema.Literal("hmac-sha256"),
+      payload: Schema.Struct({
+        ...ApnsDeliveryJobPayload.fields,
+        notification: Schema.NullOr(Schema.Struct(legacyNotificationFields)),
+      }),
+      signature: Schema.String,
+    });
+    const throughQueue = <S extends Schema.Top>(schema: S, job: unknown) =>
+      Schema.decodeUnknownEffect(schema)(JSON.parse(JSON.stringify(job))).pipe(Effect.orDie);
+    const choicePayload = makeApnsDeliveryJobPayload({
+      kind: "push_notification",
+      userId: "user-1",
+      deviceId: "device-1",
+      token: "token-1",
+      aggregate: null,
+      notification: {
+        title: "Coordinator · Project",
+        body: "Ship?\nA. Yes\nB. No",
+        environmentId: "env-1",
+        threadId: "thread-1",
+        deepLink: "/project-hub/env-1/project-1/overview",
+        actionIds: ["yes", "no"],
+        actionTarget: {
+          environmentId: "env-1",
+          projectId: ProjectId.make("project-1"),
+          outboxId: "outbox-1",
+          revision: 0,
+        },
+      },
+      createdAt: "2026-05-25T00:00:00.000Z",
+      expiresAt: "2026-05-25T00:05:00.000Z",
+      jobId: "job-choice",
+    });
+
+    it.effect("verifies a choice job, and an older consumer still delivers its plain alert", () =>
+      Effect.gen(function* () {
+        const signed = yield* signApnsDeliveryJob({ secret, payload: choicePayload });
+
+        const current = yield* throughQueue(SignedApnsDeliveryJob, signed);
+        expect(yield* verifySignedApnsDeliveryJob({ secret, job: current, nowMs: 0 })).toEqual(
+          choicePayload,
+        );
+
+        // A rollback consumer drops the choice fields while decoding, then checks `signature`.
+        const legacy = yield* throughQueue(LegacySignedApnsDeliveryJob, signed);
+        expect(legacy.payload.notification).not.toHaveProperty("actionIds");
+        const delivered = yield* verifySignedApnsDeliveryJob({ secret, job: legacy, nowMs: 0 });
+        expect(delivered.notification).toMatchObject({ body: "Ship?\nA. Yes\nB. No" });
+        expect(delivered.notification).not.toHaveProperty("actionTarget");
+      }).pipe(Effect.provide(NodeCryptoLayer.layerMac)),
+    );
+
+    it.effect("rejects choice fields the full-payload signature does not cover", () =>
+      Effect.gen(function* () {
+        const signed = yield* signApnsDeliveryJob({ secret, payload: choicePayload });
+        const { choiceSignature: _choiceSignature, ...withoutChoiceSignature } = signed;
+        const retargeted = {
+          ...signed,
+          payload: {
+            ...signed.payload,
+            notification: {
+              ...signed.payload.notification!,
+              actionTarget: {
+                ...signed.payload.notification!.actionTarget!,
+                environmentId: "env-2",
+              },
+            },
+          },
+        };
+        const {
+          actionIds: _ids,
+          actionTarget: _target,
+          ...plainNotification
+        } = choicePayload.notification!;
+        const plainSigned = yield* signApnsDeliveryJob({
+          secret,
+          payload: { ...choicePayload, notification: plainNotification },
+        });
+        const injected = { ...plainSigned, payload: choicePayload };
+
+        expect(signed.choiceSignature).toBeDefined();
+        expect(plainSigned).not.toHaveProperty("choiceSignature");
+        for (const job of [withoutChoiceSignature, retargeted, injected]) {
+          const error = yield* Effect.flip(verifySignedApnsDeliveryJob({ secret, job, nowMs: 0 }));
+          expect(error._tag).toBe("ApnsDeliveryJobSignatureInvalid");
+        }
+      }).pipe(Effect.provide(NodeCryptoLayer.layerMac)),
+    );
+  });
 });

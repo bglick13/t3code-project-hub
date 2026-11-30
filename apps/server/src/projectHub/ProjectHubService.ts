@@ -2479,6 +2479,7 @@ const make = Effect.gen(function* () {
         recentDreamRuns: [],
         circuitBreaker,
         ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
+        guardsOutboxAnswerRevision: true,
         revision,
       };
     }
@@ -2522,6 +2523,7 @@ const make = Effect.gen(function* () {
       recentDreamRuns,
       circuitBreaker,
       ...(serverTimeZone === undefined ? {} : { serverTimeZone }),
+      guardsOutboxAnswerRevision: true,
       revision,
     };
   });
