@@ -358,6 +358,7 @@ it("manages circuit breaker reset, attention policy, dreaming config/trigger/dif
         minEvents: 5,
         lastDreamAt: "2026-11-28T14:00:00.000Z",
       },
+      nightlyDream: { enabled: true },
     },
   });
 

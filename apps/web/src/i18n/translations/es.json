@@ -6949,6 +6949,9 @@
   "348972709994bfe2": "Zona horaria de horas silenciosas",
   "2e2252396e5abd95": "Consolidación Dreaming",
   "8b2b14805ed0136a": "Activar Dreaming automático",
+  "5611df2dd156cfd2": "HH:MM",
+  "a29a0993dc2ac6be": "Hora del Dreaming nocturno",
+  "c93bcb2f06f304f9": "Activar Dreaming nocturno",
   "5dfcd18a3481ec0f": "Modelo de consolidación Dream",
   "985dce6dfab1f7a9": "Heredar modelo del Coordinator ({model})",
   "fd2b696701192287": "Determinista (sin LLM)",
@@ -7127,6 +7130,17 @@
   "13341d6210633dfb": "Consolidar ahora",
   "d129ac83b0e181d0": "Dreaming automático en inactividad",
   "34836f70bd614ef7": "Ejecutar la consolidación automáticamente cuando el proyecto esté inactivo y se acumulen suficientes eventos.",
+  "06bcb54b3e79a75a": "Dreaming nocturno",
+  "7c79866002ece156": [
+    "Consolida una vez al día. Próximo:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "7c9f4adb8f9ed6d3": "Consolida una vez al día a esta hora.",
   "e421fe0785bfcdfc": "Modelo de consolidación (opcional)",
   "d647f7590225354a": "Limpiar",
   "054ea2d45637a5bf": [

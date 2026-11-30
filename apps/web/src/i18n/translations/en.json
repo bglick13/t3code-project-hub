@@ -6952,6 +6952,9 @@
   "348972709994bfe2": "Quiet hours timezone",
   "2e2252396e5abd95": "Dreaming Consolidation",
   "8b2b14805ed0136a": "Enable automatic dreaming",
+  "5611df2dd156cfd2": "HH:MM",
+  "a29a0993dc2ac6be": "Nightly dream time of day",
+  "c93bcb2f06f304f9": "Enable nightly dream",
   "5dfcd18a3481ec0f": "Dream consolidation model",
   "985dce6dfab1f7a9": "Inherit Coordinator model ({model})",
   "fd2b696701192287": "Deterministic (no LLM)",
@@ -7135,6 +7138,17 @@
   "13341d6210633dfb": "Dream Now",
   "d129ac83b0e181d0": "Automatic idle dreaming",
   "34836f70bd614ef7": "Run consolidation automatically when the project is idle and enough events have accumulated.",
+  "06bcb54b3e79a75a": "Nightly dream",
+  "7c79866002ece156": [
+    "Consolidates once a day. Next:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "7c9f4adb8f9ed6d3": "Consolidates once a day at this time.",
   "e421fe0785bfcdfc": "Consolidation model (optional)",
   "d647f7590225354a": "Clear",
   "054ea2d45637a5bf": [

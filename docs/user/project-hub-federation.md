@@ -24,6 +24,7 @@ When you have an existing Claude Project (custom instructions, project knowledge
    - `channels`: optional extra channels (for example `["friction"]`).
    - `artifacts`: optional initial pinned Artifacts (architecture notes, handoff docs, specs).
    - `tasks`: optional initial Board tasks to seed the work queue.
+   - `coordinatorModelSelection`, `workerModelPreferences`, `dreamConfig`: optional overrides. Without them, a new Hub uses Claude Opus for the Coordinator and implementation workers and GPT Sol for code review when those providers are ready, and turns Dreaming on with a nightly dream at 03:00.
    - `createCoordinatorThread`: defaults to `true`, launching the target project's Coordinator thread once all seeds commit.
    - `handoffPrompt`: initial bootstrap prompt enqueued to wake the target Coordinator with context immediately (refused if `allowCrossProjectMessages` is `false` on a cross-project bootstrap).
    - `dedupeKey`: optional idempotency key so retrying the same bootstrap call returns the committed result without duplicating artifacts, tasks, or handoffs.

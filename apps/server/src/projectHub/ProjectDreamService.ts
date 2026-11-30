@@ -76,6 +76,9 @@ const MAX_PROPOSED_TASK_DESCRIPTION_CHARS = 1_200;
 const MAX_EPISODIC_FILES = 20;
 const MAX_RECENT_ARTIFACTS = 15;
 const MAX_ARTIFACT_PREVIEW_CHARS = 1_000;
+// MEMORY.md and pinned files always go in whole; other memory files share what this leaves.
+const DREAM_PROMPT_MEMORY_BUDGET_CHARS = 120_000;
+const MAX_EPISODIC_PROMPT_CHARS = 4_000;
 const DEFAULT_LIST_LIMIT = 30;
 const MAX_LIST_LIMIT = 100;
 const INDEX_BUDGET_SUFFIX = "\n...[capped to index budget]\n";
@@ -913,6 +916,28 @@ const isProviderUnavailableError = (error: TextGenerationError): boolean => {
   );
 };
 
+const clipForDreamPrompt = (content: string, maxChars: number): string =>
+  content.length <= maxChars
+    ? content
+    : `${content.slice(0, maxChars)}\n...[truncated for the dream prompt: showing ${maxChars} of ${content.length} characters]`;
+
+/** MEMORY.md, then pinned files, in full; other files fill the remaining budget, then clip. */
+export const renderDreamMemoryFiles = (
+  files: ReadonlyArray<ProjectMemoryFile>,
+  budgetChars: number = DREAM_PROMPT_MEMORY_BUDGET_CHARS,
+): ReadonlyArray<string> => {
+  const candidates = files.filter((f) => !f.relPath.startsWith("episodic/"));
+  const rank = (f: ProjectMemoryFile) => (f.relPath === "MEMORY.md" ? 0 : f.pinned ? 1 : 2);
+  const ordered = candidates.toSorted((a, b) => rank(a) - rank(b));
+  let remaining = budgetChars;
+  return ordered.map((f) => {
+    const header = `### ${f.relPath} (rev ${f.revision}${f.pinned ? ", pinned" : ""})`;
+    const body = rank(f) < 2 ? f.content : clipForDreamPrompt(f.content, remaining);
+    remaining = Math.max(0, remaining - f.content.length);
+    return `${header}\n${body}`;
+  });
+};
+
 const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
   const sections: string[] = [
     "You are the Project Hub Sleep-Time Memory Consolidator ('Dreaming').",
@@ -947,20 +972,24 @@ const buildDreamConsolidationPrompt = (input: ProjectDreamInput): string => {
     );
   }
 
-  sections.push(
-    "",
-    "## Current Memory Files",
-    ...input.currentMemoryFiles
-      .filter((f) => !f.relPath.startsWith("episodic/"))
-      .map((f) => `### ${f.relPath} (rev ${f.revision})\n${f.content.slice(0, 2_000)}`),
-  );
+  const memoryIndex = input.currentMemoryFiles.find((f) => f.relPath === "MEMORY.md");
+  if (memoryIndex !== undefined && memoryIndex.content.length > input.memoryIndexBudgetChars) {
+    sections.push(
+      "",
+      `## Priority: \`MEMORY.md\` is ${memoryIndex.content.length} characters, over its ${input.memoryIndexBudgetChars}-character budget`,
+      "Your main job this run is to split it. You have its full text below. Move its detail into `topics/*.md` (and decisions into `decisions.md`), then rewrite `MEMORY.md` as a lean index that links to them. Copy the `## Open User Requests` section verbatim. Do not skip this because the file is long.",
+    );
+  }
+
+  sections.push("", "## Current Memory Files", ...renderDreamMemoryFiles(input.currentMemoryFiles));
 
   if (input.episodicMemoryFiles.length > 0) {
     sections.push(
       "",
       "## Recent Episodic Memory (`episodic/*.md`)",
       ...input.episodicMemoryFiles.map(
-        (f) => `### ${f.relPath} (updated ${f.updatedAt})\n${f.content.slice(0, 2_000)}`,
+        (f) =>
+          `### ${f.relPath} (updated ${f.updatedAt})\n${clipForDreamPrompt(f.content, MAX_EPISODIC_PROMPT_CHARS)}`,
       ),
     );
   }

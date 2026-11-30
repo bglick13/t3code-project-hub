@@ -39,10 +39,12 @@ export const defaultInstructionsContent = (goal?: string): string =>
       : "## Goal\nDescribe the overarching project mission, invariants, and conventions here.",
     "",
     "## Operating Rules",
-    "- Keep `MEMORY.md` concise (pointer index to topic files and decisions).",
-    "- Record architectural decisions in `decisions.md` with rationale.",
-    "- Publish reusable specs, plans, and dashboards to the Project Artifacts library.",
+    "- Keep `MEMORY.md` a lean index. Put detail in `topics/*.md` and link to it.",
+    "- Record decisions in `decisions.md` with the date and the reason.",
+    "- Publish reusable specs, plans, and dashboards as Project Artifacts, not chat text.",
     "- Coordinate parallel work through Project Board tasks and claims.",
+    '- Name Board tasks as "#N (name)". When asking for a decision, restate each option inline.',
+    "- Ask the user before destructive or costly actions.",
     "",
   ].join("\n");
 

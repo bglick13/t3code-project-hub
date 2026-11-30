@@ -31,6 +31,9 @@ export const MAX_TIMER_MINUTES = 525_600;
 const STRICT_POSITIVE_INT_PATTERN = /^\d+$/;
 const FIXED_TIME_OF_DAY_PATTERN = /^([01]\d|2[0-3]):([0-5]\d)$/;
 
+export const isValidTimeOfDay = (raw: string): boolean =>
+  FIXED_TIME_OF_DAY_PATTERN.test(raw.trim());
+
 export type TimerScheduleValidationError =
   | "invalid_minutes"
   | "minutes_out_of_range"

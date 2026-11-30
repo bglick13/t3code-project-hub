@@ -22,6 +22,7 @@ import {
   type ProjectHubCatchUpBrief,
   type ProjectHubConfig,
   type ProjectHubDreamConfig,
+  type ProjectHubDreamConfigPatch,
   type ProjectHubQuietHours,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotationConfig,
@@ -314,6 +315,7 @@ const decodeAttentionPolicy = (raw: string | null | undefined): ProjectHubAttent
   }
 };
 
+// Fallback for rows stored without a dream config; Hubs created from now on get NEW_HUB_DREAM_CONFIG.
 export const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
   enabled: false,
   modelSelection: null,
@@ -322,14 +324,27 @@ export const DEFAULT_DREAM_CONFIG: ProjectHubDreamConfig = {
   lastDreamAt: null,
 };
 
+export const NEW_HUB_DREAM_CONFIG: ProjectHubDreamConfig = {
+  ...DEFAULT_DREAM_CONFIG,
+  enabled: true,
+};
+
 // Preserve the server-owned monotonic lastDreamAt watermark across concurrent config saves.
-const mergeDreamConfig = (
+export const mergeDreamConfig = (
   existing: ProjectHubDreamConfig | undefined,
-  incoming: ProjectHubDreamConfig | undefined,
+  patch: ProjectHubDreamConfigPatch | undefined,
 ): ProjectHubDreamConfig => {
-  if (incoming === undefined) {
-    return existing ?? DEFAULT_DREAM_CONFIG;
+  const base = existing ?? DEFAULT_DREAM_CONFIG;
+  if (patch === undefined) {
+    return base;
   }
+  const incoming: ProjectHubDreamConfig = {
+    enabled: patch.enabled ?? base.enabled,
+    modelSelection: patch.modelSelection !== undefined ? patch.modelSelection : base.modelSelection,
+    idleMinutes: patch.idleMinutes ?? base.idleMinutes,
+    minEvents: patch.minEvents ?? base.minEvents,
+    lastDreamAt: patch.lastDreamAt ?? null,
+  };
   const existingLast = normalizeIsoTimestamp(existing?.lastDreamAt ?? null);
   const incomingLast = normalizeIsoTimestamp(incoming.lastDreamAt);
   let lastDreamAt: string | null;
@@ -770,7 +785,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
-      readonly dreamConfig?: ProjectHubDreamConfig | undefined;
+      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;
@@ -786,7 +801,7 @@ export class ProjectHubConfigService extends Context.Service<
       readonly coordinatorModelSelection?: ModelSelection | null | undefined;
       readonly workerModelPreferences?: ProjectHubWorkerModelPreferencesPatch | undefined;
       readonly attentionPolicy?: ProjectHubAttentionPolicyPatch | undefined;
-      readonly dreamConfig?: ProjectHubDreamConfig | undefined;
+      readonly dreamConfig?: ProjectHubDreamConfigPatch | undefined;
       readonly rotationConfig?: ProjectHubRotationConfig | undefined;
       readonly reviewPolicy?: ProjectHubReviewPolicyPatch | undefined;
       readonly allowCrossProjectMessages?: boolean | undefined;

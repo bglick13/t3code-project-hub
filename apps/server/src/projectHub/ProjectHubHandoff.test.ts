@@ -84,7 +84,11 @@ it.effect("timers on a disabled Hub do not fire until it is re-enabled", () =>
     const timers = yield* ProjectTimerService.ProjectTimerService;
     const projectId = ProjectId.make("proj-handoff-timers");
 
-    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    yield* hub.enable({
+      projectId,
+      createCoordinatorThread: false,
+      dreamConfig: { enabled: false },
+    });
     yield* timers.create({
       projectId,
       kind: "followup",

@@ -6949,6 +6949,9 @@
   "348972709994bfe2": "Zeitzone der Ruhezeiten",
   "2e2252396e5abd95": "Dreaming-Konsolidierung",
   "8b2b14805ed0136a": "Automatisches Dreaming aktivieren",
+  "5611df2dd156cfd2": "HH:MM",
+  "a29a0993dc2ac6be": "Uhrzeit des nächtlichen Dreamings",
+  "c93bcb2f06f304f9": "Nächtliches Dreaming aktivieren",
   "5dfcd18a3481ec0f": "Dream-Konsolidierungsmodell",
   "985dce6dfab1f7a9": "Coordinator-Modell übernehmen ({model})",
   "fd2b696701192287": "Deterministisch (ohne LLM)",
@@ -7127,6 +7130,17 @@
   "13341d6210633dfb": "Jetzt konsolidieren",
   "d129ac83b0e181d0": "Automatisches Leerlauf-Dreaming",
   "34836f70bd614ef7": "Konsolidierung automatisch starten, wenn das Projekt im Leerlauf ist und genügend Ereignisse vorliegen.",
+  "06bcb54b3e79a75a": "Nächtliches Dreaming",
+  "7c79866002ece156": [
+    "Konsolidiert einmal täglich. Nächste:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "7c9f4adb8f9ed6d3": "Konsolidiert einmal täglich zu dieser Uhrzeit.",
   "e421fe0785bfcdfc": "Konsolidierungsmodell (optional)",
   "d647f7590225354a": "Zurücksetzen",
   "054ea2d45637a5bf": [

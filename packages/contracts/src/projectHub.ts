@@ -29,6 +29,23 @@ export const DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL: ModelSelection = {
   model: "claude-opus-5-5",
   options: [{ id: "effort", value: "medium" }],
 };
+/**
+ * Models a new Hub starts with, each applied only when its provider instance and model are ready.
+ * The Dream model stays null so it follows the Coordinator.
+ */
+export const DEFAULT_PROJECT_HUB_MODEL_DEFAULTS = {
+  coordinator: DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+  implementation: {
+    instanceId: ProviderInstanceId.make("claudeAgent"),
+    model: "claude-opus-5-5",
+    options: [{ id: "effort", value: "high" }],
+  },
+  review: {
+    instanceId: ProviderInstanceId.make("codex"),
+    model: "gpt-6.2-sol",
+    options: [{ id: "reasoningEffort", value: "high" }],
+  },
+} as const satisfies Record<"coordinator" | "implementation" | "review", ModelSelection>;
 export const DEFAULT_CATCHUP_WINDOW_MS = 12 * 60 * 60 * 1000;
 
 const DEFAULT_DND_PAUSE_MS = 4 * 60 * 60 * 1000;
@@ -367,6 +384,15 @@ export const ProjectHubDreamConfig = Schema.Struct({
   lastDreamAt: Schema.NullOr(IsoDateTime),
 });
 export type ProjectHubDreamConfig = typeof ProjectHubDreamConfig.Type;
+
+export const ProjectHubDreamConfigPatch = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  modelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
+  idleMinutes: Schema.optional(PositiveInt),
+  minEvents: Schema.optional(PositiveInt),
+  lastDreamAt: Schema.optional(Schema.NullOr(IsoDateTime)),
+});
+export type ProjectHubDreamConfigPatch = typeof ProjectHubDreamConfigPatch.Type;
 
 export const ProjectHubWorkerModelPreferences = Schema.Struct({
   implementation: Schema.NullOr(ModelSelection),
@@ -951,6 +977,51 @@ export const ProjectHubTimer = Schema.Struct({
 });
 export type ProjectHubTimer = typeof ProjectHubTimer.Type;
 
+export const PROJECT_HUB_NIGHTLY_DREAM_TIME = "03:00";
+
+export const projectHubNightlyDreamTimerId = (projectId: ProjectId): string =>
+  `system:nightly-dream:${projectId}`;
+
+/** A dream timer that runs once every day, which the nightly dream setting can own. */
+export const isProjectHubDailyDreamTimer = (timer: ProjectHubTimer): boolean =>
+  timer.kind === "dream" &&
+  timer.schedule.type === "fixed_time" &&
+  (timer.schedule.weekdays === undefined ||
+    timer.schedule.weekdays.length === 0 ||
+    new Set(timer.schedule.weekdays).size === 7);
+
+/**
+ * The timer behind a Hub's nightly dream setting: the oldest enabled daily dream timer (so a
+ * hand-made one is adopted), else the system row, else the most recently disabled daily one.
+ */
+export const pickProjectHubNightlyDreamTimer = (
+  timers: ReadonlyArray<ProjectHubTimer>,
+  projectId: ProjectId,
+): ProjectHubTimer | null => {
+  const recurring = timers.filter(
+    (timer) => timer.projectId === projectId && isProjectHubDailyDreamTimer(timer),
+  );
+  const enabled = recurring
+    .filter((timer) => timer.enabled)
+    .sort((a, b) => a.createdAt.localeCompare(b.createdAt));
+  if (enabled[0] !== undefined) return enabled[0];
+  const systemId = projectHubNightlyDreamTimerId(projectId);
+  const system = recurring.find((timer) => timer.id === systemId);
+  if (system !== undefined) return system;
+  return (
+    [...recurring].sort(
+      (a, b) => b.updatedAt.localeCompare(a.updatedAt) || b.createdAt.localeCompare(a.createdAt),
+    )[0] ?? null
+  );
+};
+
+export const ProjectHubNightlyDreamPatch = Schema.Struct({
+  enabled: Schema.optional(Schema.Boolean),
+  /** HH:MM, 24-hour, in the timer's own timezone or the Hub's Quiet Hours / host timezone. */
+  timeOfDay: Schema.optional(TrimmedNonEmptyString),
+});
+export type ProjectHubNightlyDreamPatch = typeof ProjectHubNightlyDreamPatch.Type;
+
 export const ProjectOutboxLevel = Schema.Literals(["silent", "digest", "attention", "urgent"]);
 export type ProjectOutboxLevel = typeof ProjectOutboxLevel.Type;
 
@@ -1180,6 +1251,7 @@ export const ProjectHubEnableInput = Schema.Struct({
   goal: Schema.optional(Schema.String),
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
+  dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),
   maxWakesPerHour: Schema.optional(ProjectHubMaxWakesPerHour),
   createCoordinatorThread: Schema.optional(Schema.Boolean),
@@ -1196,7 +1268,8 @@ export const ProjectHubUpdateConfigInput = Schema.Struct({
   coordinatorModelSelection: Schema.optional(Schema.NullOr(ModelSelection)),
   workerModelPreferences: Schema.optional(ProjectHubWorkerModelPreferencesPatch),
   attentionPolicy: Schema.optional(ProjectHubAttentionPolicyPatch),
-  dreamConfig: Schema.optional(ProjectHubDreamConfig),
+  dreamConfig: Schema.optional(ProjectHubDreamConfigPatch),
+  nightlyDream: Schema.optional(ProjectHubNightlyDreamPatch),
   rotationConfig: Schema.optional(ProjectHubRotationConfig),
   reviewPolicy: Schema.optional(ProjectHubReviewPolicyPatch),
   allowCrossProjectMessages: Schema.optional(Schema.Boolean),

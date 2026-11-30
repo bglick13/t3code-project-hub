@@ -8,6 +8,8 @@ import {
   MAX_ATTENTION_WINDOW_MINUTES,
   MAX_PROJECT_HUB_MAX_WAKES_PER_HOUR,
   MIN_PROJECT_HUB_MAX_WAKES_PER_HOUR,
+  PROJECT_HUB_NIGHTLY_DREAM_TIME,
+  pickProjectHubNightlyDreamTimer,
   type EnvironmentId,
   type ModelSelection,
   type ProjectDreamErrorCategory,
@@ -17,6 +19,7 @@ import {
   type ProjectHubAttentionPolicyPatch,
   type ProjectHubCircuitBreakerState,
   type ProjectHubDreamConfig,
+  type ProjectHubNightlyDreamPatch,
   type ProjectHubSnapshot,
   type ProjectHubTimer,
   type ProjectHubTimerKind,
@@ -86,6 +89,7 @@ import {
   formatInboxPayloadPreview,
   isCircuitBreakerActivelyTripped,
   isQuietHoursRangeValid,
+  isValidTimeOfDay,
   MAX_TIMER_MINUTES,
   parseMaxWakesPerHourDraft,
   resolveDreamRevisionDiff,
@@ -549,6 +553,27 @@ export function ProjectHubAutomationTab({
     setDreamMinEventsDraft(String(serverDream.minEvents));
   }
 
+  const nightlyDreamTimer = pickProjectHubNightlyDreamTimer(snapshot.timers, projectId);
+  const inheritedTimeZone = serverAttention.quietHours?.timezone ?? snapshot.serverTimeZone;
+  const serverNightlyEnabled = nightlyDreamTimer?.enabled ?? false;
+  const serverNightlyTime =
+    nightlyDreamTimer?.schedule.type === "fixed_time"
+      ? nightlyDreamTimer.schedule.timeOfDay
+      : PROJECT_HUB_NIGHTLY_DREAM_TIME;
+  const nightlyTimeZone =
+    nightlyDreamTimer?.schedule.type === "fixed_time"
+      ? (nightlyDreamTimer.schedule.timezone ?? inheritedTimeZone)
+      : inheritedTimeZone;
+  const serverNightlyKey = `${serverNightlyEnabled}|${serverNightlyTime}`;
+  const [syncedNightlyKey, setSyncedNightlyKey] = useState(serverNightlyKey);
+  const [nightlyEnabled, setNightlyEnabled] = useState(serverNightlyEnabled);
+  const [nightlyTimeDraft, setNightlyTimeDraft] = useState(serverNightlyTime);
+  if (syncedNightlyKey !== serverNightlyKey) {
+    setSyncedNightlyKey(serverNightlyKey);
+    setNightlyEnabled(serverNightlyEnabled);
+    setNightlyTimeDraft(serverNightlyTime);
+  }
+
   const [timerFilter, setTimerFilter] = useState<TimerStatusFilter>("all");
   const [showTimerForm, setShowTimerForm] = useState(false);
   const [timerKind, setTimerKind] = useState<ProjectHubTimerKind>("followup");
@@ -628,7 +653,8 @@ export function ProjectHubAutomationTab({
 
   const parsedDreamIdle = parseBoundedInt(dreamIdleDraft, 1, MAX_ATTENTION_WINDOW_MINUTES);
   const parsedDreamMinEvents = parseBoundedInt(dreamMinEventsDraft, 1, 10_000);
-  const dreamValid = parsedDreamIdle !== null && parsedDreamMinEvents !== null;
+  const dreamValid =
+    parsedDreamIdle !== null && parsedDreamMinEvents !== null && isValidTimeOfDay(nightlyTimeDraft);
 
   const dreamDraftConfig: ProjectHubDreamConfig | null =
     parsedDreamIdle !== null && parsedDreamMinEvents !== null
@@ -641,8 +667,17 @@ export function ProjectHubAutomationTab({
         }
       : null;
 
-  const dreamDirty =
+  const nightlyTimeValid = isValidTimeOfDay(nightlyTimeDraft);
+  const nightlyPatch: ProjectHubNightlyDreamPatch = {
+    ...(nightlyEnabled !== serverNightlyEnabled ? { enabled: nightlyEnabled } : {}),
+    ...(nightlyTimeValid && nightlyTimeDraft.trim() !== serverNightlyTime
+      ? { timeOfDay: nightlyTimeDraft.trim() }
+      : {}),
+  };
+  const nightlyDirty = Object.keys(nightlyPatch).length > 0;
+  const dreamConfigDirty =
     dreamDraftConfig !== null ? serializeDreamConfig(dreamDraftConfig) !== serverDreamKey : true;
+  const dreamDirty = dreamConfigDirty || nightlyDirty;
 
   const coordinatorModelSelection = config?.coordinatorModelSelection ?? null;
   const inheritedCoordinatorModelLabel = coordinatorModelSelection
@@ -663,14 +698,16 @@ export function ProjectHubAutomationTab({
       )
     : null;
 
-  const activeTimersCount = snapshot.timers.filter((t) => t.enabled).length;
-  const pausedTimersCount = snapshot.timers.length - activeTimersCount;
+  // The nightly dream's timer is edited in the Dreaming section, not listed with the others.
+  const listedTimers = snapshot.timers.filter((t) => t.id !== nightlyDreamTimer?.id);
+  const activeTimersCount = listedTimers.filter((t) => t.enabled).length;
+  const pausedTimersCount = listedTimers.length - activeTimersCount;
   const visibleTimers =
     timerFilter === "all"
-      ? snapshot.timers
+      ? listedTimers
       : timerFilter === "active"
-        ? snapshot.timers.filter((t) => t.enabled)
-        : snapshot.timers.filter((t) => !t.enabled);
+        ? listedTimers.filter((t) => t.enabled)
+        : listedTimers.filter((t) => !t.enabled);
 
   const inboxCounts = resolveInboxStatusCounts(snapshot);
   const totalInboxEvents = totalInboxCount(inboxCounts);
@@ -822,7 +859,8 @@ export function ProjectHubAutomationTab({
       environmentId,
       input: {
         projectId,
-        dreamConfig: dreamDraftConfig,
+        ...(dreamConfigDirty ? { dreamConfig: dreamDraftConfig } : {}),
+        ...(nightlyDirty ? { nightlyDream: nightlyPatch } : {}),
       },
     });
     setSavingDreamConfig(false);
@@ -1580,9 +1618,51 @@ export function ProjectHubAutomationTab({
               <Switch
                 checked={dreamEnabled}
                 disabled={!canUpdateConfig || config === null}
-                onCheckedChange={(checked) => setDreamEnabled(Boolean(checked))}
+                onCheckedChange={(checked) => {
+                  setDreamEnabled(Boolean(checked));
+                  setNightlyEnabled(Boolean(checked));
+                }}
                 aria-label={gt("Enable automatic dreaming")}
               />
+            </div>
+
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <div className="flex flex-col gap-0.5">
+                <span className="text-xs font-medium text-foreground">
+                  <T>Nightly dream</T>
+                </span>
+                <span className="text-xs text-muted-foreground">
+                  {nightlyDreamTimer?.enabled && nightlyDreamTimer.nextFireAt ? (
+                    <T>
+                      Consolidates once a day. Next:{" "}
+                      <Var>{formatHubTimestamp(nightlyDreamTimer.nextFireAt, resolveMessage)}</Var>
+                    </T>
+                  ) : (
+                    <T>Consolidates once a day at this time.</T>
+                  )}
+                </span>
+              </div>
+              <div className="flex items-center gap-2">
+                <Input
+                  size="sm"
+                  className="w-20"
+                  value={nightlyTimeDraft}
+                  disabled={!canUpdateConfig || config === null}
+                  onChange={(event) => setNightlyTimeDraft(event.target.value)}
+                  placeholder={gt("HH:MM")}
+                  aria-label={gt("Nightly dream time of day")}
+                  aria-invalid={!nightlyTimeValid}
+                />
+                {nightlyTimeZone ? (
+                  <span className="text-xs text-muted-foreground">{nightlyTimeZone}</span>
+                ) : null}
+                <Switch
+                  checked={nightlyEnabled}
+                  disabled={!canUpdateConfig || config === null}
+                  onCheckedChange={(checked) => setNightlyEnabled(Boolean(checked))}
+                  aria-label={gt("Enable nightly dream")}
+                />
+              </div>
             </div>
 
             <div className="grid grid-cols-1 gap-3 md:grid-cols-3">
@@ -2212,7 +2292,7 @@ export function ProjectHubAutomationTab({
 
           {visibleTimers.length === 0 ? (
             <p className="py-4 text-center text-xs text-muted-foreground">
-              {snapshot.timers.length === 0 ? (
+              {listedTimers.length === 0 ? (
                 <T>No timers configured. Schedule a follow-up, interval check, or dream run.</T>
               ) : (
                 <T>No timers match this filter.</T>

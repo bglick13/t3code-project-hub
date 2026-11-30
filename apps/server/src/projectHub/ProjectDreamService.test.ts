@@ -395,9 +395,10 @@ it.effect(
           projectId,
           goal: "Test idle & timer triggers",
           createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
         });
 
-        // Disabled by default.
+        // Disabled when the Hub opts out.
         const disabledCheck = yield* dreams.evaluateIdleEligibility(
           projectId,
           "2099-01-01T00:00:00.000Z",
@@ -918,6 +919,109 @@ it.effect(
     }),
 );
 
+it.effect("a MEMORY.md over 2,000 characters reaches the dream model whole and is split", () =>
+  Effect.gen(function* () {
+    const prompts: Array<string> = [];
+    const openRequests =
+      "## Open User Requests (Pinned Across Rotations)\n- Keep the relay on our own domain.\n";
+    const history = Array.from(
+      { length: 80 },
+      (_, i) =>
+        `- 2026-11-${String((i % 28) + 1).padStart(2, "0")}: shipped change ${i} and noted why.`,
+    ).join("\n");
+    const bigMemory = `# Project Memory Index\n\n${openRequests}\n## History\n${history}\n- LAST LINE SENTINEL\n`;
+    expect(bigMemory.length).toBeGreaterThan(2_000);
+    const leanMemory = `# Project Memory Index\n\n- History: topics/history.md\n\n${openRequests}`;
+
+    const mockTextGeneration = Layer.mock(TextGeneration.TextGeneration)({
+      runStructured: ((request) =>
+        Effect.sync(() => {
+          prompts.push(request.prompt);
+          return {
+            summary: "Split MEMORY.md into topics/history.md",
+            updates: [
+              { relPath: "topics/history.md", content: `# History\n${history}\n` },
+              { relPath: "MEMORY.md", content: leanMemory },
+            ],
+          };
+        })) as NonNullable<TextGeneration.TextGeneration["Service"]["runStructured"]>,
+    });
+    const env = Layer.unwrap(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-dream-big-memory-" });
+        return ProjectHubLayer.layerTest(rootDir).pipe(Layer.provide(mockTextGeneration));
+      }),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+
+    yield* Effect.gen(function* () {
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-big-memory");
+      yield* hub.enable({
+        projectId,
+        createCoordinatorThread: false,
+        coordinatorModelSelection: {
+          instanceId: ProviderInstanceId.make("codex"),
+          model: "gpt-6.2-sol",
+        },
+        dreamConfig: { enabled: false },
+      });
+      yield* memory.write({
+        projectId,
+        relPath: "MEMORY.md",
+        content: bigMemory,
+        actorKind: "coordinator",
+      });
+
+      const run = yield* hub.triggerDream({ projectId });
+      expect(run.status).toBe("completed");
+      expect(prompts).toHaveLength(1);
+      expect(prompts[0]).toContain(bigMemory.trimEnd());
+      expect(prompts[0]).toContain("Your main job this run is to split it");
+      expect(prompts[0]).not.toContain("[truncated for the dream prompt");
+
+      const after = (yield* memory.read(projectId, "MEMORY.md")).content;
+      expect(after.length).toBeLessThan(bigMemory.length);
+      expect(after).toContain("topics/history.md");
+      expect(after).toContain("- Keep the relay on our own domain.");
+      expect((yield* memory.read(projectId, "topics/history.md")).content).toContain(
+        "shipped change 79",
+      );
+    }).pipe(Effect.provide(env));
+  }),
+);
+
+it("dream prompt keeps MEMORY.md and pinned files whole and clips other files to the budget", () => {
+  const file = (relPath: string, content: string, pinned = false) => ({
+    projectId: ProjectId.make("proj-render"),
+    relPath,
+    revision: 1,
+    sha256: "",
+    byteSize: content.length,
+    summary: "",
+    pinned,
+    updatedByThreadId: null,
+    updatedByActor: "system" as const,
+    updatedAt: "2026-11-30T00:00:00.000Z",
+    content,
+  });
+  const rendered = ProjectDreamService.renderDreamMemoryFiles(
+    [
+      file("topics/a.md", "a".repeat(30)),
+      file("INSTRUCTIONS.md", "i".repeat(40), true),
+      file("MEMORY.md", "m".repeat(50), true),
+      file("episodic/2026-11-30.md", "skipped"),
+    ],
+    100,
+  );
+  expect(rendered).toEqual([
+    `### MEMORY.md (rev 1, pinned)\n${"m".repeat(50)}`,
+    `### INSTRUCTIONS.md (rev 1, pinned)\n${"i".repeat(40)}`,
+    `### topics/a.md (rev 1)\n${"a".repeat(10)}\n...[truncated for the dream prompt: showing 10 of 30 characters]`,
+  ]);
+});
+
 it.effect(
   "Blocker #4: live configured Dream model runs through ProjectHubLayer via TextGeneration and TextGenerators",
   () =>
@@ -1080,7 +1184,11 @@ it.effect(
         const dreams = yield* ProjectDreamService.ProjectDreamService;
 
         const projectId = ProjectId.make("proj-durable-timer");
-        yield* hub.enable({ projectId, createCoordinatorThread: false });
+        yield* hub.enable({
+          projectId,
+          createCoordinatorThread: false,
+          dreamConfig: { enabled: false },
+        });
 
         // Start a manual dream that holds the single-flight slot.
         const manualFiber = yield* Effect.forkChild(

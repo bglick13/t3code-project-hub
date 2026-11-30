@@ -532,6 +532,13 @@ const prepareRemoteFederationCall = Effect.fn("ProjectHubMcp.prepareRemoteFedera
           ...(input.channels === undefined ? {} : { channels: input.channels }),
           ...(input.artifacts === undefined ? {} : { artifacts: input.artifacts }),
           ...(input.tasks === undefined ? {} : { tasks: input.tasks }),
+          ...(input.coordinatorModelSelection === undefined
+            ? {}
+            : { coordinatorModelSelection: input.coordinatorModelSelection }),
+          ...(input.workerModelPreferences === undefined
+            ? {}
+            : { workerModelPreferences: input.workerModelPreferences }),
+          ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
           ...(input.createCoordinatorThread === undefined
             ? {}
             : { createCoordinatorThread: input.createCoordinatorThread }),
@@ -1418,6 +1425,13 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
                   ...(input.channels === undefined ? {} : { channels: input.channels }),
                   ...(input.artifacts === undefined ? {} : { artifacts: input.artifacts }),
                   ...(input.tasks === undefined ? {} : { tasks: input.tasks }),
+                  ...(input.coordinatorModelSelection === undefined
+                    ? {}
+                    : { coordinatorModelSelection: input.coordinatorModelSelection }),
+                  ...(input.workerModelPreferences === undefined
+                    ? {}
+                    : { workerModelPreferences: input.workerModelPreferences }),
+                  ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
                   ...(input.createCoordinatorThread === undefined
                     ? {}
                     : { createCoordinatorThread: input.createCoordinatorThread }),
@@ -1553,7 +1567,7 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               return yield* new OrchestratorMcpFailure({
                 code: "capability_denied",
                 message:
-                  "Only this project's local Project Hub Coordinator thread may invoke `project_hub` control mutations (`schedule_timer`, `update_timer`, `cancel_timer`, `notify_user`).",
+                  "Only this project's local Project Hub Coordinator thread may invoke `project_hub` control mutations (`schedule_timer`, `update_timer`, `cancel_timer`, `notify_user`, `trigger_dream`, `update_config`).",
               });
             }
             if (input.action === "schedule_timer") {
@@ -1597,6 +1611,31 @@ export const layer = McpToolAccess.toLayer(ProjectHubToolkit, {
               yield* hub.timers.cancel(projectId, timerId).pipe(Effect.mapError(mapDomainError));
               return {
                 timers: yield* hub.timers.list(projectId).pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            if (input.action === "update_config") {
+              const patch = {
+                ...(input.coordinatorModelSelection === undefined
+                  ? {}
+                  : { coordinatorModelSelection: input.coordinatorModelSelection }),
+                ...(input.workerModelPreferences === undefined
+                  ? {}
+                  : { workerModelPreferences: input.workerModelPreferences }),
+                ...(input.dreamConfig === undefined ? {} : { dreamConfig: input.dreamConfig }),
+                ...(input.nightlyDream === undefined ? {} : { nightlyDream: input.nightlyDream }),
+                ...(input.attentionPolicy === undefined
+                  ? {}
+                  : { attentionPolicy: input.attentionPolicy }),
+              };
+              if (Object.keys(patch).length === 0) {
+                return yield* invalid(
+                  "`update_config` needs at least one of coordinatorModelSelection, workerModelPreferences, dreamConfig, nightlyDream, attentionPolicy.",
+                );
+              }
+              return {
+                config: yield* hub
+                  .updateConfig({ projectId, ...patch })
+                  .pipe(Effect.mapError(mapDomainError)),
               };
             }
             if (input.action === "trigger_dream") {

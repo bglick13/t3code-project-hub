@@ -6952,6 +6952,9 @@
   "348972709994bfe2": "Strefa czasowa godzin ciszy",
   "2e2252396e5abd95": "Konsolidacja dreaming",
   "8b2b14805ed0136a": "Włącz automatyczne dreaming",
+  "5611df2dd156cfd2": "HH:MM",
+  "a29a0993dc2ac6be": "Godzina nocnego dreamingu",
+  "c93bcb2f06f304f9": "Włącz nocne dreaming",
   "5dfcd18a3481ec0f": "Model konsolidacji dreaming",
   "985dce6dfab1f7a9": "Odziedzicz model Koordynatora ({model})",
   "fd2b696701192287": "Deterministyczna (bez LLM)",
@@ -7135,6 +7138,17 @@
   "13341d6210633dfb": "Dream teraz",
   "d129ac83b0e181d0": "Automatyczne dreaming w bezczynności",
   "34836f70bd614ef7": "Uruchamiaj konsolidację automatycznie, gdy projekt jest bezczynny i zgromadzono wystarczająco dużo zdarzeń.",
+  "06bcb54b3e79a75a": "Nocne dreaming",
+  "7c79866002ece156": [
+    "Konsoliduje raz dziennie. Następne:",
+    " ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    }
+  ],
+  "7c9f4adb8f9ed6d3": "Konsoliduje raz dziennie o tej godzinie.",
   "e421fe0785bfcdfc": "Model konsolidacji (opcjonalnie)",
   "d647f7590225354a": "Wyczyść",
   "054ea2d45637a5bf": [
