@@ -14,7 +14,7 @@ It is not an official T3 Code build. T3 Tools, Inc. does not make, endorse, or s
 
 macOS is the only supported platform for now.
 
-1. Download the latest `.dmg` from [Releases](https://github.com/bglick13/project-hub/releases).
+1. Download the latest `.dmg` from [Releases](https://github.com/bglick13/t3code-project-hub/releases).
 2. Drag B3 Project Hub into Applications and open it.
 
 The app installs beside official T3 Code and keeps its own data in `~/.projecthub`.

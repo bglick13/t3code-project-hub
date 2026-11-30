@@ -1,8 +1,8 @@
 {
   "shortName": "Project Hub",
   "urls": {
-    "repository": "https://github.com/bglick13/project-hub",
-    "releases": "https://github.com/bglick13/project-hub/releases"
+    "repository": "https://github.com/bglick13/t3code-project-hub",
+    "releases": "https://github.com/bglick13/t3code-project-hub/releases"
   },
   "localeVariants": {
     "de": [["T3-Code", "{{displayNameHyphenated}}"]]
