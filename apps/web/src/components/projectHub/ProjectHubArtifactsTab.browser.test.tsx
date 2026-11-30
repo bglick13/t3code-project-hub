@@ -599,6 +599,13 @@ it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen,
     body: "Confirmed, thanks @coordinator!",
   });
 
+  // Clicking Reply on another thread focuses its new reply composer.
+  const detachedCard = page.elementLocator(
+    document.querySelector('[data-artifact-comment-card="anchor-detached-2"]')!,
+  );
+  await userEvent.click(detachedCard.getByRole("button", { name: /^Reply$/i }));
+  await expect.element(detachedCard.getByLabelText("Reply to comment thread")).toHaveFocus();
+
   // 5. Selecting a passage in the rendered Markdown opens the floating Comment trigger and submits a new inline comment.
   const targetParagraph = Array.from(document.querySelectorAll("p")).find((el) =>
     el.textContent?.includes("Event-driven push notifications replace polling."),
@@ -625,6 +632,7 @@ it("renders re-anchored highlights, detached v2 indicator, reply/resolve/reopen,
 
   const draftTextarea = screen.getByLabelText("Inline comment text");
   await expect.element(draftTextarea).toBeVisible();
+  await expect.element(draftTextarea).toHaveFocus();
   await userEvent.click(screen.getByRole("button", { name: /@coordinator/i }).first());
   await userEvent.type(draftTextarea, "Please add retry backoff notes here.");
   await userEvent.click(screen.getByRole("button", { name: /^Comment$/i }));

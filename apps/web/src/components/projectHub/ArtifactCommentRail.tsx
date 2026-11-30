@@ -80,6 +80,7 @@ function DraftCommentComposer({
         {pendingDraftAnchor.quote}
       </blockquote>
       <Textarea
+        autoFocus
         rows={3}
         size="sm"
         value={draftBody}
@@ -359,6 +360,7 @@ export function ArtifactCommentRail({
                       {canReplyComment && isReplying ? (
                         <div className="flex flex-col gap-1.5">
                           <Textarea
+                            autoFocus={openReplyAnchorId === anchorId}
                             rows={2}
                             size="sm"
                             value={replyValue}
