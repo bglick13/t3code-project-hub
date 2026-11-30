@@ -13668,6 +13668,7 @@
   "8eaead9c30a60bb4": "Este app não pode mudar: {version} é anterior às verificações de banco de dados; aguarde uma versão mais recente de {to}.",
   "326d8ad8e5609579": "Este app não pode mudar: o banco de dados dele tem alterações que {version} ainda não suporta; fique em {from} até que {to} as tenha.",
   "3ac986d604a2ad62": "Este app não pode mudar: o servidor dele não está conectado, então o banco de dados não pode ser verificado.",
+  "9ccc3953536aadf1": "instala versões de {repository}",
   "3bbb6e9ade0cf7e1": "execute `{command}` lá",
   "e7194946af611278": "roda uma build de pré-visualização",
   "3c3348c36a2695af": "mude o canal de atualização nessa máquina",

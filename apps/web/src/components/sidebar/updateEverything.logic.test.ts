@@ -256,6 +256,39 @@ describe("collectChannelSwitchTargets", () => {
     ]);
   });
 
+  it("sends a release only to servers that install from the repository that resolved it", () => {
+    const fork = "bglick13/t3code-project-hub";
+    const forkHost = (base: UpdateEverythingMachine): UpdateEverythingMachine => ({
+      ...base,
+      serverConfig: {
+        ...base.serverConfig!,
+        environment: { ...base.serverConfig!.environment, releaseRepository: fork },
+      },
+    });
+    const machines = [
+      forkHost(host(machine("hub-service", "0.1.2-hub.1", "boot-service"), 69)),
+      host(machine("upstream-service", "0.1.2", "boot-service"), 69),
+    ];
+    const hubNightly = {
+      channel: "nightly" as const,
+      version: NIGHTLY,
+      databaseMigration: 72,
+      releaseRepository: fork,
+    };
+    const fromHub = collectChannelSwitchTargets(machines, hubNightly);
+    expect(fromHub.targets.map((target) => target.serverLabel)).toEqual(["hub-service"]);
+    expect(fromHub.skipped.map((entry) => [entry.label, entry.reason])).toEqual([
+      ["upstream-service", "installs releases from pingdotgg/t3code"],
+    ]);
+
+    const { releaseRepository: _, ...upstreamNightly } = hubNightly;
+    const fromUpstream = collectChannelSwitchTargets(machines, upstreamNightly);
+    expect(fromUpstream.targets.map((target) => target.serverLabel)).toEqual(["upstream-service"]);
+    expect(fromUpstream.skipped.map((entry) => [entry.label, entry.reason])).toEqual([
+      ["hub-service", `installs releases from ${fork}`],
+    ]);
+  });
+
   const managedHost = (base: UpdateEverythingMachine): UpdateEverythingMachine => ({
     ...base,
     serverConfig: {

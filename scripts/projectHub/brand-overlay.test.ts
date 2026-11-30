@@ -29,6 +29,7 @@ import {
   parsePorcelainPaths,
   readManifest,
   rekeyCatalogs,
+  releaseRepositoryProblem,
   renderTemplate,
   selectModelFacingFiles,
   selectSubstitutionFiles,
@@ -242,7 +243,7 @@ describe("brand/brand.json", () => {
           NodeFS.readFileSync(NodePath.join(repoRoot, file), "utf8"),
         );
       expect(patched, flavor).toContain(
-        `const CLI_RELEASE_REPOSITORY: string = "${manifest.releaseRepository}";`,
+        `export const CLI_RELEASE_REPOSITORY: string = "${manifest.releaseRepository}";`,
       );
       // Upstream's name stays only for the comparison that turns npm lookups off.
       expect(patched.match(/pingdotgg/gu), flavor).toHaveLength(1);
@@ -267,6 +268,32 @@ describe("brand/brand.json", () => {
         NodeFS.readFileSync(NodePath.join(repoRoot, consumer), "utf8"),
         consumer,
       ).not.toContain("pingdotgg");
+    }
+  });
+
+  it("checks the release repository in the source itself, whatever the marker says", () => {
+    const root = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "brand-release-source-"));
+    try {
+      for (const file of [
+        FORK_NOTICE_SOURCE,
+        "brand/brand.json",
+        "packages/shared/src/cliRelease.ts",
+      ]) {
+        NodeFS.mkdirSync(NodePath.dirname(NodePath.join(root, file)), { recursive: true });
+        NodeFS.copyFileSync(NodePath.join(repoRoot, file), NodePath.join(root, file));
+      }
+      expect(releaseRepositoryProblem(root)).toContain(manifest.releaseRepository);
+      const source = NodePath.join(root, "packages/shared/src/cliRelease.ts");
+      const patch = manifest.patches.find(
+        (entry) => entry.file === "packages/shared/src/cliRelease.ts",
+      )!;
+      NodeFS.writeFileSync(
+        source,
+        applyPatch(NodeFS.readFileSync(source, "utf8"), patch, manifest),
+      );
+      expect(releaseRepositoryProblem(root)).toBeNull();
+    } finally {
+      NodeFS.rmSync(root, { recursive: true, force: true });
     }
   });
 

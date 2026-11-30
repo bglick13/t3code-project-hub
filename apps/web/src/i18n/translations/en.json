@@ -13685,6 +13685,7 @@
   "8eaead9c30a60bb4": "This app cannot switch: {version} predates database checks; wait for a newer {to} release.",
   "326d8ad8e5609579": "This app cannot switch: its database has changes {version} does not support yet; stay on {from} until {to} has them.",
   "3ac986d604a2ad62": "This app cannot switch: its server is not connected, so its database cannot be checked.",
+  "9ccc3953536aadf1": "installs releases from {repository}",
   "3bbb6e9ade0cf7e1": "run `{command}` there",
   "e7194946af611278": "runs a preview build",
   "3c3348c36a2695af": "change the update track on that machine",

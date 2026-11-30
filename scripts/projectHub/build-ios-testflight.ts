@@ -46,6 +46,7 @@ import {
   isBrandOverlayOnlyDirt,
   parsePorcelainPaths,
   readBrandMarker,
+  releaseRepositoryProblem,
 } from "./brand-overlay.ts";
 
 export type IosTestFlightBuildMode = "xcodebuild" | "prebuild-only" | "eas-local" | "eas-cloud";
@@ -1930,7 +1931,9 @@ export const runBuildIosTestFlight = Effect.fn("projectHub.runBuildIosTestFlight
     }
   }
 
-  const overlayProblem = personalOverlayProblem(options.mode, readBrandMarker(repoRoot)?.flavor);
+  const overlayProblem =
+    personalOverlayProblem(options.mode, readBrandMarker(repoRoot)?.flavor) ??
+    (options.mode === "prebuild-only" ? null : releaseRepositoryProblem(repoRoot));
   if (overlayProblem !== null) (options.dryRun ? warnings : errors).push(overlayProblem);
 
   const remotes = yield* inspectGitRemotes(repoRoot, options.upstreamRemote, options.forkRemote);

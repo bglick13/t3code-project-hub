@@ -13668,6 +13668,7 @@
   "8eaead9c30a60bb4": "Cette app ne peut pas basculer : {version} est antérieure aux vérifications de base de données ; attendez une version {to} plus récente.",
   "326d8ad8e5609579": "Cette app ne peut pas basculer : sa base de données contient des modifications que {version} ne prend pas encore en charge ; restez sur {from} jusqu’à ce que {to} les prenne en charge.",
   "3ac986d604a2ad62": "Cette app ne peut pas basculer : son serveur n’est pas connecté, sa base de données ne peut donc pas être vérifiée.",
+  "9ccc3953536aadf1": "installe les versions de {repository}",
   "3bbb6e9ade0cf7e1": "lancez `{command}` sur cette machine",
   "e7194946af611278": "exécute un build preview",
   "3c3348c36a2695af": "changez le canal de mise à jour sur cette machine",

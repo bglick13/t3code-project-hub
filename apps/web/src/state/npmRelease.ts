@@ -58,16 +58,21 @@ export const npmReleaseAtom = Atom.family((spec: string) =>
         new ServerNpmReleaseError({ reason: m(msg("Connect to a server to check releases.")) }),
       );
     }
-    const unsupported = unsupportedLookup(get(serverEnvironment.configValueAtom(environmentId)));
+    const config = get(serverEnvironment.configValueAtom(environmentId));
+    const unsupported = unsupportedLookup(config);
     if (unsupported !== null) return Effect.fail(unsupported);
-    return get
-      .result(serverEnvironment.npmRelease({ environmentId, input: { spec } }))
-      .pipe(
-        Effect.map((release) =>
-          release === null
-            ? null
-            : { version: release.version, databaseMigration: release.databaseMigration },
-        ),
-      );
+    // The release exists only where the answering server installs from; other servers may not.
+    const releaseRepository = config?.environment.releaseRepository;
+    return get.result(serverEnvironment.npmRelease({ environmentId, input: { spec } })).pipe(
+      Effect.map((release) =>
+        release === null
+          ? null
+          : {
+              version: release.version,
+              databaseMigration: release.databaseMigration,
+              ...(releaseRepository === undefined ? {} : { releaseRepository }),
+            },
+      ),
+    );
   }).pipe(Atom.withLabel(`npm-release:${spec}`)),
 );

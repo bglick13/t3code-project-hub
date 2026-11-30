@@ -6,6 +6,7 @@ import {
   type ServerProvider,
 } from "@t3tools/contracts";
 import {
+  CLI_RELEASE_INDEX_PAGE_SIZE,
   CLI_RELEASES_PAGE_URL,
   cliReleaseChannelOf,
   cliReleaseIndexPageUrl,
@@ -86,15 +87,20 @@ export async function findEnvironmentUpdate(currentVersion: string, signal: Abor
   let version = newestCliReleaseVersion(releases, channel);
 
   // The feed only includes ten releases, so later nightlies can displace a published preview.
-  for (let page = 1; version === undefined; page++) {
-    const response = await fetchReleases(
-      cliReleaseIndexPageUrl(page),
-      "application/vnd.github+json",
-      signal,
-    );
-    const releases = decodeReleases(await response.json());
-    version = newestCliReleaseVersion(releases, channel);
-    if (releases.length < 100) break;
+  if (version === undefined) {
+    const seen: Array<typeof Release.Type> = [];
+    // Ten pages, as `t3 update` reads.
+    for (let page = 1; page <= 10; page++) {
+      const response = await fetchReleases(
+        cliReleaseIndexPageUrl(page),
+        "application/vnd.github+json",
+        signal,
+      );
+      const releases = decodeReleases(await response.json());
+      seen.push(...releases);
+      if (releases.length < CLI_RELEASE_INDEX_PAGE_SIZE) break;
+    }
+    version = newestCliReleaseVersion(seen, channel);
   }
 
   if (version === undefined)

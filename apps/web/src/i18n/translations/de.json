@@ -13670,6 +13670,7 @@
   "8eaead9c30a60bb4": "Diese App kann nicht wechseln: {version} ist älter als die Datenbankprüfungen; warte auf eine neuere {to}-Version.",
   "326d8ad8e5609579": "Diese App kann nicht wechseln: ihre Datenbank enthält Änderungen, die {version} noch nicht unterstützt; bleib bei {from}, bis {to} sie enthält.",
   "3ac986d604a2ad62": "Diese App kann nicht wechseln: ihr Server ist nicht verbunden, daher kann ihre Datenbank nicht geprüft werden.",
+  "9ccc3953536aadf1": "installiert Releases aus {repository}",
   "3bbb6e9ade0cf7e1": "führe dort `{command}` aus",
   "e7194946af611278": "verwendet einen Vorschau-Build",
   "3c3348c36a2695af": "Update-Kanal auf diesem Rechner ändern",

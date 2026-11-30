@@ -867,6 +867,26 @@ export function verifyOverlayText(root: string): VerifyReport {
 }
 
 /** For build scripts: the overlay problems that must stop a build, or none. */
+const RELEASE_REPOSITORY_SOURCE = "packages/shared/src/cliRelease.ts";
+
+/** Why `root` would not install and update servers from brand.json's release repository. Reads the
+ * value itself: with unrelated edits allowed, a stale marker proves nothing. */
+export function releaseRepositoryProblem(root: string): string | null {
+  let manifest: BrandManifest;
+  let text: string;
+  try {
+    manifest = readManifest(root);
+    text = NodeFS.readFileSync(NodePath.join(root, RELEASE_REPOSITORY_SOURCE), "utf8");
+  } catch (error) {
+    return `Could not check the release repository: ${error instanceof Error ? error.message : String(error)}`;
+  }
+  const patch = manifest.patches.find((entry) => entry.file === RELEASE_REPOSITORY_SOURCE);
+  if (patch === undefined) return `brand/brand.json has no patch for ${RELEASE_REPOSITORY_SOURCE}.`;
+  return text.includes(renderTemplate(patch.replace, manifest))
+    ? null
+    : `${RELEASE_REPOSITORY_SOURCE} does not name ${manifest.releaseRepository} as its release repository. Apply the personal brand overlay again.`;
+}
+
 export function brandOverlayBuildProblems(root: string): ReadonlyArray<string> {
   return verifyOverlayText(root).problems.map((problem) => `Brand overlay: ${problem}`);
 }

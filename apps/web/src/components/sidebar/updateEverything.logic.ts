@@ -9,7 +9,11 @@ import {
   type ServerConfig,
   type ServerSelfUpdateCapability,
 } from "@t3tools/contracts";
-import { cliReleaseChannelOf, desktopUpdateChannelOf } from "@t3tools/shared/cliRelease";
+import {
+  cliReleaseChannelOf,
+  cliReleaseRepositoryOf,
+  desktopUpdateChannelOf,
+} from "@t3tools/shared/cliRelease";
 import { compareSemverVersions } from "@t3tools/shared/semver";
 import { msg } from "gt-react";
 
@@ -177,6 +181,8 @@ export interface ChannelSwitchRelease {
   readonly channel: DesktopUpdateChannel;
   readonly version: string;
   readonly databaseMigration: number | undefined;
+  /** Where the answering server installs from; absent means upstream's. */
+  readonly releaseRepository?: string | undefined;
 }
 
 /** Components pass `useMessages()` so labels follow a language switch. */
@@ -379,6 +385,12 @@ export function collectChannelSwitchTargets(
     const managedDenial = managedMachineUpdateDenial(config, release.version, resolve);
     if (managedDenial !== undefined) {
       skip(managedDenial);
+      continue;
+    }
+    // A fork and upstream publish different versions, so neither release exists for the other.
+    const repository = cliReleaseRepositoryOf(config.environment.releaseRepository);
+    if (repository !== cliReleaseRepositoryOf(release.releaseRepository)) {
+      skip(resolve(msg("installs releases from {repository}", { repository })));
       continue;
     }
     const move = trackSwitchMove(config, sameTrack, resolve);

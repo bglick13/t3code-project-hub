@@ -4,6 +4,7 @@ import {
   type ServerNpmRelease,
 } from "@t3tools/contracts";
 import {
+  CLI_RELEASE_INDEX_PAGE_SIZE,
   CLI_RELEASE_MANIFEST_FILE,
   CLI_RELEASES_ON_NPM,
   cliReleaseAssetUrl,
@@ -90,15 +91,19 @@ export const make = Effect.fn("NpmRelease.make")(function* (
       Effect.timeout(Duration.seconds(15)),
       Effect.mapError(() => unreachable),
     );
-    let version: string | undefined = spec === "latest" || spec === "nightly" ? undefined : spec;
-    for (let page = 1; version === undefined && page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
-      const body = yield* fetchText(cliReleaseIndexPageUrl(page));
-      const releases = Option.isSome(body)
-        ? Option.getOrUndefined(decodeReleaseIndex(body.value))
-        : [];
-      if (releases === undefined) return yield* unreachable;
-      if (releases.length === 0) return null;
-      version = newestCliReleaseVersion(releases, spec === "latest" ? "stable" : "nightly");
+    let version: string | undefined = spec;
+    if (spec === "latest" || spec === "nightly") {
+      const seen: Array<{ readonly tag_name: string; readonly draft?: boolean }> = [];
+      for (let page = 1; page <= RELEASE_INDEX_MAX_PAGES; page += 1) {
+        const body = yield* fetchText(cliReleaseIndexPageUrl(page));
+        const releases = Option.isSome(body)
+          ? Option.getOrUndefined(decodeReleaseIndex(body.value))
+          : [];
+        if (releases === undefined) return yield* unreachable;
+        seen.push(...releases);
+        if (releases.length < CLI_RELEASE_INDEX_PAGE_SIZE) break;
+      }
+      version = newestCliReleaseVersion(seen, spec === "latest" ? "stable" : "nightly");
     }
     if (version === undefined) return null;
     const manifest = yield* fetchText(cliReleaseAssetUrl(version, CLI_RELEASE_MANIFEST_FILE));
