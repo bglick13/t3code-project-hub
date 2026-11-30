@@ -28,6 +28,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
+import { readLocalApi } from "../../localApi";
 import { ResizablePane, useSplitFits } from "../ResizablePane";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
@@ -91,6 +92,17 @@ export function ProjectHubMemoryTab({
   const [loadingHistory, setLoadingHistory] = useState(false);
   const [revisions, setRevisions] = useState<ReadonlyArray<ProjectMemoryRevision>>([]);
   const [revertingRev, setRevertingRev] = useState<number | null>(null);
+
+  const editing = isEditing || isNewFileMode;
+  const isDirty =
+    isNewFileMode ||
+    (loadedFile !== null &&
+      (contentDraft !== loadedFile.content ||
+        summaryDraft !== loadedFile.summary ||
+        pinnedDraft !== loadedFile.pinned));
+  // The selection changes before its read returns; writes must target the file whose content is loaded.
+  const writableFile =
+    loadedFile !== null && loadedFile.relPath === selectedPath && !loadingFile ? loadedFile : null;
 
   const readMemory = useAtomCommand(serverEnvironment.projectHubMemoryRead, {
     reportFailure: false,
@@ -176,7 +188,16 @@ export function ProjectHubMemoryTab({
     };
   }, [registry, environmentId, projectId, selectedPath, isNewFileMode]);
 
-  const handleSelectFile = (relPath: string) => {
+  const handleSelectFile = async (relPath: string) => {
+    if (
+      editing &&
+      isDirty &&
+      !(await readLocalApi()?.dialogs.confirm(
+        gt("Discard unsaved changes to {path}?", { path: selectedPath ?? "" }),
+      ))
+    ) {
+      return;
+    }
     setIsNewFileMode(false);
     setIsEditing(false);
     setShowHistory(false);
@@ -218,17 +239,23 @@ export function ProjectHubMemoryTab({
     readonly pinned: boolean;
     readonly reason: string;
   }) => {
-    if (!selectedPath) return;
+    const target = isNewFileMode
+      ? selectedPath === null
+        ? null
+        : { relPath: selectedPath }
+      : writableFile !== null
+        ? { relPath: writableFile.relPath, expectedRevision: writableFile.revision }
+        : null;
+    if (target === null) return;
     setSaving(true);
     const result = await writeMemory({
       environmentId,
       input: {
         projectId,
-        relPath: selectedPath,
+        ...target,
         content: input.content,
         summary: input.summary,
         pinned: input.pinned,
-        ...(loadedFile !== null && !isNewFileMode ? { expectedRevision: loadedFile.revision } : {}),
         ...(input.reason.trim() ? { reason: input.reason.trim() } : {}),
       },
     });
@@ -273,12 +300,12 @@ export function ProjectHubMemoryTab({
       setPinnedDraft((prev) => !prev);
       return;
     }
-    if (loadedFile === null) return;
+    if (writableFile === null) return;
     void writeFile({
-      content: loadedFile.content,
-      summary: loadedFile.summary,
-      pinned: !loadedFile.pinned,
-      reason: "",
+      content: writableFile.content,
+      summary: writableFile.summary,
+      pinned: !writableFile.pinned,
+      reason: writableFile.pinned ? gt("Unpinned") : gt("Pinned"),
     });
   };
 
@@ -306,7 +333,7 @@ export function ProjectHubMemoryTab({
     if (target === null) return;
     event.preventDefault();
     event.stopPropagation();
-    handleSelectFile(target);
+    void handleSelectFile(target);
   };
 
   const handleToggleHistory = () => {
@@ -375,14 +402,6 @@ export function ProjectHubMemoryTab({
       });
     }
   };
-
-  const editing = isEditing || isNewFileMode;
-  const isDirty =
-    isNewFileMode ||
-    (loadedFile !== null &&
-      (contentDraft !== loadedFile.content ||
-        summaryDraft !== loadedFile.summary ||
-        pinnedDraft !== loadedFile.pinned));
 
   return (
     <div
@@ -498,7 +517,7 @@ export function ProjectHubMemoryTab({
                     <button
                       key={`${hit.relPath}:${hit.revision}`}
                       type="button"
-                      onClick={() => handleSelectFile(hit.relPath)}
+                      onClick={() => void handleSelectFile(hit.relPath)}
                       className="flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
                     >
                       <div className="flex items-center justify-between gap-2">
@@ -525,7 +544,7 @@ export function ProjectHubMemoryTab({
                   <button
                     key={file.relPath}
                     type="button"
-                    onClick={() => handleSelectFile(file.relPath)}
+                    onClick={() => void handleSelectFile(file.relPath)}
                     className={
                       isSelected
                         ? "flex w-full cursor-pointer flex-col gap-1 rounded-md bg-accent px-2.5 py-2 text-left"
@@ -593,7 +612,7 @@ export function ProjectHubMemoryTab({
                 <Button
                   size="xs"
                   variant={pinnedDraft ? "secondary" : "ghost"}
-                  disabled={saving || (!editing && loadedFile === null)}
+                  disabled={saving || (!isNewFileMode && writableFile === null)}
                   onClick={handleTogglePinned}
                 >
                   <PinIcon />
@@ -627,7 +646,7 @@ export function ProjectHubMemoryTab({
                   <Button
                     size="xs"
                     variant="outline"
-                    disabled={loadedFile === null}
+                    disabled={writableFile === null}
                     onClick={() => setIsEditing(true)}
                   >
                     <PencilIcon />
