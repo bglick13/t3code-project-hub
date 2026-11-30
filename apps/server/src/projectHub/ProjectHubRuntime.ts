@@ -4020,6 +4020,8 @@ const make = Effect.gen(function* () {
               taskId: event.task.id,
               seq: event.task.seq,
               title: event.task.title,
+              status: event.task.status,
+              linkedBranch: event.task.linkedBranch,
               resultSummary: event.task.resultSummary,
               unblockedTaskSeqs: event.unblockedTasks.map((t) => t.seq),
             },

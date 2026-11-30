@@ -251,6 +251,8 @@ const seedRichSourceHub = (projectId: ProjectId) =>
       resultArtifactIds: [specV1.artifact.id],
       linkedBranch: "feat/project-hub",
     });
+    // The branch lands on trunk, so the dependent task becomes claimable.
+    yield* board.completeTask({ projectId, taskId: task1.id });
 
     const task2 = yield* board.createTask({
       projectId,

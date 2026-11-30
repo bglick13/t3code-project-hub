@@ -26,6 +26,7 @@ export interface ProjectBoardStatusCounts {
   readonly ready: number;
   readonly claimed: number;
   readonly blocked: number;
+  readonly in_review: number;
   readonly completed: number;
   readonly failed: number;
   readonly canceled: number;
@@ -167,6 +168,7 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
     ready: 0,
     claimed: 0,
     blocked: 0,
+    in_review: 0,
     completed: 0,
     failed: 0,
     canceled: 0,

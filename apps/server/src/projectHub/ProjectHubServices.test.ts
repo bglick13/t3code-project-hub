@@ -986,6 +986,72 @@ it.effect(
     }).pipe(Effect.provide(makeTestEnv("board-lease-update"))),
 );
 
+it.effect(
+  "board service: branch work stays in review until a second completion lands it on trunk",
+  () =>
+    Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      const projectId = ProjectId.make("proj-board-in-review");
+      yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+      const parent = yield* board.createTask({ projectId, title: "Branch work" });
+      const child = yield* board.createTask({
+        projectId,
+        title: "Builds on trunk",
+        dependsOn: [parent.id],
+      });
+      const claim = yield* board.claimTask({
+        projectId,
+        taskId: parent.id,
+        claimedByThreadId: ThreadId.make("worker"),
+      });
+      const delivered = yield* board.completeTask({
+        projectId,
+        taskId: parent.id,
+        leaseToken: claim!.leaseToken,
+        linkedBranch: "t3/branch-work",
+      });
+      expect(delivered.task.status).toBe("in_review");
+      expect(delivered.task.completedAt).toBeNull();
+      expect(delivered.task.claimedByThreadId).toBeNull();
+      expect(delivered.unblockedTasks).toEqual([]);
+      expect((yield* board.getTask(projectId, child.id)).status).toBe("waiting");
+
+      // Review sends it back, the fixer delivers again, then the Coordinator lands it.
+      const reopened = yield* board.updateTask({ projectId, taskId: parent.id, status: "ready" });
+      expect(reopened.status).toBe("ready");
+      const fixClaim = yield* board.claimTask({
+        projectId,
+        taskId: parent.id,
+        claimedByThreadId: ThreadId.make("fixer"),
+      });
+      const redelivered = yield* board.completeTask({
+        projectId,
+        taskId: parent.id,
+        leaseToken: fixClaim!.leaseToken,
+      });
+      expect(redelivered.task.status).toBe("in_review");
+
+      const landed = yield* board.completeTask({ projectId, taskId: parent.id, force: true });
+      expect(landed.task.status).toBe("completed");
+      expect(landed.task.completedAt).not.toBeNull();
+      expect(landed.unblockedTasks.map((t) => t.id)).toEqual([child.id]);
+
+      // Completing a landed task again never moves it back into review.
+      const again = yield* board.completeTask({ projectId, taskId: parent.id, force: true });
+      expect(again.task.status).toBe("completed");
+
+      const noBranch = yield* board.createTask({ projectId, title: "Research only" });
+      const research = yield* board.completeTask({ projectId, taskId: noBranch.id, force: true });
+      expect(research.task.status).toBe("completed");
+
+      yield* fs.remove(db.rootDir, { recursive: true, force: true });
+    }).pipe(Effect.provide(makeTestEnv("board-in-review"))),
+);
+
 it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>
   Effect.gen(function* () {
     const db = yield* ProjectHubDb.ProjectHubDb;
@@ -1014,6 +1080,16 @@ it.effect("board service failTask onlyIfOpen fails an open task once and never a
     yield* board.completeTask({ projectId, taskId: completed.id, force: true });
     expect(Exit.isFailure(yield* failIfOpen(completed.id))).toBe(true);
     expect((yield* board.getTask(projectId, completed.id)).status).toBe("completed");
+
+    const inReview = yield* board.createTask({ projectId, title: "Delivered on a branch" });
+    yield* board.completeTask({
+      projectId,
+      taskId: inReview.id,
+      force: true,
+      linkedBranch: "t3/delivered",
+    });
+    expect(Exit.isFailure(yield* failIfOpen(inReview.id))).toBe(true);
+    expect((yield* board.getTask(projectId, inReview.id)).status).toBe("in_review");
 
     yield* fs.remove(db.rootDir, { recursive: true, force: true });
   }).pipe(Effect.provide(makeTestEnv("board-fail-if-open"))),

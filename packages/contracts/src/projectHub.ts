@@ -708,11 +708,14 @@ export const ProjectBoardChannel = Schema.Struct({
 });
 export type ProjectBoardChannel = typeof ProjectBoardChannel.Type;
 
+// `in_review`: the worker delivered on `linkedBranch`, which is not on trunk yet.
+// `completed` means landed; dependents unblock only then.
 export const ProjectBoardTaskStatus = Schema.Literals([
   "waiting",
   "ready",
   "claimed",
   "blocked",
+  "in_review",
   "completed",
   "failed",
   "canceled",

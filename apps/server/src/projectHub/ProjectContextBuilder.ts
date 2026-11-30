@@ -404,6 +404,7 @@ const make = Effect.gen(function* () {
     const readyCount = tasks.filter((t) => t.status === "ready").length;
     const claimedCount = tasks.filter((t) => t.status === "claimed").length;
     const blockedCount = tasks.filter((t) => t.status === "blocked").length;
+    const inReviewCount = tasks.filter((t) => t.status === "in_review").length;
 
     const roleLine = isCoordinator
       ? PROJECT_COORDINATOR_ROLE
@@ -464,7 +465,7 @@ const make = Effect.gen(function* () {
     // Render Board Summary + Hub Routing FIRST within its reserved budget so long preceding
     // header, goal, memory, or artifact sections can never push it past the 3,800-char cap.
     const boardBudget = MAX_BOARD_SECTION_CHARS;
-    let boardSection = `### Project Board Summary\nReady: ${readyCount} | Claimed: ${claimedCount} | Blocked: ${blockedCount}`;
+    let boardSection = `### Project Board Summary\nReady: ${readyCount} | Claimed: ${claimedCount} | Blocked: ${blockedCount} | In review: ${inReviewCount}`;
 
     if (claimedByThisThread.length > 0) {
       const claimedBudget =

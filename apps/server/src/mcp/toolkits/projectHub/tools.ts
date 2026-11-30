@@ -153,7 +153,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
 
 const ProjectBoardTool = Tool.make("project_board", {
   description:
-    'Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task, fail_task.',
+    'Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (linkedBranch tasks go in_review; complete again once on trunk), fail_task.',
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([

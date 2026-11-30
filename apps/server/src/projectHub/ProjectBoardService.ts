@@ -69,6 +69,7 @@ export interface ProjectBoardPostPeerDeliveryContext {
 export type ProjectBoardDomainEvent =
   | { readonly type: "task_ready"; readonly projectId: ProjectId; readonly task: ProjectBoardTask }
   | {
+      /** The worker finished: `task.status` is `in_review` (branch not on trunk) or `completed`. */
       readonly type: "task_completed";
       readonly projectId: ProjectId;
       readonly task: ProjectBoardTask;
@@ -153,6 +154,15 @@ const normalizeReviewRound = (value: number | null | undefined): number => {
   if (typeof value !== "number" || !Number.isFinite(value)) return 0;
   return Math.max(0, Math.trunc(value));
 };
+
+/** Branch work waits in review until a second completion records that it landed on trunk. */
+const completionStatus = (
+  current: ProjectBoardTaskStatus,
+  linkedBranch: string | null,
+): "in_review" | "completed" =>
+  current !== "in_review" && current !== "completed" && (linkedBranch?.trim() ?? "") !== ""
+    ? "in_review"
+    : "completed";
 
 const decodeTask = (row: TaskRow, dependsOn: ReadonlyArray<string>): ProjectBoardTask => ({
   id: row.id,
@@ -1456,11 +1466,13 @@ const make = Effect.gen(function* () {
             input.linkedPrUrl !== undefined ? input.linkedPrUrl : existing.linked_pr_url;
           const linkedBranch =
             input.linkedBranch !== undefined ? input.linkedBranch : existing.linked_branch;
+          const nextStatus = completionStatus(existing.status, linkedBranch);
+          const completedAt = nextStatus === "completed" ? currentIso : null;
 
           const updatedRows = force
             ? yield* db.sql<TaskRow>`
                 UPDATE hub_tasks SET
-                  status = 'completed',
+                  status = ${nextStatus},
                   claimed_by_thread_id = NULL,
                   lease_token = NULL,
                   lease_expires_at = NULL,
@@ -1469,14 +1481,14 @@ const make = Effect.gen(function* () {
                   linked_pr_url = ${linkedPrUrl},
                   linked_branch = ${linkedBranch},
                   updated_at = ${currentIso},
-                  completed_at = ${currentIso}
+                  completed_at = ${completedAt}
                 WHERE project_id = ${input.projectId} AND id = ${existing.id}
                 RETURNING *
               `
             : input.leaseToken !== undefined
               ? yield* db.sql<TaskRow>`
                   UPDATE hub_tasks SET
-                    status = 'completed',
+                    status = ${nextStatus},
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
@@ -1485,7 +1497,7 @@ const make = Effect.gen(function* () {
                     linked_pr_url = ${linkedPrUrl},
                     linked_branch = ${linkedBranch},
                     updated_at = ${currentIso},
-                    completed_at = ${currentIso}
+                    completed_at = ${completedAt}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
                     AND status = 'claimed'
@@ -1496,7 +1508,7 @@ const make = Effect.gen(function* () {
                 `
               : yield* db.sql<TaskRow>`
                   UPDATE hub_tasks SET
-                    status = 'completed',
+                    status = ${nextStatus},
                     claimed_by_thread_id = NULL,
                     lease_token = NULL,
                     lease_expires_at = NULL,
@@ -1505,7 +1517,7 @@ const make = Effect.gen(function* () {
                     linked_pr_url = ${linkedPrUrl},
                     linked_branch = ${linkedBranch},
                     updated_at = ${currentIso},
-                    completed_at = ${currentIso}
+                    completed_at = ${completedAt}
                   WHERE project_id = ${input.projectId}
                     AND id = ${existing.id}
                     AND status != 'claimed'
@@ -1517,6 +1529,11 @@ const make = Effect.gen(function* () {
               _tag: "claim_lost" as const,
               reason: "task claim changed concurrently before completion could be applied",
             };
+          }
+
+          if (nextStatus === "in_review") {
+            const task = yield* hydrateTaskRow(updatedRow);
+            return { _tag: "completed" as const, task, unblockedIds: [] as string[] };
           }
 
           const dependentRows = yield* db.sql<{ readonly task_id: string }>`
@@ -1619,7 +1636,7 @@ const make = Effect.gen(function* () {
                   AND id = ${existing.id}
                   AND (
                     ${input.onlyIfOpen === true ? 1 : 0} = 0
-                    OR status NOT IN ('completed', 'failed', 'canceled')
+                    OR status NOT IN ('in_review', 'completed', 'failed', 'canceled')
                   )
                 RETURNING *
               `

@@ -38,6 +38,7 @@ import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import ChatMarkdown from "../ChatMarkdown";
+import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
 import { Input } from "../ui/input";
@@ -65,9 +66,21 @@ const TASK_STATUS_FILTERS: ReadonlyArray<{
   { value: "claimed", label: msg("Claimed", { $context: "board task status" }) },
   { value: "waiting", label: msg("Waiting", { $context: "board task status" }) },
   { value: "blocked", label: msg("Blocked", { $context: "board task status" }) },
+  { value: "in_review", label: msg("In review", { $context: "board task status" }) },
   { value: "completed", label: msg("Completed", { $context: "board task status" }) },
   { value: "failed", label: msg("Failed", { $context: "board task status" }) },
 ];
+
+const TASK_STATUS_LABELS: Record<ProjectBoardTaskStatus, string> = {
+  waiting: msg("Waiting", { $context: "board task status" }),
+  ready: msg("Ready", { $context: "board task status" }),
+  claimed: msg("Claimed", { $context: "board task status" }),
+  blocked: msg("Blocked", { $context: "board task status" }),
+  in_review: msg("In review", { $context: "board task status" }),
+  completed: msg("Completed", { $context: "board task status" }),
+  failed: msg("Failed", { $context: "board task status" }),
+  canceled: msg("Canceled", { $context: "board task status" }),
+};
 
 const POST_KINDS: ReadonlyArray<{
   readonly value: ProjectBoardPostKind;
@@ -473,7 +486,9 @@ export function ProjectHubBoardTab({
     if (result._tag === "Success") {
       const label =
         action === "complete"
-          ? gt("Task marked completed")
+          ? result.value.status === "in_review"
+            ? gt("Task in review until its branch lands")
+            : gt("Task marked completed")
           : action === "fail"
             ? gt("Task marked failed")
             : gt("Task lease released");
@@ -849,7 +864,7 @@ export function ProjectHubBoardTab({
                             {task.title}
                           </span>
                           <Badge variant={taskStatusBadgeVariant(task.status)} size="sm">
-                            {task.status}
+                            {resolveMessage(TASK_STATUS_LABELS[task.status])}
                           </Badge>
                           {task.priority > 0 ? (
                             <Badge variant="outline" size="sm">
@@ -991,8 +1006,17 @@ export function ProjectHubBoardTab({
                               disabled={isBusy}
                               onClick={() => void handleTaskAction(task.id, "complete")}
                             >
-                              <CheckCircle2Icon />
-                              <T>Complete</T>
+                              {task.status === "in_review" ? (
+                                <>
+                                  <PullRequestGlyph.merged />
+                                  <T>Mark Landed</T>
+                                </>
+                              ) : (
+                                <>
+                                  <CheckCircle2Icon />
+                                  <T>Complete</T>
+                                </>
+                              )}
                             </Button>
                           ) : null}
                           {task.status !== "failed" &&

@@ -1051,6 +1051,7 @@ function formatEpisodicCheckpoint(input: {
   readonly readyTasks: ReadonlyArray<ProjectBoardTask>;
   readonly claimedTasks: ReadonlyArray<ProjectBoardTask>;
   readonly blockedTasks: ReadonlyArray<ProjectBoardTask>;
+  readonly inReviewTasks: ReadonlyArray<ProjectBoardTask>;
   readonly recentInbox: ReadonlyArray<ProjectInboxEvent>;
   readonly pendingInboxCount: number;
 }): string {
@@ -1062,13 +1063,14 @@ function formatEpisodicCheckpoint(input: {
     `- **Reason:** ${input.reason}`,
     `- **Rotation #:** ${input.rotationNumber}`,
     `- **Session turns before reset:** ${input.stats.turnsSinceBoundary}`,
-    `- **Board state:** ${input.readyTasks.length} ready | ${input.claimedTasks.length} claimed | ${input.blockedTasks.length} blocked`,
+    `- **Board state:** ${input.readyTasks.length} ready | ${input.claimedTasks.length} claimed | ${input.blockedTasks.length} blocked | ${input.inReviewTasks.length} in review`,
     `- **Pending inbox events preserved:** ${input.pendingInboxCount}`,
     "",
     "### Active Board Snapshot",
     `- **Claimed:** ${formatTaskList(input.claimedTasks, 8)}`,
     `- **Ready:** ${formatTaskList(input.readyTasks, 8)}`,
     `- **Blocked:** ${formatTaskList(input.blockedTasks, 6)}`,
+    `- **In review (not on trunk yet):** ${formatTaskList(input.inReviewTasks, 6)}`,
   ];
 
   const conversationLines = formatOutgoingConversationSummary(input.stats.recentMessages ?? []);
@@ -1287,6 +1289,7 @@ const make = Effect.gen(function* () {
     const readyTasks = tasks.filter((task) => task.status === "ready");
     const claimedTasks = tasks.filter((task) => task.status === "claimed");
     const blockedTasks = tasks.filter((task) => task.status === "blocked");
+    const inReviewTasks = tasks.filter((task) => task.status === "in_review");
     const pinnedOpenUserRequests = extractOpenUserRequestsSection(memoryIndexFile?.content);
     const recentHumanDirectives = collectHumanUserDirectives(input.stats.recentMessages ?? []);
 
@@ -1302,6 +1305,7 @@ const make = Effect.gen(function* () {
       readyTasks,
       claimedTasks,
       blockedTasks,
+      inReviewTasks,
       recentInbox,
       pendingInboxCount,
     });

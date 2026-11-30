@@ -211,6 +211,8 @@ export function taskStatusBadgeVariant(
       return "secondary";
     case "blocked":
       return "error";
+    case "in_review":
+      return "warning";
     case "completed":
       return "success";
     case "failed":

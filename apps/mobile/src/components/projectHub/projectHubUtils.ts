@@ -29,6 +29,7 @@ export const BOARD_TASK_STATUS_FILTERS: ReadonlyArray<{
   { value: "claimed", label: msg("Claimed", { $context: "board task status" }) },
   { value: "waiting", label: msg("Waiting", { $context: "board task status" }) },
   { value: "blocked", label: msg("Blocked", { $context: "board task status" }) },
+  { value: "in_review", label: msg("In review", { $context: "board task status" }) },
   { value: "completed", label: msg("Completed", { $context: "board task status" }) },
   { value: "failed", label: msg("Failed", { $context: "board task status" }) },
   { value: "canceled", label: msg("Canceled", { $context: "board task status" }) },
@@ -192,6 +193,12 @@ export function taskStatusTone(
         label: resolve(msg("Blocked", { $context: "board task status" })),
         pillClassName: "bg-danger",
         textClassName: "text-danger-foreground",
+      };
+    case "in_review":
+      return {
+        label: resolve(msg("In review", { $context: "board task status" })),
+        pillClassName: "bg-warning",
+        textClassName: "text-warning-foreground",
       };
     case "completed":
       return {

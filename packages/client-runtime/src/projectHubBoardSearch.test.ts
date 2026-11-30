@@ -219,6 +219,7 @@ describe("projectHubBoardSearch", () => {
       ready: 1,
       claimed: 1,
       blocked: 0,
+      in_review: 0,
       completed: 1,
       failed: 0,
       canceled: 0,

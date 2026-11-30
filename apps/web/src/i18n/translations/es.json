@@ -14317,5 +14317,9 @@
   "e02fee2f0f3bec5a": "Preguntas del Coordinator",
   "25f457f910ba96b7": "Recomendado",
   "12f84ff993cc2d54": "Respondida. Elige otra opción para cambiar tu respuesta.",
-  "a9360bc756c73c16": "El Coordinator pregunta"
+  "a9360bc756c73c16": "El Coordinator pregunta",
+  "737cc4cdb54a2d3e": "En revisión",
+  "69028bb9f9ac467d": "Cancelada",
+  "c8c455c295478799": "La tarea queda en revisión hasta que su rama se integre",
+  "a435b2418134f82c": "Marcar como integrada"
 }
