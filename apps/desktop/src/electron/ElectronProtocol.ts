@@ -10,6 +10,7 @@ import * as Schedule from "effect/Schedule";
 import * as Schema from "effect/Schema";
 import * as Scope from "effect/Scope";
 
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import * as Electron from "electron";
 
 export const DESKTOP_HOST = "app";
@@ -97,9 +98,14 @@ function makeDesktopContentSecurityPolicy(input: DesktopProtocolRegistrationInpu
   ].join("; ");
 }
 
-function withContentSecurityPolicy(response: Response, policy: string): Response {
+function withContentSecurityPolicy(response: Response, policy: string, url: string): Response {
   const headers = new Headers(response.headers);
-  headers.set("Content-Security-Policy", policy);
+  if (new URL(url).pathname === ARTIFACT_FRAME_PATH) {
+    // The Artifact Studio shell replaces the app policy with its own egress lockdown.
+    for (const [name, value] of Object.entries(ARTIFACT_FRAME_HEADERS)) headers.set(name, value);
+  } else {
+    headers.set("Content-Security-Policy", policy);
+  }
   return new Response(response.body, {
     status: response.status,
     statusText: response.statusText,
@@ -202,7 +208,7 @@ const proxyRequest = Effect.fn("desktop.protocol.proxyRequest")(function* (
     request.method === "GET" || request.method === "HEAD"
       ? yield* fetchWithTransientRetry(targetUrl.toString(), init)
       : yield* netFetch(targetUrl.toString(), init);
-  return withContentSecurityPolicy(response, contentSecurityPolicy);
+  return withContentSecurityPolicy(response, contentSecurityPolicy, request.url);
 });
 
 const serveDesktopAsset = Effect.fn("desktop.protocol.serveAsset")(function* (
@@ -261,6 +267,7 @@ export const make = Effect.gen(function* () {
                 return withContentSecurityPolicy(
                   await runPromise(serveDesktopAsset(request, input.assetDirectory)),
                   contentSecurityPolicy,
+                  request.url,
                 );
               }
               return runPromise(

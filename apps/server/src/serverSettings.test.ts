@@ -293,27 +293,35 @@ it.layer(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))("server settings"
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("moves an idle compaction mode saved in the legacy switch to its own field", () =>
+  it.effect("moves modes saved in legacy switches to their own fields", () =>
     Effect.gen(function* () {
       const config = yield* ServerConfig.ServerConfig;
       const fs = yield* FileSystem.FileSystem;
       const service = yield* ServerSettingsModule.ServerSettingsService;
-      yield* fs.writeFileString(config.settingsPath, `{ "compactIdleThreads": "off" }`);
+      yield* fs.writeFileString(
+        config.settingsPath,
+        `{ "compactIdleThreads": "off", "artifactLiveDataEnabled": true }`,
+      );
 
       const settings = yield* service.getSettings;
       // Shipped clients decode the switch as a boolean and drop the config otherwise.
       assert.strictEqual(settings.compactIdleThreads, false);
       assert.equal(settings.idleCompaction, "off");
+      assert.equal(settings.artifactLiveData, "on");
     }).pipe(Effect.provide(layerServerSettings())),
   );
 
-  it.effect("tells clients it reads idle compaction modes before any settings are saved", () =>
-    Effect.gen(function* () {
-      const service = yield* ServerSettingsModule.ServerSettingsService;
-      const settings = yield* service.getSettings;
-      assert.equal(settings.idleCompaction, "onReturn");
-      assert.strictEqual(settings.compactIdleThreads, false);
-    }).pipe(Effect.provide(layerServerSettings())),
+  it.effect(
+    "tells clients it reads idle compaction and live data modes before any settings are saved",
+    () =>
+      Effect.gen(function* () {
+        const service = yield* ServerSettingsModule.ServerSettingsService;
+        const settings = yield* service.getSettings;
+        assert.equal(settings.idleCompaction, "onReturn");
+        assert.strictEqual(settings.compactIdleThreads, false);
+        assert.equal(settings.artifactLiveData, "auto");
+        assert.strictEqual(settings.artifactLiveDataEnabled, false);
+      }).pipe(Effect.provide(layerServerSettings())),
   );
 
   it.effect("sends clients a known secret provider's config but never an unknown kind's", () =>

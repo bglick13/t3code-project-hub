@@ -63,6 +63,7 @@ import {
   type RunId,
   type RuntimeMode,
   type ThreadId,
+  artifactLiveDataMode,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -2524,12 +2525,13 @@ const make = Effect.gen(function* () {
     };
   });
 
-  // Bounded `maxBytes` reads are Artifact Studio's live-dataset path. Unreadable settings count as off.
-  const artifactLiveDataEnabled = Option.match(serverSettingsOpt, {
+  // Bounded `maxBytes` reads are Artifact Studio's live-dataset path. Unreadable settings count as
+  // off. In auto the client decides: it binds data only to frames whose egress the browser blocks.
+  const artifactLiveDataAllowed = Option.match(serverSettingsOpt, {
     onNone: () => Effect.succeed(false),
     onSome: (serverSettings) =>
       serverSettings.getSettings.pipe(
-        Effect.map((settings) => settings.artifactLiveDataEnabled),
+        Effect.map((settings) => artifactLiveDataMode(settings) !== "off"),
         Effect.orElseSucceed(() => false),
       ),
   });
@@ -2537,9 +2539,9 @@ const make = Effect.gen(function* () {
   const readArtifact: ProjectHubService["Service"]["readArtifact"] = Effect.fn(
     "ProjectHubService.readArtifact",
   )(function* (projectId, artifactIdOrSlug, version, options) {
-    if (options?.maxBytes !== undefined && !(yield* artifactLiveDataEnabled)) {
+    if (options?.maxBytes !== undefined && !(yield* artifactLiveDataAllowed)) {
       return yield* new ProjectHubValidationError({
-        field: "artifactLiveDataEnabled",
+        field: "artifactLiveData",
         reason: "Live data in artifacts is off on this server",
       });
     }

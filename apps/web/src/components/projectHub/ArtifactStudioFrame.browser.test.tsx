@@ -13,6 +13,7 @@ import {
   type ProjectBoardTask,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
+import { ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import * as Cause from "effect/Cause";
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
@@ -477,10 +478,9 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
       const iframe = screen.container.querySelector("iframe");
       expect(iframe).not.toBeNull();
       expect(iframe?.getAttribute("sandbox")).toBe("allow-scripts");
-      expect(iframe?.getAttribute("srcdoc")).toContain("Content-Security-Policy");
-      expect(iframe?.getAttribute("srcdoc")).toContain("default-src 'none'");
-      expect(iframe?.getAttribute("srcdoc")).toContain("frame-src 'none'");
-      expect(iframe?.getAttribute("srcdoc")).toContain("child-src 'none'");
+      // The headered shell, not a srcdoc, so the browser's Connection-Allowlist covers the frame.
+      expect(iframe?.getAttribute("src")).toBe(ARTIFACT_FRAME_PATH);
+      expect(iframe?.hasAttribute("srcdoc")).toBe(false);
 
       await vi.waitFor(() => {
         expect(probes.some((p) => p.revision === 1 && p.bestScore === 67.8)).toBe(true);
@@ -1952,8 +1952,6 @@ describe("ArtifactStudioFrame & ProjectHubArtifactsTab", () => {
       expect(screen.container.ownerDocument.body.textContent).not.toContain(
         "Create Board task from dashboard?",
       );
-      const iframe = screen.container.querySelector("iframe");
-      expect(iframe?.getAttribute("srcdoc")).toContain("Static template content");
     } finally {
       window.removeEventListener("message", onMessage);
       handshakePort?.close();

@@ -11,6 +11,7 @@ import * as Hash from "effect/Hash";
 import pkg from "./package.json" with { type: "json" };
 import pdfjsPkg from "pdfjs-dist/package.json" with { type: "json" };
 
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { DEV_PROXIED_PATH_PREFIXES } from "@t3tools/shared/devProxy";
 
 import { loadRepoEnv } from "../../scripts/lib/public-config";
@@ -215,6 +216,23 @@ function devCompressionPlugin(): Plugin {
   };
 }
 
+// The server, desktop protocol and vercel.ts set the same headers for built bundles.
+function artifactFrameHeadersPlugin(): Plugin {
+  const middleware: Connect.NextHandleFunction = (req, res, next) => {
+    if (req.url?.split(/[?#]/, 1)[0] === ARTIFACT_FRAME_PATH) {
+      for (const [name, value] of Object.entries(ARTIFACT_FRAME_HEADERS)) {
+        res.setHeader(name, value);
+      }
+    }
+    next();
+  };
+  return {
+    name: "t3code:artifact-frame-headers",
+    configureServer: (server) => void server.middlewares.use(middleware),
+    configurePreviewServer: (server) => void server.middlewares.use(middleware),
+  };
+}
+
 // A static import cycle between chunks can run a chunk before the values it imports exist,
 // which blanks the app at boot. Fail the build instead of shipping it.
 function chunkCycleGuardPlugin(): Plugin {
@@ -304,6 +322,7 @@ export default defineConfig(({ command }) => {
     plugins: [
       bootstrapTitlePlugin(),
       devCompressionPlugin(),
+      artifactFrameHeadersPlugin(),
       chunkCycleGuardPlugin(),
       builtDev
         ? undefined

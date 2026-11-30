@@ -4,6 +4,8 @@ import { useAuth } from "@clerk/react";
 import { Link } from "@tanstack/react-router";
 import {
   AgentFeedbackMode,
+  ArtifactLiveDataMode,
+  artifactLiveDataMode,
   DEFAULT_WORKFLOW_SKIPPED_RUNS_KEPT,
   MAX_WORKFLOW_SKIPPED_RUNS_KEPT,
 } from "@t3tools/contracts";
@@ -235,28 +237,68 @@ function WorkflowsRow() {
   );
 }
 
+const ARTIFACT_LIVE_DATA_MODES = ArtifactLiveDataMode.literals;
+const ARTIFACT_LIVE_DATA_MODE_LABELS: Record<ArtifactLiveDataMode, string> = {
+  auto: msg("Automatic"),
+  on: msg("On", { $context: "setting value, the opposite of off" }),
+  off: msg("Off"),
+};
+const ARTIFACT_LIVE_DATA_MODE_DESCRIPTIONS: Record<ArtifactLiveDataMode, string> = {
+  auto: msg(
+    "Artifact dashboards receive project data only in browsers that block artifact scripts from the network: the desktop app, and Chrome or Edge 152 or later. Elsewhere they show no data.",
+  ),
+  on: msg(
+    "Artifact dashboards receive project data in every browser. Where the browser cannot block it, artifact scripts may send that data over the network via WebRTC; use only with artifacts you trust.",
+  ),
+  off: msg("Artifact dashboards receive no project data."),
+};
+
 function ArtifactLiveDataRow() {
   const searchableSetting = useSearchableSetting();
   const settings = useScopedSettings();
   const updateSettings = useUpdateScopedSettings();
   const gt = useGT();
+  const m = useMessages();
+  const mixed = useScopedSettingsMixed(["artifactLiveData", "artifactLiveDataEnabled"]);
   return (
     <SettingsRow
       serverScoped
       {...searchableSetting("artifact-live-data")}
-      settingKeys={["artifactLiveDataEnabled"]}
-      description={gt(
-        "Lets artifact dashboards receive project data. Artifact scripts may be able to send that data over the network via WebRTC; only enable for artifacts you trust.",
-      )}
+      settingKeys={["artifactLiveData", "artifactLiveDataEnabled"]}
+      description={
+        mixed
+          ? gt("The selected machines use different live data settings.")
+          : m(ARTIFACT_LIVE_DATA_MODE_DESCRIPTIONS[artifactLiveDataMode(settings)])
+      }
       control={
-        <ScopedSwitch
-          settingKeys={["artifactLiveDataEnabled"]}
-          checked={settings.artifactLiveDataEnabled}
-          onCheckedChange={(checked) =>
-            updateSettings({ artifactLiveDataEnabled: Boolean(checked) })
-          }
-          aria-label={gt("Live data in artifacts")}
-        />
+        <Select
+          value={mixed ? null : artifactLiveDataMode(settings)}
+          onValueChange={(mode) => {
+            // Servers from before modes read only the switch.
+            if (mode !== null) {
+              updateSettings({ artifactLiveData: mode, artifactLiveDataEnabled: mode === "on" });
+            }
+          }}
+        >
+          <SelectTrigger
+            size="sm"
+            className="w-full sm:w-40"
+            aria-label={gt("Live data in artifacts")}
+          >
+            <SelectValue>
+              {(mode: ArtifactLiveDataMode | null) =>
+                mode === null ? gt("Mixed") : m(ARTIFACT_LIVE_DATA_MODE_LABELS[mode])
+              }
+            </SelectValue>
+          </SelectTrigger>
+          <SelectPopup align="end" alignItemWithTrigger={false}>
+            {ARTIFACT_LIVE_DATA_MODES.map((mode) => (
+              <SelectItem key={mode} hideIndicator value={mode}>
+                {m(ARTIFACT_LIVE_DATA_MODE_LABELS[mode])}
+              </SelectItem>
+            ))}
+          </SelectPopup>
+        </Select>
       }
     />
   );

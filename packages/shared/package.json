@@ -703,6 +703,10 @@
       "types": "./src/assistantInsights.ts",
       "import": "./src/assistantInsights.ts"
     },
+    "./artifactFrame": {
+      "types": "./src/artifactFrame.ts",
+      "import": "./src/artifactFrame.ts"
+    },
     "./artifactStudio": {
       "types": "./src/artifactStudio.ts",
       "import": "./src/artifactStudio.ts"

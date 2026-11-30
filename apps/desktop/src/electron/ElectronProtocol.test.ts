@@ -3,6 +3,7 @@ import * as Effect from "effect/Effect";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
+import { ARTIFACT_FRAME_HEADERS, ARTIFACT_FRAME_PATH } from "@t3tools/shared/artifactFrame";
 import { beforeEach, vi } from "vite-plus/test";
 
 const { handleMock, netFetchMock, unhandleMock } = vi.hoisted(() => ({
@@ -49,6 +50,13 @@ describe("ElectronProtocol", () => {
       const page = yield* request("/settings/connections");
       assert.equal(yield* Effect.promise(() => page.text()), "<html>app</html>");
       assert.include(page.headers.get("content-security-policy") ?? "", "default-src 'self'");
+      yield* fileSystem.writeFileString(`${directory}/artifact-frame.html`, "<html>shell</html>");
+      const shell = yield* request(ARTIFACT_FRAME_PATH);
+      assert.equal(shell.headers.get("connection-allowlist"), "()");
+      assert.equal(
+        shell.headers.get("content-security-policy"),
+        ARTIFACT_FRAME_HEADERS["Content-Security-Policy"],
+      );
       const dottedRoute = yield* request("/environment/thread.with.dots", {
         headers: { accept: "text/html" },
       });

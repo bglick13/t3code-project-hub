@@ -20,6 +20,7 @@ import {
   type ServerSettingsPatch,
   type ManagedPolicySummary,
   globalIdleCompaction,
+  withArtifactLiveData,
   isSecretReference,
   type SecretReference,
   withIdleCompaction,
@@ -133,6 +134,14 @@ const foldProviderInstanceEnabledFlags = (settings: ServerSettings): ServerSetti
   };
 };
 
+// Settings from before live data modes keep an on switch on; everything else starts on auto.
+// Defaults gain the field too, which tells clients this server reads modes.
+const withArtifactLiveDataMode = (settings: ServerSettings): ServerSettings =>
+  withArtifactLiveData(
+    settings,
+    settings.artifactLiveData ?? (settings.artifactLiveDataEnabled ? "on" : "auto"),
+  );
+
 const normalizeServerSettings = (
   settings: ServerSettings,
 ): Effect.Effect<ServerSettings, ServerSettingsError> =>
@@ -140,6 +149,7 @@ const normalizeServerSettings = (
     Effect.flatMap(decodeServerSettings),
     Effect.map(foldProviderInstanceEnabledFlags),
     Effect.map((next) => withIdleCompaction(next, globalIdleCompaction(next))),
+    Effect.map(withArtifactLiveDataMode),
     Effect.map((next) => ({ ...next, ...deriveLegacyProjectOverrides(next) })),
     Effect.mapError(
       (cause) =>
@@ -976,6 +986,7 @@ const make = Effect.gen(function* () {
     // it to `idleCompaction`, so that switch goes to clients as a boolean. The
     // defaults gain the field too, which tells clients this server reads modes.
     settings = withIdleCompaction(settings, globalIdleCompaction(settings));
+    settings = withArtifactLiveDataMode(settings);
 
     // A file that failed to decode must stay on disk for the user to repair.
     const settingsFileTrusted = Option.isNone(parseFailure);

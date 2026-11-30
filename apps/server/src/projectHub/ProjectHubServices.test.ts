@@ -397,33 +397,38 @@ const expectLiveDataRefused = (exit: Exit.Exit<unknown, unknown>) => {
   if (Exit.isFailure(exit)) {
     const error = Cause.squash(exit.cause);
     expect(error).toBeInstanceOf(ProjectHubValidationError);
-    expect((error as ProjectHubValidationError).field).toBe("artifactLiveDataEnabled");
+    expect((error as ProjectHubValidationError).field).toBe("artifactLiveData");
   }
 };
 
 it.effect(
-  "hub facade: Artifact Studio dataset reads (maxBytes) are refused while live data is off",
+  "hub facade: Artifact Studio dataset reads (maxBytes) are refused only while live data is off",
   () =>
     Effect.gen(function* () {
-      // Default settings: off.
-      const byDefault = yield* readStudioDatasetExit(
-        "art-live-data-default",
-        ServerSettings.ServerSettingsService.layerTest(),
+      const off = yield* readStudioDatasetExit(
+        "art-live-data-off",
+        ServerSettings.ServerSettingsService.layerTest({ artifactLiveData: "off" }),
       );
-      expectLiveDataRefused(byDefault.bounded);
-      expect(byDefault.unbounded.content).toBe(JSON.stringify({ score: 1 }));
+      expectLiveDataRefused(off.bounded);
+      expect(off.unbounded.content).toBe(JSON.stringify({ score: 1 }));
 
       // No settings service at all fails closed.
       const withoutSettings = yield* readStudioDatasetExit("art-live-data-missing");
       expectLiveDataRefused(withoutSettings.bounded);
 
-      const enabled = yield* readStudioDatasetExit(
-        "art-live-data-on",
-        ServerSettings.ServerSettingsService.layerTest({ artifactLiveDataEnabled: true }),
-      );
-      expect(Exit.isSuccess(enabled.bounded)).toBe(true);
-      if (Exit.isSuccess(enabled.bounded)) {
-        expect(enabled.bounded.value.content).toBe(JSON.stringify({ score: 1 }));
+      // Defaults are auto, where the client gates each frame; a pre-mode on switch stays on.
+      for (const [suffix, overrides] of [
+        ["art-live-data-default", {}],
+        ["art-live-data-legacy-on", { artifactLiveDataEnabled: true }],
+      ] as const) {
+        const allowed = yield* readStudioDatasetExit(
+          suffix,
+          ServerSettings.ServerSettingsService.layerTest(overrides),
+        );
+        expect(Exit.isSuccess(allowed.bounded)).toBe(true);
+        if (Exit.isSuccess(allowed.bounded)) {
+          expect(allowed.bounded.value.content).toBe(JSON.stringify({ score: 1 }));
+        }
       }
     }),
 );

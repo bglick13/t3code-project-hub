@@ -10,9 +10,21 @@ import type {
   ThreadId,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
+import {
+  ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE,
+  ARTIFACT_FRAME_PATH,
+} from "@t3tools/shared/artifactFrame";
 import { T, useGT, useMessages, Var } from "gt-react";
 import { AlertTriangleIcon, DatabaseIcon, LayoutDashboardIcon, RefreshCwIcon } from "lucide-react";
-import { type ContextType, useContext, useEffect, useLayoutEffect, useRef, useState } from "react";
+import {
+  type ContextType,
+  type SyntheticEvent,
+  useContext,
+  useEffect,
+  useLayoutEffect,
+  useRef,
+  useState,
+} from "react";
 
 import { useHtmlRenderTheme } from "../../hooks/useHtmlRenderTheme";
 import { useStableCallback } from "../../hooks/useStableCallback";
@@ -78,7 +90,6 @@ interface ActiveStudioBridge {
   readonly bridgeToken: string;
   port: MessagePort | null;
   handshakeCompleted: boolean;
-  loadCount: number;
   severed: boolean;
 }
 
@@ -279,6 +290,7 @@ export function ArtifactStudioFrame({
   const registry = useContext(RegistryContext);
   const theme = useHtmlRenderTheme();
   const iframeRef = useRef<HTMLIFrameElement | null>(null);
+  const frameLoadsRef = useRef<{ readonly frame: HTMLIFrameElement; count: number } | null>(null);
   const bridgeRef = useRef<ActiveStudioBridge | null>(null);
   const refreshGateRef = useRef(createStudioRefreshGate());
   const inFlightBatchRef = useRef<{
@@ -718,7 +730,7 @@ export function ArtifactStudioFrame({
     },
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Binds a one-time MessageChannel handshake keyed by the per-render bridgeToken before the iframe srcDoc executes.
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Binds a one-time MessageChannel handshake keyed by the per-render bridgeToken before the mounted wrapper executes.
   useLayoutEffect(() => {
     // Off: no handshake listener, so no port, data, theme updates or intents ever reach the frame.
     if (!liveDataEnabled) {
@@ -729,7 +741,6 @@ export function ArtifactStudioFrame({
       bridgeToken: compiledDoc.bridgeToken,
       port: null,
       handshakeCompleted: false,
-      loadCount: 0,
       severed: false,
     };
     bridgeRef.current = bridge;
@@ -775,12 +786,24 @@ export function ArtifactStudioFrame({
     postToBridge,
   ]);
 
-  const handleIframeLoad = () => {
+  // Load 1 is the frame shell, which then replaces itself with the wrapper (load 2). Any load after
+  // that means the frame navigated or reloaded, so the bridge is severed.
+  const handleIframeLoad = (event: SyntheticEvent<HTMLIFrameElement>) => {
+    const frame = event.currentTarget;
+    const loads =
+      frameLoadsRef.current?.frame === frame ? frameLoadsRef.current : { frame, count: 0 };
+    frameLoadsRef.current = loads;
+    loads.count += 1;
+    if (loads.count === 1) {
+      frame.contentWindow?.postMessage(
+        { type: ARTIFACT_FRAME_MOUNT_MESSAGE_TYPE, html: compiledDoc.hostSrcDoc },
+        "*",
+      );
+      return;
+    }
     const bridge = bridgeRef.current;
     if (bridge === null) return;
-    bridge.loadCount += 1;
-    // Any load after the initial document means the iframe navigated/reloaded; sever the bridge immediately.
-    if (bridge.loadCount > 1) {
+    if (loads.count > 2) {
       severStudioBridge(bridge);
       return;
     }
@@ -947,7 +970,7 @@ export function ArtifactStudioFrame({
         ref={iframeRef}
         sandbox="allow-scripts"
         referrerPolicy="no-referrer"
-        srcDoc={compiledDoc.hostSrcDoc}
+        src={ARTIFACT_FRAME_PATH}
         title={loaded.artifact.title}
         onLoad={handleIframeLoad}
         className="h-[560px] w-full rounded-md border border-border bg-background"
