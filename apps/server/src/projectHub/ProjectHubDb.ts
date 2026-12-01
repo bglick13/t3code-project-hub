@@ -831,6 +831,34 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(18)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        const runColumns = yield* sql<{ readonly name: string }>`
+          PRAGMA table_info(hub_dream_runs)
+        `;
+        if (
+          runColumns.length > 0 &&
+          !runColumns.some((column) => column.name === "archive_pending_since")
+        ) {
+          yield* sql`ALTER TABLE hub_dream_runs ADD COLUMN archive_pending_since TEXT`;
+        }
+        if (runColumns.length > 0) {
+          yield* sql`
+            CREATE INDEX IF NOT EXISTS idx_hub_dream_runs_archive_pending
+              ON hub_dream_runs(archive_pending_since)
+              WHERE archive_pending_since IS NOT NULL
+          `;
+        }
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (18, '018_DreamArchivePending', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>

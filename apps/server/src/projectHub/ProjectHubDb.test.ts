@@ -280,7 +280,7 @@ it.effect(
           SELECT version, name FROM hub_schema_migrations ORDER BY version ASC
         `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
           ]);
           expect(migrations[1]?.name).toBe("002_WorkerModelPreferences");
           expect(migrations[2]?.name).toBe("003_ProjectDreamRuns");
@@ -298,6 +298,22 @@ it.effect(
           expect(migrations[14]?.name).toBe("015_HandoffTombstone");
           expect(migrations[15]?.name).toBe("016_BoardTaskReview");
           expect(migrations[16]?.name).toBe("017_AgenticDreaming");
+          expect(migrations[17]?.name).toBe("018_DreamArchivePending");
+
+          const dreamRunColumns = yield* db.sql<{ readonly name: string }>`
+            PRAGMA table_info(hub_dream_runs)
+          `;
+          expect(dreamRunColumns.map((col) => col.name)).toContain("archive_pending_since");
+
+          const dreamPendingIndex = yield* db.sql<{
+            readonly name: string;
+            readonly sql: string | null;
+          }>`
+            SELECT name, sql FROM sqlite_master
+            WHERE type = 'index' AND name = 'idx_hub_dream_runs_archive_pending'
+          `;
+          expect(dreamPendingIndex).toHaveLength(1);
+          expect(dreamPendingIndex[0]?.sql).toContain("WHERE archive_pending_since IS NOT NULL");
 
           const anchorColumns = yield* db.sql<{ readonly name: string }>`
             PRAGMA table_info(hub_artifact_comment_anchors)
@@ -636,7 +652,7 @@ it.effect(
             SELECT version FROM hub_schema_migrations ORDER BY version ASC
           `;
           expect(migrations.map((row) => Number(row.version))).toEqual([
-            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17,
+            1, 2, 3, 4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 14, 15, 16, 17, 18,
           ]);
 
           const existing = yield* board.getTask(ProjectId.make("proj-v2"), "task-v2");

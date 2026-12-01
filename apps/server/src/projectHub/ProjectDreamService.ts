@@ -13,11 +13,13 @@ import {
   ProjectDreamTrigger,
   type ProjectId,
   type ProjectMemoryFile,
+  type RunId,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
 import * as Cause from "effect/Cause";
 import * as Context from "effect/Context";
+import * as SecureRandom from "effect/crypto/SecureRandom";
 import * as DateTime from "effect/DateTime";
 import * as Effect from "effect/Effect";
 import * as FileSystem from "effect/FileSystem";
@@ -72,8 +74,10 @@ export const DREAM_ARTIFACT_MAX_BYTES_PER_RUN = 48_000;
 export const DREAM_INPUT_PAGE_MAX_BYTES = 48_000;
 const DREAM_WALL_CLOCK_MS = 30 * 60_000;
 const UNLAUNCHED_RUN_GRACE_MS = 5 * 60_000;
-/** Grace window for a finished dream worker to finish its turn before force-stop + archive. */
+/** Grace window for a finished dream worker to settle before interrupting its initial turn. */
 export const DREAM_FINISH_ARCHIVE_GRACE_MS = 60_000;
+/** Fallback window after grace expiry to force-archive if an interrupted worker never settles. */
+export const DREAM_FINISH_FORCE_ARCHIVE_MS = DREAM_FINISH_ARCHIVE_GRACE_MS * 2;
 const MAX_PROPOSED_TASKS_PER_RUN = 3;
 export const DREAM_PROPOSED_TASK_LABEL = "proposed-by=dream";
 export const DREAM_PROPOSED_TASK_PRIORITY = 900;
@@ -123,17 +127,17 @@ export interface ProjectDreamExecutorPort {
     readonly modelSelection: ModelSelection;
     readonly prompt: string;
   }) => Effect.Effect<{ readonly threadId: ThreadId }, ProjectHubStorageError>;
-  /** True once the thread has no run in progress, or is gone. */
+  /** True once the dream's initial turn has no run in progress, or the thread is gone. */
   readonly isSettled: (threadId: ThreadId) => Effect.Effect<boolean>;
-  /** True once the thread is archived, or is gone. */
+  /** True once the thread is archived, gone, or continued by a follow-up turn. */
   readonly isArchived?: (threadId: ThreadId) => Effect.Effect<boolean>;
   readonly stop: (input: {
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
     readonly reason?: string | undefined;
   }) => Effect.Effect<void>;
-  /** Moves a finished worker out of the sidebar; its run keeps the id for the transcript. */
-  readonly archive: (threadId: ThreadId) => Effect.Effect<void>;
+  /** Moves a finished worker out of the sidebar; returns false if archival failed and should retry. */
+  readonly archive: (threadId: ThreadId) => Effect.Effect<boolean | void>;
 }
 
 export class ProjectDreamExecutor extends Context.Service<
@@ -174,6 +178,7 @@ interface DreamRunRow {
   readonly reverted_at: string | null;
   readonly thread_id: string | null;
   readonly finish_rejections: number;
+  readonly archive_pending_since: string | null;
 }
 
 /** The instructions a dream worker starts with. */
@@ -958,6 +963,53 @@ export const layerDefaultDreamExecutor = Layer.effect(
       ThreadManagementService.ThreadManagementService,
     );
     const projectionStoreOpt = yield* Effect.serviceOption(ProjectionStore.ProjectionStoreV2);
+    const randomOpt = yield* Effect.serviceOption(SecureRandom.SecureRandom);
+    let fallbackAttemptSeq = 0;
+
+    const nextAttemptId = (): Effect.Effect<string> =>
+      Option.isSome(randomOpt)
+        ? randomOpt.value.uuidV4()
+        : DateTime.now.pipe(
+            Effect.map((now) => {
+              fallbackAttemptSeq += 1;
+              return `${DateTime.toEpochMillis(now)}-${fallbackAttemptSeq}`;
+            }),
+          );
+
+    const readDreamThreadState = Effect.fn("ProjectDreamExecutor.readDreamThreadState")(function* (
+      threadId: ThreadId,
+    ) {
+      if (Option.isNone(projectionStoreOpt)) {
+        return { kind: "unavailable" as const };
+      }
+      const store = projectionStoreOpt.value;
+      const shell = yield* store.getThreadShell(threadId);
+      if (shell === null || shell.deletedAt !== null) {
+        return { kind: "gone" as const };
+      }
+      const records = yield* store.getThreadRecords(threadId, ["runs"]);
+      const dreamRun = records.runs.find((run) => run.ordinal === 1) ?? null;
+      const hasFollowUpTurn = records.runs.some((run) => run.ordinal > 1);
+      return {
+        kind: "present" as const,
+        archived: shell.archivedAt !== null,
+        dreamRun,
+        hasFollowUpTurn,
+      };
+    });
+
+    const isArchivedOrSkipped = Effect.fn("ProjectDreamExecutor.isArchived")(function* (
+      threadId: ThreadId,
+    ) {
+      if (Option.isNone(projectionStoreOpt)) return true;
+      return yield* readDreamThreadState(threadId).pipe(
+        Effect.map((state) => {
+          if (state.kind !== "present") return true;
+          return state.archived || state.hasFollowUpTurn;
+        }),
+        Effect.orElseSucceed(() => false),
+      );
+    });
 
     return ProjectDreamExecutor.of({
       start: Effect.fn("ProjectDreamExecutor.start")(function* (input) {
@@ -995,44 +1047,75 @@ export const layerDefaultDreamExecutor = Layer.effect(
       }),
       isSettled: Effect.fn("ProjectDreamExecutor.isSettled")(function* (threadId) {
         if (Option.isNone(projectionStoreOpt)) return true;
-        const store = projectionStoreOpt.value;
-        return yield* Effect.gen(function* () {
-          const shell = yield* store.getThreadShell(threadId);
-          if (shell === null || shell.deletedAt !== null) return true;
-          const records = yield* store.getThreadRecords(threadId, ["runs"]);
-          return (
-            records.runs.length > 0 &&
-            records.runs.every((run) => ThreadManagementService.isTerminalRunStatus(run.status))
-          );
-        }).pipe(Effect.orElseSucceed(() => false));
-      }),
-      isArchived: Effect.fn("ProjectDreamExecutor.isArchived")(function* (threadId) {
-        if (Option.isNone(projectionStoreOpt)) return true;
-        const store = projectionStoreOpt.value;
-        return yield* store.getThreadShell(threadId).pipe(
-          Effect.map(
-            (shell) => shell === null || shell.deletedAt !== null || shell.archivedAt !== null,
-          ),
+        return yield* readDreamThreadState(threadId).pipe(
+          Effect.map((state) => {
+            if (state.kind !== "present") return true;
+            if (state.dreamRun !== null) {
+              return ThreadManagementService.isTerminalRunStatus(state.dreamRun.status);
+            }
+            return state.hasFollowUpTurn;
+          }),
           Effect.orElseSucceed(() => false),
         );
       }),
+      isArchived: isArchivedOrSkipped,
       archive: Effect.fn("ProjectDreamExecutor.archive")(function* (threadId) {
-        if (Option.isNone(threadManagementOpt)) return;
-        yield* threadManagementOpt.value
+        if (Option.isNone(threadManagementOpt)) return true;
+        if (Option.isSome(projectionStoreOpt)) {
+          const state = yield* readDreamThreadState(threadId).pipe(
+            Effect.orElseSucceed(() => ({ kind: "error" as const })),
+          );
+          if (state.kind === "error") return false;
+          if (state.kind !== "present" || state.archived || state.hasFollowUpTurn) {
+            return true;
+          }
+        }
+        const attemptId = yield* nextAttemptId();
+        return yield* threadManagementOpt.value
           .dispatch({
             type: "thread.archive",
-            commandId: CommandId.make(`dream-archive:${threadId}`),
+            commandId: CommandId.make(`dream-archive:${threadId}:${attemptId}`),
             threadId,
           })
-          .pipe(Effect.ignore);
+          .pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              Effect.logWarning("ProjectDreamExecutor failed to archive dream thread", {
+                threadId,
+                error: error.message,
+              }).pipe(
+                Effect.andThen(
+                  Option.isSome(projectionStoreOpt)
+                    ? isArchivedOrSkipped(threadId)
+                    : Effect.succeed(false),
+                ),
+              ),
+            ),
+          );
       }),
       stop: Effect.fn("ProjectDreamExecutor.stop")(function* (input) {
         if (Option.isNone(threadManagementOpt)) return;
+        let targetRunId: RunId | undefined = undefined;
+        if (Option.isSome(projectionStoreOpt)) {
+          const state = yield* readDreamThreadState(input.threadId).pipe(
+            Effect.orElseSucceed(() => ({ kind: "error" as const })),
+          );
+          if (state.kind !== "present") return;
+          if (
+            state.dreamRun === null ||
+            ThreadManagementService.isTerminalRunStatus(state.dreamRun.status)
+          ) {
+            return;
+          }
+          targetRunId = state.dreamRun.id;
+        }
+        const attemptId = yield* nextAttemptId();
         yield* threadManagementOpt.value
           .interruptThread({
             projectId: input.projectId,
             threadId: input.threadId,
-            commandId: CommandId.make(`dream-stop:${input.threadId}`),
+            commandId: CommandId.make(`dream-stop:${input.threadId}:${attemptId}`),
+            ...(targetRunId === undefined ? {} : { runId: targetRunId }),
             reason: input.reason ?? "Dream time cap reached",
           })
           .pipe(Effect.ignore);
@@ -1406,44 +1489,57 @@ const make = Effect.gen(function* () {
 
   // Guards the short sections that start or revert a run; a running row marks the long part.
   const activeProjects = new Set<ProjectId>();
-  interface PendingArchiveEntry {
-    readonly projectId: ProjectId;
-    readonly completedAtMs: number;
-  }
-  const pendingArchiveThreads = new Map<ThreadId, PendingArchiveEntry>();
-  const archivedDreamThreads = new Set<ThreadId>();
   const archivingDreamThreads = new Set<ThreadId>();
+  const stoppedPendingArchiveThreads = new Set<ThreadId>();
+
+  const clearArchivePending = (runId: string, threadId: ThreadId) =>
+    db.sql`
+      UPDATE hub_dream_runs
+      SET archive_pending_since = NULL
+      WHERE id = ${runId}
+    `.pipe(
+      Effect.andThen(
+        Effect.sync(() => {
+          stoppedPendingArchiveThreads.delete(threadId);
+        }),
+      ),
+      Effect.catch((error) =>
+        Effect.logWarning("ProjectDreamService could not clear archive_pending_since", {
+          dreamRunId: runId,
+          threadId,
+          error: error.message,
+        }),
+      ),
+    );
 
   const archiveDreamThreadOnce = Effect.fn("ProjectDreamService.archiveDreamThreadOnce")(
     function* (input: {
+      readonly runId: string;
       readonly projectId: ProjectId;
       readonly threadId: ThreadId;
       readonly stopReason?: string | undefined;
     }) {
-      if (archivedDreamThreads.has(input.threadId)) {
-        pendingArchiveThreads.delete(input.threadId);
-        return;
-      }
       if (archivingDreamThreads.has(input.threadId)) {
         return;
       }
       archivingDreamThreads.add(input.threadId);
       yield* Effect.gen(function* () {
         if (executor.isArchived !== undefined && (yield* executor.isArchived(input.threadId))) {
-          pendingArchiveThreads.delete(input.threadId);
-          archivedDreamThreads.add(input.threadId);
+          yield* clearArchivePending(input.runId, input.threadId);
           return;
         }
-        if (input.stopReason !== undefined) {
+        if (input.stopReason !== undefined && !stoppedPendingArchiveThreads.has(input.threadId)) {
+          stoppedPendingArchiveThreads.add(input.threadId);
           yield* executor.stop({
             projectId: input.projectId,
             threadId: input.threadId,
             reason: input.stopReason,
           });
         }
-        yield* executor.archive(input.threadId);
-        pendingArchiveThreads.delete(input.threadId);
-        archivedDreamThreads.add(input.threadId);
+        const archived = yield* executor.archive(input.threadId);
+        if (archived !== false) {
+          yield* clearArchivePending(input.runId, input.threadId);
+        }
       }).pipe(
         Effect.ensuring(
           Effect.sync(() => {
@@ -1460,89 +1556,79 @@ const make = Effect.gen(function* () {
       readonly projectId?: ProjectId | undefined;
       readonly forceStopReason?: string | undefined;
     }) {
-      const candidates = new Map<ThreadId, PendingArchiveEntry>();
-      for (const [threadId, entry] of pendingArchiveThreads) {
-        if (input.projectId !== undefined && entry.projectId !== input.projectId) continue;
-        candidates.set(threadId, entry);
-      }
-      if (executor.isArchived !== undefined) {
-        const finishedRows = yield* (
-          input.projectId !== undefined
-            ? db.sql<{
-                readonly project_id: string;
-                readonly thread_id: string;
-                readonly completed_at: string | null;
-                readonly started_at: string;
-              }>`
-              SELECT project_id, thread_id, completed_at, started_at
+      const pendingRows = yield* (
+        input.projectId !== undefined
+          ? db.sql<{
+              readonly id: string;
+              readonly project_id: string;
+              readonly thread_id: string | null;
+              readonly archive_pending_since: string;
+            }>`
+              SELECT id, project_id, thread_id, archive_pending_since
               FROM hub_dream_runs
-              WHERE project_id = ${input.projectId}
-                AND status NOT IN ('queued', 'running')
-                AND thread_id IS NOT NULL
-              ORDER BY COALESCE(completed_at, started_at) DESC
-              LIMIT 20
+              WHERE archive_pending_since IS NOT NULL
+                AND project_id = ${input.projectId}
             `
-            : db.sql<{
-                readonly project_id: string;
-                readonly thread_id: string;
-                readonly completed_at: string | null;
-                readonly started_at: string;
-              }>`
-              SELECT project_id, thread_id, completed_at, started_at
+          : db.sql<{
+              readonly id: string;
+              readonly project_id: string;
+              readonly thread_id: string | null;
+              readonly archive_pending_since: string;
+            }>`
+              SELECT id, project_id, thread_id, archive_pending_since
               FROM hub_dream_runs
-              WHERE status NOT IN ('queued', 'running')
-                AND thread_id IS NOT NULL
-              ORDER BY COALESCE(completed_at, started_at) DESC
-              LIMIT 50
+              WHERE archive_pending_since IS NOT NULL
             `
-        ).pipe(Effect.orElseSucceed(() => []));
-        for (const row of finishedRows) {
-          const threadId = ThreadId.make(row.thread_id);
-          if (
-            candidates.has(threadId) ||
-            archivedDreamThreads.has(threadId) ||
-            archivingDreamThreads.has(threadId)
-          ) {
-            continue;
-          }
-          const completedAtMs = parseIsoEpochMs(row.completed_at ?? row.started_at) ?? input.nowMs;
-          candidates.set(threadId, {
-            projectId: row.project_id as ProjectId,
-            completedAtMs,
-          });
-        }
-      }
+      ).pipe(Effect.orElseSucceed(() => []));
 
-      for (const [threadId, entry] of candidates) {
-        if (archivedDreamThreads.has(threadId)) {
-          pendingArchiveThreads.delete(threadId);
+      for (const row of pendingRows) {
+        if (row.thread_id === null) {
+          yield* db.sql`
+            UPDATE hub_dream_runs SET archive_pending_since = NULL WHERE id = ${row.id}
+          `.pipe(Effect.ignore);
           continue;
         }
+        const projectId = row.project_id as ProjectId;
+        const threadId = ThreadId.make(row.thread_id);
         if (archivingDreamThreads.has(threadId)) {
           continue;
         }
         if (executor.isArchived !== undefined && (yield* executor.isArchived(threadId))) {
-          pendingArchiveThreads.delete(threadId);
-          archivedDreamThreads.add(threadId);
+          yield* clearArchivePending(row.id, threadId);
           continue;
         }
         if (yield* executor.isSettled(threadId)) {
-          yield* archiveDreamThreadOnce({ projectId: entry.projectId, threadId });
+          yield* archiveDreamThreadOnce({ runId: row.id, projectId, threadId });
           continue;
         }
         if (input.forceStopReason !== undefined) {
           yield* archiveDreamThreadOnce({
-            projectId: entry.projectId,
+            runId: row.id,
+            projectId,
             threadId,
             stopReason: input.forceStopReason,
           });
           continue;
         }
-        if (input.nowMs - entry.completedAtMs >= DREAM_FINISH_ARCHIVE_GRACE_MS) {
+        const pendingSinceMs = parseIsoEpochMs(row.archive_pending_since) ?? input.nowMs;
+        const elapsedMs = input.nowMs - pendingSinceMs;
+        if (elapsedMs >= DREAM_FINISH_FORCE_ARCHIVE_MS) {
           yield* archiveDreamThreadOnce({
-            projectId: entry.projectId,
+            runId: row.id,
+            projectId,
             threadId,
             stopReason: "Dream finished; worker did not settle in time.",
+          });
+        } else if (
+          elapsedMs >= DREAM_FINISH_ARCHIVE_GRACE_MS &&
+          !stoppedPendingArchiveThreads.has(threadId)
+        ) {
+          // Interrupt the dream's initial turn first; run.updated or the next sweep archives once settled.
+          stoppedPendingArchiveThreads.add(threadId);
+          yield* executor.stop({
+            projectId,
+            threadId,
+            reason: "Dream finished; worker did not settle in time.",
           });
         }
       }
@@ -2096,6 +2182,7 @@ const make = Effect.gen(function* () {
       changedPaths,
       status,
       closed,
+      archivePendingSince,
       created,
       baseSummary,
       memoryIndexBytes,
@@ -2128,6 +2215,7 @@ const make = Effect.gen(function* () {
           input.status === "completed"
             ? (runInputStates.get(row.id)?.pendingPage?.coveredItems ?? [])
             : [];
+        const initialArchivePendingSince = row.thread_id !== null ? completedAt : null;
 
         const txResult = yield* db.sql
           .withTransaction(
@@ -2142,6 +2230,7 @@ const make = Effect.gen(function* () {
                 if (!cov.recorded) {
                   return {
                     closed: false as const,
+                    archivePendingSince: null as string | null,
                     created: [] as ReadonlyArray<ProjectBoardTask>,
                     baseSummary: initialSummary,
                   };
@@ -2149,7 +2238,10 @@ const make = Effect.gen(function* () {
               }
               const updated =
                 input.status === "completed"
-                  ? yield* db.sql<{ readonly id: string }>`
+                  ? yield* db.sql<{
+                      readonly id: string;
+                      readonly archive_pending_since: string | null;
+                    }>`
                       UPDATE hub_dream_runs
                       SET
                         status = ${status},
@@ -2157,11 +2249,18 @@ const make = Effect.gen(function* () {
                         changed_paths_json = ${encodeJson(changedPaths)},
                         revisions_json = ${encodeJson(revisions)},
                         error_message = ${errorMessage},
-                        completed_at = ${completedAt}
+                        completed_at = ${completedAt},
+                        archive_pending_since = CASE
+                          WHEN status = 'running' THEN ${initialArchivePendingSince}
+                          ELSE archive_pending_since
+                        END
                       WHERE id = ${row.id} AND status IN ('running', 'partial')
-                      RETURNING id
+                      RETURNING id, archive_pending_since
                     `
-                  : yield* db.sql<{ readonly id: string }>`
+                  : yield* db.sql<{
+                      readonly id: string;
+                      readonly archive_pending_since: string | null;
+                    }>`
                       UPDATE hub_dream_runs
                       SET
                         status = ${status},
@@ -2169,13 +2268,15 @@ const make = Effect.gen(function* () {
                         changed_paths_json = ${encodeJson(changedPaths)},
                         revisions_json = ${encodeJson(revisions)},
                         error_message = ${errorMessage},
-                        completed_at = ${completedAt}
+                        completed_at = ${completedAt},
+                        archive_pending_since = ${initialArchivePendingSince}
                       WHERE id = ${row.id} AND status = 'running'
-                      RETURNING id
+                      RETURNING id, archive_pending_since
                     `;
               if (updated.length === 0) {
                 return {
                   closed: false as const,
+                  archivePendingSince: null as string | null,
                   created: [] as ReadonlyArray<ProjectBoardTask>,
                   baseSummary: initialSummary,
                 };
@@ -2208,7 +2309,12 @@ const make = Effect.gen(function* () {
                   UPDATE hub_dream_runs SET summary = ${baseSummary} WHERE id = ${row.id}
                 `;
               }
-              return { closed: true as const, created, baseSummary };
+              return {
+                closed: true as const,
+                archivePendingSince: updated[0]?.archive_pending_since ?? null,
+                created,
+                baseSummary,
+              };
             }),
           )
           .pipe(
@@ -2345,26 +2451,17 @@ const make = Effect.gen(function* () {
       },
     });
     yield* configService.notifyChange({ projectId, area: "dreams" });
-    if (row.thread_id !== null) {
+    if (row.thread_id !== null && archivePendingSince !== null) {
       const threadId = ThreadId.make(row.thread_id);
       if (input.deferArchiveUntilSettled === true) {
-        const alreadyArchived =
-          archivedDreamThreads.has(threadId) ||
-          (executor.isArchived !== undefined && (yield* executor.isArchived(threadId)));
-        if (alreadyArchived) {
-          pendingArchiveThreads.delete(threadId);
-          archivedDreamThreads.add(threadId);
+        if (executor.isArchived !== undefined && (yield* executor.isArchived(threadId))) {
+          yield* clearArchivePending(row.id, threadId);
         } else if (yield* executor.isSettled(threadId)) {
-          yield* archiveDreamThreadOnce({ projectId, threadId });
-        } else {
-          // Let dream_finish return and the turn settle before thread.archive detaches the session.
-          pendingArchiveThreads.set(threadId, {
-            projectId,
-            completedAtMs: parseIsoEpochMs(completedAt) ?? (yield* nowEpochMs),
-          });
+          yield* archiveDreamThreadOnce({ runId: row.id, projectId, threadId });
         }
+        // Otherwise leave archive_pending_since set for settleDreamWorkers to archive once settled.
       } else {
-        yield* archiveDreamThreadOnce({ projectId, threadId });
+        yield* archiveDreamThreadOnce({ runId: row.id, projectId, threadId });
       }
     }
 
@@ -2448,7 +2545,8 @@ const make = Effect.gen(function* () {
       const claimed = yield* db.sql<{ readonly id: string }>`
         UPDATE hub_dream_runs
         SET status = 'running', model_selection_json = ${modelJson}, error_message = NULL,
-          started_at = ${startedAt}, completed_at = NULL, reverted_at = NULL
+          started_at = ${startedAt}, completed_at = NULL, reverted_at = NULL,
+          archive_pending_since = NULL
         WHERE id = ${dreamRunId} AND status = 'queued'
         RETURNING id
       `.pipe(Effect.mapError(storageError("dream.claimQueued")));
@@ -2614,6 +2712,7 @@ const make = Effect.gen(function* () {
       if (activeProjects.has(projectId)) continue;
       const elapsedMs = nowMs - (parseIsoEpochMs(row.started_at) ?? nowMs);
       let errorMessage: string | null = null;
+      let hitTimeCap = false;
       if (row.thread_id === null) {
         if (elapsedMs > UNLAUNCHED_RUN_GRACE_MS)
           errorMessage = "Dream interrupted before its worker started.";
@@ -2622,7 +2721,7 @@ const make = Effect.gen(function* () {
         if (yield* executor.isSettled(threadId)) {
           errorMessage = STOPPED_BEFORE_FINISH;
         } else if (elapsedMs > DREAM_WALL_CLOCK_MS) {
-          yield* executor.stop({ projectId, threadId });
+          hitTimeCap = true;
           errorMessage = STOPPED_AT_TIME_CAP;
         }
       }
@@ -2633,6 +2732,7 @@ const make = Effect.gen(function* () {
         summary: "",
         errorMessage,
         nowIso: overrideNowIso,
+        deferArchiveUntilSettled: hitTimeCap,
       }).pipe(
         Effect.asSome,
         Effect.catch((error) =>
@@ -2643,7 +2743,16 @@ const make = Effect.gen(function* () {
           }).pipe(Effect.as(Option.none<ProjectDreamRun>())),
         ),
       );
-      if (Option.isSome(run)) settled.push(run.value);
+      if (Option.isSome(run)) {
+        // Interrupt only after closeRun wins the running -> failed/partial transition so a
+        // concurrent finishDream keeps its settle grace window intact.
+        if (hitTimeCap && row.thread_id !== null) {
+          const threadId = ThreadId.make(row.thread_id);
+          stoppedPendingArchiveThreads.add(threadId);
+          yield* executor.stop({ projectId, threadId });
+        }
+        settled.push(run.value);
+      }
     }
     yield* archiveFinishedDreamThreads({ nowMs });
     return settled;
@@ -2965,28 +3074,34 @@ const make = Effect.gen(function* () {
       ORDER BY started_at ASC
     `.pipe(Effect.orElseSucceed(() => [] as ReadonlyArray<DreamRunRow>));
     for (const row of rows) {
-      if (row.thread_id !== null) {
-        yield* executor.stop({
-          projectId,
-          threadId: ThreadId.make(row.thread_id),
-          reason: "Project Hub was turned off.",
-        });
-      }
-      yield* closeRun({
+      const closed = yield* closeRun({
         row,
         status: "failed",
         summary: "",
         errorMessage: "Cancelled because Project Hub was turned off.",
         suppressOutbox: true,
+        deferArchiveUntilSettled: true,
       }).pipe(
+        Effect.as(true),
         Effect.catch((error) =>
           Effect.logWarning("ProjectDreamService could not cancel active dream run", {
             projectId,
             dreamRunId: row.id,
             error: error.message,
-          }),
+          }).pipe(Effect.as(false)),
         ),
       );
+      if (closed && row.thread_id !== null) {
+        const threadId = ThreadId.make(row.thread_id);
+        if (!(yield* executor.isSettled(threadId))) {
+          stoppedPendingArchiveThreads.add(threadId);
+          yield* executor.stop({
+            projectId,
+            threadId,
+            reason: "Project Hub was turned off.",
+          });
+        }
+      }
     }
     yield* archiveFinishedDreamThreads({
       nowMs: yield* nowEpochMs,
