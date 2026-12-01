@@ -3677,13 +3677,21 @@ it.effect(
         ).toBe(false);
         expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toBeNull();
 
-        // Delayed WS callback from before Settings Clear (t0+4.5s < t0+5s) cannot overwrite Settings Clear.
+        // Delayed WS callback from before or in the same millisecond as Settings Clear (t0+5s) cannot overwrite Settings Clear.
         expect(
           yield* hub.syncCoordinatorModelFromComposer({
             threadId: coordinatorThreadId,
             modelSelection: geminiNeon,
             eventSequence: 11,
             occurredAtMs: t0 + 4_500,
+          }),
+        ).toBe(false);
+        expect(
+          yield* hub.syncCoordinatorModelFromComposer({
+            threadId: coordinatorThreadId,
+            modelSelection: geminiNeon,
+            eventSequence: 12,
+            occurredAtMs: t0 + 5_000,
           }),
         ).toBe(false);
         expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toBeNull();
@@ -3726,6 +3734,34 @@ it.effect(
           }),
         ).toBe(false);
         expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(geminiNeon);
+
+        // (d) A newer settled run (t0+9s, no eventSequence) beats a delayed older WS callback carrying a higher eventSequence (seq=24, t0+8s).
+        const newerTurnRequestedAt = DateTime.makeUnsafe(t0 + 9_000);
+        yield* TestClock.setTime(t0 + 9_500);
+        expect(
+          yield* rotation.syncCoordinatorModelFromSettledRun({
+            projectId,
+            coordinatorThreadId,
+            run: {
+              status: "completed",
+              startedAt: newerTurnRequestedAt,
+              requestedAt: newerTurnRequestedAt,
+              userMessageId: turnBMsgId,
+              modelSelection: codexNova,
+            },
+          }),
+        ).toBe(true);
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(codexNova);
+
+        expect(
+          yield* hub.syncCoordinatorModelFromComposer({
+            threadId: coordinatorThreadId,
+            modelSelection: codexAstra,
+            eventSequence: 24,
+            occurredAtMs: t0 + 8_000,
+          }),
+        ).toBe(false);
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toEqual(codexNova);
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestEnv("model-ordering", harness)));
@@ -3788,6 +3824,74 @@ it.effect(
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });
       }).pipe(Effect.provide(makeTestEnv("clear-active-fallback", harness)));
+    }),
+);
+
+it.effect(
+  "Settings Clear issued concurrently with an in-flight fallback rotation serializes cleanly onto the inherited project default",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse(FAILURE_TEST_NOW));
+      const inheritedDefault: ModelSelection = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+      };
+      const fallbackResetStarted = yield* Deferred.make<void>();
+      const releaseFallbackReset = yield* Deferred.make<void>();
+      let gatedFirst = false;
+      const harness = makeModelHarness({
+        failedRuns: [failedRun("run-quota-clear-race", codexAstra, 5)],
+        defaultModelSelection: inheritedDefault,
+        onReset: () =>
+          Effect.gen(function* () {
+            if (!gatedFirst) {
+              gatedFirst = true;
+              yield* Deferred.succeed(fallbackResetStarted, undefined);
+              yield* Deferred.await(releaseFallbackReset);
+            }
+          }),
+      });
+      yield* Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const rotation = yield* ProjectCoordinatorRotationService.ProjectCoordinatorRotationService;
+        const projectId = ProjectId.make("proj-clear-inflight-fallback");
+        yield* enableHubWithCoordinator({
+          projectId,
+          coordinatorThreadId: ThreadId.make("thread-coord-clear-inflight-fallback"),
+          model: codexAstra,
+        });
+
+        yield* rotation.alertCoordinatorFailures(projectId);
+        yield* answerFailureAlert(projectId, "run-quota-clear-race", "switch_fallback");
+
+        // Start the fallback rotation and wait until it is mid-resetSession.
+        const fallbackFiber = yield* Effect.forkChild(rotation.maybeRotateProject(projectId));
+        yield* Deferred.await(fallbackResetStarted);
+
+        // Issue Settings Clear while the fallback rotation is in flight; it must wait on the project lock.
+        const clearFiber = yield* Effect.forkChild(
+          hub.updateConfig({ projectId, coordinatorModelSelection: null }),
+        );
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(releaseFallbackReset, undefined);
+
+        yield* Fiber.join(fallbackFiber);
+        yield* Fiber.join(clearFiber);
+
+        expect((yield* hub.getConfig(projectId))?.coordinatorModelSelection).toBeNull();
+        expect(harness.resets.map((reset) => reset.modelSelection)).toEqual([
+          DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+          inheritedDefault,
+        ]);
+        expect((yield* hub.getSnapshot(projectId)).coordinatorSession).toEqual({
+          activeModel: inheritedDefault,
+          fallbackFor: null,
+        });
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }).pipe(Effect.provide(makeTestEnv("clear-inflight-fallback", harness)));
     }),
 );
 

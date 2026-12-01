@@ -1598,12 +1598,11 @@ const make = Effect.gen(function* () {
                 if (
                   input.occurredAtMs !== undefined &&
                   watermark?.settingsUpdatedAtMs !== undefined &&
-                  input.occurredAtMs < watermark.settingsUpdatedAtMs
+                  input.occurredAtMs <= watermark.settingsUpdatedAtMs
                 ) {
                   return { updated: false, config: existing };
                 }
                 if (
-                  input.eventSequence === undefined &&
                   input.occurredAtMs !== undefined &&
                   watermark !== null &&
                   input.occurredAtMs < watermark.updatedAtMs
