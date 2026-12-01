@@ -4,11 +4,15 @@ import * as Effect from "effect/Effect";
 import * as Result from "effect/Result";
 
 import {
+  agentApprovalAppUrlConfig,
   buildTimeHostedAppOrigin,
+  defaultAgentApprovalAppUrl,
+  defaultHostedAppUrl,
   hostedAppUrlConfig,
   makeHostedAppUrlConfig,
   makeCloudCliOAuthConfig,
   makeRelayUrlConfig,
+  resolveDefaultAgentApprovalAppUrl,
   resolveRelayClientTracingConfig,
 } from "./publicConfig.ts";
 
@@ -36,6 +40,21 @@ it.effect("rejects malformed or insecure hosted app URLs", () =>
       );
       assert.isTrue(Result.isFailure(result), value);
     }
+  }),
+);
+
+it.effect("defaults hosted and agent-approval app URLs to app.b3hub.dev on every channel", () =>
+  Effect.gen(function* () {
+    assert.equal(defaultHostedAppUrl, "https://app.b3hub.dev");
+    assert.equal(defaultAgentApprovalAppUrl, "https://app.b3hub.dev");
+    assert.equal(resolveDefaultAgentApprovalAppUrl(undefined, "latest"), "https://app.b3hub.dev");
+    assert.equal(resolveDefaultAgentApprovalAppUrl(undefined, "nightly"), "https://app.b3hub.dev");
+    assert.equal(
+      resolveDefaultAgentApprovalAppUrl("https://app.example.dev/", "nightly"),
+      "https://app.example.dev",
+    );
+    assert.equal(yield* hostedAppUrlConfig.pipe(provideEnv({})), "https://app.b3hub.dev");
+    assert.equal(yield* agentApprovalAppUrlConfig.pipe(provideEnv({})), "https://app.b3hub.dev");
   }),
 );
 

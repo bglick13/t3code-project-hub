@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vite-plus/test";
-import { providerAuthReturnUrl } from "./providerAuthReturnUrl.ts";
+import { providerAuthReturnUrl, resolveProviderAuthHostedOrigin } from "./providerAuthReturnUrl.ts";
 
 describe("provider auth return destinations", () => {
   it.each(["t3code", "t3code-dev"])(
@@ -13,9 +13,42 @@ describe("provider auth return destinations", () => {
       ).toBe(`${scheme}://app/settings/providers?instanceId=work`);
     },
   );
+  it("allows the default hosted app origin and loopback web origins, not app.t3.codes", () => {
+    expect(resolveProviderAuthHostedOrigin()).toBe("https://app.b3hub.dev");
+    expect(
+      providerAuthReturnUrl("https://app.b3hub.dev/welcome?code=secret#agents:machine-id"),
+    ).toBe("https://app.b3hub.dev/welcome#agents:machine-id");
+    expect(
+      providerAuthReturnUrl(
+        "https://app.b3hub.dev/settings/providers?environmentId=remote-1&instanceId=work&code=secret",
+      ),
+    ).toBe("https://app.b3hub.dev/settings/providers?environmentId=remote-1&instanceId=work");
+    expect(providerAuthReturnUrl("http://127.0.0.1:5733/welcome#agents:local")).toBe(
+      "http://127.0.0.1:5733/welcome#agents:local",
+    );
+    expect(providerAuthReturnUrl("https://app.t3.codes/welcome#agents:machine-id")).toBeUndefined();
+  });
+  it("honors a valid custom hosted app origin override and ignores malformed ones", () => {
+    expect(
+      providerAuthReturnUrl(
+        "https://app.custom.dev/welcome#agents:machine-id",
+        "https://app.custom.dev/",
+      ),
+    ).toBe("https://app.custom.dev/welcome#agents:machine-id");
+    expect(
+      providerAuthReturnUrl(
+        "https://app.b3hub.dev/welcome#agents:machine-id",
+        "https://app.custom.dev",
+      ),
+    ).toBeUndefined();
+    for (const invalid of ["http://app.custom.dev", "https://app.custom.dev/nested", "not-a-url"]) {
+      expect(resolveProviderAuthHostedOrigin(invalid)).toBe("https://app.b3hub.dev");
+    }
+  });
   it.each([
     "t3code://attacker/welcome",
     "t3code://app/welcome/../evil",
     "https://attacker.example/welcome",
+    "https://app.t3.codes/settings/providers?instanceId=work",
   ])("rejects %s", (url) => expect(providerAuthReturnUrl(url)).toBeUndefined());
 });

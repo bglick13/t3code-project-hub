@@ -49,7 +49,8 @@ const configuredDesktopUpdateRepository =
 const configuredDesktopUrlScheme =
   process.env.T3CODE_DESKTOP_URL_SCHEME?.trim().toLowerCase() || "";
 const configuredHostedAppUrl = (() => {
-  const explicitHostedAppUrl = process.env.VITE_HOSTED_APP_URL?.trim();
+  const explicitHostedAppUrl =
+    process.env.VITE_HOSTED_APP_URL?.trim() || repoEnv.T3CODE_HOSTED_APP_URL?.trim();
   if (explicitHostedAppUrl) {
     return explicitHostedAppUrl;
   }

@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 
 import {
   buildHostedPairingUrl,
+  configuredHostedAppUrl,
   hasHostedPairingRequest,
   readHostedPairingRequest,
 } from "./hostedPairing";
@@ -9,6 +10,12 @@ import {
 describe("hostedPairing", () => {
   afterEach(() => {
     vi.unstubAllEnvs();
+  });
+
+  it("defaults the hosted app URL to app.b3hub.dev when VITE_HOSTED_APP_URL is unset", () => {
+    vi.stubEnv("VITE_HOSTED_APP_URL", "");
+
+    expect(configuredHostedAppUrl()).toBe("https://app.b3hub.dev");
   });
 
   it("reads hosted pairing host and query token parameters", () => {

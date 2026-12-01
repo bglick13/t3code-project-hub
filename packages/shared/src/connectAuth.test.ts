@@ -3,20 +3,25 @@ import { describe, expect, it } from "vite-plus/test";
 import {
   buildConnectAuthorizeRequestUrl,
   connectLoopbackRedirectUri,
+  DEFAULT_HOSTED_APP_URL,
   readConnectAuthorizeRequest,
 } from "./connectAuth.ts";
 
 describe("connectAuth", () => {
+  it("defaults the hosted app URL to app.b3hub.dev", () => {
+    expect(DEFAULT_HOSTED_APP_URL).toBe("https://app.b3hub.dev");
+  });
+
   it("round-trips state, challenge, and loopback port through the authorize URL fragment", () => {
     const url = buildConnectAuthorizeRequestUrl({
-      hostedAppUrl: "https://app.t3.codes",
+      hostedAppUrl: DEFAULT_HOSTED_APP_URL,
       state: "q7mK9xV2pL4nR8sT6wYzAQ",
       challenge: "E9Melhoa2OwvFrEMTJguCHaoeK1t8URWbuGJSstw-cM",
       loopbackPort: 34338,
     });
     const parsed = new URL(url);
 
-    expect(parsed.origin).toBe("https://app.t3.codes");
+    expect(parsed.origin).toBe("https://app.b3hub.dev");
     expect(parsed.pathname).toBe("/connect");
     expect(parsed.search).toBe("");
     expect(readConnectAuthorizeRequest(parsed)).toEqual({

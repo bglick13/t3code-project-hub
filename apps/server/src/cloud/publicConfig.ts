@@ -123,21 +123,31 @@ const buildTimeHostedAppUrl = buildTimeHostedAppOrigin(
     : __T3CODE_BUILD_HOSTED_APP_URL__,
 );
 
-const NIGHTLY_HOSTED_APP_URL = "https://nightly.app.t3.codes";
+const NIGHTLY_HOSTED_APP_URL = DEFAULT_HOSTED_APP_URL;
 
 /** The hosted app this build links to and falls back to when T3CODE_HOSTED_APP_URL is invalid. */
 export const defaultHostedAppUrl = buildTimeHostedAppUrl || DEFAULT_HOSTED_APP_URL;
 
 /**
- * Where agent sign-ins on the T3 Connect address are approved. A nightly build defaults to the
- * nightly hosted app, which ships the same approval page; app.t3.codes serves stable. A build
- * that bakes in its own hosted app (a fork on its own relay) uses that for both channels.
+ * Where agent sign-ins on the T3 Connect address are approved. A build that bakes in its own
+ * hosted app uses that for every channel; otherwise both stable and nightly use our hosted app.
  */
-export const defaultAgentApprovalAppUrl =
-  buildTimeHostedAppUrl ||
-  (typeof __T3CODE_BUILD_CHANNEL__ !== "undefined" && __T3CODE_BUILD_CHANNEL__ === "nightly"
-    ? NIGHTLY_HOSTED_APP_URL
-    : DEFAULT_HOSTED_APP_URL);
+export function resolveDefaultAgentApprovalAppUrl(
+  buildHostedAppUrl: string | undefined,
+  channel: "nightly" | "latest" | undefined,
+): string {
+  return (
+    buildTimeHostedAppOrigin(buildHostedAppUrl) ||
+    (channel === "nightly" ? NIGHTLY_HOSTED_APP_URL : DEFAULT_HOSTED_APP_URL)
+  );
+}
+
+export const defaultAgentApprovalAppUrl = resolveDefaultAgentApprovalAppUrl(
+  typeof __T3CODE_BUILD_HOSTED_APP_URL__ === "undefined"
+    ? undefined
+    : __T3CODE_BUILD_HOSTED_APP_URL__,
+  typeof __T3CODE_BUILD_CHANNEL__ === "undefined" ? undefined : __T3CODE_BUILD_CHANNEL__,
+);
 
 export function makeHostedAppUrlConfig(fallback: string) {
   return makePublicValueConfig("T3CODE_HOSTED_APP_URL", fallback).pipe(

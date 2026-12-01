@@ -79,8 +79,8 @@ const VARIANT_CONFIG = {
   },
 } as const;
 
-// Copied thread links open the app. app.t3.codes/.well-known lists every variant's identifiers.
-const HOSTED_APP_HOST = "app.t3.codes";
+// Copied thread links open the app. app.b3hub.dev/.well-known lists every variant's identifiers.
+const HOSTED_APP_HOST = "app.b3hub.dev";
 
 const repoEnv: { readonly T3CODE_MOBILE_VERSION?: string | undefined } = {};
 const DEFAULT_APP_VERSION_CONFIG = {
