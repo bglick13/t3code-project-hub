@@ -9,6 +9,7 @@ import {
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   evaluateAttentionSuppression,
+  formatProvisionalHabitModelKey,
   MAX_CROSS_PROJECT_HOP_COUNT,
   resolveSystemIanaTimezone,
   type ModelSelection,
@@ -39,6 +40,8 @@ import {
   type ProjectHubCrossProjectMessageResult,
   type ProjectHubDevOpsPolicy,
   type ProjectHubDirectoryEntry,
+  type ProjectHubProvisionalHabitPromoteResult,
+  type ProjectHubProvisionalHabitPruneStaleResult,
   type ProjectHubResetCircuitBreakerResult,
   type ProjectHubReviewPolicyPatch,
   type ProjectHubRotateCoordinatorResult,
@@ -59,6 +62,8 @@ import {
   type ProjectMemoryFile,
   type ProjectMemoryRevision,
   type ProjectMemorySearchHit,
+  type ProjectProvisionalHabit,
+  type ProjectProvisionalHabitSource,
   type ProjectOutboxLevel,
   type ProjectOutboxMessage,
   type ProjectOutboxStatus,
@@ -377,6 +382,42 @@ export class ProjectHubService extends Context.Service<
       query: string,
       limit?: number | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectMemorySearchHit>, ProjectHubStorageError>;
+    readonly listProvisionalHabits: (
+      projectId: ProjectId,
+      options?: {
+        readonly includeClosed?: boolean | undefined;
+        readonly nowIso?: string | undefined;
+        readonly staleAfterDays?: number | undefined;
+      },
+    ) => Effect.Effect<ReadonlyArray<ProjectProvisionalHabit>, ProjectHubStorageError>;
+    readonly proposeProvisionalHabit: (input: {
+      readonly projectId: ProjectId;
+      readonly title: string;
+      readonly ruleText: string;
+      readonly rationale?: string | undefined;
+      readonly source: ProjectProvisionalHabitSource;
+      readonly sourceModelKey?: string | null | undefined;
+      readonly nowIso?: string | undefined;
+    }) => Effect.Effect<ProjectProvisionalHabit, ProjectHubDomainError>;
+    readonly promoteProvisionalHabit: (input: {
+      readonly projectId: ProjectId;
+      readonly habitId: string;
+    }) => Effect.Effect<ProjectHubProvisionalHabitPromoteResult, ProjectHubDomainError>;
+    readonly keepProvisionalHabit: (input: {
+      readonly projectId: ProjectId;
+      readonly habitId: string;
+    }) => Effect.Effect<ProjectProvisionalHabit, ProjectHubDomainError>;
+    readonly dismissProvisionalHabit: (input: {
+      readonly projectId: ProjectId;
+      readonly habitId: string;
+    }) => Effect.Effect<ProjectProvisionalHabit, ProjectHubDomainError>;
+    readonly restoreProvisionalHabit: (input: {
+      readonly projectId: ProjectId;
+      readonly habitId: string;
+    }) => Effect.Effect<ProjectProvisionalHabit, ProjectHubDomainError>;
+    readonly pruneStaleProvisionalHabits: (input: {
+      readonly projectId: ProjectId;
+    }) => Effect.Effect<ProjectHubProvisionalHabitPruneStaleResult, ProjectHubStorageError>;
     readonly readArtifact: (
       projectId: ProjectId,
       artifactIdOrSlug: string,
@@ -1120,6 +1161,7 @@ const make = Effect.gen(function* () {
       );
     }
     let wasEnabled: boolean | null = null;
+    let previousCoordinatorModelKey: string | null = null;
     const updated =
       input.coordinatorThreadId !== undefined ||
       input.enabled !== undefined ||
@@ -1129,6 +1171,9 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const existing = yield* configService.get(input.projectId);
               wasEnabled = existing?.enabled ?? false;
+              previousCoordinatorModelKey = formatProvisionalHabitModelKey(
+                existing?.coordinatorModelSelection,
+              );
               const { next, activeRunId } =
                 input.enabled === false
                   ? yield* commitDisableAndSnapshotRun(
@@ -1161,6 +1206,17 @@ const make = Effect.gen(function* () {
             }),
           )
         : yield* configService.updateExisting(input);
+    if (input.coordinatorModelSelection !== undefined) {
+      const nextCoordinatorModelKey = formatProvisionalHabitModelKey(
+        updated.coordinatorModelSelection,
+      );
+      if (nextCoordinatorModelKey !== previousCoordinatorModelKey) {
+        yield* memory.markProvisionalHabitsStaleForModelChange({
+          projectId: input.projectId,
+          nextModelKey: nextCoordinatorModelKey,
+        });
+      }
+    }
     yield* timers.reconcileNightlyDream({
       projectId: input.projectId,
       timeOfDay: input.nightlyDreamTime,
@@ -1194,16 +1250,32 @@ const make = Effect.gen(function* () {
     Effect.fn("ProjectHubService.syncCoordinatorModelFromComposer")(function* (input) {
       const projectId = configService.findEnabledProjectByCoordinatorThreadSync(input.threadId);
       if (projectId === null) return false;
-      const outcome = yield* rotation.withProjectLock(
+      const { outcome, previousModelKey } = yield* rotation.withProjectLock(
         projectId,
-        configService.syncCoordinatorModelFromComposer({
-          projectId,
-          expectedCoordinatorThreadId: input.threadId,
-          modelSelection: input.modelSelection,
-          ...(input.eventSequence === undefined ? {} : { eventSequence: input.eventSequence }),
-          ...(input.occurredAtMs === undefined ? {} : { occurredAtMs: input.occurredAtMs }),
+        Effect.gen(function* () {
+          const existing = yield* configService.get(projectId);
+          const previousModelKey = formatProvisionalHabitModelKey(
+            existing?.coordinatorModelSelection,
+          );
+          const outcome = yield* configService.syncCoordinatorModelFromComposer({
+            projectId,
+            expectedCoordinatorThreadId: input.threadId,
+            modelSelection: input.modelSelection,
+            ...(input.eventSequence === undefined ? {} : { eventSequence: input.eventSequence }),
+            ...(input.occurredAtMs === undefined ? {} : { occurredAtMs: input.occurredAtMs }),
+          });
+          return { outcome, previousModelKey };
         }),
       );
+      if (outcome.updated) {
+        const nextModelKey = formatProvisionalHabitModelKey(input.modelSelection);
+        if (nextModelKey !== previousModelKey) {
+          yield* memory.markProvisionalHabitsStaleForModelChange({
+            projectId,
+            nextModelKey,
+          });
+        }
+      }
       return outcome.updated;
     });
 
@@ -3027,6 +3099,7 @@ const make = Effect.gen(function* () {
         tasks: [],
         recentPosts: [],
         memoryFiles: [],
+        provisionalHabits: [],
         artifacts: [],
         timers: [],
         nightlyDreamTimerId: null,
@@ -3047,6 +3120,7 @@ const make = Effect.gen(function* () {
       tasks,
       recentPosts,
       memoryFiles,
+      provisionalHabits,
       artifactList,
       timerList,
       nightlyDreamTimerId,
@@ -3060,6 +3134,7 @@ const make = Effect.gen(function* () {
       board.listTasks(projectId),
       board.listPosts(projectId, { limit: 100 }),
       memory.list(projectId),
+      memory.listProvisionalHabits(projectId),
       artifacts.list(projectId),
       timers.list(projectId),
       timers.nightlyDreamTimerId(projectId),
@@ -3082,6 +3157,7 @@ const make = Effect.gen(function* () {
       tasks,
       recentPosts,
       memoryFiles,
+      provisionalHabits,
       artifacts: artifactList,
       timers: timerList,
       nightlyDreamTimerId,
@@ -3212,6 +3288,13 @@ const make = Effect.gen(function* () {
     readMemory: memory.read,
     memoryHistory: memory.history,
     memorySearch: memory.search,
+    listProvisionalHabits: memory.listProvisionalHabits,
+    proposeProvisionalHabit: memory.proposeProvisionalHabit,
+    promoteProvisionalHabit: memory.promoteProvisionalHabit,
+    keepProvisionalHabit: memory.keepProvisionalHabit,
+    dismissProvisionalHabit: memory.dismissProvisionalHabit,
+    restoreProvisionalHabit: memory.restoreProvisionalHabit,
+    pruneStaleProvisionalHabits: memory.pruneStaleProvisionalHabits,
     readArtifact,
     listArtifacts: artifacts.list,
     publishArtifact: artifacts.publish,
@@ -3510,6 +3593,21 @@ export const layerDisabled = Layer.succeed(
     }),
     memorySearch: Effect.fn("ProjectHubService.disabled.memorySearch")(function* () {
       return yield* Effect.succeed([]);
+    }),
+    listProvisionalHabits: Effect.fn("ProjectHubService.disabled.listProvisionalHabits")(
+      function* () {
+        return yield* Effect.succeed([]);
+      },
+    ),
+    proposeProvisionalHabit: disabledFail,
+    promoteProvisionalHabit: disabledFail,
+    keepProvisionalHabit: disabledFail,
+    dismissProvisionalHabit: disabledFail,
+    restoreProvisionalHabit: disabledFail,
+    pruneStaleProvisionalHabits: Effect.fn(
+      "ProjectHubService.disabled.pruneStaleProvisionalHabits",
+    )(function* () {
+      return yield* Effect.succeed({ dismissedCount: 0, habits: [] });
     }),
     listArtifacts: Effect.fn("ProjectHubService.disabled.listArtifacts")(function* () {
       return yield* Effect.succeed([]);

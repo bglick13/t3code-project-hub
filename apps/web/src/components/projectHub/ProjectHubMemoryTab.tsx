@@ -1,12 +1,14 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectHubSnapshot,
-  ProjectId,
-  ProjectMemoryFile,
-  ProjectMemoryRevision,
-  ProjectMemorySearchHit,
+import {
+  classifyMemoryFileTier,
+  type EnvironmentId,
+  type ProjectHubSnapshot,
+  type ProjectId,
+  type ProjectMemoryFile,
+  type ProjectMemoryRevision,
+  type ProjectMemorySearchHit,
+  type ProjectProvisionalHabit,
 } from "@t3tools/contracts";
 import {
   memoryPathKey,
@@ -16,6 +18,10 @@ import {
 import * as Cause from "effect/Cause";
 import { T, useGT, useMessages, Var } from "gt-react";
 import {
+  CheckIcon,
+  ChevronDownIcon,
+  ChevronRightIcon,
+  ClockIcon,
   FileTextIcon,
   HistoryIcon,
   PencilIcon,
@@ -24,6 +30,8 @@ import {
   RotateCcwIcon,
   SaveIcon,
   SearchIcon,
+  ShieldCheckIcon,
+  Trash2Icon,
   XIcon,
 } from "lucide-react";
 import { useContext, useEffect, useRef, useState, type MouseEvent } from "react";
@@ -151,6 +159,57 @@ export function ProjectHubMemoryTab({
   const searchMemory = useAtomCommand(serverEnvironment.projectHubMemorySearch, {
     reportFailure: false,
   });
+  const promoteHabit = useAtomCommand(serverEnvironment.projectHubHabitPromote, {
+    reportFailure: false,
+  });
+  const keepHabit = useAtomCommand(serverEnvironment.projectHubHabitKeep, {
+    reportFailure: false,
+  });
+  const dismissHabit = useAtomCommand(serverEnvironment.projectHubHabitDismiss, {
+    reportFailure: false,
+  });
+  const restoreHabit = useAtomCommand(serverEnvironment.projectHubHabitRestore, {
+    reportFailure: false,
+  });
+  const pruneStaleHabits = useAtomCommand(serverEnvironment.projectHubHabitPruneStale, {
+    reportFailure: false,
+  });
+
+  const canWriteMemory = useAtomValue(
+    serverEnvironment.projectHubMemoryWrite.permissionAtom(environmentId),
+  );
+  const canRevertMemory = useAtomValue(
+    serverEnvironment.projectHubMemoryRevert.permissionAtom(environmentId),
+  );
+  const canPromoteHabit = useAtomValue(
+    serverEnvironment.projectHubHabitPromote.permissionAtom(environmentId),
+  );
+  const canKeepHabit = useAtomValue(
+    serverEnvironment.projectHubHabitKeep.permissionAtom(environmentId),
+  );
+  const canDismissHabit = useAtomValue(
+    serverEnvironment.projectHubHabitDismiss.permissionAtom(environmentId),
+  );
+  const canRestoreHabit = useAtomValue(
+    serverEnvironment.projectHubHabitRestore.permissionAtom(environmentId),
+  );
+  const canPruneStaleHabits = useAtomValue(
+    serverEnvironment.projectHubHabitPruneStale.permissionAtom(environmentId),
+  );
+
+  const [habitsExpanded, setHabitsExpanded] = useState(false);
+  const [showDismissedHabits, setShowDismissedHabits] = useState(false);
+  const [busyHabitId, setBusyHabitId] = useState<string | null>(null);
+  const [pruningStaleHabits, setPruningStaleHabits] = useState(false);
+
+  const allHabits = snapshot.provisionalHabits ?? [];
+  const staleHabits = allHabits.filter((habit) => habit.status === "stale");
+  const activeHabits = allHabits.filter((habit) => habit.status === "active");
+  const dismissedHabits = allHabits.filter((habit) => habit.status === "dismissed");
+  const openHabits = [...staleHabits, ...activeHabits];
+  const hasHabitSurface = openHabits.length > 0 || dismissedHabits.length > 0;
+  const visibleHabits = showDismissedHabits ? [...openHabits, ...dismissedHabits] : openHabits;
+  const habitsBusy = busyHabitId !== null || pruningStaleHabits;
 
   // A committed write is newer than any read still in flight, and it clears that file's read error.
   const applyCommittedFile = (file: ProjectMemoryFile) => {
@@ -465,417 +524,777 @@ export function ProjectHubMemoryTab({
     }
   };
 
+  const handlePromoteHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canPromoteHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await promoteHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Promoted to Human-Signed Laws"),
+        description: habit.title,
+      });
+      if (
+        selectedPathRef.current !== null &&
+        classifyMemoryFileTier(selectedPathRef.current) === "laws" &&
+        !isNewFileMode
+      ) {
+        applyCommittedFile(result.value.instructionsFile);
+        if (showHistory) {
+          void fetchHistory(result.value.instructionsFile.relPath);
+        }
+      }
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to promote habit"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleKeepHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canKeepHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await keepHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Habit reconfirmed"),
+        description: habit.title,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to reconfirm habit"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleDismissHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canDismissHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await dismissHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Habit dismissed"),
+        description: habit.title,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to dismiss habit"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handleRestoreHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canRestoreHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await restoreHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt("Habit restored"),
+        description: habit.title,
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to restore habit"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const handlePruneStaleHabits = async () => {
+    if (!canPruneStaleHabits || habitsBusy || staleHabits.length === 0) return;
+    setPruningStaleHabits(true);
+    const result = await pruneStaleHabits({
+      environmentId,
+      input: { projectId },
+    });
+    setPruningStaleHabits(false);
+    if (result._tag === "Success") {
+      toastManager.add({
+        type: "success",
+        title: gt(
+          "{count, plural, one {Pruned {count} stale habit} other {Pruned {count} stale habits}}",
+          { count: result.value.dismissedCount },
+        ),
+      });
+    } else {
+      toastManager.add({
+        type: "error",
+        title: gt("Failed to prune stale habits"),
+        description: formatEnvironmentQueryError(result.cause, resolveMessage),
+      });
+    }
+  };
+
+  const selectedTier = selectedPath !== null ? classifyMemoryFileTier(selectedPath) : null;
+
   return (
-    <div
-      ref={observeSplitRow}
-      className={cn(
-        "flex min-h-0 flex-1 divide-border",
-        splitFits ? "flex-row divide-x" : "flex-col divide-y",
-      )}
-    >
-      <ResizablePane
-        as="aside"
-        aria-label={gt("Memory files")}
-        resizable={splitFits}
-        storageKey="t3code.projectHub.memoryListWidth"
-        edge="right"
-        defaultWidth={HUB_LIST_DEFAULT_WIDTH}
-        defaultWidthFraction={HUB_LIST_DEFAULT_FRACTION}
-        minWidth={HUB_LIST_MIN_WIDTH}
-        maxWidth={HUB_LIST_MAX_WIDTH}
-        contentMinWidth={HUB_DETAIL_MIN_WIDTH}
-        resizeLabel={gt("Resize memory file list")}
-        className="flex flex-col"
-      >
-        <div className="flex flex-col gap-2 border-b border-border p-3">
-          <div className="flex items-center gap-1.5">
-            <div className="min-w-0 flex-1">
-              <Input
-                size="sm"
-                type="search"
-                value={searchQuery}
-                onChange={(event) => {
-                  const val = event.target.value;
-                  setSearchQuery(val);
-                  if (!val.trim()) {
-                    startRequest("search");
-                    setSearching(false);
-                    setSearchHits(null);
-                  }
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Enter") void handleSearch();
-                }}
-                placeholder={gt("Search memory...")}
-                aria-label={gt("Search memory files")}
-              />
-            </div>
-            <Button
-              size="icon-sm"
-              variant="outline"
-              aria-label={gt("Run memory search")}
-              disabled={searching}
-              onClick={() => void handleSearch()}
+    <div className="flex min-h-0 flex-1 flex-col">
+      {hasHabitSurface ? (
+        <section
+          aria-label={gt("Provisional Habits")}
+          className="shrink-0 border-b border-border bg-card/40"
+        >
+          <div className="flex flex-wrap items-center justify-between gap-2 px-3 py-2">
+            <button
+              type="button"
+              onClick={() => setHabitsExpanded((prev) => !prev)}
+              aria-expanded={habitsExpanded}
+              className="flex min-w-0 cursor-pointer items-center gap-2 text-left text-xs font-medium text-foreground transition-colors hover:text-foreground/80"
             >
-              <SearchIcon />
-            </Button>
-            {searchHits !== null ? (
-              <Button
-                size="icon-sm"
-                variant="ghost"
-                aria-label={gt("Clear search")}
-                onClick={() => {
-                  startRequest("search");
-                  setSearching(false);
-                  setSearchQuery("");
-                  setSearchHits(null);
-                }}
-              >
-                <XIcon />
-              </Button>
-            ) : null}
-          </div>
+              {habitsExpanded ? (
+                <ChevronDownIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              ) : (
+                <ChevronRightIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              )}
+              <ClockIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span>
+                <T>Provisional Habits</T>
+              </span>
+              {staleHabits.length > 0 ? (
+                <Badge variant="warning" size="sm">
+                  {gt("{count} stale", { count: staleHabits.length })}
+                </Badge>
+              ) : null}
+              {activeHabits.length > 0 ? (
+                <Badge variant="outline" size="sm">
+                  {gt("{count} active", { count: activeHabits.length })}
+                </Badge>
+              ) : null}
+              {openHabits.length === 0 && dismissedHabits.length > 0 ? (
+                <Badge variant="outline" size="sm">
+                  {gt("{count} dismissed", { count: dismissedHabits.length })}
+                </Badge>
+              ) : null}
+            </button>
 
-          {showNewFileInput ? (
             <div className="flex items-center gap-1.5">
-              <div className="min-w-0 flex-1">
-                <Input
-                  size="compact"
-                  font="mono"
-                  value={newFilePath}
-                  onChange={(event) => setNewFilePath(event.target.value)}
-                  onKeyDown={(event) => {
-                    if (event.key === "Enter") void handleStartNewFile();
-                    if (event.key === "Escape") setShowNewFileInput(false);
-                  }}
-                  placeholder="topics/notes.md"
-                  aria-label={gt("New memory file path")}
-                />
-              </div>
-              <Button size="xs" onClick={() => void handleStartNewFile()}>
-                <T>Create</T>
-              </Button>
-              <Button size="xs" variant="ghost" onClick={() => setShowNewFileInput(false)}>
-                <T>Cancel</T>
-              </Button>
-            </div>
-          ) : (
-            <Button size="xs" variant="outline" onClick={() => setShowNewFileInput(true)}>
-              <PlusIcon />
-              <T>New Memory File</T>
-            </Button>
-          )}
-        </div>
-
-        <ScrollArea className="min-h-0 flex-1">
-          <div className="flex flex-col gap-1 p-2">
-            {searchHits !== null ? (
-              <>
-                <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
-                  <T>
-                    Search results (<Var>{searchHits.length}</Var>)
-                  </T>
-                </div>
-                {searchHits.length === 0 ? (
-                  <p className="px-2 py-4 text-xs text-muted-foreground">
-                    <T>No matches found.</T>
-                  </p>
-                ) : (
-                  searchHits.map((hit) => (
-                    <button
-                      key={`${hit.relPath}:${hit.revision}`}
-                      type="button"
-                      onClick={() => void handleSelectFile(hit.relPath)}
-                      className="flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
-                    >
-                      <div className="flex items-center justify-between gap-2">
-                        <span className="truncate font-mono text-xs font-medium text-foreground">
-                          {hit.relPath}
-                        </span>
-                        <Badge variant="outline" size="sm">
-                          {`r${hit.revision}`}
-                        </Badge>
-                      </div>
-                      <p className="line-clamp-2 text-xs text-muted-foreground">{hit.snippet}</p>
-                    </button>
-                  ))
-                )}
-              </>
-            ) : sortedFiles.length === 0 ? (
-              <p className="px-2 py-6 text-center text-xs text-muted-foreground">
-                <T>No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.</T>
-              </p>
-            ) : (
-              sortedFiles.map((file) => {
-                const isSelected = selectedPath === file.relPath && !isNewFileMode;
-                return (
-                  <button
-                    key={file.relPath}
-                    type="button"
-                    onClick={() => void handleSelectFile(file.relPath)}
-                    className={
-                      isSelected
-                        ? "flex w-full cursor-pointer flex-col gap-1 rounded-md bg-accent px-2.5 py-2 text-left"
-                        : "flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent/60"
-                    }
-                  >
-                    <div className="flex items-center justify-between gap-1.5">
-                      <span className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground">
-                        <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="truncate">{file.relPath}</span>
-                      </span>
-                      <div className="flex shrink-0 items-center gap-1">
-                        {file.pinned ? <PinIcon className="size-3 text-muted-foreground" /> : null}
-                        <Badge variant="outline" size="sm">
-                          {`r${file.revision}`}
-                        </Badge>
-                      </div>
-                    </div>
-                    {file.summary ? (
-                      <p className="line-clamp-1 text-xs text-muted-foreground">{file.summary}</p>
-                    ) : null}
-                    <div className="flex items-center justify-between text-2xs text-muted-foreground">
-                      <span>
-                        {file.updatedByActor} / {formatByteSize(file.byteSize)}
-                      </span>
-                      <span>{formatHubTimestamp(file.updatedAt, resolveMessage)}</span>
-                    </div>
-                  </button>
-                );
-              })
-            )}
-          </div>
-        </ScrollArea>
-      </ResizablePane>
-
-      <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-        {selectedPath === null ? (
-          <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
-            <T>Select a memory file or create a new one.</T>
-          </div>
-        ) : (
-          <div className="flex min-h-0 flex-1 flex-col">
-            <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
-              <div className="flex min-w-0 flex-wrap items-center gap-2">
-                <span className="truncate font-mono text-sm font-medium text-foreground">
-                  {selectedPath}
-                </span>
-                {isNewFileMode ? (
-                  <Badge variant="info" size="sm">
-                    <T>new file</T>
-                  </Badge>
-                ) : loadedFile ? (
-                  <Badge variant="secondary" size="sm">
-                    {`r${loadedFile.revision}`}
-                  </Badge>
-                ) : null}
-                {isDirty ? (
-                  <Badge variant="warning" size="sm">
-                    <T>unsaved</T>
-                  </Badge>
-                ) : null}
-              </div>
-
-              <div className="flex items-center gap-1.5">
+              {dismissedHabits.length > 0 && habitsExpanded ? (
                 <Button
                   size="xs"
-                  variant={pinnedDraft ? "secondary" : "ghost"}
-                  disabled={busy || (!isNewFileMode && writableFile === null)}
-                  onClick={handleTogglePinned}
+                  variant="ghost"
+                  onClick={() => setShowDismissedHabits((prev) => !prev)}
                 >
-                  <PinIcon />
-                  {pinnedDraft ? <T>Pinned</T> : <T>Pin</T>}
-                </Button>
-                {!isNewFileMode ? (
-                  <Button
-                    size="xs"
-                    variant={showHistory ? "secondary" : "outline"}
-                    onClick={handleToggleHistory}
-                  >
-                    <HistoryIcon />
-                    <T>History</T>
-                  </Button>
-                ) : null}
-                {editing ? (
-                  <>
-                    <Button size="xs" variant="ghost" disabled={busy} onClick={handleCancelEdit}>
-                      <T>Cancel</T>
-                    </Button>
-                    <Button size="xs" disabled={busy || !isDirty} onClick={() => void handleSave()}>
-                      <SaveIcon />
-                      {saving ? <T>Saving...</T> : <T>Save</T>}
-                    </Button>
-                  </>
-                ) : (
-                  <Button
-                    size="xs"
-                    variant="outline"
-                    disabled={busy || writableFile === null}
-                    onClick={() => setIsEditing(true)}
-                  >
-                    <PencilIcon />
-                    <T>Edit</T>
-                  </Button>
-                )}
-              </div>
-            </div>
-
-            <div className="flex min-h-0 flex-1 overflow-hidden">
-              <div className="flex min-h-0 min-w-0 flex-1 flex-col">
-                {loadingFile ? (
-                  <div className="flex items-center gap-2 p-4 py-8 text-xs text-muted-foreground">
-                    <Spinner size="sm" />
+                  {showDismissedHabits ? (
+                    <T>Hide dismissed</T>
+                  ) : (
                     <T>
-                      Loading <Var>{selectedPath}</Var>...
+                      Show dismissed (<Var>{dismissedHabits.length}</Var>)
                     </T>
-                  </div>
-                ) : loadError ? (
-                  <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
-                    {loadError}
-                  </div>
-                ) : editing ? (
-                  <>
-                    <div className="grid grid-cols-1 gap-2 border-b border-border p-3 sm:grid-cols-2">
-                      <Input
-                        size="sm"
-                        value={summaryDraft}
-                        readOnly={busy}
-                        onChange={(event) => setSummaryDraft(event.target.value)}
-                        placeholder={gt("Short summary for coordinator index...")}
-                        aria-label={gt("Memory file summary")}
-                      />
-                      <Input
-                        size="sm"
-                        value={reasonDraft}
-                        readOnly={busy}
-                        onChange={(event) => setReasonDraft(event.target.value)}
-                        placeholder={gt("Optional change note (for revision history)")}
-                        aria-label={gt("Revision reason")}
-                      />
-                    </div>
-                    {/* A full-pane editor surface; the Textarea primitive caps its height. */}
-                    <textarea
-                      value={contentDraft}
-                      readOnly={busy}
-                      onChange={(event) => setContentDraft(event.target.value)}
-                      placeholder={gt(
-                        "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
-                      )}
-                      aria-label={gt("Memory file content")}
-                      spellCheck={false}
-                      className="min-h-0 flex-1 resize-none bg-transparent px-4 py-3 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/72"
-                    />
-                  </>
-                ) : (
-                  <>
-                    {loadedFile?.summary ? (
-                      <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground">
-                        {loadedFile.summary}
-                      </p>
-                    ) : null}
-                    <ScrollArea className="min-h-0 flex-1">
-                      {loadedFile?.content.trim() ? (
-                        <div onClickCapture={handleRenderedClick}>
-                          <ChatMarkdown
-                            text={loadedFile.content}
-                            cwd={undefined}
-                            environmentId={environmentId}
-                            className="mx-auto max-w-4xl px-6 py-5"
-                          />
-                        </div>
-                      ) : (
-                        <p className="p-6 text-sm text-muted-foreground">
-                          <T>This memory file is currently empty.</T>
-                        </p>
-                      )}
-                    </ScrollArea>
-                  </>
-                )}
-              </div>
-
-              {showHistory ? (
-                <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-card/50">
-                  <div className="flex items-center justify-between border-b border-border px-3 py-2">
-                    <span className="text-xs font-semibold text-foreground">
-                      <T>Revision History</T>
-                    </span>
-                    <Button
-                      size="icon-xs"
-                      variant="ghost"
-                      aria-label={gt("Close history")}
-                      onClick={closeHistory}
-                    >
-                      <XIcon />
-                    </Button>
-                  </div>
-                  <ScrollArea className="min-h-0 flex-1">
-                    <div className="flex flex-col gap-2 p-3">
-                      {loadingHistory ? (
-                        <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
-                          <Spinner size="xs" />
-                          <T>Loading revisions...</T>
-                        </div>
-                      ) : visibleHistory === null || visibleHistory.revisions.length === 0 ? (
-                        <p className="py-4 text-xs text-muted-foreground">
-                          <T>No revisions recorded.</T>
-                        </p>
-                      ) : (
-                        visibleHistory.revisions.map((rev) => {
-                          const isCurrent = loadedFile?.revision === rev.revision;
-                          return (
-                            <div
-                              key={rev.id}
-                              className="flex flex-col gap-1.5 rounded-md border border-border bg-background p-2.5"
-                            >
-                              <div className="flex items-center justify-between gap-1">
-                                <div className="flex items-center gap-1.5">
-                                  <Badge variant={isCurrent ? "info" : "outline"} size="sm">
-                                    {`r${rev.revision}`}
-                                  </Badge>
-                                  <span className="text-xs text-muted-foreground">
-                                    {rev.actorKind}
-                                  </span>
-                                </div>
-                                <span className="text-2xs text-muted-foreground">
-                                  {formatHubTimestamp(rev.createdAt, resolveMessage)}
-                                </span>
-                              </div>
-                              {rev.reason ? (
-                                <p className="text-xs text-foreground">{rev.reason}</p>
-                              ) : null}
-                              <pre className="max-h-20 overflow-hidden whitespace-pre-wrap rounded bg-muted/50 p-1.5 font-mono text-2xs text-muted-foreground">
-                                {rev.content.slice(0, 220)}
-                              </pre>
-                              {!isCurrent ? (
-                                <div className="flex justify-end">
-                                  <Button
-                                    size="micro"
-                                    variant="outline"
-                                    disabled={busy || editing}
-                                    onClick={() =>
-                                      void handleRevert(visibleHistory.relPath, rev.revision)
-                                    }
-                                  >
-                                    <RotateCcwIcon />
-                                    {revertingRev === rev.revision ? (
-                                      <T>Reverting...</T>
-                                    ) : (
-                                      <T>Revert</T>
-                                    )}
-                                  </Button>
-                                </div>
-                              ) : null}
-                            </div>
-                          );
-                        })
-                      )}
-                    </div>
-                  </ScrollArea>
-                </aside>
+                  )}
+                </Button>
+              ) : null}
+              {staleHabits.length > 0 && canPruneStaleHabits ? (
+                <Button
+                  size="xs"
+                  variant="outline"
+                  disabled={habitsBusy}
+                  onClick={() => void handlePruneStaleHabits()}
+                >
+                  <Trash2Icon />
+                  {pruningStaleHabits ? (
+                    <T>Pruning...</T>
+                  ) : (
+                    <T>
+                      Prune stale (<Var>{staleHabits.length}</Var>)
+                    </T>
+                  )}
+                </Button>
               ) : null}
             </div>
           </div>
+
+          {habitsExpanded ? (
+            <div className="max-h-64 overflow-y-auto border-t border-border/70 px-3 py-2">
+              {visibleHabits.length === 0 ? (
+                <p className="py-1 text-xs text-muted-foreground">
+                  <T>
+                    No active provisional habits. Use Show dismissed to review or restore pruned
+                    habits.
+                  </T>
+                </p>
+              ) : (
+                <div className="flex flex-col gap-2">
+                  {visibleHabits.map((habit) => {
+                    const isHabitBusy = habitsBusy;
+                    return (
+                      <div
+                        key={habit.id}
+                        className="flex flex-col gap-1.5 rounded-md border border-border bg-background p-2.5"
+                      >
+                        <div className="flex flex-wrap items-start justify-between gap-2">
+                          <div className="flex min-w-0 flex-wrap items-center gap-1.5">
+                            <span className="text-xs font-medium text-foreground">
+                              {habit.title}
+                            </span>
+                            {habit.status === "stale" ? (
+                              <Badge variant="warning" size="sm">
+                                {habit.staleReason === "model_changed" ? (
+                                  <T>Stale · model changed</T>
+                                ) : (
+                                  <T>Stale · inactive</T>
+                                )}
+                              </Badge>
+                            ) : habit.status === "active" ? (
+                              <Badge variant="outline" size="sm">
+                                <T>Probation</T>
+                              </Badge>
+                            ) : (
+                              <Badge variant="outline" size="sm">
+                                <T>Dismissed</T>
+                              </Badge>
+                            )}
+                            <span className="text-2xs text-muted-foreground">
+                              {habit.sourceModelKey
+                                ? `${habit.source} · ${habit.sourceModelKey}`
+                                : habit.source}
+                            </span>
+                          </div>
+
+                          <div className="flex flex-wrap items-center gap-1">
+                            {habit.status === "dismissed" ? (
+                              canRestoreHabit ? (
+                                <Button
+                                  size="xs"
+                                  variant="outline"
+                                  disabled={isHabitBusy}
+                                  onClick={() => void handleRestoreHabit(habit)}
+                                >
+                                  <RotateCcwIcon />
+                                  <T>Restore</T>
+                                </Button>
+                              ) : null
+                            ) : (
+                              <>
+                                {canPromoteHabit ? (
+                                  <Button
+                                    size="xs"
+                                    variant="outline"
+                                    disabled={isHabitBusy}
+                                    onClick={() => void handlePromoteHabit(habit)}
+                                  >
+                                    <ShieldCheckIcon />
+                                    <T>Promote to Law</T>
+                                  </Button>
+                                ) : null}
+                                {habit.status === "stale" && canKeepHabit ? (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={isHabitBusy}
+                                    onClick={() => void handleKeepHabit(habit)}
+                                  >
+                                    <CheckIcon />
+                                    <T>Keep</T>
+                                  </Button>
+                                ) : null}
+                                {canDismissHabit ? (
+                                  <Button
+                                    size="xs"
+                                    variant="ghost"
+                                    disabled={isHabitBusy}
+                                    onClick={() => void handleDismissHabit(habit)}
+                                  >
+                                    <T>Dismiss</T>
+                                  </Button>
+                                ) : null}
+                              </>
+                            )}
+                          </div>
+                        </div>
+
+                        <p className="rounded bg-muted/40 px-2 py-1 font-mono text-xs text-foreground">
+                          {habit.ruleText}
+                        </p>
+                        {habit.rationale ? (
+                          <p className="text-xs text-muted-foreground">{habit.rationale}</p>
+                        ) : null}
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
+            </div>
+          ) : null}
+        </section>
+      ) : null}
+
+      <div
+        ref={observeSplitRow}
+        className={cn(
+          "flex min-h-0 flex-1 divide-border",
+          splitFits ? "flex-row divide-x" : "flex-col divide-y",
         )}
+      >
+        <ResizablePane
+          as="aside"
+          aria-label={gt("Memory files")}
+          resizable={splitFits}
+          storageKey="t3code.projectHub.memoryListWidth"
+          edge="right"
+          defaultWidth={HUB_LIST_DEFAULT_WIDTH}
+          defaultWidthFraction={HUB_LIST_DEFAULT_FRACTION}
+          minWidth={HUB_LIST_MIN_WIDTH}
+          maxWidth={HUB_LIST_MAX_WIDTH}
+          contentMinWidth={HUB_DETAIL_MIN_WIDTH}
+          resizeLabel={gt("Resize memory file list")}
+          className="flex flex-col"
+        >
+          <div className="flex flex-col gap-2 border-b border-border p-3">
+            <div className="flex items-center gap-1.5">
+              <div className="min-w-0 flex-1">
+                <Input
+                  size="sm"
+                  type="search"
+                  value={searchQuery}
+                  onChange={(event) => {
+                    const val = event.target.value;
+                    setSearchQuery(val);
+                    if (!val.trim()) {
+                      startRequest("search");
+                      setSearching(false);
+                      setSearchHits(null);
+                    }
+                  }}
+                  onKeyDown={(event) => {
+                    if (event.key === "Enter") void handleSearch();
+                  }}
+                  placeholder={gt("Search memory...")}
+                  aria-label={gt("Search memory files")}
+                />
+              </div>
+              <Button
+                size="icon-sm"
+                variant="outline"
+                aria-label={gt("Run memory search")}
+                disabled={searching}
+                onClick={() => void handleSearch()}
+              >
+                <SearchIcon />
+              </Button>
+              {searchHits !== null ? (
+                <Button
+                  size="icon-sm"
+                  variant="ghost"
+                  aria-label={gt("Clear search")}
+                  onClick={() => {
+                    startRequest("search");
+                    setSearching(false);
+                    setSearchQuery("");
+                    setSearchHits(null);
+                  }}
+                >
+                  <XIcon />
+                </Button>
+              ) : null}
+            </div>
+
+            {canWriteMemory ? (
+              showNewFileInput ? (
+                <div className="flex items-center gap-1.5">
+                  <div className="min-w-0 flex-1">
+                    <Input
+                      size="compact"
+                      font="mono"
+                      value={newFilePath}
+                      onChange={(event) => setNewFilePath(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") void handleStartNewFile();
+                        if (event.key === "Escape") setShowNewFileInput(false);
+                      }}
+                      placeholder="topics/notes.md"
+                      aria-label={gt("New memory file path")}
+                    />
+                  </div>
+                  <Button size="xs" onClick={() => void handleStartNewFile()}>
+                    <T>Create</T>
+                  </Button>
+                  <Button size="xs" variant="ghost" onClick={() => setShowNewFileInput(false)}>
+                    <T>Cancel</T>
+                  </Button>
+                </div>
+              ) : (
+                <Button size="xs" variant="outline" onClick={() => setShowNewFileInput(true)}>
+                  <PlusIcon />
+                  <T>New Memory File</T>
+                </Button>
+              )
+            ) : null}
+          </div>
+
+          <ScrollArea className="min-h-0 flex-1">
+            <div className="flex flex-col gap-1 p-2">
+              {searchHits !== null ? (
+                <>
+                  <div className="px-2 py-1 text-xs font-medium text-muted-foreground">
+                    <T>
+                      Search results (<Var>{searchHits.length}</Var>)
+                    </T>
+                  </div>
+                  {searchHits.length === 0 ? (
+                    <p className="px-2 py-4 text-xs text-muted-foreground">
+                      <T>No matches found.</T>
+                    </p>
+                  ) : (
+                    searchHits.map((hit) => (
+                      <button
+                        key={`${hit.relPath}:${hit.revision}`}
+                        type="button"
+                        onClick={() => void handleSelectFile(hit.relPath)}
+                        className="flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent"
+                      >
+                        <div className="flex items-center justify-between gap-2">
+                          <span className="truncate font-mono text-xs font-medium text-foreground">
+                            {hit.relPath}
+                          </span>
+                          <Badge variant="outline" size="sm">
+                            {`r${hit.revision}`}
+                          </Badge>
+                        </div>
+                        <p className="line-clamp-2 text-xs text-muted-foreground">{hit.snippet}</p>
+                      </button>
+                    ))
+                  )}
+                </>
+              ) : sortedFiles.length === 0 ? (
+                <p className="px-2 py-6 text-center text-xs text-muted-foreground">
+                  <T>No memory files yet. Create INSTRUCTIONS.md or MEMORY.md.</T>
+                </p>
+              ) : (
+                sortedFiles.map((file) => {
+                  const isSelected = selectedPath === file.relPath && !isNewFileMode;
+                  const tier = classifyMemoryFileTier(file.relPath);
+                  return (
+                    <button
+                      key={file.relPath}
+                      type="button"
+                      onClick={() => void handleSelectFile(file.relPath)}
+                      className={
+                        isSelected
+                          ? "flex w-full cursor-pointer flex-col gap-1 rounded-md bg-accent px-2.5 py-2 text-left"
+                          : "flex w-full cursor-pointer flex-col gap-1 rounded-md px-2.5 py-2 text-left transition-colors hover:bg-accent/60"
+                      }
+                    >
+                      <div className="flex items-center justify-between gap-1.5">
+                        <span className="flex min-w-0 items-center gap-1.5 font-mono text-xs font-medium text-foreground">
+                          <FileTextIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="truncate">{file.relPath}</span>
+                        </span>
+                        <div className="flex shrink-0 items-center gap-1">
+                          {file.pinned ? (
+                            <PinIcon className="size-3 text-muted-foreground" />
+                          ) : null}
+                          <Badge variant="outline" size="sm">
+                            {`r${file.revision}`}
+                          </Badge>
+                        </div>
+                      </div>
+                      {tier === "laws" ? (
+                        <div className="flex items-center gap-1">
+                          <Badge variant="info" size="sm">
+                            <T>Human-Signed Laws</T>
+                          </Badge>
+                        </div>
+                      ) : tier === "facts" ? (
+                        <div className="flex items-center gap-1">
+                          <Badge variant="secondary" size="sm">
+                            <T>Dated Facts</T>
+                          </Badge>
+                        </div>
+                      ) : null}
+                      {file.summary ? (
+                        <p className="line-clamp-1 text-xs text-muted-foreground">{file.summary}</p>
+                      ) : null}
+                      <div className="flex items-center justify-between text-2xs text-muted-foreground">
+                        <span>
+                          {file.updatedByActor} / {formatByteSize(file.byteSize)}
+                        </span>
+                        <span>{formatHubTimestamp(file.updatedAt, resolveMessage)}</span>
+                      </div>
+                    </button>
+                  );
+                })
+              )}
+            </div>
+          </ScrollArea>
+        </ResizablePane>
+
+        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {selectedPath === null ? (
+            <div className="flex flex-1 items-center justify-center p-6 text-sm text-muted-foreground">
+              <T>Select a memory file or create a new one.</T>
+            </div>
+          ) : (
+            <div className="flex min-h-0 flex-1 flex-col">
+              <div className="flex flex-wrap items-center justify-between gap-2 border-b border-border px-4 py-2.5">
+                <div className="flex min-w-0 flex-wrap items-center gap-2">
+                  <span className="truncate font-mono text-sm font-medium text-foreground">
+                    {selectedPath}
+                  </span>
+                  {selectedTier === "laws" ? (
+                    <Badge variant="info" size="sm">
+                      <T>Human-Signed Laws</T>
+                    </Badge>
+                  ) : selectedTier === "facts" ? (
+                    <Badge variant="secondary" size="sm">
+                      <T>Dated Facts</T>
+                    </Badge>
+                  ) : null}
+                  {isNewFileMode ? (
+                    <Badge variant="info" size="sm">
+                      <T>new file</T>
+                    </Badge>
+                  ) : loadedFile ? (
+                    <Badge variant="secondary" size="sm">
+                      {`r${loadedFile.revision}`}
+                    </Badge>
+                  ) : null}
+                  {isDirty ? (
+                    <Badge variant="warning" size="sm">
+                      <T>unsaved</T>
+                    </Badge>
+                  ) : null}
+                </div>
+
+                <div className="flex items-center gap-1.5">
+                  {canWriteMemory ? (
+                    <Button
+                      size="xs"
+                      variant={pinnedDraft ? "secondary" : "ghost"}
+                      disabled={busy || (!isNewFileMode && writableFile === null)}
+                      onClick={handleTogglePinned}
+                    >
+                      <PinIcon />
+                      {pinnedDraft ? <T>Pinned</T> : <T>Pin</T>}
+                    </Button>
+                  ) : null}
+                  {!isNewFileMode ? (
+                    <Button
+                      size="xs"
+                      variant={showHistory ? "secondary" : "outline"}
+                      onClick={handleToggleHistory}
+                    >
+                      <HistoryIcon />
+                      <T>History</T>
+                    </Button>
+                  ) : null}
+                  {canWriteMemory ? (
+                    editing ? (
+                      <>
+                        <Button
+                          size="xs"
+                          variant="ghost"
+                          disabled={busy}
+                          onClick={handleCancelEdit}
+                        >
+                          <T>Cancel</T>
+                        </Button>
+                        <Button
+                          size="xs"
+                          disabled={busy || !isDirty}
+                          onClick={() => void handleSave()}
+                        >
+                          <SaveIcon />
+                          {saving ? <T>Saving...</T> : <T>Save</T>}
+                        </Button>
+                      </>
+                    ) : (
+                      <Button
+                        size="xs"
+                        variant="outline"
+                        disabled={busy || writableFile === null}
+                        onClick={() => setIsEditing(true)}
+                      >
+                        <PencilIcon />
+                        <T>Edit</T>
+                      </Button>
+                    )
+                  ) : null}
+                </div>
+              </div>
+
+              <div className="flex min-h-0 flex-1 overflow-hidden">
+                <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+                  {loadingFile ? (
+                    <div className="flex items-center gap-2 p-4 py-8 text-xs text-muted-foreground">
+                      <Spinner size="sm" />
+                      <T>
+                        Loading <Var>{selectedPath}</Var>...
+                      </T>
+                    </div>
+                  ) : loadError ? (
+                    <div className="m-4 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
+                      {loadError}
+                    </div>
+                  ) : editing ? (
+                    <>
+                      <div className="grid grid-cols-1 gap-2 border-b border-border p-3 sm:grid-cols-2">
+                        <Input
+                          size="sm"
+                          value={summaryDraft}
+                          readOnly={busy}
+                          onChange={(event) => setSummaryDraft(event.target.value)}
+                          placeholder={gt("Short summary for coordinator index...")}
+                          aria-label={gt("Memory file summary")}
+                        />
+                        <Input
+                          size="sm"
+                          value={reasonDraft}
+                          readOnly={busy}
+                          onChange={(event) => setReasonDraft(event.target.value)}
+                          placeholder={gt("Optional change note (for revision history)")}
+                          aria-label={gt("Revision reason")}
+                        />
+                      </div>
+                      {/* A full-pane editor surface; the Textarea primitive caps its height. */}
+                      <textarea
+                        value={contentDraft}
+                        readOnly={busy}
+                        onChange={(event) => setContentDraft(event.target.value)}
+                        placeholder={gt(
+                          "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
+                        )}
+                        aria-label={gt("Memory file content")}
+                        spellCheck={false}
+                        className="min-h-0 flex-1 resize-none bg-transparent px-4 py-3 font-mono text-sm leading-relaxed text-foreground outline-none placeholder:text-muted-foreground/72"
+                      />
+                    </>
+                  ) : (
+                    <>
+                      {loadedFile?.summary ? (
+                        <p className="border-b border-border px-4 py-2 text-xs text-muted-foreground">
+                          {loadedFile.summary}
+                        </p>
+                      ) : null}
+                      <ScrollArea className="min-h-0 flex-1">
+                        {loadedFile?.content.trim() ? (
+                          <div onClickCapture={handleRenderedClick}>
+                            <ChatMarkdown
+                              text={loadedFile.content}
+                              cwd={undefined}
+                              environmentId={environmentId}
+                              className="mx-auto max-w-4xl px-6 py-5"
+                            />
+                          </div>
+                        ) : (
+                          <p className="p-6 text-sm text-muted-foreground">
+                            <T>This memory file is currently empty.</T>
+                          </p>
+                        )}
+                      </ScrollArea>
+                    </>
+                  )}
+                </div>
+
+                {showHistory ? (
+                  <aside className="flex w-72 shrink-0 flex-col border-l border-border bg-card/50">
+                    <div className="flex items-center justify-between border-b border-border px-3 py-2">
+                      <span className="text-xs font-semibold text-foreground">
+                        <T>Revision History</T>
+                      </span>
+                      <Button
+                        size="icon-xs"
+                        variant="ghost"
+                        aria-label={gt("Close history")}
+                        onClick={closeHistory}
+                      >
+                        <XIcon />
+                      </Button>
+                    </div>
+                    <ScrollArea className="min-h-0 flex-1">
+                      <div className="flex flex-col gap-2 p-3">
+                        {loadingHistory ? (
+                          <div className="flex items-center gap-2 py-4 text-xs text-muted-foreground">
+                            <Spinner size="xs" />
+                            <T>Loading revisions...</T>
+                          </div>
+                        ) : visibleHistory === null || visibleHistory.revisions.length === 0 ? (
+                          <p className="py-4 text-xs text-muted-foreground">
+                            <T>No revisions recorded.</T>
+                          </p>
+                        ) : (
+                          visibleHistory.revisions.map((rev) => {
+                            const isCurrent = loadedFile?.revision === rev.revision;
+                            return (
+                              <div
+                                key={rev.id}
+                                className="flex flex-col gap-1.5 rounded-md border border-border bg-background p-2.5"
+                              >
+                                <div className="flex items-center justify-between gap-1">
+                                  <div className="flex items-center gap-1.5">
+                                    <Badge variant={isCurrent ? "info" : "outline"} size="sm">
+                                      {`r${rev.revision}`}
+                                    </Badge>
+                                    <span className="text-xs text-muted-foreground">
+                                      {rev.actorKind}
+                                    </span>
+                                  </div>
+                                  <span className="text-2xs text-muted-foreground">
+                                    {formatHubTimestamp(rev.createdAt, resolveMessage)}
+                                  </span>
+                                </div>
+                                {rev.reason ? (
+                                  <p className="text-xs text-foreground">{rev.reason}</p>
+                                ) : null}
+                                <pre className="max-h-20 overflow-hidden whitespace-pre-wrap rounded bg-muted/50 p-1.5 font-mono text-2xs text-muted-foreground">
+                                  {rev.content.slice(0, 220)}
+                                </pre>
+                                {!isCurrent && canRevertMemory ? (
+                                  <div className="flex justify-end">
+                                    <Button
+                                      size="micro"
+                                      variant="outline"
+                                      disabled={busy || editing}
+                                      onClick={() =>
+                                        void handleRevert(visibleHistory.relPath, rev.revision)
+                                      }
+                                    >
+                                      <RotateCcwIcon />
+                                      {revertingRev === rev.revision ? (
+                                        <T>Reverting...</T>
+                                      ) : (
+                                        <T>Revert</T>
+                                      )}
+                                    </Button>
+                                  </div>
+                                ) : null}
+                              </div>
+                            );
+                          })
+                        )}
+                      </div>
+                    </ScrollArea>
+                  </aside>
+                ) : null}
+              </div>
+            </div>
+          )}
+        </div>
       </div>
     </div>
   );

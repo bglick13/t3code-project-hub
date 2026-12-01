@@ -1,5 +1,6 @@
 import {
   CommandId,
+  formatProvisionalHabitModelKey,
   isLiveSubagentShell,
   ModelSelection,
   type ProjectBoardTask,
@@ -79,6 +80,7 @@ export const DREAM_FINISH_ARCHIVE_GRACE_MS = 60_000;
 /** Fallback window after grace expiry to force-archive if an interrupted worker never settles. */
 export const DREAM_FINISH_FORCE_ARCHIVE_MS = DREAM_FINISH_ARCHIVE_GRACE_MS * 2;
 const MAX_PROPOSED_TASKS_PER_RUN = 3;
+const MAX_PROPOSED_HABITS_PER_RUN = 5;
 export const DREAM_PROPOSED_TASK_LABEL = "proposed-by=dream";
 export const DREAM_PROPOSED_TASK_PRIORITY = 900;
 const WEEKLY_ROLLUP_MIN_AGE_MS = 7 * 86_400_000;
@@ -99,6 +101,12 @@ export interface ProjectDreamProposedTask {
   readonly title: string;
   readonly description?: string | undefined;
   readonly labels?: ReadonlyArray<string> | undefined;
+}
+
+export interface ProjectDreamProposedHabit {
+  readonly title: string;
+  readonly ruleText: string;
+  readonly rationale?: string | undefined;
 }
 
 export interface ProjectDreamInputItem {
@@ -193,16 +201,21 @@ export const buildDreamPrompt = (input: {
   const lines = [
     "You are this Project Hub's dream: a background pass that consolidates its shared memory. Work only through the `project_memory` tool. Do not edit repository files, run commands, or message anyone.",
     "",
+    "Memory tiers (strictly enforced by the server):",
+    "- **Human-Signed Laws (`INSTRUCTIONS.md`)**: READ-ONLY to dream workers. Never write, edit, append to, or rewrite `INSTRUCTIONS.md`. Only humans sign standing laws.",
+    "- **Dated Facts & Incidents (`facts/*.md`)**: Record empirical observations, environment quirks, and incidents with explicit ISO dates and provenance (e.g. `- 2026-12-01 (task #12): ...`). Never write imperative `NEVER` or `ALWAYS` rules in `facts/`.",
+    "- **Provisional Habits**: When you notice a recurring preference, workaround, or candidate rule that may merit human review, propose it via `propose_habit` (or `proposedHabits` on `dream_finish`). Provisional habits enter probation and auto-expire on model switch or inactivity unless a human promotes them to `INSTRUCTIONS.md`.",
+    "",
     "1. Orient. Read `MEMORY.md` (action `read`) and list the memory files (action `list`).",
     "2. Gather. Call `dream_inputs` until `remaining` is 0 or `capReached` is true. Each call returns episodic notes, completed Board tasks and artifacts no dream has read yet.",
     "3. Consolidate, in small edits:",
-    "   - Change an existing file with `edit`: `oldStr` must match exactly once, and `expectedRevision` is the revision you read. Never retype a whole existing file. Use `append` for `decisions.md` and new lines; `write` only creates new files.",
-    `   - Keep \`MEMORY.md\` a lean index, at most about ${Math.round(MEMORY_INDEX_BUDGET_BYTES / 1000)} KB. Move detail into \`topics/*.md\` and link to it. Never delete a fact; move it.`,
+    "   - Change an existing file with `edit`: `oldStr` must match exactly once, and `expectedRevision` is the revision you read. Never retype a whole existing file. Use `append` for `decisions.md`, `facts/*.md`, and new lines; `write` only creates new files.",
+    `   - Keep \`MEMORY.md\` a lean index, at most about ${Math.round(MEMORY_INDEX_BUDGET_BYTES / 1000)} KB. Move topic detail into \`topics/*.md\` and dated observations into \`facts/*.md\` with links from \`MEMORY.md\`. Never delete a fact; move it.`,
     "   - Turn relative dates (yesterday, last week) into absolute dates.",
     "   - When two facts conflict, the newer one wins. Record the change and its date in `decisions.md`.",
     "   - Open requests are lines like `- [ ] R-12 (2026-11-30) text`. Leave each one exactly as written. Close one only with `close_request`, citing evidence such as a completed task or the user's own words.",
     "   - If an edit fails because the revision moved, read the file again and retry.",
-    "4. Finish. Call `dream_finish` with a short summary and at most 3 follow-up tasks worth doing. If nothing new came in, make no edits and finish.",
+    "4. Finish. Call `dream_finish` with a short summary, at most 3 follow-up tasks worth doing (`proposedTasks`), and any candidate rules for human probation (`proposedHabits`). If nothing new came in, make no edits and finish.",
     "",
     `Project goal: ${input.goal.trim() || "(not set)"}`,
     `Trigger: ${input.trigger}${input.reason ? ` (${input.reason.trim()})` : ""}`,
@@ -1207,6 +1220,7 @@ export class ProjectDreamService extends Context.Service<
       readonly dreamRunId: string;
       readonly summary: string;
       readonly proposedTasks?: ReadonlyArray<ProjectDreamProposedTask> | undefined;
+      readonly proposedHabits?: ReadonlyArray<ProjectDreamProposedHabit> | undefined;
     }) => Effect.Effect<ProjectDreamRun, ProjectHubDomainError>;
     /** Closes runs whose worker stopped or ran past the time cap, keeping their edits. */
     readonly settleDreamWorkers: (
@@ -2572,6 +2586,10 @@ const make = Effect.gen(function* () {
         projectId: input.projectId,
         dreamRunId,
       });
+      yield* memoryService.sweepInactiveProvisionalHabits({
+        projectId: input.projectId,
+        nowIso: startedAt,
+      });
       yield* writeWeeklyRollups(input.projectId, dreamRunId, startedAt);
       if (modelSelection === null) {
         return yield* closeRun({
@@ -2690,13 +2708,46 @@ const make = Effect.gen(function* () {
         reason: `MEMORY.md is ${index.byteSize} bytes, over its ${MEMORY_INDEX_BUDGET_BYTES}-byte budget. Move detail into topics/*.md with links from MEMORY.md, then call dream_finish again.`,
       });
     }
-    return yield* closeRun({
+    const run = yield* closeRun({
       row,
       status: "completed",
       summary: input.summary.trim() || "Memory consolidated.",
       proposedTasks: input.proposedTasks,
       deferArchiveUntilSettled: true,
     });
+    const proposedHabits = (input.proposedHabits ?? []).slice(0, MAX_PROPOSED_HABITS_PER_RUN);
+    if (proposedHabits.length > 0) {
+      const config = yield* configService
+        .get(input.projectId)
+        .pipe(Effect.orElseSucceed(() => null));
+      const sourceModelKey =
+        formatProvisionalHabitModelKey(config?.coordinatorModelSelection) ??
+        formatProvisionalHabitModelKey(parseDreamModelSelection(row.model_selection_json));
+      for (const candidate of proposedHabits) {
+        const title = candidate.title.trim();
+        const ruleText = candidate.ruleText.trim();
+        if (title.length === 0 || ruleText.length === 0) continue;
+        yield* memoryService
+          .proposeProvisionalHabit({
+            projectId: input.projectId,
+            title,
+            ruleText,
+            rationale: candidate.rationale,
+            source: "dream",
+            sourceModelKey,
+          })
+          .pipe(
+            Effect.catch((error) =>
+              Effect.logWarning("ProjectDreamService skipped invalid proposed habit", {
+                projectId: input.projectId,
+                dreamRunId: row.id,
+                error: error.message,
+              }),
+            ),
+          );
+      }
+    }
+    return run;
   });
 
   const settleDreamWorkers: ProjectDreamService["Service"]["settleDreamWorkers"] = Effect.fn(

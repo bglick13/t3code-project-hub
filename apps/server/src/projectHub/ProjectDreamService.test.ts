@@ -2085,3 +2085,63 @@ it.effect(
     }).pipe(Effect.provide(testLayer(executor)));
   },
 );
+
+it.effect(
+  "Move 2: dream prompt distinguishes Laws vs Dated Facts vs Provisional Habits, sweeps inactive habits on start, and records proposedHabits on finish",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, memory, dreams } = yield* setup();
+      yield* hub.updateConfig({ projectId, coordinatorModelSelection: MODEL });
+
+      // Seed an old habit that should become stale from inactivity when the dream starts.
+      const oldHabit = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Old temporary workaround",
+        ruleText: "Run clean build before lint.",
+        source: "dream",
+        nowIso: isoAt(NOW - 15 * 86_400_000),
+      });
+      expect(oldHabit.status).toBe("active");
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(run.status).toBe("running");
+
+      const prompt = worker.state.prompts[0]!;
+      expect(prompt).toContain("Human-Signed Laws (`INSTRUCTIONS.md`)");
+      expect(prompt).toContain("Dated Facts & Incidents (`facts/*.md`)");
+      expect(prompt).toContain("Provisional Habits");
+      expect(prompt).toContain("propose_habit");
+      expect(prompt).toContain("proposedHabits");
+
+      const afterStartHabits = yield* memory.listProvisionalHabits(projectId);
+      expect(afterStartHabits.find((h) => h.id === oldHabit.id)).toMatchObject({
+        status: "stale",
+        staleReason: "inactive",
+      });
+
+      yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run.id,
+        summary: "Logged facts and proposed one provisional habit.",
+        proposedHabits: [
+          {
+            title: "Use targeted test runner",
+            ruleText: "Prefer targeted vp test run during iteration.",
+            rationale: "Observed repeated fast feedback across 3 tasks.",
+          },
+        ],
+      });
+
+      const afterFinishHabits = yield* memory.listProvisionalHabits(projectId);
+      const proposed = afterFinishHabits.find((h) => h.title === "Use targeted test runner");
+      expect(proposed).toBeDefined();
+      expect(proposed).toMatchObject({
+        source: "dream",
+        sourceModelKey: "claude/haiku",
+        status: "active",
+        staleReason: null,
+      });
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);

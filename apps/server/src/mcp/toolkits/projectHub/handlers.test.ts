@@ -199,14 +199,112 @@ it.effect(
         const [latest] = yield* hub.memory.history(projectId, "decisions.md", 1);
         expect(latest).toMatchObject({ actorKind: "dream", dreamRunId: "run-mcp" });
 
+        // Move 2: dream worker is hard-blocked from mutating INSTRUCTIONS.md, can propose habits,
+        // and cannot self-promote or prune provisional habits.
+        const blockedInstrEdit = yield* call({
+          action: "append",
+          relPath: "INSTRUCTIONS.md",
+          text: "- NEVER touch config",
+        });
+        expect(blockedInstrEdit.failed).toBe(true);
+        expect(blockedInstrEdit.body).toContain("Human-Signed Laws");
+
+        const proposedHabitRes = yield* call({
+          action: "propose_habit",
+          title: "Prefer dated facts",
+          ruleText: "Log dated environment traps under facts/*.md.",
+          rationale: "Keeps INSTRUCTIONS.md compact.",
+        });
+        expect(proposedHabitRes.failed, proposedHabitRes.body).toBe(false);
+        const proposedHabitId = (proposedHabitRes.result as { readonly habit?: { id: string } })
+          ?.habit?.id;
+        expect(proposedHabitId).toBeTruthy();
+
+        const blockedPromote = yield* call({
+          action: "promote_habit",
+          habitId: proposedHabitId!,
+        });
+        expect(blockedPromote.failed).toBe(true);
+        expect(blockedPromote.body).toContain("capability_denied");
+
+        const listedHabits = yield* call({ action: "list_habits" });
+        expect(listedHabits.failed, listedHabits.body).toBe(false);
+        expect(listedHabits.body).toContain("Prefer dated facts");
+
         const inputs = yield* call({ action: "dream_inputs" });
         expect(inputs.failed, inputs.body).toBe(false);
         expect(inputs.result?.remaining).toBe(0);
 
-        const finished = yield* call({ action: "dream_finish", summary: "Tidied decisions." });
+        const finished = yield* call({
+          action: "dream_finish",
+          summary: "Tidied decisions.",
+          proposedHabits: [
+            {
+              title: "Verify i18n catalogs",
+              ruleText: "Run vp run i18n:check after UI copy changes.",
+            },
+          ],
+        });
         expect(finished.failed, finished.body).toBe(false);
         expect(finished.body).toContain('"status":"completed"');
         expect(finished.body).toContain("decisions.md");
+        const habitsAfterDream = yield* hub.listProvisionalHabits(projectId);
+        expect(habitsAfterDream.some((h) => h.title === "Verify i18n catalogs")).toBe(true);
+        const i18nHabit = habitsAfterDream.find((h) => h.title === "Verify i18n catalogs")!;
+
+        // Human MCP client can promote, keep, dismiss, restore, and batch-prune habits.
+        const userScope: McpInvocationContext.McpInvocationScope = {
+          environmentId: EnvironmentId.make("env-1"),
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: "test",
+          projectHubEnabled: true,
+          thread: undefined,
+          client: {
+            sessionId: "mcp-user",
+            label: "User MCP",
+            access: "full-access",
+          },
+        };
+        const callAsUser = (params: Parameters<typeof toolkit.handle<"project_memory">>[1]) =>
+          call(params).pipe(
+            Effect.provideService(McpInvocationContext.McpInvocationContext, userScope),
+          );
+
+        const promotedRes = yield* callAsUser({
+          action: "promote_habit",
+          projectId,
+          habitId: proposedHabitId!,
+        });
+        expect(promotedRes.failed, promotedRes.body).toBe(false);
+        expect((yield* hub.memory.read(projectId, "INSTRUCTIONS.md")).content).toContain(
+          "Log dated environment traps under facts/*.md.",
+        );
+
+        const dismissedRes = yield* callAsUser({
+          action: "dismiss_habit",
+          projectId,
+          habitId: i18nHabit.id,
+        });
+        expect(dismissedRes.failed, dismissedRes.body).toBe(false);
+
+        const restoredRes = yield* callAsUser({
+          action: "restore_habit",
+          projectId,
+          habitId: i18nHabit.id,
+        });
+        expect(restoredRes.failed, restoredRes.body).toBe(false);
+
+        yield* hub.memory.markProvisionalHabitsStaleForModelChange({
+          projectId,
+          nextModelKey: "antigravity/gemini-4-neon",
+        });
+        const prunedRes = yield* callAsUser({
+          action: "prune_stale_habits",
+          projectId,
+        });
+        expect(prunedRes.failed, prunedRes.body).toBe(false);
+        expect(prunedRes.result?.dismissedCount).toBe(1);
 
         // After finish, this dream thread MUST fail closed on memory writes (never fall back to worker!).
         const afterFinishEdit = yield* call({

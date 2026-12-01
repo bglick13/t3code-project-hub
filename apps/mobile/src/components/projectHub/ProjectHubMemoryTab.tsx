@@ -1,12 +1,14 @@
-import { RegistryContext } from "@effect/atom-react";
+import { RegistryContext, useAtomValue } from "@effect/atom-react";
 import { runAtomCommand } from "@t3tools/client-runtime/state/runtime";
-import type {
-  EnvironmentId,
-  ProjectHubSnapshot,
-  ProjectId,
-  ProjectMemoryFile,
-  ProjectMemorySearchHit,
-  ThreadId,
+import {
+  classifyMemoryFileTier,
+  type EnvironmentId,
+  type ProjectHubSnapshot,
+  type ProjectId,
+  type ProjectMemoryFile,
+  type ProjectMemorySearchHit,
+  type ProjectProvisionalHabit,
+  type ThreadId,
 } from "@t3tools/contracts";
 import { resolveMemoryLinkPath } from "@t3tools/shared/memoryLinks";
 import { T, useGT, useMessages, Var } from "gt-react-native";
@@ -21,6 +23,7 @@ import { SymbolView } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
 import { Chip } from "../ui/Chip";
+import * as Dialog from "../ui/Dialog";
 import { ProjectHubMarkdown } from "./ProjectHubMarkdown";
 import {
   createInitialMemorySearchState,
@@ -63,6 +66,51 @@ export function ProjectHubMemoryTab(props: {
   const searchMemory = useAtomCommand(serverEnvironment.projectHubMemorySearch, {
     reportFailure: false,
   });
+  const promoteHabit = useAtomCommand(serverEnvironment.projectHubHabitPromote, {
+    reportFailure: false,
+  });
+  const keepHabit = useAtomCommand(serverEnvironment.projectHubHabitKeep, {
+    reportFailure: false,
+  });
+  const dismissHabit = useAtomCommand(serverEnvironment.projectHubHabitDismiss, {
+    reportFailure: false,
+  });
+  const restoreHabit = useAtomCommand(serverEnvironment.projectHubHabitRestore, {
+    reportFailure: false,
+  });
+  const pruneStaleHabits = useAtomCommand(serverEnvironment.projectHubHabitPruneStale, {
+    reportFailure: false,
+  });
+
+  const canPromoteHabit = useAtomValue(
+    serverEnvironment.projectHubHabitPromote.permissionAtom(environmentId),
+  );
+  const canKeepHabit = useAtomValue(
+    serverEnvironment.projectHubHabitKeep.permissionAtom(environmentId),
+  );
+  const canDismissHabit = useAtomValue(
+    serverEnvironment.projectHubHabitDismiss.permissionAtom(environmentId),
+  );
+  const canRestoreHabit = useAtomValue(
+    serverEnvironment.projectHubHabitRestore.permissionAtom(environmentId),
+  );
+  const canPruneStaleHabits = useAtomValue(
+    serverEnvironment.projectHubHabitPruneStale.permissionAtom(environmentId),
+  );
+
+  const [habitsExpanded, setHabitsExpanded] = useState(false);
+  const [showDismissedHabits, setShowDismissedHabits] = useState(false);
+  const [busyHabitId, setBusyHabitId] = useState<string | null>(null);
+  const [pruningStaleHabits, setPruningStaleHabits] = useState(false);
+
+  const allHabits = snapshot.provisionalHabits ?? [];
+  const staleHabits = allHabits.filter((habit) => habit.status === "stale");
+  const activeHabits = allHabits.filter((habit) => habit.status === "active");
+  const dismissedHabits = allHabits.filter((habit) => habit.status === "dismissed");
+  const openHabits = [...staleHabits, ...activeHabits];
+  const hasHabitSurface = openHabits.length > 0 || dismissedHabits.length > 0;
+  const visibleHabits = showDismissedHabits ? [...openHabits, ...dismissedHabits] : openHabits;
+  const habitsBusy = busyHabitId !== null || pruningStaleHabits;
 
   const loadingFile = selectedPath !== null && resolvedFileNonce !== fileRequestNonce;
 
@@ -130,6 +178,86 @@ export function ProjectHubMemoryTab(props: {
     }
   };
 
+  const handlePromoteHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canPromoteHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await promoteHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to promote habit"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleKeepHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canKeepHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await keepHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to reconfirm habit"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleDismissHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canDismissHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await dismissHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to dismiss habit"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handleRestoreHabit = async (habit: ProjectProvisionalHabit) => {
+    if (!canRestoreHabit || habitsBusy) return;
+    setBusyHabitId(habit.id);
+    const result = await restoreHabit({
+      environmentId,
+      input: { projectId, habitId: habit.id },
+    });
+    setBusyHabitId(null);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to restore habit"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
+  const handlePruneStaleHabits = async () => {
+    if (!canPruneStaleHabits || habitsBusy || staleHabits.length === 0) return;
+    setPruningStaleHabits(true);
+    const result = await pruneStaleHabits({
+      environmentId,
+      input: { projectId },
+    });
+    setPruningStaleHabits(false);
+    if (result._tag !== "Success") {
+      Dialog.alert(
+        gt("Failed to prune stale habits"),
+        formatEnvironmentQueryError(result.cause, resolveMessage),
+      );
+    }
+  };
+
   const normalizedFilter = searchQuery.trim().toLowerCase();
   const visibleFiles =
     normalizedFilter.length === 0
@@ -142,6 +270,7 @@ export function ProjectHubMemoryTab(props: {
 
   if (selectedPath !== null) {
     const selectedMeta = sortedFiles.find((file) => file.relPath === selectedPath) ?? null;
+    const selectedTier = classifyMemoryFileTier(selectedPath);
     return (
       <View className="flex-1 bg-screen">
         <View className="flex-row items-center justify-between gap-2 border-b border-border-subtle px-4 py-2.5">
@@ -173,6 +302,19 @@ export function ProjectHubMemoryTab(props: {
               <Text textRole="footnote" className="font-t3-semibold text-foreground" selectable>
                 {selectedPath}
               </Text>
+              {selectedTier === "laws" ? (
+                <View className="rounded-full bg-update px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                    <T>Human-Signed Laws</T>
+                  </Text>
+                </View>
+              ) : selectedTier === "facts" ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    <T>Dated Facts</T>
+                  </Text>
+                </View>
+              ) : null}
               {loadedFile ? (
                 <View className="rounded-full bg-subtle px-2 py-0.5">
                   <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
@@ -337,6 +479,188 @@ export function ProjectHubMemoryTab(props: {
         </View>
       ) : null}
 
+      {hasHabitSurface ? (
+        <View className="gap-2.5 rounded-2xl border border-border-subtle bg-card p-3.5">
+          <View className="flex-row flex-wrap items-center justify-between gap-2">
+            <Pressable
+              accessibilityRole="button"
+              accessibilityLabel={gt("Toggle Provisional Habits")}
+              onPress={() => setHabitsExpanded((prev) => !prev)}
+              className="min-w-0 flex-1 flex-row flex-wrap items-center gap-2 active:opacity-75"
+            >
+              <SymbolView
+                name={habitsExpanded ? "chevron.down" : "chevron.right"}
+                size={13}
+                tintColorClassName="accent-foreground-muted"
+              />
+              <Text textRole="label" className="font-t3-semibold text-foreground">
+                <T>Provisional Habits</T>
+              </Text>
+              {staleHabits.length > 0 ? (
+                <View className="rounded-full bg-warning px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-warning-foreground">
+                    {gt("{count} stale", { count: staleHabits.length })}
+                  </Text>
+                </View>
+              ) : null}
+              {activeHabits.length > 0 ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {gt("{count} active", { count: activeHabits.length })}
+                  </Text>
+                </View>
+              ) : null}
+              {openHabits.length === 0 && dismissedHabits.length > 0 ? (
+                <View className="rounded-full bg-subtle px-2 py-0.5">
+                  <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                    {gt("{count} dismissed", { count: dismissedHabits.length })}
+                  </Text>
+                </View>
+              ) : null}
+            </Pressable>
+
+            {staleHabits.length > 0 && canPruneStaleHabits ? (
+              <Chip
+                label={
+                  pruningStaleHabits
+                    ? gt("Pruning…")
+                    : gt("Prune stale ({count})", { count: staleHabits.length })
+                }
+                icon="trash"
+                size="small"
+                disabled={habitsBusy}
+                onPress={() => void handlePruneStaleHabits()}
+              />
+            ) : null}
+          </View>
+
+          {habitsExpanded ? (
+            <View className="gap-2 border-t border-border-subtle pt-2.5">
+              {dismissedHabits.length > 0 ? (
+                <View className="flex-row justify-end">
+                  <Chip
+                    label={
+                      showDismissedHabits
+                        ? gt("Hide dismissed")
+                        : gt("Show dismissed ({count})", { count: dismissedHabits.length })
+                    }
+                    size="small"
+                    onPress={() => setShowDismissedHabits((prev) => !prev)}
+                  />
+                </View>
+              ) : null}
+
+              {visibleHabits.length === 0 ? (
+                <Text textRole="footnote" className="text-foreground-muted">
+                  <T>
+                    No active provisional habits. Show dismissed to review or restore pruned habits.
+                  </T>
+                </Text>
+              ) : (
+                visibleHabits.map((habit) => (
+                  <View
+                    key={habit.id}
+                    className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
+                  >
+                    <View className="flex-row flex-wrap items-center gap-1.5">
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        {habit.title}
+                      </Text>
+                      {habit.status === "stale" ? (
+                        <View className="rounded-full bg-warning px-2 py-0.5">
+                          <Text
+                            textRole="micro"
+                            className="font-t3-semibold text-warning-foreground"
+                          >
+                            {habit.staleReason === "model_changed" ? (
+                              <T>Stale · model changed</T>
+                            ) : (
+                              <T>Stale · inactive</T>
+                            )}
+                          </Text>
+                        </View>
+                      ) : habit.status === "active" ? (
+                        <View className="rounded-full bg-subtle px-2 py-0.5">
+                          <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                            <T>Probation</T>
+                          </Text>
+                        </View>
+                      ) : (
+                        <View className="rounded-full bg-subtle px-2 py-0.5">
+                          <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                            <T>Dismissed</T>
+                          </Text>
+                        </View>
+                      )}
+                    </View>
+
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {habit.sourceModelKey
+                        ? `${habit.source} · ${habit.sourceModelKey}`
+                        : habit.source}
+                    </Text>
+
+                    <Text textRole="footnote" className="text-foreground">
+                      {habit.ruleText}
+                    </Text>
+
+                    {habit.rationale ? (
+                      <Text textRole="caption" className="text-foreground-muted">
+                        {habit.rationale}
+                      </Text>
+                    ) : null}
+
+                    <View className="flex-row flex-wrap items-center gap-1.5">
+                      {habit.status === "dismissed" ? (
+                        canRestoreHabit ? (
+                          <Chip
+                            label={gt("Restore")}
+                            icon="arrow.uturn.backward"
+                            size="small"
+                            disabled={habitsBusy}
+                            onPress={() => void handleRestoreHabit(habit)}
+                          />
+                        ) : null
+                      ) : (
+                        <>
+                          {canPromoteHabit ? (
+                            <Chip
+                              label={gt("Promote to Law")}
+                              icon="checkmark.circle"
+                              size="small"
+                              disabled={habitsBusy}
+                              onPress={() => void handlePromoteHabit(habit)}
+                            />
+                          ) : null}
+                          {habit.status === "stale" && canKeepHabit ? (
+                            <Chip
+                              label={gt("Keep")}
+                              icon="checkmark"
+                              size="small"
+                              disabled={habitsBusy}
+                              onPress={() => void handleKeepHabit(habit)}
+                            />
+                          ) : null}
+                          {canDismissHabit ? (
+                            <Chip
+                              label={gt("Dismiss")}
+                              icon="xmark"
+                              size="small"
+                              disabled={habitsBusy}
+                              onPress={() => void handleDismissHabit(habit)}
+                            />
+                          ) : null}
+                        </>
+                      )}
+                    </View>
+                  </View>
+                ))
+              )}
+            </View>
+          ) : null}
+        </View>
+      ) : null}
+
       <View className="gap-2">
         <Text textRole="label" className="font-t3-semibold text-foreground">
           {gt("Memory files ({count})", { count: visibleFiles.length })}
@@ -348,55 +672,75 @@ export function ProjectHubMemoryTab(props: {
             </Text>
           </View>
         ) : (
-          visibleFiles.map((file) => (
-            <Pressable
-              key={file.relPath}
-              accessibilityRole="button"
-              accessibilityLabel={gt("Open memory file {path}", { path: file.relPath })}
-              onPress={() => handleSelectFile(file.relPath)}
-              className="gap-1.5 rounded-2xl border border-border-subtle bg-card p-3.5 active:opacity-75"
-            >
-              <View className="flex-row items-center justify-between gap-2">
-                <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
-                  <SymbolView
-                    name={file.pinned ? "pin" : "doc.text"}
-                    size={15}
-                    tintColorClassName={
-                      file.pinned ? "accent-primary-text" : "accent-foreground-muted"
-                    }
-                  />
-                  <Text
-                    textRole="footnote"
-                    numberOfLines={1}
-                    className="min-w-0 flex-1 font-t3-semibold text-foreground"
-                  >
-                    {file.relPath}
-                  </Text>
+          visibleFiles.map((file) => {
+            const tier = classifyMemoryFileTier(file.relPath);
+            return (
+              <Pressable
+                key={file.relPath}
+                accessibilityRole="button"
+                accessibilityLabel={gt("Open memory file {path}", { path: file.relPath })}
+                onPress={() => handleSelectFile(file.relPath)}
+                className="gap-1.5 rounded-2xl border border-border-subtle bg-card p-3.5 active:opacity-75"
+              >
+                <View className="flex-row items-center justify-between gap-2">
+                  <View className="min-w-0 flex-1 flex-row items-center gap-1.5">
+                    <SymbolView
+                      name={file.pinned ? "pin" : "doc.text"}
+                      size={15}
+                      tintColorClassName={
+                        file.pinned ? "accent-primary-text" : "accent-foreground-muted"
+                      }
+                    />
+                    <Text
+                      textRole="footnote"
+                      numberOfLines={1}
+                      className="min-w-0 flex-1 font-t3-semibold text-foreground"
+                    >
+                      {file.relPath}
+                    </Text>
+                  </View>
+                  <View className="flex-row items-center gap-1.5">
+                    <Text textRole="caption" className="text-foreground-muted">
+                      {gt("r{revision}", { revision: file.revision })}
+                    </Text>
+                    <SymbolView
+                      name="chevron.right"
+                      size={13}
+                      tintColorClassName="accent-foreground-muted"
+                    />
+                  </View>
                 </View>
-                <View className="flex-row items-center gap-1.5">
-                  <Text textRole="caption" className="text-foreground-muted">
-                    {gt("r{revision}", { revision: file.revision })}
+                {tier === "laws" ? (
+                  <View className="flex-row">
+                    <View className="rounded-full bg-update px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-update-foreground">
+                        <T>Human-Signed Laws</T>
+                      </Text>
+                    </View>
+                  </View>
+                ) : tier === "facts" ? (
+                  <View className="flex-row">
+                    <View className="rounded-full bg-subtle px-2 py-0.5">
+                      <Text textRole="micro" className="font-t3-semibold text-foreground-muted">
+                        <T>Dated Facts</T>
+                      </Text>
+                    </View>
+                  </View>
+                ) : null}
+                {file.summary.trim().length > 0 ? (
+                  <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
+                    {file.summary}
                   </Text>
-                  <SymbolView
-                    name="chevron.right"
-                    size={13}
-                    tintColorClassName="accent-foreground-muted"
-                  />
-                </View>
-              </View>
-              {file.summary.trim().length > 0 ? (
-                <Text textRole="label" numberOfLines={2} className="text-foreground-muted">
-                  {file.summary}
+                ) : null}
+                <Text textRole="caption" className="text-foreground-muted">
+                  {gt("{size} · {when}", {
+                    size: formatByteSize(file.byteSize),
+                    when: formatHubTimestamp(file.updatedAt, resolveMessage),
+                  })}
                 </Text>
-              ) : null}
-              <Text textRole="caption" className="text-foreground-muted">
-                {gt("{size} · {when}", {
-                  size: formatByteSize(file.byteSize),
-                  when: formatHubTimestamp(file.updatedAt, resolveMessage),
-                })}
-              </Text>
-            </Pressable>
-          ))
+              </Pressable>
+            );
+          })
         )}
       </View>
     </ScrollView>

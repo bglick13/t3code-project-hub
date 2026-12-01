@@ -14509,5 +14509,49 @@
       "c": "t3"
     },
     " ou l'ajouter au PATH. Aucun installateur CLI Windows n'est encore publié."
-  ]
+  ],
+  "d05b3379b2895728": "Promu en règle signée par l’humain",
+  "7da314641a54a533": "Échec de la promotion de l’habitude",
+  "4cea1d53bf39ad45": "Habitude reconfirmée",
+  "f1a231525225208f": "Échec de la reconfirmation de l’habitude",
+  "dca5177032444e8e": "Habitude ignorée",
+  "8ceb817a4c8feb3f": "Échec de l’ignorance de l’habitude",
+  "e9a9efb8d6f16e5f": "Habitude restaurée",
+  "0d21383847d2e4bf": "Échec de la restauration de l’habitude",
+  "ae7c00c882a94f7d": "{count, plural, one {{count} habitude obsolète nettoyée} other {{count} habitudes obsolètes nettoyées}}",
+  "2ec87f1ad96c4460": "Échec du nettoyage des habitudes obsolètes",
+  "ac7ef0260b9b7d11": "Habitudes provisoires",
+  "6404bf34e1eeffd9": "{count} obsolètes",
+  "ad2959492887bf33": "{count} actives",
+  "c84737a76558b67a": "{count} ignorées",
+  "d0eb292ee23db0a8": "Habitudes provisoires",
+  "54f603f840ab7d5d": "Masquer ignorées",
+  "417dd285c18fe704": [
+    "Afficher ignorées (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1357282d366aee04": "Nettoyage...",
+  "35567d1c9bd607b9": [
+    "Nettoyer obsolètes (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b9bcaa4ca273f281": "Aucune habitude provisoire active. Utilisez Afficher ignorées pour consulter ou restaurer les habitudes nettoyées.",
+  "b8cefd30c14c9aa0": "Obsolète · modèle modifié",
+  "a4c9877d99af398f": "Obsolète · inactif",
+  "77f488fe61f2c751": "En probation",
+  "6e96ce482c3d701e": "Ignorée",
+  "6f5de4031f22a765": "Promouvoir en règle",
+  "f81370897dcc6703": "Conserver",
+  "7492154dd5e4243f": "Règles signées par l’humain",
+  "7f07417284b86b74": "Faits datés"
 }

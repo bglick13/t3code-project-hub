@@ -39,6 +39,7 @@ import {
   ProjectOutboxLevel,
   ProjectOutboxMessage,
   ProjectOutboxOption,
+  ProjectProvisionalHabit,
   ThreadId,
   TrimmedNonEmptyString,
 } from "@t3tools/contracts";
@@ -49,7 +50,13 @@ import * as ThreadManagementService from "../../../orchestration-v2/ThreadManage
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
 import * as McpInvocationContext from "../../McpInvocationContext.ts";
 
-export const PROJECT_MEMORY_READ_ACTIONS = ["list", "read", "search", "history"] as const;
+export const PROJECT_MEMORY_READ_ACTIONS = [
+  "list",
+  "read",
+  "search",
+  "history",
+  "list_habits",
+] as const;
 export const PROJECT_ARTIFACT_READ_ACTIONS = ["list", "read", "history", "list_comments"] as const;
 export const PROJECT_BOARD_READ_ACTIONS = [
   "channels",
@@ -89,7 +96,7 @@ const sharedDeps = [
 ] as const;
 
 const ProjectMemoryTool = Tool.make("project_memory", {
-  description: `Project Hub shared memory. Actions: list, read (relPath, default MEMORY.md; a long file comes back in pages: follow page.nextOffset with offset/limit lines, or pass section), search (query), history (relPath), edit (relPath, oldStr, newStr, expectedRevision; oldStr must match once), append (relPath, text), write (relPath, content, summary?, pinned?; replacing a file needs expectedRevision), revert (relPath, targetRevision), close_request (requestId, evidence; the only way to close an open \`- [ ] R-n\` request), reopen_request (requestId). dream_inputs (limit?) and dream_finish (summary, proposedTasks?) are for the dream worker. ${HUB_ACCESS}`,
+  description: `Project Hub shared memory (Human-Signed Laws in INSTRUCTIONS.md, Dated Facts in facts/*.md, and Provisional Habits in probation). Actions: list, read (relPath, default MEMORY.md; a long file comes back in pages: follow page.nextOffset with offset/limit lines, or pass section), search (query), history (relPath), list_habits (includeClosed?), edit (relPath, oldStr, newStr, expectedRevision; oldStr must match once), append (relPath, text), write (relPath, content, summary?, pinned?; replacing a file needs expectedRevision), revert (relPath, targetRevision), close_request (requestId, evidence; the only way to close an open \`- [ ] R-n\` request), reopen_request (requestId), propose_habit (title, ruleText, rationale?; records a provisional habit without editing INSTRUCTIONS.md), promote_habit (habitId; human-signed promotion into INSTRUCTIONS.md), keep_habit (habitId), dismiss_habit (habitId), restore_habit (habitId), prune_stale_habits. dream_inputs (limit?) and dream_finish (summary, proposedTasks?, proposedHabits?) are for the dream worker (which cannot modify INSTRUCTIONS.md). ${HUB_ACCESS}`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -100,6 +107,12 @@ const ProjectMemoryTool = Tool.make("project_memory", {
       "revert",
       "close_request",
       "reopen_request",
+      "propose_habit",
+      "promote_habit",
+      "keep_habit",
+      "dismiss_habit",
+      "restore_habit",
+      "prune_stale_habits",
       "dream_inputs",
       "dream_finish",
     ]),
@@ -118,12 +131,26 @@ const ProjectMemoryTool = Tool.make("project_memory", {
     targetRevision: Schema.optional(PositiveInt),
     requestId: Schema.optional(TrimmedNonEmptyString),
     evidence: Schema.optional(TrimmedNonEmptyString),
+    habitId: Schema.optional(TrimmedNonEmptyString),
+    title: Schema.optional(TrimmedNonEmptyString),
+    ruleText: Schema.optional(TrimmedNonEmptyString),
+    rationale: Schema.optional(Schema.String),
+    includeClosed: Schema.optional(Schema.Boolean),
     proposedTasks: Schema.optional(
       Schema.Array(
         Schema.Struct({
           title: TrimmedNonEmptyString,
           description: Schema.optional(Schema.String),
           labels: Schema.optional(Schema.Array(TrimmedNonEmptyString)),
+        }),
+      ),
+    ),
+    proposedHabits: Schema.optional(
+      Schema.Array(
+        Schema.Struct({
+          title: TrimmedNonEmptyString,
+          ruleText: TrimmedNonEmptyString,
+          rationale: Schema.optional(Schema.String),
         }),
       ),
     ),
@@ -143,6 +170,9 @@ const ProjectMemoryTool = Tool.make("project_memory", {
     ),
     hits: Schema.optional(Schema.Array(ProjectMemorySearchHit)),
     revisions: Schema.optional(Schema.Array(ProjectMemoryRevision)),
+    habits: Schema.optional(Schema.Array(ProjectProvisionalHabit)),
+    habit: Schema.optional(ProjectProvisionalHabit),
+    dismissedCount: Schema.optional(NonNegativeInt),
     inputs: Schema.optional(
       Schema.Array(
         Schema.Struct({

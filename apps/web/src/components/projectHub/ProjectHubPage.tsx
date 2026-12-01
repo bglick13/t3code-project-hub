@@ -608,6 +608,9 @@ export function ProjectHubSplitWorkspace({
     (item) => item.status === "delivered" && item.level === "urgent",
   ).length;
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
+  const staleHabitCount = (snapshot.provisionalHabits ?? []).filter(
+    (habit) => habit.status === "stale",
+  ).length;
   const pendingInboxCount = resolveInboxStatusCounts(snapshot).pending;
   const circuitBreakerTripped = isCircuitBreakerActivelyTripped(snapshot.circuitBreaker);
 
@@ -913,6 +916,11 @@ export function ProjectHubSplitWorkspace({
                       {tab.value === "board" && readyTaskCount > 0 ? (
                         <Badge variant="info" size="sm">
                           {readyTaskCount}
+                        </Badge>
+                      ) : null}
+                      {tab.value === "memory" && staleHabitCount > 0 ? (
+                        <Badge variant="warning" size="sm">
+                          {staleHabitCount}
                         </Badge>
                       ) : null}
                       {tab.value === "automation" && circuitBreakerTripped ? (

@@ -14522,5 +14522,49 @@
       "c": "t3"
     },
     " lub dodać je do PATH. Instalator CLI dla Windows nie został jeszcze opublikowany."
-  ]
+  ],
+  "d05b3379b2895728": "Awansowano do zasad zatwierdzonych przez człowieka",
+  "7da314641a54a533": "Nie udało się awansować nawyku",
+  "4cea1d53bf39ad45": "Nawyk ponownie potwierdzony",
+  "f1a231525225208f": "Nie udało się ponownie potwierdzić nawyku",
+  "dca5177032444e8e": "Nawyk odrzucony",
+  "8ceb817a4c8feb3f": "Nie udało się odrzucić nawyku",
+  "e9a9efb8d6f16e5f": "Nawyk przywrócony",
+  "0d21383847d2e4bf": "Nie udało się przywrócić nawyku",
+  "ae7c00c882a94f7d": "{count, plural, one {Usunięto {count} nieaktualny nawyk} few {Usunięto {count} nieaktualne nawyki} many {Usunięto {count} nieaktualnych nawyków} other {Usunięto {count} nieaktualnych nawyków}}",
+  "2ec87f1ad96c4460": "Nie udało się wyczyścić nieaktualnych nawyków",
+  "ac7ef0260b9b7d11": "Tymczasowe nawyki",
+  "6404bf34e1eeffd9": "{count} nieaktualnych",
+  "ad2959492887bf33": "{count} aktywnych",
+  "c84737a76558b67a": "{count} odrzuconych",
+  "d0eb292ee23db0a8": "Tymczasowe nawyki",
+  "54f603f840ab7d5d": "Ukryj odrzucone",
+  "417dd285c18fe704": [
+    "Pokaż odrzucone (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1357282d366aee04": "Czyszczenie...",
+  "35567d1c9bd607b9": [
+    "Wyczyść nieaktualne (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b9bcaa4ca273f281": "Brak aktywnych tymczasowych nawyków. Użyj Pokaż odrzucone, aby przejrzeć lub przywrócić usunięte nawyki.",
+  "b8cefd30c14c9aa0": "Nieaktualny · zmiana modelu",
+  "a4c9877d99af398f": "Nieaktualny · brak aktywności",
+  "77f488fe61f2c751": "Okres próbny",
+  "6e96ce482c3d701e": "Odrzucony",
+  "6f5de4031f22a765": "Awansuj do zasady",
+  "f81370897dcc6703": "Zachowaj",
+  "7492154dd5e4243f": "Zasady zatwierdzone przez człowieka",
+  "7f07417284b86b74": "Datowane fakty"
 }

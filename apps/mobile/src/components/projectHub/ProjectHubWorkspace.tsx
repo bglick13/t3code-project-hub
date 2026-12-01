@@ -333,6 +333,9 @@ export function ProjectHubWorkspace(props: {
     (item) => item.status === "pending" || item.status === "delivered",
   ).length;
   const readyTaskCount = props.snapshot.tasks.filter((task) => task.status === "ready").length;
+  const staleHabitCount = (props.snapshot.provisionalHabits ?? []).filter(
+    (habit) => habit.status === "stale",
+  ).length;
 
   const handleSelectThread = (threadId: ThreadId) => {
     setViewState((prev) => selectHubThread(prev, threadId, coordinatorThreadId, duoLayout.mode));
@@ -372,6 +375,9 @@ export function ProjectHubWorkspace(props: {
     }
     if (tab.value === "board" && readyTaskCount > 0) {
       return { value: tab.value, label: `${baseLabel} (${readyTaskCount})` };
+    }
+    if (tab.value === "memory" && staleHabitCount > 0) {
+      return { value: tab.value, label: `${baseLabel} (${staleHabitCount})` };
     }
     return { value: tab.value, label: baseLabel };
   });
