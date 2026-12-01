@@ -367,6 +367,7 @@ export function resolveProjectHubEnvironmentOptions(input: {
 export interface SidebarHubEntry {
   readonly key: string;
   readonly projectRef: ScopedProjectRef;
+  readonly member: SidebarProjectGroupMember;
   readonly group: SidebarProjectSnapshot;
   /** Set only when another Hub row shares the name. */
   readonly environmentLabel: string | null;
@@ -397,6 +398,7 @@ export function buildSidebarHubEntries(input: {
       rows.push({
         key,
         projectRef,
+        member,
         group,
         memberLabel:
           member.environmentLabel ??

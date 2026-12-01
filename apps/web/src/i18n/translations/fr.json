@@ -14551,5 +14551,11 @@
   "f132e04de32d4fde": "Question plus disponible",
   "d46f66beab1f3429": "Impossible d’envoyer votre réponse",
   "4de56c0cb3554b83": "Cette question a déjà reçu une réponse pendant que vous écriviez. Consultez la dernière réponse avant de répondre à nouveau.",
-  "d457b5075ca11d3f": "Cette question a été ignorée avant l’envoi de votre réponse."
+  "d457b5075ca11d3f": "Cette question a été ignorée avant l’envoi de votre réponse.",
+  "918a19298ead847a": "Changer d’icône",
+  "b32c7fa3aec2cbee": "Personnaliser {project}",
+  "2ddb1f74236922a7": "Renommer ou changer l’icône du projet",
+  "8645583332ec940f": "Nom du projet",
+  "e3b549c6e3411ff2": "Cette connexion ne peut pas modifier ce projet.",
+  "ade88c2841e5a424": "Paramètres du projet"
 }

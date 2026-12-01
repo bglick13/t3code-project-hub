@@ -14559,5 +14559,11 @@
   "f132e04de32d4fde": "Frågan är inte längre tillgänglig",
   "d46f66beab1f3429": "Det gick inte att skicka ditt svar",
   "4de56c0cb3554b83": "Den här frågan besvarades redan medan du skrev. Granska det senaste svaret innan du svarar igen.",
-  "d457b5075ca11d3f": "Den här frågan avfärdades innan ditt svar skickades."
+  "d457b5075ca11d3f": "Den här frågan avfärdades innan ditt svar skickades.",
+  "918a19298ead847a": "Byt ikon",
+  "b32c7fa3aec2cbee": "Anpassa {project}",
+  "2ddb1f74236922a7": "Byt namn eller ikon för projektet",
+  "8645583332ec940f": "Projektnamn",
+  "e3b549c6e3411ff2": "Den här anslutningen kan inte ändra projektet.",
+  "ade88c2841e5a424": "Projektinställningar"
 }

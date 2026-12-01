@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
+import "~/index.css";
 import { DEFAULT_RESOLVED_KEYBINDINGS } from "@t3tools/shared/keybindings";
 import { DEFAULT_CLIENT_SETTINGS } from "@t3tools/contracts/settings";
 import {
@@ -35,6 +36,7 @@ const scopes = vi.hoisted(() => ({
   openDraft: vi.fn<() => Promise<void>>(),
   addProject:
     vi.fn<(args?: unknown) => Promise<{ _tag: "Success"; value: { projectId: string } }>>(),
+  updateProject: vi.fn<(args?: unknown) => Promise<{ _tag: "Success"; value: undefined }>>(),
   waitForProject: vi.fn<() => Promise<EnvironmentProject | undefined>>(),
 }));
 const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = false) => {
@@ -46,6 +48,10 @@ const setup = (deniedScope?: string, sourceControl?: unknown, isBrowsePending = 
   scopes.addProject.mockReset().mockResolvedValue({
     _tag: "Success",
     value: { projectId: "project-cloned" },
+  });
+  scopes.updateProject.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: undefined,
   });
   scopes.isBrowsePending = isBrowsePending;
   scopes.waitForProject.mockReset().mockResolvedValue(undefined);
@@ -70,10 +76,20 @@ const githubAvailable = {
   ],
 };
 
+const FAVICON_ATOM_SENTINEL = vi.hoisted(() => Symbol("favicon-atom"));
+
+vi.mock("../state/assets", async (original) => ({
+  ...(await original<typeof import("../state/assets")>()),
+  projectFaviconUrlAtom: () => FAVICON_ATOM_SENTINEL,
+}));
 vi.mock("@effect/atom-react", async (original) => ({
   ...(await original<typeof import("@effect/atom-react")>()),
   useAtomValue: (atom: unknown) =>
-    atom === primaryServerKeybindingsAtom ? DEFAULT_RESOLVED_KEYBINDINGS : [],
+    atom === primaryServerKeybindingsAtom
+      ? DEFAULT_RESOLVED_KEYBINDINGS
+      : atom === FAVICON_ATOM_SENTINEL
+        ? null
+        : [],
 }));
 vi.mock("../hooks/useTheme", () => ({
   useRenderedAppearance: () => "light",
@@ -110,7 +126,9 @@ vi.mock("../state/use-atom-command", () => ({
       ? scopes.createNewProject
       : command === projectEnvironment.create
         ? scopes.addProject
-        : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
+        : command === projectEnvironment.update
+          ? scopes.updateProject
+          : async () => ({ _tag: "Success", value: { projectId: "project-cloned" } }),
 }));
 vi.mock("../state/use-atom-query-runner", () => ({
   // Doubles as the add-project folder scan, which finds nothing to track.
@@ -596,6 +614,43 @@ it("offers opening an existing project or adding another project when picking an
       input: expect.objectContaining({
         title: "Pangram Verify",
         workspaceRoot: "/workspace/pangram",
+      }),
+    }),
+  );
+});
+
+it("applies an optional chosen icon when adding another project from an existing folder", async () => {
+  setup();
+  scopes.projects = [
+    {
+      ...project("pangram"),
+      id: ProjectId.make("pangram-internal"),
+      title: "Pangram Internal",
+      projectIcon: { kind: "emoji", emoji: "🧪" },
+    },
+  ];
+  await using _screen = await render(<CommandPalette>{null}</CommandPalette>);
+  await submitProjectAdd("Local folder", "/workspace/pangram");
+
+  const nameInput = page.getByRole("combobox");
+  await expect.element(nameInput).toHaveAttribute("placeholder", "New project name");
+  await nameInput.fill("Pangram Verify");
+
+  await userEvent.click(page.getByRole("button", { name: "Choose icon" }));
+  await expect.element(page.getByText("Choose project icon")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Emoji" }));
+  await userEvent.click(page.getByRole("button", { name: "Save icon" }));
+  await expect.element(page.getByRole("button", { name: "Change icon" })).toBeVisible();
+
+  await userEvent.click(page.getByRole("button", { name: /^Add \(/ }));
+
+  expect(scopes.addProject).toHaveBeenCalledOnce();
+  expect(scopes.updateProject).toHaveBeenCalledWith(
+    expect.objectContaining({
+      environmentId,
+      input: expect.objectContaining({
+        faviconPath: null,
+        projectIcon: { kind: "emoji", emoji: "💻" },
       }),
     }),
   );

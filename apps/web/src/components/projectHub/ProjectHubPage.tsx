@@ -1,6 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { scopeProjectRef, scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
+  groupIconFallbacks,
+  selectProjectGroupingSettings,
+} from "@t3tools/client-runtime/state/project-grouping";
+import {
   acknowledgeProjectHubVisit,
   dismissProjectHubCatchUpBrief,
   getProjectHubCatchUpState,
@@ -43,15 +47,18 @@ import { cn } from "~/lib/utils";
 import { useNewThreadHandler } from "../../hooks/useHandleNewThread";
 import { useSidebarProjectGroups } from "../../hooks/useSidebarProjectGroups";
 import {
+  getSidebarProjectSettingsKey,
   resolveProjectHubEnvironmentOptions,
   type ProjectHubEnvironmentOption,
 } from "../../sidebarProjectGrouping";
 import {
   useProject,
+  useProjects,
   useQuietThreadShell,
   useServerConfigs,
   useThreadShellsForProjectRefs,
 } from "../../state/entities";
+import type { Project } from "../../types";
 import { useConnectedEnvironmentIds, useEnvironmentIdentities } from "../../state/environments";
 import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
@@ -75,7 +82,9 @@ import {
   WorkspaceBreadcrumbText,
 } from "../WorkspaceBreadcrumb";
 import { WorkspacePageHeader } from "../WorkspacePageHeader";
+import { ProjectFavicon, type ProjectFaviconProject } from "../ProjectFavicon";
 import { collectAllowedProjectThreadIds } from "./artifactStudioBridge";
+import { ProjectHubIdentityPopover } from "./ProjectHubIdentityPopover";
 import { ProjectHubArtifactsTab } from "./ProjectHubArtifactsTab";
 import { ProjectHubAutomationTab } from "./ProjectHubAutomationTab";
 import { ProjectHubBoardTab } from "./ProjectHubBoardTab";
@@ -104,6 +113,8 @@ const COORDINATOR_MIN_WIDTH = 360;
 function ProjectHubOnboarding({
   environmentId,
   projectId,
+  project,
+  fallbackProjects,
   projectName,
   initialGoal,
   hasExistingHub,
@@ -111,6 +122,8 @@ function ProjectHubOnboarding({
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly project?: Project | null | undefined;
+  readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
   readonly projectName: string;
   readonly initialGoal: string;
   readonly hasExistingHub: boolean;
@@ -234,7 +247,16 @@ function ProjectHubOnboarding({
         <div className="flex flex-col gap-5 rounded-xl border border-border bg-card p-6">
           <div className="flex items-start gap-3">
             <div className="flex size-10 shrink-0 items-center justify-center rounded-lg border border-border bg-background text-foreground">
-              <OrbitIcon className="size-5" />
+              {project ? (
+                <ProjectFavicon
+                  project={project}
+                  {...(fallbackProjects ? { fallbackProjects } : {})}
+                  monogramTitle={projectName}
+                  className="size-6"
+                />
+              ) : (
+                <OrbitIcon className="size-5" />
+              )}
             </div>
             <div className="flex flex-col gap-1">
               <h2 className="text-base font-semibold text-foreground">
@@ -424,6 +446,9 @@ function ProjectHubEnvironmentSwitcher({
 export function ProjectHubSplitWorkspace({
   environmentId,
   projectId,
+  project,
+  fallbackProjects,
+  projectSettingsKey,
   projectName,
   workspaceRoot,
   snapshot,
@@ -435,6 +460,9 @@ export function ProjectHubSplitWorkspace({
 }: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly project?: Project | null | undefined;
+  readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
+  readonly projectSettingsKey?: string | null | undefined;
   readonly projectName: string;
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
@@ -666,10 +694,19 @@ export function ProjectHubSplitWorkspace({
         )}
       >
         <div className="flex min-w-0 flex-1 items-center gap-1.5">
-          <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-foreground">
-            <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
-            <span className="truncate">{projectName}</span>
-          </span>
+          {project ? (
+            <ProjectHubIdentityPopover
+              project={project}
+              projectName={projectName}
+              fallbackProjects={fallbackProjects}
+              projectSettingsKey={projectSettingsKey ?? null}
+            />
+          ) : (
+            <span className="flex min-w-0 items-center gap-1.5 truncate text-xs font-medium text-foreground">
+              <OrbitIcon className="size-3.5 shrink-0 text-muted-foreground" />
+              <span className="truncate">{projectName}</span>
+            </span>
+          )}
           <ProjectHubEnvironmentSwitcher
             currentEnvironmentId={environmentId}
             currentProjectId={projectId}
@@ -706,7 +743,22 @@ export function ProjectHubSplitWorkspace({
         <WorkspacePageHeader electron={isElectron} className="border-b">
           <WorkspaceBreadcrumb ariaLabel={gt("Project Hub breadcrumb")} className="flex-1">
             <WorkspaceBreadcrumbItem>
-              <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+              {project ? (
+                <ProjectHubIdentityPopover
+                  project={project}
+                  projectName={projectName}
+                  fallbackProjects={fallbackProjects}
+                  projectSettingsKey={projectSettingsKey ?? null}
+                />
+              ) : (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <OrbitIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+                </span>
+              )}
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
             <WorkspaceBreadcrumbItem current>
@@ -971,6 +1023,8 @@ export function ProjectHubPage() {
       ? focusRequest
       : null;
   const project = useProject({ environmentId, projectId });
+  const allProjects = useProjects();
+  const projectGroupingSettings = useClientSettings(selectProjectGroupingSettings);
   const projectName = project?.title ?? projectId;
   const serverConfigs = useServerConfigs();
   const serverConfig = serverConfigs.get(environmentId);
@@ -1007,6 +1061,17 @@ export function ProjectHubPage() {
           (ref) => ref.environmentId === environmentId && ref.projectId === projectId,
         ),
     ) ?? null;
+  const projectFallbackIcons =
+    currentGroup && project ? groupIconFallbacks(currentGroup.memberProjects, project) : undefined;
+  const projectSettingsKey =
+    currentGroup !== null
+      ? getSidebarProjectSettingsKey(
+          currentGroup,
+          projectGroupingSettings,
+          allProjects,
+          scopeProjectRef(environmentId, projectId),
+        )
+      : null;
   const environmentLabelById = new Map(
     environments.map((environment) => [environment.environmentId, environment.label] as const),
   );
@@ -1046,6 +1111,9 @@ export function ProjectHubPage() {
           key={`${environmentId}:${projectId}`}
           environmentId={environmentId}
           projectId={projectId}
+          project={project}
+          fallbackProjects={projectFallbackIcons}
+          projectSettingsKey={projectSettingsKey}
           projectName={projectName}
           workspaceRoot={project?.workspaceRoot}
           snapshot={snapshot}
@@ -1065,7 +1133,22 @@ export function ProjectHubPage() {
         <WorkspacePageHeader electron={isElectron} className="border-b">
           <WorkspaceBreadcrumb ariaLabel={gt("Project Hub breadcrumb")} className="flex-1">
             <WorkspaceBreadcrumbItem>
-              <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+              {project ? (
+                <ProjectHubIdentityPopover
+                  project={project}
+                  projectName={projectName}
+                  fallbackProjects={projectFallbackIcons}
+                  projectSettingsKey={projectSettingsKey}
+                />
+              ) : (
+                <span className="flex min-w-0 items-center gap-1.5">
+                  <OrbitIcon
+                    aria-hidden="true"
+                    className="size-3.5 shrink-0 text-muted-foreground"
+                  />
+                  <WorkspaceBreadcrumbText>{projectName}</WorkspaceBreadcrumbText>
+                </span>
+              )}
             </WorkspaceBreadcrumbItem>
             <WorkspaceBreadcrumbSeparator />
             <WorkspaceBreadcrumbItem current>
@@ -1129,6 +1212,8 @@ export function ProjectHubPage() {
           <ProjectHubOnboarding
             environmentId={environmentId}
             projectId={projectId}
+            project={project}
+            fallbackProjects={projectFallbackIcons}
             projectName={projectName}
             initialGoal={snapshot.config?.goal ?? ""}
             hasExistingHub={snapshot.config !== null}

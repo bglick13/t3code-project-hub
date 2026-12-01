@@ -48,6 +48,7 @@ const navigateSpy = vi.fn();
 const acknowledgeVisitSpy = vi.fn();
 const enableHubSpy = vi.fn();
 const disableHubSpy = vi.fn();
+const updateProjectSpy = vi.fn();
 let pendingAcknowledge: Deferred<{ readonly _tag: "Success"; readonly value: unknown }> | null =
   null;
 
@@ -57,6 +58,8 @@ let mockRouteParams = {
 };
 let mockRouteSearch: { readonly tab?: "threads" | "board" } = {};
 let mockSnapshot: ProjectHubSnapshot | null = null;
+let mockProjectOverride: Project | null | undefined = undefined;
+let mockCanEditProject = true;
 let mockProjectGroups: SidebarProjectSnapshot[] = [];
 let mockServerConfigs = new Map<EnvironmentId, unknown>();
 let mockSummariesByEnv = new Map<EnvironmentId, ReadonlyArray<ProjectHubSummary>>();
@@ -67,7 +70,19 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
   useSearch: (() => mockRouteSearch) as never,
   useLocation: (() => "") as never,
   useNavigate: (() => navigateSpy) as never,
-  Link: (({ children }: { readonly children?: ReactNode }) => <a>{children}</a>) as never,
+  Link: (({
+    children,
+    to,
+    params,
+  }: {
+    readonly children?: ReactNode;
+    readonly to?: string;
+    readonly params?: Record<string, string>;
+  }) => (
+    <a data-to={to} data-params={params ? JSON.stringify(params) : undefined}>
+      {children}
+    </a>
+  )) as never,
 }));
 
 vi.mock(import("../../hooks/useHandleNewThread"), () => ({
@@ -91,15 +106,32 @@ vi.mock(import("../../state/entities"), async (original) => ({
   }: {
     environmentId: EnvironmentId;
     projectId: ProjectId;
-  }) => ({
-    id: projectId,
-    environmentId,
-    title: "t3code",
-    workspaceRoot: "/workspace/t3code",
-  })) as never,
+  }) => {
+    if (mockProjectOverride !== undefined) return mockProjectOverride;
+    return {
+      id: projectId,
+      environmentId,
+      title: "t3code",
+      workspaceRoot: "/workspace/t3code",
+    };
+  }) as never,
+  useProjects: () => (mockProjectOverride ? [mockProjectOverride] : []),
   useQuietThreadShell: () => null,
   useServerConfigs: (() => mockServerConfigs) as never,
   useThreadShellsForProjectRefs: () => [],
+}));
+
+vi.mock(import("../../state/session"), async (original) => ({
+  ...(await original()),
+  useEnvironmentScope: () => mockCanEditProject,
+  readEnvironmentScope: () => mockCanEditProject,
+}));
+
+vi.mock(import("../../state/use-orchestration-command"), () => ({
+  useOrchestrationCommand: (() => async (payload: unknown) => {
+    updateProjectSpy(payload);
+    return { _tag: "Success" as const, value: undefined };
+  }) as never,
 }));
 
 vi.mock(import("../../state/environments"), async (original) => ({
@@ -390,7 +422,10 @@ function makeSummary(projectId: ProjectId, enabled: boolean): ProjectHubSummary 
 function resetCatchUpTestState() {
   resetProjectHubCatchUpStoreForTests();
   acknowledgeVisitSpy.mockClear();
+  updateProjectSpy.mockClear();
   pendingAcknowledge = null;
+  mockProjectOverride = undefined;
+  mockCanEditProject = true;
   mockServerConfigs = new Map([
     [ENV_ID, { environment: { capabilities: { projectHubFederation: true } } }],
   ]);
@@ -772,4 +807,112 @@ it("shows disabled state with preserved goal and Enable Project Hub action after
       createCoordinatorThread: true,
     },
   });
+});
+
+it("shows custom project icon in the Hub header and supports quick rename and icon editing", async () => {
+  resetCatchUpTestState();
+  const customProject = makeProject({
+    id: LOCAL_PROJECT_ID,
+    environmentId: LOCAL_ENV_ID,
+    title: "Pangram Verify",
+    hasCustomTitle: true,
+    workspaceRoot: "/workspace/pangram",
+    projectIcon: { kind: "emoji", emoji: "🚀" },
+  });
+  mockProjectOverride = customProject;
+  mockRouteParams = {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+  };
+  mockRouteSearch = {};
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockProjectGroups = buildSidebarProjectSnapshots({
+    projects: [customProject],
+    settings: {
+      sidebarProjectGroupingMode: "repository",
+      sidebarProjectGroupingOverrides: {},
+    },
+    primaryEnvironmentId: LOCAL_ENV_ID,
+    resolveEnvironmentLabel: () => "MacBook",
+  });
+  mockSummariesByEnv = new Map([[LOCAL_ENV_ID, [makeSummary(LOCAL_PROJECT_ID, true)]]]);
+  mockSnapshot = makeSnapshot(LOCAL_PROJECT_ID, true);
+
+  await using screen = await render(<ProjectHubPage />);
+
+  const customizeButton = screen.getByRole("button", { name: "Customize Pangram Verify" });
+  await expect.element(customizeButton).toBeVisible();
+  await expect.element(customizeButton).toHaveTextContent("🚀Pangram Verify");
+
+  await userEvent.click(customizeButton);
+
+  const nameInput = page.getByLabelText("Project name");
+  await expect.element(nameInput).toHaveValue("Pangram Verify");
+  await userEvent.clear(nameInput);
+  await userEvent.type(nameInput, "Pangram QA");
+  await userEvent.click(page.getByRole("button", { name: "Save", exact: true }));
+
+  expect(updateProjectSpy).toHaveBeenCalledWith({
+    environmentId: LOCAL_ENV_ID,
+    input: {
+      projectId: LOCAL_PROJECT_ID,
+      title: "Pangram QA",
+    },
+  });
+
+  // Reopen and pick a new icon via the existing ProjectIconPickerDialog.
+  await userEvent.click(customizeButton);
+  await userEvent.click(page.getByRole("button", { name: "Choose icon" }));
+  await expect.element(page.getByText("Choose project icon")).toBeVisible();
+  await userEvent.click(page.getByRole("button", { name: "Save icon" }));
+
+  expect(updateProjectSpy).toHaveBeenLastCalledWith({
+    environmentId: LOCAL_ENV_ID,
+    input: {
+      projectId: LOCAL_PROJECT_ID,
+      faviconPath: null,
+      projectIcon: { kind: "emoji", emoji: "🚀" },
+    },
+  });
+
+  // Reopen and reset the icon back to automatic.
+  await userEvent.click(customizeButton);
+  await userEvent.click(page.getByRole("button", { name: "Reset project icon to default" }));
+  expect(updateProjectSpy).toHaveBeenLastCalledWith({
+    environmentId: LOCAL_ENV_ID,
+    input: {
+      projectId: LOCAL_PROJECT_ID,
+      faviconPath: null,
+      projectIcon: null,
+    },
+  });
+});
+
+it("falls back cleanly in the Hub header when project metadata has not loaded yet", async () => {
+  resetCatchUpTestState();
+  mockProjectOverride = null;
+  mockRouteParams = {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+  };
+  mockRouteSearch = {};
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockProjectGroups = [];
+  mockSummariesByEnv = new Map([[LOCAL_ENV_ID, [makeSummary(LOCAL_PROJECT_ID, true)]]]);
+  mockSnapshot = makeSnapshot(LOCAL_PROJECT_ID, true);
+
+  await using screen = await render(<ProjectHubPage />);
+
+  await expect
+    .element(
+      screen
+        .getByRole("navigation", { name: "Project Hub breadcrumb" })
+        .getByText(LOCAL_PROJECT_ID),
+    )
+    .toBeVisible();
+  expect(screen.container.querySelector(`[aria-label="Customize ${LOCAL_PROJECT_ID}"]`)).toBeNull();
 });

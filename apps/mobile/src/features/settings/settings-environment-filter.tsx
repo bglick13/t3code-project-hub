@@ -92,23 +92,36 @@ const SettingsEnvironmentSelectionContext = createContext<SettingsEnvironmentSel
  */
 export function SettingsEnvironmentFilterProvider(props: {
   readonly open: boolean;
+  readonly routeProjectKey?: string | null;
   readonly children: ReactNode;
 }) {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<EnvironmentId> | null>(null);
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
+  const [syncedRouteProjectKey, setSyncedRouteProjectKey] = useState<string | null>(null);
   // Written only by selectProject, so it can keep a key that the close reset below cleared.
   // Its one reader, a project removal that finishes after Settings closed, then clears an
   // already empty selection, which is harmless.
   const currentProjectKey = useRef<string | null>(null);
-  if (!props.open && (selectedIds !== null || selectedProjectKey !== null)) {
+  if (
+    !props.open &&
+    (selectedIds !== null || selectedProjectKey !== null || syncedRouteProjectKey !== null)
+  ) {
     setSelectedIds(null);
     setSelectedProjectKey(null);
+    setSyncedRouteProjectKey(null);
+  }
+  const nextRouteProjectKey = props.open ? (props.routeProjectKey ?? null) : null;
+  if (nextRouteProjectKey !== syncedRouteProjectKey) {
+    setSyncedRouteProjectKey(nextRouteProjectKey);
+    if (nextRouteProjectKey !== null) {
+      setSelectedProjectKey(nextRouteProjectKey);
+    }
   }
   const selectProject = (projectKey: string | null) => {
     currentProjectKey.current = projectKey;
     setSelectedProjectKey(projectKey);
   };
-  const getSelectedProjectKey = () => currentProjectKey.current;
+  const getSelectedProjectKey = () => currentProjectKey.current ?? selectedProjectKey;
   const value = {
     selectedIds,
     selectedProjectKey,

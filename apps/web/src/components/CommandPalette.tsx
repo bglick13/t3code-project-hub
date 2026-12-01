@@ -54,6 +54,7 @@ import {
   type DesktopWslState,
   type EnvironmentId,
   type FilesystemBrowseResult,
+  type ProjectIconOverride,
   SourceControlProviderKind,
   PRIMARY_LOCAL_ENVIRONMENT_ID,
   resolveEnvironmentMachineKind,
@@ -91,6 +92,8 @@ import { openThreadFind } from "./chat/threadFindStore";
 import { dispatchPreviewAction } from "./preview/previewActionBus";
 import { previewBridge } from "./preview/previewBridge";
 import {
+  lazy,
+  Suspense,
   useDeferredValue,
   useEffect,
   useId,
@@ -259,6 +262,13 @@ import {
   remoteProjectSourceIcon,
   sourceControlHostIcon,
 } from "./CommandPaletteAddProject";
+import { ProjectFavicon } from "./ProjectFavicon";
+
+const ProjectIconPickerDialog = lazy(() =>
+  import("./settings/ProjectIconPickerDialog").then((module) => ({
+    default: module.ProjectIconPickerDialog,
+  })),
+);
 import { useCommandPaletteThreadActions } from "./CommandPaletteThreadActions";
 import {
   CommandPaletteThreadQueryContext,
@@ -590,7 +600,9 @@ function OpenCommandPaletteDialog(props: {
   const [existingFolderFlow, setExistingFolderFlow] = useState<{
     readonly environmentId: EnvironmentId;
     readonly workspaceRoot: string;
+    readonly projectIcon: ProjectIconOverride | null;
   } | null>(null);
+  const [existingFolderIconPickerOpen, setExistingFolderIconPickerOpen] = useState(false);
   const [isCreatingDuplicateProject, setIsCreatingDuplicateProject] = useState(false);
   const duplicateProjectSubmittingRef = useRef(false);
   const [newProjectPublishes, setNewProjectPublishes] = useState(false);
@@ -1092,6 +1104,7 @@ function OpenCommandPaletteDialog(props: {
     setAddProjectCloneFlow(null);
     setNewProjectFlow(null);
     setExistingFolderFlow(null);
+    setExistingFolderIconPickerOpen(false);
     if (viewStack.length <= 1) {
       setAddProjectEnvironmentId(null);
     } else if (newProjectFlow?.sourcesEnvironmentId) {
@@ -1148,6 +1161,7 @@ function OpenCommandPaletteDialog(props: {
         setAddProjectEnvironmentId(environmentId);
         setAddProjectCloneFlow(null);
         setExistingFolderFlow(null);
+        setExistingFolderIconPickerOpen(false);
         pushPaletteView(view);
       },
     );
@@ -1159,6 +1173,7 @@ function OpenCommandPaletteDialog(props: {
   ): void => {
     setAddProjectEnvironmentId(environmentId);
     setExistingFolderFlow(null);
+    setExistingFolderIconPickerOpen(false);
     setAddProjectCloneFlow({ step: "repository", environmentId, source });
     pushPaletteView({
       addonIcon: remoteProjectSourceIcon(source, ADDON_ICON_CLASS),
@@ -1182,6 +1197,7 @@ function OpenCommandPaletteDialog(props: {
     setAddProjectEnvironmentId(environmentId);
     setAddProjectCloneFlow(null);
     setExistingFolderFlow(null);
+    setExistingFolderIconPickerOpen(false);
     setNewProjectFlow({ environmentId, sourcesEnvironmentId });
     setNewProjectPublishes(false);
     setNewProjectPublishKind(null);
@@ -2136,7 +2152,12 @@ function OpenCommandPaletteDialog(props: {
       setAddProjectEnvironmentId(input.environmentId);
       setAddProjectCloneFlow(null);
       setNewProjectFlow(null);
-      setExistingFolderFlow({ environmentId: input.environmentId, workspaceRoot: cwd });
+      setExistingFolderFlow({
+        environmentId: input.environmentId,
+        workspaceRoot: cwd,
+        projectIcon: null,
+      });
+      setExistingFolderIconPickerOpen(false);
       pushPaletteView({
         addonIcon: <FolderPlusIcon className={ADDON_ICON_CLASS} />,
         groups: [],
@@ -2205,6 +2226,7 @@ function OpenCommandPaletteDialog(props: {
     workspaceRoot: string,
     title: string,
     closeProjectView: () => void,
+    projectIcon?: ProjectIconOverride | null,
   ): Promise<boolean> {
     if (!readEnvironmentScope(environmentId, AuthOrchestrationOperateScope)) {
       toastManager.add(
@@ -2240,6 +2262,27 @@ function OpenCommandPaletteDialog(props: {
         );
       }
       return false;
+    }
+
+    if (projectIcon != null) {
+      const iconResult = await updateProject({
+        environmentId,
+        input: {
+          projectId,
+          faviconPath: null,
+          projectIcon,
+        },
+      });
+      if (iconResult._tag === "Failure" && !isAtomCommandInterrupted(iconResult)) {
+        const error = squashAtomCommandFailure(iconResult);
+        toastManager.add(
+          stackedThreadToast({
+            type: "error",
+            title: gt("Failed to update project icon"),
+            description: thrownErrorMessage(error, m) ?? gt("An error occurred."),
+          }),
+        );
+      }
     }
 
     const navigationResult = await settlePromise(() =>
@@ -2763,6 +2806,7 @@ function OpenCommandPaletteDialog(props: {
         existingFolderFlow.workspaceRoot,
         existingFolderProjectName,
         closeProjectView,
+        existingFolderFlow.projectIcon,
       );
     } finally {
       duplicateProjectSubmittingRef.current = false;
@@ -2796,7 +2840,7 @@ function OpenCommandPaletteDialog(props: {
               searchTerms: [project.title, project.workspaceRoot],
               title: project.title,
               description: gt("Open existing project"),
-              icon: <FolderIcon className={ITEM_ICON_CLASS} />,
+              icon: <ProjectFavicon project={project} className={ITEM_ICON_CLASS} />,
               keepOpen: true,
               run: async () => {
                 await openExistingAddedProject(project, captureProjectViewClose());
@@ -3386,133 +3430,158 @@ function OpenCommandPaletteDialog(props: {
   ) : null;
 
   return (
-    <CommandPaletteContent
-      key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : existingFolderFlow ? "existing-folder" : (addProjectCloneFlow?.step ?? "none")}`}
-      aria-label={gt("Command palette")}
-      autoHighlight={autoHighlightsFirstRow ? "always" : false}
-      footerActionLabel={footerActionLabel}
-      footerTrailing={footerTrailing}
-      inputAccessory={inputAccessory}
-      inputProps={{
-        className:
-          hasHighlightedNewProjectItem || hasHighlightedExistingFolderItem
-            ? "*:data-[slot=autocomplete-input]:pe-38!"
-            : addProjectCloneFlow?.step === "repository" ||
-                newProjectFlow !== null ||
-                existingFolderFlow !== null
-              ? "*:data-[slot=autocomplete-input]:pe-32!"
-              : isBrowsing
-                ? browseInputEndPaddingClass({
-                    willCreateProjectPath,
-                    hasHighlightedBrowseItem,
-                  })
-                : undefined,
-        placeholder: inputPlaceholder,
-        "aria-describedby": inputAccessory ? submitButtonId : undefined,
-        ...(isSubmenu
-          ? {
-              startAddon: (
-                <button
-                  type="button"
-                  className="flex cursor-pointer items-center"
-                  aria-label={gt("Back")}
-                  onClick={popView}
-                >
-                  <ArrowLeftIcon />
-                </button>
-              ),
-            }
-          : isBrowsing
-            ? { startAddon: <FolderPlusIcon /> }
-            : {}),
-        onKeyDown: handleKeyDown,
-      }}
-      mode="none"
-      items={resultRows.itemValues}
-      virtualized
-      onItemHighlighted={(value, eventDetails) => {
-        if (eventDetails.reason === "none" && highlightClearedRef.current) return;
-        highlightClearedRef.current = false;
-        setHighlightedItemValue(typeof value === "string" ? value : null);
-        const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
-        if (eventDetails.reason === "keyboard" && rowIndex !== undefined) {
-          scrollCommandPaletteRowIntoView(
-            resultListRef.current,
-            rowIndex,
-            eventDetails.index === 0,
-          );
-        }
-      }}
-      onValueChange={(nextQuery, { event }) => handleQueryChange(nextQuery, event.target)}
-      pendingSelectionRef={remountSelectionRef}
-      showBackHint={isSubmenu}
-      value={query}
-    >
-      {newProjectPathPreview !== null ? (
-        <NewProjectSummary
-          name={newProjectName}
-          pathPreview={newProjectPathPreview}
-          projectsRoot={newProjectsRoot}
-          environmentLabel={newProjectEnvironmentLabel}
-        />
-      ) : null}
-      {existingFolderFlow !== null ? (
-        <ExistingFolderProjectSummary
-          name={existingFolderProjectName}
-          workspaceRoot={existingFolderFlow.workspaceRoot}
-          environmentLabel={existingFolderEnvironmentLabel}
-        />
-      ) : null}
-      {addProjectCloneFlow?.step === "confirm" ? (
-        <RemoteRepositorySummary
-          source={addProjectCloneFlow.source}
-          title={
-            addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
-          }
-          description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
-        />
-      ) : null}
-      {browseAccessError ? (
-        <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
-          {browseAccessError}
-        </div>
-      ) : isBrowsePending && browseResult === null ? (
-        <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
-          <T>Loading folders...</T>
-        </div>
-      ) : null}
-      <CommandPaletteThreadQueryContext value={threadSearchQuery}>
-        <CommandPaletteVirtualizedResults
-          rows={resultRows.rows}
-          listRef={resultListRef}
-          highlightedItemValue={highlightedItemValue}
-          isActionsOnly={isActionsOnly}
-          keybindings={keybindings}
-          onExecuteItem={executeItem}
-          {...(addProjectCloneFlow?.step === "repository"
+    <>
+      <CommandPaletteContent
+        key={`${viewStack.length}-${browseGeneration}-${isBrowsing}-${newProjectFlow ? "new-project" : existingFolderFlow ? "existing-folder" : (addProjectCloneFlow?.step ?? "none")}`}
+        aria-label={gt("Command palette")}
+        autoHighlight={autoHighlightsFirstRow ? "always" : false}
+        footerActionLabel={footerActionLabel}
+        footerTrailing={footerTrailing}
+        inputAccessory={inputAccessory}
+        inputProps={{
+          className:
+            hasHighlightedNewProjectItem || hasHighlightedExistingFolderItem
+              ? "*:data-[slot=autocomplete-input]:pe-38!"
+              : addProjectCloneFlow?.step === "repository" ||
+                  newProjectFlow !== null ||
+                  existingFolderFlow !== null
+                ? "*:data-[slot=autocomplete-input]:pe-32!"
+                : isBrowsing
+                  ? browseInputEndPaddingClass({
+                      willCreateProjectPath,
+                      hasHighlightedBrowseItem,
+                    })
+                  : undefined,
+          placeholder: inputPlaceholder,
+          "aria-describedby": inputAccessory ? submitButtonId : undefined,
+          ...(isSubmenu
             ? {
-                emptyStateMessage:
-                  addProjectCloneFlow.source === "url"
-                    ? gt("Enter a Git clone URL and press Enter to continue.")
-                    : gt("Enter a repository path and press Enter to look it up."),
+                startAddon: (
+                  <button
+                    type="button"
+                    className="flex cursor-pointer items-center"
+                    aria-label={gt("Back")}
+                    onClick={popView}
+                  >
+                    <ArrowLeftIcon />
+                  </button>
+                ),
               }
-            : addProjectCloneFlow?.step === "confirm"
-              ? { emptyStateMessage: gt("Choose a destination path and press Enter to clone.") }
-              : relativePathNeedsActiveProject
-                ? { emptyStateMessage: gt("Relative paths require an active project.") }
-                : willCreateProjectPath
-                  ? {
-                      emptyStateMessage: gt(
-                        "Press Enter to create this folder and add it as a project.",
-                      ),
-                    }
-                  : isThreadSearchPending
-                    ? { emptyStateMessage: gt("Searching thread messages…") }
-                    : isThreadSearchFailed
-                      ? { emptyStateMessage: gt("Couldn't search thread messages.") }
-                      : {})}
-        />
-      </CommandPaletteThreadQueryContext>
-    </CommandPaletteContent>
+            : isBrowsing
+              ? { startAddon: <FolderPlusIcon /> }
+              : {}),
+          onKeyDown: handleKeyDown,
+        }}
+        mode="none"
+        items={resultRows.itemValues}
+        virtualized
+        onItemHighlighted={(value, eventDetails) => {
+          if (eventDetails.reason === "none" && highlightClearedRef.current) return;
+          highlightClearedRef.current = false;
+          setHighlightedItemValue(typeof value === "string" ? value : null);
+          const rowIndex = resultRows.rowIndexByItemIndex[eventDetails.index];
+          if (eventDetails.reason === "keyboard" && rowIndex !== undefined) {
+            scrollCommandPaletteRowIntoView(
+              resultListRef.current,
+              rowIndex,
+              eventDetails.index === 0,
+            );
+          }
+        }}
+        onValueChange={(nextQuery, { event }) => handleQueryChange(nextQuery, event.target)}
+        pendingSelectionRef={remountSelectionRef}
+        showBackHint={isSubmenu}
+        value={query}
+      >
+        {newProjectPathPreview !== null ? (
+          <NewProjectSummary
+            name={newProjectName}
+            pathPreview={newProjectPathPreview}
+            projectsRoot={newProjectsRoot}
+            environmentLabel={newProjectEnvironmentLabel}
+          />
+        ) : null}
+        {existingFolderFlow !== null ? (
+          <ExistingFolderProjectSummary
+            environmentId={existingFolderFlow.environmentId}
+            name={existingFolderProjectName}
+            workspaceRoot={existingFolderFlow.workspaceRoot}
+            environmentLabel={existingFolderEnvironmentLabel}
+            projectIcon={existingFolderFlow.projectIcon}
+            disabled={isCreatingDuplicateProject}
+            onPickIcon={() => setExistingFolderIconPickerOpen(true)}
+          />
+        ) : null}
+        {addProjectCloneFlow?.step === "confirm" ? (
+          <RemoteRepositorySummary
+            source={addProjectCloneFlow.source}
+            title={
+              addProjectCloneFlow.repository?.nameWithOwner ?? addProjectCloneFlow.repositoryInput
+            }
+            description={addProjectCloneFlow.repository?.url ?? addProjectCloneFlow.remoteUrl}
+          />
+        ) : null}
+        {browseAccessError ? (
+          <div role="alert" className="px-4 py-3 text-sm text-muted-foreground">
+            {browseAccessError}
+          </div>
+        ) : isBrowsePending && browseResult === null ? (
+          <div role="status" className="px-4 py-3 text-sm text-muted-foreground">
+            <T>Loading folders...</T>
+          </div>
+        ) : null}
+        <CommandPaletteThreadQueryContext value={threadSearchQuery}>
+          <CommandPaletteVirtualizedResults
+            rows={resultRows.rows}
+            listRef={resultListRef}
+            highlightedItemValue={highlightedItemValue}
+            isActionsOnly={isActionsOnly}
+            keybindings={keybindings}
+            onExecuteItem={executeItem}
+            {...(addProjectCloneFlow?.step === "repository"
+              ? {
+                  emptyStateMessage:
+                    addProjectCloneFlow.source === "url"
+                      ? gt("Enter a Git clone URL and press Enter to continue.")
+                      : gt("Enter a repository path and press Enter to look it up."),
+                }
+              : addProjectCloneFlow?.step === "confirm"
+                ? { emptyStateMessage: gt("Choose a destination path and press Enter to clone.") }
+                : relativePathNeedsActiveProject
+                  ? { emptyStateMessage: gt("Relative paths require an active project.") }
+                  : willCreateProjectPath
+                    ? {
+                        emptyStateMessage: gt(
+                          "Press Enter to create this folder and add it as a project.",
+                        ),
+                      }
+                    : isThreadSearchPending
+                      ? { emptyStateMessage: gt("Searching thread messages…") }
+                      : isThreadSearchFailed
+                        ? { emptyStateMessage: gt("Couldn't search thread messages.") }
+                        : {})}
+          />
+        </CommandPaletteThreadQueryContext>
+      </CommandPaletteContent>
+      {existingFolderIconPickerOpen && existingFolderFlow !== null ? (
+        <Suspense fallback={null}>
+          <ProjectIconPickerDialog
+            current={existingFolderFlow.projectIcon}
+            projectName={
+              existingFolderProjectName.length > 0
+                ? existingFolderProjectName
+                : inferProjectTitleFromPath(existingFolderFlow.workspaceRoot)
+            }
+            open
+            onOpenChange={setExistingFolderIconPickerOpen}
+            onSelect={(icon) =>
+              setExistingFolderFlow((current) =>
+                current ? { ...current, projectIcon: icon } : null,
+              )
+            }
+          />
+        </Suspense>
+      ) : null}
+    </>
   );
 }

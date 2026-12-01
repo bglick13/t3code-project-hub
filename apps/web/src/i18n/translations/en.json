@@ -14570,5 +14570,11 @@
   "f132e04de32d4fde": "Question no longer available",
   "d46f66beab1f3429": "Could not send your answer",
   "4de56c0cb3554b83": "This question was already answered while you were typing. Review the latest answer before replying again.",
-  "d457b5075ca11d3f": "This question was dismissed before your reply was sent."
+  "d457b5075ca11d3f": "This question was dismissed before your reply was sent.",
+  "918a19298ead847a": "Change icon",
+  "b32c7fa3aec2cbee": "Customize {project}",
+  "2ddb1f74236922a7": "Rename or change project icon",
+  "8645583332ec940f": "Project name",
+  "e3b549c6e3411ff2": "This connection cannot change this project.",
+  "ade88c2841e5a424": "Project settings"
 }

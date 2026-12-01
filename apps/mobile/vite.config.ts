@@ -75,6 +75,7 @@ const reactTests = [
   "src/features/keyboard/keyboardControllerState.test.tsx",
   "src/features/voice-input/useVoiceInputController.test.tsx",
   "src/components/projectHub/OutboxQuestion.test.tsx",
+  "src/components/projectHub/ProjectHubHomeStrip.test.tsx",
   "src/components/projectHub/ProjectHubOverviewTab.test.tsx",
 ];
 

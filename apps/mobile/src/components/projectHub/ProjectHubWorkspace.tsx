@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectHubSnapshot, ProjectId, ThreadId } from "@t3tools/contracts";
 import { scopeThreadRef } from "@t3tools/client-runtime/environment";
 import {
@@ -117,11 +118,13 @@ function ProjectHubThreadPaneHeader(props: {
 export function ProjectHubWorkspace(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly project?: EnvironmentProject | null;
   readonly snapshot: ProjectHubSnapshot;
   readonly activeWorkerCount: number;
   readonly deepLink?: ProjectHubDeepLinkParams | null;
   readonly renderThreadPane: (threadId: ThreadId) => ReactNode;
   readonly onOpenFullscreenThread?: (threadId: ThreadId) => void;
+  readonly onOpenProjectSettings?: () => void;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -473,10 +476,12 @@ export function ProjectHubWorkspace(props: {
         <ProjectHubOverviewTab
           environmentId={props.environmentId}
           projectId={props.projectId}
+          project={props.project}
           snapshot={props.snapshot}
           activeWorkerCount={props.activeWorkerCount}
           catchUpBrief={catchUpBrief}
           onDismissCatchUpBrief={handleDismissCatchUpBrief}
+          onOpenProjectSettings={props.onOpenProjectSettings}
           onJumpToCoordinator={handleJumpToCoordinator}
           onOpenThread={handleSelectThread}
           onOpenArtifact={handleOpenArtifact}

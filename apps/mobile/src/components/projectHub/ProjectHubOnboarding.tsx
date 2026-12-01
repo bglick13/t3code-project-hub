@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import type { EnvironmentId, ProjectHubHandoffTombstone, ProjectId } from "@t3tools/contracts";
 import { T, useGT, useMessages, Var } from "gt-react-native";
 import { useState } from "react";
@@ -7,6 +8,7 @@ import { ScrollView, View } from "react-native";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import { ProjectFavicon } from "../ProjectFavicon";
 import { SymbolView, type AppSymbolName } from "../ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../ui/AppText";
 import { Button } from "../ui/Button";
@@ -16,6 +18,7 @@ import { resolveProjectHubOnboardingMode } from "./projectHubLifecycle";
 export function ProjectHubOnboarding(props: {
   readonly environmentId: EnvironmentId;
   readonly projectId: ProjectId;
+  readonly project?: EnvironmentProject | null;
   readonly projectName: string;
   readonly initialGoal: string;
   readonly hasExistingHub: boolean;
@@ -164,7 +167,18 @@ export function ProjectHubOnboarding(props: {
       <View className="gap-4 rounded-2xl border border-border bg-card p-5">
         <View className="flex-row items-start gap-3">
           <View className="h-10 w-10 items-center justify-center rounded-xl bg-subtle">
-            <SymbolView name="square.grid.2x2" size={20} tintColorClassName="accent-foreground" />
+            {props.project ? (
+              <ProjectFavicon
+                environmentId={props.project.environmentId}
+                projectTitle={props.project.title}
+                workspaceRoot={props.project.workspaceRoot}
+                faviconPath={props.project.faviconPath}
+                projectIcon={props.project.projectIcon}
+                size={26}
+              />
+            ) : (
+              <SymbolView name="square.grid.2x2" size={20} tintColorClassName="accent-foreground" />
+            )}
           </View>
           <View className="min-w-0 flex-1 gap-1">
             <Text textRole="headline" className="font-t3-semibold text-foreground">

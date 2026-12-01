@@ -481,11 +481,17 @@ function RootStackLayout(props: {
 }) {
   const pathname = rootPathnameFromState(props.state);
   const workspaceLocation = workspaceLocationFromState(props.state);
-  const settingsOpen = settingsOpenIn(
-    props.state.routes
-      .slice(0, props.state.index + 1)
-      .filter((route) => !isWorkspaceOverlayRoute(route.name)),
-  );
+  const visibleWorkspaceRoutes = props.state.routes
+    .slice(0, props.state.index + 1)
+    .filter((route) => !isWorkspaceOverlayRoute(route.name));
+  const settingsOpen = settingsOpenIn(visibleWorkspaceRoutes);
+  const topSettingsRoute = settingsOpen ? visibleWorkspaceRoutes.at(-1) : undefined;
+  const settingsRouteProjectKey =
+    topSettingsRoute?.name === "SettingsProjectOverview" &&
+    typeof (topSettingsRoute.params as { projectKey?: unknown } | undefined)?.projectKey ===
+      "string"
+      ? (topSettingsRoute.params as { projectKey: string }).projectKey
+      : null;
   // The flow follows the draft route even while a pushed Thread covers it, so
   // its state lives exactly as long as the route.
   const draftRoute = props.state.routes.findLast(isDraftThreadRoute);
@@ -507,7 +513,10 @@ function RootStackLayout(props: {
     >
       <HardwareKeyboardCommandProvider pathname={pathname}>
         <ShowcaseReadyMarker />
-        <SettingsEnvironmentFilterProvider open={settingsOpen}>
+        <SettingsEnvironmentFilterProvider
+          open={settingsOpen}
+          routeProjectKey={settingsRouteProjectKey}
+        >
           <WorkspaceConnectionStatusProvider>
             <AndroidWorkspaceTabsProvider state={props.state}>
               <AdaptiveWorkspaceLayout
