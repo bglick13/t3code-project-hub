@@ -1,25 +1,7 @@
-import { DEFAULT_HOSTED_APP_URL } from "./connectAuth.ts";
+import { DEFAULT_HOSTED_APP_URL, normalizeHostedAppOrigin } from "./connectAuth.ts";
 import { isLoopbackHost } from "./preview.ts";
 
 declare const __T3CODE_BUILD_HOSTED_APP_URL__: string | undefined;
-
-function hostedAppOrigin(value: string | undefined): string | undefined {
-  const trimmed = value?.trim();
-  if (!trimmed) return undefined;
-  try {
-    const url = new URL(trimmed);
-    return url.protocol === "https:" &&
-      !url.username &&
-      !url.password &&
-      url.pathname === "/" &&
-      !url.search &&
-      !url.hash
-      ? url.origin
-      : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function resolveProviderAuthHostedOrigin(hostedAppUrl?: string | undefined): string {
   const buildHostedAppUrl =
@@ -27,9 +9,9 @@ export function resolveProviderAuthHostedOrigin(hostedAppUrl?: string | undefine
       ? undefined
       : __T3CODE_BUILD_HOSTED_APP_URL__;
   return (
-    hostedAppOrigin(hostedAppUrl) ??
-    hostedAppOrigin(buildHostedAppUrl) ??
-    new URL(DEFAULT_HOSTED_APP_URL).origin
+    normalizeHostedAppOrigin(hostedAppUrl) ??
+    normalizeHostedAppOrigin(buildHostedAppUrl) ??
+    DEFAULT_HOSTED_APP_URL
   );
 }
 

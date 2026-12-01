@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from "vite-plus/test";
+import { afterEach, describe, expect, it, vi } from "vite-plus/test";
 import { EnvironmentId, ThreadId, type ScopedThreadRef } from "@t3tools/contracts";
 import { mFallback } from "gt-i18n";
 import type { MFunctionType } from "gt-i18n/types";
@@ -9,6 +9,7 @@ import {
   formatHostedThreadLink,
   formatThreadLink,
   guessThreadLinkRef,
+  hasThreadLinks,
   hostedThreadLink,
   parseThreadLinkHref,
   replaceThreadLinks,
@@ -551,6 +552,83 @@ describe("thread links", () => {
 });
 
 describe("hosted thread links", () => {
+  afterEach(() => {
+    vi.unstubAllGlobals();
+  });
+
+  it("round-trips default, custom build/runtime origins, and legacy app.t3.codes links", () => {
+    const thread = ref("env-1", "thread-1");
+
+    // Default Hub origin
+    const defaultLink = hostedThreadLink(thread);
+    expect(defaultLink).toBe("https://app.b3hub.dev/threads/env-1/thread-1");
+    expect(hasThreadLinks(defaultLink)).toBe(true);
+    expect(parseThreadLinkHref(defaultLink)).toEqual({ ...thread, hosted: true });
+    expect(threadLinkRefs(`See ${defaultLink}.`, local)).toEqual([thread]);
+
+    // Legacy app.t3.codes & nightly.app.t3.codes remain readable for persisted links
+    for (const legacyOrigin of ["https://app.t3.codes", "https://nightly.app.t3.codes"]) {
+      const legacyLink = hostedThreadLink(thread, legacyOrigin);
+      expect(legacyLink).toBe(`${legacyOrigin}/threads/env-1/thread-1`);
+      expect(hasThreadLinks(legacyLink), legacyOrigin).toBe(true);
+      expect(parseThreadLinkHref(legacyLink), legacyOrigin).toEqual({ ...thread, hosted: true });
+      expect(threadLinkRefs(`See [Old](${legacyLink})`, local), legacyOrigin).toEqual([thread]);
+      expect(
+        relabelThreadLinks(
+          `See ${legacyLink}.`,
+          local,
+          titlesIn({ "env-1": { "thread-1": "Legacy" } }),
+        ),
+        legacyOrigin,
+      ).toBe("See [Legacy](t3-thread://v2/env-1/thread-1).");
+    }
+
+    // Explicit custom hosted origin round-trip
+    const customOrigin = "https://hub.example.dev";
+    const customLink = hostedThreadLink(thread, `${customOrigin}/`);
+    expect(customLink).toBe("https://hub.example.dev/threads/env-1/thread-1");
+    expect(parseThreadLinkHref(customLink)).toBeNull();
+    expect(hasThreadLinks(customLink, customOrigin)).toBe(true);
+    expect(parseThreadLinkHref(customLink, customOrigin)).toEqual({ ...thread, hosted: true });
+    expect(threadLinkRefs(`See ${customLink}.`, local, customOrigin)).toEqual([thread]);
+    expect(
+      relabelThreadLinks(
+        `See ${customLink} and https://app.t3.codes/threads/env-1/thread-1.`,
+        local,
+        titlesIn({ "env-1": { "thread-1": "Custom" } }),
+        undefined,
+        customOrigin,
+      ),
+    ).toBe(
+      "See [Custom](t3-thread://v2/env-1/thread-1) and [Custom](t3-thread://v2/env-1/thread-1).",
+    );
+
+    // Malformed / credential-bearing overrides are ignored
+    expect(parseThreadLinkHref(customLink, "https://user:pass@hub.example.dev")).toBeNull();
+    expect(
+      parseThreadLinkHref("https://evil.test/threads/env-1/thread-1", customOrigin),
+    ).toBeNull();
+
+    // Build-time configured custom hosted origin drives both generation and parsing
+    vi.stubGlobal("__T3CODE_BUILD_HOSTED_APP_URL__", "https://build.example.dev/");
+    const builtLink = hostedThreadLink(thread);
+    expect(builtLink).toBe("https://build.example.dev/threads/env-1/thread-1");
+    expect(hasThreadLinks(builtLink)).toBe(true);
+    expect(parseThreadLinkHref(builtLink)).toEqual({ ...thread, hosted: true });
+    expect(parseThreadLinkHref(defaultLink)).toEqual({ ...thread, hosted: true });
+    expect(parseThreadLinkHref("https://app.t3.codes/threads/env-1/thread-1")).toEqual({
+      ...thread,
+      hosted: true,
+    });
+    expect(
+      relabelThreadLinks(
+        `See ${builtLink}.`,
+        local,
+        titlesIn({ "env-1": { "thread-1": "Built" } }),
+      ),
+    ).toBe("See [Built](t3-thread://v2/env-1/thread-1).");
+  });
+
   it("escapes every id character a sentence or path could claim, and reads it back", () => {
     const thread = ref("env.1", "thread:delegated/mcp%3A1.");
     const link = hostedThreadLink(thread);

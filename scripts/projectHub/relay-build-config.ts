@@ -29,6 +29,7 @@
 import * as NodeFS from "node:fs";
 import * as NodeUtil from "node:util";
 
+import { normalizeHostedAppOrigin } from "@t3tools/shared/connectAuth";
 import { normalizeSecureRelayUrl } from "@t3tools/shared/relayUrl";
 
 import {
@@ -36,6 +37,7 @@ import {
   isT3RelayUrl,
   clerkPublishableKeyHost,
   OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
+  OFFICIAL_T3_HOSTED_APP_URL,
   OFFICIAL_T3_TELEMETRY_KEY,
   T3_CONNECT_ENV_VARS,
   validateSelfHostedClerkKey,
@@ -96,21 +98,15 @@ function validateHubOrigin(value: string, t3Error: string) {
   } catch {
     return { ok: false, error: `(${value}) is not a URL.` } as const;
   }
-  if (
-    url.protocol !== "https:" ||
-    url.pathname !== "/" ||
-    url.search ||
-    url.hash ||
-    url.username ||
-    url.password
-  ) {
+  const origin = normalizeHostedAppOrigin(value);
+  if (origin === null) {
     return { ok: false, error: `(${value}) must be a bare https origin.` } as const;
   }
   const host = url.hostname.toLowerCase().replace(/\.+$/u, "");
   if (host === "t3.codes" || host.endsWith(".t3.codes")) {
     return { ok: false, error: `(${value}) ${t3Error}` } as const;
   }
-  return { ok: true, origin: url.origin } as const;
+  return { ok: true, origin } as const;
 }
 
 /** Our hosted app's https origin, or why it cannot be: T3's app signs in against T3's relay. */
@@ -251,6 +247,7 @@ export function resolveRelayBuildConfig(input: {
         );
       }
     }
+    env.T3CODE_HOSTED_APP_URL = OFFICIAL_T3_HOSTED_APP_URL;
     return finish("t3-connect", env);
   };
 

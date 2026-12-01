@@ -26,13 +26,19 @@ it.effect("rejects an insecure runtime relay URL override", () =>
   ),
 );
 
-it.effect("rejects malformed or insecure hosted app URLs", () =>
+it.effect("rejects malformed, credential-bearing, or insecure hosted app URLs", () =>
   Effect.gen(function* () {
     for (const value of [
       "app.t3.codes",
       "http://app.t3.codes",
       "https://app.t3.codes/nested",
       "https://app.t3.codes?alias=true",
+      "https://app.t3.codes?",
+      "https://app.t3.codes#",
+      "https://user:pass@app.example.dev",
+      "https://user@app.example.dev",
+      "https://@app.example.dev",
+      "http://user:pass@localhost:5733",
     ]) {
       const result = yield* hostedAppUrlConfig.pipe(
         provideEnv({ T3CODE_HOSTED_APP_URL: value }),
@@ -40,6 +46,12 @@ it.effect("rejects malformed or insecure hosted app URLs", () =>
       );
       assert.isTrue(Result.isFailure(result), value);
     }
+    assert.equal(
+      yield* hostedAppUrlConfig.pipe(
+        provideEnv({ T3CODE_HOSTED_APP_URL: "http://localhost:5733/" }),
+      ),
+      "http://localhost:5733",
+    );
   }),
 );
 
@@ -75,7 +87,11 @@ it("ignores a build-time hosted app URL that is not a bare https origin", () => 
     "",
     "http://app.example.dev",
     "http://localhost:5173",
+    "https://user:pass@app.example.dev",
+    "https://@app.example.dev",
     "https://app.example.dev/nested",
+    "https://app.example.dev?",
+    "https://app.example.dev#",
     "app.example.dev",
   ]) {
     assert.equal(buildTimeHostedAppOrigin(value), "", String(value));

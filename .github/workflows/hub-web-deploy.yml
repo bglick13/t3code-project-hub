@@ -125,13 +125,21 @@ jobs:
             echo "::error::VITE_HTTP_URL/VITE_WS_URL would bake one backend into the hosted app."
             exit 1
           fi
-          export VITE_HOSTED_APP_URL="https://app.$HUB_WEB_ZONE_NAME"
+          expected_hosted_app_url="https://app.$HUB_WEB_ZONE_NAME"
+          if [[ "${T3CODE_HOSTED_APP_URL:-}" != "$expected_hosted_app_url" ]]; then
+            echo "::error::HUB_HOSTED_APP_URL (${T3CODE_HOSTED_APP_URL:-unset}) must match the deployed hosted app origin ($expected_hosted_app_url)."
+            exit 1
+          fi
           vp run --filter @t3tools/web build
           node scripts/apply-web-brand-assets.ts --channel latest
           # T3's app-link files name T3's apps; ours arrive with iOS universal links (#71 step 9).
           rm -rf apps/web/dist/.well-known
           if ! grep -rqF "$T3CODE_RELAY_URL" apps/web/dist/assets; then
             echo "::error::The built bundle does not reference $T3CODE_RELAY_URL."
+            exit 1
+          fi
+          if ! grep -rqF "$T3CODE_HOSTED_APP_URL" apps/web/dist/assets; then
+            echo "::error::The built bundle does not reference $T3CODE_HOSTED_APP_URL."
             exit 1
           fi
 

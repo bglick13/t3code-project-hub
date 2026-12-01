@@ -351,9 +351,10 @@ describe("mobile context clipboard imports", () => {
     ).toEqual(result!.context.records.map((record) => record.contextId));
   });
 
-  it("pastes a thread link as a chip only where the destination's agent reads its machine", async () => {
+  it("pastes both Hub and legacy app.t3.codes thread links as chips where readable", async () => {
     const text = [
       "https://app.b3hub.dev/threads/destination/local-thread",
+      "https://app.t3.codes/threads/destination/legacy-thread",
       "<t3-thread://v2/source/foreign-thread>",
     ].join(" ");
     const result = await importComposerContextClipboard(
@@ -363,14 +364,19 @@ describe("mobile context clipboard imports", () => {
       0,
       EnvironmentId.make("destination"),
     );
-    const [record] = result!.context.records;
-    expect(record).toMatchObject({
+    const [localRecord, legacyRecord] = result!.context.records;
+    expect(localRecord).toMatchObject({
       kind: "thread",
       environmentId: "destination",
       threadId: "local-thread",
     });
+    expect(legacyRecord).toMatchObject({
+      kind: "thread",
+      environmentId: "destination",
+      threadId: "legacy-thread",
+    });
     expect(result!.text).toBe(
-      `[Thread](t3-context://v1/thread/${record!.contextId}) <t3-thread://v2/source/foreign-thread>`,
+      `[Thread](t3-context://v1/thread/${localRecord!.contextId}) [Thread](t3-context://v1/thread/${legacyRecord!.contextId}) <t3-thread://v2/source/foreign-thread>`,
     );
     expect(
       await importComposerContextClipboard(

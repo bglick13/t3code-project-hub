@@ -60,6 +60,7 @@ describe("resolveRelayBuildConfig", () => {
       T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: envExample.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID,
       T3CODE_RELAY_URL: envExample.T3CODE_RELAY_URL,
       T3CODE_CLERK_PUBLISHABLE_KEY: T3_KEY,
+      T3CODE_HOSTED_APP_URL: "https://app.t3.codes",
     });
     expect(publicDesktop({}).errors.join("\n")).toContain("CLERK_PUBLISHABLE_KEY");
   });
@@ -70,6 +71,7 @@ describe("resolveRelayBuildConfig", () => {
     expect(desktop.mode).toBe("t3-connect");
     expect(desktop.env.T3CODE_RELAY_URL).toBe(envExample.T3CODE_RELAY_URL);
     expect(desktop.env.T3CODE_CLERK_PUBLISHABLE_KEY).toBe(T3_KEY);
+    expect(desktop.env.T3CODE_HOSTED_APP_URL).toBe("https://app.t3.codes");
     expect(desktop.warnings.join("\n")).toContain("CLERK_PUBLISHABLE_KEY is unset");
 
     const ios = personalIos({ ...T3_CLERK_VAR, HUB_RELAY_URL: "  " });
@@ -120,8 +122,12 @@ describe("resolveRelayBuildConfig", () => {
       "https://nightly.app.t3.codes/",
       "https://T3.CODES.",
       "http://app.example.dev",
+      "https://user:pass@app.example.dev",
+      "https://@app.example.dev",
       "https://app.example.dev/approve-agent",
       "https://app.example.dev/?x=1",
+      "https://app.example.dev?",
+      "https://app.example.dev#",
       "app.example.dev",
     ]) {
       const config = personalDesktop({ ...HUB, HUB_HOSTED_APP_URL: url });
@@ -419,6 +425,7 @@ describe("relay-build-config CLI", () => {
           T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: envExample.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID,
           T3CODE_RELAY_URL: envExample.T3CODE_RELAY_URL,
           T3CODE_CLERK_PUBLISHABLE_KEY: T3_KEY,
+          T3CODE_HOSTED_APP_URL: "https://app.t3.codes",
         },
       },
       "personal-ios": { mode: "hub", env: HUB_ENV },

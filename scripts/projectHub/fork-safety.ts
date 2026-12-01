@@ -11,6 +11,7 @@ export { isT3RelayUrl } from "@t3tools/shared/relayUrl";
 export const UPSTREAM_REPO_SLUG = "pingdotgg/t3code";
 export const PERSONAL_FORK_DEFAULT_REPO = "bglick13/t3code-project-hub";
 export const OFFICIAL_T3_RELAY_URL = "https://relay.t3.codes";
+export const OFFICIAL_T3_HOSTED_APP_URL = "https://app.t3.codes";
 /** T3 Connect's production Clerk Frontend API and CLI OAuth client, as .env.example ships them. */
 export const OFFICIAL_T3_CLERK_FRONTEND_API = "clerk.t3.codes";
 export const OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID = "hzxSgY2cH10sDU2r";

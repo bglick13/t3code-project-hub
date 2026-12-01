@@ -2,6 +2,7 @@ import {
   connectLoopbackRedirectUri,
   CONNECT_OAUTH_SCOPES,
   DEFAULT_HOSTED_APP_URL,
+  normalizeHostedAppOrigin,
 } from "@t3tools/shared/connectAuth";
 import { clerkFrontendApiUrlFromPublishableKey } from "@t3tools/shared/relayAuth";
 import { isRelayTracingEnabled } from "@t3tools/shared/otelEnvironment";
@@ -113,8 +114,7 @@ export const relayUrlConfig = makeRelayUrlConfig();
 
 /** A build-time hosted app URL counts only as a bare https origin; anything else is ignored. */
 export function buildTimeHostedAppOrigin(value: string | undefined): string {
-  const origin = value === undefined ? null : hostedAppOrigin(value.trim());
-  return origin?.startsWith("https:") ? origin : "";
+  return normalizeHostedAppOrigin(value) ?? "";
 }
 
 const buildTimeHostedAppUrl = buildTimeHostedAppOrigin(
@@ -159,25 +159,8 @@ export const hostedAppUrlConfig = makeHostedAppUrlConfig(defaultHostedAppUrl);
 
 export const agentApprovalAppUrlConfig = makeHostedAppUrlConfig(defaultAgentApprovalAppUrl);
 
-function hostedAppOrigin(value: string): string | null {
-  try {
-    const url = new URL(value);
-    const isLoopbackHttp =
-      url.protocol === "http:" &&
-      (url.hostname === "localhost" || url.hostname === "127.0.0.1" || url.hostname === "[::1]");
-    return (url.protocol !== "https:" && !isLoopbackHttp) ||
-      url.pathname !== "/" ||
-      url.search !== "" ||
-      url.hash !== ""
-      ? null
-      : url.origin;
-  } catch {
-    return null;
-  }
-}
-
 function validateHostedAppUrl(value: string) {
-  const origin = hostedAppOrigin(value);
+  const origin = normalizeHostedAppOrigin(value, { allowLoopbackHttp: true });
   return origin !== null
     ? Effect.succeed(origin)
     : Effect.fail(
