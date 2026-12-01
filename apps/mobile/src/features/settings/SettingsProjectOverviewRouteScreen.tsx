@@ -1,11 +1,21 @@
 import { errorDisplayMessage } from "@t3tools/client-runtime/errors";
 import { T, useGT } from "gt-react-native";
 import { ScreenScrollView as ScrollView } from "../../components/ui/ScreenScrollView";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text, AppTextInput } from "../../components/ui/AppText";
 import { Button } from "../../components/ui/Button";
+import { SegmentedControl } from "../../components/ui/SegmentedControl";
+import { Sheet } from "../../components/ui/Sheet";
 import { ProjectFavicon } from "../../components/ProjectFavicon";
 import * as Dialog from "../../components/ui/Dialog";
-import { AuthOrchestrationOperateScope } from "@t3tools/contracts";
+import {
+  AuthOrchestrationOperateScope,
+  EnvironmentId,
+  ProjectIconColor,
+  ProjectId,
+  type ProjectIconOverride,
+} from "@t3tools/contracts";
+import { projectMonogram } from "@t3tools/shared/projectMonogram";
 import { planProjectRemoval } from "@t3tools/client-runtime/state/projects";
 import {
   isAtomCommandInterrupted,
@@ -18,9 +28,18 @@ import {
 import type { EnvironmentProject } from "@t3tools/client-runtime/state/shell";
 import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { useRef, useState } from "react";
-import { Platform, Pressable, View } from "react-native";
+import { Platform, Pressable, ScrollView as RNScrollView, View } from "react-native";
 import { useSafeAreaInsets } from "react-native-safe-area-context";
 
+import {
+  defaultProjectIcon,
+  hasDefaultProjectIcon,
+  isValidProjectMonogram,
+  PROJECT_ICON_LUCIDE_OPTIONS,
+  PROJECT_ICON_QUICK_EMOJIS,
+  projectAutoMonogram,
+  projectIconColorClassNames,
+} from "../../lib/projectIcon";
 import { projectEnvironment } from "../../state/projects";
 import { useThreadShells } from "../../state/entities";
 import { appAtomRegistry } from "../../state/atom-registry";
@@ -52,7 +71,14 @@ import { readUnloadedThreadCount } from "../../state/olderSettledShelf";
 import { m } from "../../i18n/messages";
 
 export function SettingsProjectOverviewRouteScreen(
-  _props: StaticScreenProps<{ readonly projectKey?: string } | undefined>,
+  props: StaticScreenProps<
+    | {
+        readonly projectKey?: string;
+        readonly environmentId?: string;
+        readonly projectId?: string;
+      }
+    | undefined
+  >,
 ) {
   const gt = useGT();
   const environmentMenu = useSettingsEnvironmentMenu();
@@ -77,23 +103,58 @@ export function SettingsProjectOverviewRouteScreen(
     selectProject,
     getSelectedProjectKey,
   } = useSettingsEnvironmentFilter();
+  const routeParams = props.route.params;
+  const routeProjectKey = routeParams?.projectKey ?? null;
+  const routeEnvironmentId = routeParams?.environmentId
+    ? EnvironmentId.make(routeParams.environmentId)
+    : null;
+  const routeProjectId = routeParams?.projectId ? ProjectId.make(routeParams.projectId) : null;
+  const isCheckoutScoped = routeEnvironmentId !== null || routeProjectId !== null;
   // The filter can move to another project while a removal is still running.
   const finishProjectRemoval = (projectKey: string | null) => {
+    if (isCheckoutScoped) {
+      if (navigation.isFocused()) navigation.goBack();
+      if (getSelectedProjectKey() === projectKey) selectProject(null);
+      return;
+    }
     if (getSelectedProjectKey() !== projectKey) return;
     if (navigation.isFocused())
       leaveSettingsPage(navigation, workspaceHasColumns(), DEFAULT_SETTINGS_PAGE);
     // Otherwise the filter keeps pointing at the removed project as an unavailable one.
     selectProject(null);
   };
-  const group = projectGroups.find((entry) => entry.key === selectedProjectKey);
+  const group = isCheckoutScoped
+    ? (projectGroups.find((entry) =>
+        entry.members.some(
+          (member) =>
+            (routeEnvironmentId === null || member.project.environmentId === routeEnvironmentId) &&
+            (routeProjectId === null || member.project.id === routeProjectId),
+        ),
+      ) ?? projectGroups.find((entry) => entry.key === routeProjectKey))
+    : projectGroups.find((entry) => entry.key === selectedProjectKey);
+  const effectiveProjectKey = isCheckoutScoped
+    ? (group?.key ?? routeProjectKey)
+    : selectedProjectKey;
   const selectedEnvironmentIds = new Set(selectedTargets.map((entry) => entry.environmentId));
-  const members =
-    group?.members
-      .map((entry) => entry.project)
-      .filter((project) => selectedEnvironmentIds.has(project.environmentId)) ?? [];
+  const members = isCheckoutScoped
+    ? (group?.members
+        .map((entry) => entry.project)
+        .filter(
+          (project) =>
+            (routeEnvironmentId === null || project.environmentId === routeEnvironmentId) &&
+            (routeProjectId === null || project.id === routeProjectId),
+        ) ?? [])
+    : (group?.members
+        .map((entry) => entry.project)
+        .filter((project) => selectedEnvironmentIds.has(project.environmentId)) ?? []);
+  const scopedEnvironments = isCheckoutScoped
+    ? availableTargets.filter(
+        (entry) => routeEnvironmentId === null || entry.environmentId === routeEnvironmentId,
+      )
+    : selectedTargets;
 
   return (
-    <SettingsScreen title={gt("Projects")} menus={[environmentMenu]}>
+    <SettingsScreen title={gt("Projects")} menus={isCheckoutScoped ? undefined : [environmentMenu]}>
       <ScrollView
         contentInsetAdjustmentBehavior="automatic"
         showsVerticalScrollIndicator={false}
@@ -101,7 +162,7 @@ export function SettingsProjectOverviewRouteScreen(
         contentContainerClassName="gap-6 px-5 pt-4"
         contentContainerStyle={{ paddingBottom: Math.max(insets.bottom, 18) + 18 }}
       >
-        {selectedProjectKey === null ? (
+        {effectiveProjectKey === null && !isCheckoutScoped ? (
           <Text className="px-2 text-base text-foreground-muted">
             <T>Choose a project with the filter above to manage its name, checkouts and removal.</T>
           </Text>
@@ -114,17 +175,18 @@ export function SettingsProjectOverviewRouteScreen(
           </Text>
         ) : (
           <ProjectOverviewContent
-            key={`${selectedProjectKey}:${members.map((member) => member.id).join(",")}`}
+            key={`${effectiveProjectKey ?? ""}:${members.map((member) => `${member.environmentId}:${member.id}`).join(",")}`}
             members={members}
             group={group}
             connectedTargets={availableTargets}
-            environments={selectedTargets}
+            environments={scopedEnvironments}
             hasOtherMembers={members.length < (group?.members.length ?? 0)}
+            isCheckoutScoped={isCheckoutScoped}
             isRemoving={isRemoving}
             setIsRemoving={setIsRemoving}
             startRemoval={startRemoval}
             finishRemoval={finishRemoval}
-            projectKey={selectedProjectKey}
+            projectKey={effectiveProjectKey}
             onProjectRemoved={finishProjectRemoval}
           />
         )}
@@ -140,6 +202,7 @@ function ProjectOverviewContent(props: {
   readonly connectedTargets: readonly SettingsTarget[];
   readonly environments: readonly SettingsTarget[];
   readonly hasOtherMembers: boolean;
+  readonly isCheckoutScoped: boolean;
   readonly isRemoving: boolean;
   readonly setIsRemoving: (isRemoving: boolean) => void;
   readonly startRemoval: () => boolean;
@@ -158,16 +221,23 @@ function ProjectOverviewContent(props: {
   });
   const [draftName, setDraftName] = useState<string | null>(null);
   const [isSaving, setIsSaving] = useState(false);
+  const [isSavingIcon, setIsSavingIcon] = useState(false);
+  const [iconSheetOpen, setIconSheetOpen] = useState(false);
   const threads = useThreadShells();
   const allMembers = props.group.members.map((member) => member.project);
   const removableEnvironments = useEnvironmentsWithScope(allMembers, AuthOrchestrationOperateScope);
-  const canRemoveGroup = props.members.every((member) =>
+  const canEditMembers = props.members.every((member) =>
     removableEnvironments.has(member.environmentId),
   );
+  const canRemoveGroup = canEditMembers;
   const deleteProject = useAtomCommand(projectEnvironment.delete, { reportFailure: false });
   const updateProject = useAtomCommand(projectEnvironment.update, {
     label: "project name update",
     reportFailure: true,
+  });
+  const updateProjectIcon = useAtomCommand(projectEnvironment.update, {
+    label: "project icon update",
+    reportFailure: false,
   });
   const organizeProject = useAtomCommand(projectEnvironment.update, {
     label: "project update",
@@ -221,7 +291,8 @@ function ProjectOverviewContent(props: {
     setIsOrganizing(false);
   };
   const nextName = (draftName ?? displayName).trim();
-  const canSave = !isSaving && nextName.length > 0 && nextName !== displayName;
+  const canSave = canEditMembers && !isSaving && nextName.length > 0 && nextName !== displayName;
+  const hasCustomIcon = props.members.some((member) => !hasDefaultProjectIcon(member));
 
   const checkRemovalAccess = (members: readonly EnvironmentProject[]) => {
     const denied = members.find(
@@ -305,8 +376,13 @@ function ProjectOverviewContent(props: {
                 console.warn("[project-removal] could not clear composer drafts", error);
               });
           }
-          // Nothing is left to show once the whole project is gone.
-          if (plan.targetKind === "project") props.onProjectRemoved(projectKey);
+          // Nothing is left to show once the whole project or scoped checkout is gone.
+          if (
+            plan.targetKind === "project" ||
+            (props.isCheckoutScoped && members.length === props.members.length)
+          ) {
+            props.onProjectRemoved(projectKey);
+          }
         })().finally(finishRemoval);
       },
     });
@@ -314,6 +390,14 @@ function ProjectOverviewContent(props: {
 
   const saveName = () => {
     if (!canSave) return;
+    if (
+      props.members.some(
+        (member) => !readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope),
+      )
+    ) {
+      Dialog.alert(gt("Failed to update project"), gt("This connection can no longer change it."));
+      return;
+    }
     setIsSaving(true);
     void (async () => {
       const results = await Promise.all(
@@ -327,6 +411,47 @@ function ProjectOverviewContent(props: {
       setIsSaving(false);
       if (results.every((result) => result._tag !== "Failure")) setDraftName(null);
     })();
+  };
+
+  const applyIconUpdate = async (
+    nextIcon: ProjectIconOverride | null,
+    useDefault: boolean,
+  ): Promise<boolean> => {
+    if (isSavingIcon || !canEditMembers) return false;
+    setIsSavingIcon(true);
+    let succeeded = true;
+    for (const member of props.members) {
+      if (!readEnvironmentScope(member.environmentId, AuthOrchestrationOperateScope)) {
+        Dialog.alert(
+          gt("Failed to update project icon"),
+          gt("This connection can no longer change it."),
+        );
+        succeeded = false;
+        break;
+      }
+      const update = useDefault
+        ? defaultProjectIcon(member)
+        : { faviconPath: null, projectIcon: nextIcon };
+      const result = await updateProjectIcon({
+        environmentId: member.environmentId,
+        input: { projectId: member.id, ...update },
+      });
+      if (result._tag === "Failure") {
+        if (!isAtomCommandInterrupted(result)) {
+          const error = squashAtomCommandFailure(result);
+          Dialog.alert(
+            gt("Failed to update project icon"),
+            error instanceof Error
+              ? (errorDisplayMessage(error, m) ?? error.message)
+              : gt("An error occurred."),
+          );
+        }
+        succeeded = false;
+        break;
+      }
+    }
+    setIsSavingIcon(false);
+    return succeeded;
   };
 
   const projectHubMember = props.members.find((member) => {
@@ -372,7 +497,7 @@ function ProjectOverviewContent(props: {
               onChangeText={setDraftName}
               onSubmitEditing={saveName}
               returnKeyType="done"
-              editable={!isSaving}
+              editable={canEditMembers && !isSaving}
             />
             {canSave ? (
               <Button
@@ -380,6 +505,37 @@ function ProjectOverviewContent(props: {
                 accessibilityHint={gt("Save project name")}
                 tone="secondary"
                 onPress={saveName}
+              />
+            ) : null}
+          </View>
+        </View>
+        <View className="gap-3 border-t border-border-subtle p-4">
+          <Text className="text-sm font-t3-medium text-foreground-muted">
+            <T>Project icon</T>
+          </Text>
+          <View className="flex-row flex-wrap items-center gap-3">
+            <ProjectFavicon
+              environmentId={representative.environmentId}
+              projectTitle={representative.title}
+              workspaceRoot={representative.workspaceRoot}
+              faviconPath={representative.faviconPath}
+              projectIcon={representative.projectIcon}
+              size={32}
+            />
+            <Button
+              label={gt("Choose icon")}
+              tone="secondary"
+              size="compact"
+              disabled={!canEditMembers || isSavingIcon}
+              onPress={() => setIconSheetOpen(true)}
+            />
+            {hasCustomIcon ? (
+              <Button
+                label={gt("Reset to default")}
+                tone="text"
+                size="compact"
+                disabled={!canEditMembers || isSavingIcon}
+                onPress={() => void applyIconUpdate(null, true)}
               />
             ) : null}
           </View>
@@ -516,7 +672,257 @@ function ProjectOverviewContent(props: {
           onPress={() => removeMembers(props.members)}
         />
       </SettingsSection>
+
+      {iconSheetOpen && canEditMembers ? (
+        <ProjectIconEditorSheet
+          representative={representative}
+          displayName={displayName}
+          hasCustomIcon={hasCustomIcon}
+          isSaving={isSavingIcon}
+          onClose={() => setIconSheetOpen(false)}
+          onSave={async (icon) => {
+            const ok = await applyIconUpdate(icon, false);
+            if (ok) setIconSheetOpen(false);
+          }}
+          onReset={async () => {
+            const ok = await applyIconUpdate(null, true);
+            if (ok) setIconSheetOpen(false);
+          }}
+        />
+      ) : null}
     </>
+  );
+}
+
+type ProjectIconEditorMode = ProjectIconOverride["kind"];
+
+function ProjectIconEditorSheet(props: {
+  readonly representative: EnvironmentProject;
+  readonly displayName: string;
+  readonly hasCustomIcon: boolean;
+  readonly isSaving: boolean;
+  readonly onClose: () => void;
+  readonly onSave: (icon: ProjectIconOverride) => Promise<void>;
+  readonly onReset: () => Promise<void>;
+}) {
+  const gt = useGT();
+  const current = props.representative.projectIcon ?? null;
+  const autoMonogram = projectAutoMonogram(props.displayName);
+  const defaultColor: ProjectIconColor =
+    current && current.kind !== "emoji"
+      ? current.color
+      : autoMonogram?.kind === "monogram"
+        ? autoMonogram.color
+        : "blue";
+  const defaultLucideName =
+    current?.kind === "lucide" &&
+    PROJECT_ICON_LUCIDE_OPTIONS.some((option) => option.name === current.name)
+      ? current.name
+      : (PROJECT_ICON_LUCIDE_OPTIONS[1]?.name ?? "folder-code");
+  const defaultMonogramText =
+    current?.kind === "monogram" ? current.text : projectMonogram(props.displayName);
+  const defaultEmoji = current?.kind === "emoji" ? current.emoji : PROJECT_ICON_QUICK_EMOJIS[0];
+
+  const [mode, setMode] = useState<ProjectIconEditorMode>(current?.kind ?? "lucide");
+  const [lucideName, setLucideName] = useState<string>(defaultLucideName);
+  const [color, setColor] = useState<ProjectIconColor>(defaultColor);
+  const [monogramText, setMonogramText] = useState<string>(defaultMonogramText);
+  const [emojiText, setEmojiText] = useState<string>(defaultEmoji);
+
+  const normalizedMonogram = monogramText.normalize("NFKC").trim().toUpperCase();
+  const validMonogram = isValidProjectMonogram(normalizedMonogram);
+  const trimmedEmoji = emojiText.trim();
+  const validEmoji = trimmedEmoji.length > 0 && trimmedEmoji.length <= 32;
+
+  const draftIcon: ProjectIconOverride | null =
+    mode === "lucide"
+      ? { kind: "lucide", name: lucideName, color }
+      : mode === "monogram"
+        ? validMonogram
+          ? { kind: "monogram", text: normalizedMonogram, color }
+          : null
+        : validEmoji
+          ? { kind: "emoji", emoji: trimmedEmoji }
+          : null;
+
+  const modeOptions: ReadonlyArray<{
+    readonly value: ProjectIconEditorMode;
+    readonly label: string;
+  }> = [
+    { value: "lucide", label: gt("Icons") },
+    { value: "emoji", label: gt("Emoji") },
+    { value: "monogram", label: gt("Monogram") },
+  ];
+
+  const selectedColorClasses = projectIconColorClassNames(color);
+
+  return (
+    <Sheet
+      title={gt("Choose project icon")}
+      dismissDisabled={props.isSaving}
+      onClose={props.onClose}
+    >
+      <RNScrollView
+        contentInsetAdjustmentBehavior="automatic"
+        keyboardShouldPersistTaps="handled"
+        className="flex-1 bg-sheet"
+        contentContainerClassName="gap-5 px-5 py-4 pb-10"
+      >
+        <View className="flex-row items-center gap-3 rounded-2xl border border-border-subtle bg-card p-3.5">
+          <ProjectFavicon
+            environmentId={props.representative.environmentId}
+            projectTitle={props.displayName}
+            workspaceRoot={props.representative.workspaceRoot}
+            faviconPath={null}
+            projectIcon={draftIcon}
+            size={40}
+          />
+          <Text textRole="headline" numberOfLines={1} className="min-w-0 flex-1 text-foreground">
+            {props.displayName}
+          </Text>
+        </View>
+
+        <SegmentedControl<ProjectIconEditorMode>
+          options={modeOptions}
+          selected={mode}
+          onSelect={setMode}
+          size="compact"
+          role="tab"
+        />
+
+        {mode !== "emoji" ? (
+          <View className="gap-2">
+            <Text className="text-sm font-t3-medium text-foreground-muted">
+              <T>Color</T>
+            </Text>
+            <View className="flex-row flex-wrap gap-2">
+              {ProjectIconColor.literals.map((option) => {
+                const selected = color === option;
+                return (
+                  <Pressable
+                    key={option}
+                    accessibilityRole="button"
+                    accessibilityLabel={option}
+                    accessibilityState={{ selected }}
+                    onPress={() => setColor(option)}
+                    className={`h-8 w-8 items-center justify-center rounded-full border-2 ${
+                      selected ? "border-foreground" : "border-transparent"
+                    }`}
+                  >
+                    <View
+                      className={`h-5 w-5 rounded-full ${projectIconColorClassNames(option).swatch}`}
+                    />
+                  </Pressable>
+                );
+              })}
+            </View>
+          </View>
+        ) : null}
+
+        {mode === "lucide" ? (
+          <View className="flex-row flex-wrap gap-2">
+            {PROJECT_ICON_LUCIDE_OPTIONS.map((option) => {
+              const selected = lucideName === option.name;
+              return (
+                <Pressable
+                  key={option.name}
+                  accessibilityRole="button"
+                  accessibilityLabel={option.name}
+                  accessibilityState={{ selected }}
+                  onPress={() => setLucideName(option.name)}
+                  className={`h-11 w-11 items-center justify-center rounded-xl border ${
+                    selected ? "border-foreground bg-subtle" : "border-border-subtle bg-card"
+                  }`}
+                >
+                  <SymbolView
+                    name={option.symbol}
+                    size={20}
+                    tintColorClassName={selectedColorClasses.tint}
+                    type="monochrome"
+                  />
+                </Pressable>
+              );
+            })}
+          </View>
+        ) : mode === "monogram" ? (
+          <View className="gap-2">
+            <Text className="text-sm font-t3-medium text-foreground-muted">
+              <T>Letters</T>
+            </Text>
+            <AppTextInput
+              accessibilityLabel={gt("Letters")}
+              className="min-h-11 rounded-xl border-continuous bg-card px-3 text-base text-foreground"
+              value={monogramText}
+              onChangeText={setMonogramText}
+              autoCapitalize="characters"
+              autoCorrect={false}
+              maxLength={8}
+            />
+            <Text className="text-xs text-foreground-muted">
+              <T>One or two letters or numbers.</T>
+            </Text>
+          </View>
+        ) : (
+          <View className="gap-3">
+            <View className="flex-row flex-wrap gap-2">
+              {PROJECT_ICON_QUICK_EMOJIS.map((emoji) => {
+                const selected = trimmedEmoji === emoji;
+                return (
+                  <Pressable
+                    key={emoji}
+                    accessibilityRole="button"
+                    accessibilityLabel={emoji}
+                    accessibilityState={{ selected }}
+                    onPress={() => setEmojiText(emoji)}
+                    className={`h-11 w-11 items-center justify-center rounded-xl border ${
+                      selected ? "border-foreground bg-subtle" : "border-border-subtle bg-card"
+                    }`}
+                  >
+                    <Text style={{ fontSize: 22 }}>{emoji}</Text>
+                  </Pressable>
+                );
+              })}
+            </View>
+            <View className="gap-2">
+              <Text className="text-sm font-t3-medium text-foreground-muted">
+                <T>Custom emoji</T>
+              </Text>
+              <AppTextInput
+                accessibilityLabel={gt("Custom emoji")}
+                placeholder={gt("Paste an emoji")}
+                className="min-h-11 rounded-xl border-continuous bg-card px-3 text-base text-foreground"
+                value={emojiText}
+                onChangeText={setEmojiText}
+                autoCorrect={false}
+                maxLength={32}
+              />
+            </View>
+          </View>
+        )}
+
+        <View className="gap-2.5 pt-2">
+          <Button
+            label={gt("Save icon")}
+            tone="primary"
+            fullWidth
+            loading={props.isSaving}
+            disabled={props.isSaving || draftIcon === null}
+            onPress={() => {
+              if (draftIcon !== null) void props.onSave(draftIcon);
+            }}
+          />
+          {props.hasCustomIcon ? (
+            <Button
+              label={gt("Reset to default")}
+              tone="text"
+              fullWidth
+              disabled={props.isSaving}
+              onPress={() => void props.onReset()}
+            />
+          ) : null}
+        </View>
+      </RNScrollView>
+    </Sheet>
   );
 }
 

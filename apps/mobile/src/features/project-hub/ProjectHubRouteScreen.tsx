@@ -1,10 +1,10 @@
 import { useAtomValue } from "@effect/atom-react";
 import { HeaderHeightContext } from "@react-navigation/elements";
-import { useNavigation, type StaticScreenProps } from "@react-navigation/native";
+import { StackActions, useNavigation, type StaticScreenProps } from "@react-navigation/native";
 import { EnvironmentId, ProjectId, type ThreadId } from "@t3tools/contracts";
 import { useGT, useMessages } from "gt-react-native";
 import { useState } from "react";
-import { View } from "react-native";
+import { Pressable, View } from "react-native";
 import { SafeAreaInsetsContext, useSafeAreaInsets } from "react-native-safe-area-context";
 
 import { LoadingScreen } from "../../components/LoadingScreen";
@@ -18,6 +18,7 @@ import type { ProjectHubMobileTab } from "../../components/projectHub/projectHub
 import { isProjectHubSupportedByConfig } from "../../components/projectHub/projectHubCapabilities";
 import { AppBar } from "../../components/ui/AppBar";
 import type { AppBarAction } from "../../components/ui/AppBar.types";
+import { SymbolView } from "../../components/ui/AppSymbol";
 import { AppText as Text } from "../../components/ui/AppText";
 import * as Dialog from "../../components/ui/Dialog";
 import { EmptyState } from "../../components/ui/EmptyState";
@@ -27,7 +28,6 @@ import { formatEnvironmentQueryError, useEnvironmentQuery } from "../../state/qu
 import { serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
 import { useSettingsEnvironmentFilter } from "../settings/settings-environment-filter";
-import { openSettings } from "../settings/settings-navigation";
 import {
   useAndroidWorkspaceBack,
   useWorkspaceBackNavigation,
@@ -128,10 +128,12 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
   };
 
   const handleOpenProjectSettings = () => {
-    openSettings(
-      navigation,
-      "SettingsProjectOverview",
-      projectSettingsKey ? { projectKey: projectSettingsKey } : undefined,
+    navigation.dispatch(
+      StackActions.push("SettingsProjectOverview", {
+        ...(projectSettingsKey ? { projectKey: projectSettingsKey } : {}),
+        environmentId: String(environmentId),
+        projectId: String(projectId),
+      }),
     );
   };
 
@@ -179,38 +181,44 @@ export function ProjectHubRouteScreen(props: ProjectHubRouteProps) {
       <AppBar
         title={projectName}
         subtitle={gt("Project Hub")}
-        titleContent={
-          project ? (
-            <View className="flex-row items-center gap-2.5">
-              <ProjectFavicon
-                environmentId={project.environmentId}
-                projectTitle={project.title}
-                workspaceRoot={project.workspaceRoot}
-                faviconPath={project.faviconPath}
-                projectIcon={project.projectIcon}
-                size={22}
-              />
-              <View className="min-w-0 shrink">
-                <Text
-                  textRole="headline"
-                  numberOfLines={1}
-                  className="font-t3-semibold text-header-foreground"
-                >
-                  {projectName}
-                </Text>
-                <Text textRole="caption" numberOfLines={1} className="text-foreground-muted">
-                  {gt("Project Hub")}
-                </Text>
-              </View>
-            </View>
-          ) : undefined
-        }
         onBackToList={goBack}
         actions={appBarActions.length > 0 ? appBarActions : undefined}
         hideBottomBorder
       />
 
       <View className="flex-1" style={{ paddingTop: barOverlap }}>
+        {project ? (
+          <Pressable
+            accessibilityRole="button"
+            accessibilityLabel={gt("Project settings for {project}", { project: projectName })}
+            onPress={handleOpenProjectSettings}
+            className="flex-row items-center gap-2.5 border-b border-border-subtle bg-screen px-4 py-2 active:opacity-70"
+          >
+            <ProjectFavicon
+              environmentId={project.environmentId}
+              projectTitle={project.title}
+              workspaceRoot={project.workspaceRoot}
+              faviconPath={project.faviconPath}
+              projectIcon={project.projectIcon}
+              size={20}
+            />
+            <Text textRole="footnote" numberOfLines={1} className="font-t3-medium text-foreground">
+              {project.title}
+            </Text>
+            <Text
+              textRole="caption"
+              numberOfLines={1}
+              className="min-w-0 flex-1 text-foreground-muted"
+            >
+              {project.workspaceRoot}
+            </Text>
+            <SymbolView
+              name="chevron.right"
+              size={12}
+              tintColorClassName="accent-foreground-muted"
+            />
+          </Pressable>
+        ) : null}
         {projectHubUnsupported ? (
           <ProjectHubUnsupportedState />
         ) : live.error ? (

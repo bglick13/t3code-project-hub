@@ -47,9 +47,93 @@ export function resolveProjectIconGlyph(
   }
 }
 
-const SYMBOL_BY_LUCIDE_NAME: Partial<Record<string, AppSymbolName>> = {
+export const SYMBOL_BY_LUCIDE_NAME: Partial<Record<string, AppSymbolName>> = {
   "message-square-dashed": "text.bubble",
+  "folder-code": "folder",
+  code: "chevron.left.forwardslash.chevron.right",
+  terminal: "terminal",
+  bot: "robot",
+  brain: "brain",
+  "flask-conical": "flask",
+  globe: "globe",
+  server: "server.rack",
+  database: "internaldrive",
+  smartphone: "iphone",
+  laptop: "laptopcomputer",
+  cloud: "cloud",
+  box: "cube",
+  star: "star",
+  zap: "bolt.circle",
+  hammer: "hammer",
+  wrench: "wrench.and.screwdriver",
+  target: "target",
+  palette: "paintbrush",
+  "git-branch": "arrow.triangle.branch",
+  "layout-grid": "square.grid.2x2",
 };
+
+export const PROJECT_ICON_LUCIDE_OPTIONS: ReadonlyArray<{
+  readonly name: string;
+  readonly symbol: AppSymbolName;
+}> = Object.entries(SYMBOL_BY_LUCIDE_NAME).flatMap(([name, symbol]) =>
+  symbol ? [{ name, symbol }] : [],
+);
+
+export const PROJECT_ICON_QUICK_EMOJIS = [
+  "💻",
+  "🚀",
+  "🧪",
+  "⚡",
+  "📦",
+  "🌐",
+  "🤖",
+  "📱",
+  "🔧",
+  "🎯",
+  "🔥",
+  "✨",
+] as const;
+
+const SCRATCH_PROJECT_ICON = {
+  kind: "lucide",
+  name: "message-square-dashed",
+  color: "gray",
+} as const satisfies ProjectIconOverride;
+
+const MONOGRAM_PATTERN = /^[\p{L}\p{N}][\p{L}\p{N}\p{M}\u200c\u200d]*$/u;
+
+export function isValidProjectMonogram(text: string): boolean {
+  const normalized = text.normalize("NFKC").trim();
+  return (
+    normalized.length > 0 &&
+    normalized.length <= 32 &&
+    MONOGRAM_PATTERN.test(normalized) &&
+    countGlyphs(normalized) >= 1 &&
+    countGlyphs(normalized) <= 2
+  );
+}
+
+export function defaultProjectIcon(project: { readonly isScratch?: boolean }): {
+  readonly faviconPath: null;
+  readonly projectIcon: ProjectIconOverride | null;
+} {
+  return { faviconPath: null, projectIcon: project.isScratch ? SCRATCH_PROJECT_ICON : null };
+}
+
+export function hasDefaultProjectIcon(project: {
+  readonly isScratch?: boolean;
+  readonly faviconPath?: string | null;
+  readonly projectIcon?: ProjectIconOverride | null;
+}): boolean {
+  if (project.faviconPath != null) return false;
+  const icon = project.projectIcon ?? null;
+  if (!project.isScratch) return icon === null;
+  return (
+    icon?.kind === "lucide" &&
+    icon.name === SCRATCH_PROJECT_ICON.name &&
+    icon.color === SCRATCH_PROJECT_ICON.color
+  );
+}
 
 export function resolveProjectIconSymbol(
   projectIcon: ProjectIconOverride | null | undefined,
@@ -80,34 +164,121 @@ export function resolveProjectChipIcon(
 
 const PROJECT_ICON_COLOR_CLASSES: Record<
   ProjectIconColor,
-  { readonly text: string; readonly tint: string; readonly background: string }
+  {
+    readonly text: string;
+    readonly tint: string;
+    readonly background: string;
+    readonly swatch: string;
+  }
 > = {
-  gray: { text: "text-gray-500", tint: "accent-gray-500", background: "bg-gray-500/15" },
-  red: { text: "text-red-500", tint: "accent-red-500", background: "bg-red-500/15" },
-  orange: { text: "text-orange-500", tint: "accent-orange-500", background: "bg-orange-500/15" },
-  amber: { text: "text-amber-500", tint: "accent-amber-500", background: "bg-amber-500/15" },
-  yellow: { text: "text-yellow-500", tint: "accent-yellow-500", background: "bg-yellow-500/15" },
-  lime: { text: "text-lime-500", tint: "accent-lime-500", background: "bg-lime-500/15" },
-  green: { text: "text-green-500", tint: "accent-green-500", background: "bg-green-500/15" },
+  gray: {
+    text: "text-gray-500",
+    tint: "accent-gray-500",
+    background: "bg-gray-500/15",
+    swatch: "bg-gray-500",
+  },
+  red: {
+    text: "text-red-500",
+    tint: "accent-red-500",
+    background: "bg-red-500/15",
+    swatch: "bg-red-500",
+  },
+  orange: {
+    text: "text-orange-500",
+    tint: "accent-orange-500",
+    background: "bg-orange-500/15",
+    swatch: "bg-orange-500",
+  },
+  amber: {
+    text: "text-amber-500",
+    tint: "accent-amber-500",
+    background: "bg-amber-500/15",
+    swatch: "bg-amber-500",
+  },
+  yellow: {
+    text: "text-yellow-500",
+    tint: "accent-yellow-500",
+    background: "bg-yellow-500/15",
+    swatch: "bg-yellow-500",
+  },
+  lime: {
+    text: "text-lime-500",
+    tint: "accent-lime-500",
+    background: "bg-lime-500/15",
+    swatch: "bg-lime-500",
+  },
+  green: {
+    text: "text-green-500",
+    tint: "accent-green-500",
+    background: "bg-green-500/15",
+    swatch: "bg-green-500",
+  },
   emerald: {
     text: "text-emerald-500",
     tint: "accent-emerald-500",
     background: "bg-emerald-500/15",
+    swatch: "bg-emerald-500",
   },
-  teal: { text: "text-teal-500", tint: "accent-teal-500", background: "bg-teal-500/15" },
-  cyan: { text: "text-cyan-500", tint: "accent-cyan-500", background: "bg-cyan-500/15" },
-  sky: { text: "text-sky-500", tint: "accent-sky-500", background: "bg-sky-500/15" },
-  blue: { text: "text-blue-500", tint: "accent-blue-500", background: "bg-blue-500/15" },
-  indigo: { text: "text-indigo-500", tint: "accent-indigo-500", background: "bg-indigo-500/15" },
-  violet: { text: "text-violet-500", tint: "accent-violet-500", background: "bg-violet-500/15" },
-  purple: { text: "text-purple-500", tint: "accent-purple-500", background: "bg-purple-500/15" },
+  teal: {
+    text: "text-teal-500",
+    tint: "accent-teal-500",
+    background: "bg-teal-500/15",
+    swatch: "bg-teal-500",
+  },
+  cyan: {
+    text: "text-cyan-500",
+    tint: "accent-cyan-500",
+    background: "bg-cyan-500/15",
+    swatch: "bg-cyan-500",
+  },
+  sky: {
+    text: "text-sky-500",
+    tint: "accent-sky-500",
+    background: "bg-sky-500/15",
+    swatch: "bg-sky-500",
+  },
+  blue: {
+    text: "text-blue-500",
+    tint: "accent-blue-500",
+    background: "bg-blue-500/15",
+    swatch: "bg-blue-500",
+  },
+  indigo: {
+    text: "text-indigo-500",
+    tint: "accent-indigo-500",
+    background: "bg-indigo-500/15",
+    swatch: "bg-indigo-500",
+  },
+  violet: {
+    text: "text-violet-500",
+    tint: "accent-violet-500",
+    background: "bg-violet-500/15",
+    swatch: "bg-violet-500",
+  },
+  purple: {
+    text: "text-purple-500",
+    tint: "accent-purple-500",
+    background: "bg-purple-500/15",
+    swatch: "bg-purple-500",
+  },
   fuchsia: {
     text: "text-fuchsia-500",
     tint: "accent-fuchsia-500",
     background: "bg-fuchsia-500/15",
+    swatch: "bg-fuchsia-500",
   },
-  pink: { text: "text-pink-500", tint: "accent-pink-500", background: "bg-pink-500/15" },
-  rose: { text: "text-rose-500", tint: "accent-rose-500", background: "bg-rose-500/15" },
+  pink: {
+    text: "text-pink-500",
+    tint: "accent-pink-500",
+    background: "bg-pink-500/15",
+    swatch: "bg-pink-500",
+  },
+  rose: {
+    text: "text-rose-500",
+    tint: "accent-rose-500",
+    background: "bg-rose-500/15",
+    swatch: "bg-rose-500",
+  },
 };
 
 export function projectIconColorClassNames(color: ProjectIconColor) {
