@@ -85,13 +85,24 @@ export const desktopClerkFrontendApiHostname = resolveDesktopClerkFrontendApiHos
     : __T3CODE_BUILD_CLERK_PUBLISHABLE_KEY__,
 );
 
-function createDesktopClerkBridge(tokenDirectory: string, isDevelopment: boolean) {
+function resolveDesktopClerkScheme(environment: {
+  readonly isDevelopment: boolean;
+  readonly personalOverlayUrlScheme?: Option.Option<string> | undefined;
+}): string {
+  return !environment.isDevelopment &&
+    environment.personalOverlayUrlScheme !== undefined &&
+    Option.isSome(environment.personalOverlayUrlScheme)
+    ? environment.personalOverlayUrlScheme.value
+    : ElectronProtocol.getDesktopScheme(environment.isDevelopment);
+}
+
+function createDesktopClerkBridge(tokenDirectory: string, scheme: string) {
   return createClerkBridge({
     storage: storage({ path: tokenDirectory }),
     manageSingleInstanceLock: false,
     passkeys: true,
     renderer: {
-      scheme: ElectronProtocol.getDesktopScheme(isDevelopment),
+      scheme,
       host: ElectronProtocol.DESKTOP_HOST,
     },
   });
@@ -137,13 +148,12 @@ export const make = Effect.gen(function* () {
     if (handleOpenUrl(url)) event.preventDefault();
   });
 
+  const callbackScheme = resolveDesktopClerkScheme(environment);
+
   yield* Effect.acquireRelease(
     Effect.try({
       try: () =>
-        createDesktopClerkBridge(
-          path.resolve(environment.stateDir, "clerk"),
-          environment.isDevelopment,
-        ),
+        createDesktopClerkBridge(path.resolve(environment.stateDir, "clerk"), callbackScheme),
       catch: (cause) =>
         new DesktopClerkBridgeInitializationError({
           stateDir: environment.stateDir,

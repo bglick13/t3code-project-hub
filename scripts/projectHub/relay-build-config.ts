@@ -87,7 +87,7 @@ function validateHubOrigin(value: string, t3Error: string) {
 }
 
 /** Our hosted app's https origin, or why it cannot be: T3's app signs in against T3's relay. */
-const validateHubHostedAppUrl = (value: string) =>
+export const validateHubHostedAppUrl = (value: string) =>
   validateHubOrigin(value, "is T3's hosted app, which cannot reach hosts on our relay.");
 
 export const HUB_TELEMETRY_ENV_MAP = {
@@ -95,41 +95,151 @@ export const HUB_TELEMETRY_ENV_MAP = {
   HUB_TELEMETRY_HOST: "T3CODE_TELEMETRY_HOST",
 } as const;
 
-/** Our analytics destination for a desktop/CLI build: both HUB_TELEMETRY_* or neither. */
-function resolveHubTelemetry(vars: Env) {
-  const key = vars.HUB_TELEMETRY_KEY?.trim() || undefined;
-  const host = vars.HUB_TELEMETRY_HOST?.trim() || undefined;
+/** Validate a telemetry key + host pair for a Hub build: both or neither, never T3's. */
+export function resolveHubTelemetryEnv(input: {
+  readonly key: string | undefined;
+  readonly host: string | undefined;
+  readonly keyName: string;
+  readonly hostName: string;
+  readonly groupLabel: string;
+}): {
+  readonly env: Readonly<Record<string, string>>;
+  readonly notices: ReadonlyArray<string>;
+  readonly errors: ReadonlyArray<string>;
+} {
+  const key = input.key?.trim() || undefined;
+  const host = input.host?.trim() || undefined;
   if (!key && !host) {
     return {
       env: {},
-      notices: ["HUB_TELEMETRY_* is unset, so this build sends no analytics or agent feedback."],
+      notices: [
+        `${input.groupLabel} is unset, so this build sends no analytics or agent feedback.`,
+      ],
       errors: [],
     };
   }
-  if (!key || !host) {
-    return {
-      env: {},
-      notices: [],
-      errors: [
-        `HUB_TELEMETRY_* is partly set; missing ${!key ? "HUB_TELEMETRY_KEY" : "HUB_TELEMETRY_HOST"}. Set both or neither.`,
-      ],
-    };
-  }
   const errors: Array<string> = [];
-  if (!/^phc_[A-Za-z0-9]+$/u.test(key)) {
-    errors.push("HUB_TELEMETRY_KEY is not a PostHog project key (phc_...).");
-  } else if (key === OFFICIAL_T3_TELEMETRY_KEY) {
-    errors.push("HUB_TELEMETRY_KEY is T3's ingest key. Use our PostHog project's key.");
+  if (!key || !host) {
+    errors.push(
+      `${input.groupLabel} is partly set; missing ${!key ? input.keyName : input.hostName}. Set both or neither.`,
+    );
   }
-  const origin = validateHubOrigin(host, "is T3's ingest, which must never receive our analytics.");
-  if (!origin.ok) errors.push(`HUB_TELEMETRY_HOST ${origin.error}`);
-  if (errors.length > 0 || !origin.ok) return { env: {}, notices: [], errors };
+  if (key !== undefined) {
+    if (!isSingleLine(key)) {
+      errors.push(`${input.keyName} must be a single line.`);
+    } else if (!/^phc_[A-Za-z0-9]+$/u.test(key)) {
+      errors.push(`${input.keyName} is not a PostHog project key (phc_...).`);
+    } else if (key === OFFICIAL_T3_TELEMETRY_KEY) {
+      errors.push(`${input.keyName} is T3's ingest key. Use our PostHog project's key.`);
+    }
+  }
+  let validOrigin: string | undefined;
+  if (host !== undefined) {
+    if (!isSingleLine(host)) {
+      errors.push(`${input.hostName} must be a single line.`);
+    } else {
+      const origin = validateHubOrigin(
+        host,
+        "is T3's ingest, which must never receive our analytics.",
+      );
+      if (!origin.ok) errors.push(`${input.hostName} ${origin.error}`);
+      else validOrigin = origin.origin;
+    }
+  }
+  if (errors.length > 0 || !key || !validOrigin) return { env: {}, notices: [], errors };
   return {
-    env: { T3CODE_TELEMETRY_KEY: key, T3CODE_TELEMETRY_HOST: origin.origin },
-    notices: [`Analytics and agent feedback go to ${origin.origin}.`],
+    env: { T3CODE_TELEMETRY_KEY: key, T3CODE_TELEMETRY_HOST: validOrigin },
+    notices: [`Analytics and agent feedback go to ${validOrigin}.`],
     errors: [],
   };
 }
+
+/** Validate any present Hub relay/Clerk/hosted-app build values, failing closed on T3 identifiers. */
+export function validateHubConnectValues(input: {
+  readonly relayUrl?: string | undefined;
+  readonly clerkPublishableKey?: string | undefined;
+  readonly clerkJwtTemplate?: string | undefined;
+  readonly clerkCliOAuthClientId?: string | undefined;
+  readonly hostedAppUrl?: string | undefined;
+  readonly labels?: {
+    readonly relayUrl?: string;
+    readonly clerkPublishableKey?: string;
+    readonly clerkJwtTemplate?: string;
+    readonly clerkCliOAuthClientId?: string;
+    readonly hostedAppUrl?: string;
+  };
+}): {
+  readonly normalizedRelayUrl: string | undefined;
+  readonly normalizedHostedAppUrl: string | undefined;
+  readonly errors: ReadonlyArray<string>;
+} {
+  const errors: Array<string> = [];
+  const relayLabel = input.labels?.relayUrl ?? "T3CODE_RELAY_URL";
+  const clerkLabel = input.labels?.clerkPublishableKey ?? "T3CODE_CLERK_PUBLISHABLE_KEY";
+  const jwtTemplateLabel = input.labels?.clerkJwtTemplate ?? "T3CODE_CLERK_JWT_TEMPLATE";
+  const clientIdLabel = input.labels?.clerkCliOAuthClientId ?? "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID";
+  const hostedAppLabel = input.labels?.hostedAppUrl ?? "T3CODE_HOSTED_APP_URL";
+
+  let normalizedRelayUrl: string | undefined;
+  const relayUrl = input.relayUrl?.trim();
+  if (relayUrl) {
+    if (!isSingleLine(relayUrl)) {
+      errors.push(`${relayLabel} must be a single line.`);
+    } else {
+      const relay = validateSelfHostedRelayUrl(relayUrl);
+      if (relay.ok) normalizedRelayUrl = relay.origin;
+      else errors.push(`${relayLabel}: ${relay.error}`);
+    }
+  }
+
+  const clerkKey = input.clerkPublishableKey?.trim();
+  if (clerkKey) {
+    if (!isSingleLine(clerkKey)) {
+      errors.push(`${clerkLabel} must be a single line.`);
+    } else {
+      const clerk = validateSelfHostedClerkKey(clerkKey);
+      if (!clerk.ok) errors.push(`${clerkLabel} ${clerk.error}`);
+    }
+  }
+
+  const jwtTemplate = input.clerkJwtTemplate?.trim();
+  if (jwtTemplate && !isSingleLine(jwtTemplate)) {
+    errors.push(`${jwtTemplateLabel} must be a single line.`);
+  }
+
+  let normalizedHostedAppUrl: string | undefined;
+  const hostedAppUrl = input.hostedAppUrl?.trim();
+  if (hostedAppUrl) {
+    if (!isSingleLine(hostedAppUrl)) {
+      errors.push(`${hostedAppLabel} must be a single line.`);
+    } else {
+      const hostedApp = validateHubHostedAppUrl(hostedAppUrl);
+      if (hostedApp.ok) normalizedHostedAppUrl = hostedApp.origin;
+      else errors.push(`${hostedAppLabel} ${hostedApp.error}`);
+    }
+  }
+
+  const clientId = input.clerkCliOAuthClientId?.trim();
+  if (clientId) {
+    if (!isSingleLine(clientId)) {
+      errors.push(`${clientIdLabel} must be a single line.`);
+    } else if (clientId === OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID) {
+      errors.push(`${clientIdLabel} is T3's OAuth client. Use our Clerk application's client ID.`);
+    }
+  }
+
+  return { normalizedRelayUrl, normalizedHostedAppUrl, errors };
+}
+
+/** Our analytics destination for a desktop/CLI build: both HUB_TELEMETRY_* or neither. */
+const resolveHubTelemetry = (vars: Env) =>
+  resolveHubTelemetryEnv({
+    key: vars.HUB_TELEMETRY_KEY,
+    host: vars.HUB_TELEMETRY_HOST,
+    keyName: "HUB_TELEMETRY_KEY",
+    hostName: "HUB_TELEMETRY_HOST",
+    groupLabel: "HUB_TELEMETRY_*",
+  });
 
 export function resolveRelayBuildConfig(input: {
   readonly target: RelayBuildTarget;
@@ -200,29 +310,27 @@ export function resolveRelayBuildConfig(input: {
     }
   }
 
-  const relayUrl = env.T3CODE_RELAY_URL;
-  if (relayUrl !== undefined && isSingleLine(relayUrl)) {
-    const relay = validateSelfHostedRelayUrl(relayUrl);
-    if (relay.ok) env.T3CODE_RELAY_URL = relay.origin;
-    else errors.push(`${label("HUB_RELAY_URL")}: ${relay.error}`);
+  const validated = validateHubConnectValues({
+    relayUrl: env.T3CODE_RELAY_URL,
+    clerkPublishableKey: env.T3CODE_CLERK_PUBLISHABLE_KEY,
+    clerkJwtTemplate: env.T3CODE_CLERK_JWT_TEMPLATE,
+    clerkCliOAuthClientId: env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID,
+    hostedAppUrl: env.T3CODE_HOSTED_APP_URL,
+    labels: {
+      relayUrl: label("HUB_RELAY_URL"),
+      clerkPublishableKey: label("HUB_CLERK_PUBLISHABLE_KEY"),
+      clerkJwtTemplate: label("HUB_CLERK_JWT_TEMPLATE"),
+      clerkCliOAuthClientId: label("HUB_CLERK_CLI_OAUTH_CLIENT_ID"),
+      hostedAppUrl: label("HUB_HOSTED_APP_URL"),
+    },
+  });
+  if (validated.normalizedRelayUrl !== undefined) {
+    env.T3CODE_RELAY_URL = validated.normalizedRelayUrl;
   }
-  const clerkKey = env.T3CODE_CLERK_PUBLISHABLE_KEY;
-  if (clerkKey !== undefined && isSingleLine(clerkKey)) {
-    const clerk = validateSelfHostedClerkKey(clerkKey);
-    if (!clerk.ok) errors.push(`${label("HUB_CLERK_PUBLISHABLE_KEY")} ${clerk.error}`);
+  if (validated.normalizedHostedAppUrl !== undefined) {
+    env.T3CODE_HOSTED_APP_URL = validated.normalizedHostedAppUrl;
   }
-  const hostedAppUrl = env.T3CODE_HOSTED_APP_URL;
-  if (hostedAppUrl !== undefined && isSingleLine(hostedAppUrl)) {
-    const hostedApp = validateHubHostedAppUrl(hostedAppUrl);
-    if (hostedApp.ok) env.T3CODE_HOSTED_APP_URL = hostedApp.origin;
-    else errors.push(`${label("HUB_HOSTED_APP_URL")} ${hostedApp.error}`);
-  }
-  const clientId = env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID;
-  if (clientId !== undefined && clientId === OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID) {
-    errors.push(
-      `${label("HUB_CLERK_CLI_OAUTH_CLIENT_ID")} is T3's OAuth client. Use our Clerk application's client ID.`,
-    );
-  }
+  errors.push(...validated.errors);
 
   if (errors.length === 0) {
     notices.push(

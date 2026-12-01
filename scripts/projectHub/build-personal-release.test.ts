@@ -23,8 +23,14 @@ import {
   validateReleaseOutputDir,
   validateStagingBaseDir,
 } from "./build-personal-release.ts";
+import { manifestSha256, MARKER_FILE, readManifest } from "./brand-overlay.ts";
 import { resolvePersonalDesktopBuildOverlay } from "./desktop-packaging-overlay.ts";
-import { formatPlannedCommand, runGitCapture } from "./fork-safety.ts";
+import {
+  formatPlannedCommand,
+  OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
+  OFFICIAL_T3_TELEMETRY_KEY,
+  runGitCapture,
+} from "./fork-safety.ts";
 
 it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
   it.effect("parses targets, flags, and rejects invalid arguments", () =>
@@ -927,5 +933,254 @@ it.layer(NodeServices.layer)("projectHub/build-personal-release", (it) => {
       assert.equal(childEnv.T3CODE_DESKTOP_DEFAULT_BASE_DIR, undefined);
       assert.equal(childEnv.T3CODE_DESKTOP_EXTRA_URL_SCHEMES, undefined);
     }),
+  );
+
+  it.effect(
+    "--branded Connect env check fails closed on official T3 config and accepts b3hub.dev defaults",
+    () =>
+      Effect.sync(() => {
+        const officialT3ClerkKey = `pk_live_${btoa("clerk.t3.codes$")}`;
+        const officialT3Env = {
+          T3CODE_RELAY_URL: "https://relay.t3.codes",
+          T3CODE_CLERK_PUBLISHABLE_KEY: officialT3ClerkKey,
+          T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID,
+          T3CODE_HOSTED_APP_URL: "https://app.t3.codes",
+        };
+        const hubDefaultsEnv = {
+          T3CODE_RELAY_URL: "https://relay.b3hub.dev",
+          T3CODE_CLERK_PUBLISHABLE_KEY: "pk_live_Y2xlcmsuYjNodWIuZGV2JA",
+          T3CODE_CLERK_JWT_TEMPLATE: "t3-relay",
+          T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: "tcEQtgT1bQtW6QSl",
+          T3CODE_HOSTED_APP_URL: "https://app.b3hub.dev",
+        };
+
+        const rejectedOfficial = evaluateConnectEnv(officialT3Env, {
+          target: "desktop-dmg",
+          skipConnectEnv: false,
+          branded: true,
+        });
+        assert.equal(rejectedOfficial.mode, "official-t3-connect");
+        const officialErrors = rejectedOfficial.errors.join("\n");
+        assert.match(officialErrors, /is T3's relay/u);
+        assert.match(officialErrors, /is T3's Clerk instance/u);
+        assert.match(officialErrors, /is T3's OAuth client/u);
+        assert.match(officialErrors, /is T3's hosted app/u);
+
+        const acceptedHub = evaluateConnectEnv(hubDefaultsEnv, {
+          target: "desktop-dmg",
+          skipConnectEnv: false,
+          branded: true,
+        });
+        assert.equal(acceptedHub.mode, "custom-relay");
+        assert.deepStrictEqual(acceptedHub.errors, []);
+        assert.deepStrictEqual(acceptedHub.warnings, []);
+
+        const acceptedHubWithTelemetry = evaluateConnectEnv(
+          {
+            ...hubDefaultsEnv,
+            T3CODE_TELEMETRY_KEY: "phc_ourProjectKey123",
+            T3CODE_TELEMETRY_HOST: "https://us.i.posthog.com",
+          },
+          { target: "desktop-dmg", skipConnectEnv: false, branded: true },
+        );
+        assert.deepStrictEqual(acceptedHubWithTelemetry.errors, []);
+
+        for (const [override, pattern] of [
+          [{ T3CODE_RELAY_URL: "https://nightly-relay.t3.codes" }, /is T3's relay/u],
+          [
+            { T3CODE_CLERK_PUBLISHABLE_KEY: `pk_live_${btoa("nightly.t3.codes$")}` },
+            /is T3's Clerk instance/u,
+          ],
+          [
+            { T3CODE_CLERK_CLI_OAUTH_CLIENT_ID: OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID },
+            /is T3's OAuth client/u,
+          ],
+          [{ T3CODE_HOSTED_APP_URL: "https://app.t3.codes" }, /is T3's hosted app/u],
+          [{ VITE_HOSTED_APP_URL: "https://nightly.app.t3.codes" }, /is T3's hosted app/u],
+          [{ VITE_HOSTED_APP_URL: "https://other.b3hub.dev" }, /Conflicting hosted app URLs/u],
+          [
+            {
+              T3CODE_TELEMETRY_KEY: OFFICIAL_T3_TELEMETRY_KEY,
+              T3CODE_TELEMETRY_HOST: "https://us.i.posthog.com",
+            },
+            /is T3's ingest key/u,
+          ],
+          [
+            {
+              T3CODE_TELEMETRY_KEY: "phc_ourKey",
+              T3CODE_TELEMETRY_HOST: "https://ingest.t3.codes",
+            },
+            /is T3's ingest/u,
+          ],
+          [
+            {
+              T3CODE_POSTHOG_KEY: OFFICIAL_T3_TELEMETRY_KEY,
+              T3CODE_POSTHOG_HOST: "https://ingest.t3.codes",
+            },
+            /is T3's ingest/u,
+          ],
+        ] as ReadonlyArray<readonly [Record<string, string>, RegExp]>) {
+          const report = evaluateConnectEnv(
+            { ...hubDefaultsEnv, ...override },
+            { target: "desktop-dmg", skipConnectEnv: false, branded: true },
+          );
+          assert.match(
+            report.errors.join("\n"),
+            pattern,
+            `expected ${JSON.stringify(override)} to fail closed`,
+          );
+        }
+
+        const missingBranded = evaluateConnectEnv(
+          {},
+          { target: "desktop-dmg", skipConnectEnv: false, branded: true },
+        );
+        assert.equal(missingBranded.mode, "disabled");
+        assert.equal(missingBranded.warnings.length, 1);
+        assert.notMatch(missingBranded.warnings[0]!, /official T3 Connect/iu);
+        assert.match(missingBranded.warnings[0]!, /B3 Project Hub relay/u);
+      }),
+  );
+
+  it.effect(
+    "--branded preflight rejects official T3 .env values and accepts b3hub.dev defaults",
+    () =>
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const sandbox = yield* fs.makeTempDirectoryScoped({ prefix: "t3-branded-connect-" });
+        const fakeHome = path.join(sandbox, "home");
+        yield* fs.makeDirectory(path.join(fakeHome, ".t3", "userdata"), { recursive: true });
+
+        const repoDir = path.join(sandbox, "repo");
+        yield* fs.makeDirectory(path.join(repoDir, "brand"), { recursive: true });
+        yield* fs.makeDirectory(path.join(repoDir, "packages/shared/src"), { recursive: true });
+        yield* fs.writeFileString(path.join(repoDir, ".gitignore"), ".env\n");
+        yield* fs.copyFile(
+          path.resolve(import.meta.dirname, "../../packages/shared/src/forkNotice.ts"),
+          path.join(repoDir, "packages/shared/src/forkNotice.ts"),
+        );
+        yield* fs.writeFileString(
+          path.join(repoDir, "brand/brand.json"),
+          JSON.stringify({
+            shortName: "Project Hub",
+            urls: {
+              repository: "https://github.com/bglick13/t3code-project-hub",
+              releases: "https://github.com/bglick13/t3code-project-hub/releases",
+            },
+            releaseRepository: "bglick13/t3code-project-hub",
+            localeVariants: {},
+            scopes: [],
+            exclude: [],
+            modelFacing: [],
+            protect: [],
+            sentinels: [],
+            patches: [],
+            desktop: {
+              mode: "replace",
+              appId: "com.bglick13.projecthub",
+              urlSchemes: ["projecthub"],
+            },
+          }),
+        );
+        const gtConfig = JSON.stringify({
+          defaultLocale: "en",
+          locales: [],
+          files: { gt: { output: "src/i18n/translations/[locale].json" } },
+        });
+        for (const app of ["apps/web", "apps/mobile", "apps/desktop"]) {
+          yield* fs.makeDirectory(path.join(repoDir, app, "src/i18n/translations"), {
+            recursive: true,
+          });
+          yield* fs.writeFileString(path.join(repoDir, app, "gt.config.json"), gtConfig);
+          yield* fs.writeFileString(
+            path.join(repoDir, app, "src/i18n/translations/en.json"),
+            "{}\n",
+          );
+        }
+
+        yield* runGitCapture(repoDir, ["init", "-b", "main"]);
+        yield* runGitCapture(repoDir, ["config", "user.email", "test@example.com"]);
+        yield* runGitCapture(repoDir, ["config", "user.name", "Test"]);
+        yield* runGitCapture(repoDir, ["add", "."]);
+        yield* runGitCapture(repoDir, ["commit", "-m", "init"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "origin",
+          "https://github.com/pingdotgg/t3code.git",
+        ]);
+        yield* runGitCapture(repoDir, ["remote", "set-url", "--push", "origin", "DISABLED"]);
+        yield* runGitCapture(repoDir, [
+          "remote",
+          "add",
+          "fork",
+          "https://github.com/bglick13/t3code-project-hub.git",
+        ]);
+
+        const head = (yield* runGitCapture(repoDir, ["rev-parse", "HEAD"])).stdout.trim();
+        yield* fs.writeFileString(
+          path.join(repoDir, MARKER_FILE),
+          JSON.stringify({
+            manifestSha256: manifestSha256(readManifest(repoDir)),
+            baseCommit: head,
+            touched: [],
+            contentSha256: {},
+            counts: {},
+            identifierShaped: [],
+          }),
+        );
+
+        const baseOptions = {
+          target: "devbox-server" as const,
+          tag: undefined,
+          arch: "arm64" as const,
+          baseDir: path.join(sandbox, "staging"),
+          forkRemote: "fork",
+          upstreamRemote: "origin",
+          dryRun: true,
+          allowDirty: false,
+          allowUpstreamUpdater: false,
+          skipConnectEnv: false,
+          branded: true,
+        };
+
+        // Old official T3 .env values MUST fail --branded preflight.
+        yield* fs.writeFileString(
+          path.join(repoDir, ".env"),
+          [
+            `T3CODE_CLERK_PUBLISHABLE_KEY=pk_live_${btoa("clerk.t3.codes$")}`,
+            "T3CODE_CLERK_JWT_TEMPLATE=t3-relay",
+            `T3CODE_CLERK_CLI_OAUTH_CLIENT_ID=${OFFICIAL_T3_CLERK_CLI_OAUTH_CLIENT_ID}`,
+            "T3CODE_RELAY_URL=https://relay.t3.codes",
+            "T3CODE_HOSTED_APP_URL=https://app.t3.codes",
+            "",
+          ].join("\n"),
+        );
+        const officialOk = yield* runBuildPersonalRelease(baseOptions, repoDir, {
+          homeDir: fakeHome,
+          env: { HOME: fakeHome },
+        });
+        assert.equal(officialOk, false);
+
+        // Our b3hub.dev defaults MUST pass --branded preflight cleanly.
+        yield* fs.writeFileString(
+          path.join(repoDir, ".env"),
+          [
+            "T3CODE_CLERK_PUBLISHABLE_KEY=pk_live_Y2xlcmsuYjNodWIuZGV2JA",
+            "T3CODE_CLERK_JWT_TEMPLATE=t3-relay",
+            "T3CODE_CLERK_CLI_OAUTH_CLIENT_ID=tcEQtgT1bQtW6QSl",
+            "T3CODE_RELAY_URL=https://relay.b3hub.dev",
+            "T3CODE_HOSTED_APP_URL=https://app.b3hub.dev",
+            "",
+          ].join("\n"),
+        );
+        const hubOk = yield* runBuildPersonalRelease(baseOptions, repoDir, {
+          homeDir: fakeHome,
+          env: { HOME: fakeHome },
+        });
+        assert.equal(hubOk, true);
+      }),
   );
 });

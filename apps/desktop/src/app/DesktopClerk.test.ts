@@ -181,6 +181,59 @@ describe("DesktopClerk", () => {
     },
   );
 
+  it.effect.each([
+    {
+      name: "branded production overlay",
+      isDevelopment: false,
+      personalOverlayUrlScheme: Option.some("projecthub"),
+      expectedScheme: "projecthub",
+    },
+    {
+      name: "unbranded production",
+      isDevelopment: false,
+      personalOverlayUrlScheme: Option.none(),
+      expectedScheme: "t3code",
+    },
+    {
+      name: "development with overlay scheme",
+      isDevelopment: true,
+      personalOverlayUrlScheme: Option.some("projecthub"),
+      expectedScheme: "t3code-dev",
+    },
+    {
+      name: "unbranded development",
+      isDevelopment: true,
+      personalOverlayUrlScheme: Option.none(),
+      expectedScheme: "t3code-dev",
+    },
+  ])(
+    "passes the Clerk OAuth callback scheme for $name",
+    ({ isDevelopment, personalOverlayUrlScheme, expectedScheme }) => {
+      storageMock.mockReturnValue(storageAdapter);
+      createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });
+
+      return Effect.sync(() => {
+        assert.deepEqual(createClerkBridgeMock.mock.calls[0]?.[0]?.renderer, {
+          scheme: expectedScheme,
+          host: "app",
+        });
+      }).pipe(
+        Effect.provide(
+          layerDesktopClerk(
+            isDevelopment,
+            [],
+            "darwin",
+            undefined,
+            undefined,
+            undefined,
+            clerkStateDir,
+            personalOverlayUrlScheme,
+          ),
+        ),
+      );
+    },
+  );
+
   it.effect("keeps Clerk tokens under a relative state directory instead of userData", () => {
     storageMock.mockReturnValue(storageAdapter);
     createClerkBridgeMock.mockReturnValue({ cleanup: vi.fn(), isPrimaryInstance: true });

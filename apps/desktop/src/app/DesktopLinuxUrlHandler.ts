@@ -153,7 +153,12 @@ export const make = Effect.gen(function* () {
   const spawner = yield* ChildProcessSpawner.ChildProcessSpawner;
   const assets = yield* DesktopAssets.DesktopAssets;
 
-  const scheme = ElectronProtocol.getDesktopScheme(environment.isDevelopment);
+  const scheme =
+    !environment.isDevelopment &&
+    environment.personalOverlayUrlScheme !== undefined &&
+    Option.isSome(environment.personalOverlayUrlScheme)
+      ? environment.personalOverlayUrlScheme.value
+      : ElectronProtocol.getDesktopScheme(environment.isDevelopment);
   const desktopEntryPath = environment.path.join(
     environment.linuxApplicationsDir,
     environment.linuxDesktopEntryName,

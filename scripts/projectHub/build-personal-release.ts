@@ -34,11 +34,11 @@ import {
   formatPlannedCommand,
   inspectGitRemotes,
   isBareOwnerRepoSlug,
+  isT3RelayUrl,
   isUpstreamRepositorySlug,
   isUpstreamRepositoryUrl,
   normalizeRepositorySlug,
   OFFICIAL_T3_APPLE_TEAM_ID,
-  OFFICIAL_T3_RELAY_URL,
   PERSONAL_FORK_DEFAULT_REPO,
   resolveRepoRoot,
   runCommandCapture,
@@ -49,6 +49,11 @@ import {
   UPSTREAM_REPO_SLUG,
   type PlannedCommand,
 } from "./fork-safety.ts";
+import {
+  resolveHubTelemetryEnv,
+  validateHubConnectValues,
+  validateHubHostedAppUrl,
+} from "./relay-build-config.ts";
 
 export type PersonalReleaseTarget = "desktop-dmg" | "devbox-server" | "check";
 export type DesktopArch = "arm64" | "x64" | "universal";
@@ -477,7 +482,11 @@ export const validatePersonalReleaseTagWithGit = Effect.fn(
 
 export function evaluateConnectEnv(
   env: Readonly<Record<string, string | undefined>>,
-  options: { readonly target: PersonalReleaseTarget; readonly skipConnectEnv: boolean },
+  options: {
+    readonly target: PersonalReleaseTarget;
+    readonly skipConnectEnv: boolean;
+    readonly branded?: boolean;
+  },
 ): ConnectEnvReport {
   const presentKeys = T3_CONNECT_ENV_VARS.filter((key) => Boolean(env[key]?.trim()));
   const missingKeys = T3_CONNECT_ENV_VARS.filter((key) => !env[key]?.trim());
@@ -489,20 +498,74 @@ export function evaluateConnectEnv(
     mode = "disabled";
     if (!options.skipConnectEnv) {
       warnings.push(
-        "T3 Connect public config is absent (.env not configured). Run `cp .env.example .env` before building to enable official T3 Connect, or pass --skip-connect-env to suppress this warning.",
+        options.branded
+          ? "B3 Project Hub relay config is absent (.env not configured). Run `cp .env.example .env` before building to enable the B3 Project Hub relay, or pass --skip-connect-env to suppress this warning."
+          : "T3 Connect public config is absent (.env not configured). Run `cp .env.example .env` before building to enable official T3 Connect, or pass --skip-connect-env to suppress this warning.",
       );
     }
   } else if (missingKeys.length > 0) {
     mode = "partial";
     errors.push(
-      `Incomplete T3 Connect config in environment/.env: missing ${missingKeys.join(", ")}. Copy .env.example to .env or clear all four T3CODE_* cloud variables.`,
+      options.branded
+        ? `Incomplete B3 Project Hub relay config in environment/.env: missing ${missingKeys.join(", ")}. Copy .env.example to .env or clear all four T3CODE_* cloud variables.`
+        : `Incomplete T3 Connect config in environment/.env: missing ${missingKeys.join(", ")}. Copy .env.example to .env or clear all four T3CODE_* cloud variables.`,
     );
   } else {
-    const relayUrl = env.T3CODE_RELAY_URL?.trim().replace(/\/+$/u, "");
-    mode = relayUrl === OFFICIAL_T3_RELAY_URL ? "official-t3-connect" : "custom-relay";
+    const relayUrl = env.T3CODE_RELAY_URL?.trim();
+    mode = relayUrl && isT3RelayUrl(relayUrl) ? "official-t3-connect" : "custom-relay";
   }
 
-  if (options.target === "desktop-dmg" && mode === "official-t3-connect") {
+  if (options.branded) {
+    const hubValidation = validateHubConnectValues({
+      relayUrl: env.T3CODE_RELAY_URL,
+      clerkPublishableKey: env.T3CODE_CLERK_PUBLISHABLE_KEY,
+      clerkJwtTemplate: env.T3CODE_CLERK_JWT_TEMPLATE,
+      clerkCliOAuthClientId: env.T3CODE_CLERK_CLI_OAUTH_CLIENT_ID,
+      hostedAppUrl: env.T3CODE_HOSTED_APP_URL,
+    });
+    errors.push(...hubValidation.errors);
+
+    const viteHostedAppUrl = env.VITE_HOSTED_APP_URL?.trim();
+    if (viteHostedAppUrl) {
+      if (/[\r\n]/u.test(viteHostedAppUrl)) {
+        errors.push("VITE_HOSTED_APP_URL must be a single line.");
+      } else {
+        const viteHostedApp = validateHubHostedAppUrl(viteHostedAppUrl);
+        if (!viteHostedApp.ok) {
+          errors.push(`VITE_HOSTED_APP_URL ${viteHostedApp.error}`);
+        } else if (
+          hubValidation.normalizedHostedAppUrl !== undefined &&
+          viteHostedApp.origin !== hubValidation.normalizedHostedAppUrl
+        ) {
+          errors.push(
+            `Conflicting hosted app URLs: T3CODE_HOSTED_APP_URL (${hubValidation.normalizedHostedAppUrl}) !== VITE_HOSTED_APP_URL (${viteHostedApp.origin}).`,
+          );
+        }
+      }
+    }
+
+    const telemetry = resolveHubTelemetryEnv({
+      key: env.T3CODE_TELEMETRY_KEY,
+      host: env.T3CODE_TELEMETRY_HOST,
+      keyName: "T3CODE_TELEMETRY_KEY",
+      hostName: "T3CODE_TELEMETRY_HOST",
+      groupLabel: "T3CODE_TELEMETRY_*",
+    });
+    errors.push(...telemetry.errors);
+
+    if (env.T3CODE_POSTHOG_KEY?.trim() || env.T3CODE_POSTHOG_HOST?.trim()) {
+      const legacyPosthog = resolveHubTelemetryEnv({
+        key: env.T3CODE_POSTHOG_KEY,
+        host: env.T3CODE_POSTHOG_HOST,
+        keyName: "T3CODE_POSTHOG_KEY",
+        hostName: "T3CODE_POSTHOG_HOST",
+        groupLabel: "T3CODE_POSTHOG_*",
+      });
+      errors.push(...legacyPosthog.errors);
+    }
+  }
+
+  if (options.target === "desktop-dmg" && mode === "official-t3-connect" && !options.branded) {
     const appleTeamId = env.T3CODE_APPLE_TEAM_ID?.trim();
     const provisioningProfile = env.T3CODE_MACOS_PROVISIONING_PROFILE?.trim();
     if (
@@ -1235,6 +1298,7 @@ export const runBuildPersonalRelease = Effect.fn("projectHub.runBuildPersonalRel
   const connectReport = evaluateConnectEnv(mergedRepoEnv, {
     target: options.target,
     skipConnectEnv: options.skipConnectEnv,
+    ...(options.branded ? { branded: true } : {}),
   });
   errors.push(...connectReport.errors);
   warnings.push(...connectReport.warnings);

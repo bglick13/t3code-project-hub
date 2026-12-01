@@ -296,6 +296,38 @@ describe("DesktopLinuxUrlHandler", () => {
     });
   });
 
+  it.effect("registers the personal overlay URL scheme in production and t3code-dev in dev", () => {
+    const branded = emptyRecording();
+    const dev = emptyRecording();
+
+    return Effect.gen(function* () {
+      yield* runRegister(branded, {
+        environment: {
+          displayName: "B3 Project Hub",
+          personalOverlayUrlScheme: Option.some("projecthub"),
+        },
+      });
+      yield* runRegister(dev, {
+        environment: {
+          isDevelopment: true,
+          personalOverlayUrlScheme: Option.some("projecthub"),
+        },
+      });
+
+      assert.include(branded.files[0]?.content, "Name=B3 Project Hub");
+      assert.include(branded.files[0]?.content, "MimeType=x-scheme-handler/projecthub;");
+      assert.deepEqual(branded.commands.at(-1), {
+        command: "xdg-mime",
+        args: ["default", "com.t3tools.T3Code.desktop", "x-scheme-handler/projecthub"],
+      });
+      assert.include(dev.files[0]?.content, "MimeType=x-scheme-handler/t3code-dev;");
+      assert.deepEqual(dev.commands.at(-1), {
+        command: "xdg-mime",
+        args: ["default", "com.t3tools.T3Code.desktop", "x-scheme-handler/t3code-dev"],
+      });
+    });
+  });
+
   it.effect("does not rewrite the pre-ready entry while the portal can be reading it", () => {
     const recorded = emptyRecording();
 

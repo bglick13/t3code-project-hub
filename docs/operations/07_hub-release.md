@@ -8,6 +8,10 @@ Hub versions are not on npm (`0.1.13-hub.2` sorts below `0.1.13`), so a Hub buil
 
 macOS installs an update only into a Developer ID signed and notarized app. The macOS job signs with `CSC_LINK` and `CSC_KEY_PASSWORD` and notarizes with `APPLE_API_KEY`, `APPLE_API_KEY_ID` and `APPLE_API_ISSUER`. A publishing run fails without all five. Jobs in the `hub-release` environment also read repository-level secrets, so any of them can live at either level.
 
+## Desktop Clerk OAuth callback and allowed origins
+
+Branded desktop builds register only `projecthub://` in macOS `Info.plist` (and in Linux desktop entries), so `@clerk/electron` sends browser OAuth callbacks to `projecthub://app/`. Electron still loads the renderer from `t3code://app` so upgrades preserve Chromium `localStorage` and `IndexedDB`. Configure the Hub Clerk instance (`clerk.b3hub.dev`) so its SSO redirect allowlist includes `projecthub://app/` while `allowed_origins` keeps `t3code://app` (alongside `t3code-dev://app` for local dev).
+
 ## CLI runtime archives
 
 Each release attaches `t3-<version>-linux-{x64,arm64}.tar.gz`, `SHA256SUMS`, and `t3-manifest.json` in upstream's layout. The brand overlay points `CLI_RELEASE_REPOSITORY` in [`cliRelease.ts`](../../packages/shared/src/cliRelease.ts) at `releaseRepository` in `brand/brand.json`. So when a Hub desktop sets up an SSH host, it installs the desktop's own version from this repository. The remote's `t3 update`, `t3 service install`, and updates started from a client download from here too. Builds without the overlay, like local dev and `devbox-release.sh`, still use upstream's releases. That is why `build-ios-testflight.ts` builds an app only from a tree with the brand overlay.
