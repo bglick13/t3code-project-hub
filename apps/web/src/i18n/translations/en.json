@@ -14576,5 +14576,49 @@
   "2ddb1f74236922a7": "Rename or change project icon",
   "8645583332ec940f": "Project name",
   "e3b549c6e3411ff2": "This connection cannot change this project.",
-  "ade88c2841e5a424": "Project settings"
+  "ade88c2841e5a424": "Project settings",
+  "d05b3379b2895728": "Promoted to Human-Signed Laws",
+  "7da314641a54a533": "Failed to promote habit",
+  "4cea1d53bf39ad45": "Habit reconfirmed",
+  "f1a231525225208f": "Failed to reconfirm habit",
+  "dca5177032444e8e": "Habit dismissed",
+  "8ceb817a4c8feb3f": "Failed to dismiss habit",
+  "e9a9efb8d6f16e5f": "Habit restored",
+  "0d21383847d2e4bf": "Failed to restore habit",
+  "ae7c00c882a94f7d": "{count, plural, one {Pruned {count} stale habit} other {Pruned {count} stale habits}}",
+  "2ec87f1ad96c4460": "Failed to prune stale habits",
+  "ac7ef0260b9b7d11": "Provisional Habits",
+  "6404bf34e1eeffd9": "{count} stale",
+  "ad2959492887bf33": "{count} active",
+  "c84737a76558b67a": "{count} dismissed",
+  "d0eb292ee23db0a8": "Provisional Habits",
+  "54f603f840ab7d5d": "Hide dismissed",
+  "417dd285c18fe704": [
+    "Show dismissed (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1357282d366aee04": "Pruning...",
+  "35567d1c9bd607b9": [
+    "Prune stale (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b9bcaa4ca273f281": "No active provisional habits. Use Show dismissed to review or restore pruned habits.",
+  "b8cefd30c14c9aa0": "Stale · model changed",
+  "a4c9877d99af398f": "Stale · inactive",
+  "77f488fe61f2c751": "Probation",
+  "6e96ce482c3d701e": "Dismissed",
+  "6f5de4031f22a765": "Promote to Law",
+  "f81370897dcc6703": "Keep",
+  "7492154dd5e4243f": "Human-Signed Laws",
+  "7f07417284b86b74": "Dated Facts"
 }

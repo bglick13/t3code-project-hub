@@ -14552,5 +14552,49 @@
   "2ddb1f74236922a7": "Renombrar o cambiar el icono del proyecto",
   "8645583332ec940f": "Nombre del proyecto",
   "e3b549c6e3411ff2": "Esta conexión no puede cambiar este proyecto.",
-  "ade88c2841e5a424": "Ajustes del proyecto"
+  "ade88c2841e5a424": "Ajustes del proyecto",
+  "d05b3379b2895728": "Promovido a reglas firmadas por humanos",
+  "7da314641a54a533": "No se pudo promover el hábito",
+  "4cea1d53bf39ad45": "Hábito reconfirmado",
+  "f1a231525225208f": "No se pudo reconfirmar el hábito",
+  "dca5177032444e8e": "Hábito descartado",
+  "8ceb817a4c8feb3f": "No se pudo descartar el hábito",
+  "e9a9efb8d6f16e5f": "Hábito restaurado",
+  "0d21383847d2e4bf": "No se pudo restaurar el hábito",
+  "ae7c00c882a94f7d": "{count, plural, one {Se descartó {count} hábito obsoleto} other {Se descartaron {count} hábitos obsoletos}}",
+  "2ec87f1ad96c4460": "No se pudieron depurar los hábitos obsoletos",
+  "ac7ef0260b9b7d11": "Hábitos provisionales",
+  "6404bf34e1eeffd9": "{count} obsoletos",
+  "ad2959492887bf33": "{count} activos",
+  "c84737a76558b67a": "{count} descartados",
+  "d0eb292ee23db0a8": "Hábitos provisionales",
+  "54f603f840ab7d5d": "Ocultar descartados",
+  "417dd285c18fe704": [
+    "Mostrar descartados (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1357282d366aee04": "Depurando...",
+  "35567d1c9bd607b9": [
+    "Depurar obsoletos (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b9bcaa4ca273f281": "No hay hábitos provisionales activos. Usa Mostrar descartados para revisar o restaurar hábitos depurados.",
+  "b8cefd30c14c9aa0": "Obsoleto · modelo cambiado",
+  "a4c9877d99af398f": "Obsoleto · inactivo",
+  "77f488fe61f2c751": "En prueba",
+  "6e96ce482c3d701e": "Descartado",
+  "6f5de4031f22a765": "Promover a regla",
+  "f81370897dcc6703": "Conservar",
+  "7492154dd5e4243f": "Reglas firmadas por humanos",
+  "7f07417284b86b74": "Hechos fechados"
 }

@@ -689,6 +689,60 @@ export const ProjectMemorySearchHit = Schema.Struct({
 });
 export type ProjectMemorySearchHit = typeof ProjectMemorySearchHit.Type;
 
+export const DEFAULT_PROVISIONAL_HABIT_STALE_DAYS = 14;
+export const MAX_PROVISIONAL_HABIT_TITLE_CHARS = 160;
+export const MAX_PROVISIONAL_HABIT_RULE_CHARS = 1_000;
+export const MAX_PROVISIONAL_HABIT_RATIONALE_CHARS = 1_000;
+
+export type ProjectMemoryFileTier = "laws" | "facts" | "memory";
+
+export function classifyMemoryFileTier(relPath: string): ProjectMemoryFileTier {
+  const normalized = relPath.trim().normalize("NFC").toLowerCase().replace(/^\/+/, "");
+  if (normalized === "instructions.md") return "laws";
+  if (normalized.startsWith("facts/")) return "facts";
+  return "memory";
+}
+
+export function formatProvisionalHabitModelKey(
+  selection: Pick<ModelSelection, "instanceId" | "model"> | null | undefined,
+): string | null {
+  if (selection === null || selection === undefined) return null;
+  const instanceId = String(selection.instanceId).trim();
+  const model = selection.model.trim();
+  if (instanceId.length === 0 || model.length === 0) return null;
+  return `${instanceId}/${model}`;
+}
+
+export const ProjectProvisionalHabitSource = Schema.Literals(["dream", "coordinator", "worker"]);
+export type ProjectProvisionalHabitSource = typeof ProjectProvisionalHabitSource.Type;
+
+export const ProjectProvisionalHabitStatus = Schema.Literals([
+  "active",
+  "stale",
+  "promoted",
+  "dismissed",
+]);
+export type ProjectProvisionalHabitStatus = typeof ProjectProvisionalHabitStatus.Type;
+
+export const ProjectProvisionalHabitStaleReason = Schema.Literals(["model_changed", "inactive"]);
+export type ProjectProvisionalHabitStaleReason = typeof ProjectProvisionalHabitStaleReason.Type;
+
+export const ProjectProvisionalHabit = Schema.Struct({
+  id: TrimmedNonEmptyString,
+  projectId: ProjectId,
+  title: TrimmedNonEmptyString,
+  ruleText: TrimmedNonEmptyString,
+  rationale: Schema.String,
+  source: ProjectProvisionalHabitSource,
+  sourceModelKey: Schema.NullOr(Schema.String),
+  status: ProjectProvisionalHabitStatus,
+  staleReason: Schema.NullOr(ProjectProvisionalHabitStaleReason),
+  createdAt: IsoDateTime,
+  updatedAt: IsoDateTime,
+  lastConfirmedAt: IsoDateTime,
+});
+export type ProjectProvisionalHabit = typeof ProjectProvisionalHabit.Type;
+
 export const ProjectArtifactKind = Schema.Literals([
   "markdown",
   "html",
@@ -1215,6 +1269,8 @@ export const ProjectHubSnapshot = Schema.Struct({
   tasks: Schema.Array(ProjectBoardTask),
   recentPosts: Schema.Array(ProjectBoardPost),
   memoryFiles: Schema.Array(ProjectMemoryFileMeta),
+  // Servers predating Move 2 omit provisionalHabits; clients treat absent as empty.
+  provisionalHabits: Schema.optional(Schema.Array(ProjectProvisionalHabit)),
   artifacts: Schema.Array(ProjectArtifactMeta),
   timers: Schema.Array(ProjectHubTimer),
   // The timer behind Dreaming's nightly dream; null until Dreaming first turns on, absent on older servers.
@@ -1430,6 +1486,33 @@ export const ProjectHubMemorySearchResult = Schema.Struct({
   hits: Schema.Array(ProjectMemorySearchHit),
 });
 export type ProjectHubMemorySearchResult = typeof ProjectHubMemorySearchResult.Type;
+
+export const ProjectHubProvisionalHabitActionInput = Schema.Struct({
+  projectId: ProjectId,
+  habitId: TrimmedNonEmptyString,
+});
+export type ProjectHubProvisionalHabitActionInput =
+  typeof ProjectHubProvisionalHabitActionInput.Type;
+
+export const ProjectHubProvisionalHabitPromoteResult = Schema.Struct({
+  habit: ProjectProvisionalHabit,
+  instructionsFile: ProjectMemoryFile,
+});
+export type ProjectHubProvisionalHabitPromoteResult =
+  typeof ProjectHubProvisionalHabitPromoteResult.Type;
+
+export const ProjectHubProvisionalHabitPruneStaleInput = Schema.Struct({
+  projectId: ProjectId,
+});
+export type ProjectHubProvisionalHabitPruneStaleInput =
+  typeof ProjectHubProvisionalHabitPruneStaleInput.Type;
+
+export const ProjectHubProvisionalHabitPruneStaleResult = Schema.Struct({
+  dismissedCount: NonNegativeInt,
+  habits: Schema.Array(ProjectProvisionalHabit),
+});
+export type ProjectHubProvisionalHabitPruneStaleResult =
+  typeof ProjectHubProvisionalHabitPruneStaleResult.Type;
 
 export const ProjectHubArtifactListInput = Schema.Struct({
   projectId: ProjectId,

@@ -2573,6 +2573,18 @@ export const layerWsRpc = (
             Effect.map((hits) => ({ hits })),
             Effect.mapError(toProjectHubRequestError),
           ),
+        [WS_METHODS.projectHubHabitPromote]: (input) =>
+          projectHub.promoteProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitKeep]: (input) =>
+          projectHub.keepProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitDismiss]: (input) =>
+          projectHub.dismissProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitRestore]: (input) =>
+          projectHub.restoreProvisionalHabit(input).pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubHabitPruneStale]: (input) =>
+          projectHub
+            .pruneStaleProvisionalHabits(input)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubArtifactList]: (input) =>
           projectHub
             .listArtifacts(input.projectId, {

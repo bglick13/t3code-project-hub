@@ -4,8 +4,10 @@ import {
   ProjectId,
   type ProjectHubSnapshot,
   type ProjectMemoryFile,
+  type ProjectProvisionalHabit,
 } from "@t3tools/contracts";
 import { Cause } from "effect";
+import { Atom } from "effect/reactivity";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -17,10 +19,16 @@ const mockState = vi.hoisted(() => ({
   files: new Map<string, string>(),
   readGates: new Map<string, Promise<void>>(),
   readHolds: new Map<string, Array<Promise<string>>>(),
+  canOperate: true,
   write: vi.fn(),
   history: vi.fn(),
   revert: vi.fn(),
   search: vi.fn(),
+  promoteHabit: vi.fn(),
+  keepHabit: vi.fn(),
+  dismissHabit: vi.fn(),
+  restoreHabit: vi.fn(),
+  pruneStaleHabits: vi.fn(),
   confirm: vi.fn(),
 }));
 
@@ -71,6 +79,27 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
   };
 });
 
+vi.mock(import("../../state/server"), async (importOriginal) => {
+  const actual = await importOriginal();
+  const withPermission = <T extends object>(cmd: T) => ({
+    ...cmd,
+    permissionAtom: () => Atom.make(() => mockState.canOperate),
+  });
+  return {
+    ...actual,
+    serverEnvironment: {
+      ...actual.serverEnvironment,
+      projectHubMemoryWrite: withPermission(actual.serverEnvironment.projectHubMemoryWrite),
+      projectHubMemoryRevert: withPermission(actual.serverEnvironment.projectHubMemoryRevert),
+      projectHubHabitPromote: withPermission(actual.serverEnvironment.projectHubHabitPromote),
+      projectHubHabitKeep: withPermission(actual.serverEnvironment.projectHubHabitKeep),
+      projectHubHabitDismiss: withPermission(actual.serverEnvironment.projectHubHabitDismiss),
+      projectHubHabitRestore: withPermission(actual.serverEnvironment.projectHubHabitRestore),
+      projectHubHabitPruneStale: withPermission(actual.serverEnvironment.projectHubHabitPruneStale),
+    },
+  };
+});
+
 vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
   const { serverEnvironment } = await import("../../state/server");
   return {
@@ -80,6 +109,12 @@ vi.mock(import("../../state/use-atom-command"), async (importOriginal) => {
       if (command === serverEnvironment.projectHubMemoryHistory) return mockState.history;
       if (command === serverEnvironment.projectHubMemoryRevert) return mockState.revert;
       if (command === serverEnvironment.projectHubMemorySearch) return mockState.search;
+      if (command === serverEnvironment.projectHubHabitPromote) return mockState.promoteHabit;
+      if (command === serverEnvironment.projectHubHabitKeep) return mockState.keepHabit;
+      if (command === serverEnvironment.projectHubHabitDismiss) return mockState.dismissHabit;
+      if (command === serverEnvironment.projectHubHabitRestore) return mockState.restoreHabit;
+      if (command === serverEnvironment.projectHubHabitPruneStale)
+        return mockState.pruneStaleHabits;
       return vi.fn().mockResolvedValue({ _tag: "Success", value: undefined });
     }) as never,
   };
@@ -98,12 +133,17 @@ import "../../index.css";
 import { toastManager } from "../ui/toast";
 import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
 
-function makeSnapshot(): ProjectHubSnapshot {
-  const { content: _content, ...memoryMeta } = memoryFile("MEMORY.md", "");
-  const { content: _decisionsContent, ...decisionsMeta } = memoryFile("decisions.md", "");
-  const { content: _architectureContent, ...architectureMeta } = memoryFile(
-    "topics/architecture.md",
-    "",
+function makeSnapshot(options?: {
+  readonly memoryFiles?: ReadonlyArray<ReturnType<typeof memoryFile>>;
+  readonly provisionalHabits?: ReadonlyArray<ProjectProvisionalHabit>;
+}): ProjectHubSnapshot {
+  const defaultFiles = [
+    memoryFile("MEMORY.md", ""),
+    memoryFile("decisions.md", ""),
+    memoryFile("topics/architecture.md", ""),
+  ];
+  const files = (options?.memoryFiles ?? defaultFiles).map(
+    ({ content: _content, ...meta }) => meta,
   );
   return {
     projectId: PROJECT_ID,
@@ -139,7 +179,10 @@ function makeSnapshot(): ProjectHubSnapshot {
     channels: [],
     tasks: [],
     recentPosts: [],
-    memoryFiles: [memoryMeta, decisionsMeta, architectureMeta],
+    memoryFiles: files,
+    ...(options?.provisionalHabits !== undefined
+      ? { provisionalHabits: [...options.provisionalHabits] }
+      : {}),
     artifacts: [],
     timers: [],
     outbox: [],
@@ -188,6 +231,7 @@ function deferred<T>() {
 }
 
 function resetMocks() {
+  mockState.canOperate = true;
   mockState.files = new Map([
     ["MEMORY.md", MEMORY_MD],
     ["decisions.md", "# Decisions\n\nUse SQLite for memory."],
@@ -197,6 +241,37 @@ function resetMocks() {
   mockState.readHolds = new Map();
   mockState.confirm.mockReset().mockResolvedValue(false);
   mockState.search.mockReset().mockResolvedValue({ _tag: "Success", value: { hits: [] } });
+  mockState.promoteHabit.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: {
+      habit: {
+        id: "h-1",
+        projectId: PROJECT_ID,
+        title: "Promoted",
+        ruleText: "Rule",
+        rationale: "",
+        source: "dream",
+        sourceModelKey: null,
+        status: "promoted",
+        staleReason: null,
+        createdAt: NOW,
+        updatedAt: NOW,
+        lastConfirmedAt: NOW,
+      },
+      instructionsFile: memoryFile(
+        "INSTRUCTIONS.md",
+        "# Project Instructions\n\n## Promoted Laws\n- Rule\n",
+        2,
+      ),
+    },
+  });
+  mockState.keepHabit.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.dismissHabit.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.restoreHabit.mockReset().mockResolvedValue({ _tag: "Success", value: {} });
+  mockState.pruneStaleHabits.mockReset().mockResolvedValue({
+    _tag: "Success",
+    value: { dismissedCount: 1, habits: [] },
+  });
   mockState.history
     .mockReset()
     .mockImplementation(async ({ input }: { input: { relPath: string } }) => ({
@@ -230,12 +305,12 @@ function resetMocks() {
     );
 }
 
-async function renderTab() {
+async function renderTab(snapshot: ProjectHubSnapshot = makeSnapshot()) {
   await page.viewport(1200, 800);
   const container = document.createElement("div");
   container.className = "flex h-[720px] w-[1080px] flex-col";
   return render(
-    <ProjectHubMemoryTab environmentId={ENV_ID} projectId={PROJECT_ID} snapshot={makeSnapshot()} />,
+    <ProjectHubMemoryTab environmentId={ENV_ID} projectId={PROJECT_ID} snapshot={snapshot} />,
     { container },
   );
 }
@@ -837,4 +912,136 @@ it("keeps the newest search results when an older search lands late", async () =
   });
   expect(page.getByText("Older hit").query()).toBeNull();
   expect(page.getByText("Newest hit").query()).not.toBeNull();
+});
+
+it("labels Human-Signed Laws and Dated Facts, hides Provisional Habits when empty, and supports quiet 1-click actions with permission gating", async () => {
+  resetMocks();
+  mockState.files.set("INSTRUCTIONS.md", "# Project Instructions\n\n- Keep diffs small.");
+  mockState.files.set("facts/chromium.md", "# Chromium Facts\n\n- 2026-11-30: CSP quirk.");
+
+  const files = [
+    { ...memoryFile("INSTRUCTIONS.md", ""), pinned: true },
+    memoryFile("facts/chromium.md", ""),
+    memoryFile("MEMORY.md", ""),
+  ];
+
+  // 1. When no provisional habits exist, no Provisional Habits banner is rendered.
+  {
+    await using _emptyScreen = await renderTab(
+      makeSnapshot({ memoryFiles: files, provisionalHabits: [] }),
+    );
+    await expect.element(page.getByText("Human-Signed Laws").first()).toBeVisible();
+    await expect.element(page.getByText("Dated Facts").first()).toBeVisible();
+    expect(page.getByRole("region", { name: "Provisional Habits" }).query()).toBeNull();
+  }
+
+  // 2. When stale + active + dismissed habits exist, show compact banner with 1-click Prune stale
+  //    and expandable Promote to Law / Keep / Dismiss / Restore actions.
+  const habits: ReadonlyArray<ProjectProvisionalHabit> = [
+    {
+      id: "habit-stale",
+      projectId: PROJECT_ID,
+      title: "Old Opus workaround",
+      ruleText: "Avoid Neon for blocking tasks.",
+      rationale: "From prior model run.",
+      source: "dream",
+      sourceModelKey: "claudeAgent/claude-opus-5-5",
+      status: "stale",
+      staleReason: "model_changed",
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastConfirmedAt: NOW,
+    },
+    {
+      id: "habit-active",
+      projectId: PROJECT_ID,
+      title: "Targeted vitest",
+      ruleText: "Run targeted vitest files before check:changed.",
+      rationale: "Faster loop.",
+      source: "coordinator",
+      sourceModelKey: "antigravity/gemini-4-neon",
+      status: "active",
+      staleReason: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastConfirmedAt: NOW,
+    },
+    {
+      id: "habit-dismissed",
+      projectId: PROJECT_ID,
+      title: "Retired note",
+      ruleText: "Legacy rule.",
+      rationale: "",
+      source: "worker",
+      sourceModelKey: null,
+      status: "dismissed",
+      staleReason: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastConfirmedAt: NOW,
+    },
+  ];
+
+  {
+    await using _screen = await renderTab(
+      makeSnapshot({ memoryFiles: files, provisionalHabits: habits }),
+    );
+    const region = page.getByRole("region", { name: "Provisional Habits" });
+    await expect.element(region).toBeVisible();
+    await expect.element(region.getByText("1 stale")).toBeVisible();
+    await expect.element(region.getByText("1 active")).toBeVisible();
+
+    // Collapsed by default (ultra-low-noise): rule text not visible until expanded.
+    expect(region.getByText("Avoid Neon for blocking tasks.").query()).toBeNull();
+
+    // 1-click Prune stale works directly from the collapsed bar.
+    await userEvent.click(region.getByRole("button", { name: /Prune stale \(1\)/ }));
+    expect(mockState.pruneStaleHabits).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID },
+    });
+
+    // Expand the drawer to review individual habits.
+    await userEvent.click(region.getByRole("button", { name: /Provisional Habits/ }));
+    await expect.element(region.getByText("Stale · model changed")).toBeVisible();
+    await expect.element(region.getByText("Avoid Neon for blocking tasks.")).toBeVisible();
+
+    // Keep stale habit.
+    await userEvent.click(region.getByRole("button", { name: "Keep", exact: true }));
+    expect(mockState.keepHabit).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, habitId: "habit-stale" },
+    });
+
+    // Promote to Law updates INSTRUCTIONS.md in place when INSTRUCTIONS.md is selected.
+    await userEvent.click(region.getByRole("button", { name: "Promote to Law" }).first());
+    expect(mockState.promoteHabit).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, habitId: "habit-stale" },
+    });
+
+    // Show dismissed and Restore (reverse state).
+    await userEvent.click(region.getByRole("button", { name: /Show dismissed \(1\)/ }));
+    await expect.element(region.getByText("Retired note")).toBeVisible();
+    await userEvent.click(region.getByRole("button", { name: "Restore", exact: true }));
+    expect(mockState.restoreHabit).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, habitId: "habit-dismissed" },
+    });
+  }
+
+  // 3. Read-only users (permissionAtom false) do not see mutation buttons.
+  mockState.canOperate = false;
+  {
+    await using _readOnlyScreen = await renderTab(
+      makeSnapshot({ memoryFiles: files, provisionalHabits: habits }),
+    );
+    const region = page.getByRole("region", { name: "Provisional Habits" });
+    await expect.element(region).toBeVisible();
+    expect(region.getByRole("button", { name: /Prune stale/ }).query()).toBeNull();
+    await userEvent.click(region.getByRole("button", { name: /Provisional Habits/ }));
+    expect(region.getByRole("button", { name: "Promote to Law" }).query()).toBeNull();
+    expect(region.getByRole("button", { name: "Keep" }).query()).toBeNull();
+    expect(page.getByRole("button", { name: "Edit", exact: true }).query()).toBeNull();
+  }
 });

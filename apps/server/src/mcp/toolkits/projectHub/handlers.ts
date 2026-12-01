@@ -3,12 +3,14 @@ import * as NodeFS from "node:fs";
 import * as NodeFSP from "node:fs/promises";
 import {
   type EnvironmentId,
+  formatProvisionalHabitModelKey,
   MAX_CROSS_PROJECT_HOP_COUNT,
   OrchestratorMcpFailure,
   type ProjectBoardAuthorKind,
   type ProjectHubDirectoryEntry,
   type ProjectId,
   type ProjectMemoryActorKind,
+  type ProjectProvisionalHabitSource,
 } from "@t3tools/contracts";
 import * as Clock from "effect/Clock";
 import * as Effect from "effect/Effect";
@@ -378,20 +380,21 @@ const assertHubControl = Effect.fn("ProjectHubMcp.assertHubControl")(function* (
     readonly reachedFromOtherHub: boolean;
   },
   action: string,
+  toolName: "project_hub" | "project_memory" = "project_hub",
 ) {
   if (access.isCoordinator || access.reachedFromOtherHub) return;
   if (isUnboundLegacyPeer(access.caller)) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
-      message: `This legacy peer link is not bound to a verified environmentId; re-pair the link before calling \`project_hub ${action}\`.`,
+      message: `This legacy peer link is not bound to a verified environmentId; re-pair the link before calling \`${toolName} ${action}\`.`,
     });
   }
   if (actsForUser(access.caller)) {
-    return yield* assertBroadestAccess(access.caller, `call \`project_hub ${action}\``);
+    return yield* assertBroadestAccess(access.caller, `call \`${toolName} ${action}\``);
   }
   return yield* new OrchestratorMcpFailure({
     code: "capability_denied",
-    message: `Only this Hub's Coordinator, another Hub's Coordinator at full access, or an MCP client at full access may call \`project_hub ${action}\`. This thread is not this Hub's Coordinator; ask it with \`project_board\` \`post\` and \`@coordinator\`.`,
+    message: `Only this Hub's Coordinator, another Hub's Coordinator at full access, or an MCP client at full access may call \`${toolName} ${action}\`. This thread is not this Hub's Coordinator; ask it with \`project_board\` \`post\` and \`@coordinator\`.`,
   });
 });
 
@@ -1310,6 +1313,13 @@ const makeHandlers = (
             files: yield* hub.memory.list(projectId).pipe(Effect.mapError(mapDomainError)),
           };
         }
+        if (input.action === "list_habits") {
+          return {
+            habits: yield* hub
+              .listProvisionalHabits(projectId, { includeClosed: input.includeClosed ?? false })
+              .pipe(Effect.mapError(mapDomainError)),
+          };
+        }
         if (input.action === "search") {
           const query = yield* required(input.query, "query");
           return {
@@ -1344,8 +1354,17 @@ const makeHandlers = (
     McpToolAccess.writes(
       (input) =>
         Effect.gen(function* () {
-          const { hub, projectId, threadId, isDreamThread, memoryActor } =
-            yield* resolveCallerProject(input.projectId, "memory-write");
+          const {
+            caller,
+            hub,
+            projectId,
+            config,
+            threadId,
+            isDreamThread,
+            isCoordinator,
+            reachedFromOtherHub,
+            memoryActor,
+          } = yield* resolveCallerProject(input.projectId, "memory-write");
           // A dream worker's writes are tied to its live running dream (only dream_finish may
           // complete a settled partial run); a dream thread without an active run fails closed.
           const dreamRunId =
@@ -1393,6 +1412,7 @@ const makeHandlers = (
                   dreamRunId,
                   summary: yield* required(input.summary, "summary"),
                   proposedTasks: input.proposedTasks,
+                  proposedHabits: input.proposedHabits,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };
@@ -1404,9 +1424,94 @@ const makeHandlers = (
                 "This dream run is no longer active; memory writes from this dream worker are closed.",
             });
           }
+          const isDreamCaller = isDreamThread || dreamRunId !== null;
+          if (input.action === "propose_habit") {
+            const source: ProjectProvisionalHabitSource = isDreamCaller
+              ? "dream"
+              : isCoordinator
+                ? "coordinator"
+                : memoryActor === "worker"
+                  ? "worker"
+                  : "coordinator";
+            const sourceModelKey =
+              source === "worker"
+                ? (formatProvisionalHabitModelKey(caller.caller?.modelSelection) ??
+                  formatProvisionalHabitModelKey(config.coordinatorModelSelection))
+                : (formatProvisionalHabitModelKey(config.coordinatorModelSelection) ??
+                  formatProvisionalHabitModelKey(caller.caller?.modelSelection));
+            return {
+              habit: yield* hub
+                .proposeProvisionalHabit({
+                  projectId,
+                  title: yield* required(input.title, "title"),
+                  ruleText: yield* required(input.ruleText, "ruleText"),
+                  rationale: input.rationale,
+                  source,
+                  sourceModelKey,
+                })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
+          if (
+            input.action === "promote_habit" ||
+            input.action === "keep_habit" ||
+            input.action === "dismiss_habit" ||
+            input.action === "restore_habit" ||
+            input.action === "prune_stale_habits"
+          ) {
+            if (isDreamCaller) {
+              return yield* new OrchestratorMcpFailure({
+                code: "capability_denied",
+                message: `Dream workers cannot call \`project_memory ${input.action}\`: reviewing or promoting provisional habits into INSTRUCTIONS.md requires human approval.`,
+              });
+            }
+            yield* assertHubControl(
+              { caller, isCoordinator, reachedFromOtherHub },
+              input.action,
+              "project_memory",
+            );
+            if (input.action === "prune_stale_habits") {
+              const result = yield* hub
+                .pruneStaleProvisionalHabits({ projectId })
+                .pipe(Effect.mapError(mapDomainError));
+              return {
+                dismissedCount: result.dismissedCount,
+                habits: result.habits,
+              };
+            }
+            const habitId = yield* required(input.habitId, "habitId");
+            if (input.action === "promote_habit") {
+              const result = yield* hub
+                .promoteProvisionalHabit({ projectId, habitId })
+                .pipe(Effect.mapError(mapDomainError));
+              return {
+                habit: result.habit,
+                file: result.instructionsFile,
+              };
+            }
+            if (input.action === "keep_habit") {
+              return {
+                habit: yield* hub
+                  .keepProvisionalHabit({ projectId, habitId })
+                  .pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            if (input.action === "dismiss_habit") {
+              return {
+                habit: yield* hub
+                  .dismissProvisionalHabit({ projectId, habitId })
+                  .pipe(Effect.mapError(mapDomainError)),
+              };
+            }
+            return {
+              habit: yield* hub
+                .restoreProvisionalHabit({ projectId, habitId })
+                .pipe(Effect.mapError(mapDomainError)),
+            };
+          }
           const actor = {
             actorThreadId: threadId,
-            actorKind: isDreamThread || dreamRunId !== null ? ("dream" as const) : memoryActor,
+            actorKind: isDreamCaller ? ("dream" as const) : memoryActor,
             dreamRunId,
           };
           const reason = input.reason === undefined ? {} : { reason: input.reason };

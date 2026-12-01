@@ -14560,5 +14560,49 @@
   "2ddb1f74236922a7": "Projekt umbenennen oder Symbol ändern",
   "8645583332ec940f": "Projektname",
   "e3b549c6e3411ff2": "Diese Verbindung kann dieses Projekt nicht ändern.",
-  "ade88c2841e5a424": "Projekteinstellungen"
+  "ade88c2841e5a424": "Projekteinstellungen",
+  "d05b3379b2895728": "Zu vom Menschen unterzeichneten Regeln befördert",
+  "7da314641a54a533": "Gewohnheit konnte nicht befördert werden",
+  "4cea1d53bf39ad45": "Gewohnheit erneut bestätigt",
+  "f1a231525225208f": "Gewohnheit konnte nicht erneut bestätigt werden",
+  "dca5177032444e8e": "Gewohnheit verworfen",
+  "8ceb817a4c8feb3f": "Gewohnheit konnte nicht verworfen werden",
+  "e9a9efb8d6f16e5f": "Gewohnheit wiederhergestellt",
+  "0d21383847d2e4bf": "Gewohnheit konnte nicht wiederhergestellt werden",
+  "ae7c00c882a94f7d": "{count, plural, one {{count} veraltete Gewohnheit bereinigt} other {{count} veraltete Gewohnheiten bereinigt}}",
+  "2ec87f1ad96c4460": "Veraltete Gewohnheiten konnten nicht bereinigt werden",
+  "ac7ef0260b9b7d11": "Vorläufige Gewohnheiten",
+  "6404bf34e1eeffd9": "{count} veraltet",
+  "ad2959492887bf33": "{count} aktiv",
+  "c84737a76558b67a": "{count} verworfen",
+  "d0eb292ee23db0a8": "Vorläufige Gewohnheiten",
+  "54f603f840ab7d5d": "Verworfene ausblenden",
+  "417dd285c18fe704": [
+    "Verworfene anzeigen (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1357282d366aee04": "Bereinige...",
+  "35567d1c9bd607b9": [
+    "Veraltete bereinigen (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b9bcaa4ca273f281": "Keine aktiven vorläufigen Gewohnheiten. Nutze „Verworfene anzeigen“, um bereinigte Gewohnheiten zu prüfen oder wiederherzustellen.",
+  "b8cefd30c14c9aa0": "Veraltet · Modell geändert",
+  "a4c9877d99af398f": "Veraltet · inaktiv",
+  "77f488fe61f2c751": "Auf Probe",
+  "6e96ce482c3d701e": "Verworfen",
+  "6f5de4031f22a765": "Zur Regel befördern",
+  "f81370897dcc6703": "Behalten",
+  "7492154dd5e4243f": "Vom Menschen unterzeichnete Regeln",
+  "7f07417284b86b74": "Datierte Fakten"
 }

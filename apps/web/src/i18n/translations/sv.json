@@ -14565,5 +14565,49 @@
   "2ddb1f74236922a7": "Byt namn eller ikon för projektet",
   "8645583332ec940f": "Projektnamn",
   "e3b549c6e3411ff2": "Den här anslutningen kan inte ändra projektet.",
-  "ade88c2841e5a424": "Projektinställningar"
+  "ade88c2841e5a424": "Projektinställningar",
+  "d05b3379b2895728": "Befordrad till mänskligt signerade regler",
+  "7da314641a54a533": "Kunde inte befordra vana",
+  "4cea1d53bf39ad45": "Vana bekräftad på nytt",
+  "f1a231525225208f": "Kunde inte bekräfta vana på nytt",
+  "dca5177032444e8e": "Vana avfärdad",
+  "8ceb817a4c8feb3f": "Kunde inte avfärda vana",
+  "e9a9efb8d6f16e5f": "Vana återställd",
+  "0d21383847d2e4bf": "Kunde inte återställa vana",
+  "ae7c00c882a94f7d": "{count, plural, one {Rensade {count} inaktuell vana} other {Rensade {count} inaktuella vanor}}",
+  "2ec87f1ad96c4460": "Kunde inte rensa inaktuella vanor",
+  "ac7ef0260b9b7d11": "Provisoriska vanor",
+  "6404bf34e1eeffd9": "{count} inaktuella",
+  "ad2959492887bf33": "{count} aktiva",
+  "c84737a76558b67a": "{count} avfärdade",
+  "d0eb292ee23db0a8": "Provisoriska vanor",
+  "54f603f840ab7d5d": "Dölj avfärdade",
+  "417dd285c18fe704": [
+    "Visa avfärdade (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "1357282d366aee04": "Rensar...",
+  "35567d1c9bd607b9": [
+    "Rensa inaktuella (",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    ")"
+  ],
+  "b9bcaa4ca273f281": "Inga aktiva provisoriska vanor. Använd Visa avfärdade för att granska eller återställa rensade vanor.",
+  "b8cefd30c14c9aa0": "Inaktuell · modell ändrad",
+  "a4c9877d99af398f": "Inaktuell · inaktiv",
+  "77f488fe61f2c751": "Prövotid",
+  "6e96ce482c3d701e": "Avfärdad",
+  "6f5de4031f22a765": "Befordra till regel",
+  "f81370897dcc6703": "Behåll",
+  "7492154dd5e4243f": "Mänskligt signerade regler",
+  "7f07417284b86b74": "Daterade fakta"
 }

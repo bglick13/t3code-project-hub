@@ -1,0 +1,348 @@
+import { expect, it } from "@effect/vitest";
+import {
+  DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+  DEFAULT_PROJECT_HUB_REVIEW_POLICY,
+  DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+  EnvironmentId,
+  ProjectId,
+  type ProjectHubSnapshot,
+  type ProjectProvisionalHabit,
+} from "@t3tools/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { vi } from "vite-plus/test";
+
+const ENV_ID = EnvironmentId.make("env-mobile-memory");
+const PROJECT_ID = ProjectId.make("proj-mobile-memory");
+const NOW = "2026-12-01T12:00:00.000Z";
+
+const mockState = vi.hoisted(() => ({
+  canOperate: true,
+  promote: vi.fn(),
+  keep: vi.fn(),
+  dismiss: vi.fn(),
+  restore: vi.fn(),
+  pruneStale: vi.fn(),
+}));
+
+vi.mock("react-native", () => {
+  const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-rn="view" data-class={className}>
+      {children}
+    </div>
+  );
+  const ScrollView = ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-rn="scrollview" data-class={className}>
+      {children}
+    </div>
+  );
+  const Pressable = ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <button type="button" disabled={disabled} aria-label={accessibilityLabel} onClick={onPress}>
+      {children}
+    </button>
+  );
+  return { Platform: { OS: "ios" }, Pressable, ScrollView, Text: View, View };
+});
+
+vi.mock("../ui/AppActivityIndicator", () => ({ AppActivityIndicator: () => null }));
+vi.mock("../ui/AppSymbol", () => ({ SymbolView: () => null }));
+vi.mock("../ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: () => null,
+}));
+vi.mock("../ui/Button", () => ({
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../ui/Chip", () => ({
+  Chip: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+vi.mock("../ui/Dialog", () => ({ alert: vi.fn() }));
+vi.mock("./ProjectHubMarkdown", () => ({
+  ProjectHubMarkdown: ({ markdown }: { markdown: string }) => <div>{markdown}</div>,
+}));
+vi.mock("../../state/query", () => ({
+  formatEnvironmentQueryError: () => "Error",
+}));
+
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const perm = () => Atom.make(() => mockState.canOperate);
+  return {
+    serverEnvironment: {
+      projectHubMemoryRead: { __mockKind: "read" },
+      projectHubMemorySearch: { __mockKind: "search" },
+      projectHubHabitPromote: { __mockKind: "promote", permissionAtom: perm },
+      projectHubHabitKeep: { __mockKind: "keep", permissionAtom: perm },
+      projectHubHabitDismiss: { __mockKind: "dismiss", permissionAtom: perm },
+      projectHubHabitRestore: { __mockKind: "restore", permissionAtom: perm },
+      projectHubHabitPruneStale: { __mockKind: "pruneStale", permissionAtom: perm },
+    },
+  };
+});
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "promote") mockState.promote(payload);
+    if (cmd?.__mockKind === "keep") mockState.keep(payload);
+    if (cmd?.__mockKind === "dismiss") mockState.dismiss(payload);
+    if (cmd?.__mockKind === "restore") mockState.restore(payload);
+    if (cmd?.__mockKind === "pruneStale") mockState.pruneStale(payload);
+    return { _tag: "Success" as const, value: {} };
+  }) as never,
+}));
+
+import { ProjectHubMemoryTab } from "./ProjectHubMemoryTab";
+
+function makeSnapshot(
+  provisionalHabits: ReadonlyArray<ProjectProvisionalHabit>,
+): ProjectHubSnapshot {
+  return {
+    projectId: PROJECT_ID,
+    config: {
+      projectId: PROJECT_ID,
+      enabled: true,
+      goal: "Mobile Move 2 test",
+      coordinatorThreadId: null,
+      coordinatorModelSelection: null,
+      workerModelPreferences: { implementation: null, review: null },
+      attentionPolicy: { mode: "balanced", digestIntervalMinutes: 60 },
+      dreamConfig: {
+        enabled: true,
+        modelSelection: null,
+        idleMinutes: 30,
+        minEvents: 5,
+        lastDreamAt: null,
+      },
+      rotationConfig: DEFAULT_PROJECT_HUB_ROTATION_CONFIG,
+      reviewPolicy: DEFAULT_PROJECT_HUB_REVIEW_POLICY,
+      allowCrossProjectMessages: true,
+      maxWakesPerHour: 50,
+      inboxCoalesceMs: 5000,
+      createdAt: NOW,
+      updatedAt: NOW,
+    },
+    channels: [],
+    tasks: [],
+    recentPosts: [],
+    memoryFiles: [
+      {
+        projectId: PROJECT_ID,
+        relPath: "INSTRUCTIONS.md",
+        revision: 3,
+        sha256: "sha1",
+        byteSize: 200,
+        summary: "Standing project rules",
+        pinned: true,
+        updatedByThreadId: null,
+        updatedByActor: "user",
+        updatedAt: NOW,
+      },
+      {
+        projectId: PROJECT_ID,
+        relPath: "facts/2026-12-01.md",
+        revision: 1,
+        sha256: "sha2",
+        byteSize: 120,
+        summary: "Dated observations",
+        pinned: false,
+        updatedByThreadId: null,
+        updatedByActor: "dream",
+        updatedAt: NOW,
+      },
+    ],
+    provisionalHabits: [...provisionalHabits],
+    artifacts: [],
+    timers: [],
+    outbox: [],
+    recentInbox: [],
+    recentDreamRuns: [],
+    circuitBreaker: DEFAULT_PROJECT_HUB_CIRCUIT_BREAKER_STATE,
+    revision: 1,
+  };
+}
+
+function renderMobileMemoryTab(snapshot: ProjectHubSnapshot) {
+  const container = document.createElement("div");
+  document.body.appendChild(container);
+  const root = createRoot(container);
+  act(() => {
+    root.render(
+      <ProjectHubMemoryTab
+        environmentId={ENV_ID}
+        projectId={PROJECT_ID}
+        snapshot={snapshot}
+        onOpenThread={() => {}}
+      />,
+    );
+  });
+  return {
+    container,
+    unmount: () => {
+      act(() => {
+        root.unmount();
+      });
+      container.remove();
+    },
+  };
+}
+
+it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only when present with permission gating", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  mockState.canOperate = true;
+  mockState.promote.mockReset();
+  mockState.keep.mockReset();
+  mockState.dismiss.mockReset();
+  mockState.restore.mockReset();
+  mockState.pruneStale.mockReset();
+
+  // 1. Empty provisional habits -> banner hidden, Laws & Facts labels shown.
+  const emptyView = renderMobileMemoryTab(makeSnapshot([]));
+  try {
+    expect(emptyView.container.textContent).toContain("Human-Signed Laws");
+    expect(emptyView.container.textContent).toContain("Dated Facts");
+    expect(emptyView.container.textContent).not.toContain("Provisional Habits");
+  } finally {
+    emptyView.unmount();
+  }
+
+  // 2. Populated provisional habits -> compact collapsed bar + 1-tap prune + expand actions.
+  const habits: ReadonlyArray<ProjectProvisionalHabit> = [
+    {
+      id: "mob-stale",
+      projectId: PROJECT_ID,
+      title: "Switch model habit",
+      ruleText: "Avoid old model workaround.",
+      rationale: "Superseded after upgrade.",
+      source: "dream",
+      sourceModelKey: "claudeAgent/claude-opus-5-5",
+      status: "stale",
+      staleReason: "model_changed",
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastConfirmedAt: NOW,
+    },
+    {
+      id: "mob-dismissed",
+      projectId: PROJECT_ID,
+      title: "Dismissed habit",
+      ruleText: "Old note.",
+      rationale: "",
+      source: "coordinator",
+      sourceModelKey: null,
+      status: "dismissed",
+      staleReason: null,
+      createdAt: NOW,
+      updatedAt: NOW,
+      lastConfirmedAt: NOW,
+    },
+  ];
+
+  const view = renderMobileMemoryTab(makeSnapshot(habits));
+  try {
+    expect(view.container.textContent).toContain("Provisional Habits");
+    expect(view.container.textContent).toContain("1 stale");
+    expect(view.container.textContent).not.toContain("Avoid old model workaround.");
+
+    const findButton = (text: string) =>
+      Array.from(view.container.querySelectorAll("button")).find((btn) =>
+        btn.textContent?.includes(text),
+      );
+
+    await act(async () => {
+      findButton("Prune stale (1)")?.click();
+    });
+    expect(mockState.pruneStale).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID },
+    });
+
+    await act(async () => {
+      view.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle Provisional Habits"]')
+        ?.click();
+    });
+    expect(view.container.textContent).toContain("Stale · model changed");
+    expect(view.container.textContent).toContain("Avoid old model workaround.");
+
+    await act(async () => {
+      findButton("Promote to Law")?.click();
+    });
+    expect(mockState.promote).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, habitId: "mob-stale" },
+    });
+
+    await act(async () => {
+      findButton("Keep")?.click();
+    });
+    expect(mockState.keep).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, habitId: "mob-stale" },
+    });
+
+    await act(async () => {
+      findButton("Show dismissed (1)")?.click();
+    });
+    expect(view.container.textContent).toContain("Dismissed habit");
+
+    await act(async () => {
+      findButton("Restore")?.click();
+    });
+    expect(mockState.restore).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, habitId: "mob-dismissed" },
+    });
+  } finally {
+    view.unmount();
+  }
+
+  // 3. Permission denied hides mutation chips.
+  mockState.canOperate = false;
+  const readOnlyView = renderMobileMemoryTab(makeSnapshot(habits));
+  try {
+    expect(readOnlyView.container.textContent).not.toContain("Prune stale");
+    await act(async () => {
+      readOnlyView.container
+        .querySelector<HTMLButtonElement>('button[aria-label="Toggle Provisional Habits"]')
+        ?.click();
+    });
+    expect(readOnlyView.container.textContent).not.toContain("Promote to Law");
+    expect(readOnlyView.container.textContent).not.toContain("Keep");
+  } finally {
+    readOnlyView.unmount();
+  }
+});

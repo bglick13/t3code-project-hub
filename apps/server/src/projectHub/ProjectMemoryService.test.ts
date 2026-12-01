@@ -5,7 +5,7 @@ import * as NodePath from "node:path";
 
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
-import { ProjectId } from "@t3tools/contracts";
+import { ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
 import * as FileSystem from "effect/FileSystem";
@@ -390,4 +390,232 @@ it.effect(
         );
       }).pipe(Effect.provide(layer));
     }),
+);
+
+it.effect(
+  "hard-blocks dream workers from mutating INSTRUCTIONS.md across write/edit/append/revert while allowing facts/ and user/coordinator edits",
+  () =>
+    Effect.gen(function* () {
+      const { projectId, memory } = yield* setup();
+      const instructions = yield* memory.read(projectId, "INSTRUCTIONS.md");
+
+      const dreamWrite = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "INSTRUCTIONS.md",
+          content: "# Hijacked\n",
+          expectedRevision: instructions.revision,
+          actorKind: "dream",
+        }),
+      );
+      expect(failure(dreamWrite)).toContain("Human-Signed Laws");
+      expect(failure(dreamWrite)).toContain("facts/*.md");
+
+      const dreamEdit = yield* Effect.exit(
+        memory.edit({
+          projectId,
+          relPath: "instructions.md",
+          oldStr: "nonexistent text",
+          newStr: "changed",
+          expectedRevision: instructions.revision + 99,
+          actorKind: "dream",
+        }),
+      );
+      expect(failure(dreamEdit)).toContain("Human-Signed Laws");
+
+      const dreamAppend = yield* Effect.exit(
+        memory.append({
+          projectId,
+          relPath: "INSTRUCTIONS.md",
+          text: "- NEVER do X",
+          actorKind: "dream",
+        }),
+      );
+      expect(failure(dreamAppend)).toContain("Human-Signed Laws");
+
+      const dreamRevert = yield* Effect.exit(
+        memory.revert({
+          projectId,
+          relPath: "INSTRUCTIONS.md",
+          targetRevision: 1,
+          actorKind: "dream",
+        }),
+      );
+      expect(failure(dreamRevert)).toContain("Human-Signed Laws");
+
+      // Dream may still log dated observations in facts/*.md.
+      const factFile = yield* memory.write({
+        projectId,
+        relPath: "facts/2026-11-01-tests.md",
+        content: "# Test Environment Facts\n- 2026-11-01: browser tests require NODE_ENV=test.\n",
+        actorKind: "dream",
+      });
+      expect(factFile.relPath).toBe("facts/2026-11-01-tests.md");
+
+      // Human and explicit Coordinator edits to INSTRUCTIONS.md keep working.
+      const coordEdit = yield* memory.append({
+        projectId,
+        relPath: "INSTRUCTIONS.md",
+        text: "- Coordinator edit requested by user.",
+        actorKind: "coordinator",
+      });
+      expect(coordEdit.content).toContain("Coordinator edit requested by user.");
+
+      const userEdit = yield* memory.append({
+        projectId,
+        relPath: "INSTRUCTIONS.md",
+        text: "- Human-signed invariant.",
+        actorKind: "user",
+      });
+      expect(userEdit.content).toContain("Human-signed invariant.");
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.effect(
+  "provisional habits auto-demote on coordinatorModelSelection change or inactivity, promote atomically into INSTRUCTIONS.md, and support keep/dismiss/restore/batch prune",
+  () =>
+    Effect.gen(function* () {
+      yield* TestClock.setTime(Date.parse("2026-11-01T12:00:00.000Z"));
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-habits");
+
+      const modelA = {
+        instanceId: ProviderInstanceId.make("claudeAgent"),
+        model: "claude-opus-5-5",
+      };
+      const modelB = {
+        instanceId: ProviderInstanceId.make("antigravity"),
+        model: "gemini-4-neon",
+      };
+
+      yield* hub.enable({
+        projectId,
+        coordinatorModelSelection: modelA,
+        createCoordinatorThread: false,
+      });
+
+      // 1. Propose two habits (dream + worker on modelB) and verify dedupe.
+      const dreamHabit = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Avoid model A workaround",
+        ruleText: "Retry flaky build step once before failing.",
+        rationale: "Observed twice during nightly runs.",
+        source: "dream",
+      });
+      expect(dreamHabit.status).toBe("active");
+      expect(dreamHabit.sourceModelKey).toBe("claudeAgent/claude-opus-5-5");
+
+      const dup = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Duplicate rule",
+        ruleText: "  retry flaky build step once before failing.  ",
+        source: "coordinator",
+      });
+      expect(dup.id).toBe(dreamHabit.id);
+
+      const workerHabit = yield* memory.proposeProvisionalHabit({
+        projectId,
+        title: "Neon fast test flag",
+        ruleText: "Use targeted vitest file filters during iteration.",
+        source: "worker",
+        sourceModelKey: "antigravity/gemini-4-neon",
+      });
+      expect(workerHabit.sourceModelKey).toBe("antigravity/gemini-4-neon");
+
+      // 2. Updating unrelated config leaves habits active; changing coordinatorModelSelection marks mismatched habits stale.
+      yield* hub.updateConfig({ projectId, goal: "Updated goal" });
+      expect(
+        (yield* memory.listProvisionalHabits(projectId)).every((h) => h.status === "active"),
+      ).toBe(true);
+
+      yield* hub.updateConfig({ projectId, coordinatorModelSelection: modelB });
+      const afterSwitch = yield* memory.listProvisionalHabits(projectId);
+      const staleDream = afterSwitch.find((h) => h.id === dreamHabit.id)!;
+      const stillActiveWorker = afterSwitch.find((h) => h.id === workerHabit.id)!;
+      expect(staleDream.status).toBe("stale");
+      expect(staleDream.staleReason).toBe("model_changed");
+      expect(stillActiveWorker.status).toBe("active");
+
+      // 3. Keep / reconfirm updates sourceModelKey to modelB and returns stale -> active.
+      const kept = yield* memory.keepProvisionalHabit({ projectId, habitId: dreamHabit.id });
+      expect(kept.status).toBe("active");
+      expect(kept.staleReason).toBeNull();
+      expect(kept.sourceModelKey).toBe("antigravity/gemini-4-neon");
+
+      // 4. Inactivity probation after 14 days marks active habits stale with reason "inactive".
+      yield* TestClock.adjust("15 days");
+      const afterInactivity = yield* memory.listProvisionalHabits(projectId);
+      expect(afterInactivity.every((h) => h.status === "stale")).toBe(true);
+      expect(afterInactivity.every((h) => h.staleReason === "inactive")).toBe(true);
+
+      // 5. Promote to Law atomically appends to INSTRUCTIONS.md and marks habit promoted.
+      const promoted = yield* memory.promoteProvisionalHabit({
+        projectId,
+        habitId: workerHabit.id,
+      });
+      expect(promoted.habit.status).toBe("promoted");
+      expect(promoted.instructionsFile.relPath).toBe("INSTRUCTIONS.md");
+      expect(promoted.instructionsFile.content).toContain("## Promoted Laws");
+      expect(promoted.instructionsFile.content).toContain(
+        "- **Neon fast test flag:** Use targeted vitest file filters during iteration.",
+      );
+      expect((yield* memory.read(projectId, "INSTRUCTIONS.md")).content).toContain(
+        "Use targeted vitest file filters during iteration.",
+      );
+
+      // 6. Batch prune dismisses remaining stale habits, and restore brings one back (reverse state).
+      const pruned = yield* memory.pruneStaleProvisionalHabits({ projectId });
+      expect(pruned.dismissedCount).toBe(1);
+      expect(pruned.habits[0]?.id).toBe(dreamHabit.id);
+      expect(pruned.habits[0]?.status).toBe("dismissed");
+
+      const restored = yield* memory.restoreProvisionalHabit({ projectId, habitId: dreamHabit.id });
+      expect(restored.status).toBe("active");
+      expect(restored.sourceModelKey).toBe("antigravity/gemini-4-neon");
+
+      // 7. Composer model switch also triggers model_changed probation.
+      const coordThreadId = ThreadId.make("thread-coord-habits");
+      yield* hub.updateConfig({ projectId, coordinatorThreadId: coordThreadId });
+      const synced = yield* hub.syncCoordinatorModelFromComposer({
+        threadId: coordThreadId,
+        modelSelection: modelA,
+        eventSequence: 1,
+      });
+      expect(synced).toBe(true);
+      const afterComposerSwitch = yield* memory.listProvisionalHabits(projectId);
+      expect(afterComposerSwitch.find((h) => h.id === dreamHabit.id)?.status).toBe("stale");
+      expect(afterComposerSwitch.find((h) => h.id === dreamHabit.id)?.staleReason).toBe(
+        "model_changed",
+      );
+    }).pipe(Effect.provide(testLayer())),
+);
+
+it.effect("promoteProvisionalHabit is atomic when INSTRUCTIONS.md exceeds max size", () =>
+  Effect.gen(function* () {
+    const { projectId, memory } = yield* setup();
+    const habit = yield* memory.proposeProvisionalHabit({
+      projectId,
+      title: "Oversized promotion",
+      ruleText: "Keep instructions compact.",
+      source: "dream",
+    });
+    const instructions = yield* memory.read(projectId, "INSTRUCTIONS.md");
+    const padLen =
+      ProjectMemoryService.MAX_MEMORY_FILE_BYTES - Buffer.byteLength(instructions.content, "utf8");
+    yield* memory.write({
+      projectId,
+      relPath: "INSTRUCTIONS.md",
+      content: `${instructions.content}${"x".repeat(Math.max(0, padLen))}`,
+      expectedRevision: instructions.revision,
+      actorKind: "user",
+    });
+
+    const failed = yield* Effect.exit(
+      memory.promoteProvisionalHabit({ projectId, habitId: habit.id }),
+    );
+    expect(Exit.isFailure(failed)).toBe(true);
+    const habits = yield* memory.listProvisionalHabits(projectId);
+    expect(habits.find((h) => h.id === habit.id)?.status).toBe("active");
+  }).pipe(Effect.provide(testLayer())),
 );

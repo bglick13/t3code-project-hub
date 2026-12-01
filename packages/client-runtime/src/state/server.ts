@@ -2232,6 +2232,26 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:memory-search",
       tag: WS_METHODS.projectHubMemorySearch,
     }),
+    projectHubHabitPromote: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-promote",
+      tag: WS_METHODS.projectHubHabitPromote,
+    }),
+    projectHubHabitKeep: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-keep",
+      tag: WS_METHODS.projectHubHabitKeep,
+    }),
+    projectHubHabitDismiss: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-dismiss",
+      tag: WS_METHODS.projectHubHabitDismiss,
+    }),
+    projectHubHabitRestore: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-restore",
+      tag: WS_METHODS.projectHubHabitRestore,
+    }),
+    projectHubHabitPruneStale: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:habit-prune-stale",
+      tag: WS_METHODS.projectHubHabitPruneStale,
+    }),
     projectHubArtifactList: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:artifact-list",
       tag: WS_METHODS.projectHubArtifactList,

@@ -48,6 +48,10 @@ import {
   ProjectHubMemorySearchInput,
   ProjectHubMemorySearchResult,
   ProjectHubMemoryWriteInput,
+  ProjectHubProvisionalHabitActionInput,
+  ProjectHubProvisionalHabitPromoteResult,
+  ProjectHubProvisionalHabitPruneStaleInput,
+  ProjectHubProvisionalHabitPruneStaleResult,
   ProjectHubOutboxActionInput,
   ProjectHubOutboxAnswerInput,
   ProjectHubRequestError,
@@ -76,6 +80,7 @@ import {
   ProjectInboxEvent,
   ProjectMemoryFile,
   ProjectOutboxMessage,
+  ProjectProvisionalHabit,
 } from "./projectHub.ts";
 import { OrchestrationDispatchCommandError } from "./orchestrationDispatch.ts";
 import { AgentToolsList, AgentToolsListError, AgentToolsListInput } from "./agentTools.ts";
@@ -744,6 +749,11 @@ export const WS_METHODS = {
   projectHubMemoryHistory: "projectHub.memoryHistory",
   projectHubMemoryRevert: "projectHub.memoryRevert",
   projectHubMemorySearch: "projectHub.memorySearch",
+  projectHubHabitPromote: "projectHub.habitPromote",
+  projectHubHabitKeep: "projectHub.habitKeep",
+  projectHubHabitDismiss: "projectHub.habitDismiss",
+  projectHubHabitRestore: "projectHub.habitRestore",
+  projectHubHabitPruneStale: "projectHub.habitPruneStale",
   projectHubArtifactList: "projectHub.artifactList",
   projectHubArtifactRead: "projectHub.artifactRead",
   projectHubArtifactPublish: "projectHub.artifactPublish",
@@ -2624,6 +2634,36 @@ const WsProjectHubMemorySearchRpc = Rpc.make(WS_METHODS.projectHubMemorySearch, 
   error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
 });
 
+const WsProjectHubHabitPromoteRpc = Rpc.make(WS_METHODS.projectHubHabitPromote, {
+  payload: ProjectHubProvisionalHabitActionInput,
+  success: ProjectHubProvisionalHabitPromoteResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubHabitKeepRpc = Rpc.make(WS_METHODS.projectHubHabitKeep, {
+  payload: ProjectHubProvisionalHabitActionInput,
+  success: ProjectProvisionalHabit,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubHabitDismissRpc = Rpc.make(WS_METHODS.projectHubHabitDismiss, {
+  payload: ProjectHubProvisionalHabitActionInput,
+  success: ProjectProvisionalHabit,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubHabitRestoreRpc = Rpc.make(WS_METHODS.projectHubHabitRestore, {
+  payload: ProjectHubProvisionalHabitActionInput,
+  success: ProjectProvisionalHabit,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
+const WsProjectHubHabitPruneStaleRpc = Rpc.make(WS_METHODS.projectHubHabitPruneStale, {
+  payload: ProjectHubProvisionalHabitPruneStaleInput,
+  success: ProjectHubProvisionalHabitPruneStaleResult,
+  error: Schema.Union([ProjectHubRequestError, EnvironmentAuthorizationError]),
+});
+
 const WsProjectHubArtifactListRpc = Rpc.make(WS_METHODS.projectHubArtifactList, {
   payload: ProjectHubArtifactListInput,
   success: ProjectHubArtifactListResult,
@@ -3185,6 +3225,11 @@ export const WsRpcGroup = RpcGroup.make(
   WsProjectHubMemoryHistoryRpc,
   WsProjectHubMemoryRevertRpc,
   WsProjectHubMemorySearchRpc,
+  WsProjectHubHabitPromoteRpc,
+  WsProjectHubHabitKeepRpc,
+  WsProjectHubHabitDismissRpc,
+  WsProjectHubHabitRestoreRpc,
+  WsProjectHubHabitPruneStaleRpc,
   WsProjectHubArtifactListRpc,
   WsProjectHubArtifactReadRpc,
   WsProjectHubArtifactPublishRpc,

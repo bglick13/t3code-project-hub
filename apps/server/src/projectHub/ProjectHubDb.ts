@@ -859,6 +859,38 @@ const runProjectHubMigrations = Effect.fn("ProjectHubDb.runMigrations")(function
       }),
     );
   }
+
+  if (!appliedVersions.has(19)) {
+    yield* sql.withTransaction(
+      Effect.gen(function* () {
+        yield* sql`
+          CREATE TABLE IF NOT EXISTS hub_provisional_habits (
+            id TEXT PRIMARY KEY,
+            project_id TEXT NOT NULL REFERENCES hub_projects(project_id) ON DELETE CASCADE,
+            title TEXT NOT NULL,
+            rule_text TEXT NOT NULL,
+            rationale TEXT NOT NULL DEFAULT '',
+            source TEXT NOT NULL,
+            source_model_key TEXT,
+            status TEXT NOT NULL,
+            stale_reason TEXT,
+            created_at TEXT NOT NULL,
+            updated_at TEXT NOT NULL,
+            last_confirmed_at TEXT NOT NULL
+          )
+        `;
+        yield* sql`
+          CREATE INDEX IF NOT EXISTS idx_hub_provisional_habits_project_status
+            ON hub_provisional_habits(project_id, status, updated_at DESC)
+        `;
+        const appliedAt = yield* nowIso;
+        yield* sql`
+          INSERT INTO hub_schema_migrations (version, name, applied_at)
+          VALUES (19, '019_ProvisionalHabits', ${appliedAt})
+        `;
+      }),
+    );
+  }
 });
 
 export const sanitizeProjectDirName = (projectId: string): string =>
