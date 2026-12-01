@@ -2693,6 +2693,24 @@ const make = Effect.gen(function* () {
           }),
         );
 
+        if (!txOutcome.replayed) {
+          const isCrossProject =
+            (input.sourceProjectId !== undefined && input.sourceProjectId !== input.projectId) ||
+            input.sourceEnvironmentId !== undefined ||
+            handoffHopCount > 0;
+          yield* recordHubAnalytics("project_hub.enabled", {
+            source: isCrossProject ? "cross_project" : "mcp",
+            bootstrapped: true,
+            isReenable: false,
+          });
+          for (const _task of preparedTasks) {
+            yield* recordHubAnalytics("project_hub.board.task_event", {
+              action: "created",
+              hasDependencies: false,
+            });
+          }
+        }
+
         // Refresh in-memory enabled cache, materialize memory files to disk, then launch Coordinator.
         yield* configService.isEnabled(input.projectId);
         yield* memory.reconcileProjectDisk(input.projectId);
@@ -2722,21 +2740,6 @@ const make = Effect.gen(function* () {
           }
           if (handoffEventRecord !== null) {
             yield* inbox.notifyEnqueued(input.projectId, handoffEventRecord.priority);
-          }
-          const isCrossProject =
-            (input.sourceProjectId !== undefined && input.sourceProjectId !== input.projectId) ||
-            input.sourceEnvironmentId !== undefined ||
-            handoffHopCount > 0;
-          yield* recordHubAnalytics("project_hub.enabled", {
-            source: isCrossProject ? "cross_project" : "mcp",
-            bootstrapped: true,
-            isReenable: false,
-          });
-          for (const _task of preparedTasks) {
-            yield* recordHubAnalytics("project_hub.board.task_event", {
-              action: "created",
-              hasDependencies: false,
-            });
           }
         }
 

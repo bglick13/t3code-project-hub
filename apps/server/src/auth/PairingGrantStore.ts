@@ -28,6 +28,7 @@ import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
+import * as Semaphore from "effect/Semaphore";
 import * as Stream from "effect/Stream";
 
 import * as ServerConfig from "../config.ts";
@@ -368,6 +369,7 @@ const make = Effect.gen(function* () {
   const connectDevices = yield* AuthConnectDevices.AuthConnectDeviceRepository;
   const seededGrantsRef = yield* Ref.make(new Map<string, StoredBootstrapGrant>());
   const changesPubSub = yield* PubSub.unbounded<BootstrapCredentialChange>();
+  const connectApprovalLock = yield* Semaphore.make(1);
   const generatePairingToken = Effect.gen(function* () {
     let credential = "";
     while (credential.length < PAIRING_CODE_LENGTH) {
@@ -758,19 +760,36 @@ const make = Effect.gen(function* () {
 
   const recordConnectRequestClient: PairingGrantStore["Service"]["recordConnectRequestClient"] =
     Effect.fn("PairingGrantStore.recordConnectRequestClient")(function* (pairingLinkId, client) {
-      const recorded = yield* pairingLinks
-        .recordConnectRequestClient({ id: pairingLinkId, client })
-        .pipe(
-          Effect.mapError(
-            (cause) => new ConnectDevicesError({ operation: "record-request", cause }),
-          ),
-        );
-      if (!recorded) return;
-      const now = yield* DateTime.now;
-      const row = yield* pairingLinks
-        .getActiveById({ id: pairingLinkId, now })
-        .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
-      if (Option.isSome(row)) yield* emitUpsert(toPairingLink(row.value));
+      yield* connectApprovalLock.withPermits(1)(
+        Effect.gen(function* () {
+          const now = yield* DateTime.now;
+          const existing = yield* pairingLinks
+            .getActiveById({ id: pairingLinkId, now })
+            .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
+          if (
+            Option.isNone(existing) ||
+            existing.value.requiresConnectApproval !== 1 ||
+            (existing.value.proofKeyThumbprint !== null &&
+              (yield* connectDevices
+                .isTrusted(existing.value.proofKeyThumbprint)
+                .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })))))
+          ) {
+            return;
+          }
+          const recorded = yield* pairingLinks
+            .recordConnectRequestClient({ id: pairingLinkId, client })
+            .pipe(
+              Effect.mapError(
+                (cause) => new ConnectDevicesError({ operation: "record-request", cause }),
+              ),
+            );
+          if (!recorded) return;
+          const row = yield* pairingLinks
+            .getActiveById({ id: pairingLinkId, now })
+            .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
+          if (Option.isSome(row)) yield* emitUpsert(toPairingLink(row.value));
+        }),
+      );
     });
 
   const trustConnectDevice: PairingGrantStore["Service"]["trustConnectDevice"] = Effect.fn(
@@ -786,34 +805,38 @@ const make = Effect.gen(function* () {
   const approveConnectRequest: PairingGrantStore["Service"]["approveConnectRequest"] = Effect.fn(
     "PairingGrantStore.approveConnectRequest",
   )(function* (pairingLinkId) {
-    const now = yield* DateTime.now;
-    const row = yield* pairingLinks
-      .getActiveById({ id: pairingLinkId, now })
-      .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
-    if (
-      Option.isNone(row) ||
-      row.value.requiresConnectApproval !== 1 ||
-      row.value.proofKeyThumbprint === null
-    ) {
-      return { approved: false } as const;
-    }
-    const wasTrusted = yield* connectDevices
-      .isTrusted(row.value.proofKeyThumbprint)
-      .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
-    yield* connectDevices
-      .trust({
-        proofKeyThumbprint: row.value.proofKeyThumbprint,
-        client: row.value.requestedClient,
-        approvedAt: now,
-      })
-      .pipe(Effect.mapError((cause) => new ConnectDevicesError({ operation: "trust", cause })));
-    yield* emitRemoved(pairingLinkId);
-    yield* emitConnectDevicesChanged;
-    return {
-      approved: true,
-      newlyTrusted: !wasTrusted,
-      client: row.value.requestedClient,
-    } as const;
+    return yield* connectApprovalLock.withPermits(1)(
+      Effect.gen(function* () {
+        const now = yield* DateTime.now;
+        const row = yield* pairingLinks
+          .getActiveById({ id: pairingLinkId, now })
+          .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
+        if (
+          Option.isNone(row) ||
+          row.value.requiresConnectApproval !== 1 ||
+          row.value.proofKeyThumbprint === null
+        ) {
+          return { approved: false } as const;
+        }
+        const wasTrusted = yield* connectDevices
+          .isTrusted(row.value.proofKeyThumbprint)
+          .pipe(Effect.mapError((cause) => new BootstrapCredentialLookupError({ cause })));
+        yield* connectDevices
+          .trust({
+            proofKeyThumbprint: row.value.proofKeyThumbprint,
+            client: row.value.requestedClient,
+            approvedAt: now,
+          })
+          .pipe(Effect.mapError((cause) => new ConnectDevicesError({ operation: "trust", cause })));
+        yield* emitRemoved(pairingLinkId);
+        yield* emitConnectDevicesChanged;
+        return {
+          approved: true,
+          newlyTrusted: !wasTrusted,
+          client: row.value.requestedClient,
+        } as const;
+      }),
+    );
   });
 
   const isConnectDeviceTrusted: PairingGrantStore["Service"]["isConnectDeviceTrusted"] = (

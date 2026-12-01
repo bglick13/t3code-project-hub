@@ -802,8 +802,15 @@ const make = Effect.gen(function* () {
   const readWasLinkedBestEffort = Effect.all([
     secrets.get(RELAY_ENVIRONMENT_CREDENTIAL_SECRET),
     secrets.get(CLOUD_LINK_REVOKED),
+    secrets.get(CLOUD_ENDPOINT_RUNTIME_CONFIG),
+    secrets.get(CLOUD_ENDPOINT_CONFIRMED_ORIGIN),
   ]).pipe(
-    Effect.map(([credential, revoked]) => Option.isSome(credential) && Option.isNone(revoked)),
+    Effect.map(
+      ([credential, revoked, runtimeConfig, confirmedOrigin]) =>
+        Option.isSome(credential) &&
+        Option.isNone(revoked) &&
+        (Option.isNone(runtimeConfig) || Option.isSome(confirmedOrigin)),
+    ),
     Effect.orElseSucceed(() => true),
   );
 
@@ -1316,12 +1323,17 @@ const make = Effect.gen(function* () {
         SchemaError: internalError("persist-relay-config"),
       }),
       Effect.tapError((error) =>
-        recordCloudAnalytics("onboarding.relay_link.completed", {
-          outcome: "failed",
-          mode: analyticsMode,
-          source: "client",
-          errorCategory: classifyRelayLinkError(error),
-        }),
+        // HTTP 401/403 responses are attributed by the client (`linkEnvironment`) so
+        // pre-handler auth rejections and relay 403s are never double-counted.
+        error._tag === "RelayRequestError" &&
+        (error.rejection === "forbidden" || error.rejection === "unauthorized")
+          ? Effect.void
+          : recordCloudAnalytics("onboarding.relay_link.completed", {
+              outcome: "failed",
+              mode: analyticsMode,
+              source: "client",
+              errorCategory: classifyRelayLinkError(error),
+            }),
       ),
     );
   });

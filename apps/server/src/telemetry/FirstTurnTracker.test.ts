@@ -261,4 +261,37 @@ it.layer(NodeServices.layer)("FirstTurnTracker", (it) => {
       ]);
     }),
   );
+
+  it.effect(
+    "buffers a fast settlement that arrives before recordTurnStarted registers the run",
+    () =>
+      Effect.gen(function* () {
+        const recorded: Array<RecordedEvent> = [];
+        const layer = makeTestLayer(recorded);
+        const fastRunId = RunId.make("run-settled-before-start");
+
+        yield* Effect.gen(function* () {
+          const tracker = yield* FirstTurnTracker.FirstTurnTracker;
+          yield* tracker.recordTurnCompleted({
+            runId: fastRunId,
+            terminalStatus: "failed",
+            provider: "unknown",
+          });
+          expect(recorded).toEqual([]);
+
+          yield* tracker.recordTurnStarted({
+            runId: fastRunId,
+            properties: { surface: "web" },
+          });
+        }).pipe(Effect.provide(layer));
+
+        expect(recorded).toEqual([
+          { event: "onboarding.first_turn.started", properties: { surface: "web" } },
+          {
+            event: "onboarding.first_turn.completed",
+            properties: { terminalStatus: "failed", provider: "unknown" },
+          },
+        ]);
+      }),
+  );
 });

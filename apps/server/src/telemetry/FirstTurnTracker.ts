@@ -165,6 +165,11 @@ const make = Effect.gen(function* () {
   });
 
   const stateRef = yield* Ref.make<MilestoneState>(yield* loadInitialState);
+  const earlyCompletions = new Map<
+    RunId,
+    { readonly terminalStatus: AnalyticsTurnTerminalStatus; readonly provider: string }
+  >();
+  const MAX_EARLY_COMPLETIONS = 32;
 
   const recordTurnStarted = Effect.fn("FirstTurnTracker.recordTurnStarted")(function* (input: {
     readonly runId: RunId;
@@ -181,9 +186,18 @@ const make = Effect.gen(function* () {
             sanitizeStartProperties(input.properties),
           );
           if (!recorded) return;
+          const earlyCompletion = earlyCompletions.get(input.runId);
+          earlyCompletions.clear();
+          let firstTurnCompleted = false;
+          if (earlyCompletion !== undefined) {
+            firstTurnCompleted = yield* analytics.record("onboarding.first_turn.completed", {
+              terminalStatus: earlyCompletion.terminalStatus,
+              provider: earlyCompletion.provider,
+            });
+          }
           const next: MilestoneState = {
             firstTurnStarted: true,
-            firstTurnCompleted: false,
+            firstTurnCompleted,
             trackedRunId: input.runId,
           };
           yield* Ref.set(stateRef, next);
@@ -201,8 +215,7 @@ const make = Effect.gen(function* () {
     const cached = yield* Ref.get(stateRef);
     if (
       cached.firstTurnCompleted ||
-      !cached.firstTurnStarted ||
-      cached.trackedRunId !== input.runId
+      (cached.firstTurnStarted && cached.trackedRunId !== input.runId)
     ) {
       return;
     }
@@ -210,11 +223,23 @@ const make = Effect.gen(function* () {
       .withPermits(1)(
         Effect.gen(function* () {
           const current = yield* Ref.get(stateRef);
-          if (
-            current.firstTurnCompleted ||
-            !current.firstTurnStarted ||
-            current.trackedRunId !== input.runId
-          ) {
+          if (current.firstTurnCompleted) return;
+          if (!current.firstTurnStarted) {
+            // Buffer fast settlements that finish before the WebSocket dispatch handler registers the run.
+            if (
+              earlyCompletions.size >= MAX_EARLY_COMPLETIONS &&
+              !earlyCompletions.has(input.runId)
+            ) {
+              const oldestKey = earlyCompletions.keys().next().value;
+              if (oldestKey !== undefined) earlyCompletions.delete(oldestKey);
+            }
+            earlyCompletions.set(input.runId, {
+              terminalStatus: input.terminalStatus,
+              provider: input.provider,
+            });
+            return;
+          }
+          if (current.trackedRunId !== input.runId) {
             return;
           }
           const recorded = yield* analytics.record("onboarding.first_turn.completed", {

@@ -1,5 +1,6 @@
 import {
   CommandId,
+  ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
   type OrchestrationV2Run,
   OrchestrationV2DomainEvent,
   type OrchestrationV2ProviderThread,
@@ -33,6 +34,7 @@ import type { UnsequencedProjectEvent } from "../persistence/OrchestrationEventS
 import { projectStoredEventForWire } from "./WireProjection.ts";
 import { makeRunOutcomeRecorder, type RunOutcome } from "./RunMetrics.ts";
 
+import * as FirstTurnTracker from "../telemetry/FirstTurnTracker.ts";
 import * as CommandReceiptStore from "./CommandReceiptStore.ts";
 import * as EffectOutbox from "./EffectOutbox.ts";
 import * as EventStore from "./EventStore.ts";
@@ -314,6 +316,31 @@ const layerBase: Layer.Layer<
         .pipe(Effect.map((thread) => thread.lineage.relationshipToParent === "subagent")),
     );
     // Recorded before publication, so an interrupted publish cannot lose a committed outcome.
+    const firstTurn = yield* FirstTurnTracker.FirstTurnTracker;
+    const recordWorkspacePrepFailureForFirstTurn = (
+      events: ReadonlyArray<OrchestrationV2StoredEvent>,
+    ) => {
+      const hasPrepFailure = events.some(
+        (stored) =>
+          stored.event.type === "turn-item.updated" &&
+          stored.event.payload.type === "error" &&
+          stored.event.payload.failure.code === ORCHESTRATION_V2_WORKSPACE_PREPARATION_FAILURE_CODE,
+      );
+      if (!hasPrepFailure) return Effect.void;
+      return Effect.forEach(
+        events,
+        (stored) =>
+          stored.event.type === "run.updated" && stored.event.payload.status === "failed"
+            ? firstTurn.recordTurnCompleted({
+                runId: stored.event.payload.id,
+                terminalStatus: "failed",
+                provider: "unknown",
+              })
+            : Effect.void,
+        { discard: true },
+      );
+    };
+
     const publishStoredEvents = (
       events: ReadonlyArray<OrchestrationV2StoredEvent>,
       outcomes: ReadonlyArray<RunOutcome>,
@@ -321,6 +348,7 @@ const layerBase: Layer.Layer<
       runOutcomes
         .record(outcomes)
         .pipe(
+          Effect.andThen(recordWorkspacePrepFailureForFirstTurn(events)),
           Effect.andThen(eventStore.publishCommitted(events)),
           Effect.andThen(publishLiveEvents(events)),
         );

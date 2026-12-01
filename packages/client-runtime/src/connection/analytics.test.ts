@@ -283,6 +283,75 @@ describe("client connection analytics", () => {
       ),
   );
 
+  it.effect("wakes an already-connected fallback sink when the primary disconnects mid-drain", () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fallbackRecorded: Array<ClientAnalyticsEventInput> = [];
+        let primaryCalls = 0;
+        const stallingPrimaryClient = {
+          [WS_METHODS.serverRecordClientAnalytics]: () => {
+            primaryCalls += 1;
+            // Session start succeeds; the untargeted event hangs until the primary disconnects.
+            if (primaryCalls === 1) return Effect.succeed({ recorded: true });
+            return Effect.never;
+          },
+        } as unknown as WsRpcProtocolClient;
+        const primaryPrepared = {
+          environmentId: envPrimary,
+          socketUrl: "ws://127.0.0.1:3773/ws?connectionMethod=direct",
+          target: new PrimaryConnectionTarget({
+            environmentId: envPrimary,
+            label: "Primary",
+            httpBaseUrl: "http://127.0.0.1:3773",
+            wsBaseUrl: "ws://127.0.0.1:3773/ws",
+          }),
+        };
+        const fallbackPrepared = {
+          environmentId: envRemote,
+          socketUrl: "wss://relay.example/ws?connectionMethod=relay",
+          target: new RelayConnectionTarget({
+            environmentId: envRemote,
+            label: "Fallback",
+          }),
+        };
+
+        const primaryFiber = yield* runConnectedClientAnalytics({
+          prepared: primaryPrepared,
+          client: stallingPrimaryClient,
+        }).pipe(Effect.forkScoped);
+        const fallbackFiber = yield* runConnectedClientAnalytics({
+          prepared: fallbackPrepared,
+          client: makeClient(fallbackRecorded),
+        }).pipe(Effect.forkScoped);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        enqueueClientAnalyticsEvent({ event: "onboarding.signed_in", isAccountSwitch: false });
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        // Primary claimed the event and is mid-flight; interrupting it must wake the connected fallback.
+        yield* Fiber.interrupt(primaryFiber);
+        yield* Effect.yieldNow;
+        yield* Effect.yieldNow;
+
+        expect(fallbackRecorded).toEqual([
+          {
+            event: "client.session.started",
+            connectionMethod: "relay",
+            environmentKind: "relay",
+          },
+          {
+            event: "onboarding.signed_in",
+            isAccountSwitch: false,
+          },
+        ]);
+
+        yield* Fiber.interrupt(fallbackFiber);
+      }),
+    ),
+  );
+
   it("classifies client relay link errors into closed enum categories without leaking details", () => {
     expect(
       classifyClientRelayLinkError({

@@ -253,6 +253,8 @@ export const runConnectedClientAnalytics = Effect.fn(
           Effect.onInterrupt(() =>
             Effect.sync(() => {
               entry.inFlight = false;
+              activeSinks.delete(sink);
+              wakeSinkForEntry(entry.targetEnvironmentId);
             }),
           ),
         );
@@ -282,6 +284,11 @@ export const runConnectedClientAnalytics = Effect.fn(
       Effect.ensuring(
         Effect.sync(() => {
           activeSinks.delete(sink);
+          for (const entry of pendingClientEvents) {
+            if (!entry.inFlight) {
+              wakeSinkForEntry(entry.targetEnvironmentId);
+            }
+          }
         }),
       ),
     );
