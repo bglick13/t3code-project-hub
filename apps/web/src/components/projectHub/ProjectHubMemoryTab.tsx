@@ -98,6 +98,8 @@ export function ProjectHubMemoryTab({
   // Every async response is applied only if it is the latest request of its kind and its file is
   // still selected, so a slow response can never overwrite newer state.
   const selectedPathRef = useRef(selectedPath);
+  const draftEpochRef = useRef(0);
+  const isNewFileModeRef = useRef(false);
   const requestSeq = useRef({ read: 0, history: 0, write: 0, revert: 0, search: 0 });
   const startRequest = (kind: keyof typeof requestSeq.current) => ++requestSeq.current[kind];
   const isLatest = (kind: keyof typeof requestSeq.current, id: number, relPath: string) =>
@@ -108,11 +110,19 @@ export function ProjectHubMemoryTab({
   };
   const [reloadToken, setReloadToken] = useState(0);
   const [isNewFileMode, setIsNewFileMode] = useState(false);
+  const setNewFileMode = (next: boolean) => {
+    isNewFileModeRef.current = next;
+    setIsNewFileMode(next);
+  };
+  const touchDraft = () => {
+    draftEpochRef.current += 1;
+  };
   const [isEditing, setIsEditing] = useState(false);
   const [newFilePath, setNewFilePath] = useState("");
   const [showNewFileInput, setShowNewFileInput] = useState(false);
 
   const [loadedFile, setLoadedFile] = useState<ProjectMemoryFile | null>(null);
+  const [promotedConflictFile, setPromotedConflictFile] = useState<ProjectMemoryFile | null>(null);
   const [loadingFile, setLoadingFile] = useState(false);
   const [loadError, setLoadError] = useState<string | null>(null);
   const [contentDraft, setContentDraft] = useState("");
@@ -210,12 +220,15 @@ export function ProjectHubMemoryTab({
   const hasHabitSurface = openHabits.length > 0 || dismissedHabits.length > 0;
   const visibleHabits = showDismissedHabits ? [...openHabits, ...dismissedHabits] : openHabits;
   const habitsBusy = busyHabitId !== null || pruningStaleHabits;
+  const hasUnsavedInstructionsDraft =
+    selectedPath !== null && classifyMemoryFileTier(selectedPath) === "laws" && isDirty;
 
   // A committed write is newer than any read still in flight, and it clears that file's read error.
   const applyCommittedFile = (file: ProjectMemoryFile) => {
     startRequest("read");
     setLoadingFile(false);
     setLoadError(null);
+    setPromotedConflictFile(null);
     setLoadedFile(file);
     setContentDraft(file.content);
     setSummaryDraft(file.summary);
@@ -256,6 +269,7 @@ export function ProjectHubMemoryTab({
       );
       if (requestSeq.current.read !== id) return;
       if (result._tag === "Success") {
+        setPromotedConflictFile(null);
         setLoadedFile(result.value);
         setContentDraft(result.value.content);
         setSummaryDraft(result.value.summary);
@@ -263,6 +277,7 @@ export function ProjectHubMemoryTab({
         setReasonDraft("");
         setLoadError(null);
       } else {
+        setPromotedConflictFile(null);
         setLoadedFile(null);
         setLoadError(formatEnvironmentQueryError(result.cause));
       }
@@ -287,8 +302,9 @@ export function ProjectHubMemoryTab({
 
   const handleSelectFile = async (relPath: string) => {
     if (!(await confirmDiscardDraft())) return;
-    setIsNewFileMode(false);
+    setNewFileMode(false);
     setIsEditing(false);
+    setPromotedConflictFile(null);
     setShowHistory(false);
     setHistory(null);
     startRequest("history");
@@ -322,8 +338,10 @@ export function ProjectHubMemoryTab({
     }
     if (!(await confirmDiscardDraft())) return;
     startRequest("history");
-    setIsNewFileMode(true);
+    setNewFileMode(true);
     setIsEditing(false);
+    setPromotedConflictFile(null);
+    touchDraft();
     setLoadingFile(false);
     selectPath(relPath);
     setLoadedFile(null);
@@ -376,7 +394,7 @@ export function ProjectHubMemoryTab({
         }),
       });
       if (!isLatest("write", id, target.relPath)) return;
-      setIsNewFileMode(false);
+      setNewFileMode(false);
       setIsEditing(false);
       // The server canonicalizes new paths, so adopt the one it stored.
       if (result.value.relPath !== target.relPath) selectPath(result.value.relPath);
@@ -410,6 +428,7 @@ export function ProjectHubMemoryTab({
 
   const handleTogglePinned = () => {
     if (isEditing || isNewFileMode) {
+      touchDraft();
       setPinnedDraft((prev) => !prev);
       return;
     }
@@ -423,8 +442,9 @@ export function ProjectHubMemoryTab({
   };
 
   const handleCancelEdit = () => {
+    setPromotedConflictFile(null);
     if (isNewFileMode) {
-      setIsNewFileMode(false);
+      setNewFileMode(false);
       setIsEditing(false);
       setLoadingFile(sortedFiles.length > 0);
       selectPath(sortedFiles[0]?.relPath ?? null);
@@ -525,7 +545,8 @@ export function ProjectHubMemoryTab({
   };
 
   const handlePromoteHabit = async (habit: ProjectProvisionalHabit) => {
-    if (!canPromoteHabit || habitsBusy) return;
+    if (!canPromoteHabit || habitsBusy || hasUnsavedInstructionsDraft) return;
+    const draftEpochAtStart = draftEpochRef.current;
     setBusyHabitId(habit.id);
     const result = await promoteHabit({
       environmentId,
@@ -541,9 +562,13 @@ export function ProjectHubMemoryTab({
       if (
         selectedPathRef.current !== null &&
         classifyMemoryFileTier(selectedPathRef.current) === "laws" &&
-        !isNewFileMode
+        !isNewFileModeRef.current
       ) {
-        applyCommittedFile(result.value.instructionsFile);
+        if (draftEpochRef.current !== draftEpochAtStart) {
+          setPromotedConflictFile(result.value.instructionsFile);
+        } else {
+          applyCommittedFile(result.value.instructionsFile);
+        }
         if (showHistory) {
           void fetchHistory(result.value.instructionsFile.relPath);
         }
@@ -651,6 +676,17 @@ export function ProjectHubMemoryTab({
     }
   };
 
+  const formatHabitSourceLabel = (source: ProjectProvisionalHabit["source"]): string => {
+    switch (source) {
+      case "dream":
+        return gt("Dream", { $context: "provisional habit source" });
+      case "coordinator":
+        return gt("Coordinator", { $context: "provisional habit source" });
+      case "worker":
+        return gt("Worker", { $context: "provisional habit source" });
+    }
+  };
+
   const selectedTier = selectedPath !== null ? classifyMemoryFileTier(selectedPath) : null;
 
   return (
@@ -731,6 +767,13 @@ export function ProjectHubMemoryTab({
 
           {habitsExpanded ? (
             <div className="max-h-64 overflow-y-auto border-t border-border/70 px-3 py-2">
+              {hasUnsavedInstructionsDraft ? (
+                <p className="mb-2 text-2xs text-muted-foreground">
+                  <T>
+                    Save or discard unsaved INSTRUCTIONS.md edits before promoting a habit to Law.
+                  </T>
+                </p>
+              ) : null}
               {visibleHabits.length === 0 ? (
                 <p className="py-1 text-xs text-muted-foreground">
                   <T>
@@ -771,8 +814,8 @@ export function ProjectHubMemoryTab({
                             )}
                             <span className="text-2xs text-muted-foreground">
                               {habit.sourceModelKey
-                                ? `${habit.source} · ${habit.sourceModelKey}`
-                                : habit.source}
+                                ? `${formatHabitSourceLabel(habit.source)} · ${habit.sourceModelKey}`
+                                : formatHabitSourceLabel(habit.source)}
                             </span>
                           </div>
 
@@ -795,7 +838,14 @@ export function ProjectHubMemoryTab({
                                   <Button
                                     size="xs"
                                     variant="outline"
-                                    disabled={isHabitBusy}
+                                    disabled={isHabitBusy || hasUnsavedInstructionsDraft}
+                                    title={
+                                      hasUnsavedInstructionsDraft
+                                        ? gt(
+                                            "Save or discard unsaved INSTRUCTIONS.md edits before promoting",
+                                          )
+                                        : undefined
+                                    }
                                     onClick={() => void handlePromoteHabit(habit)}
                                   >
                                     <ShieldCheckIcon />
@@ -1153,12 +1203,38 @@ export function ProjectHubMemoryTab({
                     </div>
                   ) : editing ? (
                     <>
+                      {promotedConflictFile !== null ? (
+                        <div
+                          role="status"
+                          className="flex flex-wrap items-center justify-between gap-2 border-b border-warning/40 bg-warning/10 px-3 py-2 text-xs text-foreground"
+                        >
+                          <span>
+                            <T>
+                              INSTRUCTIONS.md updated to r<Var>{promotedConflictFile.revision}</Var>{" "}
+                              while you were editing. Your draft was kept intact.
+                            </T>
+                          </span>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            onClick={() => {
+                              applyCommittedFile(promotedConflictFile);
+                              setIsEditing(false);
+                            }}
+                          >
+                            <T>Load latest</T>
+                          </Button>
+                        </div>
+                      ) : null}
                       <div className="grid grid-cols-1 gap-2 border-b border-border p-3 sm:grid-cols-2">
                         <Input
                           size="sm"
                           value={summaryDraft}
                           readOnly={busy}
-                          onChange={(event) => setSummaryDraft(event.target.value)}
+                          onChange={(event) => {
+                            touchDraft();
+                            setSummaryDraft(event.target.value);
+                          }}
                           placeholder={gt("Short summary for coordinator index...")}
                           aria-label={gt("Memory file summary")}
                         />
@@ -1175,7 +1251,10 @@ export function ProjectHubMemoryTab({
                       <textarea
                         value={contentDraft}
                         readOnly={busy}
-                        onChange={(event) => setContentDraft(event.target.value)}
+                        onChange={(event) => {
+                          touchDraft();
+                          setContentDraft(event.target.value);
+                        }}
                         placeholder={gt(
                           "Write shared project instructions, architecture decisions, or domain notes in Markdown...",
                         )}

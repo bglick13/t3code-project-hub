@@ -14561,5 +14561,20 @@
   "6f5de4031f22a765": "Befordra till regel",
   "f81370897dcc6703": "Behåll",
   "7492154dd5e4243f": "Mänskligt signerade regler",
-  "7f07417284b86b74": "Daterade fakta"
+  "7f07417284b86b74": "Daterade fakta",
+  "bd337c1e4975d3e6": "Dream",
+  "20d453d5eed42aa2": "Koordinator",
+  "cff4b0db70ddc09e": "Arbetare",
+  "403abc43c7cad7ed": "Spara eller kasta osparade ändringar i INSTRUCTIONS.md innan du befordrar",
+  "4ca8526d81992a73": "Spara eller kasta osparade ändringar i INSTRUCTIONS.md innan du befordrar en vana till Regel.",
+  "c66fafef24a4c430": [
+    "INSTRUCTIONS.md uppdaterades till r",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " medan du redigerade. Ditt utkast har behållits."
+  ],
+  "33edc76d6c33d209": "Ladda senaste"
 }

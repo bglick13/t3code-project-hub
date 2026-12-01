@@ -338,6 +338,19 @@ export interface ProjectMemoryLockedAccess {
   readonly reconcileProjectDisk: (
     projectId: ProjectId,
   ) => Effect.Effect<void, ProjectHubStorageError>;
+  /** Validates, deduplicates, and inserts a provisional habit inside the caller's active SQLite transaction. */
+  readonly proposeProvisionalHabitInTx: (input: {
+    readonly projectId: ProjectId;
+    readonly title: string;
+    readonly ruleText: string;
+    readonly rationale?: string | undefined;
+    readonly source: ProjectProvisionalHabitSource;
+    readonly sourceModelKey?: string | null | undefined;
+    readonly nowIso?: string | undefined;
+  }) => Effect.Effect<
+    { readonly habit: ProjectProvisionalHabit; readonly inserted: boolean },
+    ProjectHubValidationError | ProjectHubStorageError
+  >;
 }
 
 interface MemorySearchRow {
@@ -644,7 +657,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly onInTransaction?: (
         written: ProjectMemoryWriteResult,
         before: ProjectMemoryFileMeta | null,
-      ) => Effect.Effect<void, ProjectHubStorageError>;
+      ) => Effect.Effect<void, ProjectHubConflictError | ProjectHubStorageError>;
     }) => Effect.Effect<
       ProjectMemoryWriteResult,
       ProjectHubValidationError | ProjectHubConflictError | ProjectHubStorageError
@@ -2514,6 +2527,7 @@ const make = Effect.gen(function* () {
           }),
         );
 
+    let needsDiskReconcile = false;
     yield* Effect.scoped(
       Effect.gen(function* () {
         const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
@@ -2559,35 +2573,56 @@ const make = Effect.gen(function* () {
 
         // Commit DB metadata/revisions (and any caller in-transaction progress hook) before atomically
         // renaming the staged file into place so a DB failure or interrupt never mutates live disk state.
+        // Once SQLite commits, mirror rename is best-effort and failures trigger disk reconciliation.
         yield* Effect.uninterruptible(
           Effect.gen(function* () {
             yield* runWriteTransaction();
 
-            yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
+            const renameFailed = yield* ensureSafeMemoryTargetPath(memoryRoot, relPath, {
               createDirs: false,
               operation: "memory.commitFile",
               expectedParentIdentity,
-            });
-            yield* ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
-              allowMissing: false,
-              operation: "memory.commitFile",
-              expectedParentIdentity,
-              expectedTempIdentity: staged.fileIdentity,
-            });
-            yield* fs
-              .rename(tempPath, absPath)
-              .pipe(
-                Effect.mapError(
-                  (cause) => new ProjectHubStorageError({ operation: "memory.commitFile", cause }),
-                ),
-              );
-            staged.markRenamed();
+            }).pipe(
+              Effect.flatMap(() =>
+                ensureSafeTempFilePath(memoryRoot, relPath, tempPath, {
+                  allowMissing: false,
+                  operation: "memory.commitFile",
+                  expectedParentIdentity,
+                  expectedTempIdentity: staged.fileIdentity,
+                }),
+              ),
+              Effect.flatMap(() =>
+                fs
+                  .rename(tempPath, absPath)
+                  .pipe(
+                    Effect.mapError(
+                      (cause) =>
+                        new ProjectHubStorageError({ operation: "memory.commitFile", cause }),
+                    ),
+                  ),
+              ),
+              Effect.tap(() =>
+                Effect.sync(() => {
+                  staged.markRenamed();
+                }),
+              ),
+              Effect.as(false),
+              Effect.catch((error) =>
+                Effect.logWarning(
+                  "ProjectMemoryService post-commit rename failed; scheduling disk reconciliation",
+                  { projectId: input.projectId, relPath, error: error.message },
+                ).pipe(Effect.as(true)),
+              ),
+            );
+            if (renameFailed) {
+              needsDiskReconcile = true;
+            }
           }),
         );
       }),
     );
 
-    if (pendingDiskReconcileProjects.has(input.projectId)) {
+    if (needsDiskReconcile || pendingDiskReconcileProjects.has(input.projectId)) {
       yield* reconcileAfterCommitUnlocked(input.projectId);
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
@@ -3340,6 +3375,119 @@ const make = Effect.gen(function* () {
       }
     });
 
+  const proposeProvisionalHabitInTx: ProjectMemoryLockedAccess["proposeProvisionalHabitInTx"] =
+    Effect.fn("ProjectMemoryService.proposeProvisionalHabitInTx")(function* (input) {
+      const title = input.title.trim();
+      if (title.length === 0 || title.length > MAX_PROVISIONAL_HABIT_TITLE_CHARS) {
+        return yield* new ProjectHubValidationError({
+          field: "title",
+          reason: `must be between 1 and ${MAX_PROVISIONAL_HABIT_TITLE_CHARS} characters`,
+        });
+      }
+      const ruleText = input.ruleText.trim();
+      if (ruleText.length === 0 || ruleText.length > MAX_PROVISIONAL_HABIT_RULE_CHARS) {
+        return yield* new ProjectHubValidationError({
+          field: "ruleText",
+          reason: `must be between 1 and ${MAX_PROVISIONAL_HABIT_RULE_CHARS} characters`,
+        });
+      }
+      const rationale = (input.rationale ?? "").trim();
+      if (rationale.length > MAX_PROVISIONAL_HABIT_RATIONALE_CHARS) {
+        return yield* new ProjectHubValidationError({
+          field: "rationale",
+          reason: `must be at most ${MAX_PROVISIONAL_HABIT_RATIONALE_CHARS} characters`,
+        });
+      }
+
+      const existingRows = yield* db.sql<ProvisionalHabitRow>`
+        SELECT * FROM hub_provisional_habits
+        WHERE project_id = ${input.projectId}
+          AND status IN ('active', 'stale')
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "memory.habits.proposeLookup", cause }),
+        ),
+      );
+      const normalizedRule = ruleText.toLowerCase();
+      const duplicate = existingRows.find(
+        (row) => row.rule_text.trim().toLowerCase() === normalizedRule,
+      );
+      if (duplicate !== undefined) {
+        return {
+          habit: decodeProvisionalHabit(duplicate),
+          inserted: false,
+        };
+      }
+
+      let sourceModelKey: string | null;
+      if (input.sourceModelKey !== undefined) {
+        const trimmed = input.sourceModelKey?.trim() ?? "";
+        sourceModelKey = trimmed.length > 0 ? trimmed : null;
+      } else {
+        const config = yield* configService.get(input.projectId);
+        sourceModelKey =
+          formatProvisionalHabitModelKey(config?.coordinatorModelSelection) ??
+          (input.source === "dream"
+            ? formatProvisionalHabitModelKey(config?.dreamConfig.modelSelection)
+            : null);
+      }
+
+      const id = yield* nextUuid();
+      const now = input.nowIso ?? (yield* nowIso);
+      yield* db.sql`
+        INSERT INTO hub_provisional_habits (
+          id,
+          project_id,
+          title,
+          rule_text,
+          rationale,
+          source,
+          source_model_key,
+          status,
+          stale_reason,
+          created_at,
+          updated_at,
+          last_confirmed_at
+        ) VALUES (
+          ${id},
+          ${input.projectId},
+          ${title},
+          ${ruleText},
+          ${rationale},
+          ${input.source},
+          ${sourceModelKey},
+          'active',
+          NULL,
+          ${now},
+          ${now},
+          ${now}
+        )
+      `.pipe(
+        Effect.mapError(
+          (cause) =>
+            new ProjectHubStorageError({ operation: "memory.habits.proposeInsert", cause }),
+        ),
+      );
+      return {
+        habit: {
+          id,
+          projectId: input.projectId,
+          title,
+          ruleText,
+          rationale,
+          source: input.source,
+          sourceModelKey,
+          status: "active",
+          staleReason: null,
+          createdAt: now,
+          updatedAt: now,
+          lastConfirmedAt: now,
+        } satisfies ProjectProvisionalHabit,
+        inserted: true,
+      };
+    });
+
   const lockedAccess: ProjectMemoryLockedAccess = {
     list,
     read,
@@ -3348,6 +3496,7 @@ const make = Effect.gen(function* () {
     remove: removeUnlocked,
     applyRevertBatch: applyRevertBatchUnlocked,
     reconcileProjectDisk: reconcileProjectDiskUnlocked,
+    proposeProvisionalHabitInTx,
   };
 
   const edit: ProjectMemoryService["Service"]["edit"] = Effect.fn("ProjectMemoryService.edit")(
@@ -4026,213 +4175,163 @@ const make = Effect.gen(function* () {
     });
   });
 
+  const provisionalHabitSortRank = (status: ProjectProvisionalHabit["status"]): number => {
+    switch (status) {
+      case "stale":
+        return 0;
+      case "active":
+        return 1;
+      case "promoted":
+        return 2;
+      case "dismissed":
+        return 3;
+    }
+  };
+
+  const computeProvisionalHabitInactivityCutoff = Effect.fn(
+    "ProjectMemoryService.computeProvisionalHabitInactivityCutoff",
+  )(function* (nowIsoOverride?: string, staleAfterDaysOverride?: number) {
+    const staleAfterDays = Math.max(
+      1,
+      Math.trunc(staleAfterDaysOverride ?? DEFAULT_PROVISIONAL_HABIT_STALE_DAYS),
+    );
+    const now = nowIsoOverride ?? (yield* nowIso);
+    const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
+    return {
+      now,
+      cutoffIso: isoFromEpochMs(nowMs - staleAfterDays * 86_400_000),
+    };
+  });
+
   const sweepInactiveProvisionalHabits: ProjectMemoryService["Service"]["sweepInactiveProvisionalHabits"] =
     Effect.fn("ProjectMemoryService.sweepInactiveProvisionalHabits")(function* (input) {
-      const staleAfterDays = Math.max(
-        1,
-        Math.trunc(input.staleAfterDays ?? DEFAULT_PROVISIONAL_HABIT_STALE_DAYS),
+      const updatedCount = yield* writeMutex.withPermits(1)(
+        Effect.gen(function* () {
+          const { now, cutoffIso } = yield* computeProvisionalHabitInactivityCutoff(
+            input.nowIso,
+            input.staleAfterDays,
+          );
+          const updated = yield* db.sql<{ readonly id: string }>`
+            UPDATE hub_provisional_habits
+            SET status = 'stale',
+                stale_reason = 'inactive',
+                updated_at = ${now}
+            WHERE project_id = ${input.projectId}
+              AND status = 'active'
+              AND last_confirmed_at <= ${cutoffIso}
+            RETURNING id
+          `.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({ operation: "memory.habits.sweepInactive", cause }),
+            ),
+          );
+          return updated.length;
+        }),
       );
-      const now = input.nowIso ?? (yield* nowIso);
-      const nowMs = parseIsoEpochMs(now) ?? (yield* nowEpochMs);
-      const cutoffIso = isoFromEpochMs(nowMs - staleAfterDays * 86_400_000);
-      const updated = yield* db.sql<{ readonly id: string }>`
-        UPDATE hub_provisional_habits
-        SET status = 'stale',
-            stale_reason = 'inactive',
-            updated_at = ${now}
-        WHERE project_id = ${input.projectId}
-          AND status = 'active'
-          AND last_confirmed_at <= ${cutoffIso}
-        RETURNING id
-      `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "memory.habits.sweepInactive", cause }),
-        ),
-      );
-      if (updated.length > 0 && input.notify !== false) {
+      if (updatedCount > 0 && input.notify !== false) {
         yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
       }
-      return updated.length;
+      return updatedCount;
     });
 
   const markProvisionalHabitsStaleForModelChange: ProjectMemoryService["Service"]["markProvisionalHabitsStaleForModelChange"] =
     Effect.fn("ProjectMemoryService.markProvisionalHabitsStaleForModelChange")(function* (input) {
-      const now = input.nowIso ?? (yield* nowIso);
-      const nextModelKey =
-        input.nextModelKey !== null && input.nextModelKey.trim().length > 0
-          ? input.nextModelKey.trim()
-          : null;
-      const updated = yield* db.sql<{ readonly id: string }>`
-        UPDATE hub_provisional_habits
-        SET status = 'stale',
-            stale_reason = 'model_changed',
-            updated_at = ${now}
-        WHERE project_id = ${input.projectId}
-          AND status = 'active'
-          AND source_model_key IS NOT ${nextModelKey}
-        RETURNING id
-      `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "memory.habits.markStaleModelChange", cause }),
-        ),
+      const updatedCount = yield* writeMutex.withPermits(1)(
+        Effect.gen(function* () {
+          const now = input.nowIso ?? (yield* nowIso);
+          const nextModelKey =
+            input.nextModelKey !== null && input.nextModelKey.trim().length > 0
+              ? input.nextModelKey.trim()
+              : null;
+          const updated = yield* db.sql<{ readonly id: string }>`
+            UPDATE hub_provisional_habits
+            SET status = 'stale',
+                stale_reason = 'model_changed',
+                updated_at = ${now}
+            WHERE project_id = ${input.projectId}
+              AND status = 'active'
+              AND source_model_key IS NOT ${nextModelKey}
+            RETURNING id
+          `.pipe(
+            Effect.mapError(
+              (cause) =>
+                new ProjectHubStorageError({
+                  operation: "memory.habits.markStaleModelChange",
+                  cause,
+                }),
+            ),
+          );
+          return updated.length;
+        }),
       );
-      if (updated.length > 0) {
+      if (updatedCount > 0) {
         yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
       }
-      return updated.length;
+      return updatedCount;
     });
 
+  // Read-only projection: computes inactivity staleness in memory without writing to SQLite.
   const listProvisionalHabits: ProjectMemoryService["Service"]["listProvisionalHabits"] = Effect.fn(
     "ProjectMemoryService.listProvisionalHabits",
   )(function* (projectId, options) {
-    yield* sweepInactiveProvisionalHabits({
-      projectId,
-      nowIso: options?.nowIso,
-      staleAfterDays: options?.staleAfterDays,
-      notify: false,
-    });
+    const { cutoffIso } = yield* computeProvisionalHabitInactivityCutoff(
+      options?.nowIso,
+      options?.staleAfterDays,
+    );
     const includeClosed = options?.includeClosed ?? true;
     const rows = yield* (
       includeClosed
         ? db.sql<ProvisionalHabitRow>`
             SELECT * FROM hub_provisional_habits
             WHERE project_id = ${projectId}
-            ORDER BY
-              CASE status
-                WHEN 'stale' THEN 0
-                WHEN 'active' THEN 1
-                WHEN 'promoted' THEN 2
-                ELSE 3
-              END ASC,
-              updated_at DESC
           `
         : db.sql<ProvisionalHabitRow>`
             SELECT * FROM hub_provisional_habits
             WHERE project_id = ${projectId}
               AND status IN ('active', 'stale')
-            ORDER BY
-              CASE status
-                WHEN 'stale' THEN 0
-                ELSE 1
-              END ASC,
-              updated_at DESC
           `
     ).pipe(
       Effect.mapError(
         (cause) => new ProjectHubStorageError({ operation: "memory.habits.list", cause }),
       ),
     );
-    return rows.map(decodeProvisionalHabit);
+    return rows
+      .map((row): ProjectProvisionalHabit => {
+        const decoded = decodeProvisionalHabit(row);
+        if (decoded.status === "active" && decoded.lastConfirmedAt <= cutoffIso) {
+          return {
+            ...decoded,
+            status: "stale",
+            staleReason: "inactive",
+          };
+        }
+        return decoded;
+      })
+      .toSorted((left, right) => {
+        const rankDiff =
+          provisionalHabitSortRank(left.status) - provisionalHabitSortRank(right.status);
+        if (rankDiff !== 0) return rankDiff;
+        return right.updatedAt.localeCompare(left.updatedAt);
+      });
   });
 
   const proposeProvisionalHabit: ProjectMemoryService["Service"]["proposeProvisionalHabit"] =
     Effect.fn("ProjectMemoryService.proposeProvisionalHabit")(function* (input) {
-      const title = input.title.trim();
-      if (title.length === 0 || title.length > MAX_PROVISIONAL_HABIT_TITLE_CHARS) {
-        return yield* new ProjectHubValidationError({
-          field: "title",
-          reason: `must be between 1 and ${MAX_PROVISIONAL_HABIT_TITLE_CHARS} characters`,
-        });
-      }
-      const ruleText = input.ruleText.trim();
-      if (ruleText.length === 0 || ruleText.length > MAX_PROVISIONAL_HABIT_RULE_CHARS) {
-        return yield* new ProjectHubValidationError({
-          field: "ruleText",
-          reason: `must be between 1 and ${MAX_PROVISIONAL_HABIT_RULE_CHARS} characters`,
-        });
-      }
-      const rationale = (input.rationale ?? "").trim();
-      if (rationale.length > MAX_PROVISIONAL_HABIT_RATIONALE_CHARS) {
-        return yield* new ProjectHubValidationError({
-          field: "rationale",
-          reason: `must be at most ${MAX_PROVISIONAL_HABIT_RATIONALE_CHARS} characters`,
-        });
-      }
-
-      const existingRows = yield* db.sql<ProvisionalHabitRow>`
-        SELECT * FROM hub_provisional_habits
-        WHERE project_id = ${input.projectId}
-          AND status IN ('active', 'stale')
-      `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "memory.habits.proposeLookup", cause }),
+      const result = yield* writeMutex.withPermits(1)(
+        db.sql.withTransaction(proposeProvisionalHabitInTx(input)).pipe(
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(
+                new ProjectHubStorageError({ operation: "memory.habits.proposeTx", cause }),
+              ),
+          }),
         ),
       );
-      const normalizedRule = ruleText.toLowerCase();
-      const duplicate = existingRows.find(
-        (row) => row.rule_text.trim().toLowerCase() === normalizedRule,
-      );
-      if (duplicate !== undefined) {
-        return decodeProvisionalHabit(duplicate);
+      if (result.inserted) {
+        yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
       }
-
-      let sourceModelKey: string | null;
-      if (input.sourceModelKey !== undefined) {
-        const trimmed = input.sourceModelKey?.trim() ?? "";
-        sourceModelKey = trimmed.length > 0 ? trimmed : null;
-      } else {
-        const config = yield* configService.get(input.projectId);
-        sourceModelKey =
-          formatProvisionalHabitModelKey(config?.coordinatorModelSelection) ??
-          (input.source === "dream"
-            ? formatProvisionalHabitModelKey(config?.dreamConfig.modelSelection)
-            : null);
-      }
-
-      const id = yield* nextUuid();
-      const now = input.nowIso ?? (yield* nowIso);
-      yield* db.sql`
-        INSERT INTO hub_provisional_habits (
-          id,
-          project_id,
-          title,
-          rule_text,
-          rationale,
-          source,
-          source_model_key,
-          status,
-          stale_reason,
-          created_at,
-          updated_at,
-          last_confirmed_at
-        ) VALUES (
-          ${id},
-          ${input.projectId},
-          ${title},
-          ${ruleText},
-          ${rationale},
-          ${input.source},
-          ${sourceModelKey},
-          'active',
-          NULL,
-          ${now},
-          ${now},
-          ${now}
-        )
-      `.pipe(
-        Effect.mapError(
-          (cause) =>
-            new ProjectHubStorageError({ operation: "memory.habits.proposeInsert", cause }),
-        ),
-      );
-      yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
-      return {
-        id,
-        projectId: input.projectId,
-        title,
-        ruleText,
-        rationale,
-        source: input.source,
-        sourceModelKey,
-        status: "active",
-        staleReason: null,
-        createdAt: now,
-        updatedAt: now,
-        lastConfirmedAt: now,
-      } satisfies ProjectProvisionalHabit;
+      return result.habit;
     });
 
   const loadHabitRow = Effect.fn("ProjectMemoryService.loadHabitRow")(function* (
@@ -4267,6 +4366,13 @@ const make = Effect.gen(function* () {
               reason: "Provisional habit is already promoted to INSTRUCTIONS.md.",
             });
           }
+          if (row.status === "dismissed") {
+            return yield* new ProjectHubConflictError({
+              entity: "ProvisionalHabit",
+              id: input.habitId,
+              reason: "Dismissed provisional habits must be restored before promotion.",
+            });
+          }
           const habit = decodeProvisionalHabit(row);
           const existingInstructions = yield* read(input.projectId, "INSTRUCTIONS.md").pipe(
             Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) }),
@@ -4287,18 +4393,31 @@ const make = Effect.gen(function* () {
             reason: `Promoted provisional habit: ${habit.title}`,
             actorKind: "user",
             onInTransaction: () =>
-              db.sql`
+              db.sql<{ readonly id: string }>`
                 UPDATE hub_provisional_habits
                 SET status = 'promoted',
                     stale_reason = NULL,
                     updated_at = ${promotedAt},
                     last_confirmed_at = ${promotedAt}
-                WHERE project_id = ${input.projectId} AND id = ${input.habitId}
+                WHERE project_id = ${input.projectId}
+                  AND id = ${input.habitId}
+                  AND status IN ('active', 'stale')
+                RETURNING id
               `.pipe(
-                Effect.asVoid,
                 Effect.mapError(
                   (cause) =>
                     new ProjectHubStorageError({ operation: "memory.habits.promoteTx", cause }),
+                ),
+                Effect.flatMap((updated) =>
+                  updated.length === 1
+                    ? Effect.void
+                    : Effect.fail(
+                        new ProjectHubConflictError({
+                          entity: "ProvisionalHabit",
+                          id: input.habitId,
+                          reason: "Provisional habit state changed before promotion completed.",
+                        }),
+                      ),
                 ),
               ),
           });
@@ -4319,129 +4438,225 @@ const make = Effect.gen(function* () {
   const keepProvisionalHabit: ProjectMemoryService["Service"]["keepProvisionalHabit"] = Effect.fn(
     "ProjectMemoryService.keepProvisionalHabit",
   )(function* (input) {
-    const row = yield* loadHabitRow(input.projectId, input.habitId);
-    if (row.status === "promoted") {
-      return yield* new ProjectHubConflictError({
-        entity: "ProvisionalHabit",
-        id: input.habitId,
-        reason: "Promoted habits are already signed into INSTRUCTIONS.md.",
-      });
-    }
-    const config = yield* configService.get(input.projectId);
-    const currentModelKey = formatProvisionalHabitModelKey(config?.coordinatorModelSelection);
-    const now = input.nowIso ?? (yield* nowIso);
-    yield* db.sql`
-      UPDATE hub_provisional_habits
-      SET status = 'active',
-          stale_reason = NULL,
-          source_model_key = ${currentModelKey},
-          updated_at = ${now},
-          last_confirmed_at = ${now}
-      WHERE project_id = ${input.projectId} AND id = ${input.habitId}
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "memory.habits.keep", cause }),
-      ),
+    const updatedHabit = yield* writeMutex.withPermits(1)(
+      db.sql
+        .withTransaction(
+          Effect.gen(function* () {
+            const row = yield* loadHabitRow(input.projectId, input.habitId);
+            if (row.status === "promoted") {
+              return yield* new ProjectHubConflictError({
+                entity: "ProvisionalHabit",
+                id: input.habitId,
+                reason: "Promoted habits are already signed into INSTRUCTIONS.md.",
+              });
+            }
+            if (row.status === "dismissed") {
+              return yield* new ProjectHubConflictError({
+                entity: "ProvisionalHabit",
+                id: input.habitId,
+                reason: "Dismissed provisional habits must be restored before keeping.",
+              });
+            }
+            const config = yield* configService.get(input.projectId);
+            const currentModelKey = formatProvisionalHabitModelKey(
+              config?.coordinatorModelSelection,
+            );
+            const now = input.nowIso ?? (yield* nowIso);
+            const updatedRows = yield* db.sql<ProvisionalHabitRow>`
+              UPDATE hub_provisional_habits
+              SET status = 'active',
+                  stale_reason = NULL,
+                  source_model_key = ${currentModelKey},
+                  updated_at = ${now},
+                  last_confirmed_at = ${now}
+              WHERE project_id = ${input.projectId}
+                AND id = ${input.habitId}
+                AND status IN ('active', 'stale')
+              RETURNING *
+            `.pipe(
+              Effect.mapError(
+                (cause) => new ProjectHubStorageError({ operation: "memory.habits.keep", cause }),
+              ),
+            );
+            const updatedRow = updatedRows[0];
+            if (updatedRow === undefined) {
+              return yield* new ProjectHubConflictError({
+                entity: "ProvisionalHabit",
+                id: input.habitId,
+                reason: "Provisional habit state changed before keep completed.",
+              });
+            }
+            return decodeProvisionalHabit(updatedRow);
+          }),
+        )
+        .pipe(
+          Effect.catchTags({
+            SqlError: (cause) =>
+              Effect.fail(new ProjectHubStorageError({ operation: "memory.habits.keep", cause })),
+          }),
+        ),
     );
     yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
-    return {
-      ...decodeProvisionalHabit(row),
-      status: "active",
-      staleReason: null,
-      sourceModelKey: currentModelKey,
-      updatedAt: now,
-      lastConfirmedAt: now,
-    } satisfies ProjectProvisionalHabit;
+    return updatedHabit;
   });
 
   const dismissProvisionalHabit: ProjectMemoryService["Service"]["dismissProvisionalHabit"] =
     Effect.fn("ProjectMemoryService.dismissProvisionalHabit")(function* (input) {
-      const row = yield* loadHabitRow(input.projectId, input.habitId);
-      if (row.status === "promoted") {
-        return yield* new ProjectHubConflictError({
-          entity: "ProvisionalHabit",
-          id: input.habitId,
-          reason: "Promoted habits cannot be dismissed; edit INSTRUCTIONS.md directly.",
-        });
-      }
-      const now = input.nowIso ?? (yield* nowIso);
-      yield* db.sql`
-        UPDATE hub_provisional_habits
-        SET status = 'dismissed',
-            stale_reason = NULL,
-            updated_at = ${now}
-        WHERE project_id = ${input.projectId} AND id = ${input.habitId}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "memory.habits.dismiss", cause }),
-        ),
+      const updatedHabit = yield* writeMutex.withPermits(1)(
+        db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const row = yield* loadHabitRow(input.projectId, input.habitId);
+              if (row.status === "promoted") {
+                return yield* new ProjectHubConflictError({
+                  entity: "ProvisionalHabit",
+                  id: input.habitId,
+                  reason: "Promoted habits cannot be dismissed; edit INSTRUCTIONS.md directly.",
+                });
+              }
+              if (row.status === "dismissed") {
+                return yield* new ProjectHubConflictError({
+                  entity: "ProvisionalHabit",
+                  id: input.habitId,
+                  reason: "Provisional habit is already dismissed.",
+                });
+              }
+              const now = input.nowIso ?? (yield* nowIso);
+              const updatedRows = yield* db.sql<ProvisionalHabitRow>`
+                UPDATE hub_provisional_habits
+                SET status = 'dismissed',
+                    stale_reason = NULL,
+                    updated_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND id = ${input.habitId}
+                  AND status IN ('active', 'stale')
+                RETURNING *
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "memory.habits.dismiss", cause }),
+                ),
+              );
+              const updatedRow = updatedRows[0];
+              if (updatedRow === undefined) {
+                return yield* new ProjectHubConflictError({
+                  entity: "ProvisionalHabit",
+                  id: input.habitId,
+                  reason: "Provisional habit state changed before dismiss completed.",
+                });
+              }
+              return decodeProvisionalHabit(updatedRow);
+            }),
+          )
+          .pipe(
+            Effect.catchTags({
+              SqlError: (cause) =>
+                Effect.fail(
+                  new ProjectHubStorageError({ operation: "memory.habits.dismiss", cause }),
+                ),
+            }),
+          ),
       );
       yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
-      return {
-        ...decodeProvisionalHabit(row),
-        status: "dismissed",
-        staleReason: null,
-        updatedAt: now,
-      } satisfies ProjectProvisionalHabit;
+      return updatedHabit;
     });
 
   const restoreProvisionalHabit: ProjectMemoryService["Service"]["restoreProvisionalHabit"] =
     Effect.fn("ProjectMemoryService.restoreProvisionalHabit")(function* (input) {
-      const row = yield* loadHabitRow(input.projectId, input.habitId);
-      if (row.status !== "dismissed") {
-        return yield* new ProjectHubConflictError({
-          entity: "ProvisionalHabit",
-          id: input.habitId,
-          reason: "Only dismissed provisional habits can be restored.",
-        });
-      }
-      const config = yield* configService.get(input.projectId);
-      const currentModelKey = formatProvisionalHabitModelKey(config?.coordinatorModelSelection);
-      const now = input.nowIso ?? (yield* nowIso);
-      yield* db.sql`
-        UPDATE hub_provisional_habits
-        SET status = 'active',
-            stale_reason = NULL,
-            source_model_key = ${currentModelKey},
-            updated_at = ${now},
-            last_confirmed_at = ${now}
-        WHERE project_id = ${input.projectId} AND id = ${input.habitId}
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "memory.habits.restore", cause }),
-        ),
+      const updatedHabit = yield* writeMutex.withPermits(1)(
+        db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const row = yield* loadHabitRow(input.projectId, input.habitId);
+              if (row.status !== "dismissed") {
+                return yield* new ProjectHubConflictError({
+                  entity: "ProvisionalHabit",
+                  id: input.habitId,
+                  reason: "Only dismissed provisional habits can be restored.",
+                });
+              }
+              const config = yield* configService.get(input.projectId);
+              const currentModelKey = formatProvisionalHabitModelKey(
+                config?.coordinatorModelSelection,
+              );
+              const now = input.nowIso ?? (yield* nowIso);
+              const updatedRows = yield* db.sql<ProvisionalHabitRow>`
+                UPDATE hub_provisional_habits
+                SET status = 'active',
+                    stale_reason = NULL,
+                    source_model_key = ${currentModelKey},
+                    updated_at = ${now},
+                    last_confirmed_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND id = ${input.habitId}
+                  AND status = 'dismissed'
+                RETURNING *
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "memory.habits.restore", cause }),
+                ),
+              );
+              const updatedRow = updatedRows[0];
+              if (updatedRow === undefined) {
+                return yield* new ProjectHubConflictError({
+                  entity: "ProvisionalHabit",
+                  id: input.habitId,
+                  reason: "Provisional habit state changed before restore completed.",
+                });
+              }
+              return decodeProvisionalHabit(updatedRow);
+            }),
+          )
+          .pipe(
+            Effect.catchTags({
+              SqlError: (cause) =>
+                Effect.fail(
+                  new ProjectHubStorageError({ operation: "memory.habits.restore", cause }),
+                ),
+            }),
+          ),
       );
       yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });
-      return {
-        ...decodeProvisionalHabit(row),
-        status: "active",
-        staleReason: null,
-        sourceModelKey: currentModelKey,
-        updatedAt: now,
-        lastConfirmedAt: now,
-      } satisfies ProjectProvisionalHabit;
+      return updatedHabit;
     });
 
   const pruneStaleProvisionalHabits: ProjectMemoryService["Service"]["pruneStaleProvisionalHabits"] =
     Effect.fn("ProjectMemoryService.pruneStaleProvisionalHabits")(function* (input) {
-      yield* sweepInactiveProvisionalHabits({
-        projectId: input.projectId,
-        nowIso: input.nowIso,
-        notify: false,
-      });
-      const now = input.nowIso ?? (yield* nowIso);
-      const prunedRows = yield* db.sql<ProvisionalHabitRow>`
-        UPDATE hub_provisional_habits
-        SET status = 'dismissed',
-            stale_reason = NULL,
-            updated_at = ${now}
-        WHERE project_id = ${input.projectId}
-          AND status = 'stale'
-        RETURNING *
-      `.pipe(
-        Effect.mapError(
-          (cause) => new ProjectHubStorageError({ operation: "memory.habits.pruneStale", cause }),
-        ),
+      const prunedRows = yield* writeMutex.withPermits(1)(
+        db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const { now, cutoffIso } = yield* computeProvisionalHabitInactivityCutoff(
+                input.nowIso,
+              );
+              return yield* db.sql<ProvisionalHabitRow>`
+                UPDATE hub_provisional_habits
+                SET status = 'dismissed',
+                    stale_reason = NULL,
+                    updated_at = ${now}
+                WHERE project_id = ${input.projectId}
+                  AND (
+                    status = 'stale'
+                    OR (status = 'active' AND last_confirmed_at <= ${cutoffIso})
+                  )
+                RETURNING *
+              `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "memory.habits.pruneStale", cause }),
+                ),
+              );
+            }),
+          )
+          .pipe(
+            Effect.catchTags({
+              SqlError: (cause) =>
+                Effect.fail(
+                  new ProjectHubStorageError({ operation: "memory.habits.pruneStale", cause }),
+                ),
+            }),
+          ),
       );
       if (prunedRows.length > 0) {
         yield* configService.notifyChange({ projectId: input.projectId, area: "memory" });

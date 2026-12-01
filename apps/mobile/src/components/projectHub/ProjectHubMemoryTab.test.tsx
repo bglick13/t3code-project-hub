@@ -296,6 +296,7 @@ it("labels Human-Signed Laws and Dated Facts and shows Provisional Habits only w
         ?.click();
     });
     expect(view.container.textContent).toContain("Stale · model changed");
+    expect(view.container.textContent).toContain("Dream · claudeAgent/claude-opus-5-5");
     expect(view.container.textContent).toContain("Avoid old model workaround.");
 
     await act(async () => {

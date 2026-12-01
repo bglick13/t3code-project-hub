@@ -1040,10 +1040,10 @@ export const layerDefaultDreamExecutor = Layer.effect(
             title: "Dream",
             titleRenamed: true,
             modelSelection: input.modelSelection,
-            // Run the dream worker in full-access so unattended dreams work across all providers,
-            // including providers whose approval events do not carry verifiable MCP tool metadata.
-            // Server-side MCP scoping restricts the dream token strictly to project_memory on this
-            // project's Hub, and Codex/Claude disable native/user-configured MCP servers.
+            // Run the dream worker unattended so MCP project_memory calls never stall on approval
+            // prompts, while ProviderSessionManager enforces a read-only / no-native-write sandbox
+            // (approvalPolicy: "never", sandboxPolicy: { type: "readOnly" }) and scopes MCP strictly
+            // to project_memory on this project's Hub with user MCP servers disabled.
             runtimeMode: "full-access",
             interactionMode: "default",
             workspaceStrategy: { type: "root" },
@@ -2165,13 +2165,14 @@ const make = Effect.gen(function* () {
     return created;
   });
 
-  /** Ends a run: atomically records what it changed and any proposed tasks, then posts the brief. */
+  /** Ends a run: atomically records what it changed and any proposed tasks/habits, then posts the brief. */
   const closeRun = Effect.fn("ProjectDreamService.closeRun")(function* (input: {
     readonly row: DreamRunRow;
     readonly status: "completed" | "partial" | "failed";
     readonly summary: string;
     readonly errorMessage?: string | undefined;
     readonly proposedTasks?: ReadonlyArray<ProjectDreamProposedTask> | undefined;
+    readonly proposedHabits?: ReadonlyArray<ProjectDreamProposedHabit> | undefined;
     readonly nowIso?: string | undefined;
     readonly suppressOutbox?: boolean | undefined;
     readonly deferArchiveUntilSettled?: boolean | undefined;
@@ -2189,9 +2190,9 @@ const make = Effect.gen(function* () {
     const errorMessage =
       input.errorMessage === undefined ? null : truncateErrorMessage(input.errorMessage);
 
-    // Serialize terminal revision capture, pending page coverage commit, proposed task creation,
-    // and run closure with memory writes so no late dream write can land after revisions_json is
-    // snapshotted, and a crash mid-finalization cannot leave status='completed' without proposals.
+    // Serialize terminal revision capture, pending page coverage commit, proposed task/habit
+    // creation, and run closure with memory writes so no late dream write can land after
+    // revisions_json is snapshotted, and any validation/storage error rolls back atomically.
     const {
       revisions,
       changedPaths,
@@ -2199,11 +2200,12 @@ const make = Effect.gen(function* () {
       closed,
       archivePendingSince,
       created,
+      insertedHabitsCount,
       baseSummary,
       memoryIndexBytes,
       codeDrift,
       staleRequestIds,
-    } = yield* memoryService.withWriteLock(() =>
+    } = yield* memoryService.withWriteLock((lockedMemory) =>
       Effect.gen(function* () {
         const revisions = yield* collectRunRevisions(projectId, row.id);
         const changedPaths = revisions.map((entry) => entry.relPath);
@@ -2226,6 +2228,10 @@ const make = Effect.gen(function* () {
                   : []),
               ]
             : [];
+        const habitCandidates: ReadonlyArray<ProjectDreamProposedHabit> =
+          status === "completed"
+            ? (input.proposedHabits ?? []).slice(0, MAX_PROPOSED_HABITS_PER_RUN)
+            : [];
         const pendingCoverage =
           input.status === "completed"
             ? (runInputStates.get(row.id)?.pendingPage?.coveredItems ?? [])
@@ -2235,6 +2241,37 @@ const make = Effect.gen(function* () {
         const txResult = yield* db.sql
           .withTransaction(
             Effect.gen(function* () {
+              let coordinatorModelSelection: ModelSelection | null = null;
+              if (input.status === "completed") {
+                const projectRows = yield* db.sql<{
+                  readonly enabled: number;
+                  readonly handoff_tombstone_json: string | null;
+                  readonly coordinator_model_json: string | null;
+                }>`
+                  SELECT enabled, handoff_tombstone_json, coordinator_model_json
+                  FROM hub_projects
+                  WHERE project_id = ${projectId}
+                  LIMIT 1
+                `;
+                const projectRow = projectRows[0];
+                if (
+                  projectRow !== undefined &&
+                  projectRow.handoff_tombstone_json !== null &&
+                  projectRow.handoff_tombstone_json.trim().length > 0
+                ) {
+                  return yield* new ProjectHubConflictError({
+                    entity: "ProjectDreamRun",
+                    id: row.id,
+                    reason: `Project Hub for '${projectId}' was handed off and cannot finish a dream run here.`,
+                  });
+                }
+                if (projectRow === undefined || projectRow.enabled !== 1) {
+                  return yield* new ProjectHubNotEnabledError({ projectId });
+                }
+                coordinatorModelSelection = parseDreamModelSelection(
+                  projectRow.coordinator_model_json,
+                );
+              }
               if (pendingCoverage.length > 0) {
                 const cov = yield* insertCoverageRowsInTx(
                   projectId,
@@ -2247,6 +2284,7 @@ const make = Effect.gen(function* () {
                     closed: false as const,
                     archivePendingSince: null as string | null,
                     created: [] as ReadonlyArray<ProjectBoardTask>,
+                    insertedHabitsCount: 0,
                     baseSummary: initialSummary,
                   };
                 }
@@ -2293,6 +2331,7 @@ const make = Effect.gen(function* () {
                   closed: false as const,
                   archivePendingSince: null as string | null,
                   created: [] as ReadonlyArray<ProjectBoardTask>,
+                  insertedHabitsCount: 0,
                   baseSummary: initialSummary,
                 };
               }
@@ -2307,6 +2346,26 @@ const make = Effect.gen(function* () {
                 status === "completed"
                   ? yield* createProposedTasks(projectId, proposalCandidates)
                   : [];
+              let insertedHabitsCount = 0;
+              if (habitCandidates.length > 0) {
+                const sourceModelKey =
+                  formatProvisionalHabitModelKey(coordinatorModelSelection) ??
+                  formatProvisionalHabitModelKey(modelSelection);
+                for (const candidate of habitCandidates) {
+                  const proposed = yield* lockedMemory.proposeProvisionalHabitInTx({
+                    projectId,
+                    title: candidate.title,
+                    ruleText: candidate.ruleText,
+                    rationale: candidate.rationale,
+                    source: "dream",
+                    sourceModelKey,
+                    nowIso: completedAt,
+                  });
+                  if (proposed.inserted) {
+                    insertedHabitsCount += 1;
+                  }
+                }
+              }
               const baseSummaryParts = [initialSummary].filter((part) => part.length > 0);
               if (memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES) {
                 baseSummaryParts.push(
@@ -2328,6 +2387,7 @@ const make = Effect.gen(function* () {
                 closed: true as const,
                 archivePendingSince: updated[0]?.archive_pending_since ?? null,
                 created,
+                insertedHabitsCount,
                 baseSummary,
               };
             }),
@@ -2356,6 +2416,9 @@ const make = Effect.gen(function* () {
       });
     }
     runInputStates.delete(row.id);
+    if (insertedHabitsCount > 0) {
+      yield* configService.notifyChange({ projectId, area: "memory" });
+    }
 
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(
       Effect.orElseSucceed(() => []),
@@ -2708,46 +2771,14 @@ const make = Effect.gen(function* () {
         reason: `MEMORY.md is ${index.byteSize} bytes, over its ${MEMORY_INDEX_BUDGET_BYTES}-byte budget. Move detail into topics/*.md with links from MEMORY.md, then call dream_finish again.`,
       });
     }
-    const run = yield* closeRun({
+    return yield* closeRun({
       row,
       status: "completed",
       summary: input.summary.trim() || "Memory consolidated.",
       proposedTasks: input.proposedTasks,
+      proposedHabits: input.proposedHabits,
       deferArchiveUntilSettled: true,
     });
-    const proposedHabits = (input.proposedHabits ?? []).slice(0, MAX_PROPOSED_HABITS_PER_RUN);
-    if (proposedHabits.length > 0) {
-      const config = yield* configService
-        .get(input.projectId)
-        .pipe(Effect.orElseSucceed(() => null));
-      const sourceModelKey =
-        formatProvisionalHabitModelKey(config?.coordinatorModelSelection) ??
-        formatProvisionalHabitModelKey(parseDreamModelSelection(row.model_selection_json));
-      for (const candidate of proposedHabits) {
-        const title = candidate.title.trim();
-        const ruleText = candidate.ruleText.trim();
-        if (title.length === 0 || ruleText.length === 0) continue;
-        yield* memoryService
-          .proposeProvisionalHabit({
-            projectId: input.projectId,
-            title,
-            ruleText,
-            rationale: candidate.rationale,
-            source: "dream",
-            sourceModelKey,
-          })
-          .pipe(
-            Effect.catch((error) =>
-              Effect.logWarning("ProjectDreamService skipped invalid proposed habit", {
-                projectId: input.projectId,
-                dreamRunId: row.id,
-                error: error.message,
-              }),
-            ),
-          );
-      }
-    }
-    return run;
   });
 
   const settleDreamWorkers: ProjectDreamService["Service"]["settleDreamWorkers"] = Effect.fn(

@@ -2145,3 +2145,84 @@ it.effect(
     }).pipe(Effect.provide(testLayer(worker.executor)));
   },
 );
+
+it.effect(
+  "dream_finish rolls back atomically on invalid proposedHabits, deduplicates within a batch, and refuses commit when Hub is disabled",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, hub, memory, dreams } = yield* setup();
+      const board = yield* ProjectBoardService.ProjectBoardService;
+      yield* hub.updateConfig({ projectId, coordinatorModelSelection: MODEL });
+
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(run.status).toBe("running");
+
+      // 1. Invalid habit proposal (empty ruleText) rolls back run closure, proposed tasks, and earlier habits.
+      const invalidFinish = yield* Effect.exit(
+        dreams.finishDream({
+          projectId,
+          dreamRunId: run.id,
+          summary: "Should roll back completely.",
+          proposedTasks: [{ title: "Follow-up task that must roll back" }],
+          proposedHabits: [
+            {
+              title: "Valid first habit",
+              ruleText: "Should roll back with second invalid habit.",
+            },
+            {
+              title: "Invalid second habit",
+              ruleText: "   ",
+            },
+          ],
+        }),
+      );
+      expect(Exit.isFailure(invalidFinish)).toBe(true);
+      expect((yield* dreams.listRuns(projectId, 5))[0]?.status).toBe("running");
+      expect(yield* board.listTasks(projectId)).toHaveLength(0);
+      expect(yield* memory.listProvisionalHabits(projectId)).toHaveLength(0);
+
+      // 2. Retry with valid + duplicate habits commits atomically and deduplicates within the batch.
+      const finished = yield* dreams.finishDream({
+        projectId,
+        dreamRunId: run.id,
+        summary: "Committed after fixing invalid habit.",
+        proposedTasks: [{ title: "Follow-up task on retry" }],
+        proposedHabits: [
+          {
+            title: "Use targeted test runner",
+            ruleText: "Prefer targeted vp test run during iteration.",
+          },
+          {
+            title: "Duplicate in same batch",
+            ruleText: "  prefer targeted vp test run during iteration.  ",
+          },
+        ],
+      });
+      expect(finished.status).toBe("completed");
+      expect(yield* board.listTasks(projectId)).toHaveLength(1);
+      expect(yield* memory.listProvisionalHabits(projectId)).toHaveLength(1);
+
+      // 3. Hub disabled before dream_finish refuses commit and inserts zero habits/tasks.
+      const run2 = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(run2.status).toBe("running");
+      yield* hub.disable({ projectId });
+      const disabledFinish = yield* Effect.exit(
+        dreams.finishDream({
+          projectId,
+          dreamRunId: run2.id,
+          summary: "Should fail because Hub is disabled.",
+          proposedTasks: [{ title: "Task while disabled" }],
+          proposedHabits: [
+            {
+              title: "Habit while disabled",
+              ruleText: "Must never insert when Hub is disabled.",
+            },
+          ],
+        }),
+      );
+      expect(Exit.isFailure(disabledFinish)).toBe(true);
+      expect(yield* memory.listProvisionalHabits(projectId)).toHaveLength(1);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);

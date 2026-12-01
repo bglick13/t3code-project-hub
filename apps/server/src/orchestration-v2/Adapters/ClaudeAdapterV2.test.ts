@@ -850,6 +850,27 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
       assert.deepEqual(overrides.allowedTools, ["mcp__t3-code__project_memory"]);
       assert.equal(overrides.strictMcpConfig, true);
       assert.deepEqual(Object.keys(overrides.mcpServers ?? {}), ["t3-code"]);
+      if (readOnlySandbox) {
+        assert.deepEqual(
+          overrides.disallowedTools,
+          ClaudeAdapterV2.CLAUDE_READ_ONLY_DISALLOWED_TOOLS,
+        );
+      } else {
+        assert.isUndefined(overrides.disallowedTools);
+      }
+
+      const dreamQueryPolicy = ClaudeAdapterV2.claudeRuntimeQueryPolicyForRuntimePolicy(
+        ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "full-access",
+          interactionMode: "default",
+          cwd: "/workspace",
+          approvalPolicy: "never",
+          sandboxPolicy: { type: "readOnly" },
+        }),
+      );
+      assert.equal(dreamQueryPolicy.permissionMode, "dontAsk");
+      assert.deepEqual(dreamQueryPolicy.tools, ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS);
+      assert.isUndefined(dreamQueryPolicy.allowDangerouslySkipPermissions);
 
       const queryOptions = ClaudeAdapterV2.makeClaudeQueryOptions({
         modelSelection: {
@@ -863,13 +884,23 @@ describe("ClaudeAdapterV2 MCP query overrides", () => {
           ...AUTO_COMPACT_CLAUDE_SETTINGS,
           launchArgs: "--mcp-config /tmp/user-mcp.json",
         },
+        tools: dreamQueryPolicy.tools ?? ClaudeAdapterV2.CLAUDE_READ_ONLY_ALLOWED_TOOLS,
+        permissionMode: dreamQueryPolicy.permissionMode,
         ...(overrides.allowedTools === undefined ? {} : { allowedTools: overrides.allowedTools }),
+        ...(overrides.disallowedTools === undefined
+          ? {}
+          : { disallowedTools: overrides.disallowedTools }),
         ...(overrides.mcpServers === undefined ? {} : { mcpServers: overrides.mcpServers }),
         ...(overrides.strictMcpConfig === true ? { strictMcpConfig: true } : {}),
       });
       assert.equal(queryOptions.strictMcpConfig, true);
       assert.deepEqual(Object.keys(queryOptions.mcpServers ?? {}), ["t3-code"]);
       assert.notProperty(queryOptions.extraArgs ?? {}, "mcp-config");
+      if (readOnlySandbox) {
+        assert.deepEqual(queryOptions.disallowedTools, [
+          ...ClaudeAdapterV2.CLAUDE_READ_ONLY_DISALLOWED_TOOLS,
+        ]);
+      }
     }
   });
 

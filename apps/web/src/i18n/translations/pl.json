@@ -14566,5 +14566,20 @@
   "6f5de4031f22a765": "Awansuj do zasady",
   "f81370897dcc6703": "Zachowaj",
   "7492154dd5e4243f": "Zasady zatwierdzone przez człowieka",
-  "7f07417284b86b74": "Datowane fakty"
+  "7f07417284b86b74": "Datowane fakty",
+  "bd337c1e4975d3e6": "Dream",
+  "20d453d5eed42aa2": "Koordynator",
+  "cff4b0db70ddc09e": "Worker",
+  "403abc43c7cad7ed": "Zapisz lub odrzuć niezapisane zmiany w INSTRUCTIONS.md przed promowaniem",
+  "4ca8526d81992a73": "Zapisz lub odrzuć niezapisane zmiany w INSTRUCTIONS.md przed promowaniem nawyku do Zasad.",
+  "c66fafef24a4c430": [
+    "Plik INSTRUCTIONS.md został zaktualizowany do r",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " podczas edycji. Twój szkic został zachowany."
+  ],
+  "33edc76d6c33d209": "Załaduj najnowszą"
 }

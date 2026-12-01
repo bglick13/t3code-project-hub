@@ -220,12 +220,22 @@ it.effect(
           ?.habit?.id;
         expect(proposedHabitId).toBeTruthy();
 
-        const blockedPromote = yield* call({
-          action: "promote_habit",
+        const blockedKeep = yield* call({
+          action: "keep_habit",
           habitId: proposedHabitId!,
         });
-        expect(blockedPromote.failed).toBe(true);
-        expect(blockedPromote.body).toContain("capability_denied");
+        expect(blockedKeep.failed).toBe(true);
+        expect(blockedKeep.body).toContain("capability_denied");
+
+        // promote_habit is NOT exposed on the MCP tool schema; only the human UI RPC promotes
+        // provisional habits into Human-Signed Laws (INSTRUCTIONS.md).
+        const projectMemoryTool = ProjectHubToolkit.tools.project_memory;
+        const actionLiterals = (
+          projectMemoryTool.parametersSchema as {
+            readonly fields: { readonly action: { readonly literals: ReadonlyArray<string> } };
+          }
+        ).fields.action.literals;
+        expect(actionLiterals).not.toContain("promote_habit");
 
         const listedHabits = yield* call({ action: "list_habits" });
         expect(listedHabits.failed, listedHabits.body).toBe(false);
@@ -271,12 +281,13 @@ it.effect(
             Effect.provideService(McpInvocationContext.McpInvocationContext, userScope),
           );
 
-        const promotedRes = yield* callAsUser({
-          action: "promote_habit",
+        // Human UI RPC promotes into Human-Signed Laws (INSTRUCTIONS.md); MCP clients can
+        // keep, dismiss, restore, and batch-prune habits but cannot forge human promotion.
+        const promotedViaUiRpc = yield* hub.promoteProvisionalHabit({
           projectId,
           habitId: proposedHabitId!,
         });
-        expect(promotedRes.failed, promotedRes.body).toBe(false);
+        expect(promotedViaUiRpc.habit.status).toBe("promoted");
         expect((yield* hub.memory.read(projectId, "INSTRUCTIONS.md")).content).toContain(
           "Log dated environment traps under facts/*.md.",
         );

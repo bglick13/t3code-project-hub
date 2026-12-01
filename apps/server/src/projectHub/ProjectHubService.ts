@@ -9,7 +9,6 @@ import {
   DEFAULT_PROJECT_INBOX_STATUS_COUNTS,
   EnvironmentId,
   evaluateAttentionSuppression,
-  formatProvisionalHabitModelKey,
   MAX_CROSS_PROJECT_HOP_COUNT,
   resolveSystemIanaTimezone,
   type ModelSelection,
@@ -1161,7 +1160,6 @@ const make = Effect.gen(function* () {
       );
     }
     let wasEnabled: boolean | null = null;
-    let previousCoordinatorModelKey: string | null = null;
     const updated =
       input.coordinatorThreadId !== undefined ||
       input.enabled !== undefined ||
@@ -1171,9 +1169,6 @@ const make = Effect.gen(function* () {
             Effect.gen(function* () {
               const existing = yield* configService.get(input.projectId);
               wasEnabled = existing?.enabled ?? false;
-              previousCoordinatorModelKey = formatProvisionalHabitModelKey(
-                existing?.coordinatorModelSelection,
-              );
               const { next, activeRunId } =
                 input.enabled === false
                   ? yield* commitDisableAndSnapshotRun(
@@ -1206,17 +1201,6 @@ const make = Effect.gen(function* () {
             }),
           )
         : yield* configService.updateExisting(input);
-    if (input.coordinatorModelSelection !== undefined) {
-      const nextCoordinatorModelKey = formatProvisionalHabitModelKey(
-        updated.coordinatorModelSelection,
-      );
-      if (nextCoordinatorModelKey !== previousCoordinatorModelKey) {
-        yield* memory.markProvisionalHabitsStaleForModelChange({
-          projectId: input.projectId,
-          nextModelKey: nextCoordinatorModelKey,
-        });
-      }
-    }
     yield* timers.reconcileNightlyDream({
       projectId: input.projectId,
       timeOfDay: input.nightlyDreamTime,
@@ -1250,32 +1234,16 @@ const make = Effect.gen(function* () {
     Effect.fn("ProjectHubService.syncCoordinatorModelFromComposer")(function* (input) {
       const projectId = configService.findEnabledProjectByCoordinatorThreadSync(input.threadId);
       if (projectId === null) return false;
-      const { outcome, previousModelKey } = yield* rotation.withProjectLock(
+      const outcome = yield* rotation.withProjectLock(
         projectId,
-        Effect.gen(function* () {
-          const existing = yield* configService.get(projectId);
-          const previousModelKey = formatProvisionalHabitModelKey(
-            existing?.coordinatorModelSelection,
-          );
-          const outcome = yield* configService.syncCoordinatorModelFromComposer({
-            projectId,
-            expectedCoordinatorThreadId: input.threadId,
-            modelSelection: input.modelSelection,
-            ...(input.eventSequence === undefined ? {} : { eventSequence: input.eventSequence }),
-            ...(input.occurredAtMs === undefined ? {} : { occurredAtMs: input.occurredAtMs }),
-          });
-          return { outcome, previousModelKey };
+        configService.syncCoordinatorModelFromComposer({
+          projectId,
+          expectedCoordinatorThreadId: input.threadId,
+          modelSelection: input.modelSelection,
+          ...(input.eventSequence === undefined ? {} : { eventSequence: input.eventSequence }),
+          ...(input.occurredAtMs === undefined ? {} : { occurredAtMs: input.occurredAtMs }),
         }),
       );
-      if (outcome.updated) {
-        const nextModelKey = formatProvisionalHabitModelKey(input.modelSelection);
-        if (nextModelKey !== previousModelKey) {
-          yield* memory.markProvisionalHabitsStaleForModelChange({
-            projectId,
-            nextModelKey,
-          });
-        }
-      }
       return outcome.updated;
     });
 

@@ -318,6 +318,51 @@ describe("Antigravity Auto", () => {
         dreamContext,
       ),
     ).toBe("ask");
+
+    // Dream workers running with approvalPolicy: "never" + sandboxPolicy: { type: "readOnly" }
+    // allow scoped project_memory MCP calls and native reads while denying writes, commands, and
+    // non-scoped MCP calls.
+    const dreamReadOnlyPolicy = {
+      runtimeMode: "full-access" as const,
+      cwd: "/workspace",
+      approvalPolicy: "never",
+      sandboxPolicy: { type: "readOnly" },
+    };
+    expect(
+      antigravityPermissionDisposition(
+        dreamReadOnlyPolicy,
+        request("Run mcp_t3-code_project_memory?", "other", { action: "read" }),
+        dreamContext,
+      ),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(
+        dreamReadOnlyPolicy,
+        request("Read README.md", "read", { path: "/workspace/README.md" }),
+        dreamContext,
+      ),
+    ).toBe("allow");
+    expect(
+      antigravityPermissionDisposition(
+        dreamReadOnlyPolicy,
+        request("Edit file", "edit", { path: "/workspace/README.md" }),
+        dreamContext,
+      ),
+    ).toBe("deny");
+    expect(
+      antigravityPermissionDisposition(
+        dreamReadOnlyPolicy,
+        request("Run shell command", "execute", { CommandLine: "rm -rf /workspace" }),
+        dreamContext,
+      ),
+    ).toBe("deny");
+    expect(
+      antigravityPermissionDisposition(
+        dreamReadOnlyPolicy,
+        request("Run mcp_t3-code_project_board?", "other", { action: "list_tasks" }),
+        dreamContext,
+      ),
+    ).toBe("deny");
   });
 });
 

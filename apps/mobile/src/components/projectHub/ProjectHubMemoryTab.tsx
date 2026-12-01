@@ -258,6 +258,17 @@ export function ProjectHubMemoryTab(props: {
     }
   };
 
+  const formatHabitSourceLabel = (source: ProjectProvisionalHabit["source"]): string => {
+    switch (source) {
+      case "dream":
+        return gt("Dream", { $context: "provisional habit source" });
+      case "coordinator":
+        return gt("Coordinator", { $context: "provisional habit source" });
+      case "worker":
+        return gt("Worker", { $context: "provisional habit source" });
+    }
+  };
+
   const normalizedFilter = searchQuery.trim().toLowerCase();
   const visibleFiles =
     normalizedFilter.length === 0
@@ -596,8 +607,8 @@ export function ProjectHubMemoryTab(props: {
 
                     <Text textRole="caption" className="text-foreground-muted">
                       {habit.sourceModelKey
-                        ? `${habit.source} · ${habit.sourceModelKey}`
-                        : habit.source}
+                        ? `${formatHabitSourceLabel(habit.source)} · ${habit.sourceModelKey}`
+                        : formatHabitSourceLabel(habit.source)}
                     </Text>
 
                     <Text textRole="footnote" className="text-foreground">
