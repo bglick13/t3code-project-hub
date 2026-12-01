@@ -171,6 +171,9 @@ case "$(uname -m)" in
   x86_64 | amd64) arch="x64" ;;
   *) fail "unsupported architecture $(uname -m)" ;;
 esac
+if [ "$platform" = darwin ] && [ -z "${T3CODE_RELEASE_BASE_URL:-}" ]; then
+  fail "B3 Project Hub releases currently publish Linux x64/arm64 CLI archives only. On macOS, install the Apple Silicon desktop .dmg from https://github.com/${repo}/releases, or set T3CODE_RELEASE_BASE_URL to use a custom release mirror."
+fi
 if [ "${platform}-${arch}" = darwin-x64 ]; then
   fail "there is no t3 CLI for Intel Macs. Install the desktop app from https://t3.codes/download, or run a server from source: https://github.com/${repo}/blob/main/docs/user/install.md#intel-macs"
 fi
@@ -183,10 +186,57 @@ else
   fail "sha256sum or shasum is required"
 fi
 
+valid_version() {
+  case "$1" in
+    *-) return 1 ;;
+    *-*)
+      v_core="${1%%-*}"
+      v_pre="${1#*-}"
+      ;;
+    *)
+      v_core="$1"
+      v_pre=
+      ;;
+  esac
+  case "$v_core" in
+    *.*.*.*) return 1 ;;
+    *.*.*) ;;
+    *) return 1 ;;
+  esac
+  v_maj="${v_core%%.*}"
+  v_rest="${v_core#*.}"
+  v_min="${v_rest%%.*}"
+  v_pat="${v_rest#*.}"
+  case "$v_maj" in '' | *[!0123456789]*) return 1 ;; esac
+  case "$v_min" in '' | *[!0123456789]*) return 1 ;; esac
+  case "$v_pat" in '' | *[!0123456789]*) return 1 ;; esac
+  [ -n "$v_pre" ] || return 0
+  case "$v_pre" in
+    hub.*)
+      v_num="${v_pre#hub.}"
+      case "$v_num" in [123456789]*) ;; *) return 1 ;; esac
+      case "$v_num" in *[!0123456789]*) return 1 ;; esac
+      return 0
+      ;;
+    nightly.*.* | preview.*.*)
+      v_rest="${v_pre#*.}"
+      case "$v_rest" in *.*.*) return 1 ;; esac
+      v_date="${v_rest%%.*}"
+      v_run="${v_rest#*.}"
+      case "$v_date" in '' | *[!0123456789]*) return 1 ;; esac
+      case "$v_run" in '' | *[!0123456789]*) return 1 ;; esac
+      return 0
+      ;;
+    *) return 1 ;;
+  esac
+}
+
 channel="${T3CODE_CHANNEL:-stable}"
 version="${T3CODE_VERSION:-}"
-case "$version" in v[0-9]*) version="${version#v}" ;; esac
-if [ -z "$version" ]; then
+if [ -n "$version" ]; then
+  case "$version" in v[0123456789]*) version="${version#v}" ;; esac
+  valid_version "$version" || fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
+else
   case "$channel" in
     stable) tag_pattern='v([0-9]+\.[0-9]+\.[0-9]+(-hub\.[1-9][0-9]*)?)' ;;
     nightly | preview) tag_pattern="v([0-9]+\.[0-9]+\.[0-9]+-${channel}\.[0-9]+\.[0-9]+)" ;;
@@ -209,6 +259,7 @@ if [ -z "$version" ]; then
   fi
   rm -f "$tmp_index"
   [ -n "$version" ] || fail "could not find a ${channel} release; set T3CODE_VERSION"
+  valid_version "$version" || fail "invalid release version"
 fi
 case "$version" in
   *-preview.*)

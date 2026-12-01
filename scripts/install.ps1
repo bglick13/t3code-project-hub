@@ -143,11 +143,19 @@ $arch = switch ($rawArch) {
   "ARM64" { "arm64" }
   default { Fail "unsupported architecture $rawArch" }
 }
+if (-not $env:T3CODE_RELEASE_BASE_URL) {
+  Fail "B3 Project Hub releases currently publish Linux x64/arm64 CLI archives only. On Windows, use https://app.b3hub.dev, or set T3CODE_RELEASE_BASE_URL to use a custom release mirror."
+}
 
+$versionPattern = '\A[0-9]+\.[0-9]+\.[0-9]+(-hub\.[1-9][0-9]*|-(nightly|preview)\.[0-9]+\.[0-9]+)?\z'
 $channel = if ($env:T3CODE_CHANNEL) { $env:T3CODE_CHANNEL } else { "stable" }
 $version = $env:T3CODE_VERSION
-if ($version -cmatch '^v\d') { $version = $version.Substring(1) }
-if (-not $version) {
+if ($version) {
+  if ($version -cmatch '\Av[0-9]') { $version = $version.Substring(1) }
+  if (-not ($version -cmatch $versionPattern)) {
+    Fail "invalid T3CODE_VERSION; expected X.Y.Z, X.Y.Z-hub.N, or X.Y.Z-(nightly|preview).<date>.<run>"
+  }
+} else {
   $tagPattern = switch ($channel) {
     "stable" { '^v\d+\.\d+\.\d+(-hub\.[1-9]\d*)?$' }
     "nightly" { '^v\d+\.\d+\.\d+-nightly\.\d+\.\d+$' }
@@ -169,6 +177,9 @@ if (-not $version) {
   }
   if (-not $tag) { Fail "could not find a $channel release; set T3CODE_VERSION" }
   $version = $tag.Substring(1)
+  if (-not ($version -cmatch $versionPattern)) {
+    Fail "invalid release version"
+  }
 }
 if ($version -match '-preview\.') {
   Write-Warning "t3 $version is a preview build. Preview builds are cut by maintainers from unreleased branches to exercise the release pipeline. They can be broken, receive no fixes, and are never offered as updates. Set T3CODE_CHANNEL=stable (the default) for a supported build."
