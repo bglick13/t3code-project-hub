@@ -19,6 +19,8 @@ import type * as SqlClient from "effect/sql/SqlClient";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
+  ProjectHubConflictError,
+  ProjectHubNotEnabledError,
   ProjectHubNotFoundError,
   ProjectHubStorageError,
   ProjectHubValidationError,
@@ -276,7 +278,11 @@ export class ProjectTimerService extends Context.Service<
       timerId: string,
     ) => Effect.Effect<
       ProjectHubTimer,
-      ProjectHubNotFoundError | ProjectHubValidationError | ProjectHubStorageError
+      | ProjectHubNotFoundError
+      | ProjectHubConflictError
+      | ProjectHubNotEnabledError
+      | ProjectHubValidationError
+      | ProjectHubStorageError
     >;
     readonly cancelByEventKey: (
       projectId: ProjectId,
@@ -672,6 +678,8 @@ const make = Effect.gen(function* () {
               scheduleChanged && !alreadyDue
                 ? yield* computeNextFireAt(schedule, nowMs, fallbackTimeZone)
                 : timer.nextFireAt;
+            // An enabled one-shot has not fired yet; clearing stale last_fired_at from a prior recurring schedule preserves Fired vs Canceled classification.
+            const lastFiredAt = schedule.type === "once" ? null : timer.lastFiredAt;
             const updatedRows = yield* db.sql<TimerRow>`
               UPDATE hub_timers
               SET
@@ -684,6 +692,7 @@ const make = Effect.gen(function* () {
                     : input.cancelOnEventKey
                 },
                 next_fire_at = ${nextFireAt},
+                last_fired_at = ${lastFiredAt},
                 updated_at = ${currentIso}
               WHERE id = ${timer.id}
               RETURNING *
@@ -789,6 +798,40 @@ const make = Effect.gen(function* () {
     (effect) => scheduleMutex.withPermits(1)(effect),
   );
 
+  const assertHubAcceptsTimerResumeInTx = Effect.fn(
+    "ProjectTimerService.assertHubAcceptsTimerResumeInTx",
+  )(function* (projectId: ProjectId, timerId: string) {
+    const projectRows = yield* db.sql<{
+      readonly enabled: number;
+      readonly handoff_tombstone_json: string | null;
+    }>`
+      SELECT enabled, handoff_tombstone_json FROM hub_projects
+      WHERE project_id = ${projectId}
+      LIMIT 1
+    `;
+    const projectRow = projectRows[0];
+    if (
+      projectRow !== undefined &&
+      projectRow.handoff_tombstone_json !== null &&
+      projectRow.handoff_tombstone_json.trim().length > 0
+    ) {
+      const tombstone = ProjectHubConfigService.decodeHandoffTombstone(
+        projectRow.handoff_tombstone_json,
+      );
+      return yield* new ProjectHubConflictError({
+        entity: "ProjectHubTimer",
+        id: timerId,
+        reason:
+          tombstone !== null
+            ? `Project Hub for '${projectId}' was handed off to '${tombstone.movedTo}' and its timers cannot be resumed here.`
+            : `Project Hub for '${projectId}' has a handoff tombstone and its timers cannot be resumed here.`,
+      });
+    }
+    if (projectRow === undefined || projectRow.enabled !== 1) {
+      return yield* new ProjectHubNotEnabledError({ projectId });
+    }
+  });
+
   const resume: ProjectTimerService["Service"]["resume"] = Effect.fn("ProjectTimerService.resume")(
     function* (projectId, timerId) {
       const fallbackTimeZone = yield* fallbackTimeZoneFor(projectId);
@@ -798,6 +841,7 @@ const make = Effect.gen(function* () {
       const row = yield* db.sql
         .withTransaction(
           Effect.gen(function* () {
+            yield* assertHubAcceptsTimerResumeInTx(projectId, timerId);
             const existingRows = yield* db.sql<TimerRow>`
               SELECT * FROM hub_timers
               WHERE project_id = ${projectId} AND id = ${timerId}
@@ -836,10 +880,17 @@ const make = Effect.gen(function* () {
               UPDATE hub_timers
               SET enabled = 1, next_fire_at = ${nextFireAt}, updated_at = ${currentIso}
               WHERE project_id = ${projectId} AND id = ${timer.id} AND enabled = 0
+                AND EXISTS (
+                  SELECT 1 FROM hub_projects p
+                  WHERE p.project_id = hub_timers.project_id
+                    AND p.enabled = 1
+                    AND (p.handoff_tombstone_json IS NULL OR trim(p.handoff_tombstone_json) = '')
+                )
               RETURNING *
             `;
             const updated = updatedRows[0];
             if (updated === undefined) {
+              yield* assertHubAcceptsTimerResumeInTx(projectId, timerId);
               return yield* new ProjectHubValidationError({
                 field: "timerId",
                 reason: "Timer is already active.",

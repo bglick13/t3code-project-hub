@@ -6353,48 +6353,6 @@
   "6516d12b27c4371e": "Wpisy",
   "7472b68925f2a400": "Brak powiązanych wpisów.",
   "86a1723448d09f92": "Brak wpisów.",
-  "866e80d835d5f450": [
-    "Wyświetlono ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " z ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " zadań, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " z ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " wpisów"
-  ],
-  "7651495cfb60e520": [
-    "Dyskusja w #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "f05d00a8afd0e471": "Aktywne",
   "fa4ad578f4acef55": "Zarchiwizowane",
   "15f9053ced81a28f": "Nie udało się zarchiwizować artefaktu",

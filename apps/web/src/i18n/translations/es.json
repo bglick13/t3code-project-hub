@@ -7670,7 +7670,6 @@
       "v": "v"
     }
   ],
-  "1c1ddbbd4567f2ab": "Disabled",
   "85e5789e4c840287": "Recent Event Inbox",
   "a135af0f1efda8de": "Entre proyectos",
   "e462f2b236f1bdbe": "¿Reactivar Project Hub en este entorno?\nEste Hub se trasladó a {destination} el {movedAt}. Si el Hub de {destination} sigue activado, ambos coordinarán el mismo proyecto. Desactívalo allí primero.",
@@ -14472,56 +14471,6 @@
       "v": "v"
     }
   ],
-  "866e80d835d5f450": [
-    "Mostrando ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " tareas, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " publicaciones"
-  ],
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "f05d00a8afd0e471": "Activos",
   "fa4ad578f4acef55": "Archivados",
   "ab6442d57bfee2bc": "Artefacto archivado",
@@ -14530,6 +14479,7 @@
   "2309cf3b9f09d6ab": "No se pudo restaurar el artefacto",
   "b29e3720ff3ce0ad": "Colección de artefactos",
   "6cad90b5d7699c4e": "Restaurar artefacto {title}",
+  "986c5e18e7e5b63e": "Archivar artefacto {title}",
   "81a3b9f3621c2598": "Cargando artefactos archivados...",
   "e9cecf73d5c80d6c": "No hay artefactos archivados.",
   "9e0e71048f2e77ca": "Archivado",

@@ -6355,48 +6355,6 @@
   "6516d12b27c4371e": "Inlägg",
   "7472b68925f2a400": "Inga relaterade inlägg än.",
   "86a1723448d09f92": "Inga inlägg här ännu.",
-  "866e80d835d5f450": [
-    "Visar ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " av ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " uppgifter, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " av ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " inlägg"
-  ],
-  "7651495cfb60e520": [
-    "Diskussion för #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "f05d00a8afd0e471": "Aktiva",
   "fa4ad578f4acef55": "Arkiverade",
   "15f9053ced81a28f": "Det gick inte att arkivera artefakten",

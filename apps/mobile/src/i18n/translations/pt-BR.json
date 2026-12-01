@@ -6349,48 +6349,6 @@
   "6516d12b27c4371e": "Publicações",
   "7472b68925f2a400": "Ainda não há publicações relacionadas.",
   "86a1723448d09f92": "Ainda não há publicações aqui.",
-  "866e80d835d5f450": [
-    "Mostrando ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " tarefas, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " publicações"
-  ],
-  "7651495cfb60e520": [
-    "Discussão de #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " (",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    ")"
-  ],
   "f05d00a8afd0e471": "Ativos",
   "fa4ad578f4acef55": "Arquivados",
   "15f9053ced81a28f": "Falha ao arquivar artefato",

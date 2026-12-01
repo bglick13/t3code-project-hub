@@ -8,6 +8,7 @@ import {
   type ProjectArtifactVersion,
   type ProjectHubSnapshot,
 } from "@t3tools/contracts";
+import * as Cause from "effect/Cause";
 import { expect, it, vi } from "vite-plus/test";
 import { page, userEvent } from "vite-plus/test/browser";
 
@@ -234,6 +235,8 @@ const mockResolveComment = vi.fn();
 const mockListArtifacts = vi.fn();
 const mockArchiveArtifact = vi.fn();
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
+let mockListArtifactsError: Error | null = null;
+let mockPrimaryArtifactContentOverride: ProjectArtifactContent | null = null;
 let createCommentGate: Promise<void> | null = null;
 let failListComments = false;
 let runbookThreads: Array<ProjectArtifactCommentThread> = [];
@@ -279,6 +282,9 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
       const input = payload?.input ?? {};
       if (label.endsWith("artifact-list")) {
         mockListArtifacts(input);
+        if (mockListArtifactsError !== null) {
+          return { _tag: "Failure", cause: Cause.fail(mockListArtifactsError) };
+        }
         return { _tag: "Success", value: { artifacts: [...mockArchivedArtifacts] } };
       }
       if (label.endsWith("artifact-read") && input.artifactIdOrSlug === ARCHIVED_ARTIFACT_ID) {
@@ -300,6 +306,9 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         return { _tag: "Success", value: { comments: [...runbookThreads] } };
       }
       if (label.endsWith("artifact-read")) {
+        if (mockPrimaryArtifactContentOverride !== null) {
+          return { _tag: "Success", value: mockPrimaryArtifactContentOverride };
+        }
         const version = input.version === 1 ? 1 : 2;
         return { _tag: "Success", value: makeArtifactContent(version) };
       }
@@ -825,7 +834,7 @@ it("R1-3: drops a delayed create response for artifact A after switching to arti
     expect(mockCreateComment).toHaveBeenCalledTimes(1);
 
     // Switch to artifact B while A's create is still in flight.
-    await userEvent.click(screen.getByRole("button", { name: /Deploy Runbook/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Deploy Runbook/i }));
     await expect
       .element(screen.getByText("Drain workers before restarting the server."))
       .toBeVisible();
@@ -839,7 +848,7 @@ it("R1-3: drops a delayed create response for artifact A after switching to arti
     expect(document.querySelector('[data-artifact-comment-id="anchor-new-4"]')).toBeNull();
 
     // Returning to A shows the server-created comment exactly once.
-    await userEvent.click(screen.getByRole("button", { name: /Architecture Spec/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Architecture Spec/i }));
     await expect.element(screen.getByText("Late comment for A")).toBeVisible();
     expect(document.querySelectorAll('[data-artifact-comment-card="anchor-new-4"]')).toHaveLength(
       1,
@@ -1039,7 +1048,7 @@ it("scopes an opened or closed comments rail to its artifact and focuses the rai
     await expect.element(commentsRail).toHaveFocus();
 
     // Opening the rail on the runbook does not open it for the next uncommented artifact.
-    await userEvent.click(screen.getByRole("button", { name: /Architecture Spec/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Architecture Spec/i }));
     await expect
       .element(screen.getByText("The worker pool uses SQLite WAL for crash recovery."))
       .toBeVisible();
@@ -1049,13 +1058,13 @@ it("scopes an opened or closed comments rail to its artifact and focuses the rai
     // Closing the rail on a commented artifact does not suppress it on the next one.
     mockThreads = makeInitialThreads();
     runbookThreads = makeInitialThreads().slice(0, 1);
-    await userEvent.click(screen.getByRole("button", { name: /Deploy Runbook/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Deploy Runbook/i }));
     await expect.element(commentsRail).toBeVisible();
     await userEvent.click(
       screen.getByRole("button", { name: /^Comments \(\d+\)$/, pressed: true }),
     );
     await expect.element(commentsRail).not.toBeInTheDocument();
-    await userEvent.click(screen.getByRole("button", { name: /Architecture Spec/i }));
+    await userEvent.click(screen.getByRole("button", { name: /^Architecture Spec/i }));
     await expect.element(commentsRail).toBeVisible();
     await expect
       .element(screen.getByRole("button", { name: /^Comments \(\d+\)$/ }))
@@ -1085,14 +1094,19 @@ it("lists archived artifacts in the Archived collection and archives/restores th
       </div>,
     );
 
-    // Default Active view does not call artifactList and exposes an Archive button on active artifacts.
+    // Default Active view does not call artifactList and exposes Archive actions on both the list row and detail header.
     await expect
       .element(screen.getByRole("button", { name: "Archive", exact: true }))
       .toBeVisible();
+    await expect
+      .element(screen.getByRole("button", { name: "Archive artifact Architecture Spec" }))
+      .toBeVisible();
     expect(mockListArtifacts).not.toHaveBeenCalled();
 
-    // Archive the active artifact from the detail header -> switches immediately to Archived + Restore.
-    await userEvent.click(screen.getByRole("button", { name: "Archive", exact: true }));
+    // Archive the active artifact from the Active list row -> detail header shows the Archived badge + Restore action.
+    await userEvent.click(
+      screen.getByRole("button", { name: "Archive artifact Architecture Spec" }),
+    );
     expect(mockArchiveArtifact).toHaveBeenCalledWith({
       projectId: PROJECT_ID,
       artifactId: ARTIFACT_ID,
@@ -1132,6 +1146,91 @@ it("lists archived artifacts in the Archived collection and archives/restores th
       .toBeVisible();
   } finally {
     mockArchivedArtifacts = [];
+    for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
+  }
+});
+
+it("refreshes open artifact detail when archived externally and handles Archived re-click + refresh errors", async () => {
+  await page.viewport(1440, 900);
+  mockListArtifacts.mockReset();
+  mockArchiveArtifact.mockReset();
+  mockListArtifactsError = null;
+  mockPrimaryArtifactContentOverride = null;
+  mockArchivedArtifacts = [makeArchivedContent().artifact];
+  try {
+    const initialSnapshot = makeSnapshot();
+    await using screen = await render(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={initialSnapshot}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+
+    await expect
+      .element(screen.getByRole("button", { name: "Archive", exact: true }))
+      .toBeVisible();
+
+    // Another client archives the open artifact: snapshot drops it and bumps revision -> detail refreshes via read RPC.
+    const baseContent = makeArtifactContent(2);
+    mockPrimaryArtifactContentOverride = {
+      ...baseContent,
+      artifact: {
+        ...baseContent.artifact,
+        archivedAt: "2026-11-28T23:05:00.000Z",
+        updatedAt: "2026-11-28T23:05:00.000Z",
+      },
+    };
+    const afterExternalArchive: ProjectHubSnapshot = {
+      ...initialSnapshot,
+      artifacts: [],
+      revision: initialSnapshot.revision + 1,
+    };
+    await screen.rerender(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={afterExternalArchive}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await expect
+      .element(screen.getByRole("button", { name: "Restore", exact: true }))
+      .toBeVisible();
+
+    // Switch to Archived, then click Archived again -> refreshes cleanly instead of leaving a permanent spinner.
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+    const callsAfterFirstSwitch = mockListArtifacts.mock.calls.length;
+
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await vi.waitFor(() => {
+      expect(mockListArtifacts.mock.calls.length).toBeGreaterThan(callsAfterFirstSwitch);
+    });
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+
+    // Refresh error surfaces an alert + Retry button even while cached archived rows remain visible.
+    mockListArtifactsError = new Error("Archive list unavailable");
+    await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
+    await expect.element(screen.getByRole("alert")).toBeVisible();
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+
+    // Clicking Retry recovers and clears the error banner.
+    mockListArtifactsError = null;
+    await userEvent.click(screen.getByRole("button", { name: "Retry", exact: true }));
+    await expect.element(screen.getByRole("alert")).not.toBeInTheDocument();
+    await expect.element(screen.getByText("Legacy Migration Guide")).toBeVisible();
+  } finally {
+    mockArchivedArtifacts = [];
+    mockListArtifactsError = null;
+    mockPrimaryArtifactContentOverride = null;
     for (const key of LAYOUT_STORAGE_KEYS) localStorage.removeItem(key);
   }
 });

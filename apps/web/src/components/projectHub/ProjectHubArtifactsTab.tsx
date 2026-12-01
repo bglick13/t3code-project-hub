@@ -148,6 +148,7 @@ export function ProjectHubArtifactsTab({
     useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
   const [loadingArchived, setLoadingArchived] = useState(false);
   const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [archivedRefreshNonce, setArchivedRefreshNonce] = useState(0);
   const [archivingArtifactId, setArchivingArtifactId] = useState<string | null>(null);
 
   const [filterText, setFilterText] = useState("");
@@ -247,7 +248,7 @@ export function ProjectHubArtifactsTab({
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads archived artifacts from the server when viewing the Archived collection or when the hub revision updates.
   useEffect(() => {
-    if (collection !== "archived" || snapshot.revision < 0) return;
+    if (collection !== "archived" || snapshot.revision < 0 || archivedRefreshNonce < 0) return;
     let cancelled = false;
     void (async () => {
       const result = await runAtomCommand(
@@ -271,7 +272,7 @@ export function ProjectHubArtifactsTab({
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, collection, snapshot.revision]);
+  }, [registry, environmentId, projectId, collection, snapshot.revision, archivedRefreshNonce]);
 
   const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
   const collectionArtifacts =
@@ -323,10 +324,21 @@ export function ProjectHubArtifactsTab({
       ? (selectedMeta?.currentVersion ??
         (loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : null))
       : selectedVersion;
+  const selectedInSnapshot =
+    selectedArtifactId !== null &&
+    snapshot.artifacts.some((artifact) => artifact.id === selectedArtifactId);
+  // Refresh when an open artifact drops out of the active snapshot (e.g. archived elsewhere) or updates while absent.
+  const missingArtifactRefreshKey =
+    selectedArtifactId !== null && !selectedInSnapshot ? snapshot.revision : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
-    if (selectedArtifactId === null) return;
+    if (
+      selectedArtifactId === null ||
+      (missingArtifactRefreshKey !== null && missingArtifactRefreshKey < 0)
+    ) {
+      return;
+    }
     let cancelled = false;
     void (async () => {
       const [contentRes, historyRes] = await Promise.all([
@@ -369,7 +381,14 @@ export function ProjectHubArtifactsTab({
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion]);
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    selectedArtifactId,
+    effectiveVersion,
+    missingArtifactRefreshKey,
+  ]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and live-refreshes inline artifact comment threads for Markdown artifacts when selection or hub revision updates.
   useEffect(() => {
@@ -580,11 +599,23 @@ export function ProjectHubArtifactsTab({
   };
 
   const handleSelectCollection = (nextCollection: ArtifactCollectionFilter) => {
-    setCollection(nextCollection);
     if (nextCollection === "archived") {
+      if (collection === "archived" && loadingArchived) return;
+      setCollection("archived");
       setLoadingArchived(true);
       setArchivedError(null);
+      setArchivedRefreshNonce((prev) => prev + 1);
+      return;
     }
+    if (collection === nextCollection) return;
+    setCollection(nextCollection);
+  };
+
+  const handleRetryArchived = () => {
+    if (loadingArchived) return;
+    setLoadingArchived(true);
+    setArchivedError(null);
+    setArchivedRefreshNonce((prev) => prev + 1);
   };
 
   const handleTogglePin = async () => {
@@ -942,25 +973,39 @@ export function ProjectHubArtifactsTab({
         >
           <ScrollArea className="min-h-0 flex-1">
             <div className="flex flex-col gap-1 p-2">
+              {collection === "archived" && archivedError !== null ? (
+                <div
+                  role="alert"
+                  className="flex flex-col gap-2 rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground"
+                >
+                  <span>{archivedError}</span>
+                  <div>
+                    <Button
+                      size="xs"
+                      variant="outline"
+                      disabled={loadingArchived}
+                      onClick={handleRetryArchived}
+                    >
+                      <T>Retry</T>
+                    </Button>
+                  </div>
+                </div>
+              ) : null}
               {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
                 <div className="flex items-center justify-center gap-2 px-2 py-8 text-xs text-muted-foreground">
                   <Spinner size="sm" />
                   <T>Loading archived artifacts...</T>
                 </div>
-              ) : collection === "archived" &&
-                archivedError !== null &&
-                filteredArtifacts.length === 0 ? (
-                <div className="rounded-md border border-destructive/30 bg-destructive/10 p-3 text-xs text-destructive-foreground">
-                  {archivedError}
-                </div>
               ) : filteredArtifacts.length === 0 ? (
-                <p className="px-2 py-8 text-center text-xs text-muted-foreground">
-                  {collection === "archived" && !normalizedFilter && kindFilter === "all" ? (
-                    <T>No archived artifacts.</T>
-                  ) : (
-                    <T>No artifacts match your filter.</T>
-                  )}
-                </p>
+                collection === "archived" && archivedError !== null ? null : (
+                  <p className="px-2 py-8 text-center text-xs text-muted-foreground">
+                    {collection === "archived" && !normalizedFilter && kindFilter === "all" ? (
+                      <T>No archived artifacts.</T>
+                    ) : (
+                      <T>No artifacts match your filter.</T>
+                    )}
+                  </p>
+                )
               ) : (
                 filteredArtifacts.map((artifact) => {
                   const isSelected = selectedArtifactId === artifact.id;
@@ -1012,17 +1057,30 @@ export function ProjectHubArtifactsTab({
                           </p>
                         ) : null}
                       </button>
-                      {canArchive && isArchived ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          aria-label={gt("Restore artifact {title}", { title: artifact.title })}
-                          disabled={archivingArtifactId === artifact.id}
-                          onClick={() => void handleSetArchived(artifact.id, false)}
-                        >
-                          <RotateCcwIcon />
-                          <T>Restore</T>
-                        </Button>
+                      {canArchive ? (
+                        isArchived ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            aria-label={gt("Restore artifact {title}", { title: artifact.title })}
+                            disabled={archivingArtifactId === artifact.id}
+                            onClick={() => void handleSetArchived(artifact.id, false)}
+                          >
+                            <RotateCcwIcon />
+                            <T>Restore</T>
+                          </Button>
+                        ) : (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            aria-label={gt("Archive artifact {title}", { title: artifact.title })}
+                            disabled={archivingArtifactId === artifact.id}
+                            onClick={() => void handleSetArchived(artifact.id, true)}
+                          >
+                            <ArchiveIcon />
+                            <T>Archive</T>
+                          </Button>
+                        )
                       ) : null}
                     </div>
                   );

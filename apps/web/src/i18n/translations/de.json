@@ -7669,7 +7669,6 @@
       "v": "v"
     }
   ],
-  "1c1ddbbd4567f2ab": "Disabled",
   "85e5789e4c840287": "Recent Event Inbox",
   "a135af0f1efda8de": "Projektübergreifend",
   "e462f2b236f1bdbe": "Project Hub in dieser Umgebung wieder aktivieren?\nDieser Hub wurde am {movedAt} nach {destination} verschoben. Wenn der Hub auf {destination} noch aktiv ist, koordinieren beide dasselbe Projekt. Deaktiviere ihn dort zuerst.",
@@ -14480,55 +14479,6 @@
     },
     " Beiträge"
   ],
-  "866e80d835d5f450": [
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " Aufgaben, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " von ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " Beiträgen angezeigt"
-  ],
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "f05d00a8afd0e471": "Aktiv",
   "fa4ad578f4acef55": "Archiviert",
   "ab6442d57bfee2bc": "Artefakt archiviert",
@@ -14537,6 +14487,7 @@
   "2309cf3b9f09d6ab": "Artefakt konnte nicht wiederhergestellt werden",
   "b29e3720ff3ce0ad": "Artefaktsammlung",
   "6cad90b5d7699c4e": "Artefakt {title} wiederherstellen",
+  "986c5e18e7e5b63e": "Artefakt {title} archivieren",
   "81a3b9f3621c2598": "Archivierte Artefakte werden geladen...",
   "e9cecf73d5c80d6c": "Keine archivierten Artefakte.",
   "9e0e71048f2e77ca": "Archiviert",

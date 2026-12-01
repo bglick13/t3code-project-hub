@@ -84,6 +84,7 @@ export function ProjectHubArtifactsTab(props: {
     useState<ReadonlyArray<ProjectArtifactMeta> | null>(null);
   const [loadingArchived, setLoadingArchived] = useState(false);
   const [archivedError, setArchivedError] = useState<string | null>(null);
+  const [archivedRefreshNonce, setArchivedRefreshNonce] = useState(0);
   const [archivingArtifactId, setArchivingArtifactId] = useState<string | null>(null);
 
   const [filterText, setFilterText] = useState("");
@@ -157,7 +158,7 @@ export function ProjectHubArtifactsTab(props: {
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads archived artifacts from the server when viewing the Archived collection or when the hub revision updates.
   useEffect(() => {
-    if (collection !== "archived" || snapshot.revision < 0) return;
+    if (collection !== "archived" || snapshot.revision < 0 || archivedRefreshNonce < 0) return;
     let cancelled = false;
     void (async () => {
       const result = await runAtomCommand(
@@ -181,15 +182,26 @@ export function ProjectHubArtifactsTab(props: {
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, collection, snapshot.revision]);
+  }, [registry, environmentId, projectId, collection, snapshot.revision, archivedRefreshNonce]);
 
   const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
   const collectionArtifacts =
     collection === "archived" ? effectiveArchivedArtifacts : activeArtifacts;
+  const selectedInSnapshot =
+    selectedArtifactId !== null &&
+    snapshot.artifacts.some((artifact) => artifact.id === selectedArtifactId);
+  // Refresh when an open artifact drops out of the active snapshot (e.g. archived elsewhere) or updates while absent.
+  const missingArtifactRefreshKey =
+    selectedArtifactId !== null && !selectedInSnapshot ? snapshot.revision : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
-    if (selectedArtifactId === null) return;
+    if (
+      selectedArtifactId === null ||
+      (missingArtifactRefreshKey !== null && missingArtifactRefreshKey < 0)
+    ) {
+      return;
+    }
     let cancelled = false;
     const expectedNonce = requestNonce;
     void (async () => {
@@ -233,7 +245,15 @@ export function ProjectHubArtifactsTab(props: {
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, selectedArtifactId, selectedVersion, requestNonce]);
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    selectedArtifactId,
+    selectedVersion,
+    requestNonce,
+    missingArtifactRefreshKey,
+  ]);
 
   const selectedMetaForEffect =
     selectedArtifactId !== null
@@ -362,11 +382,23 @@ export function ProjectHubArtifactsTab(props: {
   };
 
   const handleSelectCollection = (nextCollection: ArtifactCollectionFilter) => {
-    setCollection(nextCollection);
     if (nextCollection === "archived") {
+      if (collection === "archived" && loadingArchived) return;
+      setCollection("archived");
       setLoadingArchived(true);
       setArchivedError(null);
+      setArchivedRefreshNonce((prev) => prev + 1);
+      return;
     }
+    if (collection === nextCollection) return;
+    setCollection(nextCollection);
+  };
+
+  const handleRetryArchived = () => {
+    if (loadingArchived) return;
+    setLoadingArchived(true);
+    setArchivedError(null);
+    setArchivedRefreshNonce((prev) => prev + 1);
   };
 
   const handleTogglePin = async () => {
@@ -992,26 +1024,42 @@ export function ProjectHubArtifactsTab(props: {
           : gt("Artifacts ({count})", { count: filteredArtifacts.length })}
       </Text>
 
+      {collection === "archived" && archivedError !== null ? (
+        <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
+          <Text textRole="footnote" className="text-danger-foreground">
+            {archivedError}
+          </Text>
+          <View className="flex-row justify-start">
+            <Button
+              label={gt("Retry")}
+              icon="arrow.clockwise"
+              tone="secondary"
+              size="compact"
+              disabled={loadingArchived}
+              onPress={handleRetryArchived}
+            />
+          </View>
+        </View>
+      ) : null}
+
       {collection === "archived" && loadingArchived && filteredArtifacts.length === 0 ? (
         <View className="items-center justify-center py-8">
           <AppActivityIndicator colorClassName="accent-icon-muted" />
         </View>
-      ) : collection === "archived" && archivedError !== null && filteredArtifacts.length === 0 ? (
-        <View className="rounded-2xl border border-border-subtle bg-card p-4">
-          <Text textRole="footnote" className="text-danger-foreground">
-            {archivedError}
-          </Text>
-        </View>
       ) : filteredArtifacts.length === 0 ? (
-        <View className="rounded-2xl border border-border-subtle bg-card p-4">
-          <Text textRole="footnote" className="text-foreground-muted">
-            {collection === "archived" && normalizedFilter.length === 0 && kindFilter === "all" ? (
-              <T>No archived artifacts.</T>
-            ) : (
-              <T>No artifacts match the current filter.</T>
-            )}
-          </Text>
-        </View>
+        collection === "archived" && archivedError !== null ? null : (
+          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              {collection === "archived" &&
+              normalizedFilter.length === 0 &&
+              kindFilter === "all" ? (
+                <T>No archived artifacts.</T>
+              ) : (
+                <T>No artifacts match the current filter.</T>
+              )}
+            </Text>
+          </View>
+        )
       ) : (
         filteredArtifacts.map((artifact) => (
           <View
@@ -1082,16 +1130,27 @@ export function ProjectHubArtifactsTab(props: {
               ) : null}
             </Pressable>
 
-            {canArchive && artifact.archivedAt !== null ? (
+            {canArchive ? (
               <View className="flex-row justify-end border-t border-border-subtle pt-2">
-                <Button
-                  label={gt("Restore")}
-                  icon="arrow.uturn.backward"
-                  tone="secondary"
-                  size="compact"
-                  disabled={archivingArtifactId === artifact.id}
-                  onPress={() => void handleSetArchived(artifact.id, false)}
-                />
+                {artifact.archivedAt !== null ? (
+                  <Button
+                    label={gt("Restore")}
+                    icon="arrow.uturn.backward"
+                    tone="secondary"
+                    size="compact"
+                    disabled={archivingArtifactId === artifact.id}
+                    onPress={() => void handleSetArchived(artifact.id, false)}
+                  />
+                ) : (
+                  <Button
+                    label={gt("Archive")}
+                    icon="archivebox"
+                    tone="secondary"
+                    size="compact"
+                    disabled={archivingArtifactId === artifact.id}
+                    onPress={() => void handleSetArchived(artifact.id, true)}
+                  />
+                )}
               </View>
             ) : null}
           </View>

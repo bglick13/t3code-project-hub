@@ -17,6 +17,7 @@ import {
   type OrchestrationV2Subagent,
   type OrchestrationV2ThreadShell,
   ProjectHubSnapshot,
+  projectHubTimerStatus,
   ProjectId,
   ProjectInboxEvent,
   ProviderDriverKind,
@@ -1601,8 +1602,161 @@ it.effect(
       expect(nightlyErr._tag).toBe("ProjectHubValidationError");
       expect(nightlyErr.message).toContain("nightlyDreamTime");
 
+      // Recurring timer fires -> edited to one-shot -> canceled before firing: must classify as canceled, not fired.
+      const converted = yield* timers.create({
+        projectId,
+        kind: "interval",
+        title: "Converted Recurring",
+        promptHint: "Check conversion",
+        schedule: { type: "interval", everyMs: 60 * 60_000 },
+      });
+      yield* TestClock.adjust("1 hour");
+      yield* timers.fireDueTimers();
+      const afterFire = (yield* timers.list(projectId)).find((t) => t.id === converted.id)!;
+      expect(afterFire.lastFiredAt).not.toBeNull();
+
+      const asOneShot = yield* hub.updateTimer({
+        projectId,
+        timerId: converted.id,
+        schedule: { type: "once", runAt: "1970-01-03T00:00:00.000Z" },
+      });
+      expect(asOneShot.lastFiredAt).toBeNull();
+      yield* timers.cancel(projectId, converted.id);
+      const canceledConverted = (yield* timers.list(projectId)).find((t) => t.id === converted.id)!;
+      expect(projectHubTimerStatus(canceledConverted)).toBe("canceled");
+      const canceledConvertedErr = yield* Effect.flip(hub.resumeTimer(projectId, converted.id));
+      expect(canceledConvertedErr._tag).toBe("ProjectHubValidationError");
+      expect(canceledConvertedErr.message).toContain("canceled");
+
+      // Guard timer resume against disabled Hub and handoff tombstone inside the write transaction.
+      yield* timers.cancel(projectId, intervalTimer.id);
+      yield* hub.updateConfig({ projectId, enabled: false });
+      const disabledErr = yield* Effect.flip(hub.resumeTimer(projectId, intervalTimer.id));
+      expect(disabledErr._tag).toBe("ProjectHubNotEnabledError");
+      expect((yield* timers.list(projectId)).find((t) => t.id === intervalTimer.id)).toMatchObject({
+        enabled: false,
+        nextFireAt: null,
+      });
+
+      yield* db.sql`
+        UPDATE hub_projects
+        SET
+          enabled = 1,
+          handoff_tombstone_json = ${JSON.stringify({
+            movedTo: "env-vps-west",
+            movedAt: "1970-01-01T13:00:00.000Z",
+            wasEnabled: true,
+          })}
+        WHERE project_id = ${projectId}
+      `;
+      const handoffErr = yield* Effect.flip(hub.resumeTimer(projectId, intervalTimer.id));
+      expect(handoffErr._tag).toBe("ProjectHubConflictError");
+      expect(handoffErr.message).toContain("env-vps-west");
+      expect((yield* timers.list(projectId)).find((t) => t.id === intervalTimer.id)).toMatchObject({
+        enabled: false,
+        nextFireAt: null,
+      });
+
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("timer-resume"))),
+);
+
+it.effect(
+  "artifact service: archive/restore mutates only the exact matched row and treats already-matching state as a no-op",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const db = yield* ProjectHubDb.ProjectHubDb;
+        const fs = yield* FileSystem.FileSystem;
+        const hub = yield* ProjectHubService.ProjectHubService;
+        const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const artifacts = yield* ProjectArtifactService.ProjectArtifactService;
+        const projectId = ProjectId.make("proj-art-archive-exact");
+
+        yield* hub.enable({ projectId, createCoordinatorThread: false });
+
+        const artifactA = yield* artifacts.publish({
+          projectId,
+          slug: "artifact-a",
+          title: "Artifact A",
+          kind: "markdown",
+          content: "# A",
+        });
+        // Slug of B deliberately equals the ID of A to catch broad (id = ? OR slug = ?) mutations.
+        const artifactB = yield* artifacts.publish({
+          projectId,
+          slug: artifactA.artifact.id,
+          title: "Artifact B",
+          kind: "markdown",
+          content: "# B",
+        });
+
+        const artifactSignals: Array<string> = [];
+        const ready = yield* Deferred.make<void>();
+        const watcher = yield* Effect.forkScoped(
+          Stream.runForEach(config.changes, (signal) =>
+            Effect.sync(() => {
+              if (signal.projectId === projectId && signal.area === "artifacts") {
+                artifactSignals.push(`${signal.area}:${artifactSignals.length + 1}`);
+              }
+            }),
+          ).pipe(Effect.onInterrupt(() => Effect.void)),
+        );
+        // Yield so the PubSub subscription is active before mutating.
+        yield* Effect.yieldNow;
+        yield* Deferred.succeed(ready, undefined);
+        yield* Deferred.await(ready);
+
+        // Restoring an already-active artifact is a clean no-op: no updatedAt bump, no change notification.
+        yield* TestClock.adjust("5 minutes");
+        const noopRestore = yield* hub.archiveArtifact(projectId, artifactA.artifact.id, false);
+        expect(noopRestore.id).toBe(artifactA.artifact.id);
+        expect(noopRestore.archivedAt).toBeNull();
+        expect(noopRestore.updatedAt).toBe(artifactA.artifact.updatedAt);
+
+        // WS/exact-ID archive of A mutates ONLY A and leaves B untouched.
+        yield* TestClock.adjust("5 minutes");
+        const archivedA = yield* hub.archiveArtifact(projectId, artifactA.artifact.id, true);
+        expect(archivedA.id).toBe(artifactA.artifact.id);
+        expect(archivedA.archivedAt).not.toBeNull();
+        expect(archivedA.updatedAt).not.toBe(artifactA.artifact.updatedAt);
+        const bAfterArchive = (yield* artifacts.list(projectId, { includeArchived: true })).find(
+          (item) => item.id === artifactB.artifact.id,
+        )!;
+        expect(bAfterArchive.archivedAt).toBeNull();
+        expect(bAfterArchive.updatedAt).toBe(artifactB.artifact.updatedAt);
+
+        // Archiving an already-archived artifact is also a clean no-op.
+        yield* TestClock.adjust("5 minutes");
+        const noopArchive = yield* hub.archiveArtifact(projectId, artifactA.artifact.id, true);
+        expect(noopArchive.updatedAt).toBe(archivedA.updatedAt);
+        expect(noopArchive.archivedAt).toBe(archivedA.archivedAt);
+
+        // Exact-ID path (default) does NOT match by slug when no artifact has that ID.
+        const slugOnlyErr = yield* Effect.flip(hub.archiveArtifact(projectId, "artifact-a", false));
+        expect(slugOnlyErr._tag).toBe("ProjectHubNotFoundError");
+
+        // MCP idOrSlug path (matchBySlug: true) deterministically prefers exact ID match (A) over slug match (B).
+        yield* TestClock.adjust("5 minutes");
+        const restoredA = yield* artifacts.archive(projectId, artifactA.artifact.id, false, {
+          matchBySlug: true,
+        });
+        expect(restoredA.id).toBe(artifactA.artifact.id);
+        expect(restoredA.archivedAt).toBeNull();
+        const bAfterRestore = (yield* artifacts.list(projectId, { includeArchived: true })).find(
+          (item) => item.id === artifactB.artifact.id,
+        )!;
+        expect(bAfterRestore.archivedAt).toBeNull();
+        expect(bAfterRestore.updatedAt).toBe(artifactB.artifact.updatedAt);
+
+        // Only the 2 real state transitions (archive A + restore A) emitted change notifications.
+        yield* Effect.yieldNow;
+        yield* Fiber.interrupt(watcher);
+        expect(artifactSignals).toHaveLength(2);
+
+        yield* fs.remove(db.rootDir, { recursive: true, force: true });
+      }),
+    ).pipe(Effect.provide(makeTestEnv("art-archive-exact"))),
 );
 
 it.effect("board service failTask onlyIfOpen fails an open task once and never a settled one", () =>

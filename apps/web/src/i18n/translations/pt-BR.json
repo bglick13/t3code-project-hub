@@ -7670,7 +7670,6 @@
       "v": "v"
     }
   ],
-  "1c1ddbbd4567f2ab": "Disabled",
   "85e5789e4c840287": "Recent Event Inbox",
   "a135af0f1efda8de": "Entre projetos",
   "e462f2b236f1bdbe": "Reativar o Project Hub neste ambiente?\nEste Hub foi movido para {destination} em {movedAt}. Se o Hub em {destination} ainda estiver ativado, os dois vão coordenar o mesmo projeto. Desative-o lá primeiro.",
@@ -14477,56 +14476,6 @@
       "v": "v"
     }
   ],
-  "866e80d835d5f450": [
-    "Mostrando ",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    },
-    " tarefas, ",
-    {
-      "i": 3,
-      "k": "_gt_value_3",
-      "v": "v"
-    },
-    " de ",
-    {
-      "i": 4,
-      "k": "_gt_value_4",
-      "v": "v"
-    },
-    " publicações"
-  ],
-  "e3e1d8b2be063855": [
-    "Task #",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    ": ",
-    {
-      "i": 2,
-      "k": "_gt_value_2",
-      "v": "v"
-    }
-  ],
-  "4a1c76dcbe0b2ec8": [
-    "#",
-    {
-      "i": 1,
-      "k": "_gt_value_1",
-      "v": "v"
-    },
-    " discussion"
-  ],
   "f05d00a8afd0e471": "Ativos",
   "fa4ad578f4acef55": "Arquivados",
   "ab6442d57bfee2bc": "Artefato arquivado",
@@ -14535,6 +14484,7 @@
   "2309cf3b9f09d6ab": "Falha ao restaurar artefato",
   "b29e3720ff3ce0ad": "Coleção de artefatos",
   "6cad90b5d7699c4e": "Restaurar artefato {title}",
+  "986c5e18e7e5b63e": "Arquivar artefato {title}",
   "81a3b9f3621c2598": "Carregando artefatos arquivados...",
   "e9cecf73d5c80d6c": "Nenhum artefato arquivado.",
   "9e0e71048f2e77ca": "Arquivado",

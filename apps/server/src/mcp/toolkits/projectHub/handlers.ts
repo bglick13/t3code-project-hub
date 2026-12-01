@@ -1469,7 +1469,7 @@ const makeHandlers = (
             const archived = input.archived ?? true;
             return {
               artifact: yield* hub.artifacts
-                .archive(projectId, artifactId, archived)
+                .archive(projectId, artifactId, archived, { matchBySlug: true })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
@@ -1480,7 +1480,7 @@ const makeHandlers = (
             );
             return {
               artifact: yield* hub.artifacts
-                .archive(projectId, artifactId, false)
+                .archive(projectId, artifactId, false, { matchBySlug: true })
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }

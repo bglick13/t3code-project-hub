@@ -279,6 +279,9 @@ export class ProjectArtifactService extends Context.Service<
       projectId: ProjectId,
       artifactId: string,
       archived: boolean,
+      options?: {
+        readonly matchBySlug?: boolean | undefined;
+      },
     ) => Effect.Effect<ProjectArtifactMeta, ProjectHubNotFoundError | ProjectHubStorageError>;
     readonly history: (
       projectId: ProjectId,
@@ -355,21 +358,30 @@ const make = Effect.gen(function* () {
 
   const list: ProjectArtifactService["Service"]["list"] = Effect.fn("ProjectArtifactService.list")(
     function* (projectId, options) {
-      const rows = yield* db.sql<ArtifactRow>`
-        SELECT * FROM hub_artifacts
-        WHERE project_id = ${projectId}
-        ORDER BY pinned DESC, updated_at DESC
-      `.pipe(
+      const query =
+        options?.archivedOnly === true
+          ? db.sql<ArtifactRow>`
+              SELECT * FROM hub_artifacts
+              WHERE project_id = ${projectId} AND archived_at IS NOT NULL
+              ORDER BY pinned DESC, updated_at DESC
+            `
+          : options?.includeArchived === true
+            ? db.sql<ArtifactRow>`
+                SELECT * FROM hub_artifacts
+                WHERE project_id = ${projectId}
+                ORDER BY pinned DESC, updated_at DESC
+              `
+            : db.sql<ArtifactRow>`
+                SELECT * FROM hub_artifacts
+                WHERE project_id = ${projectId} AND archived_at IS NULL
+                ORDER BY pinned DESC, updated_at DESC
+              `;
+      const rows = yield* query.pipe(
         Effect.mapError(
           (cause) => new ProjectHubStorageError({ operation: "artifact.list", cause }),
         ),
       );
       return rows.map(decodeArtifact).filter((artifact) => {
-        if (options?.archivedOnly === true) {
-          if (artifact.archivedAt === null) return false;
-        } else if (options?.includeArchived !== true && artifact.archivedAt !== null) {
-          return false;
-        }
         if (options?.kind !== undefined && artifact.kind !== options.kind) return false;
         if (options?.pinnedOnly === true && !artifact.pinned) return false;
         if (options?.tag !== undefined && !artifact.tags.includes(options.tag)) return false;
@@ -792,32 +804,62 @@ const make = Effect.gen(function* () {
 
   const archive: ProjectArtifactService["Service"]["archive"] = Effect.fn(
     "ProjectArtifactService.archive",
-  )(function* (projectId, artifactId, archived) {
+  )(function* (projectId, artifactId, archived, options) {
     const now = yield* nowIso;
-    yield* db.sql`
-      UPDATE hub_artifacts
-      SET archived_at = ${archived ? now : null}, updated_at = ${now}
-      WHERE project_id = ${projectId} AND (id = ${artifactId} OR slug = ${artifactId})
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "artifact.archive", cause }),
-      ),
-    );
-    const rows = yield* db.sql<ArtifactRow>`
-      SELECT * FROM hub_artifacts
-      WHERE project_id = ${projectId} AND (id = ${artifactId} OR slug = ${artifactId})
-      LIMIT 1
-    `.pipe(
-      Effect.mapError(
-        (cause) => new ProjectHubStorageError({ operation: "artifact.archive.read", cause }),
-      ),
-    );
-    const row = rows[0];
-    if (row === undefined) {
-      return yield* new ProjectHubNotFoundError({ entity: "ProjectArtifact", id: artifactId });
+    const matchBySlug = options?.matchBySlug === true;
+    const txResult = yield* db.sql
+      .withTransaction(
+        Effect.gen(function* () {
+          const byIdRows = yield* db.sql<ArtifactRow>`
+            SELECT * FROM hub_artifacts
+            WHERE project_id = ${projectId} AND id = ${artifactId}
+            LIMIT 1
+          `;
+          let existing = byIdRows[0];
+          if (existing === undefined && matchBySlug) {
+            const bySlugRows = yield* db.sql<ArtifactRow>`
+              SELECT * FROM hub_artifacts
+              WHERE project_id = ${projectId} AND slug = ${artifactId}
+              LIMIT 1
+            `;
+            existing = bySlugRows[0];
+          }
+          if (existing === undefined) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "ProjectArtifact",
+              id: artifactId,
+            });
+          }
+          const alreadyArchived = existing.archived_at !== null;
+          if (alreadyArchived === archived) {
+            return { row: existing, mutated: false as const };
+          }
+          const updatedRows = yield* db.sql<ArtifactRow>`
+            UPDATE hub_artifacts
+            SET archived_at = ${archived ? now : null}, updated_at = ${now}
+            WHERE project_id = ${projectId} AND id = ${existing.id}
+            RETURNING *
+          `;
+          const updated = updatedRows[0];
+          if (updated === undefined) {
+            return yield* new ProjectHubNotFoundError({
+              entity: "ProjectArtifact",
+              id: artifactId,
+            });
+          }
+          return { row: updated, mutated: true as const };
+        }),
+      )
+      .pipe(
+        Effect.catchTags({
+          SqlError: (cause) =>
+            Effect.fail(new ProjectHubStorageError({ operation: "artifact.archive", cause })),
+        }),
+      );
+    if (txResult.mutated) {
+      yield* configService.notifyChange({ projectId, area: "artifacts" });
     }
-    yield* configService.notifyChange({ projectId, area: "artifacts" });
-    return decodeArtifact(row);
+    return decodeArtifact(txResult.row);
   });
 
   const history: ProjectArtifactService["Service"]["history"] = Effect.fn(
