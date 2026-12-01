@@ -2273,8 +2273,10 @@ it.effect("a question's answer is stored, wakes the Coordinator once, and can be
         question: question.title,
         optionId: "later",
         label: "After the freeze",
+        isCustom: false,
         previousOptionId: "now",
         previousLabel: "Ship now",
+        previousIsCustom: false,
       },
     });
 
@@ -2494,6 +2496,7 @@ it.effect("free-form Other reply records custom answer, supports edits, and vali
         revision: 1,
         optionId: "__other__",
         label: "Let's discuss SQLite cache before committing",
+        isCustom: true,
         question: question.title,
         detail: question.body,
       },
@@ -2523,8 +2526,10 @@ it.effect("free-form Other reply records custom answer, supports edits, and vali
         revision: 2,
         optionId: "lru",
         label: "Use in-memory LRU",
+        isCustom: false,
         previousOptionId: "__other__",
         previousLabel: "Let's discuss SQLite cache before committing",
+        previousIsCustom: true,
         question: question.title,
         detail: question.body,
       },
@@ -2632,6 +2637,42 @@ it.effect(
         }),
       );
       expect(conflict._tag).toBe("ProjectHubConflictError");
+
+      // A legacy canned option with exact id "__other__" carries isCustom=false and stays distinct
+      // from a free-form custom reply (isCustom=true).
+      const exactLegacy = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Legacy exact __other__ option",
+        body: "Pick an option.",
+        options: [
+          { id: "__other__", label: "Legacy other canned choice" },
+          { id: "keep", label: "Keep as is" },
+        ],
+      });
+      const pickedExactLegacy = yield* outbox.answer({
+        projectId,
+        messageId: exactLegacy.id,
+        optionId: "__other__",
+        expectedRevision: 0,
+      });
+      expect(pickedExactLegacy.answer).toMatchObject({
+        optionId: "__other__",
+        label: "Legacy other canned choice",
+        isCustom: false,
+      });
+      const switchedToCustom = yield* outbox.answer({
+        projectId,
+        messageId: exactLegacy.id,
+        optionId: "__other__",
+        customText: "Actually let's discuss first",
+        expectedRevision: 1,
+      });
+      expect(switchedToCustom.answer).toMatchObject({
+        optionId: "__other__",
+        label: "Actually let's discuss first",
+        isCustom: true,
+      });
 
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("question-legacy-prefix"))),

@@ -504,3 +504,98 @@ it("preserves custom reply draft across mobile banner collapse and expand and cl
     vi.unstubAllGlobals();
   }
 });
+
+it("keeps an in-progress mobile Coordinator reply draft visible across live answer and dismissal updates until cancelled", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  permission.canAnswer = true;
+  permission.canDismiss = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(
+        <CoordinatorOutboxQuestions
+          environmentId={ENV_ID}
+          outbox={[makeQuestion({ answerRevision: 0 })]}
+          supportsCustomAnswer
+        />,
+      );
+    });
+
+    act(() => {
+      container.querySelector<HTMLButtonElement>('button[aria-label="Other…"]')!.click();
+    });
+    const input = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    )!;
+    act(() => {
+      setTextareaValue(input, "Mobile draft kept during live update");
+    });
+
+    // Live snapshot updates the question as answered on another device.
+    act(() => {
+      root.render(
+        <CoordinatorOutboxQuestions
+          environmentId={ENV_ID}
+          supportsCustomAnswer
+          outbox={[
+            makeQuestion({
+              status: "read",
+              answerRevision: 1,
+              answer: {
+                optionId: "canary",
+                label: "Canary first",
+                answeredAt: "2026-12-01T10:05:00.000Z",
+                isCustom: false,
+              },
+            }),
+          ]}
+        />,
+      );
+    });
+
+    const inputAfterAnswer = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    );
+    expect(inputAfterAnswer?.value).toBe("Mobile draft kept during live update");
+    expect(container.textContent).toContain("Answered. Pick another option to change your answer.");
+
+    // Live snapshot updates the question as dismissed on another device.
+    act(() => {
+      root.render(
+        <CoordinatorOutboxQuestions
+          environmentId={ENV_ID}
+          supportsCustomAnswer
+          outbox={[
+            makeQuestion({
+              status: "dismissed",
+              answerRevision: 0,
+              answer: null,
+            }),
+          ]}
+        />,
+      );
+    });
+
+    const inputAfterDismiss = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    );
+    expect(inputAfterDismiss?.value).toBe("Mobile draft kept during live update");
+    expect(container.textContent).toContain(
+      "This question was dismissed before your reply was sent.",
+    );
+    expect(container.querySelector('button[aria-label="Dismiss question"]')).toBeNull();
+
+    // Cancelling clears the draft and hides the dismissed question.
+    const cancelButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Cancel",
+    )!;
+    act(() => {
+      cancelButton.click();
+    });
+    expect(container.textContent).toBe("");
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

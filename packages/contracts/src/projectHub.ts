@@ -1029,6 +1029,7 @@ export const ProjectOutboxAnswer = Schema.Struct({
   optionId: TrimmedNonEmptyString,
   label: TrimmedNonEmptyString,
   answeredAt: IsoDateTime,
+  isCustom: Schema.optional(Schema.Boolean),
 });
 export type ProjectOutboxAnswer = typeof ProjectOutboxAnswer.Type;
 

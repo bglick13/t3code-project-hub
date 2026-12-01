@@ -1782,6 +1782,42 @@ it.effect("Outbox answers reach the Coordinator intact, with the latest choice e
         'the user chose Other (custom reply): "Let\'s pause and review canary latency first". You last received "Roll back" (optionId=rollback)',
       );
 
+      // A legacy question whose canned option id is literally "__other__" formats as a canned pick,
+      // and switching to a free-form reply distinguishes the previous canned pick from the custom reply.
+      const legacyExactQuestion = yield* outbox.publish({
+        projectId,
+        level: "attention",
+        title: "Legacy exact __other__ question",
+        body: "Choose how to proceed.",
+        options: [
+          { id: "__other__", label: "Legacy canned other" },
+          { id: "skip", label: "Skip" },
+        ],
+      });
+      yield* outbox.answer({
+        projectId,
+        messageId: legacyExactQuestion.id,
+        optionId: "__other__",
+      });
+      expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+      const legacyCannedPrompt = dispatched.at(-1)?.prompt ?? "";
+      expect(legacyCannedPrompt).toContain(
+        'the user chose "Legacy canned other" (optionId=__other__).',
+      );
+      expect(legacyCannedPrompt).not.toContain("Other (custom reply)");
+
+      yield* outbox.answer({
+        projectId,
+        messageId: legacyExactQuestion.id,
+        optionId: "__other__",
+        customText: "Let's review before picking",
+      });
+      expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+      const legacyToCustomPrompt = dispatched.at(-1)?.prompt ?? "";
+      expect(legacyToCustomPrompt).toContain(
+        'the user chose Other (custom reply): "Let\'s review before picking". You last received "Legacy canned other" (optionId=__other__) for this question',
+      );
+
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("outbox-answer-wake", dispatched)));
   }),

@@ -184,8 +184,10 @@ const OutboxAnswerPayload = Schema.Struct({
   revision: PositiveInt,
   optionId: Schema.String,
   label: Schema.String,
+  isCustom: Schema.optional(Schema.Boolean),
   previousOptionId: Schema.optional(Schema.String),
   previousLabel: Schema.optional(Schema.String),
+  previousIsCustom: Schema.optional(Schema.Boolean),
   question: Schema.String,
   detail: Schema.optional(Schema.String),
 });
@@ -218,7 +220,12 @@ const decodeQuestion = (
     options,
     answer:
       chosen !== undefined && row.answered_at != null
-        ? { optionId: chosen.id, label: chosen.label, answeredAt: row.answered_at }
+        ? {
+            optionId: chosen.id,
+            label: chosen.label,
+            answeredAt: row.answered_at,
+            isCustom: chosen.isCustom,
+          }
         : null,
     answerRevision: row.answer_revision ?? 0,
   };
@@ -1100,9 +1107,14 @@ const make = Effect.gen(function* () {
           revision,
           optionId: chosen.id,
           label: chosen.label,
+          isCustom: chosen.isCustom,
           ...(previous === undefined
             ? {}
-            : { previousOptionId: previous.id, previousLabel: previous.label }),
+            : {
+                previousOptionId: previous.id,
+                previousLabel: previous.label,
+                previousIsCustom: previous.isCustom,
+              }),
           question: clip(row.title, OUTBOX_ANSWER_QUESTION_CHARS),
           ...(detail.length === 0 ? {} : { detail: clip(detail, OUTBOX_ANSWER_DETAIL_CHARS) }),
         };

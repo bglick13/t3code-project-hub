@@ -77,6 +77,14 @@ export function OutboxQuestionChoices(props: {
     if (result._tag !== "Failure") return;
     const staleCode = outboxAnswerStaleCode(result.cause);
     if (staleCode === "conflict") {
+      const currentRevision = outboxMessageAnswerRevision(props.message);
+      if (
+        draft !== undefined &&
+        currentRevision !== undefined &&
+        currentRevision !== draft.expectedRevision
+      ) {
+        setDraft({ ...draft, expectedRevision: currentRevision });
+      }
       Dialog.alert(
         gt("Question already answered"),
         gt(
@@ -202,6 +210,11 @@ export function OutboxQuestionChoices(props: {
             textAlignVertical="top"
             className="min-h-16"
           />
+          {props.message.status === "dismissed" ? (
+            <Text textRole="caption" className="text-danger">
+              {gt("This question was dismissed before your reply was sent.")}
+            </Text>
+          ) : null}
           <View className="flex-row justify-end gap-2">
             <Button
               label={gt("Cancel")}
@@ -263,7 +276,13 @@ export function CoordinatorOutboxQuestions(props: {
     ReadonlyMap<string, OutboxCustomReplyDraft>
   >(() => new Map());
 
-  const questions = openOutboxQuestions(props.outbox);
+  const retainedMessageIds = new Set<string>();
+  for (const [id, draft] of customDraftsById) {
+    if (draft.open || draft.text.trim().length > 0) {
+      retainedMessageIds.add(id);
+    }
+  }
+  const questions = openOutboxQuestions(props.outbox, retainedMessageIds);
   if (questions.length === 0) return null;
 
   const leadQuestion = questions[0]!;
@@ -371,7 +390,7 @@ export function CoordinatorOutboxQuestions(props: {
           </View>
         </Pressable>
 
-        {questions.length === 1 && canDismiss ? (
+        {questions.length === 1 && canDismiss && leadQuestion.status !== "dismissed" ? (
           <Pressable
             accessibilityRole="button"
             accessibilityLabel={gt("Dismiss question")}
@@ -413,7 +432,7 @@ export function CoordinatorOutboxQuestions(props: {
                     >
                       {message.title}
                     </Text>
-                    {questions.length > 1 && canDismiss ? (
+                    {questions.length > 1 && canDismiss && message.status !== "dismissed" ? (
                       <Pressable
                         accessibilityRole="button"
                         accessibilityLabel={gt("Dismiss {title}", { title: message.title })}

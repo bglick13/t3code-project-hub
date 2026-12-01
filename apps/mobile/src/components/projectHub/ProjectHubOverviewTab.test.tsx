@@ -122,6 +122,9 @@ vi.mock("../../state/server", async () => {
       projectHubUpdateConfig: {
         permissionAtom: () => allow,
       },
+      projectHubDisable: {
+        permissionAtom: () => allow,
+      },
       projectHubWake: {
         permissionAtom: () => allow,
       },

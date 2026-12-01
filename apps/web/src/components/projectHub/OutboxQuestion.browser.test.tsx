@@ -379,6 +379,75 @@ it("preserves custom reply draft across banner collapse and expand and clears it
   await expect.element(restoredTextarea).not.toBeInTheDocument();
 });
 
+it("keeps an in-progress Coordinator reply draft visible across live answer and dismissal updates until cancelled", async () => {
+  answerSpy.mockClear();
+  await using screen = await render(
+    <CoordinatorOutboxQuestions
+      environmentId={ENV_ID}
+      outbox={[question({ answerRevision: 0 })]}
+      supportsCustomAnswer
+    />,
+  );
+
+  await page.getByRole("button", { name: "Other…" }).click();
+  const textarea = page.getByRole("textbox", { name: "Custom reply to Coordinator question" });
+  await userEvent.type(textarea, "My in-progress custom reply");
+
+  // Live snapshot arrives after another device answered the question.
+  await screen.rerender(
+    <CoordinatorOutboxQuestions
+      environmentId={ENV_ID}
+      supportsCustomAnswer
+      outbox={[
+        question({
+          status: "read",
+          answerRevision: 1,
+          answer: {
+            optionId: "mock",
+            label: "Mock the S3 client",
+            answeredAt: "2026-11-29T12:15:00.000Z",
+            isCustom: false,
+          },
+        }),
+      ]}
+    />,
+  );
+
+  await expect.element(textarea).toBeVisible();
+  await expect.element(textarea).toHaveValue("My in-progress custom reply");
+  await expect
+    .element(page.getByText("Answered. Pick another option to change your answer."))
+    .toBeVisible();
+
+  // Live snapshot arrives after another device dismissed the question.
+  await screen.rerender(
+    <CoordinatorOutboxQuestions
+      environmentId={ENV_ID}
+      supportsCustomAnswer
+      outbox={[
+        question({
+          status: "dismissed",
+          answerRevision: 0,
+          answer: null,
+        }),
+      ]}
+    />,
+  );
+
+  await expect.element(textarea).toBeVisible();
+  await expect.element(textarea).toHaveValue("My in-progress custom reply");
+  await expect
+    .element(page.getByText("This question was dismissed before your reply was sent."))
+    .toBeVisible();
+  await expect
+    .element(page.getByRole("button", { name: "Dismiss question" }))
+    .not.toBeInTheDocument();
+
+  // Cancelling clears the draft and removes the dismissed question from the banner.
+  await page.getByRole("button", { name: "Cancel" }).click();
+  await expect.element(page.getByText("The Coordinator is asking")).not.toBeInTheDocument();
+});
+
 it("bounds banner height in a 240x260 pane so chat stays visible and wraps long unbroken body text without horizontal overflow", async () => {
   const longUnbrokenBody = `https://example.com/${"unbroken_segment_".repeat(16)}end`;
   await using screen = await render(

@@ -69,6 +69,41 @@ describe("outboxQuestionChoices", () => {
     expect(isCustomOutboxAnswer({ optionId: "now" })).toBe(false);
     expect(isCustomOutboxAnswer(null)).toBe(false);
   });
+
+  it("uses explicit isCustom to distinguish a legacy __other__ canned option from a custom reply", () => {
+    const legacyOptions = [
+      { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: "Legacy other option" },
+      { id: "keep", label: "Keep" },
+    ];
+    const cannedAnswer = {
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      label: "Legacy other option",
+      answeredAt: "2026-11-29T10:05:00.000Z",
+      isCustom: false,
+    };
+    expect(isCustomOutboxAnswer(cannedAnswer)).toBe(false);
+    expect(
+      outboxQuestionChoices(message({ options: legacyOptions, answer: cannedAnswer })).map(
+        (choice) => [choice.id, choice.selected],
+      ),
+    ).toEqual([
+      [PROJECT_OUTBOX_OTHER_OPTION_ID, true],
+      ["keep", false],
+    ]);
+
+    const customAnswer = {
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      label: "Write a custom reply instead",
+      answeredAt: "2026-11-29T10:06:00.000Z",
+      isCustom: true,
+    };
+    expect(isCustomOutboxAnswer(customAnswer)).toBe(true);
+    expect(
+      outboxQuestionChoices(message({ options: legacyOptions, answer: customAnswer })).every(
+        (choice) => !choice.selected,
+      ),
+    ).toBe(true);
+  });
 });
 
 describe("openOutboxQuestions", () => {
@@ -94,6 +129,28 @@ describe("openOutboxQuestions", () => {
       message({ id: "new", options, createdAt: "2026-11-29T11:00:00.000Z" }),
     ]);
     expect(open.map((item) => item.id)).toEqual(["new", "old"]);
+  });
+
+  it("retains answered or dismissed questions when their id is in retainedMessageIds", () => {
+    const retained = openOutboxQuestions(
+      [
+        message({
+          id: "answered",
+          options,
+          createdAt: "2026-11-29T10:01:00.000Z",
+          answer: { optionId: "now", label: "Ship now", answeredAt: "2026-11-29T10:02:00.000Z" },
+        }),
+        message({
+          id: "dismissed",
+          options,
+          createdAt: "2026-11-29T10:03:00.000Z",
+          status: "dismissed",
+        }),
+        message({ id: "plain", createdAt: "2026-11-29T10:04:00.000Z" }),
+      ],
+      new Set(["answered", "dismissed", "plain"]),
+    );
+    expect(retained.map((item) => item.id)).toEqual(["dismissed", "answered"]);
   });
 });
 

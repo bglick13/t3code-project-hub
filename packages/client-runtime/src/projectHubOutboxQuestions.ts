@@ -46,9 +46,11 @@ export function isLongCoordinatorQuestionBody(body: string): boolean {
 
 /** Whether the stored answer is a free-form "Other" reply rather than one of the canned options. */
 export function isCustomOutboxAnswer(
-  answer: Pick<ProjectOutboxAnswer, "optionId"> | null | undefined,
+  answer: Pick<ProjectOutboxAnswer, "optionId" | "isCustom"> | null | undefined,
 ): boolean {
-  return answer?.optionId === PROJECT_OUTBOX_OTHER_OPTION_ID;
+  if (answer == null) return false;
+  if (answer.isCustom !== undefined) return answer.isCustom;
+  return answer.optionId === PROJECT_OUTBOX_OTHER_OPTION_ID;
 }
 
 /** Answer revision for optimistic concurrency (0 when unanswered; undefined on older hosts once answered). */
@@ -79,24 +81,26 @@ export function outboxAnswerStaleCode(
 export function outboxQuestionChoices(
   message: Pick<ProjectOutboxMessage, "options" | "answer">,
 ): ReadonlyArray<OutboxQuestionChoice> {
-  const answerId = message.answer?.optionId ?? null;
+  const answerId = isCustomOutboxAnswer(message.answer) ? null : (message.answer?.optionId ?? null);
   return (message.options ?? []).map((option) => ({
     ...option,
     selected: option.id === answerId,
   }));
 }
 
-/** Questions still waiting on the user, newest first. */
+/** Questions still waiting on the user, plus any with an active draft being edited, newest first. */
 export function openOutboxQuestions(
   outbox: ReadonlyArray<ProjectOutboxMessage>,
+  retainedMessageIds?: ReadonlySet<string>,
 ): ReadonlyArray<ProjectOutboxMessage> {
   return outbox
     .filter(
       (message) =>
         (message.options?.length ?? 0) > 0 &&
-        message.answer == null &&
-        message.status !== "dismissed" &&
-        message.status !== "suppressed",
+        ((message.answer == null &&
+          message.status !== "dismissed" &&
+          message.status !== "suppressed") ||
+          retainedMessageIds?.has(message.id) === true),
     )
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
 }

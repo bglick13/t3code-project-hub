@@ -98,6 +98,14 @@ export function OutboxQuestionChoices({
         "This question was already answered while you were typing. Review the latest answer before replying again.",
       );
       setConflictNotice(description);
+      const currentRevision = outboxMessageAnswerRevision(message);
+      if (
+        draft !== undefined &&
+        currentRevision !== undefined &&
+        currentRevision !== draft.expectedRevision
+      ) {
+        setDraft({ ...draft, expectedRevision: currentRevision });
+      }
       toastManager.add({
         type: "error",
         title: gt("Question already answered"),
@@ -258,12 +266,12 @@ export function OutboxQuestionChoices({
             placeholder={gt("Write a custom reply or ask to discuss tradeoffs…")}
             aria-label={gt("Custom reply to Coordinator question")}
           />
-          {conflictNotice !== null ? (
+          {conflictNotice !== null || message.status === "dismissed" ? (
             <p
               role="alert"
               className="min-w-0 break-words wrap-anywhere text-xs text-destructive-foreground"
             >
-              {conflictNotice}
+              {conflictNotice ?? gt("This question was dismissed before your reply was sent.")}
             </p>
           ) : null}
           <div className="flex items-center justify-end gap-1.5">
@@ -328,7 +336,13 @@ export function CoordinatorOutboxQuestions({
     ReadonlyMap<string, OutboxCustomReplyDraft>
   >(() => new Map());
 
-  const questions = openOutboxQuestions(outbox);
+  const retainedMessageIds = new Set<string>();
+  for (const [id, draft] of customDraftsById) {
+    if (draft.open || draft.text.trim().length > 0) {
+      retainedMessageIds.add(id);
+    }
+  }
+  const questions = openOutboxQuestions(outbox, retainedMessageIds);
   if (questions.length === 0) return null;
 
   const leadQuestion = questions[0]!;
@@ -420,7 +434,7 @@ export function CoordinatorOutboxQuestions({
               <T context="collapse Coordinator question banner">Collapse</T>
             )}
           </Button>
-          {questions.length === 1 && canDismiss ? (
+          {questions.length === 1 && canDismiss && leadQuestion.status !== "dismissed" ? (
             <Button
               size="xs"
               variant="ghost"
@@ -447,7 +461,7 @@ export function CoordinatorOutboxQuestions({
                   <p className="min-w-0 flex-1 break-words wrap-anywhere text-sm font-medium text-foreground">
                     {message.title}
                   </p>
-                  {questions.length > 1 && canDismiss ? (
+                  {questions.length > 1 && canDismiss && message.status !== "dismissed" ? (
                     <Button
                       size="xs"
                       variant="ghost"
