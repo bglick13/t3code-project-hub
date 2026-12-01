@@ -77,6 +77,9 @@ const reactTests = [
   "src/components/projectHub/OutboxQuestion.test.tsx",
   "src/components/projectHub/ProjectHubHomeStrip.test.tsx",
   "src/components/projectHub/ProjectHubOverviewTab.test.tsx",
+  "src/features/project-hub/ProjectHubRouteScreen.test.tsx",
+  "src/features/settings/SettingsProjectOverviewRouteScreen.test.tsx",
+  "src/features/settings/settings-environment-filter.test.tsx",
 ];
 
 const sourceRoot = `${normalizePath(NodeURL.fileURLToPath(new URL("./src", import.meta.url)))}/`;

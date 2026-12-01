@@ -33,11 +33,13 @@ export function ProjectHubIdentityPopover({
   projectName,
   fallbackProjects,
   projectSettingsKey,
+  projectSettingsCheckoutKey = null,
 }: {
   readonly project: Project;
   readonly projectName: string;
   readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
   readonly projectSettingsKey: string | null;
+  readonly projectSettingsCheckoutKey?: string | null | undefined;
 }) {
   const gt = useGT();
   const resolveMessage = useMessages();
@@ -164,6 +166,7 @@ export function ProjectHubIdentityPopover({
             projectName={projectName}
             fallbackProjects={fallbackProjects}
             projectSettingsKey={projectSettingsKey}
+            projectSettingsCheckoutKey={projectSettingsCheckoutKey}
             canEditProject={canEditProject}
             savingIcon={savingIcon}
             onChooseIcon={() => {
@@ -199,6 +202,7 @@ function ProjectHubIdentityPopoverBody({
   projectName,
   fallbackProjects,
   projectSettingsKey,
+  projectSettingsCheckoutKey,
   canEditProject,
   savingIcon,
   onChooseIcon,
@@ -210,6 +214,7 @@ function ProjectHubIdentityPopoverBody({
   readonly projectName: string;
   readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
   readonly projectSettingsKey: string | null;
+  readonly projectSettingsCheckoutKey: string | null;
   readonly canEditProject: boolean;
   readonly savingIcon: boolean;
   readonly onChooseIcon: () => void;
@@ -310,7 +315,18 @@ function ProjectHubIdentityPopoverBody({
             size="xs"
             variant="ghost"
             onClick={onClose}
-            render={<Link to="/projects/$projectKey" params={{ projectKey: projectSettingsKey }} />}
+            render={
+              <Link
+                to="/settings/projects"
+                search={{
+                  project: projectSettingsKey,
+                  machine: project.environmentId,
+                  ...(projectSettingsCheckoutKey !== null
+                    ? { checkout: projectSettingsCheckoutKey }
+                    : {}),
+                }}
+              />
+            }
           >
             <SettingsIcon className="size-3.5" />
             <T>Project settings</T>

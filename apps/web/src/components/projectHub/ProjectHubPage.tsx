@@ -449,6 +449,7 @@ export function ProjectHubSplitWorkspace({
   project,
   fallbackProjects,
   projectSettingsKey,
+  projectSettingsCheckoutKey,
   projectName,
   workspaceRoot,
   snapshot,
@@ -463,6 +464,7 @@ export function ProjectHubSplitWorkspace({
   readonly project?: Project | null | undefined;
   readonly fallbackProjects?: ReadonlyArray<ProjectFaviconProject> | undefined;
   readonly projectSettingsKey?: string | null | undefined;
+  readonly projectSettingsCheckoutKey?: string | null | undefined;
   readonly projectName: string;
   readonly workspaceRoot: string | undefined;
   readonly snapshot: ProjectHubSnapshot;
@@ -749,6 +751,7 @@ export function ProjectHubSplitWorkspace({
                   projectName={projectName}
                   fallbackProjects={fallbackProjects}
                   projectSettingsKey={projectSettingsKey ?? null}
+                  projectSettingsCheckoutKey={projectSettingsCheckoutKey ?? null}
                 />
               ) : (
                 <span className="flex min-w-0 items-center gap-1.5">
@@ -1063,6 +1066,17 @@ export function ProjectHubPage() {
     ) ?? null;
   const projectFallbackIcons =
     currentGroup && project ? groupIconFallbacks(currentGroup.memberProjects, project) : undefined;
+  const currentGroupMember =
+    currentGroup?.memberProjects.find(
+      (member) => member.environmentId === environmentId && member.id === projectId,
+    ) ?? null;
+  const projectSettingsCheckoutKey =
+    currentGroup !== null &&
+    currentGroupMember !== null &&
+    currentGroup.memberProjects.filter((member) => member.environmentId === environmentId).length >
+      1
+      ? currentGroupMember.physicalProjectKey
+      : null;
   const projectSettingsKey =
     currentGroup !== null
       ? getSidebarProjectSettingsKey(
@@ -1114,6 +1128,7 @@ export function ProjectHubPage() {
           project={project}
           fallbackProjects={projectFallbackIcons}
           projectSettingsKey={projectSettingsKey}
+          projectSettingsCheckoutKey={projectSettingsCheckoutKey}
           projectName={projectName}
           workspaceRoot={project?.workspaceRoot}
           snapshot={snapshot}
@@ -1135,10 +1150,12 @@ export function ProjectHubPage() {
             <WorkspaceBreadcrumbItem>
               {project ? (
                 <ProjectHubIdentityPopover
+                  key={`${environmentId}:${projectId}`}
                   project={project}
                   projectName={projectName}
                   fallbackProjects={projectFallbackIcons}
                   projectSettingsKey={projectSettingsKey}
+                  projectSettingsCheckoutKey={projectSettingsCheckoutKey}
                 />
               ) : (
                 <span className="flex min-w-0 items-center gap-1.5">

@@ -74,12 +74,18 @@ vi.mock(import("@tanstack/react-router"), async (original) => ({
     children,
     to,
     params,
+    search,
   }: {
     readonly children?: ReactNode;
     readonly to?: string;
     readonly params?: Record<string, string>;
+    readonly search?: Record<string, unknown>;
   }) => (
-    <a data-to={to} data-params={params ? JSON.stringify(params) : undefined}>
+    <a
+      data-to={to}
+      data-params={params ? JSON.stringify(params) : undefined}
+      data-search={search ? JSON.stringify(search) : undefined}
+    >
       {children}
     </a>
   )) as never,
@@ -915,4 +921,143 @@ it("falls back cleanly in the Hub header when project metadata has not loaded ye
     )
     .toBeVisible();
   expect(screen.container.querySelector(`[aria-label="Customize ${LOCAL_PROJECT_ID}"]`)).toBeNull();
+});
+
+it("unmounts any open non-enabled Hub header popover draft when navigating to another project", async () => {
+  resetCatchUpTestState();
+  const projectA = makeProject({
+    id: LOCAL_PROJECT_ID,
+    environmentId: LOCAL_ENV_ID,
+    title: "Project Alpha",
+    hasCustomTitle: true,
+    workspaceRoot: "/workspace/alpha",
+  });
+  const projectB = makeProject({
+    id: REMOTE_PROJECT_ID,
+    environmentId: REMOTE_ENV_ID,
+    title: "Project Beta",
+    hasCustomTitle: true,
+    workspaceRoot: "/workspace/beta",
+  });
+  mockProjectOverride = projectA;
+  mockRouteParams = {
+    environmentId: LOCAL_ENV_ID,
+    projectId: LOCAL_PROJECT_ID,
+  };
+  mockRouteSearch = {};
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+    [REMOTE_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockProjectGroups = buildSidebarProjectSnapshots({
+    projects: [projectA, projectB],
+    settings: {
+      sidebarProjectGroupingMode: "separate",
+      sidebarProjectGroupingOverrides: {},
+    },
+    primaryEnvironmentId: LOCAL_ENV_ID,
+    resolveEnvironmentLabel: (envId) => (envId === REMOTE_ENV_ID ? "Devbox" : "MacBook"),
+  });
+  mockSummariesByEnv = new Map([
+    [LOCAL_ENV_ID, [makeSummary(LOCAL_PROJECT_ID, false)]],
+    [REMOTE_ENV_ID, [makeSummary(REMOTE_PROJECT_ID, false)]],
+  ]);
+  mockSnapshot = makeSnapshot(LOCAL_PROJECT_ID, false);
+
+  await using screen = await render(<ProjectHubPage />);
+
+  await userEvent.click(screen.getByRole("button", { name: "Customize Project Alpha" }));
+  const draftInput = page.getByLabelText("Project name");
+  await expect.element(draftInput).toHaveValue("Project Alpha");
+  await userEvent.clear(draftInput);
+  await userEvent.type(draftInput, "Stale Alpha Draft");
+
+  // Navigate to Project Beta while the onboarding header popover is still open.
+  mockProjectOverride = projectB;
+  mockRouteParams = {
+    environmentId: REMOTE_ENV_ID,
+    projectId: REMOTE_PROJECT_ID,
+  };
+  mockSnapshot = makeSnapshot(REMOTE_PROJECT_ID, false);
+  await screen.rerender(<ProjectHubPage />);
+
+  await expect.element(page.getByLabelText("Project name")).not.toBeInTheDocument();
+  await userEvent.click(screen.getByRole("button", { name: "Customize Project Beta" }));
+  await expect.element(page.getByLabelText("Project name")).toHaveValue("Project Beta");
+  expect(updateProjectSpy).not.toHaveBeenCalled();
+});
+
+it("scopes the Hub Project settings link to the active environment and checkout", async () => {
+  resetCatchUpTestState();
+  const localMain = makeProject({
+    id: LOCAL_PROJECT_ID,
+    environmentId: LOCAL_ENV_ID,
+    title: "t3code main",
+    workspaceRoot: "/workspace/t3code-main",
+  });
+  const localAlt = makeProject({
+    id: ProjectId.make("proj-local-alt"),
+    environmentId: LOCAL_ENV_ID,
+    title: "t3code alt",
+    workspaceRoot: "/workspace/t3code-alt",
+  });
+  const remoteMain = makeProject({
+    id: REMOTE_PROJECT_ID,
+    environmentId: REMOTE_ENV_ID,
+    title: "t3code remote",
+    workspaceRoot: "/srv/t3code",
+  });
+  mockProjectGroups = buildSidebarProjectSnapshots({
+    projects: [localMain, localAlt, remoteMain],
+    settings: {
+      sidebarProjectGroupingMode: "repository",
+      sidebarProjectGroupingOverrides: {},
+    },
+    primaryEnvironmentId: LOCAL_ENV_ID,
+    resolveEnvironmentLabel: (envId) => (envId === REMOTE_ENV_ID ? "Devbox" : "MacBook"),
+  });
+  const group = mockProjectGroups[0]!;
+  const localAltMember = group.memberProjects.find((member) => member.id === localAlt.id)!;
+
+  // Same-machine multi-checkout: passes project, machine, and checkout.
+  mockProjectOverride = localAlt;
+  mockRouteParams = { environmentId: LOCAL_ENV_ID, projectId: localAlt.id };
+  mockRouteSearch = {};
+  mockServerConfigs = new Map([
+    [LOCAL_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+    [REMOTE_ENV_ID, { environment: { capabilities: { projectHub: true } } }],
+  ]);
+  mockSummariesByEnv = new Map([
+    [LOCAL_ENV_ID, [makeSummary(localAlt.id, true)]],
+    [REMOTE_ENV_ID, [makeSummary(REMOTE_PROJECT_ID, true)]],
+  ]);
+  mockSnapshot = makeSnapshot(localAlt.id, true);
+
+  {
+    await using screen = await render(<ProjectHubPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Customize t3code alt" }));
+    const settingsLink = page.getByText("Project settings").element().closest("a");
+    expect(settingsLink?.getAttribute("data-to")).toBe("/settings/projects");
+    expect(JSON.parse(settingsLink?.getAttribute("data-search") ?? "{}")).toEqual({
+      project: group.projectKey,
+      machine: LOCAL_ENV_ID,
+      checkout: localAltMember.physicalProjectKey,
+    });
+  }
+
+  // Single checkout on remote machine: passes project and machine without checkout.
+  mockProjectOverride = remoteMain;
+  mockRouteParams = { environmentId: REMOTE_ENV_ID, projectId: REMOTE_PROJECT_ID };
+  mockSnapshot = makeSnapshot(REMOTE_PROJECT_ID, true);
+
+  {
+    await using screen = await render(<ProjectHubPage />);
+    await userEvent.click(screen.getByRole("button", { name: "Customize t3code remote" }));
+    const settingsLink = page.getByText("Project settings").element().closest("a");
+    expect(settingsLink?.getAttribute("data-to")).toBe("/settings/projects");
+    expect(JSON.parse(settingsLink?.getAttribute("data-search") ?? "{}")).toEqual({
+      project: group.projectKey,
+      machine: REMOTE_ENV_ID,
+    });
+  }
 });

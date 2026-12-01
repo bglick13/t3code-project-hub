@@ -4,6 +4,7 @@ import { useLocale, useMessages } from "gt-react-native";
 import {
   createContext,
   useContext,
+  useEffect,
   useMemo,
   useRef,
   useState,
@@ -98,9 +99,6 @@ export function SettingsEnvironmentFilterProvider(props: {
   const [selectedIds, setSelectedIds] = useState<ReadonlySet<EnvironmentId> | null>(null);
   const [selectedProjectKey, setSelectedProjectKey] = useState<string | null>(null);
   const [syncedRouteProjectKey, setSyncedRouteProjectKey] = useState<string | null>(null);
-  // Written only by selectProject, so it can keep a key that the close reset below cleared.
-  // Its one reader, a project removal that finishes after Settings closed, then clears an
-  // already empty selection, which is harmless.
   const currentProjectKey = useRef<string | null>(null);
   if (
     !props.open &&
@@ -117,11 +115,20 @@ export function SettingsEnvironmentFilterProvider(props: {
       setSelectedProjectKey(nextRouteProjectKey);
     }
   }
+  const effectiveSelectedProjectKey = props.open
+    ? nextRouteProjectKey !== syncedRouteProjectKey && nextRouteProjectKey !== null
+      ? nextRouteProjectKey
+      : selectedProjectKey
+    : null;
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps the imperative ref used by async project-removal completion aligned with close resets and route-driven project selection.
+  useEffect(() => {
+    currentProjectKey.current = effectiveSelectedProjectKey;
+  }, [effectiveSelectedProjectKey]);
   const selectProject = (projectKey: string | null) => {
     currentProjectKey.current = projectKey;
     setSelectedProjectKey(projectKey);
   };
-  const getSelectedProjectKey = () => currentProjectKey.current ?? selectedProjectKey;
+  const getSelectedProjectKey = () => currentProjectKey.current;
   const value = {
     selectedIds,
     selectedProjectKey,

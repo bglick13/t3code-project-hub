@@ -2782,12 +2782,23 @@ function OpenCommandPaletteDialog(props: {
           },
         ];
 
+  const canOperateExistingFolderProject = useEnvironmentScope(
+    existingFolderFlow?.environmentId ?? null,
+    AuthOrchestrationOperateScope,
+  );
+  const existingFolderEnvironment =
+    existingFolderFlow === null
+      ? null
+      : (environments.find(
+          (environment) => environment.environmentId === existingFolderFlow.environmentId,
+        ) ?? null);
   const existingFolderProjectName = query.trim();
   const canSubmitExistingFolderProject =
     existingFolderFlow !== null &&
     existingFolderProjectName.length > 0 &&
     !isCreatingDuplicateProject &&
-    canCreateProjectInEnvironment(browseEnvironment?.connection.phase);
+    canOperateExistingFolderProject &&
+    canCreateProjectInEnvironment(existingFolderEnvironment?.connection.phase);
 
   async function submitExistingFolderProject(): Promise<void> {
     if (
@@ -3508,8 +3519,11 @@ function OpenCommandPaletteDialog(props: {
             workspaceRoot={existingFolderFlow.workspaceRoot}
             environmentLabel={existingFolderEnvironmentLabel}
             projectIcon={existingFolderFlow.projectIcon}
-            disabled={isCreatingDuplicateProject}
-            onPickIcon={() => setExistingFolderIconPickerOpen(true)}
+            disabled={isCreatingDuplicateProject || !canOperateExistingFolderProject}
+            onPickIcon={() => {
+              if (!canOperateExistingFolderProject) return;
+              setExistingFolderIconPickerOpen(true);
+            }}
           />
         ) : null}
         {addProjectCloneFlow?.step === "confirm" ? (
@@ -3563,7 +3577,9 @@ function OpenCommandPaletteDialog(props: {
           />
         </CommandPaletteThreadQueryContext>
       </CommandPaletteContent>
-      {existingFolderIconPickerOpen && existingFolderFlow !== null ? (
+      {existingFolderIconPickerOpen &&
+      existingFolderFlow !== null &&
+      canOperateExistingFolderProject ? (
         <Suspense fallback={null}>
           <ProjectIconPickerDialog
             current={existingFolderFlow.projectIcon}
