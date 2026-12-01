@@ -129,6 +129,28 @@ export class ProjectNotFoundError extends Schema.TaggedError<ProjectNotFoundErro
   }
 }
 
+export class ProjectAmbiguousError extends Schema.TaggedError<ProjectAmbiguousError>()(
+  "ProjectAmbiguousError",
+  {
+    operation: Schema.Literal("resolveProjectTarget"),
+    identifier: Schema.String,
+    normalizedWorkspaceRoot: Schema.String,
+    matchingProjects: Schema.Array(
+      Schema.Struct({
+        id: ProjectId,
+        title: Schema.String,
+      }),
+    ),
+  },
+) {
+  override get message(): string {
+    const matches = this.matchingProjects
+      .map((project) => `${project.id} (${project.title})`)
+      .join(", ");
+    return `Multiple active projects share '${this.normalizedWorkspaceRoot}': ${matches}. Pass a project ID instead.`;
+  }
+}
+
 export class ProjectAlreadyExistsError extends Schema.TaggedError<ProjectAlreadyExistsError>()(
   "ProjectAlreadyExistsError",
   {
@@ -180,6 +202,7 @@ export const ProjectCommandError = Schema.Union([
   ProjectTitleEmptyError,
   ProjectIdentifierEmptyError,
   ProjectNotFoundError,
+  ProjectAmbiguousError,
   ProjectAlreadyExistsError,
   ProjectTooManyTrackedFoldersError,
   ProjectTrackedFolderEmptyError,
@@ -305,11 +328,24 @@ const findActiveProjectTarget = Effect.fn("findActiveProjectTarget")(function* (
       ? normalizedWorkspaceRootResult.success
       : normalizedWorkspaceRootResult.failure.normalizedWorkspaceRoot;
 
-  const exactWorkspaceMatch = activeProjects.find(
-    (project) => project.workspaceRoot === normalizedWorkspaceRoot,
-  );
+  const workspaceMatches =
+    normalizedWorkspaceRoot === undefined
+      ? []
+      : activeProjects.filter((project) => project.workspaceRoot === normalizedWorkspaceRoot);
 
-  const resolved = exactWorkspaceMatch;
+  if (workspaceMatches.length > 1 && normalizedWorkspaceRoot !== undefined) {
+    return yield* new ProjectAmbiguousError({
+      operation: "resolveProjectTarget",
+      identifier: trimmedIdentifier,
+      normalizedWorkspaceRoot,
+      matchingProjects: workspaceMatches.map((project) => ({
+        id: project.id,
+        title: project.title,
+      })),
+    });
+  }
+
+  const resolved = workspaceMatches[0];
   if (!resolved) {
     return yield* new ProjectNotFoundError({
       operation: "resolveProjectTarget",

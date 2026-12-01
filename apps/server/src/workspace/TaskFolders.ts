@@ -1384,9 +1384,22 @@ const make = Effect.gen(function* () {
     "TaskFolders.createForProjectFolder",
   )(function* (input, { projectCommands }) {
     if (input.path !== null || input.newRefName === undefined) return null;
-    const project = yield* projects
-      .findActiveByWorkspaceRoot(input.cwd)
-      .pipe(Effect.mapError(fail("plan", "Could not read the project")));
+    const project = yield* (
+      input.projectId !== undefined
+        ? projects
+            .get(input.projectId)
+            .pipe(
+              Effect.map((found) =>
+                Option.filter(
+                  found,
+                  (row) =>
+                    row.deletedAt === null &&
+                    path.resolve(row.workspaceRoot) === path.resolve(input.cwd),
+                ),
+              ),
+            )
+        : projects.findActiveByWorkspaceRoot(input.cwd)
+    ).pipe(Effect.mapError(fail("plan", "Could not read the project")));
     if (Option.isNone(project)) return null;
     const { projectId } = project.value;
     const taskPlan = yield* plan({ projectId });

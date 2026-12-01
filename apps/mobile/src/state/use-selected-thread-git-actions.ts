@@ -353,6 +353,7 @@ export function useSelectedThreadGitActions(repository?: GitRepositoryTarget) {
           environmentId: thread.environmentId,
           input: {
             cwd: project.workspaceRoot,
+            projectId: thread.projectId,
             refName: nextWorktree.baseBranch,
             newRefName: sanitizeFeatureBranchName(nextWorktree.newBranch),
             path: null,

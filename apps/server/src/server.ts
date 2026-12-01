@@ -510,6 +510,7 @@ const layerSourceControlRepositoryService = SourceControlRepositoryService.layer
 
 const layerProjectCloneTracker = ProjectCloneTracker.layer.pipe(
   Layer.provide(layerSourceControlRepositoryService),
+  Layer.provide(ProjectStore.layer),
 );
 
 const layerKnownWorkspaces = KnownWorkspaces.layer.pipe(

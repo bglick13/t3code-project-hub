@@ -29,6 +29,12 @@ export const taskFoldersTestProjectId = ProjectId.make("project:task-folders");
 export interface TaskFoldersTestState {
   workspaceRoot: string;
   trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
+  extraProjects?: ReadonlyArray<{
+    readonly projectId: ProjectId;
+    readonly workspaceRoot: string;
+    readonly trackedFolders: ReadonlyArray<ProjectTrackedFolder>;
+  }>;
+  settings?: Parameters<typeof ServerSettings.layerTest>[0];
   thread: { worktreePath: string | null; branch: string | null } | null;
   /** Runs after each read of an approval, in the fiber that asked. */
   onApprovalRead?: Effect.Effect<void>;
@@ -92,6 +98,15 @@ export const layerTaskFoldersWithGit = (
     workspaceRoot: state.workspaceRoot,
     trackedFolders: state.trackedFolders,
   });
+  const allProjects = () => [
+    project(),
+    ...(state.extraProjects ?? []).map((extra) => ({
+      ...project(),
+      projectId: extra.projectId,
+      workspaceRoot: extra.workspaceRoot,
+      trackedFolders: extra.trackedFolders,
+    })),
+  ];
   return TaskFolders.layer.pipe(
     Layer.provideMerge(
       Layer.effect(
@@ -128,10 +143,17 @@ export const layerTaskFoldersWithGit = (
     Layer.provide(
       Layer.mergeAll(
         Layer.mock(ProjectStore.ProjectStoreV2)({
-          get: () => Effect.succeedSome(project()),
+          get: (requestedId) =>
+            Effect.succeed(
+              Option.fromUndefinedOr(
+                allProjects().find((candidate) => candidate.projectId === requestedId),
+              ),
+            ),
           findActiveByWorkspaceRoot: (workspaceRoot) =>
             Effect.succeed(
-              workspaceRoot === state.workspaceRoot ? Option.some(project()) : Option.none(),
+              Option.fromUndefinedOr(
+                allProjects().find((candidate) => candidate.workspaceRoot === workspaceRoot),
+              ),
             ),
         }),
         Layer.mock(ProjectionStore.ProjectionStoreV2)({
@@ -145,7 +167,7 @@ export const layerTaskFoldersWithGit = (
                   } as OrchestrationV2ThreadShell),
             ),
         }),
-        ServerSettings.layerTest(),
+        ServerSettings.layerTest(state.settings),
         SqlitePersistence.layerMemory,
         Layer.effect(
           VcsProcess.VcsProcess,

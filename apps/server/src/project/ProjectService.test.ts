@@ -43,6 +43,7 @@ import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ProcessRunner from "../processRunner.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import * as WorkspacePaths from "../workspace/WorkspacePaths.ts";
+import * as ProjectCloneTracker from "./ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import * as ProjectFaviconResolver from "./ProjectFaviconResolver.ts";
 import * as ProjectService from "./ProjectService.ts";
@@ -1307,4 +1308,148 @@ it.effect("rejects an update that waited on the lock while its project was delet
       "Update race",
     );
   }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect("rejects creating or moving another project onto a running clone destination", () =>
+  Effect.gen(function* () {
+    const cloningProjectId = ProjectId.make("project:cloning");
+    const destination = "/work/active-clone";
+    const cloneTracker = ProjectCloneTracker.ProjectCloneTracker.of({
+      start: () => Effect.die("unused"),
+      cancel: () => Effect.die("unused"),
+      retry: () => Effect.die("unused"),
+      discard: () => Effect.void,
+      get: () => Effect.succeed(null),
+      getByDestinationPath: (target) =>
+        Effect.succeed(
+          target === destination
+            ? {
+                projectId: cloningProjectId,
+                remoteUrl: "https://github.com/octocat/t3code.git",
+                destinationPath: destination,
+                repository: null,
+                phase: "running",
+                stage: "receiving",
+                percent: 50,
+                detail: null,
+                stalled: false,
+                error: null,
+                startedAt: "2026-01-01T00:00:00.000Z",
+                endedAt: null,
+                sequence: 1,
+              }
+            : null,
+        ),
+      stream: undefined as never,
+    });
+    const service = yield* ProjectService.make.pipe(
+      Effect.provideService(ProjectCloneTracker.ProjectCloneTracker, cloneTracker),
+    );
+
+    // The clone's own project registration is allowed.
+    const ownProject = yield* service.create({
+      commandId: CommandId.make("command:clone-own:create"),
+      projectId: cloningProjectId,
+      title: "Clone Owner",
+      workspaceRoot: destination,
+      requireUniqueWorkspace: true,
+    });
+    assert.equal(ownProject.workspaceRoot, destination);
+
+    // A sibling cannot create on the running clone's destination.
+    const createError = yield* Effect.flip(
+      service.create({
+        commandId: CommandId.make("command:clone-sibling:create"),
+        projectId: ProjectId.make("project:sibling"),
+        title: "Sibling",
+        workspaceRoot: destination,
+      }),
+    );
+    assert.instanceOf(createError, ProjectService.ProjectInvalidError);
+    assert.include(createError.detail, "currently being cloned");
+
+    // Another project cannot move onto the running clone's destination.
+    const other = yield* service.create({
+      commandId: CommandId.make("command:clone-other:create"),
+      projectId: ProjectId.make("project:other"),
+      title: "Other",
+      workspaceRoot: "/work/other-repo",
+    });
+    const moveError = yield* Effect.flip(
+      service.update({
+        commandId: CommandId.make("command:clone-other:move"),
+        projectId: other.id,
+        workspaceRoot: destination,
+      }),
+    );
+    assert.instanceOf(moveError, ProjectService.ProjectInvalidError);
+    assert.include(moveError.detail, "currently being cloned");
+  }).pipe(Effect.provide(layerProjectServiceDependencies)),
+);
+
+it.effect(
+  "keeps a surviving sibling's enrichment cache warm when another registration is deleted",
+  () =>
+    Effect.gen(function* () {
+      const invalidated: Array<ReadonlyArray<string>> = [];
+      const baseEnrichment = yield* ProjectEnrichmentService.ProjectEnrichmentService;
+      const spyEnrichment = ProjectEnrichmentService.ProjectEnrichmentService.of({
+        ...baseEnrichment,
+        invalidate: (roots) =>
+          Effect.sync(() => {
+            invalidated.push([...roots]);
+          }).pipe(Effect.andThen(baseEnrichment.invalidate(roots))),
+      });
+      const service = yield* ProjectService.make.pipe(
+        Effect.provideService(ProjectEnrichmentService.ProjectEnrichmentService, spyEnrichment),
+      );
+
+      const workspaceRoot = "/work/shared-enrichment";
+      const firstId = ProjectId.make("project:shared-enrich-1");
+      const secondId = ProjectId.make("project:shared-enrich-2");
+      yield* service.create({
+        commandId: CommandId.make("command:shared-enrich:create-1"),
+        projectId: firstId,
+        title: "Shared One",
+        workspaceRoot,
+      });
+      yield* service.create({
+        commandId: CommandId.make("command:shared-enrich:create-2"),
+        projectId: secondId,
+        title: "Shared Two",
+        workspaceRoot,
+      });
+
+      const warmed = yield* waitForProject(
+        service,
+        firstId,
+        (project) => project.repositoryIdentity !== null,
+      );
+      assert.equal(warmed.repositoryIdentity?.canonicalKey, "github.com/t3tools/shared-enrichment");
+
+      invalidated.length = 0;
+      yield* service.delete({
+        commandId: CommandId.make("command:shared-enrich:delete-2"),
+        projectId: secondId,
+      });
+
+      // Survivor still exists, so enrichment cache stays warm without invalidation.
+      assert.deepEqual(invalidated, []);
+      const survivor = Option.getOrThrow(yield* service.getById(firstId));
+      assert.equal(
+        survivor.repositoryIdentity?.canonicalKey,
+        "github.com/t3tools/shared-enrichment",
+      );
+
+      // Deleting the last active project at that workspace invalidates the cache.
+      yield* service.delete({
+        commandId: CommandId.make("command:shared-enrich:delete-1"),
+        projectId: firstId,
+      });
+      assert.deepEqual(invalidated, [[workspaceRoot]]);
+    }).pipe(
+      Effect.provide(
+        layerProjectServiceDependencies.pipe(Layer.provideMerge(layerEnrichmentCompletions)),
+      ),
+    ),
 );

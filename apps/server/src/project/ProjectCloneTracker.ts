@@ -23,6 +23,7 @@ import * as Exit from "effect/Exit";
 import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
+import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
 import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
@@ -31,6 +32,7 @@ import * as Semaphore from "effect/Semaphore";
 import * as Scope from "effect/Scope";
 import * as Stream from "effect/Stream";
 
+import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as SourceControlRepositoryService from "../sourceControl/SourceControlRepositoryService.ts";
 import type { ProjectConflictError } from "./ProjectService.ts";
 
@@ -50,6 +52,9 @@ export class ProjectCloneTracker extends Context.Service<
     /** Stops tracking, interrupts any running clone and removes unfinished checkouts. */
     readonly discard: (projectId: ProjectId) => Effect.Effect<void>;
     readonly get: (projectId: ProjectId) => Effect.Effect<ProjectCloneSnapshot | null>;
+    readonly getByDestinationPath: (
+      destinationPath: string,
+    ) => Effect.Effect<ProjectCloneSnapshot | null>;
     readonly stream: Stream.Stream<ReadonlyArray<ProjectCloneSnapshot>>;
   }
 >()("t3/project/ProjectCloneTracker") {}
@@ -98,6 +103,8 @@ interface TrackedClone {
 /** @public */
 export const make = Effect.gen(function* () {
   const repositories = yield* SourceControlRepositoryService.SourceControlRepositoryService;
+  const projects = Option.getOrUndefined(yield* Effect.serviceOption(ProjectStore.ProjectStoreV2));
+  const path = Option.getOrUndefined(yield* Effect.serviceOption(Path.Path));
   const clones = yield* Ref.make(new Map<ProjectId, TrackedClone>());
   const changes = yield* PubSub.unbounded<ReadonlyArray<ProjectCloneSnapshot>>();
   const retentionFibers = new Map<ProjectId, Fiber.Fiber<unknown, never>>();
@@ -107,6 +114,18 @@ export const make = Effect.gen(function* () {
   // Serialize actions on the shared entry and directory so retries cannot race clones.
   const actionLock = yield* Semaphore.make(1);
   const locked = <A, E, R>(effect: Effect.Effect<A, E, R>) => actionLock.withPermits(1)(effect);
+
+  const normalizeDestination = (destinationPath: string) =>
+    path ? path.resolve(destinationPath) : destinationPath;
+
+  const hasOtherActiveProjectAt = (projectId: ProjectId, destinationPath: string) =>
+    projects === undefined
+      ? Effect.succeed(false)
+      : projects.listActiveByWorkspaceRoot(normalizeDestination(destinationPath)).pipe(
+          Effect.map((rows) => rows.some((row) => row.projectId !== projectId)),
+          // Fail closed: if surviving owners cannot be verified, preserve files on disk.
+          Effect.orElseSucceed(() => true),
+        );
 
   const list = Ref.get(clones).pipe(
     Effect.map((current) => Array.from(current.values(), (tracked) => tracked.snapshot)),
@@ -376,6 +395,22 @@ export const make = Effect.gen(function* () {
   const get: ProjectCloneTracker["Service"]["get"] = (projectId) =>
     Ref.get(clones).pipe(Effect.map((current) => current.get(projectId)?.snapshot ?? null));
 
+  const getByDestinationPath: ProjectCloneTracker["Service"]["getByDestinationPath"] = (
+    destinationPath,
+  ) =>
+    Ref.get(clones).pipe(
+      Effect.map((current) => {
+        const target = normalizeDestination(destinationPath);
+        let match: ProjectCloneSnapshot | null = null;
+        for (const tracked of current.values()) {
+          if (normalizeDestination(tracked.input.destinationPath) !== target) continue;
+          if (tracked.snapshot.phase === "running") return tracked.snapshot;
+          match ??= tracked.snapshot;
+        }
+        return match;
+      }),
+    );
+
   const cancel: ProjectCloneTracker["Service"]["cancel"] = Effect.fn("ProjectCloneTracker.cancel")(
     function* (projectId) {
       const current = yield* Ref.get(clones);
@@ -388,7 +423,9 @@ export const make = Effect.gen(function* () {
           const after = yield* get(projectId);
           if (after?.phase === "done") return;
           if (after?.phase === "running") yield* finish(projectId, "cancelled", null);
-          yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+          if (!(yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath))) {
+            yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
+          }
         }),
       );
       return true;
@@ -404,6 +441,13 @@ export const make = Effect.gen(function* () {
         (tracked.snapshot.phase !== "failed" && tracked.snapshot.phase !== "cancelled")
       ) {
         return false;
+      }
+      if (yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath)) {
+        return yield* new SourceControlRepositoryError({
+          operation: "cloneRepository",
+          provider: tracked.input.repository?.provider ?? SourceControlProviderKind.make("unknown"),
+          detail: "Another project already uses this destination.",
+        });
       }
       yield* repositories.discardClone(tracked.input.destinationPath);
       const startedAt = yield* nowIso;
@@ -436,7 +480,10 @@ export const make = Effect.gen(function* () {
     // Git may have finished while the interrupt was landing; the project
     // is going away either way, but a complete checkout is the user's.
     const after = yield* get(projectId);
-    if (after?.phase !== "done") {
+    if (
+      after?.phase !== "done" &&
+      !(yield* hasOtherActiveProjectAt(projectId, tracked.input.destinationPath))
+    ) {
       yield* repositories.discardClone(tracked.input.destinationPath).pipe(Effect.ignore);
     }
     yield* clearRetention(projectId);
@@ -475,6 +522,7 @@ export const make = Effect.gen(function* () {
       return yield* locked(discard(projectId));
     }),
     get,
+    getByDestinationPath,
     stream,
   });
 });

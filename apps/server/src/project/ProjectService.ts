@@ -39,10 +39,12 @@ import {
 import * as ProjectStore from "../orchestration-v2/ProjectStore.ts";
 import * as ThreadCommandExecutor from "../orchestration-v2/ThreadCommandExecutor.ts";
 import { planThreadDeletion } from "../orchestration-v2/ThreadDeletion.ts";
+import * as ServerConfig from "../config.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import { deletedProjectOverridePatch } from "../provider/ProjectSettingsOverrideSweep.ts";
 import { makeIsManagedWorktreePath } from "../worktreesDirectory.ts";
 import * as ProcessRunner from "../processRunner.ts";
+import * as ProjectCloneTracker from "./ProjectCloneTracker.ts";
 import * as ProjectEnrichmentService from "./ProjectEnrichmentService.ts";
 import { makeIsWorktreeContainer } from "./worktreeContainer.ts";
 import { isWithinRoot } from "../workspace/KnownWorkspaces.ts";
@@ -203,9 +205,14 @@ export const make = Effect.gen(function* () {
   const idAllocator = yield* IdAllocator.IdAllocatorV2;
   const legacyImporter = yield* LegacyV1ThreadImporter.LegacyV1ThreadImporter;
   const threadCommands = yield* ThreadCommandExecutor.ThreadCommandExecutor;
+  const serverConfig = yield* ServerConfig.ServerConfig;
   const serverSettings = yield* ServerSettings.ServerSettingsService;
+  const cloneTracker = Option.getOrUndefined(
+    yield* Effect.serviceOption(ProjectCloneTracker.ProjectCloneTracker),
+  );
   const fileSystem = yield* FileSystem.FileSystem;
   const path = yield* Path.Path;
+  const scratchRoot = path.resolve(serverConfig.baseDir, "scratch");
   const isManagedWorktreePath = yield* makeIsManagedWorktreePath;
   const isWorktreeContainer = yield* makeIsWorktreeContainer.pipe(
     Effect.provide(ProcessRunner.layer),
@@ -320,6 +327,37 @@ export const make = Effect.gen(function* () {
       detail: `${workspaceRoot} holds a repository's worktrees but is not a checkout itself. Add one of its worktrees as the project instead.`,
     });
   });
+
+  const isManagedScratchRoot = Effect.fn("ProjectService.isManagedScratchRoot")(function* (
+    workspaceRoot: string,
+  ) {
+    const resolvedCandidate = path.resolve(workspaceRoot);
+    if (resolvedCandidate === scratchRoot) return true;
+    const [realCandidate, realScratch] = yield* Effect.all([
+      fileSystem.realPath(resolvedCandidate).pipe(Effect.orElseSucceed(() => resolvedCandidate)),
+      fileSystem.realPath(scratchRoot).pipe(Effect.orElseSucceed(() => scratchRoot)),
+    ]);
+    return realCandidate === realScratch;
+  });
+
+  const rejectRunningCloneDestination = Effect.fn("ProjectService.rejectRunningCloneDestination")(
+    function* (projectId: ProjectId, workspaceRoot: string) {
+      if (cloneTracker === undefined || !Object.hasOwn(cloneTracker, "getByDestinationPath")) {
+        return;
+      }
+      const activeClone = yield* cloneTracker.getByDestinationPath(workspaceRoot);
+      if (
+        activeClone !== null &&
+        activeClone.phase === "running" &&
+        activeClone.projectId !== projectId
+      ) {
+        return yield* new ProjectInvalidError({
+          projectId,
+          detail: `${workspaceRoot} is currently being cloned by another project.`,
+        });
+      }
+    },
+  );
   // A folder may be missing from disk: it shows as missing until it is restored or removed.
   const withDiscovered = (workspaceRoot: string, added: ReadonlyArray<ProjectTrackedFolder>) =>
     projectFolders({ workspaceRoot, trackedFolders: added }).pipe(
@@ -416,6 +454,16 @@ export const make = Effect.gen(function* () {
         if (Exit.isFailure(refined)) return { refused: refined.cause };
         if (refined.value === null) return null;
         command = refined.value;
+      }
+      if (
+        workspaceRoot !== undefined &&
+        (command.type === "project.create" ||
+          (command.type === "project.meta.update" && command.workspaceRoot !== undefined))
+      ) {
+        const cloneCheck = yield* Effect.exit(
+          rejectRunningCloneDestination(projectId, workspaceRoot),
+        );
+        if (Exit.isFailure(cloneCheck)) return { refused: cloneCheck.cause };
       }
       const workspaceOwner =
         command.type === "project.create" &&
@@ -603,6 +651,14 @@ export const make = Effect.gen(function* () {
         createIfMissing: input.createWorkspaceRootIfMissing ?? false,
       });
       yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
+      const isScratchTarget = yield* isManagedScratchRoot(workspaceRoot);
+      if (isScratchTarget && input.requireUniqueWorkspace !== true) {
+        return yield* new ProjectInvalidError({
+          projectId: input.projectId,
+          detail: `${workspaceRoot} is reserved for the built-in scratch project.`,
+        });
+      }
+      yield* rejectRunningCloneDestination(input.projectId, workspaceRoot);
       const trackedFolders = yield* normalizeTrackedFolders(
         input.projectId,
         workspaceRoot,
@@ -617,7 +673,9 @@ export const make = Effect.gen(function* () {
           workspaceRoot,
           ...(input.scripts === undefined ? {} : { scripts: input.scripts }),
           trackedFolders,
-          ...(input.requireUniqueWorkspace === true ? { requireUniqueWorkspace: true } : {}),
+          ...(input.requireUniqueWorkspace === true || isScratchTarget
+            ? { requireUniqueWorkspace: true }
+            : {}),
         },
         undefined,
         saveProjectSettings(input.projectId, { scripts: input.scripts }),
@@ -646,6 +704,16 @@ export const make = Effect.gen(function* () {
             });
       if (workspaceRoot !== previousRoot) {
         yield* rejectWorktreeContainer(input.projectId, workspaceRoot);
+        if (
+          (yield* isManagedScratchRoot(workspaceRoot)) &&
+          !(yield* isManagedScratchRoot(previousRoot))
+        ) {
+          return yield* new ProjectInvalidError({
+            projectId: input.projectId,
+            detail: `${workspaceRoot} is reserved for the built-in scratch project.`,
+          });
+        }
+        yield* rejectRunningCloneDestination(input.projectId, workspaceRoot);
       }
       const command = {
         type: "project.meta.update",
@@ -707,7 +775,16 @@ export const make = Effect.gen(function* () {
         saveProjectSettings(input.projectId, input),
       );
       if (workspaceRoot !== previousRoot || input.faviconPath !== undefined) {
-        yield* projectEnrichment.invalidate([previousRoot, workspaceRoot]);
+        const toInvalidate: Array<string> = [workspaceRoot];
+        if (workspaceRoot !== previousRoot) {
+          const remainingAtPrevious = yield* projects
+            .listActiveByWorkspaceRoot(previousRoot)
+            .pipe(Effect.orElseSucceed(() => []));
+          if (remainingAtPrevious.length === 0) {
+            toInvalidate.push(previousRoot);
+          }
+        }
+        yield* projectEnrichment.invalidate(toInvalidate);
       }
       return yield* readCommitted(input.projectId);
     },
@@ -844,7 +921,12 @@ export const make = Effect.gen(function* () {
       if (isFirstDelete) {
         yield* clearProjectSettingsOverrides(projectId);
       }
-      yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
+      const remainingAtWorkspace = yield* projects
+        .listActiveByWorkspaceRoot(existing.value.workspaceRoot)
+        .pipe(Effect.orElseSucceed(() => []));
+      if (remainingAtWorkspace.length === 0) {
+        yield* projectEnrichment.invalidate([existing.value.workspaceRoot]);
+      }
       return yield* readCommitted(projectId);
     },
   );

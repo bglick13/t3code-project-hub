@@ -10,8 +10,10 @@ const state = vi.hoisted(() => ({
   primaryScopes: new Set<string>(),
   branch: "main",
   worktrees: [] as string[],
+  worktreeProjectIds: [] as (string | undefined)[],
   thread: {
     id: "thread",
+    projectId: "project-sibling",
     environmentId: "environment",
     branch: "main",
     worktreePath: null as string | null,
@@ -101,8 +103,9 @@ vi.mock("./vcs", () => ({
       state.afterGitAction?.();
       return AsyncResult.success({ refName: state.branch });
     },
-    createWorktree: async ({ input }: { input: { newRefName: string } }) => {
+    createWorktree: async ({ input }: { input: { newRefName: string; projectId?: string } }) => {
       state.worktrees.push("/repo-worktree");
+      state.worktreeProjectIds.push(input.projectId);
       state.afterGitAction?.();
       return AsyncResult.success({
         worktree: { path: "/repo-worktree", refName: input.newRefName },
@@ -138,6 +141,7 @@ describe("thread Git mutation permissions", () => {
     state.primaryScopes = new Set([AuthSourceControlWriteScope, AuthOrchestrationOperateScope]);
     state.branch = "main";
     state.worktrees = [];
+    state.worktreeProjectIds = [];
     state.thread.branch = "main";
     state.thread.worktreePath = null;
     state.commits = 0;
@@ -264,6 +268,9 @@ describe("thread Git mutation permissions", () => {
           : { refName: "feature/task" },
       );
       expect(state.thread.branch).toBe("feature/task");
+      if (operation === "worktree") {
+        expect(state.worktreeProjectIds).toEqual(["project-sibling"]);
+      }
       expect(state.metadataRequests).toHaveLength(1);
       expect(state.results).toEqual([]);
     },

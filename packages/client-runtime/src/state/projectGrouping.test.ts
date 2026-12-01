@@ -508,52 +508,52 @@ describe("buildProjectGroups", () => {
     ]);
   });
 
-  it("keeps distinct active projects sharing a workspace root on the same environment as separate groups", () => {
+  it("keeps the oldest shared-workspace project on legacy keys while isolating additional registrations", () => {
     const internal = makeProject("pangram-internal", "/home/ben/pangram", {
       title: "Pangram Internal",
+      createdAt: "2026-07-01T00:00:00.000Z",
     });
     const verify = makeProject("pangram-verify", "/home/ben/pangram/", {
       title: "Pangram Verify",
+      createdAt: "2026-07-02T00:00:00.000Z",
     });
     const remoteEnv = EnvironmentId.make("remote");
     const remoteCopy = makeProject("pangram-remote", "/home/ben/pangram", {
       environmentId: remoteEnv,
       title: "Pangram",
+      createdAt: "2026-07-01T00:00:00.000Z",
     });
 
-    for (const mode of ["repository", "repository_path", "separate"] as const) {
-      const groups = buildProjectGroups({
-        projects: [internal, verify, remoteCopy],
-        settings: settings(mode),
-      });
-
-      expect(groups).toHaveLength(3);
-      expect(groups.map((group) => group.label)).toEqual([
-        "Pangram Internal",
-        "Pangram Verify",
-        "Pangram",
-      ]);
-      expect(groups[0]?.key).toBe(`${environmentId}:/home/ben/pangram::pangram-internal`);
-      expect(groups[1]?.key).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
-      expect(groups[0]?.members.map((member) => member.physicalProjectKey)).toEqual([
-        `${environmentId}:/home/ben/pangram::pangram-internal`,
-      ]);
-      expect(groups[1]?.members.map((member) => member.physicalProjectKey)).toEqual([
-        `${environmentId}:/home/ben/pangram::pangram-verify`,
-      ]);
-      expect(groups[0]?.memberProjectRefs).toEqual([{ environmentId, projectId: internal.id }]);
-      expect(groups[1]?.memberProjectRefs).toEqual([{ environmentId, projectId: verify.id }]);
-      // Remote environment with only one project at that folder keeps its backwards-compatible key.
-      expect(groups[2]?.members.map((member) => member.physicalProjectKey)).toEqual([
-        `${remoteEnv}:/home/ben/pangram`,
-      ]);
-    }
+    // Baseline before adding the second project on the same repo.
+    const soloPhysicalKey = resolvePhysicalProjectKey(internal, [internal]);
+    const soloLogicalKey = deriveLogicalProjectKeyFromSettings(internal, settings("repository"), {
+      projects: [internal],
+    });
+    const soloOrderKey = getProjectOrderKey(internal, buildSharedWorkspacePhysicalKeys([internal]));
+    const overrideSettings = settings("repository", {
+      [soloPhysicalKey]: "separate",
+    });
+    const soloOverrideLogicalKey = deriveLogicalProjectKeyFromSettings(internal, overrideSettings, {
+      projects: [internal],
+    });
 
     const all = [internal, verify, remoteCopy];
     const sharedKeys = buildSharedWorkspacePhysicalKeys(all);
+
+    // Adding a second project on the same workspace never changes the oldest/primary project's keys.
+    expect(resolvePhysicalProjectKey(internal, sharedKeys)).toBe(soloPhysicalKey);
     expect(resolvePhysicalProjectKey(internal, sharedKeys)).toBe(
-      `${environmentId}:/home/ben/pangram::pangram-internal`,
+      `${environmentId}:/home/ben/pangram`,
     );
+    expect(
+      deriveLogicalProjectKeyFromSettings(internal, settings("repository"), { projects: all }),
+    ).toBe(soloLogicalKey);
+    expect(getProjectOrderKey(internal, sharedKeys)).toBe(soloOrderKey);
+    expect(deriveLogicalProjectKeyFromSettings(internal, overrideSettings, { projects: all })).toBe(
+      soloOverrideLogicalKey,
+    );
+
+    // Every additional project gets project-id-qualified physical, order, and logical keys.
     expect(resolvePhysicalProjectKey(verify, sharedKeys)).toBe(
       `${environmentId}:/home/ben/pangram::pangram-verify`,
     );
@@ -567,6 +567,57 @@ describe("buildProjectGroups", () => {
       deriveLogicalProjectKeyFromSettings(verify, settings("repository"), { projects: all }),
     ).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
     expect(resolveGroupDefaultProject(verify, all, settings("repository")).id).toBe(verify.id);
+
+    // In repository mode, the primary project keeps grouping with the remote checkout while
+    // the secondary project stays in its own isolated group.
+    const repoGroups = buildProjectGroups({
+      projects: all,
+      settings: settings("repository"),
+    });
+    expect(repoGroups).toHaveLength(2);
+    const primaryGroup = repoGroups.find((group) =>
+      group.members.some((member) => member.project.id === internal.id),
+    )!;
+    const secondaryGroup = repoGroups.find((group) =>
+      group.members.some((member) => member.project.id === verify.id),
+    )!;
+    expect(primaryGroup.key).toBe(soloLogicalKey);
+    expect(primaryGroup.memberProjectRefs).toEqual([
+      { environmentId, projectId: internal.id },
+      { environmentId: remoteEnv, projectId: remoteCopy.id },
+    ]);
+    expect(secondaryGroup.key).toBe(`${environmentId}:/home/ben/pangram::pangram-verify`);
+    expect(secondaryGroup.label).toBe("Pangram Verify");
+    expect(secondaryGroup.members.map((member) => member.physicalProjectKey)).toEqual([
+      `${environmentId}:/home/ben/pangram::pangram-verify`,
+    ]);
+    expect(secondaryGroup.memberProjectRefs).toEqual([{ environmentId, projectId: verify.id }]);
+
+    // In separate mode, all three remain distinct groups and primary keeps its unqualified key.
+    const separateGroups = buildProjectGroups({
+      projects: all,
+      settings: settings("separate"),
+    });
+    expect(separateGroups).toHaveLength(3);
+    expect(separateGroups.map((group) => group.key)).toEqual([
+      `${environmentId}:/home/ben/pangram`,
+      `${environmentId}:/home/ben/pangram::pangram-verify`,
+      `${remoteEnv}:/home/ben/pangram`,
+    ]);
+
+    // Deleting the secondary project leaves the primary project's keys 100% unchanged.
+    const afterDelete = [internal];
+    expect(resolvePhysicalProjectKey(internal, afterDelete)).toBe(soloPhysicalKey);
+    expect(
+      deriveLogicalProjectKeyFromSettings(internal, settings("repository"), {
+        projects: afterDelete,
+      }),
+    ).toBe(soloLogicalKey);
+    expect(
+      deriveLogicalProjectKeyFromSettings(internal, overrideSettings, {
+        projects: afterDelete,
+      }),
+    ).toBe(soloOverrideLogicalKey);
   });
 
   it("dedupes repeated entries for the exact same project id using the freshest copy", () => {

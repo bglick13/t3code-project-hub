@@ -877,12 +877,19 @@ function useOpenExistingProject(environment: EnvironmentOption | null) {
   };
 }
 
-function useCreateProject(environment: EnvironmentOption | null) {
+function useCreateProject(
+  environment: EnvironmentOption | null,
+  callbacks?: {
+    readonly onPendingChange?: (pending: boolean) => void;
+    readonly onError?: (error: string | null) => void;
+  },
+) {
   const openNewTaskDraft = useOpenNewTaskDraft();
   const navigation = useNavigation();
   const projects = useProjects();
   const createProject = useAtomCommand(projectEnvironment.create, { reportFailure: false });
   const openExistingProject = useOpenExistingProject(environment);
+  const submittingAddAnotherRef = useRef(false);
 
   const createAndOpenProject = async (
     workspaceRoot: string,
@@ -1004,7 +1011,25 @@ function useCreateProject(environment: EnvironmentOption | null) {
                 initialValue: inferProjectTitleFromPath(workspaceRoot),
                 confirmText: m(msg("Add")),
                 onConfirm: (enteredTitle) => {
-                  void createAndOpenProject(workspaceRoot, originRoute, enteredTitle);
+                  const trimmedTitle = enteredTitle.trim();
+                  if (trimmedTitle.length === 0) {
+                    callbacks?.onError?.(m(msg("Enter a project name.")));
+                    return;
+                  }
+                  if (submittingAddAnotherRef.current) return;
+                  submittingAddAnotherRef.current = true;
+                  callbacks?.onError?.(null);
+                  callbacks?.onPendingChange?.(true);
+                  void createAndOpenProject(workspaceRoot, originRoute, trimmedTitle)
+                    .then((result) => {
+                      if (result && AsyncResult.isFailure(result)) {
+                        callbacks?.onError?.(errorMessage(Cause.squash(result.cause)));
+                      }
+                    })
+                    .finally(() => {
+                      submittingAddAnotherRef.current = false;
+                      callbacks?.onPendingChange?.(false);
+                    });
                 },
               });
             },
@@ -1571,11 +1596,14 @@ export function AddProjectLocalFolderScreen(props: { readonly environmentId?: st
     AuthOrchestrationOperateScope,
   );
   const navigation = useNavigation();
-  const createProject = useCreateProject(environment);
-  const { isBrowseNavigating, navigateToBrowsePath, pathInput, setPathInput, resolveHomePath } =
-    useBrowsePathInput(environment);
   const [isSubmitting, setIsSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
+  const createProject = useCreateProject(environment, {
+    onPendingChange: setIsSubmitting,
+    onError: setError,
+  });
+  const { isBrowseNavigating, navigateToBrowsePath, pathInput, setPathInput, resolveHomePath } =
+    useBrowsePathInput(environment);
   const gt = useGT();
 
   const submitPath = async () => {

@@ -265,11 +265,18 @@ export function createNewThreadHandler(router: AnyRouter) {
     const logicalProjectKey = project
       ? deriveLogicalProjectKeyFromSettings(project, projectGroupingSettings, { projects })
       : scopedProjectKey(projectRef);
+    const qualifiedFallbackProjectKey = project
+      ? `${derivePhysicalProjectKey(project)}::${project.id}`
+      : null;
     const hasBranchOption = options?.branch !== undefined;
     const hasWorktreePathOption = options?.worktreePath !== undefined;
     const hasEnvModeOption = options?.envMode !== undefined;
     const hasStartFromOriginOption = options?.startFromOrigin !== undefined;
-    const storedDraftThread = getDraftSessionByLogicalProjectKey(logicalProjectKey);
+    const storedDraftThread =
+      getDraftSessionByLogicalProjectKey(logicalProjectKey) ??
+      (qualifiedFallbackProjectKey && qualifiedFallbackProjectKey !== logicalProjectKey
+        ? getDraftSessionByLogicalProjectKey(qualifiedFallbackProjectKey)
+        : null);
     const storedDraftThreadRef = storedDraftThread
       ? scopeThreadRef(storedDraftThread.environmentId, storedDraftThread.threadId)
       : null;

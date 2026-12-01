@@ -41,6 +41,7 @@ import {
 } from "./hooks/useSettings";
 import {
   deriveLogicalProjectKeyFromSettings,
+  derivePhysicalProjectKey,
   resolvePhysicalProjectKey,
   selectProjectGroupingSettings,
   type ProjectGroupingSettings,
@@ -710,12 +711,24 @@ export function startPreviewTitleRecording(): () => void {
 export function removeUrlForThread(ref: ScopedThreadRef, url: string): void {
   const projectKey = resolveThreadProjectKey(ref);
   if (!projectKey) return;
-  useBrowserHistoryStore.getState().removeUrl(projectKey, url);
+  const store = useBrowserHistoryStore.getState();
+  store.removeUrl(projectKey, url);
+  const projectRef = readThreadProjectRef(ref);
+  const project = projectRef ? readProject(projectRef) : null;
+  if (project) {
+    const qualifiedKey = `${derivePhysicalProjectKey(project)}::${project.id}`;
+    if (qualifiedKey !== projectKey && store.byProjectKey[qualifiedKey]) {
+      store.removeUrl(qualifiedKey, url);
+    }
+  }
 }
 
 const EMPTY_HISTORY: ReadonlyArray<BrowserHistoryEntry> = [];
 
-function useThreadHistoryProjectKey(ref: ScopedThreadRef): string | null {
+function useThreadHistoryProjectKeys(ref: ScopedThreadRef): {
+  readonly projectKey: string | null;
+  readonly fallbackProjectKey: string | null;
+} {
   const threadKey = scopedThreadKey(ref);
   const shellProjectId = useQuietThreadShell(ref)?.projectId ?? null;
   const draftProjectKey = useComposerDraftStore((state) => {
@@ -735,19 +748,31 @@ function useThreadHistoryProjectKey(ref: ScopedThreadRef): string | null {
     (candidate) =>
       scopedProjectKey(scopeProjectRef(candidate.environmentId, candidate.id)) === projectKey,
   );
-  return project
-    ? deriveHistoryProjectKey(project, projects, settings, primaryEnvironmentId)
-    : registered;
+  if (!project) {
+    return { projectKey: registered, fallbackProjectKey: null };
+  }
+  const derivedKey = deriveHistoryProjectKey(project, projects, settings, primaryEnvironmentId);
+  const qualifiedKey = `${derivePhysicalProjectKey(project)}::${project.id}`;
+  return {
+    projectKey: derivedKey,
+    fallbackProjectKey: qualifiedKey !== derivedKey ? qualifiedKey : null,
+  };
 }
 
 export function useThreadRecentHistory(
   ref: ScopedThreadRef,
   limit: number,
 ): ReadonlyArray<BrowserHistoryEntry> {
-  const projectKey = useThreadHistoryProjectKey(ref);
+  const { projectKey, fallbackProjectKey } = useThreadHistoryProjectKeys(ref);
   return useBrowserHistoryStore(
     useShallow((state) => {
-      const entries = projectKey ? state.byProjectKey[projectKey] : undefined;
+      const primaryEntries = projectKey ? state.byProjectKey[projectKey] : undefined;
+      const entries =
+        primaryEntries && primaryEntries.length > 0
+          ? primaryEntries
+          : fallbackProjectKey
+            ? state.byProjectKey[fallbackProjectKey]
+            : undefined;
       return entries && entries.length > 0 ? entries.slice(0, limit) : EMPTY_HISTORY;
     }),
   );

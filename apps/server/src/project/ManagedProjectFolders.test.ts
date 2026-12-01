@@ -385,6 +385,59 @@ it.effect("still knows No project when its folder is the target of a symlinked S
   ),
 );
 
+it.effect("reserves the managed scratch folder against ordinary project creates and moves", () =>
+  withScratch(({ baseDir }) =>
+    Effect.gen(function* () {
+      const scratch = yield* ManagedProjectFolders.ManagedProjectFolders;
+      const projects = yield* ProjectService.ProjectService;
+      const fileSystem = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const root = yield* requireRoot;
+      const { projectId: scratchId } = yield* scratch.ensureScratchProject;
+
+      // Ordinary create targeting the managed scratch root is rejected.
+      const createError = yield* Effect.flip(
+        projects.create({
+          commandId: CommandId.make("command:ordinary-scratch-create"),
+          projectId: ProjectId.make("project:ordinary-scratch"),
+          title: "Duplicate Scratch",
+          workspaceRoot: root,
+        }),
+      );
+      assert.instanceOf(createError, ProjectService.ProjectInvalidError);
+      assert.include(createError.detail, "reserved");
+
+      // Ordinary project cannot be moved onto the managed scratch root.
+      const otherDir = path.join(baseDir, "other-repo");
+      yield* fileSystem.makeDirectory(otherDir, { recursive: true });
+      const other = yield* projects.create({
+        commandId: CommandId.make("command:other-project-create"),
+        projectId: ProjectId.make("project:other-non-scratch"),
+        title: "Other",
+        workspaceRoot: otherDir,
+      });
+      const moveError = yield* Effect.flip(
+        projects.update({
+          commandId: CommandId.make("command:other-project-move-scratch"),
+          projectId: other.id,
+          workspaceRoot: root,
+        }),
+      );
+      assert.instanceOf(moveError, ProjectService.ProjectInvalidError);
+      assert.include(moveError.detail, "reserved");
+
+      // ensureScratchProject keeps returning the single scratch owner.
+      assert.equal((yield* scratch.ensureScratchProject).projectId, scratchId);
+      const snapshot = yield* projects.snapshot;
+      const scratchOwners = snapshot.projects.filter((project) => project.workspaceRoot === root);
+      assert.deepEqual(
+        scratchOwners.map((project) => project.id),
+        [scratchId],
+      );
+    }),
+  ),
+);
+
 const GIT_IDENTITY_KEYS = [
   "GIT_AUTHOR_NAME",
   "GIT_AUTHOR_EMAIL",
