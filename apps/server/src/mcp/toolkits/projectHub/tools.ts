@@ -54,6 +54,7 @@ export const PROJECT_ARTIFACT_READ_ACTIONS = ["list", "read", "history", "list_c
 export const PROJECT_BOARD_READ_ACTIONS = [
   "channels",
   "read_channel",
+  "get_post",
   "list_tasks",
   "get_task",
   "list_peers",
@@ -173,7 +174,7 @@ const ProjectArtifactTool = Tool.make("project_artifact", {
   .annotate(McpSchema.EnabledWhen, McpInvocationContext.hiddenUnlessProjectHub);
 
 const ProjectBoardTool = Tool.make("project_board", {
-  description: `Project Hub board (channels, posts, task DAGs, leases, peer messaging). Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel, list_peers, notify_peer (peer alert without waking Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (a linkedBranch delivery waits in review, pass headSha; once merged, land it with land: true, deliveryId: task.review.deliveryId), fail_task. Threads use their own project's Hub; an MCP client may pass projectId; a full-access Coordinator may read another Hub's board.`,
+  description: `Project Hub board. Actions: channels, create_channel, post (peer mentions: ["task:#12","<threadId>"]), read_channel (channelId?|taskId?|postId?), get_post (postId), list_peers, notify_peer (peer alert; skips Coordinator), create_task, list_tasks, get_task, claim_task, renew_lease, release_lease, update_task, complete_task (a linkedBranch delivery waits in review, pass headSha; once merged, land it with land: true, deliveryId: task.review.deliveryId), fail_task. Threads use own Hub; MCP clients may pass projectId; full-access Coordinators may read other boards.`,
   parameters: Schema.Struct({
     environmentId: OrchestratorMcpEnvironmentTarget,
     action: Schema.Literals([
@@ -192,6 +193,7 @@ const ProjectBoardTool = Tool.make("project_board", {
     projectId: Schema.optional(ProjectId),
     channelId: Schema.optional(TrimmedNonEmptyString),
     channelName: Schema.optional(TrimmedNonEmptyString),
+    postId: Schema.optional(TrimmedNonEmptyString),
     name: Schema.optional(TrimmedNonEmptyString),
     description: Schema.optional(Schema.String),
     taskId: Schema.optional(TrimmedNonEmptyString),

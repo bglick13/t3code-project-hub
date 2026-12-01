@@ -4125,3 +4125,221 @@ it.effect(
       }),
     ).pipe(Effect.provide(NodeServices.layer)),
 );
+
+it.effect(
+  "MCP project_board get_post, read_channel(postId), get_task, and project_memory read return full unclipped bodies",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-mcp-full-body-",
+        });
+        const projectId = ProjectId.make("proj-mcp-full-body");
+        const otherProjectId = ProjectId.make("proj-mcp-other");
+        const coordId = ThreadId.make("thread:mcp-full-coord");
+        const workerId = ThreadId.make("thread:mcp-full-worker");
+        const otherWorkerId = ThreadId.make("thread:mcp-full-other-worker");
+        const envId = EnvironmentId.make("env-mcp-full-body");
+
+        const shells = new Map<ThreadId, OrchestrationV2ThreadShell>([
+          [
+            coordId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(coordId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Coordinator",
+            },
+          ],
+          [
+            workerId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(workerId),
+              projectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Worker",
+            },
+          ],
+          [
+            otherWorkerId,
+            {
+              ...McpToolAccessTestkit.liveThreadShell(otherWorkerId),
+              projectId: otherProjectId,
+              providerInstanceId: ProviderInstanceId.make("antigravity"),
+              title: "Other Project Worker",
+            },
+          ],
+        ]);
+
+        const env = projectHubHandlersLayer.pipe(
+          Layer.provideMerge(
+            Layer.mergeAll(
+              ProjectHubLayer.layerTest(rootDir),
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: (id) => Effect.succeed(shells.get(id) ?? null),
+              }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        const scopeFor = (threadId: ThreadId): McpInvocationContext.McpInvocationScope => ({
+          environmentId: envId,
+          capabilities: new Set(["orchestration"]),
+          issuedAt: 1_700_000_000_000,
+          requestNamespace: `ns:${threadId}`,
+          projectHubEnabled: true,
+          thread: {
+            threadId,
+            providerSessionId: `sess:${threadId}`,
+            providerInstanceId: ProviderInstanceId.make("antigravity"),
+          },
+          client: undefined,
+        });
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const toolkit = yield* ProjectHubToolkit;
+
+          yield* hub.enable({ projectId, createCoordinatorThread: false });
+          yield* hub.updateConfig({ projectId, coordinatorThreadId: coordId });
+          yield* hub.enable({ projectId: otherProjectId, createCoordinatorThread: false });
+
+          const fullInstructions = `${"# Standing Rules\nRule detail line.\n".repeat(260)}FINAL_RULE_VERBATIM`;
+          expect(fullInstructions.length).toBeGreaterThan(8_000);
+          yield* hub.memory.write({
+            projectId,
+            relPath: "INSTRUCTIONS.md",
+            content: fullInstructions,
+            actorKind: "coordinator",
+          });
+
+          const fullDescription = `${"Detailed specification paragraph. ".repeat(160)}DESCRIPTION_END_SENTINEL`;
+          const fullResultSummary = `${"Verification evidence entry. ".repeat(200)}RESULT_END_SENTINEL`;
+          const fullPostBody = `${"Long feedback comment with acceptance criteria. ".repeat(120)}POST_END_SENTINEL`;
+          expect(fullDescription.length).toBeGreaterThan(5_000);
+          expect(fullResultSummary.length).toBeGreaterThan(5_000);
+          expect(fullPostBody.length).toBeGreaterThan(5_000);
+
+          const task = yield* hub.board.createTask({
+            projectId,
+            title: "Full-body retrieval check",
+            description: fullDescription,
+          });
+          const post = yield* hub.board.post({
+            projectId,
+            taskId: task.id,
+            authorKind: "user",
+            authorLabel: "You",
+            kind: "question",
+            body: fullPostBody,
+          });
+          yield* hub.board.completeTask({
+            projectId,
+            taskId: task.id,
+            force: true,
+            resultSummary: fullResultSummary,
+          });
+
+          const callBoard = (
+            caller: ThreadId,
+            args: Parameters<typeof toolkit.handle<"project_board">>[1],
+          ) =>
+            toolkit.handle("project_board", args).pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.map((items) => items[0]!),
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(caller)),
+            );
+
+          // 1. project_board get_post returns the full unclipped post body.
+          const gotPost = yield* callBoard(workerId, { action: "get_post", postId: post.id });
+          expect(gotPost.isFailure, JSON.stringify(gotPost)).toBe(false);
+          if (!gotPost.isFailure) {
+            const payload = gotPost.result as {
+              readonly post?: { readonly id: string; readonly body: string };
+            };
+            expect(payload.post?.id).toBe(post.id);
+            expect(payload.post?.body).toBe(fullPostBody);
+            expect(payload.post?.body).toContain("POST_END_SENTINEL");
+          }
+
+          // 2. project_board read_channel({ postId }) returns the exact post unclipped.
+          const readByPostId = yield* callBoard(workerId, {
+            action: "read_channel",
+            postId: post.id,
+          });
+          expect(readByPostId.isFailure, JSON.stringify(readByPostId)).toBe(false);
+          if (!readByPostId.isFailure) {
+            const payload = readByPostId.result as {
+              readonly posts?: ReadonlyArray<{ readonly id: string; readonly body: string }>;
+            };
+            expect(payload.posts).toHaveLength(1);
+            expect(payload.posts?.[0]?.id).toBe(post.id);
+            expect(payload.posts?.[0]?.body).toBe(fullPostBody);
+          }
+
+          // 3. project_board get_post rejects missing or unknown postId cleanly.
+          const missingPostId = yield* callBoard(workerId, { action: "get_post" });
+          expect(missingPostId.isFailure).toBe(true);
+          if (missingPostId.isFailure && isOrchestratorMcpFailure(missingPostId.result)) {
+            expect(missingPostId.result.code).toBe("invalid_request");
+          }
+          const unknownPostId = yield* callBoard(workerId, {
+            action: "get_post",
+            postId: "00000000-0000-4000-8000-000000000099",
+          });
+          expect(unknownPostId.isFailure).toBe(true);
+          if (unknownPostId.isFailure && isOrchestratorMcpFailure(unknownPostId.result)) {
+            expect(unknownPostId.result.code).toBe("invalid_request");
+            expect(unknownPostId.result.message.toLowerCase()).toContain("not found");
+          }
+
+          // 4. Cross-project worker cannot read another Hub's post via get_post.
+          const deniedCrossHub = yield* callBoard(otherWorkerId, {
+            action: "get_post",
+            projectId,
+            postId: post.id,
+          });
+          expect(deniedCrossHub.isFailure).toBe(true);
+          if (deniedCrossHub.isFailure && isOrchestratorMcpFailure(deniedCrossHub.result)) {
+            expect(deniedCrossHub.result.code).toBe("capability_denied");
+          }
+
+          // 5. project_board get_task returns full unclipped description, resultSummary, and posts.
+          const gotTask = yield* callBoard(coordId, { action: "get_task", taskId: task.id });
+          expect(gotTask.isFailure, JSON.stringify(gotTask)).toBe(false);
+          if (!gotTask.isFailure) {
+            const payload = gotTask.result as {
+              readonly task?: {
+                readonly description: string;
+                readonly resultSummary: string | null;
+              };
+              readonly posts?: ReadonlyArray<{ readonly body: string }>;
+            };
+            expect(payload.task?.description).toBe(fullDescription);
+            expect(payload.task?.resultSummary).toBe(fullResultSummary);
+            expect(payload.posts?.[0]?.body).toBe(fullPostBody);
+          }
+
+          // 6. project_memory read returns full unclipped INSTRUCTIONS.md.
+          const [gotInstr] = yield* toolkit
+            .handle("project_memory", { action: "read", relPath: "INSTRUCTIONS.md" })
+            .pipe(
+              Stream.unwrap,
+              Stream.runCollect,
+              Effect.provideService(McpInvocationContext.McpInvocationContext, scopeFor(coordId)),
+            );
+          expect(gotInstr?.isFailure, JSON.stringify(gotInstr)).toBe(false);
+          if (gotInstr && !gotInstr.isFailure) {
+            const payload = gotInstr.result as {
+              readonly file?: { readonly content: string };
+            };
+            expect(payload.file?.content).toBe(fullInstructions);
+            expect(payload.file?.content).toContain("FINAL_RULE_VERBATIM");
+          }
+        }).pipe(Effect.provide(env));
+      }),
+    ).pipe(Effect.provide(NodeServices.layer)),
+);

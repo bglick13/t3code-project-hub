@@ -1615,11 +1615,18 @@ const makeHandlers = (
           return {
             posts: yield* hub.board
               .listPosts(projectId, {
+                ...(input.postId === undefined ? {} : { postId: input.postId }),
                 ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
                 ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
                 ...(input.limit === undefined ? {} : { limit: input.limit }),
               })
               .pipe(Effect.mapError(mapDomainError)),
+          };
+        }
+        if (input.action === "get_post") {
+          const postId = yield* required(input.postId, "postId");
+          return {
+            post: yield* hub.board.getPost(projectId, postId).pipe(Effect.mapError(mapDomainError)),
           };
         }
         if (input.action === "list_peers") {

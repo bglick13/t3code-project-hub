@@ -21,17 +21,23 @@ import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 import { listActiveProjectPeers } from "./projectHubPeers.ts";
-import { nowEpochMs } from "./projectHubUtils.ts";
+import { nowEpochMs, truncateWithMarker } from "./projectHubUtils.ts";
 
 const CONTEXT_OPEN_TAG = "<t3_project_context>\n";
 const CONTEXT_CLOSE_TAG = "\n</t3_project_context>";
-const TRUNCATION_SUFFIX = "\n...[truncated]";
+const INSTRUCTIONS_SOURCE_HINT =
+  'read full file via `project_memory` (`action: "read"`, `relPath: "INSTRUCTIONS.md"`)';
+const MEMORY_INDEX_SOURCE_HINT =
+  'read full file via `project_memory` (`action: "read"`, `relPath: "MEMORY.md"`)';
+const GOAL_SOURCE_HINT = 'read full goal via `project_hub` (`action: "status"`)';
+const CONTEXT_OVERFLOW_SOURCE_HINT =
+  "read full details via `project_memory`, `project_board`, or `project_artifact`";
 
 const MAX_GOAL_CHARS = 400;
 const MAX_WORKER_TARGET_CHARS = 320;
 const MAX_CLAIMED_TASK_DISCUSSION_CHARS = 700;
 const MAX_CLAIMED_TASK_POSTS_PER_TASK = 5;
-const MAX_CLAIMED_TASK_POST_BODY_CHARS = 180;
+const MAX_CLAIMED_TASK_POST_BODY_CHARS = 220;
 const MAX_CLAIMED_TASKS_WITH_POSTS = 3;
 const MAX_SIBLING_WORKERS_CHARS = 520;
 const MAX_SIBLING_WORKERS_ROWS = 5;
@@ -96,18 +102,11 @@ const formatClaimedRoleRefs = (tasks: ReadonlyArray<{ readonly seq: number }>): 
   return extra > 0 ? `${shown.join(", ")} (+${extra} more)` : shown.join(", ");
 };
 
-const truncate = (text: string, maxChars: number): string => {
-  const trimmed = text.trim();
-  if (maxChars <= 0) return "";
-  if (trimmed.length <= maxChars) return trimmed;
-  if (maxChars <= TRUNCATION_SUFFIX.length) {
-    return trimmed.slice(0, maxChars);
-  }
-  const cut = maxChars - TRUNCATION_SUFFIX.length;
-  const last = trimmed.charCodeAt(cut - 1);
-  const safeCut = last >= 0xd800 && last <= 0xdbff ? cut - 1 : cut;
-  return `${trimmed.slice(0, safeCut).trimEnd()}${TRUNCATION_SUFFIX}`;
-};
+const truncateSectionContent = (text: string, maxChars: number, sourceHint?: string): string =>
+  truncateWithMarker(text, maxChars, {
+    newlineBeforeMarker: true,
+    sourceHint,
+  }).text;
 
 const appendCompleteRows = (
   header: string,
@@ -134,19 +133,16 @@ const appendCompleteRows = (
   return out;
 };
 
-const compactInline = (text: string, maxChars: number): string => {
-  const normalized = text.replace(/\s+/g, " ").trim();
-  if (normalized.length <= maxChars) return normalized;
-  return `${normalized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
-};
-
-const sanitizeBoardInline = (text: string, maxChars: number): string => {
+const sanitizeBoardInline = (text: string, maxChars: number, sourceHint?: string): string => {
   const neutralized = neutralizeContextTags(text)
     .replace(/(^|\r?\n)(?:[ \t]*#+[ \t]*)+/g, "$1")
     .replace(/\s+/g, " ")
     .replace(/^#+\s*/, "")
     .trim();
   if (neutralized.length <= maxChars) return neutralized;
+  if (sourceHint !== undefined) {
+    return truncateWithMarker(neutralized, maxChars, { sourceHint }).text;
+  }
   return `${neutralized.slice(0, Math.max(0, maxChars - 3)).trimEnd()}...`;
 };
 
@@ -155,10 +151,13 @@ const buildClaimedTaskDiscussion = (
     readonly task: ProjectBoardTask;
     readonly posts: ReadonlyArray<ProjectBoardPost>;
   }>,
+  maxChars: number = MAX_CLAIMED_TASK_DISCUSSION_CHARS,
 ): string | null => {
+  if (maxChars <= 0) return null;
   const headersByTask = new Map<string, string>();
   const entries: Array<{
     readonly taskId: string;
+    readonly postSourceHint: string;
     readonly postOrder: number;
     readonly createdAt: string;
     readonly line: string;
@@ -170,9 +169,13 @@ const buildClaimedTaskDiscussion = (
     headersByTask.set(task.id, `Task #${task.seq} (${sanitizeBoardInline(task.title, 120)}):`);
     for (const post of posts) {
       const authorLabel = sanitizeBoardInline(post.authorLabel, 40) || post.authorKind;
-      const body = sanitizeBoardInline(post.body, MAX_CLAIMED_TASK_POST_BODY_CHARS);
+      const safePostId = sanitizeExactRoutingId(post.id);
+      const postSourceHint =
+        safePostId !== null ? `project_board get_post postId="${safePostId}"` : `task #${task.seq}`;
+      const body = sanitizeBoardInline(post.body, MAX_CLAIMED_TASK_POST_BODY_CHARS, postSourceHint);
       entries.push({
         taskId: task.id,
+        postSourceHint,
         postOrder: globalOrder++,
         createdAt: post.createdAt,
         line: `- [${post.authorKind}/${post.kind}] ${authorLabel}: ${body}`,
@@ -201,12 +204,19 @@ const buildClaimedTaskDiscussion = (
       existing !== undefined
         ? 1 + entry.line.length
         : (selectedByTask.size > 0 ? 1 : 0) + header.length + 1 + entry.line.length;
-    if (usedChars + addedChars > MAX_CLAIMED_TASK_DISCUSSION_CHARS) {
+    if (usedChars + addedChars > maxChars) {
       if (selectedByTask.size === 0) {
-        const maxLineChars = Math.max(24, MAX_CLAIMED_TASK_DISCUSSION_CHARS - header.length - 1);
-        selectedByTask.set(entry.taskId, [
-          { postOrder: entry.postOrder, line: compactInline(entry.line, maxLineChars) },
-        ]);
+        const maxLineChars = maxChars - header.length - 1;
+        if (maxLineChars >= 24) {
+          selectedByTask.set(entry.taskId, [
+            {
+              postOrder: entry.postOrder,
+              line: truncateWithMarker(entry.line, maxLineChars, {
+                sourceHint: entry.postSourceHint,
+              }).text,
+            },
+          ]);
+        }
       }
       break;
     }
@@ -520,8 +530,28 @@ const make = Effect.gen(function* () {
       }
     }
 
+    const trimmedInstructions =
+      instructionsFile !== null ? neutralizeContextTags(instructionsFile.content.trim()) : "";
+    const instructionsHeading =
+      instructionsFile !== null
+        ? `### Instructions (INSTRUCTIONS.md rev ${instructionsFile.revision})`
+        : "### Instructions (INSTRUCTIONS.md)";
+    const instructionsFallbackSection =
+      trimmedInstructions.length > 0
+        ? `${instructionsHeading}\n...[truncated] (${trimmedInstructions.length} chars omitted; ${INSTRUCTIONS_SOURCE_HINT})`
+        : isCoordinator
+          ? `${instructionsHeading}\nRead standing project rules via \`project_memory\` (\`action: "read"\`, \`relPath: "INSTRUCTIONS.md"\`).`
+          : "";
+    // Reserve enough room for the compact INSTRUCTIONS.md pointer so preceding sections
+    // can never drop standing instructions without telling the agent where to read them.
+    const instructionsReserve =
+      instructionsFallbackSection.length > 0 ? instructionsFallbackSection.length + 2 : 0;
+
     const precedingSections: string[] = [];
-    let remainingBeforeBoard = Math.max(0, MAX_BODY_CHARS - boardSection.length - 2);
+    let remainingBeforeBoard = Math.max(
+      0,
+      MAX_BODY_CHARS - boardSection.length - 2 - instructionsReserve,
+    );
 
     const pushPrecedingSection = (section: string): boolean => {
       if (section.length === 0) return false;
@@ -542,7 +572,7 @@ const make = Effect.gen(function* () {
       );
       if (maxGoalAvailable > 0) {
         pushPrecedingSection(
-          `${headerBase}\n\n${goalPrefix}${truncate(neutralizeContextTags(trimmedGoal), maxGoalAvailable)}`,
+          `${headerBase}\n\n${goalPrefix}${truncateSectionContent(neutralizeContextTags(trimmedGoal), maxGoalAvailable, GOAL_SOURCE_HINT)}`,
         );
       } else {
         pushPrecedingSection(headerBase);
@@ -577,14 +607,34 @@ const make = Effect.gen(function* () {
       pushPrecedingSection(formatReviewPolicyGuidance(config.reviewPolicy));
     }
 
-    const pushTruncatedSection = (heading: string, rawContent: string, capChars: number) => {
+    const pushTruncatedSection = (
+      heading: string,
+      rawContent: string,
+      capChars: number,
+      sourceHint: string,
+    ): boolean => {
+      const trimmed = neutralizeContextTags(rawContent.trim());
+      if (trimmed.length === 0) return false;
       const separatorLen = precedingSections.length > 0 ? 2 : 0;
       const available = remainingBeforeBoard - separatorLen;
-      const minUsable = heading.length + 1 + TRUNCATION_SUFFIX.length + 16;
-      if (available < minUsable) return;
+      const fallbackPointer = `${heading}\n...[truncated] (${trimmed.length} chars omitted; ${sourceHint})`;
       const contentBudget = Math.min(capChars, available - heading.length - 1);
-      const rendered = `${heading}\n${truncate(neutralizeContextTags(rawContent), contentBudget)}`;
-      pushPrecedingSection(rendered);
+      if (contentBudget >= trimmed.length) {
+        return pushPrecedingSection(`${heading}\n${trimmed}`);
+      }
+      const markerWithPreviewMinLen =
+        `\n...[truncated] (${trimmed.length} chars omitted; ${sourceHint})`.length + 16;
+      if (contentBudget >= markerWithPreviewMinLen) {
+        const truncated = truncateWithMarker(trimmed, contentBudget, {
+          newlineBeforeMarker: true,
+          sourceHint,
+        });
+        return pushPrecedingSection(`${heading}\n${truncated.text}`);
+      }
+      if (available >= fallbackPointer.length) {
+        return pushPrecedingSection(fallbackPointer);
+      }
+      return false;
     };
 
     const pushListSection = (heading: string, rows: ReadonlyArray<string>) => {
@@ -596,9 +646,15 @@ const make = Effect.gen(function* () {
       pushPrecedingSection(rendered);
     };
 
-    const discussionText = buildClaimedTaskDiscussion(claimedTaskDiscussions);
+    const discussionHeading = "### Claimed Task Discussion";
+    const discussionSeparatorLen = precedingSections.length > 0 ? 2 : 0;
+    const discussionBudget = Math.min(
+      MAX_CLAIMED_TASK_DISCUSSION_CHARS,
+      Math.max(0, remainingBeforeBoard - discussionSeparatorLen - discussionHeading.length - 1),
+    );
+    const discussionText = buildClaimedTaskDiscussion(claimedTaskDiscussions, discussionBudget);
     if (discussionText !== null) {
-      pushPrecedingSection(`### Claimed Task Discussion\n${discussionText}`);
+      pushPrecedingSection(`${discussionHeading}\n${discussionText}`);
     }
 
     if (!isCoordinator) {
@@ -617,12 +673,21 @@ const make = Effect.gen(function* () {
       }
     }
 
-    if (instructionsFile !== null && instructionsFile.content.trim().length > 0) {
-      pushTruncatedSection(
-        `### Instructions (INSTRUCTIONS.md rev ${instructionsFile.revision})`,
-        instructionsFile.content,
+    // Release the reserved Instructions budget now that we are at the Instructions section.
+    remainingBeforeBoard += instructionsReserve;
+
+    if (trimmedInstructions.length > 0) {
+      const pushed = pushTruncatedSection(
+        instructionsHeading,
+        trimmedInstructions,
         MAX_INSTRUCTIONS_CHARS,
+        INSTRUCTIONS_SOURCE_HINT,
       );
+      if (!pushed && instructionsFallbackSection.length > 0) {
+        pushPrecedingSection(instructionsFallbackSection);
+      }
+    } else if (instructionsFallbackSection.length > 0) {
+      pushPrecedingSection(instructionsFallbackSection);
     }
 
     if (memoryIndexFile !== null && memoryIndexFile.content.trim().length > 0) {
@@ -630,6 +695,7 @@ const make = Effect.gen(function* () {
         `### Memory Index (MEMORY.md rev ${memoryIndexFile.revision})`,
         memoryIndexFile.content,
         MAX_MEMORY_INDEX_CHARS,
+        MEMORY_INDEX_SOURCE_HINT,
       );
     }
 
@@ -665,7 +731,7 @@ const make = Effect.gen(function* () {
     }
 
     const body = neutralizeContextTags([...precedingSections, boardSection].join("\n\n"));
-    return `${CONTEXT_OPEN_TAG}${truncate(body, MAX_BODY_CHARS)}${CONTEXT_CLOSE_TAG}`;
+    return `${CONTEXT_OPEN_TAG}${truncateSectionContent(body, MAX_BODY_CHARS, CONTEXT_OVERFLOW_SOURCE_HINT)}${CONTEXT_CLOSE_TAG}`;
   });
 
   return ProjectContextBuilder.of({ buildTurnContext });

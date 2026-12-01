@@ -2436,6 +2436,7 @@ const make = Effect.gen(function* () {
           ? `cross-project:${input.sourceProjectId}:${explicitDedupeKey}`
           : null;
 
+      const postId = normalizedChannel !== null ? yield* nextUuid() : null;
       // Keep routing metadata ahead of body so any fallback serialization preserves hopCount.
       const payload = {
         hopCount,
@@ -2449,6 +2450,7 @@ const make = Effect.gen(function* () {
           ? {}
           : { dispatchModeLimit: input.dispatchModeLimit }),
         ...(normalizedChannel === null ? {} : { channelName: normalizedChannel }),
+        ...(postId === null ? {} : { postId }),
         ...(trimmedSubject ? { subject: trimmedSubject } : {}),
         body: trimmedBody,
       };
@@ -2456,7 +2458,6 @@ const make = Effect.gen(function* () {
       const priority = Math.max(0, Math.min(input.priority ?? 20, 1000));
       const now = yield* nowIso;
       const inboxEventId = yield* nextUuid();
-      const postId = normalizedChannel !== null ? yield* nextUuid() : null;
       const channelCandidateId = normalizedChannel !== null ? yield* nextUuid() : null;
       const postKind = input.kind ?? "handoff";
       const authorLabel = `Coordinator (${input.sourceProjectTitle})`;

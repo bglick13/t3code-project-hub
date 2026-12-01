@@ -91,3 +91,123 @@ export const makeSha256Hasher: Effect.Effect<
   return (text: string) =>
     digester.digest(Digest.sha256, new TextEncoder().encode(text)).pipe(Effect.map(Hex.encode));
 });
+
+export interface TruncatedTextResult {
+  readonly text: string;
+  readonly truncated: boolean;
+  readonly totalChars: number;
+  readonly omittedChars: number;
+}
+
+const BARE_TRUNCATION_MARKER = "...[truncated]";
+
+const safeSliceUtf16 = (text: string, maxChars: number): string => {
+  if (maxChars <= 0) return "";
+  if (text.length <= maxChars) return text;
+  const lastCodeUnit = text.charCodeAt(maxChars - 1);
+  const safeCut = lastCodeUnit >= 0xd800 && lastCodeUnit <= 0xdbff ? maxChars - 1 : maxChars;
+  return text.slice(0, safeCut);
+};
+
+const formatTruncationMarker = (
+  omittedChars: number,
+  options: {
+    readonly sourceHint?: string | null | undefined;
+    readonly withCount: boolean;
+    readonly withSource: boolean;
+    readonly leadingSeparator: string;
+  },
+): string => {
+  if (options.withCount && options.withSource && options.sourceHint) {
+    return `${options.leadingSeparator}${BARE_TRUNCATION_MARKER} (${omittedChars} chars omitted; ${options.sourceHint})`;
+  }
+  if (options.withCount) {
+    return `${options.leadingSeparator}${BARE_TRUNCATION_MARKER} (${omittedChars} chars omitted)`;
+  }
+  return `${options.leadingSeparator}${BARE_TRUNCATION_MARKER}`;
+};
+
+export const truncateWithMarker = (
+  raw: string,
+  maxChars: number,
+  options?: {
+    readonly sourceHint?: string | null | undefined;
+    readonly newlineBeforeMarker?: boolean | undefined;
+    readonly trim?: boolean | undefined;
+  },
+): TruncatedTextResult => {
+  const text = options?.trim === false ? raw : raw.trim();
+  const totalChars = text.length;
+  if (maxChars <= 0) {
+    return { text: "", truncated: totalChars > 0, totalChars, omittedChars: totalChars };
+  }
+  if (totalChars <= maxChars) {
+    return { text, truncated: false, totalChars, omittedChars: 0 };
+  }
+
+  const trimmedSourceHint = options?.sourceHint?.trim();
+  const sourceHint =
+    trimmedSourceHint !== undefined && trimmedSourceHint.length > 0 ? trimmedSourceHint : undefined;
+  const sep = options?.newlineBeforeMarker === true ? "\n" : " ";
+
+  const tiers: ReadonlyArray<{ readonly withCount: boolean; readonly withSource: boolean }> =
+    sourceHint !== undefined
+      ? [
+          { withCount: true, withSource: true },
+          { withCount: true, withSource: false },
+          { withCount: false, withSource: false },
+        ]
+      : [
+          { withCount: true, withSource: false },
+          { withCount: false, withSource: false },
+        ];
+
+  for (const tier of tiers) {
+    const worstWithPreview = formatTruncationMarker(totalChars, {
+      sourceHint,
+      withCount: tier.withCount,
+      withSource: tier.withSource,
+      leadingSeparator: sep,
+    });
+    if (worstWithPreview.length < maxChars) {
+      const cut = maxChars - worstWithPreview.length;
+      const kept = safeSliceUtf16(text, cut).trimEnd();
+      const omittedChars = totalChars - kept.length;
+      const marker = formatTruncationMarker(omittedChars, {
+        sourceHint,
+        withCount: tier.withCount,
+        withSource: tier.withSource,
+        leadingSeparator: kept.length > 0 ? sep : "",
+      });
+      return {
+        text: `${kept}${marker}`,
+        truncated: true,
+        totalChars,
+        omittedChars,
+      };
+    }
+
+    const markerOnly = formatTruncationMarker(totalChars, {
+      sourceHint,
+      withCount: tier.withCount,
+      withSource: tier.withSource,
+      leadingSeparator: "",
+    });
+    if (markerOnly.length <= maxChars) {
+      return {
+        text: markerOnly,
+        truncated: true,
+        totalChars,
+        omittedChars: totalChars,
+      };
+    }
+  }
+
+  const kept = safeSliceUtf16(text, maxChars);
+  return {
+    text: kept,
+    truncated: true,
+    totalChars,
+    omittedChars: totalChars - kept.length,
+  };
+};

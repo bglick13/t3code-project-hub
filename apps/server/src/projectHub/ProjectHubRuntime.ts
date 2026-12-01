@@ -88,6 +88,7 @@ import {
   nowEpochMs,
   nowIso,
   parseIsoEpochMs,
+  truncateWithMarker,
 } from "./projectHubUtils.ts";
 import { ProjectHubStorageError } from "./ProjectHubErrors.ts";
 
@@ -105,6 +106,12 @@ const RECONCILE_RETRY_MAX_MS = 30_000;
 const MAX_BATCH_PROMPT_CHARS = 24_000;
 const MAX_BATCH_EVENT_PAYLOAD_CHARS = 1_500;
 const MAX_BATCH_SOURCE_ID_CHARS = 120;
+const MAX_WORKER_NOTICE_BODY_CHARS = 1_200;
+const MAX_WORKER_ARTIFACT_QUOTE_CHARS = 400;
+const MAX_COORDINATOR_ARTIFACT_POST_BODY_CHARS = 500;
+const MAX_COORDINATOR_BOARD_POST_BODY_CHARS = 800;
+const MAX_COORDINATOR_ARTIFACT_QUOTE_CHARS = 280;
+const MAX_COORDINATOR_ARTIFACT_TITLE_CHARS = 160;
 const DREAM_IDLE_SWEEP_INTERVAL = Duration.minutes(1);
 const HUMAN_COORDINATOR_MENTION_PRIORITY = 2;
 const HUMAN_BOARD_COMMENT_PRIORITY = 4;
@@ -778,17 +785,41 @@ export const layerDefaultCoordinatorDispatcher = Layer.effect(
   }),
 );
 
+const boardPostSourceHint = (postId: string): string =>
+  `read full post via \`project_board\` (\`action: "get_post"\`, \`postId: "${postId}"\`)`;
+
+const artifactCommentSourceHint = (artifactId: string, anchorId?: string): string =>
+  anchorId !== undefined
+    ? `anchorId=${anchorId}; read full comment via \`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${artifactId}"\`)`
+    : `read full comment via \`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${artifactId}"\`)`;
+
+const boardTaskSourceHint = (taskId: string, seq?: number | null): string =>
+  `task${seq != null ? ` #${seq}` : ""} (taskId=${taskId}); read full task via \`project_board\` (\`action: "get_task"\`, \`taskId: "${taskId}"\`)`;
+
+const truncateCoordinatorPostBody = (post: ProjectBoardPost, maxChars: number) =>
+  truncateWithMarker(post.body, maxChars, {
+    sourceHint: boardPostSourceHint(post.id),
+  });
+
 function formatWorkerTaskCommentNotice(input: {
   readonly task: ProjectBoardTask;
   readonly post: ProjectBoardPost;
 }): string {
-  const body = input.post.body.trim().slice(0, 1_200);
+  const body = truncateWithMarker(input.post.body, MAX_WORKER_NOTICE_BODY_CHARS, {
+    newlineBeforeMarker: true,
+    sourceHint: boardPostSourceHint(input.post.id),
+  });
   return [
     "<project_board_comment>",
-    `New ${input.post.kind} from ${input.post.authorLabel} on your claimed task #${input.task.seq} (${input.task.title}, taskId=${input.task.id}):`,
+    `New ${input.post.kind} from ${input.post.authorLabel} on your claimed task #${input.task.seq} (${input.task.title}, taskId=${input.task.id}, postId=${input.post.id}):`,
     "",
-    body,
+    body.text,
     "",
+    ...(body.truncated
+      ? [
+          `This feedback was truncated above; fetch the full post via \`project_board\` (\`action: "get_post"\`, \`postId: "${input.post.id}"\`) before acting so no acceptance criteria or caveats are missed.`,
+        ]
+      : []),
     'Take this feedback into account in your work and reply on the task via `project_board` (`action: "post"`) if a clarification or answer is needed.',
     "</project_board_comment>",
   ].join("\n");
@@ -797,13 +828,28 @@ function formatWorkerTaskCommentNotice(input: {
 function buildArtifactCommentPayload(
   artifactComment: ProjectArtifactService.ArtifactCommentRoutingContext,
 ) {
+  const title = truncateWithMarker(
+    artifactComment.artifact.title,
+    MAX_COORDINATOR_ARTIFACT_TITLE_CHARS,
+    {
+      sourceHint: `artifact ${artifactComment.artifact.slug}`,
+    },
+  );
+  const quote = truncateWithMarker(
+    artifactComment.anchor.quote,
+    MAX_COORDINATOR_ARTIFACT_QUOTE_CHARS,
+    {
+      sourceHint: artifactCommentSourceHint(artifactComment.artifact.id, artifactComment.anchor.id),
+    },
+  );
   return {
     anchorId: artifactComment.anchor.id,
     artifactId: artifactComment.artifact.id,
     artifactSlug: artifactComment.artifact.slug,
-    artifactTitle: artifactComment.artifact.title.slice(0, 160),
+    artifactTitle: title.text,
     artifactVersion: artifactComment.anchor.artifactVersion,
-    quote: artifactComment.anchor.quote.slice(0, 280),
+    quote: quote.text,
+    ...(quote.truncated ? { quoteTruncated: true, quoteTotalChars: quote.totalChars } : {}),
     isReply: artifactComment.isReply,
   };
 }
@@ -812,25 +858,54 @@ function formatWorkerArtifactCommentNotice(input: {
   readonly artifactComment: ProjectArtifactService.ArtifactCommentRoutingContext;
   readonly post: ProjectBoardPost;
 }): string {
-  const body = input.post.body.trim().slice(0, 1_200);
-  const quote = input.artifactComment.anchor.quote.trim().slice(0, 400);
+  const body = truncateWithMarker(input.post.body, MAX_WORKER_NOTICE_BODY_CHARS, {
+    newlineBeforeMarker: true,
+    sourceHint: boardPostSourceHint(input.post.id),
+  });
+  const quote = truncateWithMarker(
+    input.artifactComment.anchor.quote,
+    MAX_WORKER_ARTIFACT_QUOTE_CHARS,
+    {
+      sourceHint: artifactCommentSourceHint(
+        input.artifactComment.artifact.id,
+        input.artifactComment.anchor.id,
+      ),
+    },
+  );
   const kindLabel = input.artifactComment.isReply
     ? "reply on an inline artifact comment"
     : "inline artifact comment";
+  const retrievalHints: string[] = [];
+  if (body.truncated) {
+    retrievalHints.push(
+      `fetch the full comment body via \`project_board\` (\`action: "get_post"\`, \`postId: "${input.post.id}"\`)`,
+    );
+  }
+  if (quote.truncated) {
+    retrievalHints.push(
+      `fetch the full quoted passage via \`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${input.artifactComment.artifact.id}"\`)`,
+    );
+  }
   return [
     "<project_artifact_comment>",
-    `New ${kindLabel} from ${input.post.authorLabel} on artifact "${input.artifactComment.artifact.title}" (slug=${input.artifactComment.artifact.slug}, v${input.artifactComment.anchor.artifactVersion}, anchorId=${input.artifactComment.anchor.id}):`,
+    `New ${kindLabel} from ${input.post.authorLabel} on artifact "${input.artifactComment.artifact.title}" (slug=${input.artifactComment.artifact.slug}, v${input.artifactComment.anchor.artifactVersion}, anchorId=${input.artifactComment.anchor.id}, postId=${input.post.id}):`,
     "",
-    `Quoted passage: "${quote}"`,
+    `Quoted passage: "${quote.text}"`,
     "",
-    body,
+    body.text,
     "",
+    ...(retrievalHints.length > 0
+      ? [`Content was truncated above; ${retrievalHints.join(" and ")} before acting.`]
+      : []),
     `Reply directly in the margin thread via \`project_artifact\` (\`action: "reply_comment"\`, \`anchorId: "${input.artifactComment.anchor.id}"\`, \`body: "..."\`), resolve via \`resolve_comment\`, and/or publish an updated \`v(N+1)\` via \`publish\`.`,
     "</project_artifact_comment>",
   ].join("\n");
 }
 
-function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: number): string {
+function formatCrossProjectEventLine(
+  event: ProjectInboxEvent,
+  maxLineChars: number,
+): { readonly line: string; readonly truncated: boolean } {
   const payload =
     event.payload !== null && typeof event.payload === "object" && !Array.isArray(event.payload)
       ? (event.payload as Readonly<Record<string, unknown>>)
@@ -839,10 +914,12 @@ function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: num
     typeof payload.sourceProjectId === "string" && payload.sourceProjectId.length > 0
       ? payload.sourceProjectId
       : (event.sourceId ?? "unknown");
-  const fromProjectTitle =
+  const fromProjectTitleRaw =
     typeof payload.sourceProjectTitle === "string" && payload.sourceProjectTitle.trim().length > 0
       ? payload.sourceProjectTitle.trim()
       : null;
+  const fromProjectTitle =
+    fromProjectTitleRaw !== null ? truncateWithMarker(fromProjectTitleRaw, 120) : null;
   const fromEnvironmentId =
     typeof payload.sourceEnvironmentId === "string" && payload.sourceEnvironmentId.length > 0
       ? payload.sourceEnvironmentId
@@ -851,16 +928,23 @@ function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: num
     typeof payload.channelName === "string" && payload.channelName.length > 0
       ? payload.channelName
       : null;
+  const postId =
+    typeof payload.postId === "string" && payload.postId.length > 0 ? payload.postId : null;
   const hopCount =
     typeof payload.hopCount === "number" &&
     Number.isInteger(payload.hopCount) &&
     payload.hopCount >= 1
       ? payload.hopCount
       : 1;
-  const subject =
+  const sourceHint =
+    postId !== null
+      ? `postId=${postId}; ${boardPostSourceHint(postId)}`
+      : `eventId=${event.id}; read recent inbox via \`project_hub\` (\`action: "status"\`)`;
+  const subjectRaw =
     typeof payload.subject === "string" && payload.subject.trim().length > 0
-      ? payload.subject.trim().slice(0, 200)
+      ? payload.subject.trim()
       : null;
+  const subject = subjectRaw !== null ? truncateWithMarker(subjectRaw, 200, { sourceHint }) : null;
   const rawBody =
     typeof payload.body === "string"
       ? payload.body
@@ -872,26 +956,31 @@ function formatCrossProjectEventLine(event: ProjectInboxEvent, maxLineChars: num
   const metaParts = [
     `eventId=${event.id}`,
     `fromProjectId=${fromProjectId}`,
-    ...(fromProjectTitle
-      ? [`fromProjectTitle=${JSON.stringify(fromProjectTitle.slice(0, 120))}`]
-      : []),
+    ...(fromProjectTitle ? [`fromProjectTitle=${JSON.stringify(fromProjectTitle.text)}`] : []),
     ...(fromEnvironmentId ? [`fromEnvironmentId=${fromEnvironmentId}`] : []),
     ...(channelName ? [`channel=#${channelName}`] : []),
+    ...(postId ? [`postId=${postId}`] : []),
     `hopCount=${hopCount}`,
     `maxHops=${MAX_CROSS_PROJECT_HOP_COUNT}`,
     `at=${event.createdAt}${bootstrapTag}`,
   ];
   const prefix = `- [cross_project_message] (${metaParts.join(", ")}): `;
-  const subjectPrefix = subject ? `subject=${JSON.stringify(subject)} | ` : "";
+  const subjectPrefix = subject ? `subject=${JSON.stringify(subject.text)} | ` : "";
   const bodyBudget = Math.min(
     MAX_BATCH_EVENT_PAYLOAD_CHARS,
     Math.max(40, maxLineChars - prefix.length - subjectPrefix.length),
   );
-  const boundedBody =
-    rawBody.length <= bodyBudget
-      ? rawBody
-      : `${rawBody.slice(0, Math.max(0, bodyBudget - 14))}...[truncated]`;
-  return `${prefix}${subjectPrefix}${boundedBody}`;
+  const boundedBody = truncateWithMarker(rawBody, bodyBudget, {
+    trim: false,
+    sourceHint,
+  });
+  return {
+    line: `${prefix}${subjectPrefix}${boundedBody.text}`,
+    truncated:
+      boundedBody.truncated ||
+      (subject?.truncated ?? false) ||
+      (fromProjectTitle?.truncated ?? false),
+  };
 }
 
 function formatWorkerPeerNotice(input: {
@@ -901,7 +990,19 @@ function formatWorkerPeerNotice(input: {
   readonly artifactComment?: ProjectArtifactService.ArtifactCommentRoutingContext | null;
   readonly hopDepth?: number | null;
 }): string {
-  const body = input.post.body.trim().slice(0, 1_200);
+  const body = truncateWithMarker(input.post.body, MAX_WORKER_NOTICE_BODY_CHARS, {
+    newlineBeforeMarker: true,
+    sourceHint: boardPostSourceHint(input.post.id),
+  });
+  const quote =
+    input.artifactComment != null
+      ? truncateWithMarker(input.artifactComment.anchor.quote, MAX_WORKER_ARTIFACT_QUOTE_CHARS, {
+          sourceHint: artifactCommentSourceHint(
+            input.artifactComment.artifact.id,
+            input.artifactComment.anchor.id,
+          ),
+        })
+      : null;
   const locationParts: string[] = [];
   if (input.channelName) locationParts.push(`#${input.channelName}`);
   if (input.task != null) {
@@ -919,10 +1020,18 @@ function formatWorkerPeerNotice(input: {
       : input.post.authorLabel;
   const hopNote =
     input.hopDepth != null ? ` [peer hop ${input.hopDepth}/${MAX_PEER_HOP_DEPTH}]` : "";
-  const quoteLines =
-    input.artifactComment != null
-      ? [`Quoted passage: "${input.artifactComment.anchor.quote.trim().slice(0, 400)}"`, ""]
-      : [];
+  const quoteLines = quote !== null ? [`Quoted passage: "${quote.text}"`, ""] : [];
+  const retrievalHints: string[] = [];
+  if (body.truncated) {
+    retrievalHints.push(
+      `fetch the full post via \`project_board\` (\`action: "get_post"\`, \`postId: "${input.post.id}"\`)`,
+    );
+  }
+  if (quote?.truncated && input.artifactComment != null) {
+    retrievalHints.push(
+      `fetch the full quoted passage via \`project_artifact\` (\`action: "list_comments"\`, \`artifactId: "${input.artifactComment.artifact.id}"\`)`,
+    );
+  }
   const replyGuidance =
     input.artifactComment != null
       ? `Reply in the artifact margin thread via \`project_artifact\` (\`action: "reply_comment"\`, \`anchorId: "${input.artifactComment.anchor.id}"\`) or publish an updated \`v(N+1)\`, and only mention \`@coordinator\` if escalation is required.`
@@ -932,8 +1041,11 @@ function formatWorkerPeerNotice(input: {
     `Direct peer ${input.post.kind} from ${senderRef}${location} (postId=${input.post.id})${hopNote}:`,
     "",
     ...quoteLines,
-    body,
+    body.text,
     "",
+    ...(retrievalHints.length > 0
+      ? [`Content was truncated above; ${retrievalHints.join(" and ")} before acting.`]
+      : []),
     replyGuidance,
     "</project_peer_notice>",
   ].join("\n");
@@ -1013,6 +1125,71 @@ function isHumanPriorityInboxEvent(event: ProjectInboxEvent): boolean {
   return false;
 }
 
+const INBOX_TRUNCATED_FOOTER_HINT =
+  "If any item above was truncated, fetch the full text via the referenced MCP tool (`project_board` `get_post` / `get_task`, `project_artifact` `list_comments`, or `project_memory` `read`) before acting on it.";
+
+const readPayloadRecord = (payload: unknown): Readonly<Record<string, unknown>> =>
+  payload !== null && typeof payload === "object" && !Array.isArray(payload)
+    ? (payload as Readonly<Record<string, unknown>>)
+    : {};
+
+const readNonEmptyString = (value: unknown): string | null =>
+  typeof value === "string" && value.trim().length > 0 ? value.trim() : null;
+
+const hasPreTruncatedInboxPayload = (event: ProjectInboxEvent): boolean => {
+  const payload = readPayloadRecord(event.payload);
+  if (payload.bodyTruncated === true) return true;
+  const artifactComment = readPayloadRecord(payload.artifactComment);
+  return artifactComment.quoteTruncated === true;
+};
+
+const describeInboxEventSource = (event: ProjectInboxEvent): string => {
+  const payload = readPayloadRecord(event.payload);
+  if (
+    event.kind === "task_completed" ||
+    event.kind === "task_failed" ||
+    event.kind === "task_blocked" ||
+    event.kind === "task_ready" ||
+    event.kind === "lease_expired"
+  ) {
+    const taskId = readNonEmptyString(payload.taskId) ?? readNonEmptyString(event.sourceId);
+    const seq =
+      typeof payload.seq === "number" && Number.isInteger(payload.seq) ? payload.seq : null;
+    if (taskId !== null) {
+      return boardTaskSourceHint(taskId, seq);
+    }
+  }
+  if (event.kind === "board_mention" || event.kind === "board_comment") {
+    const postId = readNonEmptyString(payload.postId) ?? readNonEmptyString(event.sourceId);
+    if (postId !== null) {
+      const artifactComment = readPayloadRecord(payload.artifactComment);
+      const anchorId = readNonEmptyString(artifactComment.anchorId);
+      return anchorId !== null
+        ? `postId=${postId}, anchorId=${anchorId}; ${boardPostSourceHint(postId)}`
+        : `postId=${postId}; ${boardPostSourceHint(postId)}`;
+    }
+  }
+  if (event.kind === "cross_project_message") {
+    const postId = readNonEmptyString(payload.postId);
+    if (postId !== null) {
+      return `postId=${postId}; ${boardPostSourceHint(postId)}`;
+    }
+    return `eventId=${event.id}; read recent inbox via \`project_hub\` (\`action: "status"\`)`;
+  }
+  const relPath = readNonEmptyString(payload.relPath);
+  if (relPath !== null) {
+    return `memory file ${relPath}; read full file via \`project_memory\` (\`action: "read"\`, \`relPath: "${relPath}"\`)`;
+  }
+  const artifactRef =
+    readNonEmptyString(payload.artifactSlug) ??
+    readNonEmptyString(payload.slug) ??
+    readNonEmptyString(payload.artifactId);
+  if (artifactRef !== null) {
+    return `artifact ${artifactRef}; read full artifact via \`project_artifact\` (\`action: "read"\`, \`artifactIdOrSlug: "${artifactRef}"\`)`;
+  }
+  return `eventId=${event.id}${event.sourceId ? `, source=${event.sourceType}:${event.sourceId}` : ""}; read recent inbox via \`project_hub\` (\`action: "status"\`)`;
+};
+
 function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   readonly prompt: string;
   readonly includedEventIds: ReadonlyArray<string>;
@@ -1052,7 +1229,7 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
       !Array.isArray(event.payload) &&
       (event.payload as { readonly artifactComment?: unknown }).artifactComment !== undefined,
   );
-  const footerLines = [
+  const baseFooterLines = [
     "",
     "Review these updates, update Project Memory / Board / Artifacts as appropriate, dispatch or follow up with worker threads if needed, and call `project_hub` `notify_user` only if the user needs an update (stay silent if nothing needs attention).",
     ...(hasArtifactComment
@@ -1065,14 +1242,17 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
           `For \`cross_project_message\` events: triage locally; only send a follow-up via \`project_hub\` \`message_project\` with \`replyToEventId\` and \`hopCount = incoming hopCount + 1\` when \`hopCount < ${MAX_CROSS_PROJECT_HOP_COUNT}\` (never bounce back when \`hopCount >= ${MAX_CROSS_PROJECT_HOP_COUNT}\`).`,
         ]
       : []),
-    "</project_inbox_batch>",
   ];
   const header = headerLines.join("\n");
-  const footer = footerLines.join("\n");
+  const worstFooter = [
+    ...baseFooterLines,
+    INBOX_TRUNCATED_FOOTER_HINT,
+    "</project_inbox_batch>",
+  ].join("\n");
   const omissionReserveChars = 160;
   const maxBodyChars = Math.max(
     0,
-    MAX_BATCH_PROMPT_CHARS - header.length - footer.length - 2 - omissionReserveChars,
+    MAX_BATCH_PROMPT_CHARS - header.length - worstFooter.length - 2 - omissionReserveChars,
   );
 
   const outboxAnswerGroups = groupOutboxAnswers(events);
@@ -1081,13 +1261,19 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
   const includedEventIds: Array<string> = [];
   const omittedEventIds: Array<string> = [];
   let usedChars = 0;
+  let anyIncludedTruncated = false;
 
   for (let i = 0; i < orderedEvents.length; i += 1) {
     const event = orderedEvents[i]!;
     const outboxAnswer = ProjectOutboxService.readOutboxAnswer(event.payload);
+    let lineTruncated = hasPreTruncatedInboxPayload(event);
     const line =
       event.kind === "cross_project_message"
-        ? formatCrossProjectEventLine(event, maxBodyChars)
+        ? (() => {
+            const formatted = formatCrossProjectEventLine(event, maxBodyChars);
+            if (formatted.truncated) lineTruncated = true;
+            return formatted.line;
+          })()
         : outboxAnswer !== null
           ? formatOutboxAnswerLine(
               event,
@@ -1100,11 +1286,12 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
                   ? `${event.sourceId.slice(0, MAX_BATCH_SOURCE_ID_CHARS - 3)}...`
                   : event.sourceId;
               const rawPayload = encodeJson(event.payload);
-              const boundedPayload =
-                rawPayload.length <= MAX_BATCH_EVENT_PAYLOAD_CHARS
-                  ? rawPayload
-                  : `${rawPayload.slice(0, MAX_BATCH_EVENT_PAYLOAD_CHARS - 14)}...[truncated]`;
-              return `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload}`;
+              const boundedPayload = truncateWithMarker(rawPayload, MAX_BATCH_EVENT_PAYLOAD_CHARS, {
+                trim: false,
+                sourceHint: describeInboxEventSource(event),
+              });
+              if (boundedPayload.truncated) lineTruncated = true;
+              return `- [${event.kind}] (source=${event.sourceType}${safeSourceId ? `:${safeSourceId}` : ""}, at=${event.createdAt}): ${boundedPayload.text}`;
             })();
     const lineCost = (eventLines.length > 0 ? 1 : 0) + line.length;
 
@@ -1112,16 +1299,21 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
       eventLines.push(line);
       usedChars += lineCost;
       includedEventIds.push(event.id);
+      if (lineTruncated) anyIncludedTruncated = true;
       continue;
     }
 
     if (eventLines.length === 0 && maxBodyChars > 20) {
       const clipped =
         event.kind === "cross_project_message"
-          ? formatCrossProjectEventLine(event, maxBodyChars)
-          : `${line.slice(0, maxBodyChars - 14)}...[truncated]`;
+          ? formatCrossProjectEventLine(event, maxBodyChars).line
+          : truncateWithMarker(line, maxBodyChars, {
+              trim: false,
+              sourceHint: describeInboxEventSource(event),
+            }).text;
       eventLines.push(clipped);
       includedEventIds.push(event.id);
+      anyIncludedTruncated = true;
       for (let j = i + 1; j < orderedEvents.length; j += 1) {
         omittedEventIds.push(orderedEvents[j]!.id);
       }
@@ -1138,6 +1330,12 @@ function formatInboxBatchPrompt(events: ReadonlyArray<ProjectInboxEvent>): {
       `- ... (${omittedEventIds.length} more lower-priority event${omittedEventIds.length === 1 ? "" : "s"} omitted to stay within batch prompt budget; deferred to next batch)`,
     );
   }
+
+  const footer = [
+    ...baseFooterLines,
+    ...(anyIncludedTruncated ? [INBOX_TRUNCATED_FOOTER_HINT] : []),
+    "</project_inbox_batch>",
+  ].join("\n");
 
   return {
     prompt: `${header}\n${eventLines.join("\n")}\n${footer}`,
@@ -2148,6 +2346,10 @@ const make = Effect.gen(function* () {
         : input.peerDeliveryContext?.enforceCallerLimits === true
           ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
           : undefined;
+    const bodyPreview = truncateCoordinatorPostBody(
+      input.post,
+      MAX_COORDINATOR_ARTIFACT_POST_BODY_CHARS,
+    );
     return {
       kind: (input.mentionsCoordinator ? "board_mention" : "board_comment") as
         | "board_mention"
@@ -2163,7 +2365,10 @@ const make = Effect.gen(function* () {
         authorKind: input.post.authorKind,
         authorLabel: input.post.authorLabel,
         kind: input.post.kind,
-        body: input.post.body.slice(0, 500),
+        body: bodyPreview.text,
+        ...(bodyPreview.truncated
+          ? { bodyTruncated: true, bodyTotalChars: bodyPreview.totalChars }
+          : {}),
         artifactComment: buildArtifactCommentPayload(input.artifactComment),
         ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
         ...(input.workerDeliveryFallback !== undefined
@@ -2551,6 +2756,10 @@ const make = Effect.gen(function* () {
         : input.peerDeliveryContext?.enforceCallerLimits === true
           ? FAIL_CLOSED_DISPATCH_MODE_LIMIT
           : undefined;
+    const bodyPreview = truncateCoordinatorPostBody(
+      input.post,
+      MAX_COORDINATOR_BOARD_POST_BODY_CHARS,
+    );
     return {
       kind: (input.mentionsCoordinator ? "board_mention" : "board_comment") as
         | "board_mention"
@@ -2569,7 +2778,10 @@ const make = Effect.gen(function* () {
         authorKind: input.post.authorKind,
         authorLabel: input.post.authorLabel,
         kind: input.post.kind,
-        body: input.post.body.slice(0, 800),
+        body: bodyPreview.text,
+        ...(bodyPreview.truncated
+          ? { bodyTruncated: true, bodyTotalChars: bodyPreview.totalChars }
+          : {}),
         ...(dispatchModeLimit !== undefined ? { dispatchModeLimit } : {}),
         ...(input.workerDeliveryFallback !== undefined
           ? {
@@ -3250,6 +3462,12 @@ const make = Effect.gen(function* () {
       post.authorKind === "user" && artifactComment !== null
         ? `board-post:${post.id}`
         : `mention:${post.id}`;
+    const bodyPreview = truncateCoordinatorPostBody(
+      post,
+      artifactComment !== null
+        ? MAX_COORDINATOR_ARTIFACT_POST_BODY_CHARS
+        : MAX_COORDINATOR_BOARD_POST_BODY_CHARS,
+    );
     const enqueued = yield* inboxService
       .enqueueIfUnseen({
         projectId,
@@ -3264,7 +3482,10 @@ const make = Effect.gen(function* () {
           taskId: post.taskId,
           authorKind: post.authorKind,
           authorLabel: post.authorLabel,
-          body: post.body.slice(0, artifactComment !== null ? 500 : 800),
+          body: bodyPreview.text,
+          ...(bodyPreview.truncated
+            ? { bodyTruncated: true, bodyTotalChars: bodyPreview.totalChars }
+            : {}),
           ...(artifactComment !== null
             ? { artifactComment: buildArtifactCommentPayload(artifactComment) }
             : {}),
@@ -4041,8 +4262,8 @@ const make = Effect.gen(function* () {
               taskId: event.task.id,
               seq: event.task.seq,
               title: event.task.title,
-              resultSummary: event.task.resultSummary,
               unblockedTaskSeqs: event.unblockedTasks.map((t) => t.seq),
+              resultSummary: event.task.resultSummary,
             },
           })
           .pipe(Effect.ignore);
