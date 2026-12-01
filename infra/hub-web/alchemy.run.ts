@@ -5,15 +5,10 @@ import * as Config from "effect/Config";
 import * as Effect from "effect/Effect";
 
 import { APP_ASSETS_CONFIG } from "./src/appWorker.ts";
+import { LANDING_ASSETS_CONFIG } from "./src/landingAssets.ts";
 
 // Only prod attaches the public hostnames; any other stage would take them over from prod.
 const PROD_STAGE = "prod";
-
-const LANDING_HEADERS = `/*
-  Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'
-  X-Content-Type-Options: nosniff
-  Referrer-Policy: strict-origin-when-cross-origin
-`;
 
 const compatibility = { date: "2026-05-22" };
 
@@ -42,7 +37,7 @@ export default Alchemy.Stack(
       compatibility,
       assets: {
         directory: `${import.meta.dirname}/landing`,
-        headers: LANDING_HEADERS,
+        ...LANDING_ASSETS_CONFIG,
       },
       domain: isProd ? { name: zone, redirects: [`www.${zone}`] } : null,
       workersDev: !isProd,
