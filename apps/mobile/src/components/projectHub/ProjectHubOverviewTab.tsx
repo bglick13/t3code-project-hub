@@ -1,4 +1,5 @@
 import { useAtomValue } from "@effect/atom-react";
+import { isLongOutboxBody } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import {
   computeNextAttentionTransitionMs,
   evaluateAttentionSuppression,
@@ -109,6 +110,9 @@ export function ProjectHubOverviewTab(props: {
   const canMarkOutbox = useAtomValue(
     serverEnvironment.projectHubOutboxMarkRead.permissionAtom(environmentId),
   );
+  const canDismissOutbox = useAtomValue(
+    serverEnvironment.projectHubOutboxDismiss.permissionAtom(environmentId),
+  );
 
   const [syncedGoal, setSyncedGoal] = useState(serverGoal);
   const [goalDraft, setGoalDraft] = useState(serverGoal);
@@ -147,6 +151,8 @@ export function ProjectHubOverviewTab(props: {
   const [disablingHub, setDisablingHub] = useState(false);
   const [showAllOutbox, setShowAllOutbox] = useState(false);
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
+  const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
 
   const updateConfig = useAtomCommand(serverEnvironment.projectHubUpdateConfig, {
     reportFailure: false,
@@ -459,6 +465,7 @@ export function ProjectHubOverviewTab(props: {
   };
 
   const handleMarkRead = async (messageId: string) => {
+    if (!canMarkOutbox) return;
     setBusyOutboxId(messageId);
     const result = await markOutboxRead({
       environmentId,
@@ -474,13 +481,18 @@ export function ProjectHubOverviewTab(props: {
   };
 
   const handleDismiss = async (messageId: string) => {
+    if (!canDismissOutbox) return;
     setBusyOutboxId(messageId);
     const result = await dismissOutbox({
       environmentId,
       input: { projectId, messageId },
     });
     setBusyOutboxId(null);
-    if (result._tag !== "Success") {
+    if (result._tag === "Success") {
+      if (readingOutboxId === messageId) {
+        setReadingOutboxId(null);
+      }
+    } else {
       Dialog.alert(
         gt("Could not dismiss message"),
         formatEnvironmentQueryError(result.cause, resolveMessage),
@@ -488,10 +500,24 @@ export function ProjectHubOverviewTab(props: {
     }
   };
 
+  const toggleOutboxExpanded = (messageId: string) => {
+    setExpandedOutboxIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      return next;
+    });
+  };
+
+  const readingOutboxMessage =
+    readingOutboxId === null
+      ? null
+      : (snapshot.outbox.find((item) => item.id === readingOutboxId) ?? null);
+
   return (
     <ScrollView
       className="flex-1 bg-screen"
-      contentContainerClassName="gap-4 px-4 py-4 pb-10"
+      contentContainerClassName="gap-4 px-3 py-4 pb-10"
       keyboardShouldPersistTaps="handled"
     >
       {catchUpBrief !== null ? (
@@ -1239,8 +1265,8 @@ export function ProjectHubOverviewTab(props: {
         </View>
       </View>
 
-      <View className="gap-3 rounded-2xl border border-border-subtle bg-card p-4">
-        <View className="flex-row items-center justify-between gap-2">
+      <View className="gap-2.5">
+        <View className="flex-row items-center justify-between gap-2 px-1">
           <View className="flex-row items-center gap-2">
             <SymbolView name="bell.badge" size={17} tintColorClassName="accent-foreground" />
             <Text textRole="footnote" className="font-t3-semibold text-foreground">
@@ -1271,22 +1297,27 @@ export function ProjectHubOverviewTab(props: {
         </View>
 
         {visibleOutbox.length === 0 ? (
-          <Text textRole="footnote" className="text-foreground-muted">
-            {showAllOutbox ? (
-              <T>No outbox messages yet.</T>
-            ) : (
-              <T>All caught up. No unread or urgent outbox items.</T>
-            )}
-          </Text>
+          <View className="rounded-2xl border border-border-subtle bg-card p-4">
+            <Text textRole="footnote" className="text-foreground-muted">
+              {showAllOutbox ? (
+                <T>No outbox messages yet.</T>
+              ) : (
+                <T>All caught up. No unread or urgent outbox items.</T>
+              )}
+            </Text>
+          </View>
         ) : (
           <View className="gap-2.5">
             {visibleOutbox.map((item) => {
               const isUnread = item.status === "pending" || item.status === "delivered";
               const busy = busyOutboxId === item.id;
+              const trimmedBody = item.body.trim();
+              const isLongBody = isLongOutboxBody(trimmedBody);
+              const isExpanded = expandedOutboxIds.has(item.id);
               return (
                 <View
                   key={item.id}
-                  className="gap-2 rounded-xl border border-border-subtle bg-screen p-3"
+                  className="gap-2 rounded-2xl border border-border-subtle bg-card px-3.5 py-3"
                 >
                   <View className="flex-row items-center justify-between gap-2">
                     <View className="flex-row flex-wrap items-center gap-1.5">
@@ -1302,17 +1333,54 @@ export function ProjectHubOverviewTab(props: {
                     ) : null}
                   </View>
 
-                  <Text textRole="footnote" className="font-t3-semibold text-foreground">
-                    {item.title}
-                  </Text>
+                  {isLongBody ? (
+                    <Pressable
+                      accessibilityRole="button"
+                      accessibilityLabel={gt("Read full brief: {title}", { title: item.title })}
+                      onPress={() => setReadingOutboxId(item.id)}
+                      className="active:opacity-70"
+                    >
+                      <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                        {item.title}
+                      </Text>
+                    </Pressable>
+                  ) : (
+                    <Text textRole="footnote" className="font-t3-semibold text-foreground">
+                      {item.title}
+                    </Text>
+                  )}
 
-                  {item.body.trim().length > 0 ? (
-                    <ProjectHubMarkdown
-                      environmentId={environmentId}
-                      markdown={item.body}
-                      compact
-                      onOpenThreadLink={props.onOpenThread}
-                    />
+                  {trimmedBody.length > 0 ? (
+                    <View className="gap-2">
+                      <View
+                        className={
+                          isLongBody && !isExpanded ? "max-h-40 overflow-hidden" : undefined
+                        }
+                      >
+                        <ProjectHubMarkdown
+                          environmentId={environmentId}
+                          markdown={item.body}
+                          compact
+                          onOpenThreadLink={props.onOpenThread}
+                        />
+                      </View>
+                      {isLongBody ? (
+                        <View className="flex-row flex-wrap items-center gap-2">
+                          <Chip
+                            label={isExpanded ? gt("Show less") : gt("Read more")}
+                            icon={isExpanded ? "chevron.up" : "chevron.down"}
+                            size="small"
+                            onPress={() => toggleOutboxExpanded(item.id)}
+                          />
+                          <Chip
+                            label={gt("Read full brief")}
+                            icon="arrow.up.left.and.arrow.down.right"
+                            size="small"
+                            onPress={() => setReadingOutboxId(item.id)}
+                          />
+                        </View>
+                      ) : null}
+                    </View>
                   ) : null}
 
                   <OutboxQuestionChoices environmentId={environmentId} message={item} />
@@ -1327,22 +1395,22 @@ export function ProjectHubOverviewTab(props: {
                       />
                     ) : null}
                     {isUnread && canMarkOutbox ? (
-                      <>
-                        <Chip
-                          label={gt("Mark read")}
-                          icon="checkmark.circle"
-                          size="small"
-                          disabled={busy}
-                          onPress={() => void handleMarkRead(item.id)}
-                        />
-                        <Chip
-                          label={gt("Dismiss")}
-                          icon="xmark"
-                          size="small"
-                          disabled={busy}
-                          onPress={() => void handleDismiss(item.id)}
-                        />
-                      </>
+                      <Chip
+                        label={gt("Mark read")}
+                        icon="checkmark.circle"
+                        size="small"
+                        disabled={busy}
+                        onPress={() => void handleMarkRead(item.id)}
+                      />
+                    ) : null}
+                    {item.status !== "dismissed" && canDismissOutbox ? (
+                      <Chip
+                        label={gt("Dismiss")}
+                        icon="xmark"
+                        size="small"
+                        disabled={busy}
+                        onPress={() => void handleDismiss(item.id)}
+                      />
                     ) : null}
                   </View>
                 </View>
@@ -1405,6 +1473,87 @@ export function ProjectHubOverviewTab(props: {
             />
           </View>
         </View>
+      ) : null}
+
+      {readingOutboxMessage !== null ? (
+        <Sheet
+          title={readingOutboxMessage.title}
+          dismissDisabled={busyOutboxId === readingOutboxMessage.id}
+          onClose={() => setReadingOutboxId(null)}
+        >
+          <ScrollView
+            className="flex-1 bg-sheet"
+            contentContainerClassName="gap-4 px-4 py-4 pb-12"
+            contentInsetAdjustmentBehavior="automatic"
+            keyboardShouldPersistTaps="handled"
+          >
+            <View className="flex-row flex-wrap items-center justify-between gap-2">
+              <View className="flex-row flex-wrap items-center gap-2">
+                <StatusPill
+                  {...outboxLevelTone(readingOutboxMessage.level, resolveMessage)}
+                  size="compact"
+                />
+                <Text textRole="caption" className="text-foreground-muted">
+                  {formatHubTimestamp(readingOutboxMessage.createdAt, resolveMessage)}
+                </Text>
+              </View>
+              {readingOutboxMessage.status !== "pending" &&
+              readingOutboxMessage.status !== "delivered" ? (
+                <Text textRole="caption" className="text-foreground-muted">
+                  {readingOutboxMessage.status === "read" ? gt("Read") : gt("Dismissed")}
+                </Text>
+              ) : null}
+            </View>
+
+            {readingOutboxMessage.body.trim().length > 0 ? (
+              <ProjectHubMarkdown
+                environmentId={environmentId}
+                markdown={readingOutboxMessage.body}
+                onOpenThreadLink={(threadId) => {
+                  setReadingOutboxId(null);
+                  props.onOpenThread(threadId);
+                }}
+              />
+            ) : null}
+
+            <OutboxQuestionChoices environmentId={environmentId} message={readingOutboxMessage} />
+
+            <View className="flex-row flex-wrap items-center gap-2 pt-2">
+              {readingOutboxMessage.relatedArtifactId ? (
+                <Chip
+                  label={gt("Open artifact")}
+                  icon="cube"
+                  size="small"
+                  onPress={() => {
+                    const artifactId = readingOutboxMessage.relatedArtifactId!;
+                    setReadingOutboxId(null);
+                    props.onOpenArtifact(artifactId);
+                  }}
+                />
+              ) : null}
+              {(readingOutboxMessage.status === "pending" ||
+                readingOutboxMessage.status === "delivered") &&
+              canMarkOutbox ? (
+                <Chip
+                  label={gt("Mark read")}
+                  icon="checkmark.circle"
+                  size="small"
+                  disabled={busyOutboxId === readingOutboxMessage.id}
+                  onPress={() => void handleMarkRead(readingOutboxMessage.id)}
+                />
+              ) : null}
+              {readingOutboxMessage.status !== "dismissed" && canDismissOutbox ? (
+                <Chip
+                  label={gt("Dismiss")}
+                  icon="xmark"
+                  size="small"
+                  disabled={busyOutboxId === readingOutboxMessage.id}
+                  onPress={() => void handleDismiss(readingOutboxMessage.id)}
+                />
+              ) : null}
+            </View>
+          </ScrollView>
+        </Sheet>
       ) : null}
 
       {coordinatorPickerOpen ? (

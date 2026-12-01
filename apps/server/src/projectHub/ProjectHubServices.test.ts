@@ -1769,6 +1769,19 @@ it.effect("Outbox answers reach the Coordinator intact, with the latest choice e
         'the user chose "Roll back" (optionId=rollback). You last received "Ship" (optionId=ship) for this question; if you acted on it and this differs, reconcile or undo that work. Act only on this latest answer.',
       );
 
+      // A free-form Other reply carries the user's custom text explicitly.
+      yield* outbox.answer({
+        projectId,
+        messageId: question.id,
+        optionId: "__other__",
+        customText: "Let's pause and review canary latency first",
+      });
+      expect(yield* runtime.drainProjectNow(projectId)).toBe(true);
+      const customPrompt = dispatched.at(-1)?.prompt ?? "";
+      expect(customPrompt).toContain(
+        'the user chose Other (custom reply): "Let\'s pause and review canary latency first". You last received "Roll back" (optionId=rollback)',
+      );
+
       yield* fs.remove(db.rootDir, { recursive: true, force: true });
     }).pipe(Effect.provide(makeTestEnv("outbox-answer-wake", dispatched)));
   }),

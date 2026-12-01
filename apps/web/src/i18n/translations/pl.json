@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "na komputerze, który otworzył tę stronę"]
+      "c": [
+        " ",
+        "na komputerze, który otworzył tę stronę"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· dostęp otrzymuje każdy, kto go uruchamia"]
+      "c": [
+        " ",
+        "· dostęp otrzymuje każdy, kto go uruchamia"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Zatwierdzaj tylko logowanie, które właśnie rozpocząłeś.",
@@ -14530,5 +14536,27 @@
   "a7d6e011c6908d1a": "Wyłączanie...",
   "3ee5735a65563a3e": "Project Hub jest wyłączony",
   "eda19218acfe15b0": "Wybudzenia Coordinatora i zaplanowane timery są wstrzymane. Dane Memory, Board, Artifacts oraz ustawienia są zachowane i zostaną przywrócone po ponownym włączeniu Hubu.",
-  "75c3d8140abcd97c": "{path} już istnieje na serwerze."
+  "75c3d8140abcd97c": "{path} już istnieje na serwerze.",
+  "cb96c66906a987bc": "Wysłano odpowiedź do Koordynatora",
+  "162cde81d7823524": "Napisz własną odpowiedź lub poproś o omówienie kompromisów…",
+  "d46fba9b59d75798": "Własna odpowiedź na pytanie Koordynatora",
+  "b1941e471f99e30b": "Pytanie odrzucone",
+  "24008980a0fc7e8f": "Rozwiń pytanie Koordynatora",
+  "aa6c0ec175ffb7fc": "Zwiń pytanie Koordynatora",
+  "906473d6a6c3ff0a": "Odrzuć pytanie",
+  "f721ffa43c86b3d6": "Odrzuć {title}",
+  "d65bd0e5bd2564e8": "Inne…",
+  "cd36c1cf55fbe738": "Wyślij odpowiedź",
+  "97fb3f31c65d91b1": [
+    "Odpowiedziano: „",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”. Wybierz opcję lub edytuj odpowiedź, aby ją zmienić."
+  ],
+  "36ebc3c4a41e0fb4": "Rozwiń",
+  "3955ef75f35e88cf": "Zwiń",
+  "53d2264445816208": "Przeczytaj cały raport"
 }

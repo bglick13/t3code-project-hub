@@ -1014,6 +1014,9 @@ export type ProjectOutboxStatus = typeof ProjectOutboxStatus.Type;
 
 export const MIN_PROJECT_OUTBOX_OPTIONS = 2;
 export const MAX_PROJECT_OUTBOX_OPTIONS = 6;
+/** Reserved optionId used when the user sends a free-form "Other" reply to an Outbox question. */
+export const PROJECT_OUTBOX_OTHER_OPTION_ID = "__other__";
+export const MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS = 2000;
 
 export const ProjectOutboxOption = Schema.Struct({
   id: TrimmedNonEmptyString.check(Schema.isMaxLength(64)),
@@ -1646,6 +1649,10 @@ export const ProjectHubOutboxAnswerInput = Schema.Struct({
   projectId: ProjectId,
   messageId: TrimmedNonEmptyString,
   optionId: TrimmedNonEmptyString,
+  /** Free-form reply text; required when `optionId` is `PROJECT_OUTBOX_OTHER_OPTION_ID`. */
+  customText: Schema.optional(
+    TrimmedNonEmptyString.check(Schema.isMaxLength(MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS)),
+  ),
   /**
    * The answer revision the caller saw (0 when unanswered). A different stored revision fails
    * with a conflict instead of changing someone else's newer answer.

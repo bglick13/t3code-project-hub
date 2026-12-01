@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "sur l’ordinateur qui a ouvert cette page"]
+      "c": [
+        " ",
+        "sur l’ordinateur qui a ouvert cette page"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quiconque l’exécute obtient cet accès"]
+      "c": [
+        " ",
+        "· quiconque l’exécute obtient cet accès"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "N’approuvez qu’une connexion que vous venez de lancer.",
@@ -14517,5 +14523,27 @@
   "a7d6e011c6908d1a": "Désactivation...",
   "3ee5735a65563a3e": "Project Hub est désactivé",
   "eda19218acfe15b0": "Les réveils du Coordinator et les minuteurs planifiés sont en pause. Vos données Memory, Board, Artifacts et vos réglages sont conservés et seront restaurés lorsque vous réactiverez le Hub.",
-  "75c3d8140abcd97c": "{path} existe déjà sur le serveur."
+  "75c3d8140abcd97c": "{path} existe déjà sur le serveur.",
+  "cb96c66906a987bc": "Réponse envoyée au Coordinator",
+  "162cde81d7823524": "Écrivez une réponse personnalisée ou demandez à discuter des compromis…",
+  "d46fba9b59d75798": "Réponse personnalisée à la question du Coordinator",
+  "b1941e471f99e30b": "Question ignorée",
+  "24008980a0fc7e8f": "Déplier la question du Coordinator",
+  "aa6c0ec175ffb7fc": "Replier la question du Coordinator",
+  "906473d6a6c3ff0a": "Ignorer la question",
+  "f721ffa43c86b3d6": "Ignorer {title}",
+  "d65bd0e5bd2564e8": "Autre…",
+  "cd36c1cf55fbe738": "Envoyer la réponse",
+  "97fb3f31c65d91b1": [
+    "Répondu : « ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ». Choisissez une option ou modifiez votre réponse pour la changer."
+  ],
+  "36ebc3c4a41e0fb4": "Déplier",
+  "3955ef75f35e88cf": "Replier",
+  "53d2264445816208": "Lire le résumé complet"
 }

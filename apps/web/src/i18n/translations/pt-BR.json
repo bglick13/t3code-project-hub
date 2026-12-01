@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "no computador que abriu esta página"]
+      "c": [
+        " ",
+        "no computador que abriu esta página"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· quem executar recebe este acesso"]
+      "c": [
+        " ",
+        "· quem executar recebe este acesso"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Aprove apenas um login que você acabou de iniciar.",
@@ -14517,5 +14523,27 @@
   "a7d6e011c6908d1a": "Desativando...",
   "3ee5735a65563a3e": "O Project Hub está desativado",
   "eda19218acfe15b0": "Os despertares do Coordinator e os temporizadores agendados estão pausados. Seus dados de Memory, Board, Artifacts e configurações estão preservados e serão restaurados quando você ativar o Hub novamente.",
-  "75c3d8140abcd97c": "{path} já existe no servidor."
+  "75c3d8140abcd97c": "{path} já existe no servidor.",
+  "cb96c66906a987bc": "Resposta enviada ao Coordinator",
+  "162cde81d7823524": "Escreva uma resposta personalizada ou peça para discutir os prós e contras…",
+  "d46fba9b59d75798": "Resposta personalizada à pergunta do Coordinator",
+  "b1941e471f99e30b": "Pergunta dispensada",
+  "24008980a0fc7e8f": "Expandir pergunta do Coordinator",
+  "aa6c0ec175ffb7fc": "Recolher pergunta do Coordinator",
+  "906473d6a6c3ff0a": "Dispensar pergunta",
+  "f721ffa43c86b3d6": "Dispensar {title}",
+  "d65bd0e5bd2564e8": "Outro…",
+  "cd36c1cf55fbe738": "Enviar resposta",
+  "97fb3f31c65d91b1": [
+    "Respondida: “",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”. Escolha uma opção ou edite sua resposta para alterá-la."
+  ],
+  "36ebc3c4a41e0fb4": "Expandir",
+  "3955ef75f35e88cf": "Recolher",
+  "53d2264445816208": "Ler resumo completo"
 }

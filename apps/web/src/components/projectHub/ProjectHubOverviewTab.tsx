@@ -5,6 +5,7 @@ import {
   getProjectHubCatchUpState,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
+import { isLongOutboxBody } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import { resolveProvidersForCwd } from "@t3tools/client-runtime/providerSkills";
 import {
   buildQuietHoursPatch,
@@ -38,10 +39,13 @@ import {
   BellOffIcon,
   CheckCircle2Icon,
   CheckIcon,
+  ChevronDownIcon,
+  ChevronUpIcon,
   ClockIcon,
   CpuIcon,
   ExternalLinkIcon,
   InboxIcon,
+  Maximize2Icon,
   MessageSquareIcon,
   MoonIcon,
   PlayIcon,
@@ -65,6 +69,7 @@ import { useEnvironmentProviders } from "../../state/environments";
 import { formatEnvironmentQueryError } from "../../state/query";
 import { EMPTY_SERVER_PROVIDERS, serverEnvironment } from "../../state/server";
 import { useAtomCommand } from "../../state/use-atom-command";
+import ChatMarkdown from "../ChatMarkdown";
 import { ProviderModelPicker } from "../chat/ProviderModelPicker";
 import { TraitsPicker } from "../chat/TraitsPicker";
 import { PullRequestGlyph } from "../pullRequest/pullRequestIcons";
@@ -80,6 +85,14 @@ import {
 } from "../ui/alert-dialog";
 import { Badge } from "../ui/badge";
 import { Button } from "../ui/button";
+import {
+  Dialog,
+  DialogFooter,
+  DialogHeader,
+  DialogPanel,
+  DialogPopup,
+  DialogTitle,
+} from "../ui/dialog";
 import { Input } from "../ui/input";
 import { ScrollArea } from "../ui/scroll-area";
 import { Select, SelectItem, SelectPopup, SelectTrigger, SelectValue } from "../ui/select";
@@ -144,6 +157,9 @@ const DEFAULT_WORKER_MODEL_PREFERENCES: ProjectHubWorkerModelPreferences = {
 };
 
 const QUIET_HOURS_OPTIONS: ReadonlyArray<number> = Array.from({ length: 24 }, (_, hour) => hour);
+const OUTBOX_MARKDOWN_COMPACT_CLASS =
+  "project-hub-board-markdown max-w-full text-xs leading-relaxed text-muted-foreground";
+const OUTBOX_MARKDOWN_READER_CLASS = "max-w-full text-sm leading-relaxed text-foreground";
 
 function isSafeHttpUrl(url: string | null | undefined): url is string {
   if (!url) return false;
@@ -263,6 +279,8 @@ export function ProjectHubOverviewTab({
   const [waking, setWaking] = useState(false);
   const [outboxFilter, setOutboxFilter] = useState<OutboxFilter>("unread");
   const [busyOutboxId, setBusyOutboxId] = useState<string | null>(null);
+  const [expandedOutboxIds, setExpandedOutboxIds] = useState<ReadonlySet<string>>(() => new Set());
+  const [readingOutboxId, setReadingOutboxId] = useState<string | null>(null);
   const [busyTimerId, setBusyTimerId] = useState<string | null>(null);
 
   const [showTimerForm, setShowTimerForm] = useState(false);
@@ -286,6 +304,12 @@ export function ProjectHubOverviewTab({
   const wakeCoordinator = useAtomCommand(serverEnvironment.projectHubWake);
   const markOutboxRead = useAtomCommand(serverEnvironment.projectHubOutboxMarkRead);
   const dismissOutbox = useAtomCommand(serverEnvironment.projectHubOutboxDismiss);
+  const canMarkOutboxRead = useAtomValue(
+    serverEnvironment.projectHubOutboxMarkRead.permissionAtom(environmentId),
+  );
+  const canDismissOutbox = useAtomValue(
+    serverEnvironment.projectHubOutboxDismiss.permissionAtom(environmentId),
+  );
   const canResumeTimer = useAtomValue(
     serverEnvironment.projectHubTimerResume.permissionAtom(environmentId),
   );
@@ -724,16 +748,35 @@ export function ProjectHubOverviewTab({
   };
 
   const handleMarkRead = async (messageId: string) => {
+    if (!canMarkOutboxRead) return;
     setBusyOutboxId(messageId);
     await markOutboxRead({ environmentId, input: { projectId, messageId } });
     setBusyOutboxId(null);
   };
 
   const handleDismiss = async (messageId: string) => {
+    if (!canDismissOutbox) return;
     setBusyOutboxId(messageId);
-    await dismissOutbox({ environmentId, input: { projectId, messageId } });
+    const result = await dismissOutbox({ environmentId, input: { projectId, messageId } });
     setBusyOutboxId(null);
+    if (result._tag === "Success" && readingOutboxId === messageId) {
+      setReadingOutboxId(null);
+    }
   };
+
+  const toggleOutboxExpanded = (messageId: string) => {
+    setExpandedOutboxIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(messageId)) next.delete(messageId);
+      else next.add(messageId);
+      return next;
+    });
+  };
+
+  const readingOutboxMessage =
+    readingOutboxId === null
+      ? null
+      : (snapshot.outbox.find((item) => item.id === readingOutboxId) ?? null);
 
   const handleCancelTimer = async (timerId: string) => {
     setBusyTimerId(timerId);
@@ -1962,13 +2005,16 @@ export function ProjectHubOverviewTab({
               {visibleOutbox.map((message) => {
                 const isUnread = message.status === "pending" || message.status === "delivered";
                 const isBusy = busyOutboxId === message.id;
+                const trimmedBody = message.body.trim();
+                const isLongBody = isLongOutboxBody(trimmedBody);
+                const isExpanded = expandedOutboxIds.has(message.id);
                 return (
                   <div
                     key={message.id}
-                    className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3 sm:flex-row sm:items-start sm:justify-between"
+                    className="flex flex-col gap-2 rounded-md border border-border/70 bg-background p-3"
                   >
-                    <div className="flex min-w-0 flex-1 flex-col gap-1">
-                      <div className="flex flex-wrap items-center gap-2">
+                    <div className="flex flex-wrap items-start justify-between gap-2">
+                      <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
                         <Badge variant={outboxLevelBadgeVariant(message.level)} size="sm">
                           {message.level}
                         </Badge>
@@ -1987,37 +2033,81 @@ export function ProjectHubOverviewTab({
                           </span>
                         ) : null}
                       </div>
-                      {message.body ? (
-                        <p className="whitespace-pre-wrap text-xs text-muted-foreground">
-                          {message.body}
-                        </p>
-                      ) : null}
-                      <OutboxQuestionChoices environmentId={environmentId} message={message} />
+                      <div className="flex shrink-0 items-center gap-1.5">
+                        {isUnread && canMarkOutboxRead ? (
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={isBusy}
+                            onClick={() => void handleMarkRead(message.id)}
+                          >
+                            <CheckIcon />
+                            <T>Mark Read</T>
+                          </Button>
+                        ) : null}
+                        {message.status !== "dismissed" && canDismissOutbox ? (
+                          <Button
+                            size="xs"
+                            variant="ghost"
+                            disabled={isBusy}
+                            onClick={() => void handleDismiss(message.id)}
+                          >
+                            <XIcon />
+                            <T>Dismiss</T>
+                          </Button>
+                        ) : null}
+                      </div>
                     </div>
-                    <div className="flex shrink-0 items-center gap-1.5">
-                      {isUnread ? (
-                        <Button
-                          size="xs"
-                          variant="outline"
-                          disabled={isBusy}
-                          onClick={() => void handleMarkRead(message.id)}
+
+                    {trimmedBody.length > 0 ? (
+                      <div className="flex min-w-0 flex-col gap-1.5">
+                        <div
+                          className={
+                            isLongBody && !isExpanded
+                              ? "relative max-h-36 min-w-0 overflow-hidden"
+                              : "min-w-0 overflow-hidden"
+                          }
                         >
-                          <CheckIcon />
-                          <T>Mark Read</T>
-                        </Button>
-                      ) : null}
-                      {message.status !== "dismissed" ? (
-                        <Button
-                          size="xs"
-                          variant="ghost"
-                          disabled={isBusy}
-                          onClick={() => void handleDismiss(message.id)}
-                        >
-                          <XIcon />
-                          <T>Dismiss</T>
-                        </Button>
-                      ) : null}
-                    </div>
+                          <ChatMarkdown
+                            text={message.body}
+                            cwd={workspaceRoot}
+                            environmentId={environmentId}
+                            lineBreaks
+                            headingLevelOffset={3}
+                            className={OUTBOX_MARKDOWN_COMPACT_CLASS}
+                          />
+                          {isLongBody && !isExpanded ? (
+                            <div
+                              aria-hidden
+                              className="pointer-events-none absolute inset-x-0 bottom-0 h-8 bg-gradient-to-t from-background to-transparent"
+                            />
+                          ) : null}
+                        </div>
+                        {isLongBody ? (
+                          <div className="flex flex-wrap items-center gap-1">
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              aria-expanded={isExpanded}
+                              onClick={() => toggleOutboxExpanded(message.id)}
+                            >
+                              {isExpanded ? <ChevronUpIcon /> : <ChevronDownIcon />}
+                              {isExpanded ? <T>Show less</T> : <T>Read more</T>}
+                            </Button>
+                            <Button
+                              size="xs"
+                              variant="ghost"
+                              onClick={() => setReadingOutboxId(message.id)}
+                            >
+                              <Maximize2Icon />
+                              <T>Read full brief</T>
+                            </Button>
+                          </div>
+                        ) : null}
+                      </div>
+                    ) : null}
+
+                    <OutboxQuestionChoices environmentId={environmentId} message={message} />
                   </div>
                 );
               })}
@@ -2342,6 +2432,78 @@ export function ProjectHubOverviewTab({
           </AlertDialogFooter>
         </AlertDialogPopup>
       </AlertDialog>
+
+      <Dialog
+        open={readingOutboxMessage !== null}
+        onOpenChange={(open) => {
+          if (!open) setReadingOutboxId(null);
+        }}
+      >
+        <DialogPopup className="sm:max-w-3xl">
+          {readingOutboxMessage !== null ? (
+            <>
+              <DialogHeader>
+                <div className="flex flex-wrap items-center gap-2 pe-8">
+                  <Badge variant={outboxLevelBadgeVariant(readingOutboxMessage.level)} size="sm">
+                    {readingOutboxMessage.level}
+                  </Badge>
+                  <Badge variant="outline" size="sm">
+                    {readingOutboxMessage.status}
+                  </Badge>
+                  <span className="text-xs text-muted-foreground">
+                    {formatHubTimestamp(readingOutboxMessage.createdAt, resolveMessage)}
+                  </span>
+                </div>
+                <DialogTitle>{readingOutboxMessage.title}</DialogTitle>
+              </DialogHeader>
+              <DialogPanel>
+                {readingOutboxMessage.body.trim().length > 0 ? (
+                  <ChatMarkdown
+                    text={readingOutboxMessage.body}
+                    cwd={workspaceRoot}
+                    environmentId={environmentId}
+                    lineBreaks
+                    className={OUTBOX_MARKDOWN_READER_CLASS}
+                  />
+                ) : null}
+                <OutboxQuestionChoices
+                  environmentId={environmentId}
+                  message={readingOutboxMessage}
+                />
+              </DialogPanel>
+              <DialogFooter>
+                {(readingOutboxMessage.status === "pending" ||
+                  readingOutboxMessage.status === "delivered") &&
+                canMarkOutboxRead ? (
+                  <Button
+                    size="sm"
+                    variant="outline"
+                    disabled={busyOutboxId === readingOutboxMessage.id}
+                    onClick={() => void handleMarkRead(readingOutboxMessage.id)}
+                  >
+                    <CheckIcon />
+                    <T>Mark Read</T>
+                  </Button>
+                ) : null}
+                {readingOutboxMessage.status !== "dismissed" && canDismissOutbox ? (
+                  <Button
+                    size="sm"
+                    variant="ghost"
+                    disabled={busyOutboxId === readingOutboxMessage.id}
+                    onClick={() => void handleDismiss(readingOutboxMessage.id)}
+                  >
+                    <XIcon />
+                    <T>Dismiss</T>
+                  </Button>
+                ) : null}
+                <Button size="sm" variant="secondary" onClick={() => setReadingOutboxId(null)}>
+                  <T>Close</T>
+                </Button>
+              </DialogFooter>
+            </>
+          ) : null}
+        </DialogPopup>
+      </Dialog>
     </ScrollArea>
   );
 }

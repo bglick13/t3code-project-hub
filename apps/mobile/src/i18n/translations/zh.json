@@ -6356,5 +6356,29 @@
   "cd1d8247e7cb4c79": "关闭 Hub 会停止 Coordinator 唤醒和定时任务。所有 Memory、Board 和 Artifacts 数据都会完整保留，你可以随时重新启用 Hub。",
   "0fc90c754871e84e": "关闭 Project Hub 失败",
   "57bcf59cf0f172a3": "关闭 Project Hub",
-  "41dcc83157ad275b": "停止此项目的 Coordinator 唤醒和定时任务。所有 Memory、Board、Artifacts 和设置都会完整保留，随时可以重新启用。"
+  "41dcc83157ad275b": "停止此项目的 Coordinator 唤醒和定时任务。所有 Memory、Board、Artifacts 和设置都会完整保留，随时可以重新启用。",
+  "20a9c1909d5df14d": "其他…",
+  "d46fba9b59d75798": "对 Coordinator 提问的自定义回复",
+  "162cde81d7823524": "输入自定义回复，或请求先讨论权衡方案…",
+  "c51860c865db6a58": "发送回复",
+  "24008980a0fc7e8f": "展开 Coordinator 提问",
+  "aa6c0ec175ffb7fc": "折叠 Coordinator 提问",
+  "906473d6a6c3ff0a": "忽略问题",
+  "f721ffa43c86b3d6": "忽略 {title}",
+  "97fb3f31c65d91b1": [
+    "已回答：“",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”。选择其他选项或编辑回复即可更改。"
+  ],
+  "36ebc3c4a41e0fb4": "展开",
+  "3955ef75f35e88cf": "折叠",
+  "5a8b7ed8982653e0": "忽略",
+  "cfd874b32f0c1855": "展开阅读",
+  "849818ef8680380b": "阅读完整简报：{title}",
+  "e06b50405899562c": "展开阅读",
+  "8bd06b58a1431303": "阅读完整简报"
 }

@@ -1,13 +1,19 @@
-import { EnvironmentId, ProjectId, type ProjectOutboxMessage } from "@t3tools/contracts";
+import {
+  EnvironmentId,
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
+  ProjectId,
+  type ProjectOutboxMessage,
+} from "@t3tools/contracts";
 import { expect, it, vi } from "vite-plus/test";
-import { page } from "vite-plus/test/browser";
+import { page, userEvent } from "vite-plus/test/browser";
 
 import { render } from "../../../test/render";
 import "../../index.css";
 
 const ENV_ID = EnvironmentId.make("env-questions");
 const answerSpy = vi.fn();
-const permission = vi.hoisted(() => ({ canAnswer: true }));
+const dismissSpy = vi.fn();
+const permission = vi.hoisted(() => ({ canAnswer: true, canDismiss: true }));
 
 vi.mock(import("../../state/server"), async (original) => {
   const actual = await original();
@@ -20,15 +26,25 @@ vi.mock(import("../../state/server"), async (original) => {
       ...actual.serverEnvironment,
       projectHubOutboxAnswer: {
         ...actual.serverEnvironment.projectHubOutboxAnswer,
+        __mockKind: "answer",
         permissionAtom: () => (permission.canAnswer ? allow : deny),
+      } as never,
+      projectHubOutboxDismiss: {
+        ...actual.serverEnvironment.projectHubOutboxDismiss,
+        __mockKind: "dismiss",
+        permissionAtom: () => (permission.canDismiss ? allow : deny),
       } as never,
     },
   };
 });
 
 vi.mock(import("../../state/use-atom-command"), () => ({
-  useAtomCommand: (() => async (payload: unknown) => {
-    answerSpy(payload);
+  useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "dismiss") {
+      dismissSpy(payload);
+    } else {
+      answerSpy(payload);
+    }
     return { _tag: "Success" as const, value: {} };
   }) as never,
 }));
@@ -147,4 +163,103 @@ it("wraps a long choice inside a narrow pane", async () => {
   expect(choice.element().getBoundingClientRect().width).toBeLessThanOrEqual(240);
   const unbrokenChoice = page.getByRole("button", { name: unbroken }).element();
   expect(unbrokenChoice.scrollWidth).toBeLessThanOrEqual(unbrokenChoice.clientWidth);
+});
+
+it("collapses, expands, and dismisses the Coordinator question banner without leaving chat", async () => {
+  dismissSpy.mockClear();
+  permission.canDismiss = true;
+  await using _screen = await render(
+    <CoordinatorOutboxQuestions environmentId={ENV_ID} outbox={[question()]} />,
+  );
+
+  await expect.element(page.getByText("The Coordinator is asking")).toBeVisible();
+  await expect.element(page.getByRole("button", { name: /Mock the S3 client/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Collapse Coordinator question" }).click();
+  await expect
+    .element(page.getByRole("button", { name: /Mock the S3 client/ }))
+    .not.toBeInTheDocument();
+  await expect.element(page.getByText("Flaky upload test: which fix?")).toBeVisible();
+
+  await page.getByRole("button", { name: "Expand Coordinator question" }).click();
+  await expect.element(page.getByRole("button", { name: /Mock the S3 client/ })).toBeVisible();
+
+  await page.getByRole("button", { name: "Dismiss question" }).click();
+  expect(dismissSpy).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: { projectId: "proj-questions", messageId: "q1" },
+  });
+});
+
+it("hides Dismiss on the Coordinator banner when the client lacks dismiss permission", async () => {
+  permission.canDismiss = false;
+  try {
+    await using _screen = await render(
+      <CoordinatorOutboxQuestions environmentId={ENV_ID} outbox={[question()]} />,
+    );
+    await expect
+      .element(page.getByRole("button", { name: "Dismiss question" }))
+      .not.toBeInTheDocument();
+  } finally {
+    permission.canDismiss = true;
+  }
+});
+
+it("sends a free-form Other reply and displays custom answers cleanly", async () => {
+  answerSpy.mockClear();
+  await using _screen = await render(
+    <OutboxQuestionChoices environmentId={ENV_ID} message={question()} />,
+  );
+
+  await page.getByRole("button", { name: "Other…" }).click();
+  const textarea = page.getByRole("textbox", { name: "Custom reply to Coordinator question" });
+  await expect.element(textarea).toBeVisible();
+
+  const sendButton = page.getByRole("button", { name: "Send reply" });
+  await expect.element(sendButton).toBeDisabled();
+
+  await userEvent.type(textarea, "Let's discuss timeout vs mock tradeoffs in chat first.");
+  await expect.element(sendButton).toBeEnabled();
+  await sendButton.click();
+
+  expect(answerSpy).toHaveBeenCalledWith({
+    environmentId: ENV_ID,
+    input: {
+      projectId: "proj-questions",
+      messageId: "q1",
+      optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+      customText: "Let's discuss timeout vs mock tradeoffs in chat first.",
+    },
+  });
+});
+
+it("shows a saved Other reply and pre-fills the composer when editing it", async () => {
+  await using _screen = await render(
+    <OutboxQuestionChoices
+      environmentId={ENV_ID}
+      message={question({
+        status: "read",
+        answer: {
+          optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+          label: "Let's defer until after the release",
+          answeredAt: "2026-11-29T12:10:00.000Z",
+        },
+      })}
+    />,
+  );
+
+  await expect
+    .element(
+      page.getByText(
+        "Answered: “Let's defer until after the release”. Pick an option or edit your reply to change it.",
+      ),
+    )
+    .toBeVisible();
+  const otherButton = page.getByRole("button", { name: "Other…" });
+  await expect.element(otherButton).toHaveAttribute("aria-pressed", "true");
+  await otherButton.click();
+
+  const textarea = page.getByRole("textbox", { name: "Custom reply to Coordinator question" });
+  await expect.element(textarea).toHaveValue("Let's defer until after the release");
+  await expect.element(page.getByRole("button", { name: "Send reply" })).toBeDisabled();
 });

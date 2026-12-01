@@ -18,6 +18,7 @@ import {
   type ProjectHubCircuitBreakerState,
   type ProjectId,
   type ProjectInboxEvent,
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
   ProviderInteractionMode,
   type RunId,
   RuntimeMode,
@@ -1147,13 +1148,19 @@ function groupOutboxAnswers(
   return groups;
 }
 
+function formatOutboxAnswerChoice(optionId: string, label: string): string {
+  return optionId === PROJECT_OUTBOX_OTHER_OPTION_ID
+    ? `Other (custom reply): ${JSON.stringify(label)}`
+    : `${JSON.stringify(label)} (optionId=${optionId})`;
+}
+
 function formatOutboxAnswerLine(
   event: ProjectInboxEvent,
   answer: ProjectOutboxService.OutboxAnswerPayload,
   group: OutboxAnswerGroup,
 ): string {
   const prefix = `- [user_message] (source=user, at=${event.createdAt}): Outbox answer for messageId=${answer.messageId}: `;
-  const choice = `${JSON.stringify(answer.label)} (optionId=${answer.optionId})`;
+  const choice = formatOutboxAnswerChoice(answer.optionId, answer.label);
   if (group.latestEventId !== event.id) {
     return `${prefix}the user picked ${choice}, then changed it in this batch. Do not act on this pick.`;
   }
@@ -1161,7 +1168,7 @@ function formatOutboxAnswerLine(
   const actedOn =
     earliest.previousOptionId === undefined
       ? ""
-      : ` You last received ${JSON.stringify(earliest.previousLabel ?? earliest.previousOptionId)} (optionId=${earliest.previousOptionId}) for this question; if you acted on it and this differs, reconcile or undo that work.`;
+      : ` You last received ${formatOutboxAnswerChoice(earliest.previousOptionId, earliest.previousLabel ?? earliest.previousOptionId)} for this question; if you acted on it and this differs, reconcile or undo that work.`;
   const onlyLatest =
     actedOn.length > 0 || group.count > 1 ? " Act only on this latest answer." : "";
   const detail = answer.detail === undefined ? "" : ` Details: ${JSON.stringify(answer.detail)}`;

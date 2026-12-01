@@ -6371,5 +6371,29 @@
   "cd1d8247e7cb4c79": "Desativar o Hub interrompe os despertares do Coordinator e os temporizadores agendados. Todos os dados de Memory, Board e Artifacts permanecem intactos para que você possa reativar o Hub a qualquer momento.",
   "0fc90c754871e84e": "Falha ao desativar o Project Hub",
   "57bcf59cf0f172a3": "Desativar Project Hub",
-  "41dcc83157ad275b": "Interrompe os despertares do Coordinator e os temporizadores agendados deste projeto. Todos os dados de Memory, Board, Artifacts e configurações permanecem intactos para que você possa reativá-lo a qualquer momento."
+  "41dcc83157ad275b": "Interrompe os despertares do Coordinator e os temporizadores agendados deste projeto. Todos os dados de Memory, Board, Artifacts e configurações permanecem intactos para que você possa reativá-lo a qualquer momento.",
+  "20a9c1909d5df14d": "Outro…",
+  "d46fba9b59d75798": "Resposta personalizada à pergunta do Coordinator",
+  "162cde81d7823524": "Escreva uma resposta personalizada ou peça para discutir os prós e contras…",
+  "c51860c865db6a58": "Enviar resposta",
+  "24008980a0fc7e8f": "Expandir pergunta do Coordinator",
+  "aa6c0ec175ffb7fc": "Recolher pergunta do Coordinator",
+  "906473d6a6c3ff0a": "Dispensar pergunta",
+  "f721ffa43c86b3d6": "Dispensar {title}",
+  "97fb3f31c65d91b1": [
+    "Respondida: “",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”. Escolha uma opção ou edite sua resposta para alterá-la."
+  ],
+  "36ebc3c4a41e0fb4": "Expandir",
+  "3955ef75f35e88cf": "Recolher",
+  "5a8b7ed8982653e0": "Dispensar",
+  "cfd874b32f0c1855": "Ler mais",
+  "849818ef8680380b": "Ler resumo completo: {title}",
+  "e06b50405899562c": "Ler mais",
+  "8bd06b58a1431303": "Ler resumo completo"
 }

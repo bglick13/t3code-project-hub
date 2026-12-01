@@ -6377,5 +6377,29 @@
   "cd1d8247e7cb4c79": "Att stänga av Hub stoppar Coordinator-väckningar och schemalagda timers. All data i Memory, Board och Artifacts finns kvar så att du kan aktivera Hub igen när som helst.",
   "0fc90c754871e84e": "Kunde inte stänga av Project Hub",
   "57bcf59cf0f172a3": "Stäng av Project Hub",
-  "41dcc83157ad275b": "Stoppar Coordinator-väckningar och schemalagda timers för det här projektet. All data i Memory, Board, Artifacts samt inställningar finns kvar så att du kan slå på den igen när som helst."
+  "41dcc83157ad275b": "Stoppar Coordinator-väckningar och schemalagda timers för det här projektet. All data i Memory, Board, Artifacts samt inställningar finns kvar så att du kan slå på den igen när som helst.",
+  "20a9c1909d5df14d": "Annat…",
+  "d46fba9b59d75798": "Eget svar på Coordinators fråga",
+  "162cde81d7823524": "Skriv ett eget svar eller be om att diskutera avvägningar…",
+  "c51860c865db6a58": "Skicka svar",
+  "24008980a0fc7e8f": "Expandera Coordinators fråga",
+  "aa6c0ec175ffb7fc": "Fäll ihop Coordinators fråga",
+  "906473d6a6c3ff0a": "Stäng fråga",
+  "f721ffa43c86b3d6": "Stäng {title}",
+  "97fb3f31c65d91b1": [
+    "Besvarad: ”",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”. Välj ett alternativ eller redigera ditt svar för att ändra det."
+  ],
+  "36ebc3c4a41e0fb4": "Expandera",
+  "3955ef75f35e88cf": "Fäll ihop",
+  "5a8b7ed8982653e0": "Stäng",
+  "cfd874b32f0c1855": "Läs mer",
+  "849818ef8680380b": "Läs hela sammanfattningen: {title}",
+  "e06b50405899562c": "Läs mer",
+  "8bd06b58a1431303": "Läs hela sammanfattningen"
 }

@@ -424,7 +424,9 @@ export function ProjectHubWorkspace(props: {
         />
       ) : null}
       {activeThreadId ? (
-        <View className="flex-1">{props.renderThreadPane(activeThreadId)}</View>
+        <View className="min-h-0 flex-1 overflow-hidden">
+          {props.renderThreadPane(activeThreadId)}
+        </View>
       ) : (
         <View className="flex-1 items-center justify-center px-6">
           <EmptyState

@@ -3322,7 +3322,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "på datorn som öppnade den här sidan"]
+      "c": [
+        " ",
+        "på datorn som öppnade den här sidan"
+      ]
     }
   ],
   "b2d53b4d1d48fbef": [
@@ -3334,7 +3337,10 @@
     {
       "t": "span",
       "i": 2,
-      "c": [" ", "· den som kör den får den här åtkomsten"]
+      "c": [
+        " ",
+        "· den som kör den får den här åtkomsten"
+      ]
     }
   ],
   "c54cc9c75db9dc58": "Godkänn bara en inloggning som du själv precis har startat.",
@@ -14525,5 +14531,27 @@
   "a7d6e011c6908d1a": "Stänger av...",
   "3ee5735a65563a3e": "Project Hub är avstängd",
   "eda19218acfe15b0": "Coordinator-väckningar och schemalagda timers är pausade. Dina data i Memory, Board, Artifacts och inställningar är bevarade och återställs när du aktiverar Hub igen.",
-  "75c3d8140abcd97c": "{path} finns redan på servern."
+  "75c3d8140abcd97c": "{path} finns redan på servern.",
+  "cb96c66906a987bc": "Svar skickat till Coordinator",
+  "162cde81d7823524": "Skriv ett eget svar eller be om att diskutera avvägningar…",
+  "d46fba9b59d75798": "Eget svar på Coordinators fråga",
+  "b1941e471f99e30b": "Fråga stängd",
+  "24008980a0fc7e8f": "Expandera Coordinators fråga",
+  "aa6c0ec175ffb7fc": "Fäll ihop Coordinators fråga",
+  "906473d6a6c3ff0a": "Stäng fråga",
+  "f721ffa43c86b3d6": "Stäng {title}",
+  "d65bd0e5bd2564e8": "Annat…",
+  "cd36c1cf55fbe738": "Skicka svar",
+  "97fb3f31c65d91b1": [
+    "Besvarad: ”",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”. Välj ett alternativ eller redigera ditt svar för att ändra det."
+  ],
+  "36ebc3c4a41e0fb4": "Expandera",
+  "3955ef75f35e88cf": "Fäll ihop",
+  "53d2264445816208": "Läs hela sammanfattningen"
 }

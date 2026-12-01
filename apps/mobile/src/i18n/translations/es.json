@@ -6371,5 +6371,29 @@
   "cd1d8247e7cb4c79": "Desactivar el Hub detiene las activaciones del Coordinator y los temporizadores programados. Todos los datos de Memory, Board y Artifacts permanecen intactos para que puedas volver a activar el Hub en cualquier momento.",
   "0fc90c754871e84e": "No se pudo desactivar Project Hub",
   "57bcf59cf0f172a3": "Desactivar Project Hub",
-  "41dcc83157ad275b": "Detiene las activaciones del Coordinator y los temporizadores programados de este proyecto. Todos los datos de Memory, Board, Artifacts y la configuración permanecen intactos para que puedas volver a activarlo en cualquier momento."
+  "41dcc83157ad275b": "Detiene las activaciones del Coordinator y los temporizadores programados de este proyecto. Todos los datos de Memory, Board, Artifacts y la configuración permanecen intactos para que puedas volver a activarlo en cualquier momento.",
+  "20a9c1909d5df14d": "Otro…",
+  "d46fba9b59d75798": "Respuesta personalizada a la pregunta del Coordinator",
+  "162cde81d7823524": "Escribe una respuesta personalizada o pide discutir las compensaciones…",
+  "c51860c865db6a58": "Enviar respuesta",
+  "24008980a0fc7e8f": "Expandir la pregunta del Coordinator",
+  "aa6c0ec175ffb7fc": "Contraer la pregunta del Coordinator",
+  "906473d6a6c3ff0a": "Descartar pregunta",
+  "f721ffa43c86b3d6": "Descartar {title}",
+  "97fb3f31c65d91b1": [
+    "Respondida: «",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "». Elige una opción o edita tu respuesta para cambiarla."
+  ],
+  "36ebc3c4a41e0fb4": "Expandir",
+  "3955ef75f35e88cf": "Contraer",
+  "5a8b7ed8982653e0": "Descartar",
+  "cfd874b32f0c1855": "Leer más",
+  "849818ef8680380b": "Leer resumen completo: {title}",
+  "e06b50405899562c": "Leer más",
+  "8bd06b58a1431303": "Leer resumen completo"
 }

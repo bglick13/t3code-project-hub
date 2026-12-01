@@ -1,0 +1,308 @@
+import { expect, it } from "@effect/vitest";
+import {
+  EnvironmentId,
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
+  ProjectId,
+  type ProjectOutboxMessage,
+} from "@t3tools/contracts";
+import { act, type ReactNode } from "react";
+import { createRoot } from "react-dom/client";
+import { vi } from "vite-plus/test";
+
+const ENV_ID = EnvironmentId.make("env-mobile-outbox");
+const answerSpy = vi.fn();
+const dismissSpy = vi.fn();
+const permission = vi.hoisted(() => ({ canAnswer: true, canDismiss: true }));
+
+vi.mock("react-native", () => {
+  const View = ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-rn="view" data-class={className}>
+      {children}
+    </div>
+  );
+  const ScrollView = ({ children, className }: { children?: ReactNode; className?: string }) => (
+    <div data-rn="scrollview" data-class={className}>
+      {children}
+    </div>
+  );
+  const Pressable = ({
+    children,
+    onPress,
+    disabled,
+    accessibilityLabel,
+    accessibilityState,
+  }: {
+    children?: ReactNode;
+    onPress?: () => void;
+    disabled?: boolean;
+    accessibilityLabel?: string;
+    accessibilityState?: { expanded?: boolean; selected?: boolean; disabled?: boolean };
+  }) => (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-label={accessibilityLabel}
+      aria-expanded={accessibilityState?.expanded}
+      onClick={onPress}
+    >
+      {children}
+    </button>
+  );
+  return { Platform: { OS: "ios" }, Pressable, ScrollView, Text: View, View };
+});
+
+vi.mock("../ui/AppSymbol", () => ({
+  SymbolView: () => null,
+}));
+
+vi.mock("../ui/AppText", () => ({
+  AppText: ({ children }: { children?: ReactNode }) => <span>{children}</span>,
+  AppTextInput: ({
+    value,
+    onChangeText,
+    accessibilityLabel,
+    editable = true,
+  }: {
+    value?: string;
+    onChangeText?: (value: string) => void;
+    accessibilityLabel?: string;
+    editable?: boolean;
+  }) => (
+    <textarea
+      aria-label={accessibilityLabel}
+      value={value}
+      disabled={!editable}
+      onChange={(event) => onChangeText?.(event.target.value)}
+    />
+  ),
+}));
+
+vi.mock("../ui/Button", () => ({
+  Button: ({
+    label,
+    onPress,
+    disabled,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+  }) => (
+    <button type="button" disabled={disabled} onClick={onPress}>
+      {label}
+    </button>
+  ),
+}));
+
+vi.mock("../ui/Chip", () => ({
+  Chip: ({
+    label,
+    onPress,
+    disabled,
+    selected,
+    accessibilityLabel,
+  }: {
+    label: string;
+    onPress?: () => void;
+    disabled?: boolean;
+    selected?: boolean;
+    accessibilityLabel?: string;
+  }) => (
+    <button
+      type="button"
+      disabled={disabled}
+      aria-pressed={selected}
+      aria-label={accessibilityLabel ?? label}
+      onClick={onPress}
+    >
+      {label}
+    </button>
+  ),
+}));
+
+vi.mock("../ui/Dialog", () => ({
+  alert: vi.fn(),
+}));
+
+vi.mock("../../state/query", () => ({
+  formatEnvironmentQueryError: () => "Error",
+}));
+
+vi.mock("../../state/server", async () => {
+  const { Atom } = await import("effect/reactivity");
+  const allow = Atom.make(true);
+  const deny = Atom.make(false);
+  return {
+    serverEnvironment: {
+      projectHubOutboxAnswer: {
+        __mockKind: "answer",
+        permissionAtom: () => (permission.canAnswer ? allow : deny),
+      },
+      projectHubOutboxDismiss: {
+        __mockKind: "dismiss",
+        permissionAtom: () => (permission.canDismiss ? allow : deny),
+      },
+    },
+  };
+});
+
+vi.mock("../../state/use-atom-command", () => ({
+  useAtomCommand: ((cmd: { readonly __mockKind?: string }) => async (payload: unknown) => {
+    if (cmd?.__mockKind === "dismiss") {
+      dismissSpy(payload);
+    } else {
+      answerSpy(payload);
+    }
+    return { _tag: "Success" as const, value: {} };
+  }) as never,
+}));
+
+import { CoordinatorOutboxQuestions, OutboxQuestionChoices } from "./OutboxQuestion";
+
+const makeQuestion = (overrides: Partial<ProjectOutboxMessage> = {}): ProjectOutboxMessage => ({
+  id: "q-mobile-1",
+  projectId: ProjectId.make("proj-mobile"),
+  level: "attention",
+  title: "Choose deployment rollout strategy?",
+  body: "Should we roll out to canary first or ship globally?",
+  dedupeKey: null,
+  sourceRunId: null,
+  relatedTaskId: null,
+  relatedArtifactId: null,
+  status: "delivered",
+  options: [
+    { id: "canary", label: "Canary first", recommended: true },
+    { id: "global", label: "Ship globally" },
+  ],
+  answer: null,
+  createdAt: "2026-12-01T10:00:00.000Z",
+  deliveredAt: "2026-12-01T10:00:00.000Z",
+  readAt: null,
+  ...overrides,
+});
+
+function setTextareaValue(textarea: HTMLTextAreaElement, value: string) {
+  const setter = Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, "value")?.set;
+  setter?.call(textarea, value);
+  textarea.dispatchEvent(new Event("input", { bubbles: true }));
+}
+
+it("collapses, expands, bounds overflow, and dismisses the mobile Coordinator question banner", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  dismissSpy.mockClear();
+  permission.canDismiss = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<CoordinatorOutboxQuestions environmentId={ENV_ID} outbox={[makeQuestion()]} />);
+    });
+
+    const outer = container.querySelector<HTMLElement>('[data-rn="view"]');
+    expect(outer?.dataset.class).toContain("overflow-hidden");
+    expect(container.textContent).toContain("The Coordinator is asking");
+    expect(container.textContent).toContain("Canary first");
+
+    const collapseButtons = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Collapse Coordinator question"]',
+    );
+    expect(collapseButtons.length).toBeGreaterThan(0);
+    act(() => {
+      collapseButtons[0]!.click();
+    });
+
+    expect(container.textContent).not.toContain("Canary first");
+    expect(container.textContent).toContain("Choose deployment rollout strategy?");
+
+    const expandButtons = container.querySelectorAll<HTMLButtonElement>(
+      'button[aria-label="Expand Coordinator question"]',
+    );
+    expect(expandButtons.length).toBeGreaterThan(0);
+    act(() => {
+      expandButtons[0]!.click();
+    });
+    expect(container.textContent).toContain("Canary first");
+
+    const dismissButton = container.querySelector<HTMLButtonElement>(
+      'button[aria-label="Dismiss question"]',
+    );
+    expect(dismissButton).not.toBeNull();
+    await act(async () => {
+      dismissButton!.click();
+    });
+
+    expect(dismissSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: { projectId: "proj-mobile", messageId: "q-mobile-1" },
+    });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("hides Dismiss on mobile Coordinator banner when dismiss permission is denied", () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  permission.canDismiss = false;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<CoordinatorOutboxQuestions environmentId={ENV_ID} outbox={[makeQuestion()]} />);
+    });
+    expect(container.querySelector('button[aria-label="Dismiss question"]')).toBeNull();
+  } finally {
+    permission.canDismiss = true;
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});
+
+it("submits a free-form Other custom reply on mobile OutboxQuestionChoices", async () => {
+  vi.stubGlobal("IS_REACT_ACT_ENVIRONMENT", true);
+  answerSpy.mockClear();
+  permission.canAnswer = true;
+  const container = document.createElement("div");
+  const root = createRoot(container);
+  try {
+    act(() => {
+      root.render(<OutboxQuestionChoices environmentId={ENV_ID} message={makeQuestion()} />);
+    });
+
+    const otherButton = container.querySelector<HTMLButtonElement>('button[aria-label="Other…"]');
+    expect(otherButton).not.toBeNull();
+    act(() => {
+      otherButton!.click();
+    });
+
+    const input = container.querySelector<HTMLTextAreaElement>(
+      'textarea[aria-label="Custom reply to Coordinator question"]',
+    );
+    expect(input).not.toBeNull();
+    act(() => {
+      setTextareaValue(input!, "Hold rollout until we discuss telemetry metrics");
+    });
+
+    const sendButton = Array.from(container.querySelectorAll("button")).find(
+      (btn) => btn.textContent === "Send reply",
+    );
+    expect(sendButton).toBeDefined();
+    expect(sendButton!.disabled).toBe(false);
+
+    await act(async () => {
+      sendButton!.click();
+    });
+
+    expect(answerSpy).toHaveBeenCalledWith({
+      environmentId: ENV_ID,
+      input: {
+        projectId: "proj-mobile",
+        messageId: "q-mobile-1",
+        optionId: PROJECT_OUTBOX_OTHER_OPTION_ID,
+        customText: "Hold rollout until we discuss telemetry metrics",
+      },
+    });
+  } finally {
+    act(() => root.unmount());
+    vi.unstubAllGlobals();
+  }
+});

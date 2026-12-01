@@ -6371,5 +6371,29 @@
   "cd1d8247e7cb4c79": "La désactivation du Hub arrête les réveils du Coordinator et les minuteurs planifiés. Toutes les données Memory, Board et Artifacts restent intactes afin que vous puissiez réactiver le Hub à tout moment.",
   "0fc90c754871e84e": "Impossible de désactiver Project Hub",
   "57bcf59cf0f172a3": "Désactiver Project Hub",
-  "41dcc83157ad275b": "Arrête les réveils du Coordinator et les minuteurs planifiés pour ce projet. Toutes les données Memory, Board, Artifacts et les réglages restent intacts afin que vous puissiez le réactiver à tout moment."
+  "41dcc83157ad275b": "Arrête les réveils du Coordinator et les minuteurs planifiés pour ce projet. Toutes les données Memory, Board, Artifacts et les réglages restent intacts afin que vous puissiez le réactiver à tout moment.",
+  "20a9c1909d5df14d": "Autre…",
+  "d46fba9b59d75798": "Réponse personnalisée à la question du Coordinator",
+  "162cde81d7823524": "Écrivez une réponse personnalisée ou demandez à discuter des compromis…",
+  "c51860c865db6a58": "Envoyer la réponse",
+  "24008980a0fc7e8f": "Déplier la question du Coordinator",
+  "aa6c0ec175ffb7fc": "Replier la question du Coordinator",
+  "906473d6a6c3ff0a": "Ignorer la question",
+  "f721ffa43c86b3d6": "Ignorer {title}",
+  "97fb3f31c65d91b1": [
+    "Répondu : « ",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    " ». Choisissez une option ou modifiez votre réponse pour la changer."
+  ],
+  "36ebc3c4a41e0fb4": "Déplier",
+  "3955ef75f35e88cf": "Replier",
+  "5a8b7ed8982653e0": "Ignorer",
+  "cfd874b32f0c1855": "Lire plus",
+  "849818ef8680380b": "Lire le résumé complet : {title}",
+  "e06b50405899562c": "Lire plus",
+  "8bd06b58a1431303": "Lire le résumé complet"
 }

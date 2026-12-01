@@ -80,6 +80,21 @@ vi.mock(import("../../state/server"), async (original) => {
         __mockKind: "acknowledgeVisit",
         permissionAtom: () => allowPermission,
       } as never,
+      projectHubOutboxMarkRead: {
+        ...actual.serverEnvironment.projectHubOutboxMarkRead,
+        __mockKind: "markOutboxRead",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubOutboxDismiss: {
+        ...actual.serverEnvironment.projectHubOutboxDismiss,
+        __mockKind: "dismissOutbox",
+        permissionAtom: () => allowPermission,
+      } as never,
+      projectHubOutboxAnswer: {
+        ...actual.serverEnvironment.projectHubOutboxAnswer,
+        __mockKind: "answerOutbox",
+        permissionAtom: () => allowPermission,
+      } as never,
     },
   };
 });
@@ -840,4 +855,78 @@ it("requires confirmation before turning off Project Hub and respects disable pe
   } finally {
     mockCanDisableHub = true;
   }
+});
+
+it("expands long Outbox briefs inline and opens the scrollable full-brief reader dialog", async () => {
+  updateConfigSpy.mockClear();
+  const longBody = [
+    "## Nightly Dream Summary",
+    "",
+    "- Consolidated 4 architectural decisions into `memory/architecture.md`.",
+    "- Flagged drift between `OutboxQuestion.tsx` and mobile layout.",
+    "- Proposed 2 follow-up tasks on the Board.",
+    "",
+    "### Detailed Notes",
+    "Paragraph one explains the full context across web, desktop, and mobile surfaces so nothing is hidden behind an unexpandable truncation.",
+    "",
+    "Final line of the nightly brief: ALL_SECTIONS_READABLE_MARKER.",
+  ].join("\n");
+
+  const snapshot: ProjectHubSnapshot = {
+    ...makeSnapshot(true),
+    outbox: [
+      {
+        id: "dream-brief-1",
+        projectId: PROJECT_ID,
+        level: "attention",
+        title: "Nightly Dream Brief",
+        body: longBody,
+        dedupeKey: null,
+        sourceRunId: null,
+        relatedTaskId: null,
+        relatedArtifactId: null,
+        status: "delivered",
+        options: [
+          { id: "approve", label: "Approve tasks", recommended: true },
+          { id: "skip", label: "Skip for now" },
+        ],
+        answer: null,
+        createdAt: "2026-12-01T03:00:00.000Z",
+        deliveredAt: "2026-12-01T03:00:00.000Z",
+        readAt: null,
+      },
+    ],
+  };
+
+  await using _screen = await render(
+    <ProjectHubOverviewTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      snapshot={snapshot}
+      catchUpBrief={null}
+    />,
+  );
+
+  // Inline toggle switches between Read more and Show less.
+  const readMoreButton = page.getByRole("button", { name: "Read more" });
+  await expect.element(readMoreButton).toBeVisible();
+  await userEvent.click(readMoreButton);
+  await expect.element(page.getByRole("button", { name: "Show less" })).toBeVisible();
+  await expect.element(page.getByText(/ALL_SECTIONS_READABLE_MARKER/)).toBeVisible();
+
+  // Full brief reader dialog shows full Markdown, choices, and actions.
+  await userEvent.click(page.getByRole("button", { name: "Read full brief" }));
+  const dialog = page.getByRole("dialog");
+  await expect.element(dialog).toBeVisible();
+  await expect.element(dialog.getByText(/ALL_SECTIONS_READABLE_MARKER/)).toBeVisible();
+  await expect.element(dialog.getByRole("button", { name: "Other…" })).toBeVisible();
+
+  await userEvent.click(dialog.getByRole("button", { name: "Mark Read" }));
+  expect(updateConfigSpy).toHaveBeenCalledWith(
+    expect.objectContaining({ __mockKind: "markOutboxRead" }),
+    expect.objectContaining({
+      environmentId: ENV_ID,
+      input: { projectId: PROJECT_ID, messageId: "dream-brief-1" },
+    }),
+  );
 });

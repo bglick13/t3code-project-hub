@@ -6384,5 +6384,29 @@
   "cd1d8247e7cb4c79": "Turning the Hub off stops Coordinator wakes and scheduled timers. All Memory, Board, and Artifact data stays intact so you can re-enable the Hub anytime.",
   "0fc90c754871e84e": "Failed to turn off Project Hub",
   "57bcf59cf0f172a3": "Turn off Project Hub",
-  "41dcc83157ad275b": "Stop Coordinator wakes and scheduled timers for this project. All Memory, Board, Artifacts, and settings stay intact so you can turn it back on anytime."
+  "41dcc83157ad275b": "Stop Coordinator wakes and scheduled timers for this project. All Memory, Board, Artifacts, and settings stay intact so you can turn it back on anytime.",
+  "20a9c1909d5df14d": "Other…",
+  "d46fba9b59d75798": "Custom reply to Coordinator question",
+  "162cde81d7823524": "Write a custom reply or ask to discuss tradeoffs…",
+  "c51860c865db6a58": "Send reply",
+  "24008980a0fc7e8f": "Expand Coordinator question",
+  "aa6c0ec175ffb7fc": "Collapse Coordinator question",
+  "906473d6a6c3ff0a": "Dismiss question",
+  "f721ffa43c86b3d6": "Dismiss {title}",
+  "97fb3f31c65d91b1": [
+    "Answered: “",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "”. Pick an option or edit your reply to change it."
+  ],
+  "36ebc3c4a41e0fb4": "Expand",
+  "3955ef75f35e88cf": "Collapse",
+  "5a8b7ed8982653e0": "Dismiss",
+  "cfd874b32f0c1855": "Read more",
+  "849818ef8680380b": "Read full brief: {title}",
+  "e06b50405899562c": "Read more",
+  "8bd06b58a1431303": "Read full brief"
 }

@@ -2407,10 +2407,135 @@ it.effect("outboxOptionsProblem rejects option sets the UI cannot offer as one t
       /unique/,
     );
     expect(
+      ProjectOutboxService.outboxOptionsProblem([a, { id: "__other__", label: "Custom" }]),
+    ).toMatch(/reserved/);
+    expect(
       ProjectOutboxService.outboxOptionsProblem([
         { ...a, recommended: true },
         { ...b, recommended: true },
       ]),
     ).toMatch(/at most one/);
   }),
+);
+
+it.effect("free-form Other reply records custom answer, supports edits, and validates input", () =>
+  Effect.gen(function* () {
+    const db = yield* ProjectHubDb.ProjectHubDb;
+    const fs = yield* FileSystem.FileSystem;
+    const hub = yield* ProjectHubService.ProjectHubService;
+    const outbox = yield* ProjectOutboxService.ProjectOutboxService;
+    const inbox = yield* ProjectInboxService.ProjectInboxService;
+
+    const projectId = ProjectId.make("proj-outbox-other-answer");
+    yield* hub.enable({ projectId, createCoordinatorThread: false });
+    const question = yield* outbox.publish({
+      projectId,
+      level: "attention",
+      title: "Which cache strategy?",
+      body: "Pick Redis or in-memory LRU.",
+      options: [
+        { id: "redis", label: "Use Redis" },
+        { id: "lru", label: "Use in-memory LRU", recommended: true },
+      ],
+    });
+
+    const answerEvents = Effect.map(inbox.listRecent(projectId, 50), (events) =>
+      events.filter(
+        (event) =>
+          event.kind === "user_message" &&
+          ProjectOutboxService.readOutboxAnswer(event.payload) !== null,
+      ),
+    );
+
+    const missingCustom = yield* Effect.flip(
+      outbox.answer({ projectId, messageId: question.id, optionId: "__other__" }),
+    );
+    expect(missingCustom._tag).toBe("ProjectHubValidationError");
+
+    const customOnCanned = yield* Effect.flip(
+      outbox.answer({
+        projectId,
+        messageId: question.id,
+        optionId: "redis",
+        customText: "not allowed here",
+      }),
+    );
+    expect(customOnCanned._tag).toBe("ProjectHubValidationError");
+
+    const customReply = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "__other__",
+      customText: "  Let's discuss SQLite cache before committing  ",
+    });
+    expect(customReply.status).toBe("read");
+    expect(customReply.answer).toMatchObject({
+      optionId: "__other__",
+      label: "Let's discuss SQLite cache before committing",
+    });
+    expect((yield* outbox.list(projectId, 10))[0]?.answer).toMatchObject({
+      optionId: "__other__",
+      label: "Let's discuss SQLite cache before committing",
+    });
+    expect(yield* answerEvents).toHaveLength(1);
+    expect((yield* answerEvents)[0]?.payload).toEqual({
+      outboxAnswer: {
+        messageId: question.id,
+        revision: 1,
+        optionId: "__other__",
+        label: "Let's discuss SQLite cache before committing",
+        question: question.title,
+        detail: question.body,
+      },
+    });
+
+    // Repeating the exact same custom text is idempotent.
+    yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "__other__",
+      customText: "Let's discuss SQLite cache before committing",
+    });
+    expect(yield* answerEvents).toHaveLength(1);
+
+    // Updating to a canned option records previous custom answer.
+    const switched = yield* outbox.answer({
+      projectId,
+      messageId: question.id,
+      optionId: "lru",
+    });
+    expect(switched.answer).toMatchObject({ optionId: "lru", label: "Use in-memory LRU" });
+    const events = yield* answerEvents;
+    expect(events).toHaveLength(2);
+    expect(events.map((event) => event.payload)).toContainEqual({
+      outboxAnswer: {
+        messageId: question.id,
+        revision: 2,
+        optionId: "lru",
+        label: "Use in-memory LRU",
+        previousOptionId: "__other__",
+        previousLabel: "Let's discuss SQLite cache before committing",
+        question: question.title,
+        detail: question.body,
+      },
+    });
+
+    // Stored custom answer validates cleanly for hub transfer bundles.
+    expect(
+      ProjectOutboxService.outboxAnswerProblem(question.options, {
+        answerOptionId: "__other__:Let's discuss SQLite cache",
+        answeredAt: "2026-12-01T00:00:00.000Z",
+        answerRevision: 1,
+      }),
+    ).toBeNull();
+    expect(
+      ProjectOutboxService.outboxAnswerProblem(question.options, {
+        answerOptionId: "__other__:   ",
+        answeredAt: "2026-12-01T00:00:00.000Z",
+        answerRevision: 1,
+      }),
+    ).toMatch(/not one of the options/);
+
+    yield* fs.remove(db.rootDir, { recursive: true, force: true });
+  }).pipe(Effect.provide(makeTestEnv("question-other-answer"))),
 );

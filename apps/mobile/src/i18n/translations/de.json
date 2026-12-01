@@ -6380,5 +6380,29 @@
   "cd1d8247e7cb4c79": "Das Ausschalten des Hubs stoppt Coordinator-Wakes und geplante Timer. Alle Daten in Memory, Board und Artifacts bleiben erhalten, sodass du den Hub jederzeit wieder aktivieren kannst.",
   "0fc90c754871e84e": "Project Hub konnte nicht ausgeschaltet werden",
   "57bcf59cf0f172a3": "Project Hub ausschalten",
-  "41dcc83157ad275b": "Stoppt Coordinator-Wakes und geplante Timer für dieses Projekt. Alle Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten, sodass du es jederzeit wieder einschalten kannst."
+  "41dcc83157ad275b": "Stoppt Coordinator-Wakes und geplante Timer für dieses Projekt. Alle Daten in Memory, Board, Artifacts sowie Einstellungen bleiben erhalten, sodass du es jederzeit wieder einschalten kannst.",
+  "20a9c1909d5df14d": "Sonstiges…",
+  "d46fba9b59d75798": "Eigene Antwort auf die Frage des Coordinator",
+  "162cde81d7823524": "Eigene Antwort schreiben oder um Diskussion der Abwägungen bitten…",
+  "c51860c865db6a58": "Antwort senden",
+  "24008980a0fc7e8f": "Frage des Coordinator ausklappen",
+  "aa6c0ec175ffb7fc": "Frage des Coordinator einklappen",
+  "906473d6a6c3ff0a": "Frage verwerfen",
+  "f721ffa43c86b3d6": "{title} verwerfen",
+  "97fb3f31c65d91b1": [
+    "Beantwortet: „",
+    {
+      "i": 1,
+      "k": "_gt_value_1",
+      "v": "v"
+    },
+    "“. Wähle eine Option oder bearbeite deine Antwort, um sie zu ändern."
+  ],
+  "36ebc3c4a41e0fb4": "Ausklappen",
+  "3955ef75f35e88cf": "Einklappen",
+  "5a8b7ed8982653e0": "Verwerfen",
+  "cfd874b32f0c1855": "Mehr lesen",
+  "849818ef8680380b": "Vollständigen Bericht lesen: {title}",
+  "e06b50405899562c": "Mehr lesen",
+  "8bd06b58a1431303": "Vollständigen Bericht lesen"
 }

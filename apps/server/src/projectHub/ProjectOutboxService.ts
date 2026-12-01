@@ -3,10 +3,12 @@ import {
   evaluateAttentionSuppression,
   isWithinQuietHours,
   MAX_ATTENTION_WINDOW_MINUTES,
+  MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS,
   type ProjectId,
   type ProjectOutboxLevel,
   MAX_PROJECT_OUTBOX_OPTIONS,
   MIN_PROJECT_OUTBOX_OPTIONS,
+  PROJECT_OUTBOX_OTHER_OPTION_ID,
   PositiveInt,
   type ProjectOutboxMessage,
   ProjectOutboxOption,
@@ -85,12 +87,41 @@ export const decodeOutboxOptions = (
   }
 };
 
+const CUSTOM_ANSWER_STORAGE_PREFIX = `${PROJECT_OUTBOX_OTHER_OPTION_ID}:`;
+
+const decodeStoredCustomAnswer = (raw: string | null | undefined): string | null => {
+  if (typeof raw !== "string" || !raw.startsWith(CUSTOM_ANSWER_STORAGE_PREFIX)) return null;
+  const text = raw.slice(CUSTOM_ANSWER_STORAGE_PREFIX.length).trim();
+  return text.length > 0 && text.length <= MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS ? text : null;
+};
+
+const decodeStoredAnswerChoice = (
+  options: ReadonlyArray<ProjectOutboxOption>,
+  raw: string | null | undefined,
+): { readonly id: string; readonly label: string } | undefined => {
+  const customText = decodeStoredCustomAnswer(raw);
+  if (customText !== null) {
+    return { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: customText };
+  }
+  const chosen = options.find((option) => option.id === raw);
+  return chosen === undefined ? undefined : { id: chosen.id, label: chosen.label };
+};
+
 /** Why `options` cannot be offered as one-tap choices, or null when they can. */
 export const outboxOptionsProblem = (
   options: ReadonlyArray<ProjectOutboxOption>,
 ): string | null => {
   if (options.length < MIN_PROJECT_OUTBOX_OPTIONS || options.length > MAX_PROJECT_OUTBOX_OPTIONS) {
     return `give between ${MIN_PROJECT_OUTBOX_OPTIONS} and ${MAX_PROJECT_OUTBOX_OPTIONS} options`;
+  }
+  if (
+    options.some(
+      (option) =>
+        option.id === PROJECT_OUTBOX_OTHER_OPTION_ID ||
+        option.id.startsWith(CUSTOM_ANSWER_STORAGE_PREFIX),
+    )
+  ) {
+    return `option id '${PROJECT_OUTBOX_OTHER_OPTION_ID}' is reserved`;
   }
   if (new Set(options.map((option) => option.id)).size !== options.length) {
     return "option ids must be unique";
@@ -115,7 +146,13 @@ export const outboxAnswerProblem = (
   if (parts.some((part) => part == null)) {
     return "an answer needs answerOptionId, answeredAt and answerRevision together";
   }
-  return options?.some((option) => option.id === stored.answerOptionId) === true
+  if (options === undefined || options.length === 0) {
+    return `answer '${stored.answerOptionId}' is not one of the options`;
+  }
+  if (decodeStoredCustomAnswer(stored.answerOptionId) !== null) {
+    return null;
+  }
+  return options.some((option) => option.id === stored.answerOptionId)
     ? null
     : `answer '${stored.answerOptionId}' is not one of the options`;
 };
@@ -156,7 +193,7 @@ const systemMessageId = (producer: string, projectId: ProjectId, key: string): s
 const decodeQuestion = (row: OutboxRow): Pick<ProjectOutboxMessage, "options" | "answer"> => {
   const options = decodeOutboxOptions(row.options_json);
   if (options.length === 0) return {};
-  const chosen = options.find((option) => option.id === row.answer_option_id);
+  const chosen = decodeStoredAnswerChoice(options, row.answer_option_id);
   return {
     options,
     answer:
@@ -313,6 +350,7 @@ export class ProjectOutboxService extends Context.Service<
       readonly projectId: ProjectId;
       readonly messageId: string;
       readonly optionId: string;
+      readonly customText?: string | undefined;
       readonly expectedRevision?: number | undefined;
     }) => Effect.Effect<
       ProjectOutboxMessage,
@@ -972,17 +1010,48 @@ const make = Effect.gen(function* () {
           return yield* new ProjectHubNotFoundError({ entity: "OutboxMessage", id: row.id });
         }
         const options = decodeOutboxOptions(row.options_json);
-        const chosen = options.find((option) => option.id === input.optionId);
-        if (chosen === undefined) {
+        if (options.length === 0) {
           return yield* new ProjectHubValidationError({
             field: "optionId",
-            reason:
-              options.length === 0
-                ? "this message has no options to choose from"
-                : `'${input.optionId}' is not one of this message's options`,
+            reason: "this message has no options to choose from",
           });
         }
-        if (row.answer_option_id === chosen.id) {
+        let chosen: { readonly id: string; readonly label: string };
+        let storedAnswerOptionId: string;
+        if (input.optionId === PROJECT_OUTBOX_OTHER_OPTION_ID) {
+          const trimmedCustom = input.customText?.trim() ?? "";
+          if (trimmedCustom.length === 0) {
+            return yield* new ProjectHubValidationError({
+              field: "customText",
+              reason: "customText is required when choosing 'Other'",
+            });
+          }
+          if (trimmedCustom.length > MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS) {
+            return yield* new ProjectHubValidationError({
+              field: "customText",
+              reason: `customText must be at most ${MAX_PROJECT_OUTBOX_CUSTOM_ANSWER_CHARS} characters`,
+            });
+          }
+          chosen = { id: PROJECT_OUTBOX_OTHER_OPTION_ID, label: trimmedCustom };
+          storedAnswerOptionId = `${CUSTOM_ANSWER_STORAGE_PREFIX}${trimmedCustom}`;
+        } else {
+          if (input.customText !== undefined) {
+            return yield* new ProjectHubValidationError({
+              field: "customText",
+              reason: `customText is only allowed when optionId is '${PROJECT_OUTBOX_OTHER_OPTION_ID}'`,
+            });
+          }
+          const matched = options.find((option) => option.id === input.optionId);
+          if (matched === undefined) {
+            return yield* new ProjectHubValidationError({
+              field: "optionId",
+              reason: `'${input.optionId}' is not one of this message's options`,
+            });
+          }
+          chosen = { id: matched.id, label: matched.label };
+          storedAnswerOptionId = matched.id;
+        }
+        if (row.answer_option_id === storedAnswerOptionId) {
           return row;
         }
         const previousRevision = row.answer_revision ?? 0;
@@ -993,7 +1062,7 @@ const make = Effect.gen(function* () {
             reason: "this question was already answered",
           });
         }
-        const previous = options.find((option) => option.id === row.answer_option_id);
+        const previous = decodeStoredAnswerChoice(options, row.answer_option_id);
         const revision = previousRevision + 1;
         const now = yield* nowIso;
         const detail = row.body.trim();
@@ -1023,7 +1092,7 @@ const make = Effect.gen(function* () {
             db.sql<OutboxRow>`
               UPDATE hub_outbox_messages
               SET
-                answer_option_id = ${chosen.id},
+                answer_option_id = ${storedAnswerOptionId},
                 answered_at = ${now},
                 answer_revision = ${revision},
                 status = CASE WHEN status IN ('pending', 'delivered') THEN 'read' ELSE status END,
