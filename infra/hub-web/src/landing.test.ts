@@ -36,6 +36,15 @@ describe("b3hub.dev landing page", () => {
     expect(heroNav).toContain('href="/start"');
     expect(heroNav).toContain('href="https://app.b3hub.dev"');
     expect(heroNav).toContain(`href="${brand.urls.releases}"`);
+    expect(landing).not.toContain("/releases/latest");
+  });
+
+  it("describes the actual published release targets without advertising unavailable desktop installers", () => {
+    expect(text).toContain("Apple Silicon macOS (.dmg)");
+    expect(text).toContain("Linux x64/arm64 CLI/server archives");
+    expect(text).toContain("app.b3hub.dev");
+    expect(text).not.toMatch(/Desktop builds for macOS, Windows, and Linux/iu);
+    expect(text).not.toMatch(/\bWindows\b/iu);
   });
 
   it("stays compatible with the strict static-asset CSP", () => {
@@ -47,6 +56,15 @@ describe("b3hub.dev landing page", () => {
 
 describe("b3hub.dev /start get-started guide", () => {
   const text = plainText(startPage);
+  const stepText = (id: string) => {
+    const match = startPage.match(
+      new RegExp(
+        `<li class="step" id="${id}">[\\s\\S]*?<\\/li>(?=\\s*(?:<li class="step"|<\\/ol>))`,
+        "u",
+      ),
+    );
+    return plainText(match?.[0] ?? "");
+  };
 
   it("names the fork, states the unofficial notice, and supports light and dark mode", () => {
     expect(startPage).toContain(`<title>Get Started — ${FORK_PRODUCT_NAME}</title>`);
@@ -57,13 +75,23 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(startPage).toContain('href="https://app.b3hub.dev"');
   });
 
+  it("links directly to GitHub Releases instead of /releases/latest", () => {
+    expect(startPage).toContain(`href="${brand.urls.releases}"`);
+    expect(startPage).not.toContain("/releases/latest");
+  });
+
   it("covers all six onboarding steps in product language", () => {
-    // 1. Desktop app download, macOS Gatekeeper guidance, and in-app updater
-    expect(startPage).toContain(`href="${brand.urls.releases}/latest"`);
-    expect(text).toContain("Gatekeeper");
-    expect(text).toContain("Privacy & Security");
-    expect(text).toContain("Open Anyway");
-    expect(text).toContain("Update");
+    // 1. Desktop app download, accurate platform matrix, macOS Gatekeeper guidance, and in-app updater
+    const downloadStep = stepText("download");
+    expect(downloadStep).toContain("Apple Silicon macOS ( .dmg )");
+    expect(downloadStep).toContain("Linux x64 / arm64 CLI/server archives");
+    expect(downloadStep).toContain("newest release at the top");
+    expect(downloadStep).toContain("app.b3hub.dev");
+    expect(downloadStep).not.toMatch(/desktop build for macOS, Windows, or Linux/iu);
+    expect(downloadStep).toContain("Gatekeeper");
+    expect(downloadStep).toContain("Privacy & Security");
+    expect(downloadStep).toContain("Open Anyway");
+    expect(downloadStep).toContain("Update");
 
     // 2. B3 sign-in, T3 Connect / B3 Relay, and early dogfooding approval
     expect(startPage).toContain('href="https://accounts.b3hub.dev"');
@@ -71,17 +99,29 @@ describe("b3hub.dev /start get-started guide", () => {
     expect(text).toContain("relay.b3hub.dev");
     expect(text).toContain("Ben");
 
-    // 3. Remote devbox over SSH + iPhone TestFlight / mobile browser
-    expect(text).toContain("Settings → Environments");
-    expect(text).toContain("SSH");
-    expect(text).toContain("TestFlight");
-    expect(text).toContain("app.b3hub.dev");
+    // 3. Remote Linux devbox over SSH + enabling T3 Connect on the remote devbox + phone access
+    const remoteStep = stepText("remote-and-phone");
+    expect(remoteStep).toContain("Remote Linux devbox over SSH");
+    expect(remoteStep).not.toContain("Remote Linux or Mac devbox");
+    expect(remoteStep).toContain("Linux x64 / arm64 devbox");
+    expect(remoteStep).toContain("Settings → Environments");
+    expect(remoteStep).toContain("Enable T3 Connect on the remote devbox itself");
+    expect(remoteStep).toContain("Settings → Sharing & access");
+    expect(remoteStep).toContain("Showing access for");
+    expect(remoteStep).toContain("TestFlight");
+    expect(remoteStep).toContain("app.b3hub.dev");
+    expect(remoteStep.indexOf("Enable T3 Connect on the remote devbox itself")).toBeLessThan(
+      remoteStep.indexOf("Phone access"),
+    );
 
-    // 4. Claude.ai / MCP connector setup
-    expect(text).toContain("Settings → Sharing & access");
-    expect(text).toContain("MCP URL");
+    // 4. Claude.ai / MCP connector setup (with remote devbox T3 Connect prerequisite)
+    const mcpStep = stepText("connect-claude");
+    expect(mcpStep).toContain("Settings → Sharing & access");
+    expect(mcpStep).toContain("T3 Connect on that remote devbox first");
+    expect(mcpStep).toContain("MCP URL");
+    expect(mcpStep).toContain("Copy MCP URL");
     expect(startPage).toContain('href="https://claude.ai"');
-    expect(text).toContain("Add custom connector");
+    expect(mcpStep).toContain("Add custom connector");
 
     // 5. Project Hub enablement, MCP bootstrap, and core concepts
     expect(text).toContain("Enable Project Hub");
