@@ -123,7 +123,7 @@ const openClaimedFallbackTarget = async (
     };
   } catch (statError) {
     await handle.close().catch(() => undefined);
-    await NodeFS.promises.unlink(absPath).catch(() => undefined);
+    // Without a verified (dev, ino), never unlink by path: a concurrent replacement could be hit.
     throw statError;
   }
 };
@@ -1442,6 +1442,15 @@ const make = Effect.gen(function* () {
           reason: `path '${input.relPath}' collides with existing file '${postClaimCollision}' on disk under case/Unicode normalization`,
         });
       }
+
+      // Revalidate claimed destination (dev, ino) and parent after scanning so a claim lost
+      // between publish and transaction start never commits SQLite metadata for a missing file.
+      yield* ensureSafeTempFilePath(input.memoryRoot, input.relPath, input.absPath, {
+        allowMissing: false,
+        operation: input.operation,
+        expectedParentIdentity: claimed.parentIdentity,
+        expectedTempIdentity: claimed.fileIdentity,
+      });
 
       return claimed;
     },

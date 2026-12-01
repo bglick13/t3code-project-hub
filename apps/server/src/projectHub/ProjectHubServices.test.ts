@@ -750,6 +750,164 @@ it.effect(
   },
 );
 
+it.effect(
+  "memory write: expectedRevision 0 rejects lost disk claim, preserves replacement on fallback stat failure, and rolls back SQLite on deferred COMMIT failure",
+  () => {
+    const testLayer = Layer.unwrap(
+      Effect.gen(function* () {
+        const path = yield* Path.Path;
+        const rootDir = path.join(NodeOS.tmpdir(), "t3-project-hub-services-mem-r3-guards");
+        return ProjectHubLayer.layerTest(rootDir);
+      }),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+    return Effect.gen(function* () {
+      const db = yield* ProjectHubDb.ProjectHubDb;
+      const fs = yield* FileSystem.FileSystem;
+      const path = yield* Path.Path;
+      const hub = yield* ProjectHubService.ProjectHubService;
+      const memory = yield* ProjectMemoryService.ProjectMemoryService;
+      const projectId = ProjectId.make("proj-mem-r3-guards");
+
+      const realLink = NodeFS.promises.link.bind(NodeFS.promises);
+      const realOpen = NodeFS.promises.open.bind(NodeFS.promises);
+      let mode: "normal" | "lose_claim_after_link" | "fallback_stat_replace" = "normal";
+      const replacementBytes = "# External replacement must survive stat failure\n";
+
+      const linkSpy = vi.spyOn(NodeFS.promises, "link").mockImplementation(async (src, dest) => {
+        if (mode === "lose_claim_after_link") {
+          await realLink(src, dest);
+          await NodeFS.promises.unlink(String(dest));
+          return;
+        }
+        if (mode === "fallback_stat_replace") {
+          const err = Object.assign(new Error("EPERM: operation not permitted"), { code: "EPERM" });
+          throw err;
+        }
+        return await realLink(src, dest);
+      });
+      const openSpy = vi.spyOn(NodeFS.promises, "open").mockImplementation(async (p, flags, m) => {
+        const handle = await realOpen(p, flags, m);
+        if (mode === "fallback_stat_replace" && String(p).endsWith("fallback-stat-fail.md")) {
+          const origStat = handle.stat.bind(handle);
+          vi.spyOn(handle, "stat").mockImplementation(async (..._args) => {
+            await NodeFS.promises.unlink(String(p));
+            await NodeFS.promises.writeFile(String(p), replacementBytes, "utf8");
+            void origStat;
+            throw new Error("simulated fstat failure");
+          });
+        }
+        return handle;
+      });
+
+      yield* Effect.ensuring(
+        Effect.gen(function* () {
+          yield* hub.enable({
+            projectId,
+            goal: "R3 atomic create guards",
+            createCoordinatorThread: false,
+          });
+
+          // 1. Lost claim after link succeeds must fail before starting SQLite transaction.
+          mode = "lose_claim_after_link";
+          const lostExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/lost-claim.md",
+              content: "# Should not commit without disk file\n",
+              expectedRevision: 0,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(lostExit)).toBe(true);
+          expect(
+            yield* db.sql<{ readonly rel_path: string }>`
+              SELECT rel_path FROM hub_memory_files
+              WHERE project_id = ${projectId} AND rel_path = ${"topics/lost-claim.md"}
+            `,
+          ).toHaveLength(0);
+
+          // 2. Fallback O_EXCL stat failure must not unlink a replacement file by name.
+          mode = "fallback_stat_replace";
+          const statFailExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/fallback-stat-fail.md",
+              content: "# Should fail stat\n",
+              expectedRevision: 0,
+              actorKind: "user",
+            }),
+          );
+          expect(Exit.isFailure(statFailExit)).toBe(true);
+          expect(
+            yield* fs.readFileString(
+              path.join(db.memoryDir(projectId), "topics", "fallback-stat-fail.md"),
+            ),
+          ).toBe(replacementBytes);
+          expect(
+            yield* db.sql<{ readonly rel_path: string }>`
+              SELECT rel_path FROM hub_memory_files
+              WHERE project_id = ${projectId} AND rel_path = ${"topics/fallback-stat-fail.md"}
+            `,
+          ).toHaveLength(0);
+
+          // 3. Failed SQLite COMMIT (deferred FK violation) rolls back both DB and disk cleanly,
+          //    leaving the writer connection ready for subsequent transactions.
+          mode = "normal";
+          yield* db.sql`PRAGMA foreign_keys = ON`;
+          yield* db.sql`
+            CREATE TABLE IF NOT EXISTS _r3_fk_parent (id TEXT PRIMARY KEY)
+          `;
+          yield* db.sql`
+            CREATE TABLE IF NOT EXISTS _r3_fk_child (
+              parent_id TEXT NOT NULL REFERENCES _r3_fk_parent(id) DEFERRABLE INITIALLY DEFERRED
+            )
+          `;
+          const commitFailExit = yield* Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/deferred-fk-fail.md",
+              content: "# Must roll back on COMMIT failure\n",
+              expectedRevision: 0,
+              actorKind: "user",
+              onInTransaction: () =>
+                db.sql`
+                  INSERT INTO _r3_fk_child (parent_id) VALUES (${"missing-parent"})
+                `.pipe(Effect.asVoid, Effect.orDie),
+            }),
+          );
+          expect(Exit.isFailure(commitFailExit)).toBe(true);
+          expect(
+            yield* fs.exists(path.join(db.memoryDir(projectId), "topics", "deferred-fk-fail.md")),
+          ).toBe(false);
+          expect(
+            yield* db.sql<{ readonly rel_path: string }>`
+              SELECT rel_path FROM hub_memory_files
+              WHERE project_id = ${projectId} AND rel_path = ${"topics/deferred-fk-fail.md"}
+            `,
+          ).toHaveLength(0);
+
+          // Next transaction on the same writer connection must start and commit cleanly.
+          const afterRollback = yield* memory.write({
+            projectId,
+            relPath: "topics/after-commit-rollback.md",
+            content: "# Writer connection still healthy\n",
+            expectedRevision: 0,
+            actorKind: "user",
+          });
+          expect(afterRollback.revision).toBe(1);
+        }),
+        Effect.sync(() => {
+          linkSpy.mockRestore();
+          openSpy.mockRestore();
+        }).pipe(
+          Effect.andThen(fs.remove(db.rootDir, { recursive: true, force: true })),
+          Effect.ignore,
+        ),
+      );
+    }).pipe(Effect.provide(testLayer));
+  },
+);
+
 it.effect("artifact service: publish, versioning, pin, archive, and HTML viewport guard", () =>
   Effect.gen(function* () {
     const db = yield* ProjectHubDb.ProjectHubDb;
