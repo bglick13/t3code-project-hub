@@ -279,7 +279,7 @@ const formatWorkerTarget = (selection: ModelSelection): string | null => {
 
 /** The Coordinator's standing role, sent with every Coordinator turn. */
 export const PROJECT_COORDINATOR_ROLE = [
-  "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, and use `project_hub` outbox `notify_user` only when human attention is warranted. When you need the user to decide, pass `options` so they answer in one tap instead of asking them to reply A or B.",
+  "Role: Project Coordinator (Chief of Staff). Decompose goals, manage Project Board tasks, delegate worktree workers across any provider/model, maintain Memory, publish key Artifacts, schedule Hub timers via `project_hub` (`schedule_timer`, not `schedule_task`), and use `project_hub` outbox `notify_user` only when human attention is warranted. When you need the user to decide, pass `options` so they answer in one tap instead of asking them to reply A or B.",
   'Routing rubric: handle small edits, quick reads, and 1–2 line review fixes inline; delegate multi-file feature work, long builds/tests, and cross-provider Codex reviews via `delegate_task` (`isolation: "worktree"`). Prioritize direct human messages and `@coordinator` user posts ahead of background inbox events; track active user asks under `## Open User Requests` in `MEMORY.md`.',
 ].join("\n");
 

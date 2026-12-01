@@ -844,7 +844,9 @@ const make = Effect.gen(function* () {
               : { maxWakesPerHour: input.maxWakesPerHour }),
             ...(input.confirmMovedTo === undefined ? {} : { confirmMovedTo: input.confirmMovedTo }),
           });
-          pendingLaunchedCoordinators.delete(input.projectId);
+          if (upserted.coordinatorThreadId !== null) {
+            pendingLaunchedCoordinators.delete(input.projectId);
+          }
           if (existing !== null && existing.coordinatorThreadId !== upserted.coordinatorThreadId) {
             rotation.clearDeferredRotation(input.projectId);
           }
@@ -882,7 +884,9 @@ const make = Effect.gen(function* () {
       );
     }
     const updated =
-      input.coordinatorThreadId !== undefined || input.enabled !== undefined
+      input.coordinatorThreadId !== undefined ||
+      input.enabled !== undefined ||
+      input.coordinatorModelSelection !== undefined
         ? yield* rotation.withProjectLock(
             input.projectId,
             Effect.gen(function* () {
@@ -2669,10 +2673,13 @@ const make = Effect.gen(function* () {
               "no ready provider model can run the Coordinator; set coordinatorModelSelection with update_config, then retry",
           });
         }
+        const latest = yield* configService.get(input.projectId);
         const updated = yield* configService.updateExisting({
           projectId: input.projectId,
           coordinatorThreadId,
-          coordinatorModelSelection: modelSelection,
+          ...(latest?.coordinatorModelSelection != null
+            ? {}
+            : { coordinatorModelSelection: modelSelection }),
         });
         pendingLaunchedCoordinators.delete(input.projectId);
         rotation.clearDeferredRotation(input.projectId);

@@ -1,3 +1,7 @@
+// @effect-diagnostics nodeBuiltinImport:off -- mkfifo and O_NONBLOCK assertions test POSIX nonblocking open behavior.
+import * as NodeChildProcess from "node:child_process";
+import * as NodeFS from "node:fs";
+import type * as NodeFSP from "node:fs/promises";
 import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
@@ -22,13 +26,20 @@ import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 
 import * as Upload from "../../../assets/AttachmentUpload.ts";
-import { attachmentFileExtension, createPendingAttachmentId } from "../../../attachmentStore.ts";
+import {
+  attachmentFileExtension,
+  createPendingAttachmentId,
+  resolveAttachmentPathById,
+} from "../../../attachmentStore.ts";
 import * as ServerConfig from "../../../config.ts";
 import * as ThreadLaunchService from "../../../orchestration-v2/ThreadLaunchService.ts";
 import * as ThreadManagementService from "../../../orchestration-v2/ThreadManagementService.ts";
+import * as PeerForwarding from "../../../peer/PeerForwarding.ts";
 import * as ProjectService from "../../../project/ProjectService.ts";
+import * as ProjectArtifactService from "../../../projectHub/ProjectArtifactService.ts";
 import { MAX_ARTIFACT_BYTES } from "../../../projectHub/ProjectArtifactService.ts";
 import * as ProjectHubConfigService from "../../../projectHub/ProjectHubConfigService.ts";
+import * as ProjectHubDb from "../../../projectHub/ProjectHubDb.ts";
 import { ProjectHubStorageError } from "../../../projectHub/ProjectHubErrors.ts";
 import * as ProjectHubLayer from "../../../projectHub/ProjectHubLayer.ts";
 import * as ProjectHubService from "../../../projectHub/ProjectHubService.ts";
@@ -562,16 +573,16 @@ it.effect(
             `${MAX_ARTIFACT_BYTES}`,
           );
 
-          // Pending upload ownership: another caller cannot hijack fullClient's pending upload.
+          // Pending upload ownership: another caller fails with capability_denied (not invalid_request).
           const uploadId = yield* storeUpload(fullClient, "notes.md", bomBytes);
           denied(
             yield* publish(otherFullClient, { attachmentId: uploadId }),
-            "invalid_request",
+            "capability_denied",
             "owned by this caller",
           );
           denied(
             yield* publish(threadScope(coordA), { attachmentId: uploadId }),
-            "invalid_request",
+            "capability_denied",
             "owned by this caller",
           );
 
@@ -590,60 +601,74 @@ it.effect(
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
-it.effect("bounded fd read rejects a file that grows beyond MAX_ARTIFACT_BYTES after fstat", () =>
-  Effect.scoped(
-    Effect.gen(function* () {
-      const realFs = yield* FileSystem.FileSystem;
-      const path = yield* Path.Path;
-      const rootDir = yield* realFs.makeTempDirectoryScoped({ prefix: "t3-hub-growing-file-" });
-      const growingFile = path.join(rootDir, "growing.md");
-      yield* realFs.writeFileString(growingFile, "small\n");
+it.effect(
+  "nonblocking bounded fd read rejects files growing beyond MAX_ARTIFACT_BYTES after fstat and rejects POSIX FIFOs without hanging",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-nonblock-fd-" });
 
-      const lyingFs = FileSystem.makeNoop({
-        ...realFs,
-        open: (filePath, options) =>
-          realFs.open(filePath, options).pipe(
-            Effect.map((file) => {
-              if (filePath !== growingFile) return file;
-              let emitted = 0;
-              const readAlloc: FileSystem.File["readAlloc"] = (size) => {
-                if (emitted > MAX_ARTIFACT_BYTES) return Effect.succeedNone;
-                const count = Number(size);
-                emitted += count;
-                return Effect.succeedSome(new Uint8Array(count).fill(0x61));
-              };
-              return new Proxy(file, {
-                get(target, prop, receiver) {
-                  if (prop === "readAlloc") return readAlloc;
-                  const value: unknown = Reflect.get(target, prop, receiver);
-                  return typeof value === "function" ? value.bind(target) : value;
-                },
-              });
-            }),
-          ),
-      });
-
-      const envWithLyingFs = makeEnv(rootDir, { handlersFs: lyingFs });
-
-      yield* Effect.gen(function* () {
-        const hub = yield* ProjectHubService.ProjectHubService;
-        yield* hub.enable({ projectId: projA, goal: "Alpha", createCoordinatorThread: false });
-        yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
-        denied(
-          yield* call(threadScope(coordA), "project_artifact", {
-            action: "publish",
-            projectId: projA,
-            slug: "growing",
-            title: "Growing",
-            kind: "markdown",
-            sourcePath: growingFile,
-          }),
-          "invalid_request",
-          `${MAX_ARTIFACT_BYTES}`,
+        // 1. Single-descriptor bounded read stops at MAX_ARTIFACT_BYTES + 1, passes O_NONBLOCK, and closes in finally.
+        let closed = false;
+        let receivedFlags = 0;
+        let emitted = 0;
+        const growingResult = yield* ProjectHubHandlers.readBoundedFile(
+          path.join(rootDir, "growing.md"),
+          "publish",
+          "'growing.md'",
+          async (_filePath, flags) => {
+            receivedFlags = flags;
+            return {
+              stat: async () => ({ isFile: () => true, size: 5 }),
+              read: async (buffer: Uint8Array, offset: number, length: number) => {
+                if (emitted > MAX_ARTIFACT_BYTES) return { bytesRead: 0, buffer };
+                buffer.fill(0x61, offset, offset + length);
+                emitted += length;
+                return { bytesRead: length, buffer };
+              },
+              close: async () => {
+                closed = true;
+              },
+            } as unknown as NodeFSP.FileHandle;
+          },
         );
-      }).pipe(Effect.provide(envWithLyingFs));
-    }),
-  ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+        expect(growingResult.ok).toBe(false);
+        if (!growingResult.ok) {
+          expect(growingResult.missing).toBe(false);
+          expect(growingResult.error.code).toBe("invalid_request");
+          expect(growingResult.error.message).toContain(`${MAX_ARTIFACT_BYTES}`);
+        }
+        expect(closed).toBe(true);
+        if (NodeFS.constants.O_NONBLOCK !== undefined) {
+          expect(receivedFlags & NodeFS.constants.O_NONBLOCK).toBe(NodeFS.constants.O_NONBLOCK);
+        }
+
+        // 2. Real POSIX FIFO (named pipe) with no writer is rejected immediately instead of blocking.
+        if (NodeFS.constants.O_NONBLOCK !== undefined) {
+          const fifoPath = path.join(rootDir, "hang.fifo");
+          NodeChildProcess.execFileSync("mkfifo", [fifoPath]);
+          yield* Effect.gen(function* () {
+            const hub = yield* ProjectHubService.ProjectHubService;
+            yield* hub.enable({ projectId: projA, goal: "Alpha", createCoordinatorThread: false });
+            yield* hub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+            denied(
+              yield* call(threadScope(coordA), "project_artifact", {
+                action: "publish",
+                projectId: projA,
+                slug: "fifo",
+                title: "FIFO",
+                kind: "markdown",
+                sourcePath: fifoPath,
+              }),
+              "invalid_request",
+              "not a file",
+            );
+          }).pipe(Effect.provide(makeEnv(rootDir)));
+        }
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
 
 it.effect(
@@ -915,13 +940,506 @@ it.effect(
           expect((yield* hub.getConfig(projA))?.enabled).toBe(false);
           expect(launchCount).toBe(1);
 
-          // 2. Re-enable without launching a second thread, then retry startCoordinator:
-          // it adopts the previously launched thread (thread:coord-launch-1) without launching a duplicate!
-          yield* hub.updateConfig({ projectId: projA, enabled: true });
+          // 2. Re-enable without launching a second thread via enable(createCoordinatorThread: false):
+          // pendingLaunchedCoordinators must be preserved until a Coordinator is actually assigned.
+          yield* hub.enable({ projectId: projA, goal: "Alpha", createCoordinatorThread: false });
+          expect((yield* hub.getConfig(projA))?.coordinatorThreadId).toBeNull();
           const recovered = yield* hub.startCoordinator({ projectId: projA });
           expect(recovered.coordinatorThreadId).toBe(ThreadId.make("thread:coord-launch-1"));
           expect(launchCount).toBe(1);
         }).pipe(Effect.provide(testLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "startCoordinator serializes against concurrent updateConfig(coordinatorModelSelection) and never clobbers a newer saved model",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-model-race-" });
+        const launchStarted = yield* Deferred.make<void>();
+        const releaseLaunch = yield* Deferred.make<void>();
+        const initialModel = {
+          instanceId: ProviderInstanceId.make("antigravity"),
+          model: "gemini-4-neon",
+        };
+        const newerModel = {
+          instanceId: ProviderInstanceId.make("claudeAgent"),
+          model: "claude-opus-5-5",
+        };
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              knownProjects.has(id)
+                ? Option.some({
+                    id,
+                    title: `Project ${id}`,
+                    workspaceRoot: `/repos/${id}`,
+                    deletedAt: null,
+                    defaultModelSelection: initialModel,
+                  } as never)
+                : Option.none(),
+            ),
+          listShells: () => Effect.succeed([] as never),
+        });
+        const controlledLaunchMock = Layer.mock(ThreadLaunchService.ThreadLaunchService)({
+          launch: (input) =>
+            Effect.gen(function* () {
+              yield* Deferred.succeed(launchStarted, undefined);
+              yield* Deferred.await(releaseLaunch);
+              return {
+                threadId: ThreadId.make("thread:coord-model-race-1"),
+                projectId: input.projectId,
+                modelSelection: input.modelSelection,
+                runId: null,
+                status: null,
+              } as never;
+            }),
+        });
+        const testLayer = ProjectHubLayer.layerTest(rootDir).pipe(
+          Layer.provide(Layer.mergeAll(projectServiceMock, controlledLaunchMock)),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.enable({ projectId: projA, goal: "Alpha", createCoordinatorThread: false });
+
+          const startFiber = yield* Effect.forkChild(hub.startCoordinator({ projectId: projA }));
+          yield* Deferred.await(launchStarted);
+          const updateFiber = yield* Effect.forkChild(
+            hub.updateConfig({
+              projectId: projA,
+              coordinatorModelSelection: newerModel,
+            }),
+          );
+          yield* Deferred.succeed(releaseLaunch, undefined);
+
+          const started = yield* Fiber.join(startFiber);
+          const updated = yield* Fiber.join(updateFiber);
+          expect(started.coordinatorThreadId).toBe(ThreadId.make("thread:coord-model-race-1"));
+          expect(updated.coordinatorModelSelection).toEqual(newerModel);
+          expect((yield* hub.getConfig(projA))?.coordinatorModelSelection).toEqual(newerModel);
+        }).pipe(Effect.provide(testLayer));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "concurrent pending upload imports fail closed for the second caller and release the claim on commit failure",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-upload-claim-" });
+        const publishEntered = yield* Deferred.make<void>();
+        const releasePublish = yield* Deferred.make<void>();
+        let gateFirstPublish = true;
+
+        const baseEnv = makeEnv(rootDir);
+        const gatedArtifactsLayer = Layer.effect(
+          ProjectArtifactService.ProjectArtifactService,
+          Effect.gen(function* () {
+            const real = yield* ProjectArtifactService.ProjectArtifactService;
+            return ProjectArtifactService.ProjectArtifactService.of({
+              ...real,
+              publish: (input) =>
+                gateFirstPublish
+                  ? Effect.gen(function* () {
+                      gateFirstPublish = false;
+                      yield* Deferred.succeed(publishEntered, undefined);
+                      yield* Deferred.await(releasePublish);
+                      return yield* new ProjectHubStorageError({
+                        operation: "artifact.publish.simulated",
+                        cause: new Error("simulated commit failure"),
+                      });
+                    })
+                  : real.publish(input),
+            });
+          }),
+        );
+        const gatedHubLayer = Layer.fresh(ProjectHubService.layer).pipe(
+          Layer.provide(Layer.mergeAll(baseEnv, gatedArtifactsLayer.pipe(Layer.provide(baseEnv)))),
+        );
+        const testEnv = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(gatedHubLayer),
+          Layer.provideMerge(baseEnv),
+        );
+
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const config = yield* ServerConfig.ServerConfig;
+          yield* hub.enable({ projectId: projA, goal: "Alpha", createCoordinatorThread: false });
+          const uploadId = yield* storeUpload(
+            fullClient,
+            "concurrent.md",
+            new TextEncoder().encode("# Concurrent Upload\n"),
+          );
+
+          const firstFiber = yield* Effect.forkChild(
+            call(fullClient, "project_artifact", {
+              action: "publish",
+              projectId: projA,
+              slug: "concurrent-1",
+              title: "Concurrent 1",
+              kind: "markdown",
+              attachmentId: uploadId,
+            }),
+          );
+          yield* Deferred.await(publishEntered);
+
+          // Concurrent second import referencing the same upload fails closed immediately.
+          denied(
+            yield* call(fullClient, "project_artifact", {
+              action: "publish",
+              projectId: projA,
+              slug: "concurrent-2",
+              title: "Concurrent 2",
+              kind: "markdown",
+              attachmentId: uploadId,
+            }),
+            "invalid_request",
+            "already being imported",
+          );
+
+          // First import fails before commit: claim is released and upload remains on disk for retry.
+          yield* Deferred.succeed(releasePublish, undefined);
+          denied(
+            yield* Fiber.join(firstFiber),
+            "orchestration_error",
+            "artifact.publish.simulated",
+          );
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: uploadId,
+            }),
+          ).not.toBeNull();
+
+          // Owner retry now succeeds and consumes the upload.
+          const retried = ok<{ readonly content: { readonly content: string } }>(
+            yield* call(fullClient, "project_artifact", {
+              action: "publish",
+              projectId: projA,
+              slug: "concurrent-1",
+              title: "Concurrent 1",
+              kind: "markdown",
+              attachmentId: uploadId,
+            }),
+          );
+          expect(retried.content.content).toBe("# Concurrent Upload\n");
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: config.attachmentsDir,
+              attachmentId: uploadId,
+            }),
+          ).toBeNull();
+        }).pipe(Effect.provide(testEnv));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);
+
+it.effect(
+  "remote bootstrap_project replay protects other callers' uploads, replays when target Hub is disabled or replyToEventId pruned, and never creates an artifact-less Hub",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const path = yield* Path.Path;
+        const rootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-remote-replay-" });
+        const localDir = path.join(rootDir, "local");
+        const remoteDir = path.join(rootDir, "remote");
+        yield* fs.makeDirectory(localDir, { recursive: true });
+        yield* fs.makeDirectory(remoteDir, { recursive: true });
+
+        const REMOTE_ENV = EnvironmentId.make("env-hub-remote");
+        const remoteProjCommitted = ProjectId.make("proj-remote-committed");
+        const remoteProjFresh = ProjectId.make("proj-remote-fresh");
+        const remoteProjects = new Set<string>([remoteProjCommitted, remoteProjFresh]);
+
+        const remoteProjectService = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed(
+              remoteProjects.has(id)
+                ? Option.some({
+                    id,
+                    title: `Remote ${id}`,
+                    workspaceRoot: `/remote/${id}`,
+                    deletedAt: null,
+                    defaultModelSelection: {
+                      instanceId: ProviderInstanceId.make("antigravity"),
+                      model: "gemini-4-neon",
+                    },
+                  } as never)
+                : Option.none(),
+            ),
+          listShells: () => Effect.succeed([] as never),
+        });
+        const remoteEnv = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provideMerge(
+            ProjectHubLayer.layerTest(remoteDir).pipe(Layer.provide(remoteProjectService)),
+          ),
+          Layer.provideMerge(
+            Layer.mergeAll(
+              remoteProjectService,
+              Layer.mock(ThreadManagementService.ThreadManagementService)({
+                getThreadShell: () => Effect.succeed(null),
+              }),
+              ServerConfig.layerTest(remoteDir, { prefix: "t3-hub-remote-cfg-" }),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        let failNextForward = false;
+        const remoteRuntime = yield* Layer.build(remoteEnv);
+        const remoteCall = (
+          params: Record<string, unknown>,
+          federationSource: McpInvocationContext.McpLinkedFederationSource | undefined,
+        ) =>
+          Effect.gen(function* () {
+            if (failNextForward) {
+              failNextForward = false;
+              return yield* new OrchestratorMcpFailure({
+                code: "orchestration_error",
+                message: "simulated network drop",
+              });
+            }
+            const peerScope: McpInvocationContext.McpInvocationScope = {
+              environmentId: REMOTE_ENV,
+              capabilities: new Set(["orchestration"]),
+              issuedAt: 1_700_000_000_000,
+              requestNamespace: `peer:${ENV}`,
+              projectHubEnabled: true,
+              thread: undefined,
+              client: {
+                sessionId: `peer-session-${ENV}`,
+                label: "Local Peer",
+                access: "full-access",
+                linked: true,
+                peerEnvironmentId: ENV,
+                ...(federationSource === undefined ? {} : { federationSource }),
+              },
+            };
+            const { environmentId: _envId, ...stripped } = params;
+            const res = yield* call(peerScope, "project_hub", stripped);
+            if (res.isFailure) {
+              return yield* res.result as OrchestratorMcpFailure;
+            }
+            return res.result;
+          }).pipe(Effect.provide(remoteRuntime));
+
+        const forwardingMock = Layer.mock(PeerForwarding.PeerForwarding)({
+          call: (_scope, _tool, target, params, options) => {
+            if (target !== REMOTE_ENV) {
+              return Effect.fail(
+                new OrchestratorMcpFailure({
+                  code: "invalid_request",
+                  message: `Unexpected target ${target}`,
+                }),
+              );
+            }
+            return remoteCall(
+              params as Record<string, unknown>,
+              options?.federationSource,
+            ) as never;
+          },
+          links: () => Effect.succeed({ links: [] } as never),
+        });
+
+        const localEnv = McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+          Layer.provide(forwardingMock),
+          Layer.provideMerge(makeEnv(localDir)),
+          Layer.provideMerge(forwardingMock),
+        );
+
+        yield* Effect.gen(function* () {
+          const localHub = yield* ProjectHubService.ProjectHubService;
+          const localDb = yield* ProjectHubDb.ProjectHubDb;
+          const localConfig = yield* ServerConfig.ServerConfig;
+          const remoteHub = yield* Effect.service(ProjectHubService.ProjectHubService).pipe(
+            Effect.provide(remoteRuntime),
+          );
+
+          yield* localHub.enable({
+            projectId: projA,
+            goal: "Alpha",
+            createCoordinatorThread: false,
+          });
+          yield* localHub.updateConfig({ projectId: projA, coordinatorThreadId: coordA });
+
+          // Seed a local inbox event that the Coordinator references via replyToEventId.
+          const inboundEvent = yield* localHub.inbox.enqueue({
+            projectId: projA,
+            kind: "cross_project_message",
+            sourceType: "thread",
+            priority: 1,
+            payload: { hopCount: 1, body: "Trigger bootstrap" },
+          });
+
+          // 1. First remote bootstrap commits with upload + replyToEventId; a simulated network
+          //    failure releases the upload claim without deleting it so retry commits cleanly.
+          const coordUploadId = yield* storeUpload(
+            threadScope(coordA),
+            "handoff.md",
+            new TextEncoder().encode("# Remote Handoff\n"),
+          );
+          failNextForward = true;
+          denied(
+            yield* call(threadScope(coordA), "project_hub", {
+              action: "bootstrap_project",
+              environmentId: REMOTE_ENV,
+              projectId: remoteProjCommitted,
+              goal: "Remote Committed",
+              dedupeKey: "remote-dedupe-1",
+              handoffPrompt: "Start remote work",
+              replyToEventId: inboundEvent.id,
+              createCoordinatorThread: false,
+              artifacts: [{ slug: "handoff", title: "Handoff", attachmentId: coordUploadId }],
+            }),
+            "orchestration_error",
+            "simulated network drop",
+          );
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: localConfig.attachmentsDir,
+              attachmentId: coordUploadId,
+            }),
+          ).not.toBeNull();
+
+          const committed = ok<{
+            readonly bootstrap: { readonly config: { readonly projectId: string } };
+          }>(
+            yield* call(threadScope(coordA), "project_hub", {
+              action: "bootstrap_project",
+              targetEnvironmentId: REMOTE_ENV,
+              targetProjectId: remoteProjCommitted,
+              goal: "Remote Committed",
+              dedupeKey: "remote-dedupe-1",
+              handoffPrompt: "Start remote work",
+              replyToEventId: inboundEvent.id,
+              createCoordinatorThread: false,
+              artifacts: [{ slug: "handoff", title: "Handoff", attachmentId: coordUploadId }],
+            }),
+          );
+          expect(committed.bootstrap.config.projectId).toBe(remoteProjCommitted);
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: localConfig.attachmentsDir,
+              attachmentId: coordUploadId,
+            }),
+          ).toBeNull();
+
+          // 2. P1 regression: cross-caller remote replay naming another caller's pending upload
+          //    must fail with capability_denied and NEVER delete the victim's upload.
+          const victimUploadId = yield* storeUpload(
+            otherFullClient,
+            "victim-secret.md",
+            new TextEncoder().encode("# Victim Upload\n"),
+          );
+          for (const routing of [
+            { targetEnvironmentId: REMOTE_ENV, targetProjectId: remoteProjCommitted },
+            { environmentId: REMOTE_ENV, projectId: remoteProjCommitted },
+          ]) {
+            denied(
+              yield* call(threadScope(coordA), "project_hub", {
+                action: "bootstrap_project",
+                ...routing,
+                goal: "Remote Committed",
+                dedupeKey: "remote-dedupe-1",
+                createCoordinatorThread: false,
+                artifacts: [{ slug: "stolen", title: "Stolen", attachmentId: victimUploadId }],
+              }),
+              "capability_denied",
+              "owned by this caller",
+            );
+          }
+          expect(
+            resolveAttachmentPathById({
+              attachmentsDir: localConfig.attachmentsDir,
+              attachmentId: victimUploadId,
+            }),
+          ).not.toBeNull();
+          const victimPublished = ok<{ readonly content: { readonly content: string } }>(
+            yield* call(otherFullClient, "project_artifact", {
+              action: "publish",
+              projectId: projA,
+              slug: "victim-still-intact",
+              title: "Victim Intact",
+              kind: "markdown",
+              attachmentId: victimUploadId,
+            }),
+          );
+          expect(victimPublished.content.content).toBe("# Victim Upload\n");
+
+          // 3. P2 regression: disable remote Hub AND prune local replyToEventId; committed receipt
+          //    still replays cleanly via both targetEnvironmentId and environmentId without re-enabling.
+          yield* remoteHub.updateConfig({ projectId: remoteProjCommitted, enabled: false });
+          yield* localDb.sql`DELETE FROM hub_inbox_events WHERE id = ${inboundEvent.id}`;
+
+          for (const routing of [
+            { targetEnvironmentId: REMOTE_ENV, targetProjectId: remoteProjCommitted },
+            { environmentId: REMOTE_ENV, projectId: remoteProjCommitted },
+          ]) {
+            const replayed = ok<{
+              readonly bootstrap: {
+                readonly config: { readonly projectId: string; readonly enabled: boolean };
+              };
+            }>(
+              yield* call(threadScope(coordA), "project_hub", {
+                action: "bootstrap_project",
+                ...routing,
+                goal: "Remote Committed",
+                dedupeKey: "remote-dedupe-1",
+                handoffPrompt: "Start remote work",
+                replyToEventId: inboundEvent.id,
+                createCoordinatorThread: false,
+                artifacts: [{ slug: "handoff", title: "Handoff", attachmentId: coordUploadId }],
+              }),
+            );
+            expect(replayed.bootstrap.config.projectId).toBe(remoteProjCommitted);
+            expect(replayed.bootstrap.config.enabled).toBe(false);
+          }
+
+          // 4. Fail-closed: on an unconfigured remote project with no matching receipt, missing
+          //    artifacts or pruned replyToEventId must NEVER create a new Hub.
+          denied(
+            yield* call(threadScope(coordA), "project_hub", {
+              action: "bootstrap_project",
+              environmentId: REMOTE_ENV,
+              projectId: remoteProjFresh,
+              goal: "Must Not Create Without Artifacts",
+              dedupeKey: "no-receipt-missing-artifact",
+              createCoordinatorThread: false,
+              artifacts: [
+                {
+                  slug: "missing",
+                  title: "Missing",
+                  attachmentId: createPendingAttachmentId(".md"),
+                },
+              ],
+            }),
+            "invalid_request",
+          );
+          expect(yield* remoteHub.getConfig(remoteProjFresh)).toBeNull();
+
+          denied(
+            yield* call(threadScope(coordA), "project_hub", {
+              action: "bootstrap_project",
+              targetEnvironmentId: REMOTE_ENV,
+              targetProjectId: remoteProjFresh,
+              goal: "Must Not Create With Pruned ReplyTo",
+              dedupeKey: "no-receipt-pruned-reply",
+              handoffPrompt: "Handoff with unknown replyTo",
+              replyToEventId: inboundEvent.id,
+              createCoordinatorThread: false,
+            }),
+            "invalid_request",
+          );
+          expect(yield* remoteHub.getConfig(remoteProjFresh)).toBeNull();
+        }).pipe(Effect.provide(localEnv));
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );

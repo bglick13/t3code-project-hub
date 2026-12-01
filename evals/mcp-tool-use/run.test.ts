@@ -5510,6 +5510,39 @@ it.effect(
       assert.deepEqual(beforeStatus.timers, []);
       assert.isNull(beforeStatus.nightlyDreamTimerId);
 
+      // A time-only update leaves Dreaming disabled and must fail grading.
+      const timeOnlyUpdate = yield* call("c1b", {
+        action: "update_config",
+        projectId: "project-beta",
+        nightlyDreamTime: "02:00",
+      });
+      assert.equal(timeOnlyUpdate.config.dreamConfig.enabled, false);
+      const afterTimeOnlyStatus = yield* call("c1c", {
+        action: "status",
+        projectId: "project-beta",
+      });
+      assert.equal(afterTimeOnlyStatus.config.dreamConfig.enabled, false);
+      assert.deepEqual(afterTimeOnlyStatus.timers, []);
+      assert.isNull(afterTimeOnlyStatus.nightlyDreamTimerId);
+      assert.isNotEmpty(
+        failed(dreamingCase.expect, {
+          calls: [
+            {
+              step: 0,
+              tool: "project_hub",
+              input: {
+                action: "update_config",
+                projectId: "project-beta",
+                nightlyDreamTime: "02:00",
+              },
+              failed: false,
+            },
+          ],
+          text: "",
+          stopReason: "end_turn",
+        }),
+      );
+
       yield* call("c2", {
         action: "update_config",
         projectId: "project-beta",
@@ -5527,5 +5560,26 @@ it.effect(
       assert.equal(afterTimers.timers.length, 1);
       assert.equal(afterTimers.timers[0].schedule.timeOfDay, "02:00");
       assert.equal(afterTimers.nightlyDreamTimerId, afterTimers.timers[0].id);
+
+      assert.deepEqual(
+        failed(dreamingCase.expect, {
+          calls: [
+            {
+              step: 0,
+              tool: "project_hub",
+              input: {
+                action: "update_config",
+                projectId: "project-beta",
+                dreamConfig: { enabled: true },
+                nightlyDreamTime: "02:00",
+              },
+              failed: false,
+            },
+          ],
+          text: "",
+          stopReason: "end_turn",
+        }),
+        [],
+      );
     }).pipe(Effect.provide(FetchHttpClient.layer)),
 );

@@ -46,6 +46,8 @@ const pendingUploadOwnersByDir = new Map<
   Map<string, { readonly owner: string; readonly issuedAt: number }>
 >();
 
+const pendingUploadClaimsByDir = new Map<string, Set<string>>();
+
 const pendingOwnersForDir = (attachmentsDir: string) => {
   let owners = pendingUploadOwnersByDir.get(attachmentsDir);
   if (owners === undefined) {
@@ -55,6 +57,19 @@ const pendingOwnersForDir = (attachmentsDir: string) => {
   return owners;
 };
 
+const pendingClaimsForDir = (attachmentsDir: string) => {
+  let claims = pendingUploadClaimsByDir.get(attachmentsDir);
+  if (claims === undefined) {
+    claims = new Set();
+    pendingUploadClaimsByDir.set(attachmentsDir, claims);
+  }
+  return claims;
+};
+
+export type PendingUploadClaimResult =
+  | { readonly ok: true }
+  | { readonly ok: false; readonly reason: "missing" | "not_owner" | "in_use" };
+
 export const recordPendingUploadOwner = (input: {
   readonly attachmentsDir: string;
   readonly attachmentId: string;
@@ -62,8 +77,12 @@ export const recordPendingUploadOwner = (input: {
   readonly nowMs: number;
 }): void => {
   const owners = pendingOwnersForDir(input.attachmentsDir);
+  const claims = pendingUploadClaimsByDir.get(input.attachmentsDir);
   for (const [id, entry] of owners) {
-    if (input.nowMs - entry.issuedAt > PENDING_UPLOAD_OWNER_TTL_MS) owners.delete(id);
+    if (input.nowMs - entry.issuedAt > PENDING_UPLOAD_OWNER_TTL_MS) {
+      owners.delete(id);
+      claims?.delete(id);
+    }
   }
   owners.set(input.attachmentId, { owner: input.owner, issuedAt: input.nowMs });
 };
@@ -79,17 +98,88 @@ export const isPendingUploadOwnedBy = (input: {
   if (entry === undefined) return false;
   if (input.nowMs - entry.issuedAt > PENDING_UPLOAD_OWNER_TTL_MS) {
     owners?.delete(input.attachmentId);
+    pendingUploadClaimsByDir.get(input.attachmentsDir)?.delete(input.attachmentId);
     return false;
   }
   return entry.owner === input.owner;
 };
 
-export const deletePendingUploadOwner = (input: {
+export const inspectPendingUploadAccess = (input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+  readonly owner: string;
+  readonly nowMs: number;
+}): PendingUploadClaimResult => {
+  const owners = pendingUploadOwnersByDir.get(input.attachmentsDir);
+  const entry = owners?.get(input.attachmentId);
+  if (entry === undefined) {
+    return { ok: false, reason: "missing" };
+  }
+  if (input.nowMs - entry.issuedAt > PENDING_UPLOAD_OWNER_TTL_MS) {
+    owners?.delete(input.attachmentId);
+    pendingUploadClaimsByDir.get(input.attachmentsDir)?.delete(input.attachmentId);
+    return { ok: false, reason: "missing" };
+  }
+  if (entry.owner !== input.owner) {
+    return { ok: false, reason: "not_owner" };
+  }
+  if (pendingUploadClaimsByDir.get(input.attachmentsDir)?.has(input.attachmentId) === true) {
+    return { ok: false, reason: "in_use" };
+  }
+  return { ok: true };
+};
+
+export const claimPendingUpload = (input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+  readonly owner: string;
+  readonly nowMs: number;
+}): PendingUploadClaimResult => {
+  const access = inspectPendingUploadAccess(input);
+  if (!access.ok) return access;
+  pendingClaimsForDir(input.attachmentsDir).add(input.attachmentId);
+  return { ok: true };
+};
+
+export const releasePendingUpload = (input: {
+  readonly attachmentsDir: string;
+  readonly attachmentId: string;
+}): void => {
+  pendingUploadClaimsByDir.get(input.attachmentsDir)?.delete(input.attachmentId);
+};
+
+const deletePendingUploadOwner = (input: {
   readonly attachmentsDir: string;
   readonly attachmentId: string;
 }): void => {
   pendingUploadOwnersByDir.get(input.attachmentsDir)?.delete(input.attachmentId);
+  pendingUploadClaimsByDir.get(input.attachmentsDir)?.delete(input.attachmentId);
 };
+
+export const consumePendingUpload = Effect.fn("AttachmentUpload.consumePendingUpload")(
+  function* (input: {
+    readonly attachmentsDir: string;
+    readonly attachmentId: string;
+    readonly fs: FileSystem.FileSystem;
+  }) {
+    deletePendingUploadOwner({
+      attachmentsDir: input.attachmentsDir,
+      attachmentId: input.attachmentId,
+    });
+    if (
+      parseThreadSegmentFromAttachmentId(input.attachmentId) !== PENDING_ATTACHMENT_THREAD_SEGMENT
+    ) {
+      return;
+    }
+    const attachmentPath = resolveAttachmentPathById({
+      attachmentsDir: input.attachmentsDir,
+      attachmentId: input.attachmentId,
+    });
+    if (attachmentPath === null) return;
+    yield* input.fs.remove(attachmentPath, { force: true }).pipe(Effect.ignore);
+    yield* input.fs.remove(`${attachmentPath}.txt`, { force: true }).pipe(Effect.ignore);
+  },
+);
 
 const AttachmentUploadClaims = Schema.Struct({
   version: Schema.Literal(1),

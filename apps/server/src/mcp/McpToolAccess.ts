@@ -9,6 +9,7 @@ import {
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
+import * as Exit from "effect/Exit";
 import * as Option from "effect/Option";
 import * as Predicate from "effect/Predicate";
 import * as Ref from "effect/Ref";
@@ -50,11 +51,15 @@ export interface ForwardingPlan<P = unknown> {
   readonly [forwardingPlanBrand]: true;
   readonly params?: P;
   readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+  readonly onCommit?: () => Effect.Effect<void>;
+  readonly onAbort?: () => Effect.Effect<void>;
 }
 
 export const forwardWith = <P>(plan: {
   readonly params?: P;
   readonly federationSource?: McpInvocationContext.McpLinkedFederationSource;
+  readonly onCommit?: () => Effect.Effect<void>;
+  readonly onAbort?: () => Effect.Effect<void>;
 }): ForwardingPlan<P> => ({
   [forwardingPlanBrand]: true,
   ...plan,
@@ -553,23 +558,36 @@ const routed = Effect.fn("McpToolAccess.routed")(function* <Tools extends Record
           return yield* here(params);
         }
         if (scope.linkedEnvironments === false) return yield* PeerForwarding.linkedEnvironmentsOff;
-        const plan = yield* (remote as RemoteCheck<typeof params>)(params, target);
-        if (Option.isNone(forwarding)) return yield* linksUnavailable;
-        const forwardPlan = isForwardingPlan(plan) ? plan : undefined;
-        const forwardedParams = forwardPlan?.params ?? params;
-        const result = yield* forwarding.value.call(
-          scope,
-          tool,
-          target,
-          {
-            ...forwardedParams,
-            environmentId,
+        return yield* Effect.acquireUseRelease(
+          (remote as RemoteCheck<typeof params>)(params, target),
+          (plan) =>
+            Effect.gen(function* () {
+              if (Option.isNone(forwarding)) return yield* linksUnavailable;
+              const forwardPlan = isForwardingPlan(plan) ? plan : undefined;
+              const forwardedParams = forwardPlan?.params ?? params;
+              const result = yield* forwarding.value.call(
+                scope,
+                tool,
+                target,
+                {
+                  ...forwardedParams,
+                  environmentId,
+                },
+                forwardPlan?.federationSource === undefined
+                  ? undefined
+                  : { federationSource: forwardPlan.federationSource },
+              );
+              return forwarded === undefined ? result : yield* forwarded(params, target, result);
+            }),
+          (plan, exit) => {
+            const forwardPlan = isForwardingPlan(plan) ? plan : undefined;
+            if (forwardPlan === undefined) return Effect.void;
+            if (Exit.isSuccess(exit)) {
+              return forwardPlan.onCommit !== undefined ? forwardPlan.onCommit() : Effect.void;
+            }
+            return forwardPlan.onAbort !== undefined ? forwardPlan.onAbort() : Effect.void;
           },
-          forwardPlan?.federationSource === undefined
-            ? undefined
-            : { federationSource: forwardPlan.federationSource },
         );
-        return forwarded === undefined ? result : yield* forwarded(params, target, result);
       });
   }
   return handlers as Toolkit.HandlersFrom<Tools>;
