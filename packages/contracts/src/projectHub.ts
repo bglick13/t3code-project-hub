@@ -985,8 +985,15 @@ export const projectHubTimerStatus = (
   timer: Pick<ProjectHubTimer, "enabled" | "schedule" | "lastFiredAt">,
 ): ProjectHubTimerStatus => {
   if (timer.enabled) return "active";
-  if (isRecurringProjectHubTimer(timer)) return "paused";
-  return timer.lastFiredAt !== null ? "fired" : "canceled";
+  if (timer.schedule.type !== "once") return "paused";
+  if (timer.lastFiredAt === null) return "canceled";
+  // Pre-upgrade rows converted from recurring to once before cancellation can retain an earlier recurring tick.
+  const lastFiredMs = Date.parse(timer.lastFiredAt);
+  const runAtMs = Date.parse(timer.schedule.runAt);
+  if (Number.isFinite(lastFiredMs) && Number.isFinite(runAtMs) && lastFiredMs < runAtMs) {
+    return "canceled";
+  }
+  return "fired";
 };
 
 export const PROJECT_HUB_NIGHTLY_DREAM_TIME = "03:00";

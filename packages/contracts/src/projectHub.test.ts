@@ -746,6 +746,13 @@ describe("ProjectHubConfig wire compatibility", () => {
     expect(projectHubTimerStatus({ enabled: false, schedule: oneShot, lastFiredAt: null })).toBe(
       "canceled",
     );
+    expect(
+      projectHubTimerStatus({
+        enabled: false,
+        schedule: oneShot,
+        lastFiredAt: "2026-11-30T09:00:00.000Z",
+      }),
+    ).toBe("canceled");
 
     const decodeResume = Schema.decodeUnknownSync(ProjectHubTimerResumeInput);
     const decodeList = Schema.decodeUnknownSync(ProjectHubArtifactListInput);

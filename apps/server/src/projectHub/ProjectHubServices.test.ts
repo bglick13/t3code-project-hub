@@ -36,6 +36,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Path from "effect/Path";
 import * as PubSub from "effect/PubSub";
+import * as Queue from "effect/Queue";
 import * as Schema from "effect/Schema";
 import * as Stream from "effect/Stream";
 import * as TestClock from "effect/testing/TestClock";
@@ -1691,21 +1692,8 @@ it.effect(
           content: "# B",
         });
 
-        const artifactSignals: Array<string> = [];
-        const ready = yield* Deferred.make<void>();
-        const watcher = yield* Effect.forkScoped(
-          Stream.runForEach(config.changes, (signal) =>
-            Effect.sync(() => {
-              if (signal.projectId === projectId && signal.area === "artifacts") {
-                artifactSignals.push(`${signal.area}:${artifactSignals.length + 1}`);
-              }
-            }),
-          ).pipe(Effect.onInterrupt(() => Effect.void)),
-        );
-        // Yield so the PubSub subscription is active before mutating.
-        yield* Effect.yieldNow;
-        yield* Deferred.succeed(ready, undefined);
-        yield* Deferred.await(ready);
+        // Subscribe synchronously via Stream.toQueue before mutating so no signals are missed.
+        const changeQueue = yield* config.changes.pipe(Stream.toQueue({ capacity: "unbounded" }));
 
         // Restoring an already-active artifact is a clean no-op: no updatedAt bump, no change notification.
         yield* TestClock.adjust("5 minutes");
@@ -1749,9 +1737,17 @@ it.effect(
         expect(bAfterRestore.archivedAt).toBeNull();
         expect(bAfterRestore.updatedAt).toBe(artifactB.artifact.updatedAt);
 
-        // Only the 2 real state transitions (archive A + restore A) emitted change notifications.
-        yield* Effect.yieldNow;
-        yield* Fiber.interrupt(watcher);
+        // Publish an explicit drain sentinel and read until it arrives.
+        yield* config.notifyChange({ projectId, area: "circuit_breaker" });
+        const artifactSignals: Array<string> = [];
+        while (true) {
+          const signal = yield* Queue.take(changeQueue);
+          if (signal.projectId !== projectId) continue;
+          if (signal.area === "circuit_breaker") break;
+          if (signal.area === "artifacts") {
+            artifactSignals.push(`${signal.area}:${artifactSignals.length + 1}`);
+          }
+        }
         expect(artifactSignals).toHaveLength(2);
 
         yield* fs.remove(db.rootDir, { recursive: true, force: true });

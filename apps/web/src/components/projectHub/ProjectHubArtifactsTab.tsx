@@ -246,9 +246,15 @@ export function ProjectHubArtifactsTab({
     },
   );
 
-  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads archived artifacts from the server when viewing the Archived collection or when the hub revision updates.
+  const selectedInSnapshot =
+    selectedArtifactId !== null &&
+    snapshot.artifacts.some((artifact) => artifact.id === selectedArtifactId);
+  const shouldSyncArchivedMetadata =
+    collection === "archived" || (selectedArtifactId !== null && !selectedInSnapshot);
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Keeps archived artifact metadata fresh when viewing Archived or inspecting an artifact absent from the active snapshot.
   useEffect(() => {
-    if (collection !== "archived" || snapshot.revision < 0 || archivedRefreshNonce < 0) return;
+    if (!shouldSyncArchivedMetadata || snapshot.revision < 0 || archivedRefreshNonce < 0) return;
     let cancelled = false;
     void (async () => {
       const result = await runAtomCommand(
@@ -272,7 +278,14 @@ export function ProjectHubArtifactsTab({
     return () => {
       cancelled = true;
     };
-  }, [registry, environmentId, projectId, collection, snapshot.revision, archivedRefreshNonce]);
+  }, [
+    registry,
+    environmentId,
+    projectId,
+    shouldSyncArchivedMetadata,
+    snapshot.revision,
+    archivedRefreshNonce,
+  ]);
 
   const effectiveArchivedArtifacts = archivedArtifacts ?? snapshotArchivedArtifacts;
   const collectionArtifacts =
@@ -324,19 +337,10 @@ export function ProjectHubArtifactsTab({
       ? (selectedMeta?.currentVersion ??
         (loaded?.artifact.id === selectedArtifactId ? loaded.artifact.currentVersion : null))
       : selectedVersion;
-  const selectedInSnapshot =
-    selectedArtifactId !== null &&
-    snapshot.artifacts.some((artifact) => artifact.id === selectedArtifactId);
-  // Refresh when an open artifact drops out of the active snapshot (e.g. archived elsewhere) or updates while absent.
-  const missingArtifactRefreshKey =
-    selectedArtifactId !== null && !selectedInSnapshot ? snapshot.revision : null;
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads the selected artifact content and version history from server RPCs.
   useEffect(() => {
-    if (
-      selectedArtifactId === null ||
-      (missingArtifactRefreshKey !== null && missingArtifactRefreshKey < 0)
-    ) {
+    if (selectedArtifactId === null) {
       return;
     }
     let cancelled = false;
@@ -381,14 +385,7 @@ export function ProjectHubArtifactsTab({
     return () => {
       cancelled = true;
     };
-  }, [
-    registry,
-    environmentId,
-    projectId,
-    selectedArtifactId,
-    effectiveVersion,
-    missingArtifactRefreshKey,
-  ]);
+  }, [registry, environmentId, projectId, selectedArtifactId, effectiveVersion]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Loads and live-refreshes inline artifact comment threads for Markdown artifacts when selection or hub revision updates.
   useEffect(() => {

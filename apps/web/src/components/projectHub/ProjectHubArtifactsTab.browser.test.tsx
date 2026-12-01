@@ -233,6 +233,8 @@ const mockCreateComment = vi.fn();
 const mockReplyComment = vi.fn();
 const mockResolveComment = vi.fn();
 const mockListArtifacts = vi.fn();
+const mockReadArtifact = vi.fn();
+const mockArtifactHistory = vi.fn();
 const mockArchiveArtifact = vi.fn();
 let mockArchivedArtifacts: Array<ProjectArtifactMeta> = [];
 let mockListArtifactsError: Error | null = null;
@@ -288,24 +290,29 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         return { _tag: "Success", value: { artifacts: [...mockArchivedArtifacts] } };
       }
       if (label.endsWith("artifact-read") && input.artifactIdOrSlug === ARCHIVED_ARTIFACT_ID) {
+        mockReadArtifact(input);
         return { _tag: "Success", value: makeArchivedContent() };
       }
       if (label.endsWith("artifact-history") && input.artifactId === ARCHIVED_ARTIFACT_ID) {
+        mockArtifactHistory(input);
         return { _tag: "Success", value: { versions: [makeArchivedContent().version] } };
       }
       if (label.endsWith("artifact-list-comments") && input.artifactId === ARCHIVED_ARTIFACT_ID) {
         return { _tag: "Success", value: { comments: [] } };
       }
       if (label.endsWith("artifact-read") && input.artifactIdOrSlug === RUNBOOK_ARTIFACT_ID) {
+        mockReadArtifact(input);
         return { _tag: "Success", value: makeRunbookContent() };
       }
       if (label.endsWith("artifact-history") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
+        mockArtifactHistory(input);
         return { _tag: "Success", value: { versions: [makeRunbookContent().version] } };
       }
       if (label.endsWith("artifact-list-comments") && input.artifactId === RUNBOOK_ARTIFACT_ID) {
         return { _tag: "Success", value: { comments: [...runbookThreads] } };
       }
       if (label.endsWith("artifact-read")) {
+        mockReadArtifact(input);
         if (mockPrimaryArtifactContentOverride !== null) {
           return { _tag: "Success", value: mockPrimaryArtifactContentOverride };
         }
@@ -313,6 +320,7 @@ vi.mock(import("@t3tools/client-runtime/state/runtime"), async (original) => {
         return { _tag: "Success", value: makeArtifactContent(version) };
       }
       if (label.endsWith("artifact-history")) {
+        mockArtifactHistory(input);
         return { _tag: "Success", value: { versions: VERSIONS } };
       }
       if (label.endsWith("artifact-list-comments")) {
@@ -1153,6 +1161,8 @@ it("lists archived artifacts in the Archived collection and archives/restores th
 it("refreshes open artifact detail when archived externally and handles Archived re-click + refresh errors", async () => {
   await page.viewport(1440, 900);
   mockListArtifacts.mockReset();
+  mockReadArtifact.mockReset();
+  mockArtifactHistory.mockReset();
   mockArchiveArtifact.mockReset();
   mockListArtifactsError = null;
   mockPrimaryArtifactContentOverride = null;
@@ -1174,17 +1184,17 @@ it("refreshes open artifact detail when archived externally and handles Archived
     await expect
       .element(screen.getByRole("button", { name: "Archive", exact: true }))
       .toBeVisible();
+    const readsBeforeExternalArchive = mockReadArtifact.mock.calls.length;
+    const historyBeforeExternalArchive = mockArtifactHistory.mock.calls.length;
 
-    // Another client archives the open artifact: snapshot drops it and bumps revision -> detail refreshes via read RPC.
+    // Another client archives the open artifact: snapshot drops it and bumps revision -> metadata refreshes via lightweight list without re-downloading content.
     const baseContent = makeArtifactContent(2);
-    mockPrimaryArtifactContentOverride = {
-      ...baseContent,
-      artifact: {
-        ...baseContent.artifact,
-        archivedAt: "2026-11-28T23:05:00.000Z",
-        updatedAt: "2026-11-28T23:05:00.000Z",
-      },
+    const externallyArchivedMeta: ProjectArtifactMeta = {
+      ...baseContent.artifact,
+      archivedAt: "2026-11-28T23:05:00.000Z",
+      updatedAt: "2026-11-28T23:05:00.000Z",
     };
+    mockArchivedArtifacts = [externallyArchivedMeta, makeArchivedContent().artifact];
     const afterExternalArchive: ProjectHubSnapshot = {
       ...initialSnapshot,
       artifacts: [],
@@ -1204,6 +1214,27 @@ it("refreshes open artifact detail when archived externally and handles Archived
     await expect
       .element(screen.getByRole("button", { name: "Restore", exact: true }))
       .toBeVisible();
+    expect(mockReadArtifact.mock.calls.length).toBe(readsBeforeExternalArchive);
+    expect(mockArtifactHistory.mock.calls.length).toBe(historyBeforeExternalArchive);
+
+    // Unrelated Hub snapshot revisions while viewing an archived artifact must NOT re-download content or history.
+    const listCallsBeforeUnrelated = mockListArtifacts.mock.calls.length;
+    await screen.rerender(
+      <div className="flex h-screen w-screen flex-col">
+        <ProjectHubArtifactsTab
+          environmentId={ENV_ID}
+          projectId={PROJECT_ID}
+          workspaceRoot="/repo"
+          snapshot={{ ...afterExternalArchive, revision: afterExternalArchive.revision + 1 }}
+          requestedArtifactId={ARTIFACT_ID}
+        />
+      </div>,
+    );
+    await vi.waitFor(() => {
+      expect(mockListArtifacts.mock.calls.length).toBeGreaterThan(listCallsBeforeUnrelated);
+    });
+    expect(mockReadArtifact.mock.calls.length).toBe(readsBeforeExternalArchive);
+    expect(mockArtifactHistory.mock.calls.length).toBe(historyBeforeExternalArchive);
 
     // Switch to Archived, then click Archived again -> refreshes cleanly instead of leaving a permanent spinner.
     await userEvent.click(screen.getByRole("button", { name: "Archived", exact: true }));
