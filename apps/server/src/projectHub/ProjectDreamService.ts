@@ -135,7 +135,7 @@ export interface ProjectDreamExecutorPort {
     readonly projectId: ProjectId;
     readonly threadId: ThreadId;
     readonly reason?: string | undefined;
-  }) => Effect.Effect<void>;
+  }) => Effect.Effect<boolean | void>;
   /** Moves a finished worker out of the sidebar; returns false if archival failed and should retry. */
   readonly archive: (threadId: ThreadId) => Effect.Effect<boolean | void>;
 }
@@ -1094,23 +1094,24 @@ export const layerDefaultDreamExecutor = Layer.effect(
           );
       }),
       stop: Effect.fn("ProjectDreamExecutor.stop")(function* (input) {
-        if (Option.isNone(threadManagementOpt)) return;
+        if (Option.isNone(threadManagementOpt)) return true;
         let targetRunId: RunId | undefined = undefined;
         if (Option.isSome(projectionStoreOpt)) {
           const state = yield* readDreamThreadState(input.threadId).pipe(
             Effect.orElseSucceed(() => ({ kind: "error" as const })),
           );
-          if (state.kind !== "present") return;
+          if (state.kind === "error") return false;
+          if (state.kind !== "present") return true;
           if (
             state.dreamRun === null ||
             ThreadManagementService.isTerminalRunStatus(state.dreamRun.status)
           ) {
-            return;
+            return true;
           }
           targetRunId = state.dreamRun.id;
         }
         const attemptId = yield* nextAttemptId();
-        yield* threadManagementOpt.value
+        return yield* threadManagementOpt.value
           .interruptThread({
             projectId: input.projectId,
             threadId: input.threadId,
@@ -1118,7 +1119,15 @@ export const layerDefaultDreamExecutor = Layer.effect(
             ...(targetRunId === undefined ? {} : { runId: targetRunId }),
             reason: input.reason ?? "Dream time cap reached",
           })
-          .pipe(Effect.ignore);
+          .pipe(
+            Effect.as(true),
+            Effect.catch((error) =>
+              Effect.logWarning("ProjectDreamExecutor failed to stop dream thread", {
+                threadId: input.threadId,
+                error: error.message,
+              }).pipe(Effect.as(false)),
+            ),
+          );
       }),
     });
   }),
@@ -1556,30 +1565,20 @@ const make = Effect.gen(function* () {
       readonly projectId?: ProjectId | undefined;
       readonly forceStopReason?: string | undefined;
     }) {
-      const pendingRows = yield* (
+      const allPendingRows = yield* db.sql<{
+        readonly id: string;
+        readonly project_id: string;
+        readonly thread_id: string | null;
+        readonly archive_pending_since: string;
+      }>`
+        SELECT id, project_id, thread_id, archive_pending_since
+        FROM hub_dream_runs
+        WHERE archive_pending_since IS NOT NULL
+      `.pipe(Effect.orElseSucceed(() => []));
+      const pendingRows =
         input.projectId !== undefined
-          ? db.sql<{
-              readonly id: string;
-              readonly project_id: string;
-              readonly thread_id: string | null;
-              readonly archive_pending_since: string;
-            }>`
-              SELECT id, project_id, thread_id, archive_pending_since
-              FROM hub_dream_runs
-              WHERE archive_pending_since IS NOT NULL
-                AND project_id = ${input.projectId}
-            `
-          : db.sql<{
-              readonly id: string;
-              readonly project_id: string;
-              readonly thread_id: string | null;
-              readonly archive_pending_since: string;
-            }>`
-              SELECT id, project_id, thread_id, archive_pending_since
-              FROM hub_dream_runs
-              WHERE archive_pending_since IS NOT NULL
-            `
-      ).pipe(Effect.orElseSucceed(() => []));
+          ? allPendingRows.filter((row) => row.project_id === input.projectId)
+          : allPendingRows;
 
       for (const row of pendingRows) {
         if (row.thread_id === null) {
@@ -1624,12 +1623,14 @@ const make = Effect.gen(function* () {
           !stoppedPendingArchiveThreads.has(threadId)
         ) {
           // Interrupt the dream's initial turn first; run.updated or the next sweep archives once settled.
-          stoppedPendingArchiveThreads.add(threadId);
-          yield* executor.stop({
+          const stopped = yield* executor.stop({
             projectId,
             threadId,
             reason: "Dream finished; worker did not settle in time.",
           });
+          if (stopped !== false) {
+            stoppedPendingArchiveThreads.add(threadId);
+          }
         }
       }
     },
@@ -2748,8 +2749,18 @@ const make = Effect.gen(function* () {
         // concurrent finishDream keeps its settle grace window intact.
         if (hitTimeCap && row.thread_id !== null) {
           const threadId = ThreadId.make(row.thread_id);
-          stoppedPendingArchiveThreads.add(threadId);
-          yield* executor.stop({ projectId, threadId });
+          const stillPending = yield* db.sql<{ readonly id: string }>`
+            SELECT id FROM hub_dream_runs WHERE id = ${row.id} AND archive_pending_since IS NOT NULL
+          `.pipe(
+            Effect.map((matches) => matches.length > 0),
+            Effect.orElseSucceed(() => false),
+          );
+          if (stillPending) {
+            const stopped = yield* executor.stop({ projectId, threadId });
+            if (stopped !== false) {
+              stoppedPendingArchiveThreads.add(threadId);
+            }
+          }
         }
         settled.push(run.value);
       }
@@ -3094,12 +3105,14 @@ const make = Effect.gen(function* () {
       if (closed && row.thread_id !== null) {
         const threadId = ThreadId.make(row.thread_id);
         if (!(yield* executor.isSettled(threadId))) {
-          stoppedPendingArchiveThreads.add(threadId);
-          yield* executor.stop({
+          const stopped = yield* executor.stop({
             projectId,
             threadId,
             reason: "Project Hub was turned off.",
           });
+          if (stopped !== false) {
+            stoppedPendingArchiveThreads.add(threadId);
+          }
         }
       }
     }
