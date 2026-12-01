@@ -55,6 +55,7 @@ import {
 import { ProviderWorkspaceMissingError } from "../provider/Errors.ts";
 import * as ProviderInstallationGate from "../provider/ProviderInstallationGate.ts";
 import * as ProjectService from "../project/ProjectService.ts";
+import * as ProjectHubDb from "../projectHub/ProjectHubDb.ts";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import {
   EMPTY_MCP_PROVIDER_SESSION_TOOLS,
@@ -491,7 +492,34 @@ export const layerWithOptions = (
       /** Unreadable settings must preserve explicit browser-access opt-outs. */
       const serverSettings = yield* Effect.serviceOption(ServerSettings.ServerSettingsService);
       const projectService = yield* Effect.serviceOption(ProjectService.ProjectService);
+      const projectHubDb = yield* Effect.serviceOption(ProjectHubDb.ProjectHubDb);
       const spawner = yield* Effect.serviceOption(ChildProcessSpawner.ChildProcessSpawner);
+      const DREAM_ALLOWED_MCP_TOOLS: ReadonlySet<string> = new Set(["project_memory"]);
+      const sameOptionalStringSet = (
+        left: ReadonlySet<string> | undefined,
+        right: ReadonlySet<string> | undefined,
+      ): boolean => {
+        if (left === undefined || right === undefined) return left === right;
+        if (left.size !== right.size) return false;
+        for (const value of left) {
+          if (!right.has(value)) return false;
+        }
+        return true;
+      };
+      const isDreamWorkerThread = (threadId: ThreadId): Effect.Effect<boolean> => {
+        if (Option.isNone(projectHubDb)) return Effect.succeed(false);
+        return projectHubDb.value.sql<{ readonly id: string }>`
+          SELECT id FROM hub_dream_runs WHERE thread_id = ${threadId} LIMIT 1
+        `.pipe(
+          Effect.map((rows) => rows.length > 0),
+          Effect.catch((cause) =>
+            Effect.logWarning("Could not check dream thread status in ProjectHubDb.", {
+              threadId,
+              cause,
+            }).pipe(Effect.as(String(threadId).startsWith("thread:dream:"))),
+          ),
+        );
+      };
       const withEnvironmentReferences = Effect.fn(
         "ProviderSessionManagerV2.withEnvironmentReferences",
       )(function* (threadId: ThreadId, tools: McpProviderSessionTools) {
@@ -696,21 +724,41 @@ export const layerWithOptions = (
               threadId,
               Effect.gen(function* () {
                 // Live providers build MCP clients once; reuse credentials across workspace handoffs.
+                const isDreamWorker = yield* isDreamWorkerThread(threadId);
+                const allowedTools: ReadonlySet<string> | undefined = isDreamWorker
+                  ? DREAM_ALLOWED_MCP_TOOLS
+                  : undefined;
+                const accessSettings = isDreamWorker
+                  ? {
+                      browser: false,
+                      device: false,
+                      tools: EMPTY_MCP_PROVIDER_SESSION_TOOLS,
+                    }
+                  : yield* agentAccessSettings(threadId);
                 const {
                   browser: browserToolsAvailable,
                   device: deviceToolsAvailable,
                   tools,
-                } = yield* agentAccessSettings(threadId);
-                const capabilities = new Set<
-                  import("../mcp/McpInvocationContext.ts").McpCapability
-                >(["orchestration", "worktree", "pull-requests", "issues"]);
+                } = accessSettings;
+                const capabilities = isDreamWorker
+                  ? new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
+                      "orchestration",
+                    ])
+                  : new Set<import("../mcp/McpInvocationContext.ts").McpCapability>([
+                      "orchestration",
+                      "worktree",
+                      "pull-requests",
+                      "issues",
+                    ]);
                 if (browserToolsAvailable) capabilities.add("preview");
                 if (deviceToolsAvailable) capabilities.add("device");
-                const backgroundWait = yield* registry.get(providerInstanceId).pipe(
-                  Effect.flatMap((adapter) => adapter.getCapabilities()),
-                  Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
-                  Effect.option,
-                );
+                const backgroundWait = isDreamWorker
+                  ? Option.some(false)
+                  : yield* registry.get(providerInstanceId).pipe(
+                      Effect.flatMap((adapter) => adapter.getCapabilities()),
+                      Effect.map((adapter) => adapter.tools.supportsBackgroundWait === true),
+                      Effect.option,
+                    );
                 if (Option.getOrElse(backgroundWait, () => false)) {
                   capabilities.add("background-wait");
                 }
@@ -737,6 +785,7 @@ export const layerWithOptions = (
                     resolved !== undefined &&
                     resolved.thread.threadId === threadId &&
                     resolved.thread.providerInstanceId === providerInstanceId &&
+                    sameOptionalStringSet(resolved.allowedTools, allowedTools) &&
                     resolved.capabilities.has("preview") === browserToolsAvailable &&
                     resolved.capabilities.has("device") === deviceToolsAvailable &&
                     // A failed capability read cannot tell that the live credential is wrong.
@@ -758,6 +807,7 @@ export const layerWithOptions = (
                   providerInstanceId,
                   browserToolsAvailable,
                   capabilities,
+                  ...(allowedTools === undefined ? {} : { allowedTools }),
                   subagent,
                 });
                 yield* mcpSessions.set({

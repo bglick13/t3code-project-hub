@@ -30,6 +30,7 @@ import * as Stream from "effect/Stream";
 import { Tool } from "effect/ai";
 import { FetchHttpClient, HttpClient, HttpClientRequest } from "effect/http";
 
+import * as ServerConfig from "../../apps/server/src/config.ts";
 import { advertisedJsonSchema } from "../../apps/server/src/mcp/advertisedJsonSchema.ts";
 import * as McpInvocationContext from "../../apps/server/src/mcp/McpInvocationContext.ts";
 import * as McpToolAccess from "../../apps/server/src/mcp/McpToolAccess.ts";
@@ -283,6 +284,7 @@ const agenticLayer = (rootDir: string, prompts: Array<string>, settled: Set<stri
       undefined,
       Layer.succeed(ProjectDreamService.ProjectDreamExecutor, executor),
     ),
+    ServerConfig.layerTest(rootDir, { prefix: "t3-dream-eval-cfg-" }),
     threads,
     NodeCrypto.layer,
   );

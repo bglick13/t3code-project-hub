@@ -28,7 +28,7 @@ import {
   type ProjectMemoryRevision,
 } from "@t3tools/contracts";
 import { createModelSelection, pickModelSelection } from "@t3tools/shared/model";
-import { useNavigate } from "@tanstack/react-router";
+import { Link, useNavigate } from "@tanstack/react-router";
 import { msg, T, useGT, useMessages, Var } from "gt-react";
 import {
   BellIcon,
@@ -36,6 +36,7 @@ import {
   ChevronRightIcon,
   ClockIcon,
   InboxIcon,
+  MessageSquareIcon,
   MoonIcon,
   PencilIcon,
   PlayIcon,
@@ -1902,7 +1903,9 @@ export function ProjectHubAutomationTab({
                         <div className="flex min-w-0 flex-1 flex-col gap-1">
                           <div className="flex flex-wrap items-center gap-1.5">
                             <Badge variant={dreamRunStatusBadgeVariant(run.status)} size="sm">
-                              {run.status}
+                              {run.status === "partial"
+                                ? gt("Partial", { $context: "dream run status" })
+                                : run.status}
                             </Badge>
                             <Badge variant="outline" size="sm">
                               {run.trigger}
@@ -2031,6 +2034,21 @@ export function ProjectHubAutomationTab({
                         </div>
 
                         <div className="flex shrink-0 items-center gap-1.5">
+                          {run.threadId ? (
+                            <Button
+                              size="xs"
+                              variant="outline"
+                              render={
+                                <Link
+                                  to="/$environmentId/$threadId"
+                                  params={{ environmentId, threadId: run.threadId }}
+                                />
+                              }
+                            >
+                              <MessageSquareIcon />
+                              <T>Transcript</T>
+                            </Button>
+                          ) : null}
                           {run.revisions.length > 0 ? (
                             <Button
                               size="xs"

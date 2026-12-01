@@ -6962,6 +6962,7 @@
   "19bb8789d76e891d": "Dream-Leerlaufminuten",
   "75a2e9cfc332a54d": "Mindestanzahl Ereignisse für Dream",
   "8e4820f07760d57d": "{count, plural, one {{count} veralteter Pfad} other {{count} veraltete Pfade}}",
+  "5a11de9a0c9b30bd": "Teilweise",
   "bcfbe60621b1b5f4": "{count, plural, one {{count} wöchentliche Zusammenfassung} other {{count} wöchentliche Zusammenfassungen}}",
   "66457e13aab18a36": "{count, plural, one {{count} Eintrag übrig} other {{count} Einträge übrig}}",
   "8e3127c3128da3d4": "Noch gewünscht? {ids}",
@@ -7183,6 +7184,7 @@
     }
   ],
   "c76c9b97d57b0961": "Veraltete Pfade:",
+  "4efc7c2df15d2082": "Transkript",
   "f667e6055ffbc395": "Diff ausblenden",
   "f5cff4c4063b51d9": "Diff prüfen",
   "6db9d84e612c31c1": "Revert",

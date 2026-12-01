@@ -82,6 +82,7 @@ const MAX_LIST_LIMIT = 100;
 const STOPPED_BEFORE_FINISH = "The dream worker stopped before calling dream_finish.";
 const STOPPED_AT_TIME_CAP =
   "The dream ran past its 30-minute cap and was stopped before dream_finish.";
+const DREAM_FAILURE_COOLDOWN_MINUTES = 30;
 
 export interface ProjectDreamProposedTask {
   readonly title: string;
@@ -109,6 +110,7 @@ export interface ProjectDreamExecutorPort {
   readonly start: (input: {
     readonly projectId: ProjectId;
     readonly dreamRunId: string;
+    readonly threadId: ThreadId;
     readonly modelSelection: ModelSelection;
     readonly prompt: string;
   }) => Effect.Effect<{ readonly threadId: ThreadId }, ProjectHubStorageError>;
@@ -135,6 +137,7 @@ export interface ProjectDreamIdleEligibility {
     | "in_flight"
     | "active_runs"
     | "pending_inbox"
+    | "failure_cooldown"
     | "insufficient_events"
     | "no_activity"
     | "idle_window_not_elapsed";
@@ -955,13 +958,14 @@ export const layerDefaultDreamExecutor = Layer.effect(
         const launched = yield* threadLaunchOpt.value
           .launch({
             commandId: CommandId.make(`dream:${input.dreamRunId}`),
+            threadId: input.threadId,
             projectId: input.projectId,
             title: "Dream",
             titleRenamed: true,
             modelSelection: input.modelSelection,
-            // T3's own tools stay pre-approved on Claude; edits and commands would need approval,
-            // so the dream gets no unattended write access to the project root. The Hub refuses
-            // every Hub write but project_memory from a dream thread.
+            // Filesystem edits and shell commands remain behind approval (no unattended writes to
+            // the repo root). The dream's MCP token is scoped strictly to project_memory, which
+            // Antigravity ACP, Claude, and Codex allow unattended for scoped sessions.
             runtimeMode: "approval-required",
             interactionMode: "default",
             workspaceStrategy: { type: "root" },
@@ -1070,9 +1074,10 @@ export class ProjectDreamService extends Context.Service<
     readonly runningDreamForThread: (
       projectId: ProjectId,
       threadId: ThreadId,
+      options?: { readonly allowPartial?: boolean },
     ) => Effect.Effect<string | null, ProjectHubStorageError>;
     /** Whether a thread was ever started as a dream worker. */
-    readonly isDreamThread: (threadId: ThreadId) => Effect.Effect<boolean>;
+    readonly isDreamThread: (threadId: ThreadId) => Effect.Effect<boolean, ProjectHubStorageError>;
     /** Serves the next unread inputs and records them as covered. */
     readonly dreamInputs: (input: {
       readonly projectId: ProjectId;
@@ -1473,20 +1478,47 @@ const make = Effect.gen(function* () {
     items: ReadonlyArray<Pick<CandidateInput, "id" | "version"> & { readonly kind: string }>,
   ) {
     const coveredAt = yield* nowIso;
-    yield* db.sql
+    return yield* db.sql
       .withTransaction(
-        Effect.forEach(
-          items,
-          (item) => db.sql`
-            INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
-            VALUES (${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt})
-            ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
-              version = excluded.version,
-              dream_run_id = excluded.dream_run_id,
-              covered_at = excluded.covered_at
-          `,
-          { discard: true },
-        ),
+        Effect.gen(function* () {
+          if (dreamRunId !== null) {
+            const runRows = yield* db.sql<{ readonly status: string }>`
+              SELECT status FROM hub_dream_runs
+              WHERE project_id = ${projectId} AND id = ${dreamRunId}
+              LIMIT 1
+            `;
+            const status = runRows[0]?.status ?? null;
+            if (status !== "running") {
+              return { recorded: false as const, status: status ?? "missing" };
+            }
+          }
+          for (const item of items) {
+            if (dreamRunId === null) {
+              yield* db.sql`
+                INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
+                VALUES (${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt})
+                ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
+                  version = excluded.version,
+                  dream_run_id = excluded.dream_run_id,
+                  covered_at = excluded.covered_at
+              `;
+            } else {
+              yield* db.sql`
+                INSERT INTO hub_dream_coverage (project_id, kind, item_id, version, dream_run_id, covered_at)
+                SELECT ${projectId}, ${item.kind}, ${item.id}, ${item.version}, ${dreamRunId}, ${coveredAt}
+                WHERE EXISTS (
+                  SELECT 1 FROM hub_dream_runs
+                  WHERE project_id = ${projectId} AND id = ${dreamRunId} AND status = 'running'
+                )
+                ON CONFLICT(project_id, kind, item_id) DO UPDATE SET
+                  version = excluded.version,
+                  dream_run_id = excluded.dream_run_id,
+                  covered_at = excluded.covered_at
+              `;
+            }
+          }
+          return { recorded: true as const };
+        }),
       )
       .pipe(Effect.mapError(storageError("dream.coverage.write")));
   });
@@ -1564,8 +1596,24 @@ const make = Effect.gen(function* () {
     for (const item of page) {
       inputs.push({ ...item, content: yield* inputContent(input.projectId, item, tasksById) });
     }
-    // Covered when served, not when the model says it read it.
-    if (page.length > 0) yield* recordCoverage(input.projectId, input.dreamRunId, page);
+    // Covered when served, atomically conditioned on the dream run still being running.
+    if (page.length > 0) {
+      const committed = yield* recordCoverage(input.projectId, input.dreamRunId, page);
+      if (!committed.recorded) {
+        return yield* new ProjectHubValidationError({
+          field: "dreamRunId",
+          reason: `this dream run is ${committed.status}; call dream_finish`,
+        });
+      }
+    } else {
+      const current = yield* loadRunRow(input.projectId, input.dreamRunId);
+      if (current.status !== "running") {
+        return yield* new ProjectHubValidationError({
+          field: "dreamRunId",
+          reason: `this dream run is ${current.status}; call dream_finish`,
+        });
+      }
+    }
     const remaining = uncovered.length - page.length;
     return {
       inputs,
@@ -1663,11 +1711,70 @@ const make = Effect.gen(function* () {
       () => "manual" as const,
     );
     const modelSelection = parseDreamModelSelection(row.model_selection_json);
-    const revisions = yield* collectRunRevisions(projectId, row.id);
-    const changedPaths = revisions.map((entry) => entry.relPath);
-    const status = input.status === "failed" && revisions.length > 0 ? "partial" : input.status;
     const completedAt = input.nowIso ?? (yield* nowIso);
     const today = completedAt.slice(0, 10);
+    const initialSummary = input.summary.trim();
+    const errorMessage =
+      input.errorMessage === undefined ? null : truncateErrorMessage(input.errorMessage);
+
+    // Serialize terminal revision capture and run closure with memory writes so no late dream
+    // write can land after revisions_json is snapshotted, and release coverage atomically with
+    // non-completed status transitions.
+    const { revisions, changedPaths, status, closed } = yield* memoryService.withWriteLock(() =>
+      Effect.gen(function* () {
+        const revisions = yield* collectRunRevisions(projectId, row.id);
+        const changedPaths = revisions.map((entry) => entry.relPath);
+        const status = input.status === "failed" && revisions.length > 0 ? "partial" : input.status;
+        const closed = yield* db.sql
+          .withTransaction(
+            Effect.gen(function* () {
+              const updated =
+                input.status === "completed"
+                  ? yield* db.sql<{ readonly id: string }>`
+                      UPDATE hub_dream_runs
+                      SET
+                        status = ${status},
+                        summary = ${initialSummary},
+                        changed_paths_json = ${encodeJson(changedPaths)},
+                        revisions_json = ${encodeJson(revisions)},
+                        error_message = ${errorMessage},
+                        completed_at = ${completedAt}
+                      WHERE id = ${row.id} AND status IN ('running', 'partial')
+                      RETURNING id
+                    `
+                  : yield* db.sql<{ readonly id: string }>`
+                      UPDATE hub_dream_runs
+                      SET
+                        status = ${status},
+                        summary = ${initialSummary},
+                        changed_paths_json = ${encodeJson(changedPaths)},
+                        revisions_json = ${encodeJson(revisions)},
+                        error_message = ${errorMessage},
+                        completed_at = ${completedAt}
+                      WHERE id = ${row.id} AND status = 'running'
+                      RETURNING id
+                    `;
+              if (updated.length > 0 && input.status !== "completed") {
+                // Coverage stays tentative until dream_finish: release it atomically with closure.
+                yield* db.sql`
+                  DELETE FROM hub_dream_coverage
+                  WHERE project_id = ${projectId} AND dream_run_id = ${row.id}
+                `;
+              }
+              return updated;
+            }),
+          )
+          .pipe(Effect.mapError(storageError("dream.close")));
+        return { revisions, changedPaths, status, closed };
+      }),
+    );
+    if (closed.length === 0) {
+      return yield* new ProjectHubConflictError({
+        entity: "ProjectDreamRun",
+        id: row.id,
+        reason: "The dream run already ended.",
+      });
+    }
 
     const memoryFiles = yield* readMemoryFiles(projectId).pipe(Effect.orElseSucceed(() => []));
     const index = memoryFiles.find((file) => file.relPath === "MEMORY.md");
@@ -1675,20 +1782,11 @@ const make = Effect.gen(function* () {
     const codeDrift = yield* detectCodeDriftSafe(projectId, memoryFiles);
     const staleRequestIds =
       index === undefined ? [] : ProjectMemoryRequests.staleRequestIds(index.content, today);
-    if (input.status !== "completed") {
-      // Coverage stays tentative until dream_finish: a run that stops early hands its unread or
-      // unconsolidated inputs back to the next run instead of trusting what it got through.
-      yield* db.sql`
-        DELETE FROM hub_dream_coverage
-        WHERE project_id = ${projectId} AND dream_run_id = ${row.id}
-          AND EXISTS (SELECT 1 FROM hub_dream_runs WHERE id = ${row.id} AND status = 'running')
-      `.pipe(Effect.mapError(storageError("dream.coverage.release")));
-    }
     const remainingInputCount = (yield* uncoveredInputs(projectId).pipe(
       Effect.orElseSucceed(() => []),
     )).length;
 
-    const summaryParts = [input.summary.trim()].filter((part) => part.length > 0);
+    const summaryParts = [initialSummary].filter((part) => part.length > 0);
     if (memoryIndexBytes > MEMORY_INDEX_BUDGET_BYTES) {
       summaryParts.push(
         `MEMORY.md is ${memoryIndexBytes} bytes, over its ${MEMORY_INDEX_BUDGET_BYTES}-byte budget.`,
@@ -1696,28 +1794,6 @@ const make = Effect.gen(function* () {
     }
     if (remainingInputCount > 0) {
       summaryParts.push(`${remainingInputCount} new item(s) left for the next dream.`);
-    }
-
-    const errorMessage =
-      input.errorMessage === undefined ? null : truncateErrorMessage(input.errorMessage);
-    const closed = yield* db.sql<{ readonly id: string }>`
-      UPDATE hub_dream_runs
-      SET
-        status = ${status},
-        summary = ${summaryParts.join(" ")},
-        changed_paths_json = ${encodeJson(changedPaths)},
-        revisions_json = ${encodeJson(revisions)},
-        error_message = ${errorMessage},
-        completed_at = ${completedAt}
-      WHERE id = ${row.id} AND status IN ('running', 'partial')
-      RETURNING id
-    `.pipe(Effect.mapError(storageError("dream.close")));
-    if (closed.length === 0) {
-      return yield* new ProjectHubConflictError({
-        entity: "ProjectDreamRun",
-        id: row.id,
-        reason: "The dream run already ended.",
-      });
     }
     if (status !== "failed") {
       yield* configService.setDreamLastRunAt(projectId, completedAt);
@@ -1739,11 +1815,13 @@ const make = Effect.gen(function* () {
       summaryParts.push(
         `Proposed ${created.length} follow-up task(s) (${created.map((t) => `#${t.seq}`).join(", ")}).`,
       );
-      yield* db.sql`
-        UPDATE hub_dream_runs SET summary = ${summaryParts.join(" ")} WHERE id = ${row.id}
-      `.pipe(Effect.ignore);
     }
     const summary = summaryParts.join(" ");
+    if (summary !== initialSummary) {
+      yield* db.sql`
+        UPDATE hub_dream_runs SET summary = ${summary} WHERE id = ${row.id}
+      `.pipe(Effect.ignore);
+    }
 
     let briefOutboxMessageId: string | null = null;
     const meaningful =
@@ -1921,7 +1999,7 @@ const make = Effect.gen(function* () {
       `.pipe(Effect.mapError(storageError("dream.insertRunning")));
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
-    const row = yield* loadRunRow(input.projectId, dreamRunId);
+    let currentRow = yield* loadRunRow(input.projectId, dreamRunId);
 
     return yield* Effect.gen(function* () {
       const requests = yield* memoryService.maintainRequests({
@@ -1931,7 +2009,7 @@ const make = Effect.gen(function* () {
       yield* writeWeeklyRollups(input.projectId, dreamRunId, startedAt);
       if (modelSelection === null) {
         return yield* closeRun({
-          row,
+          row: currentRow,
           status: "completed",
           summary: "No dream model is set, so only the deterministic steps ran.",
           nowIso: input.nowIso,
@@ -1949,7 +2027,7 @@ const make = Effect.gen(function* () {
         (yield* uncoveredInputs(input.projectId)).length === 0
       ) {
         return yield* closeRun({
-          row,
+          row: currentRow,
           status: "completed",
           summary: "Nothing new to consolidate.",
           nowIso: input.nowIso,
@@ -1963,22 +2041,33 @@ const make = Effect.gen(function* () {
         codeDrift,
         staleRequestIds: requests.stale,
       });
+      // Persist the dream thread identity BEFORE dispatching the initial turn so early MCP calls
+      // and session preparation always see this thread as a dream worker.
+      const reservedThreadId = ThreadId.make(`thread:dream:${dreamRunId}`);
+      yield* db.sql`
+        UPDATE hub_dream_runs SET thread_id = ${reservedThreadId} WHERE id = ${dreamRunId}
+      `.pipe(Effect.mapError(storageError("dream.recordThread")));
+      currentRow = { ...currentRow, thread_id: reservedThreadId };
       const { threadId } = yield* executor.start({
         projectId: input.projectId,
         dreamRunId,
+        threadId: reservedThreadId,
         modelSelection,
         prompt,
       });
-      yield* db.sql`
-        UPDATE hub_dream_runs SET thread_id = ${threadId} WHERE id = ${dreamRunId}
-      `.pipe(Effect.mapError(storageError("dream.recordThread")));
+      if (threadId !== reservedThreadId) {
+        yield* db.sql`
+          UPDATE hub_dream_runs SET thread_id = ${threadId} WHERE id = ${dreamRunId}
+        `.pipe(Effect.mapError(storageError("dream.recordThread")));
+        currentRow = { ...currentRow, thread_id: threadId };
+      }
       yield* configService.notifyChange({ projectId: input.projectId, area: "dreams" });
-      return yield* decodeDreamRunRow({ ...row, thread_id: threadId });
+      return yield* decodeDreamRunRow(currentRow);
     }).pipe(
       Effect.catchCause((cause) =>
         // Ben's call: edits a failed run already made stay, and the run is marked partial.
         closeRun({
-          row,
+          row: currentRow,
           status: "failed",
           summary: "",
           errorMessage: formatCauseMessage(cause),
@@ -2116,13 +2205,22 @@ const make = Effect.gen(function* () {
   const runningDreamForThread: ProjectDreamService["Service"]["runningDreamForThread"] = (
     projectId,
     threadId,
+    options,
   ) =>
-    db.sql<{ readonly id: string }>`
-      SELECT id FROM hub_dream_runs
-      WHERE project_id = ${projectId} AND thread_id = ${threadId} AND status IN ('running', 'partial')
-      ORDER BY started_at DESC
-      LIMIT 1
-    `.pipe(
+    (options?.allowPartial === true
+      ? db.sql<{ readonly id: string }>`
+          SELECT id FROM hub_dream_runs
+          WHERE project_id = ${projectId} AND thread_id = ${threadId} AND status IN ('running', 'partial')
+          ORDER BY started_at DESC
+          LIMIT 1
+        `
+      : db.sql<{ readonly id: string }>`
+          SELECT id FROM hub_dream_runs
+          WHERE project_id = ${projectId} AND thread_id = ${threadId} AND status = 'running'
+          ORDER BY started_at DESC
+          LIMIT 1
+        `
+    ).pipe(
       Effect.map((rows) => rows[0]?.id ?? null),
       Effect.mapError(storageError("dream.runningForThread")),
     );
@@ -2132,7 +2230,7 @@ const make = Effect.gen(function* () {
       SELECT id FROM hub_dream_runs WHERE thread_id = ${threadId} LIMIT 1
     `.pipe(
       Effect.map((rows) => rows.length > 0),
-      Effect.orElseSucceed(() => false),
+      Effect.mapError(storageError("dream.isDreamThread")),
     );
 
   /**
@@ -2218,6 +2316,7 @@ const make = Effect.gen(function* () {
         latestMemoryRows,
         latestArtifactRows,
         latestPostRows,
+        latestDreamRunRows,
       ] = yield* Effect.all([
         db.sql<{ readonly count: number }>`
           SELECT COUNT(*) AS count FROM hub_inbox_events
@@ -2269,6 +2368,13 @@ const make = Effect.gen(function* () {
         db.sql<{ readonly latest: string | null }>`
           SELECT MAX(created_at) AS latest FROM hub_posts WHERE project_id = ${projectId}
         `,
+        db.sql<{ readonly status: string; readonly ended_at: string }>`
+          SELECT status, COALESCE(completed_at, started_at) AS ended_at
+          FROM hub_dream_runs
+          WHERE project_id = ${projectId} AND status != 'queued'
+          ORDER BY started_at DESC
+          LIMIT 1
+        `,
       ]).pipe(Effect.mapError(storageError("dream.evaluateIdle")));
 
       const completedEventCount =
@@ -2294,6 +2400,25 @@ const make = Effect.gen(function* () {
           lastActivityAt,
           idleMinutesElapsed,
         };
+      }
+
+      const latestDreamRun = latestDreamRunRows[0];
+      if (latestDreamRun?.status === "failed") {
+        const failedAtMs = parseIsoEpochMs(latestDreamRun.ended_at);
+        const cooldownMinutes = Math.max(
+          config.dreamConfig.idleMinutes,
+          DREAM_FAILURE_COOLDOWN_MINUTES,
+        );
+        if (failedAtMs !== null && (nowMs - failedAtMs) / 60_000 < cooldownMinutes) {
+          return {
+            eligible: false,
+            reason: "failure_cooldown",
+            completedEventCount,
+            minEvents: config.dreamConfig.minEvents,
+            lastActivityAt,
+            idleMinutesElapsed,
+          };
+        }
       }
 
       if (
@@ -2503,12 +2628,26 @@ const make = Effect.gen(function* () {
             });
           }
           // Reverting a file someone else also changed mid-run would undo their edit too.
+          // When a dream recreated a previously-deleted file (beforeRevision === null), only
+          // revisions strictly after this dream's own first revision count as concurrent edits.
           for (const entry of run.revisions) {
+            const lowerBound =
+              entry.beforeRevision !== null
+                ? entry.beforeRevision
+                : Number(
+                    (yield* db.sql<{ readonly first_rev: number | null }>`
+                        SELECT MIN(revision) AS first_rev FROM hub_memory_revisions
+                        WHERE project_id = ${input.projectId}
+                          AND rel_path = ${entry.relPath}
+                          AND dream_run_id = ${input.dreamRunId}
+                      `.pipe(Effect.mapError(storageError("dream.revert.firstRev"))))[0]
+                      ?.first_rev ?? 0,
+                  );
             const foreign = yield* db.sql<{ readonly count: number }>`
               SELECT COUNT(*) AS count FROM hub_memory_revisions
               WHERE project_id = ${input.projectId}
                 AND rel_path = ${entry.relPath}
-                AND revision > ${entry.beforeRevision ?? 0}
+                AND revision > ${lowerBound}
                 AND revision <= ${entry.afterRevision}
                 AND actor_kind != 'dream'
                 AND COALESCE(dream_run_id, '') != ${input.dreamRunId}

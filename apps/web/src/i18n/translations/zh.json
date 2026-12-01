@@ -6970,6 +6970,7 @@
   "19bb8789d76e891d": "Dream 空闲分钟数",
   "75a2e9cfc332a54d": "Dream 最少事件数",
   "8e4820f07760d57d": "{count, plural, other {{count} 个失效路径}}",
+  "5a11de9a0c9b30bd": "部分完成",
   "bcfbe60621b1b5f4": "{count, plural, other {{count} 份每周汇总}}",
   "66457e13aab18a36": "{count, plural, other {还剩 {count} 项}}",
   "8e3127c3128da3d4": "仍然需要吗？{ids}",
@@ -7192,6 +7193,7 @@
     }
   ],
   "c76c9b97d57b0961": "失效路径：",
+  "4efc7c2df15d2082": "对话记录",
   "f667e6055ffbc395": "隐藏差异",
   "f5cff4c4063b51d9": "查看差异",
   "6db9d84e612c31c1": "Revert",

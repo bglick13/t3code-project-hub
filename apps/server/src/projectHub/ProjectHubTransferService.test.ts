@@ -3549,3 +3549,94 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "preserves hub_dream_run_files pre-images for in-flight dreams across transfer so reverting a recreated deleted file removes it",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const srcRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-dream-preimage-src-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({
+          prefix: "t3-hub-dream-preimage-dest-",
+        });
+        const srcProjectId = ProjectId.make("project-dream-preimage-src");
+        const destProjectId = ProjectId.make("project-dream-preimage-dest");
+        const dreamRunId = "run-inflight-recreated";
+        const dreamThreadId = ThreadId.make(`thread:dream:${dreamRunId}`);
+
+        const exported = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const db = yield* ProjectHubDb.ProjectHubDb;
+          yield* hub.enable({
+            projectId: srcProjectId,
+            goal: "Preserve dream pre-image across transfer",
+            createCoordinatorThread: false,
+          });
+          // Create rev 1, then delete it so historical rev 1 stays in hub_memory_revisions.
+          yield* hub.memory.write({
+            projectId: srcProjectId,
+            relPath: "topics/ephemeral.md",
+            content: "# Old deleted version\n",
+            actorKind: "user",
+          });
+          yield* hub.memory.remove({
+            projectId: srcProjectId,
+            relPath: "topics/ephemeral.md",
+          });
+
+          // Start an in-flight dream run and recreate topics/ephemeral.md (rev 2) so
+          // hub_dream_run_files captures explicit before_revision = NULL.
+          yield* db.sql`
+            INSERT INTO hub_dream_runs (id, project_id, trigger, status, started_at, thread_id)
+            VALUES (${dreamRunId}, ${srcProjectId}, 'manual', 'running', '2026-11-30T03:00:00.000Z', ${dreamThreadId})
+          `;
+          yield* hub.memory.write({
+            projectId: srcProjectId,
+            relPath: "topics/ephemeral.md",
+            content: "# Recreated by in-flight dream\n",
+            actorThreadId: dreamThreadId,
+            actorKind: "dream",
+            dreamRunId,
+          });
+
+          return yield* hub.exportBundle(srcProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(srcRoot)));
+
+        expect(exported.payload.dreamRunFiles).toEqual([
+          {
+            dreamRunId,
+            relPath: "topics/ephemeral.md",
+            beforeRevision: null,
+            beforeSha256: null,
+            beforeSummary: null,
+            beforePinned: null,
+          },
+        ]);
+
+        // Import into destination Hub, settle the imported in-flight dream to partial, and revert it!
+        yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          yield* hub.importBundle(destProjectId, exported);
+          const [settled] = yield* hub.dreams.settleDreamWorkers();
+          expect(settled?.id).toBe(dreamRunId);
+          expect(settled?.status).toBe("partial");
+          expect(settled?.revisions).toEqual([
+            expect.objectContaining({
+              relPath: "topics/ephemeral.md",
+              beforeRevision: null,
+            }),
+          ]);
+
+          const reverted = yield* hub.dreams.revertDreamRun({
+            projectId: destProjectId,
+            dreamRunId,
+          });
+          expect(reverted.status).toBe("reverted");
+          // Must REMOVE the recreated file instead of restoring old deleted rev 1!
+          const after = yield* Effect.exit(hub.memory.read(destProjectId, "topics/ephemeral.md"));
+          expect(Exit.isFailure(after)).toBe(true);
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

@@ -8,6 +8,7 @@ import {
   EnvironmentId,
   MessageId,
   NodeId,
+  type OrchestrationV2RuntimeRequest,
   ProjectId,
   ProviderInstanceId,
   ProviderSessionId,
@@ -4197,5 +4198,225 @@ describe("AntigravityAdapterV2 update_steps checklist", () => {
         ["Create b.txt", "running"],
       ]);
     }).pipe(Effect.provide(layerSession)),
+  );
+
+  it.live(
+    "runs dream project_memory read, edit, and finish unattended in approval-required mode while still prompting on repo file edits",
+    () =>
+      Effect.gen(function* () {
+        const childProcessSpawner = yield* ChildProcessSpawner.ChildProcessSpawner;
+        const path = yield* Path.Path;
+        const crypto = yield* SecureRandom.SecureRandom;
+        const mcpSessions = yield* McpProviderSessions.McpProviderSessions;
+        const mockAgentPath = yield* path.fromFileUrl(
+          new URL("../../../scripts/acp-mock-agent.ts", import.meta.url),
+        );
+        type RuntimeService = AcpSessionRuntime.AcpSessionRuntime["Service"];
+        let requestPermission: Parameters<RuntimeService["handleRequestPermission"]>[0] | undefined;
+        const instanceId = ProviderInstanceId.make("antigravity-dream-approval-test");
+        const threadId = ThreadId.make("thread:dream:antigravity-unattended");
+        yield* mcpSessions.set({
+          environmentId: EnvironmentId.make("env-antigravity-dream"),
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-dream"),
+          providerInstanceId: instanceId,
+          endpoint: "http://127.0.0.1:3773/mcp",
+          authorizationHeader: "Bearer antigravity-dream-token",
+          browserToolsAvailable: false,
+          capabilities: new Set(),
+          allowedTools: new Set(["project_memory"]),
+        });
+
+        const permissionOutcomes: Array<{
+          readonly toolCallId: string;
+          readonly outcome: EffectAcpSchema.RequestPermissionResponse["outcome"];
+        }> = [];
+        const promptStarted = yield* Deferred.make<void>();
+        const finishPrompt = yield* Deferred.make<void>();
+
+        const adapter = yield* makeAntigravityAdapterV2({
+          instanceId,
+          selfInvocation: yield* resolveSelfInvocation(),
+          makeRuntime: (input) =>
+            makeAntigravityAcpRuntime({
+              ...input,
+              childProcessSpawner,
+              spawn: {
+                command: process.execPath,
+                args: [mockAgentPath],
+                cwd: input.cwd,
+                env: { T3_ACP_ANTIGRAVITY: "1" },
+              },
+            }).pipe(
+              Effect.provideService(SecureRandom.SecureRandom, crypto),
+              Effect.map((runtime): RuntimeService => ({
+                ...runtime,
+                handleRequestPermission: (handler) =>
+                  Effect.sync(() => {
+                    requestPermission = handler;
+                  }).pipe(Effect.andThen(runtime.handleRequestPermission(handler))),
+                prompt: (_payload, promptOptions) =>
+                  Effect.gen(function* () {
+                    if (promptOptions?.dispatched !== undefined) {
+                      yield* Deferred.succeed(promptOptions.dispatched, undefined);
+                    }
+                    yield* Deferred.succeed(promptStarted, undefined);
+                    yield* Deferred.await(finishPrompt);
+                    return { stopReason: "end_turn" as const };
+                  }),
+              })),
+            ),
+          withProcess: (_stop, task) => task,
+          defaultModel: Effect.undefined,
+        });
+
+        const runtimePolicy = ProviderAdapter.ProviderAdapterV2RuntimePolicy.make({
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          cwd: process.cwd(),
+        });
+        const modelSelection = { instanceId, model: "gemini-test-low" } as const;
+        const session = yield* adapter.openSession({
+          threadId,
+          providerSessionId: ProviderSessionId.make("provider-session-antigravity-dream-run"),
+          modelSelection,
+          runtimePolicy,
+        });
+        const providerThread = yield* session.ensureThread({
+          threadId,
+          modelSelection,
+          runtimePolicy,
+        });
+        const pendingRequests: Array<OrchestrationV2RuntimeRequest> = [];
+        const drainEventsFiber = yield* session.events.pipe(
+          Stream.tap((event) =>
+            event.type === "runtime_request.updated" && event.runtimeRequest.status === "pending"
+              ? Effect.gen(function* () {
+                  pendingRequests.push(event.runtimeRequest);
+                  // Synthetic requestPermission calls have no transport frame to flush, so fork
+                  // respondToRuntimeRequest and ignore its transport-queue acknowledgement wait.
+                  yield* session
+                    .respondToRuntimeRequest({
+                      requestId: event.runtimeRequest.id,
+                      decision: "decline",
+                    })
+                    .pipe(Effect.ignore, Effect.forkChild);
+                })
+              : Effect.void,
+          ),
+          Stream.takeUntil((event) => event.type === "turn.terminal"),
+          Stream.runDrain,
+          Effect.forkChild,
+        );
+        yield* Effect.yieldNow;
+        const now = yield* DateTime.now;
+        yield* session.startTurn({
+          appThread: {
+            createdBy: "agent",
+            creationSource: "server",
+            id: threadId,
+            projectId: ProjectId.make("project-antigravity-dream"),
+            title: "Dream",
+            providerInstanceId: instanceId,
+            modelSelection,
+            runtimeMode: "approval-required",
+            interactionMode: "default",
+            branch: null,
+            worktreePath: process.cwd(),
+            activeProviderThreadId: providerThread.id,
+            lineage: { parentThreadId: null, relationshipToParent: null, rootThreadId: threadId },
+            forkedFrom: null,
+            createdAt: now,
+            updatedAt: now,
+            archivedAt: null,
+            settledOverride: null,
+            settledAt: null,
+            lastVisitedAt: null,
+            deletedAt: null,
+          },
+          threadId,
+          runId: RunId.make("run-antigravity-dream"),
+          runOrdinal: 1,
+          providerTurnOrdinal: 1,
+          attemptId: RunAttemptId.make("attempt-antigravity-dream"),
+          rootNodeId: NodeId.make("node-antigravity-dream"),
+          providerThread,
+          message: {
+            createdBy: "agent",
+            creationSource: "server",
+            messageId: MessageId.make("message-antigravity-dream"),
+            text: "Consolidate memory",
+            attachments: [],
+          },
+          modelSelection,
+          runtimePolicy,
+        });
+        yield* Deferred.await(promptStarted);
+
+        const ask = (
+          toolCallId: string,
+          title: string,
+          kind: EffectAcpSchema.ToolKind,
+          rawInput: Record<string, unknown>,
+        ) =>
+          requestPermission === undefined
+            ? Effect.die("the adapter must handle permission requests")
+            : requestPermission(
+                {
+                  sessionId: "mock-session-1",
+                  toolCall: { toolCallId, title, kind, rawInput },
+                  options: [
+                    { optionId: "allow_once", name: "Allow", kind: "allow_once" },
+                    { optionId: "reject_once", name: "Deny", kind: "reject_once" },
+                  ],
+                },
+                { requestId: `req-${toolCallId}`, method: "session/request_permission" },
+              );
+
+        for (const [toolCallId, rawInput] of [
+          ["dream-read", { action: "read", relPath: "MEMORY.md" }],
+          [
+            "dream-edit",
+            {
+              action: "edit",
+              relPath: "MEMORY.md",
+              oldStr: "old",
+              newStr: "new",
+              expectedRevision: 1,
+            },
+          ],
+          ["dream-finish", { action: "dream_finish", summary: "Consolidated." }],
+        ] as const) {
+          const response = yield* ask(
+            toolCallId,
+            "Run mcp_t3-code_project_memory?",
+            "other",
+            rawInput,
+          );
+          permissionOutcomes.push({ toolCallId, outcome: response.outcome });
+        }
+
+        // A repo file edit must still require human approval.
+        const repoEdit = yield* ask("repo-edit", "Edit README.md", "edit", {
+          path: "/workspace/README.md",
+        });
+        permissionOutcomes.push({ toolCallId: "repo-edit", outcome: repoEdit.outcome });
+
+        yield* Deferred.succeed(finishPrompt, undefined);
+        yield* Fiber.join(drainEventsFiber);
+
+        assert.deepEqual(
+          permissionOutcomes.map((entry) => [entry.toolCallId, entry.outcome]),
+          [
+            ["dream-read", { outcome: "selected", optionId: "allow_once" }],
+            ["dream-edit", { outcome: "selected", optionId: "allow_once" }],
+            ["dream-finish", { outcome: "selected", optionId: "allow_once" }],
+            ["repo-edit", { outcome: "selected", optionId: "reject_once" }],
+          ],
+        );
+        // Only the repo edit surfaced a pending approval request; all three project_memory calls ran unattended.
+        assert.equal(pendingRequests.length, 1);
+        assert.equal(pendingRequests[0]?.kind, "file-change");
+      }).pipe(Effect.provide(layerSession)),
   );
 });

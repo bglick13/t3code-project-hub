@@ -201,6 +201,69 @@ describe("Antigravity Auto", () => {
       }
     },
   );
+
+  it("allows only explicitly allowlisted T3 MCP tools in approval-required mode while keeping edits and commands behind approval", () => {
+    const policy = { runtimeMode: "approval-required" as const, cwd: "/workspace" };
+    const dreamContext = { mcpAllowedTools: new Set(["project_memory"]) };
+    const request = (
+      title: string,
+      kind: EffectAcpSchema.ToolKind,
+      rawInput?: Record<string, unknown>,
+    ): EffectAcpSchema.RequestPermissionRequest => ({
+      sessionId: "session-dream",
+      toolCall: { toolCallId: "call-dream", title, kind, rawInput },
+      options: [{ optionId: "allow", name: "Allow", kind: "allow_once" }],
+    });
+
+    for (const allowedCall of [
+      request("Run mcp_t3-code_project_memory?", "other", { action: "read", relPath: "MEMORY.md" }),
+      request("Run mcp_t3-code_project_memory?", "other", {
+        action: "edit",
+        relPath: "MEMORY.md",
+        oldStr: "a",
+        newStr: "b",
+        expectedRevision: 1,
+      }),
+      request("Run mcp_t3-code_project_memory?", "other", {
+        action: "dream_finish",
+        summary: "Consolidated memory.",
+      }),
+      request("MCP Tool project_memory", "other", {
+        ServerName: "t3-code",
+        ToolName: "project_memory",
+        Arguments: { action: "dream_inputs" },
+      }),
+      request("Run mcp_t3-code_tool_call?", "other", {
+        name: "project_memory",
+        arguments: { action: "dream_finish", summary: "Done." },
+      }),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, allowedCall, dreamContext)).toBe("allow");
+      // Unscoped approval-required threads still ask even for T3 MCP tools.
+      expect(antigravityPermissionDisposition(policy, allowedCall)).toBe("ask");
+    }
+
+    for (const blockedCall of [
+      request("Run mcp_t3-code_delegate_task?", "other", { task: "nope" }),
+      request("Run mcp_t3-code_project_board?", "other", { action: "create_task" }),
+      request("Run mcp_t3-code_tool_call?", "other", {
+        name: "delegate_task",
+        arguments: { task: "nope" },
+      }),
+      request("Run mcp_other_project_memory?", "other", { action: "read" }),
+      request("MCP Tool project_memory", "other", {
+        ServerName: "other",
+        ToolName: "project_memory",
+      }),
+      request("Run mcp_t3-code_project_memory?", "execute", {
+        CommandLine: "rm -rf /workspace",
+      }),
+      request("Edit file", "edit", { path: "/workspace/README.md" }),
+      request("Run shell command", "execute", { CommandLine: "git status" }),
+    ]) {
+      expect(antigravityPermissionDisposition(policy, blockedCall, dreamContext)).toBe("ask");
+    }
+  });
 });
 
 describe("applyAntigravityAcpModelSelection", () => {

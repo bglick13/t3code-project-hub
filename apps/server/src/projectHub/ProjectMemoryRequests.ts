@@ -79,10 +79,13 @@ const parseLine = (text: string): MemoryRequest | null => {
   };
 };
 
-/** Every ID'd request line outside code fences, in file order. */
-export const parseRequests = (content: string): ReadonlyArray<MemoryRequest> =>
+/** Every ID'd request line outside code fences (optionally scoped to Open User Requests), in file order. */
+export const parseRequests = (
+  content: string,
+  options?: { readonly sectionOnly?: boolean },
+): ReadonlyArray<MemoryRequest> =>
   scanLines(content).flatMap((line) => {
-    if (line.inFence) return [];
+    if (line.inFence || (options?.sectionOnly === true && !line.inRequestSection)) return [];
     const request = parseLine(line.text);
     return request === null ? [] : [request];
   });
@@ -131,9 +134,18 @@ export const droppedOpenRequests = (previous: string, next: string): ReadonlyArr
   );
 };
 
-/** Index of a request's line, skipping code fences. */
-const requestLineIndex = (lines: ReadonlyArray<Line>, id: string): number =>
-  lines.findIndex((line) => !line.inFence && parseLine(line.text)?.id === id);
+/** Index of a request's line, skipping code fences (and optionally lines outside Open User Requests). */
+const requestLineIndex = (
+  lines: ReadonlyArray<Line>,
+  id: string,
+  options?: { readonly sectionOnly?: boolean },
+): number =>
+  lines.findIndex(
+    (line) =>
+      !line.inFence &&
+      (options?.sectionOnly !== true || line.inRequestSection) &&
+      parseLine(line.text)?.id === id,
+  );
 
 const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 
@@ -173,13 +185,14 @@ export const closeRequest = (
   const evidence = oneLine(input.evidence);
   if (evidence.length === 0) return { ok: false, reason: "closing a request needs evidence" };
   const scanned = scanLines(content);
-  const index = requestLineIndex(scanned, input.id);
+  const index = requestLineIndex(scanned, input.id, { sectionOnly: true });
   const request = index === -1 ? null : parseLine(scanned[index]!.text);
-  if (request === null) return { ok: false, reason: `no request ${input.id} in this file` };
-  if (!request.open) return { ok: false, reason: `request ${input.id} is already closed` };
-  if (!scanned[index]!.inRequestSection) {
-    return { ok: false, reason: `request ${input.id} is not under Open User Requests` };
+  if (request === null) {
+    return requestLineIndex(scanned, input.id) !== -1
+      ? { ok: false, reason: `request ${input.id} is not under Open User Requests` }
+      : { ok: false, reason: `no request ${input.id} in this file` };
   }
+  if (!request.open) return { ok: false, reason: `request ${input.id} is already closed` };
   const line = `${request.line.replace("- [ ]", "- [x]")} (closed ${input.today}: ${evidence})`;
   const lines = scanned.map((entry) => entry.text);
   lines[index] = line;
@@ -205,12 +218,13 @@ export const appendToRequestSection = (content: string, line: string): string =>
   return lines.join("\n");
 };
 
-/** Removes a request's line (any state). */
+/** Removes a request's line (any state), optionally scoped to Open User Requests. */
 export const removeRequestLine = (
   content: string,
   id: string,
+  options?: { readonly sectionOnly?: boolean },
 ): { readonly content: string; readonly line: string } | null => {
-  const index = requestLineIndex(scanLines(content), id);
+  const index = requestLineIndex(scanLines(content), id, options);
   if (index === -1) return null;
   const lines = content.split("\n");
   const [line] = lines.splice(index, 1);
@@ -220,14 +234,14 @@ export const removeRequestLine = (
 const daysBetween = (fromDay: string, toDay: string): number =>
   (Date.parse(`${toDay}T00:00:00Z`) - Date.parse(`${fromDay}T00:00:00Z`)) / 86_400_000;
 
-/** Splits off closed lines older than the archive window. */
+/** Splits off closed lines under Open User Requests older than the archive window. */
 export const takeArchivableRequests = (
   content: string,
   today: string,
 ): { readonly content: string; readonly archived: ReadonlyArray<string> } => {
   const archived: Array<string> = [];
-  const kept = scanLines(content).flatMap(({ text, inFence }) => {
-    const request = inFence ? null : parseLine(text);
+  const kept = scanLines(content).flatMap(({ text, inFence, inRequestSection }) => {
+    const request = inFence || !inRequestSection ? null : parseLine(text);
     if (
       request === null ||
       request.open ||

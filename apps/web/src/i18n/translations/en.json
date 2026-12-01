@@ -6965,6 +6965,7 @@
   "19bb8789d76e891d": "Dream idle minutes",
   "75a2e9cfc332a54d": "Dream minimum events",
   "8e4820f07760d57d": "{count, plural, one {{count} stale path} other {{count} stale paths}}",
+  "5a11de9a0c9b30bd": "Partial",
   "bcfbe60621b1b5f4": "{count, plural, one {{count} weekly rollup} other {{count} weekly rollups}}",
   "66457e13aab18a36": "{count, plural, one {{count} item left} other {{count} items left}}",
   "8e3127c3128da3d4": "Still wanted? {ids}",
@@ -7191,6 +7192,7 @@
     }
   ],
   "c76c9b97d57b0961": "Stale paths:",
+  "4efc7c2df15d2082": "Transcript",
   "f667e6055ffbc395": "Hide Diff",
   "f5cff4c4063b51d9": "Inspect Diff",
   "6db9d84e612c31c1": "Revert",

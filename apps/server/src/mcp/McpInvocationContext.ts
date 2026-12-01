@@ -210,6 +210,8 @@ export interface McpInvocationScope {
   readonly projectHubRemoteOnly?: boolean;
   /** Set from `t3-tool-exposure` when an ACP client defers optional T3 MCP tools. */
   readonly toolExposure?: McpToolExposureMode | undefined;
+  /** When set, this session may only list and invoke these exact T3 MCP tool names. */
+  readonly allowedTools?: ReadonlySet<string> | undefined;
 }
 
 /**

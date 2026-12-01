@@ -50,6 +50,7 @@ import * as ProjectService from "../project/ProjectService.ts";
 import * as McpProviderSession from "@t3tools/provider-core/server/mcpSession";
 import * as McpProviderSessions from "@t3tools/provider-core/server/McpProviderSessions";
 import * as McpSessionRegistry from "../mcp/McpSessionRegistry.ts";
+import * as ProjectHubDb from "../projectHub/ProjectHubDb.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ServerSettings from "../serverSettings.ts";
 import {
@@ -698,6 +699,7 @@ function layerTest(input: {
   readonly releaseRecorded?: Deferred.Deferred<void>;
   readonly serverSettingsLayer?: ReturnType<typeof ServerSettings.layerTest>;
   readonly projectServiceLayer?: Layer.Layer<ProjectService.ProjectService>;
+  readonly projectHubDbLayer?: Layer.Layer<ProjectHubDb.ProjectHubDb>;
   readonly installationGateLayer?: Layer.Layer<ProviderInstallationGate.ProviderInstallationGate>;
 }) {
   const layerConfiguredEventSink =
@@ -799,6 +801,7 @@ function layerTest(input: {
           input.installationGateLayer ?? ProviderInstallationGate.layer,
           ...(input.serverSettingsLayer === undefined ? [] : [input.serverSettingsLayer]),
           ...(input.projectServiceLayer === undefined ? [] : [input.projectServiceLayer]),
+          ...(input.projectHubDbLayer === undefined ? [] : [input.projectHubDbLayer]),
         ),
       ),
     ),
@@ -6588,4 +6591,82 @@ it.effect("ProviderSessionManagerV2 gives a delegated child its project's device
     });
     assert.isTrue(child?.capabilities?.has("device"));
   }),
+);
+
+it.effect(
+  "ProviderSessionManagerV2 scopes dream worker MCP credentials strictly to project_memory with browser/device/user-MCP disabled",
+  () =>
+    Effect.gen(function* () {
+      const state = yield* Ref.make(emptyState);
+      const mcpConfigs = yield* Ref.make<
+        ReadonlyArray<McpProviderSession.McpProviderSessionConfig | undefined>
+      >([]);
+      const projectId = ProjectId.make("project-provider-session-manager-dream");
+      const dreamThreadId = ThreadId.make("thread:dream:run-psm-scoped");
+      const ordinaryThreadId = ThreadId.make("thread-provider-session-manager-ordinary");
+
+      const fakeHubDb = Layer.mock(ProjectHubDb.ProjectHubDb)({
+        sql: ((_strings: TemplateStringsArray, ...params: ReadonlyArray<unknown>) =>
+          Effect.succeed(params[0] === dreamThreadId ? [{ id: "run-psm-scoped" }] : [])) as never,
+        rootDir: "/tmp",
+        projectDir: () => "/tmp",
+        memoryDir: () => "/tmp",
+        artifactsDir: () => "/tmp",
+      });
+
+      yield* Effect.gen(function* () {
+        const eventSink = yield* EventSink.EventSinkV2;
+        const idAllocator = yield* IdAllocator.IdAllocatorV2;
+        const manager = yield* ProviderSessionManager.ProviderSessionManagerV2;
+        const now = yield* DateTime.now;
+        for (const threadId of [dreamThreadId, ordinaryThreadId]) {
+          const providerSessionId = yield* idAllocator.allocate.providerSession({
+            providerInstanceId: modelSelection.instanceId,
+            threadId,
+          });
+          yield* eventSink.write({
+            events: [
+              yield* makeThreadCreatedEvent({
+                idAllocator,
+                threadId,
+                now,
+                projectId,
+              }),
+            ],
+          });
+          yield* manager
+            .open({ threadId, providerSessionId, modelSelection, runtimePolicy })
+            .pipe(Effect.ignore);
+        }
+      }).pipe(
+        Effect.provide(
+          layerTest({
+            state,
+            idleTimeoutMs: 1_000,
+            mcpConfigs,
+            projectHubDbLayer: fakeHubDb,
+            projectServiceLayer: Layer.mock(ProjectService.ProjectService)({
+              getById: (requestedProjectId) =>
+                Effect.succeedSome(makeBrowserAccessProject(requestedProjectId)),
+            }),
+            serverSettingsLayer: ServerSettings.layerTest({
+              enableAgentBrowserAccess: true,
+              enableAgentDeviceAccess: true,
+              enableDeviceSupport: true,
+            }),
+          }),
+        ),
+      );
+
+      const [dreamConfig, ordinaryConfig] = yield* Ref.get(mcpConfigs);
+      assert.deepEqual(Array.from(dreamConfig?.allowedTools ?? []), ["project_memory"]);
+      assert.deepEqual(Array.from(dreamConfig?.capabilities ?? []), ["orchestration"]);
+      assert.isFalse(dreamConfig?.browserToolsAvailable);
+      assert.deepEqual(dreamConfig?.tools, McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS);
+
+      assert.isUndefined(ordinaryConfig?.allowedTools);
+      assert.isTrue(ordinaryConfig?.browserToolsAvailable);
+      assert.isTrue(ordinaryConfig?.capabilities?.has("preview"));
+      assert.isTrue(ordinaryConfig?.capabilities?.has("device"));
+    }),
 );

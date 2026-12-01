@@ -3,20 +3,27 @@ import * as NodeFS from "node:fs";
 import * as NodeOS from "node:os";
 import * as NodePath from "node:path";
 
+import * as NodeCrypto from "@effect/platform-node/NodeCrypto";
 import * as NodeServices from "@effect/platform-node/NodeServices";
 import { expect, it } from "@effect/vitest";
 import { type ModelSelection, ProjectId, ProviderInstanceId, ThreadId } from "@t3tools/contracts";
+import * as Context from "effect/Context";
 import * as DateTime from "effect/DateTime";
+import * as Deferred from "effect/Deferred";
 import * as Effect from "effect/Effect";
 import * as Exit from "effect/Exit";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as TestClock from "effect/testing/TestClock";
 
+import * as ProjectArtifactService from "./ProjectArtifactService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectDreamService from "./ProjectDreamService.ts";
+import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import * as ProjectHubLayer from "./ProjectHubLayer.ts";
 import * as ProjectHubService from "./ProjectHubService.ts";
+import * as ProjectInboxService from "./ProjectInboxService.ts";
 import * as ProjectMemoryService from "./ProjectMemoryService.ts";
 
 const MODEL: ModelSelection = { instanceId: ProviderInstanceId.make("claude"), model: "haiku" };
@@ -557,3 +564,294 @@ it("dream errors keep redacting secrets", () => {
     ProjectDreamService.redactSecretsFromErrorText("Authorization: Bearer abcdefghijklmnop failed"),
   ).not.toContain("abcdefghijklmnop");
 });
+
+it.effect(
+  "reserves and persists the dream thread identity BEFORE executor.start dispatches the initial turn",
+  () => {
+    const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dream-reserve-"));
+    let observedDuringStart: {
+      readonly passedThreadId: ThreadId;
+      readonly isDreamInDb: boolean;
+      readonly runningRunId: string | null;
+    } | null = null;
+    let dbRef: ProjectHubDb.ProjectHubDb["Service"] | null = null;
+    const executor: ProjectDreamService.ProjectDreamExecutorPort = {
+      start: (input) =>
+        Effect.gen(function* () {
+          const rows = yield* dbRef!.sql<{
+            readonly id: string;
+            readonly thread_id: string | null;
+          }>`
+            SELECT id, thread_id FROM hub_dream_runs WHERE id = ${input.dreamRunId}
+          `.pipe(Effect.orDie);
+          observedDuringStart = {
+            passedThreadId: input.threadId,
+            isDreamInDb: rows[0]?.thread_id === input.threadId,
+            runningRunId: rows[0]?.id ?? null,
+          };
+          return { threadId: input.threadId };
+        }),
+      isSettled: () => Effect.succeed(false),
+      stop: () => Effect.void,
+      archive: () => Effect.void,
+    };
+    const layer = ProjectHubLayer.layerTest(
+      rootDir,
+      undefined,
+      undefined,
+      Layer.succeed(ProjectDreamService.ProjectDreamExecutor, executor),
+    ).pipe(Layer.provideMerge(NodeServices.layer));
+    return Effect.gen(function* () {
+      dbRef = yield* ProjectHubDb.ProjectHubDb;
+      const { projectId, dreams } = yield* setup();
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      expect(observedDuringStart).not.toBeNull();
+      expect(observedDuringStart?.isDreamInDb).toBe(true);
+      expect(observedDuringStart?.runningRunId).toBe(run.id);
+      expect(run.threadId).toBe(observedDuringStart?.passedThreadId);
+      expect(yield* dreams.isDreamThread(run.threadId!)).toBe(true);
+      expect(yield* dreams.runningDreamForThread(projectId, run.threadId!)).toBe(run.id);
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(rootDir, { recursive: true, force: true }))),
+      Effect.provide(layer),
+    );
+  },
+);
+
+it.effect(
+  "serializes dream memory writes with finishDream so no late write can land outside the revert snapshot",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, memory, dreams } = yield* setup();
+      const run = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+      const threadId = run.threadId!;
+
+      const [writeExit, finishExit] = yield* Effect.all(
+        [
+          Effect.exit(
+            memory.write({
+              projectId,
+              relPath: "topics/raced.md",
+              content: "# Raced write\n",
+              actorThreadId: threadId,
+              actorKind: "dream",
+              dreamRunId: run.id,
+            }),
+          ),
+          Effect.exit(dreams.finishDream({ projectId, dreamRunId: run.id, summary: "Done." })),
+        ],
+        { concurrency: "unbounded" },
+      );
+
+      expect(Exit.isSuccess(finishExit)).toBe(true);
+      if (!Exit.isSuccess(finishExit)) return;
+      const finished = finishExit.value;
+
+      if (Exit.isSuccess(writeExit)) {
+        // If the write won the lock before closeRun, it MUST be inside finished.revisions and reverted!
+        expect(finished.changedPaths).toContain("topics/raced.md");
+        yield* dreams.revertDreamRun({ projectId, dreamRunId: run.id });
+        const afterRevert = yield* Effect.exit(memory.read(projectId, "topics/raced.md"));
+        expect(Exit.isFailure(afterRevert)).toBe(true);
+      } else {
+        // If closeRun won the lock first, the late write MUST have failed closed without writing!
+        const after = yield* Effect.exit(memory.read(projectId, "topics/raced.md"));
+        expect(Exit.isFailure(after)).toBe(true);
+      }
+
+      // After closure, any further write from this dream thread MUST fail closed even without dreamRunId.
+      const lateWithRunId = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "topics/late1.md",
+          content: "# Late 1\n",
+          actorThreadId: threadId,
+          actorKind: "dream",
+          dreamRunId: run.id,
+        }),
+      );
+      expect(Exit.isFailure(lateWithRunId)).toBe(true);
+
+      const lateWithoutRunId = yield* Effect.exit(
+        memory.write({
+          projectId,
+          relPath: "topics/late2.md",
+          content: "# Late 2\n",
+          actorThreadId: threadId,
+          actorKind: "worker",
+        }),
+      );
+      expect(Exit.isFailure(lateWithoutRunId)).toBe(true);
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);
+
+it.effect(
+  "in-flight dream_inputs paused across settlement cannot mark coverage under a failed run",
+  () => {
+    const worker = makeWorker();
+    const rootDir = NodeFS.mkdtempSync(NodePath.join(NodeOS.tmpdir(), "t3-dream-race-"));
+
+    return Effect.gen(function* () {
+      const enteredRead = yield* Deferred.make<void>();
+      const releaseRead = yield* Deferred.make<void>();
+      let armGate = false;
+
+      // Build one shared in-memory Hub DB and wrap ProjectMemoryService.read to pause dreamInputs mid-flight.
+      const baseLayer = ProjectHubLayer.layerTest(
+        rootDir,
+        undefined,
+        undefined,
+        Layer.succeed(ProjectDreamService.ProjectDreamExecutor, worker.executor),
+      ).pipe(Layer.provideMerge(NodeServices.layer));
+
+      yield* Effect.gen(function* () {
+        const { projectId, memory: realMemory, db } = yield* setup();
+        const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
+        const artifactService = yield* ProjectArtifactService.ProjectArtifactService;
+        const boardService = yield* ProjectBoardService.ProjectBoardService;
+        const inboxService = yield* ProjectInboxService.ProjectInboxService;
+        const gatedMemory = ProjectMemoryService.ProjectMemoryService.of({
+          ...realMemory,
+          read: (pid, relPath) =>
+            Effect.gen(function* () {
+              if (armGate && relPath === "episodic/2026-11-29.md") {
+                armGate = false;
+                yield* Deferred.succeed(enteredRead, undefined);
+                yield* Deferred.await(releaseRead);
+              }
+              return yield* realMemory.read(pid, relPath);
+            }),
+        });
+        const gatedDreamLayer = Layer.fresh(ProjectDreamService.layer).pipe(
+          Layer.provide(
+            Layer.mergeAll(
+              Layer.succeed(ProjectHubDb.ProjectHubDb, db),
+              Layer.succeed(ProjectHubConfigService.ProjectHubConfigService, configService),
+              Layer.succeed(ProjectMemoryService.ProjectMemoryService, gatedMemory),
+              Layer.succeed(ProjectArtifactService.ProjectArtifactService, artifactService),
+              Layer.succeed(ProjectBoardService.ProjectBoardService, boardService),
+              Layer.succeed(ProjectInboxService.ProjectInboxService, inboxService),
+              Layer.succeed(ProjectDreamService.ProjectDreamExecutor, worker.executor),
+              NodeCrypto.layer,
+            ),
+          ),
+        );
+
+        const gatedContext = yield* Layer.build(gatedDreamLayer).pipe(Effect.scoped);
+        const dreams = Context.get(gatedContext, ProjectDreamService.ProjectDreamService);
+        yield* realMemory.write({
+          projectId,
+          relPath: "episodic/2026-11-29.md",
+          content: "# 2026-11-29\n- Important note that must not be dropped.\n",
+          actorKind: "coordinator",
+        });
+
+        const first = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        armGate = true;
+        const inputsFiber = yield* Effect.forkChild(
+          Effect.exit(dreams.dreamInputs({ projectId, dreamRunId: first.id })),
+        );
+
+        // Wait until dreamInputs has passed its initial status check and is reading the episodic file.
+        yield* Deferred.await(enteredRead);
+
+        // Now settle/fail the run while dreamInputs is in flight.
+        worker.state.settled.add(first.threadId!);
+        const [settled] = yield* dreams.settleDreamWorkers();
+        expect(settled?.status).toBe("failed");
+
+        // Resume dreamInputs; its coverage write MUST NOT commit under the failed run ID.
+        armGate = false;
+        yield* Deferred.succeed(releaseRead, undefined);
+        const inputsExit = yield* Fiber.join(inputsFiber);
+        expect(Exit.isFailure(inputsExit)).toBe(true);
+
+        const leakedCoverage = yield* db.sql<{ readonly item_id: string }>`
+          SELECT item_id FROM hub_dream_coverage
+          WHERE project_id = ${projectId} AND dream_run_id = ${first.id}
+        `;
+        expect(leakedCoverage).toEqual([]);
+
+        // The next dream run still receives the uncovered episodic note!
+        const second = yield* dreams.triggerDream({ projectId, trigger: "manual" });
+        const page = yield* dreams.dreamInputs({ projectId, dreamRunId: second.id });
+        expect(page.inputs.map((item) => item.id)).toContain("episodic/2026-11-29.md");
+      }).pipe(Effect.provide(baseLayer));
+    }).pipe(
+      Effect.ensuring(Effect.sync(() => NodeFS.rmSync(rootDir, { recursive: true, force: true }))),
+    );
+  },
+);
+
+it.effect(
+  "failed idle dreams enter a failure cooldown instead of immediately retrying on every 1-minute sweep",
+  () => {
+    const worker = makeWorker();
+    return Effect.gen(function* () {
+      const { projectId, board, memory, dreams } = yield* setup();
+      yield* memory.write({
+        projectId,
+        relPath: "episodic/2026-11-29.md",
+        content: "# 2026-11-29\n- Unconsolidated fact.\n",
+        actorKind: "coordinator",
+      });
+      // Complete 5 tasks at T = NOW so the Hub meets minEvents=5.
+      for (let i = 1; i <= 5; i += 1) {
+        const task = yield* board.createTask({ projectId, title: `Idle task ${i}` });
+        const claim = yield* board.claimTask({
+          projectId,
+          taskId: task.id,
+          claimedByThreadId: ThreadId.make(`worker-${i}`),
+        });
+        expect(claim).not.toBeNull();
+        yield* board.completeTask({
+          projectId,
+          taskId: task.id,
+          leaseToken: claim!.leaseToken,
+          resultSummary: "done",
+        });
+      }
+
+      // Advance past the 30-minute idle window -> eligible and idle sweep starts a dream.
+      yield* TestClock.adjust("35 minutes");
+      const at35m = isoAt(NOW + 35 * 60_000);
+      expect((yield* dreams.evaluateIdleEligibility(projectId, at35m)).eligible).toBe(true);
+      const [started] = yield* dreams.sweepIdleDreams(at35m);
+      expect(started?.status).toBe("running");
+
+      // Worker fails with no edits at T+36m.
+      worker.state.settled.add(started!.threadId!);
+      const at36m = isoAt(NOW + 36 * 60_000);
+      const [failed] = yield* dreams.settleDreamWorkers(at36m);
+      expect(failed?.status).toBe("failed");
+
+      // 1 minute later (T+37m) and 10 minutes later (T+46m): must be in failure_cooldown and NOT spin!
+      const at37m = isoAt(NOW + 37 * 60_000);
+      expect(yield* dreams.evaluateIdleEligibility(projectId, at37m)).toMatchObject({
+        eligible: false,
+        reason: "failure_cooldown",
+      });
+      expect(yield* dreams.sweepIdleDreams(at37m)).toEqual([]);
+
+      const at46m = isoAt(NOW + 46 * 60_000);
+      expect(yield* dreams.evaluateIdleEligibility(projectId, at46m)).toMatchObject({
+        eligible: false,
+        reason: "failure_cooldown",
+      });
+      expect(yield* dreams.sweepIdleDreams(at46m)).toEqual([]);
+
+      // After the 30-minute cooldown elapses (T+67m), idle eligibility returns and inputs remain uncovered!
+      const at67m = isoAt(NOW + 67 * 60_000);
+      expect(yield* dreams.evaluateIdleEligibility(projectId, at67m)).toMatchObject({
+        eligible: true,
+        reason: "eligible",
+      });
+      const [retried] = yield* dreams.sweepIdleDreams(at67m);
+      expect(retried?.status).toBe("running");
+      const page = yield* dreams.dreamInputs({ projectId, dreamRunId: retried!.id });
+      expect(page.inputs.map((item) => item.id)).toContain("episodic/2026-11-29.md");
+    }).pipe(Effect.provide(testLayer(worker.executor)));
+  },
+);

@@ -207,10 +207,151 @@ it.effect(
         expect(finished.failed, finished.body).toBe(false);
         expect(finished.body).toContain('"status":"completed"');
         expect(finished.body).toContain("decisions.md");
+
+        // After finish, this dream thread MUST fail closed on memory writes (never fall back to worker!).
+        const afterFinishEdit = yield* call({
+          action: "edit",
+          relPath: "decisions.md",
+          oldStr: "Record each decision",
+          newStr: "Should never commit",
+          expectedRevision: (yield* hub.memory.read(projectId, "decisions.md")).revision,
+        });
+        expect(afterFinishEdit.failed).toBe(true);
+        expect(afterFinishEdit.body).toContain("capability_denied");
+        expect((yield* hub.memory.read(projectId, "decisions.md")).content).not.toContain(
+          "Should never commit",
+        );
+
+        // Start a second dream run and prove reopen_request from a dream carries dreamRunId on
+        // BOTH archive/requests-YYYY.md and MEMORY.md so whole-run revert restores both files!
+        const memBefore = yield* hub.memory.read(projectId, "MEMORY.md");
+        yield* hub.memory.write({
+          projectId,
+          relPath: "MEMORY.md",
+          content: `${memBefore.content}\n## Open User Requests\n- [x] R-10 (1969-12-01) Ship dark mode (closed 1969-12-02: PR #10)\n`,
+          expectedRevision: memBefore.revision,
+          actorKind: "user",
+        });
+        yield* hub.memory.maintainRequests({ projectId });
+        const archivePath = (yield* hub.memory.list(projectId)).find((m) =>
+          m.relPath.startsWith("archive/requests-"),
+        )!.relPath;
+        const archiveBeforeReopen = yield* hub.memory.read(projectId, archivePath);
+        const indexBeforeReopen = yield* hub.memory.read(projectId, "MEMORY.md");
+        expect(archiveBeforeReopen.content).toContain("R-10");
+        expect(indexBeforeReopen.content).not.toContain("R-10");
+
+        yield* db.sql`
+          INSERT INTO hub_dream_runs (id, project_id, trigger, status, started_at, thread_id)
+          VALUES ('run-mcp-reopen', ${projectId}, 'manual', 'running', '2026-11-30T04:00:00.000Z', ${threadId})
+        `;
+        const reopened = yield* call({ action: "reopen_request", requestId: "R-10" });
+        expect(reopened.failed, reopened.body).toBe(false);
+        expect((yield* hub.memory.read(projectId, "MEMORY.md")).content).toContain(
+          "- [ ] R-10 (1969-12-01) Ship dark mode",
+        );
+        expect((yield* hub.memory.read(projectId, archivePath)).content).not.toContain("R-10");
+        const [reopenMemRev] = yield* hub.memory.history(projectId, "MEMORY.md", 1);
+        const [reopenArchiveRev] = yield* hub.memory.history(projectId, archivePath, 1);
+        expect(reopenMemRev).toMatchObject({ actorKind: "dream", dreamRunId: "run-mcp-reopen" });
+        expect(reopenArchiveRev).toMatchObject({
+          actorKind: "dream",
+          dreamRunId: "run-mcp-reopen",
+        });
+
+        const finishedReopen = yield* call({
+          action: "dream_finish",
+          summary: "Reopened R-10.",
+        });
+        expect(finishedReopen.failed, finishedReopen.body).toBe(false);
+        yield* hub.dreams.revertDreamRun({ projectId, dreamRunId: "run-mcp-reopen" });
+        expect((yield* hub.memory.read(projectId, archivePath)).content).toBe(
+          archiveBeforeReopen.content,
+        );
+        expect((yield* hub.memory.read(projectId, "MEMORY.md")).content).toBe(
+          indexBeforeReopen.content,
+        );
+
         yield* (yield* FileSystem.FileSystem).remove(db.rootDir, { recursive: true, force: true });
       }).pipe(
         Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
         Effect.provide(makeTestLayer(projectId, threadId, "dream-worker")),
+      );
+    }),
+);
+
+it.effect(
+  "fails closed when isDreamThread lookup errors instead of downgrading to an ordinary worker",
+  () =>
+    Effect.gen(function* () {
+      const projectId = ProjectId.make("project-dream-fail-closed");
+      const threadId = ThreadId.make("thread:dream:fail-closed");
+      const scope: McpInvocationContext.McpInvocationScope = {
+        environmentId: EnvironmentId.make("env-1"),
+        capabilities: new Set(["orchestration"]),
+        issuedAt: 1_700_000_000_000,
+        requestNamespace: "test",
+        thread: {
+          threadId,
+          providerSessionId: "sess-1",
+          providerInstanceId: ProviderInstanceId.make("claudeAgent"),
+        },
+        client: undefined,
+      };
+      const baseLayer = makeTestLayer(projectId, threadId, "dream-fail-closed");
+
+      const failingDreamHubLayer = Layer.unwrap(
+        Effect.gen(function* () {
+          const realHub = yield* ProjectHubService.ProjectHubService;
+          yield* realHub.enable({
+            projectId,
+            goal: "Fail-closed dream lookup test",
+            createCoordinatorThread: false,
+          });
+          const brokenHub = ProjectHubService.ProjectHubService.of({
+            ...realHub,
+            dreams: {
+              ...realHub.dreams,
+              isDreamThread: () =>
+                Effect.fail(
+                  new ProjectHubStorageError({
+                    operation: "dream.isDreamThread",
+                    cause: new Error("simulated sqlite error"),
+                  }),
+                ),
+            },
+          });
+          return McpToolAccess.HandlersLayer.layer(ProjectHubHandlers.layer).pipe(
+            Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, brokenHub)),
+            Layer.provide(testServerConfig),
+          );
+        }),
+      ).pipe(Layer.provideMerge(baseLayer));
+
+      yield* Effect.gen(function* () {
+        const toolkit = yield* ProjectHubToolkit;
+        const [publishRes] = yield* toolkit
+          .handle("project_artifact", {
+            action: "publish",
+            slug: "should-fail",
+            title: "Should fail",
+            kind: "markdown",
+            content: "# Nope",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(publishRes?.isFailure).toBe(true);
+
+        const [memRes] = yield* toolkit
+          .handle("project_memory", {
+            action: "append",
+            relPath: "decisions.md",
+            text: "- should not write",
+          })
+          .pipe(Stream.unwrap, Stream.runCollect);
+        expect(memRes?.isFailure).toBe(true);
+      }).pipe(
+        Effect.provideService(McpInvocationContext.McpInvocationContext, scope),
+        Effect.provide(failingDreamHubLayer),
       );
     }),
 );

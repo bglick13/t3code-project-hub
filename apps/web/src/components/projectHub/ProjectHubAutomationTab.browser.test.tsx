@@ -3,6 +3,7 @@ import {
   ProjectId,
   ProviderInstanceId,
   RunId,
+  ThreadId,
   type ProjectHubSnapshot,
   type ProjectMemoryRevision,
 } from "@t3tools/contracts";
@@ -1174,10 +1175,11 @@ it("resumes paused recurring timers in place and distinguishes fired and cancele
   expect(timersSection.querySelector('[data-timer-id="timer-oneshot-canceled"]')).not.toBeNull();
 });
 
-it("shows a partial dream run as revertible, with what it left unread and stale requests", async () => {
+it("shows a partial dream run as revertible, with localized Partial badge, archived worker transcript link, unread items, and stale requests", async () => {
   resetMocks();
   await page.viewport(1280, 900);
   const baseSnapshot = makeSnapshot();
+  const dreamThreadId = ThreadId.make("thread:dream:partial-1");
   await using screen = await render(
     <ProjectHubAutomationTab
       environmentId={ENV_ID}
@@ -1192,6 +1194,7 @@ it("shows a partial dream run as revertible, with what it left unread and stale 
             trigger: "scheduled",
             status: "partial",
             modelSelection: null,
+            threadId: dreamThreadId,
             summary: "",
             changedPaths: ["decisions.md"],
             revisionIds: ["rev-after-3"],
@@ -1225,16 +1228,32 @@ it("shows a partial dream run as revertible, with what it left unread and stale 
             completedAt: "2026-11-28T03:20:00.000Z",
             revertedAt: null,
           },
+          {
+            ...baseSnapshot.recentDreamRuns[0]!,
+            id: "dream-run-no-thread",
+            threadId: null,
+          },
         ],
       }}
     />,
   );
 
   const card = screen.container.querySelector('[data-dream-run-id="dream-run-partial"]');
-  expect(card?.textContent).toContain("partial");
+  expect(card?.textContent).toContain("Partial");
+  expect(card?.textContent).not.toContain("partial");
   expect(card?.textContent).toContain("12 items left");
   expect(card?.textContent).toContain("Still wanted? R-3");
   expect(card?.textContent).toContain("Dream worker");
   expect(card?.textContent).toContain("Any edits it made were kept");
   expect(card?.textContent).toContain("Revert");
+
+  const transcriptLink = card?.querySelector<HTMLAnchorElement>("a");
+  expect(transcriptLink).not.toBeNull();
+  expect(transcriptLink?.textContent).toContain("Transcript");
+  expect(transcriptLink?.getAttribute("href")).toBe(
+    `/${ENV_ID}/${encodeURIComponent(dreamThreadId)}`,
+  );
+
+  const noThreadCard = screen.container.querySelector('[data-dream-run-id="dream-run-no-thread"]');
+  expect(noThreadCard?.querySelector("a")).toBeNull();
 });

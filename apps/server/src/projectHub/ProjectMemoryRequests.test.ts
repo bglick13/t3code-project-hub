@@ -159,4 +159,72 @@ describe("request lifecycle", () => {
     expect(Requests.staleRequestIds(content, "2026-11-30")).toEqual(["R-1"]);
     expect(Requests.maxRequestNumber(content, "- [ ] R-9 (2026-01-01) x")).toBe(9);
   });
+
+  it("ignores request-shaped examples outside Open User Requests for lookup, close, remove, and archiving while keeping heading-free archive parsing", () => {
+    const withOutsideExamples = [
+      "# Project Memory Index",
+      "",
+      "## Conventions",
+      "- [ ] R-3 (2026-01-01) Example open request outside section",
+      "- [x] R-4 (2026-01-01) Example closed request outside section (closed 2026-01-02: example)",
+      "",
+      "## Open User Requests",
+      "- [ ] R-3 (2026-11-01) Real open request",
+      "- [x] R-5 (2026-11-01) Real old closed request (closed 2026-11-02: PR #5)",
+      "",
+      "## Links",
+      "- topics/a.md",
+      "",
+    ].join("\n");
+
+    expect(
+      Requests.parseRequests(withOutsideExamples, { sectionOnly: true }).map((r) => r.id),
+    ).toEqual(["R-3", "R-5"]);
+
+    const closed = Requests.closeRequest(withOutsideExamples, {
+      id: "R-3",
+      evidence: "PR #30 merged",
+      today: "2026-11-20",
+    });
+    expect(closed.ok).toBe(true);
+    if (!closed.ok) return;
+    expect(closed.content).toContain("- [ ] R-3 (2026-01-01) Example open request outside section");
+    expect(closed.content).toContain(
+      "- [x] R-3 (2026-11-01) Real open request (closed 2026-11-20: PR #30 merged)",
+    );
+
+    // An ID that only exists outside Open User Requests cannot be closed.
+    const outsideOnly = Requests.closeRequest(
+      "# Index\n\n## Notes\n- [ ] R-9 (2026-01-01) Example only\n\n## Open User Requests\n",
+      { id: "R-9", evidence: "done", today: "2026-11-20" },
+    );
+    expect(outsideOnly).toEqual({
+      ok: false,
+      reason: "request R-9 is not under Open User Requests",
+    });
+
+    // removeRequestLine scoped to section skips the outside example and removes only the real line.
+    const removed = Requests.removeRequestLine(withOutsideExamples, "R-3", { sectionOnly: true });
+    expect(removed?.line).toBe("- [ ] R-3 (2026-11-01) Real open request");
+    expect(removed?.content).toContain(
+      "- [ ] R-3 (2026-01-01) Example open request outside section",
+    );
+
+    // takeArchivableRequests leaves closed examples outside the section untouched.
+    const archived = Requests.takeArchivableRequests(withOutsideExamples, "2026-11-20");
+    expect(archived.archived).toEqual([
+      "- [x] R-5 (2026-11-01) Real old closed request (closed 2026-11-02: PR #5)",
+    ]);
+    expect(archived.content).toContain(
+      "- [x] R-4 (2026-01-01) Example closed request outside section (closed 2026-01-02: example)",
+    );
+
+    // Heading-free archive format still parses and removes requests without sectionOnly.
+    const archiveFile =
+      "# Archived requests (2026)\n\n- [x] R-5 (2026-11-01) Real old closed request (closed 2026-11-02: PR #5)\n";
+    expect(Requests.parseRequests(archiveFile).map((r) => r.id)).toEqual(["R-5"]);
+    expect(Requests.removeRequestLine(archiveFile, "R-5")?.line).toBe(
+      "- [x] R-5 (2026-11-01) Real old closed request (closed 2026-11-02: PR #5)",
+    );
+  });
 });

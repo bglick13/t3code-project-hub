@@ -6935,6 +6935,7 @@
   "19bb8789d76e891d": "Dreamアイドル時間（分）",
   "75a2e9cfc332a54d": "Dream最小イベント数",
   "8e4820f07760d57d": "{count, plural, other {古いパス {count} 件}}",
+  "5a11de9a0c9b30bd": "一部完了",
   "bcfbe60621b1b5f4": "{count, plural, other {週次ロールアップ {count} 件}}",
   "66457e13aab18a36": "{count, plural, other {残り{count}件}}",
   "8e3127c3128da3d4": "まだ必要ですか? {ids}",
@@ -7156,6 +7157,7 @@
     }
   ],
   "c76c9b97d57b0961": "古いパス:",
+  "4efc7c2df15d2082": "トランスクリプト",
   "f667e6055ffbc395": "差分を隠す",
   "f5cff4c4063b51d9": "差分を表示",
   "6db9d84e612c31c1": "Revert",

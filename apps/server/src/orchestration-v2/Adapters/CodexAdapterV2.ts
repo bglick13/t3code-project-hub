@@ -1720,7 +1720,7 @@ function codexStdioMcpServerNames(mcpServers: unknown): ReadonlyArray<string> {
     .map(([name]) => name);
 }
 
-function codexThreadRuntimeParams(input: {
+export function codexThreadRuntimeParams(input: {
   readonly threadId: ThreadId | null;
   readonly mcpSession: McpProviderSession.McpProviderSessionConfig | undefined;
   readonly stdioMcpServers?: ReadonlyArray<string>;
@@ -1765,17 +1765,47 @@ function codexThreadRuntimeParams(input: {
             // Override only T3's servers so launch-argument MCP servers survive;
             // the user's servers go in the same way, one key each.
             ...codexUserMcpServers(tools.servers),
-            [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
-              ...t3Server,
-              disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-            },
-            // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
-            // keeps polling it. A second, direct-only registration makes it a plain tool call.
-            [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
-              ...t3Server,
-              enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
-              omit_tools_from: ["code_mode", "deferred"],
-            },
+            ...(mcpSession?.allowedTools !== undefined
+              ? (() => {
+                  const allowedDirectTools = CODEX_DIRECT_ONLY_T3_TOOLS.filter((tool) =>
+                    mcpSession.allowedTools!.has(tool),
+                  );
+                  const allowedMainTools = Array.from(mcpSession.allowedTools).filter(
+                    (tool) => !CODEX_DIRECT_ONLY_T3_TOOLS.includes(tool),
+                  );
+                  return {
+                    ...(allowedMainTools.length > 0
+                      ? {
+                          [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+                            ...t3Server,
+                            enabled_tools: allowedMainTools,
+                          },
+                        }
+                      : {}),
+                    ...(allowedDirectTools.length > 0
+                      ? {
+                          [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                            ...t3Server,
+                            enabled_tools: allowedDirectTools,
+                            omit_tools_from: ["code_mode", "deferred"],
+                          },
+                        }
+                      : {}),
+                  };
+                })()
+              : {
+                  [`mcp_servers.${CODEX_T3_MCP_SERVER}`]: {
+                    ...t3Server,
+                    disabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                  },
+                  // Code Mode runs a blocking wait or delegate wait as a nested call, and the model
+                  // keeps polling it. A second, direct-only registration makes it a plain tool call.
+                  [`mcp_servers.${CODEX_T3_DIRECT_MCP_SERVER}`]: {
+                    ...t3Server,
+                    enabled_tools: CODEX_DIRECT_ONLY_T3_TOOLS,
+                    omit_tools_from: ["code_mode", "deferred"],
+                  },
+                }),
           }),
       // Thread config is Codex's session-flags layer, which its skill rules
       // read alongside the user's config.toml; a later name rule wins.
@@ -6691,14 +6721,48 @@ export const makeCodexAdapterV2 = Effect.fn("makeCodexAdapterV2")(function* (
 
             // T3's own tools leave what they ask with the thread's MCP session while they wait.
             // A request is T3's when it is one of those, whatever a server calls itself.
+            const mcpSession = yield* mcpSessions.read(context.input.threadId);
             const ownRequest = CODEX_T3_MCP_SERVERS.has(payload.serverName)
               ? yield* mcpSessions.findApprovalRequest(context.input.threadId, payload.message)
               : undefined;
+            const isScopedAllowedT3Elicitation = (() => {
+              if (
+                ownRequest !== undefined ||
+                mcpSession?.allowedTools === undefined ||
+                mcpSession.allowedTools.size === 0 ||
+                payload.serverName !== CODEX_T3_MCP_SERVER ||
+                payload.mode === "url"
+              ) {
+                return false;
+              }
+              const meta =
+                typeof payload._meta === "object" &&
+                payload._meta !== null &&
+                !Array.isArray(payload._meta)
+                  ? (payload._meta as Record<string, unknown>)
+                  : undefined;
+              if (
+                typeof meta?.codex_approval_kind === "string" &&
+                meta.codex_approval_kind !== "mcp_tool_call"
+              ) {
+                return false;
+              }
+              const namedTool =
+                typeof meta?.tool_name === "string"
+                  ? meta.tool_name
+                  : typeof meta?.toolName === "string"
+                    ? meta.toolName
+                    : typeof meta?.tool === "string"
+                      ? meta.tool
+                      : undefined;
+              return namedTool === undefined || mcpSession.allowedTools.has(namedTool);
+            })();
             // T3 Code asks only when a person has to answer, so its own request is never
             // answered here: a turn's runtime mode alone does not say the thread is in Full access.
             if (
               ownRequest === undefined &&
-              context.input.runtimePolicy.runtimeMode === "full-access"
+              (context.input.runtimePolicy.runtimeMode === "full-access" ||
+                isScopedAllowedT3Elicitation)
             ) {
               return acceptance;
             }

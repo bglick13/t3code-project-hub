@@ -6964,6 +6964,7 @@
   "19bb8789d76e891d": "Dream-inaktivitetsminuter",
   "75a2e9cfc332a54d": "Minsta antal Dream-händelser",
   "8e4820f07760d57d": "{count, plural, one {{count} inaktuell sökväg} other {{count} inaktuella sökvägar}}",
+  "5a11de9a0c9b30bd": "Delvis",
   "bcfbe60621b1b5f4": "{count, plural, one {{count} veckosammanfattning} other {{count} veckosammanfattningar}}",
   "66457e13aab18a36": "{count, plural, one {{count} objekt kvar} other {{count} objekt kvar}}",
   "8e3127c3128da3d4": "Fortfarande önskat? {ids}",
@@ -7185,6 +7186,7 @@
     }
   ],
   "c76c9b97d57b0961": "Inaktuella sökvägar:",
+  "4efc7c2df15d2082": "Transkript",
   "f667e6055ffbc395": "Dölj diff",
   "f5cff4c4063b51d9": "Granska diff",
   "6db9d84e612c31c1": "Revert",

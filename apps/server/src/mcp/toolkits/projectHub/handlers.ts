@@ -211,8 +211,13 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     config = resolvedConfig;
   }
   const threadId = caller.scope.thread?.threadId ?? null;
+  // Fail closed on dream identity lookup errors so a dream worker never downgrades to a normal worker.
+  const isDreamThread =
+    mode !== "read" &&
+    threadId !== null &&
+    (yield* hub.dreams.isDreamThread(threadId).pipe(Effect.mapError(mapDomainError)));
   // A dream worker may only change memory; every other Hub write is refused.
-  if (mode === "write" && threadId !== null && (yield* hub.dreams.isDreamThread(threadId))) {
+  if (mode === "write" && isDreamThread) {
     return yield* new OrchestratorMcpFailure({
       code: "capability_denied",
       message: "A dream worker may only use project_memory.",
@@ -281,6 +286,7 @@ const resolveCallerProject = Effect.fn("ProjectHubMcp.resolveCallerProject")(fun
     projectId: targetProjectId,
     config,
     threadId,
+    isDreamThread,
     effectiveThreadId,
     authorEnvironmentId,
     effectiveLimits,
@@ -1338,23 +1344,20 @@ const makeHandlers = (
     McpToolAccess.writes(
       (input) =>
         Effect.gen(function* () {
-          const { hub, projectId, threadId, memoryActor } = yield* resolveCallerProject(
-            input.projectId,
-            "memory-write",
-          );
-          // A dream worker's writes are tagged with its run, so the whole run can be reverted.
+          const { hub, projectId, threadId, isDreamThread, memoryActor } =
+            yield* resolveCallerProject(input.projectId, "memory-write");
+          // A dream worker's writes are tied to its live running dream (only dream_finish may
+          // complete a settled partial run); a dream thread without an active run fails closed.
           const dreamRunId =
             threadId === null
               ? null
               : yield* hub.dreams
-                  .runningDreamForThread(projectId, threadId)
+                  .runningDreamForThread(
+                    projectId,
+                    threadId,
+                    input.action === "dream_finish" ? { allowPartial: true } : undefined,
+                  )
                   .pipe(Effect.mapError(mapDomainError));
-          const actor = {
-            actorThreadId: threadId,
-            actorKind: dreamRunId === null ? memoryActor : ("dream" as const),
-            dreamRunId,
-          };
-          const reason = input.reason === undefined ? {} : { reason: input.reason };
           if (input.action === "dream_inputs" || input.action === "dream_finish") {
             if (dreamRunId === null) {
               return yield* new OrchestratorMcpFailure({
@@ -1378,6 +1381,19 @@ const makeHandlers = (
                 .pipe(Effect.mapError(mapDomainError)),
             };
           }
+          if (isDreamThread && dreamRunId === null) {
+            return yield* new OrchestratorMcpFailure({
+              code: "capability_denied",
+              message:
+                "This dream run is no longer active; memory writes from this dream worker are closed.",
+            });
+          }
+          const actor = {
+            actorThreadId: threadId,
+            actorKind: isDreamThread || dreamRunId !== null ? ("dream" as const) : memoryActor,
+            dreamRunId,
+          };
+          const reason = input.reason === undefined ? {} : { reason: input.reason };
           if (input.action === "close_request") {
             return {
               file: yield* hub.memory
@@ -1396,8 +1412,7 @@ const makeHandlers = (
                 .reopenRequest({
                   projectId,
                   requestId: yield* required(input.requestId, "requestId"),
-                  actorThreadId: threadId,
-                  actorKind: actor.actorKind,
+                  ...actor,
                 })
                 .pipe(Effect.mapError(mapDomainError)),
             };

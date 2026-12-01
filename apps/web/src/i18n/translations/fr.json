@@ -6963,6 +6963,7 @@
   "19bb8789d76e891d": "Minutes d'inactivité Dream",
   "75a2e9cfc332a54d": "Événements minimum pour Dream",
   "8e4820f07760d57d": "{count, plural, one {{count} chemin obsolète} other {{count} chemins obsolètes}}",
+  "5a11de9a0c9b30bd": "Partiel",
   "bcfbe60621b1b5f4": "{count, plural, one {{count} résumé hebdomadaire} other {{count} résumés hebdomadaires}}",
   "66457e13aab18a36": "{count, plural, one {{count} élément restant} other {{count} éléments restants}}",
   "8e3127c3128da3d4": "Toujours souhaité ? {ids}",
@@ -7184,6 +7185,7 @@
     }
   ],
   "c76c9b97d57b0961": "Chemins obsolètes :",
+  "4efc7c2df15d2082": "Transcription",
   "f667e6055ffbc395": "Masquer le diff",
   "f5cff4c4063b51d9": "Inspecter le diff",
   "6db9d84e612c31c1": "Revert",

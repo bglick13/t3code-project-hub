@@ -2927,9 +2927,12 @@ export function claudeMcpQueryOverrides(input: {
     return input.allowedTools === undefined ? {} : { allowedTools: input.allowedTools };
   }
   const tools = session.tools ?? McpProviderSession.EMPTY_MCP_PROVIDER_SESSION_TOOLS;
-  const mcpAllowedTools = input.readOnlySandbox
-    ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
-    : [CLAUDE_T3_MCP_TOOL_WILDCARD];
+  const mcpAllowedTools =
+    session.allowedTools !== undefined
+      ? Array.from(session.allowedTools, (name) => `mcp__${CLAUDE_T3_MCP_SERVER}__${name}`)
+      : input.readOnlySandbox
+        ? CLAUDE_READ_ONLY_T3_MCP_ALLOWED_TOOLS
+        : [CLAUDE_T3_MCP_TOOL_WILDCARD];
   // The user's servers are not pre-approved: full access already skips the
   // prompt, so an allow rule would only bypass the modes that ask to approve.
   return {
@@ -13568,9 +13571,16 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             });
           }
 
+          const mcpSession = yield* mcpSessions.read(context.input.threadId);
+          const isScopedAllowedT3McpTool =
+            mcpSession?.allowedTools !== undefined &&
+            toolName.startsWith(`mcp__${CLAUDE_T3_MCP_SERVER}__`) &&
+            mcpSession.allowedTools.has(toolName.slice(`mcp__${CLAUDE_T3_MCP_SERVER}__`.length));
+
           if (
             heldForEcho &&
             toolName !== "ExitPlanMode" &&
+            !isScopedAllowedT3McpTool &&
             (toolName === "AskUserQuestion" || requiresClaudeApproval(context))
           ) {
             // The SDK blocks prompt echoes on permission answers; release held output except for ExitPlanMode.
@@ -13688,7 +13698,7 @@ export const makeClaudeAdapterV2 = Effect.fn("makeClaudeAdapterV2")(function* (
             } satisfies PermissionResult;
           }
 
-          if (!requiresClaudeApproval(context)) {
+          if (isScopedAllowedT3McpTool || !requiresClaudeApproval(context)) {
             return {
               behavior: "allow",
               updatedInput: toolInput,

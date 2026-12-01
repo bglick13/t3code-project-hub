@@ -6965,6 +6965,7 @@
   "19bb8789d76e891d": "Minuty bezczynności dla dreaming",
   "75a2e9cfc332a54d": "Minimalna liczba zdarzeń dla dreaming",
   "8e4820f07760d57d": "{count, plural, one {{count} nieaktualna ścieżka} few {{count} nieaktualne ścieżki} many {{count} nieaktualnych ścieżek} other {{count} nieaktualnych ścieżek}}",
+  "5a11de9a0c9b30bd": "Częściowy",
   "bcfbe60621b1b5f4": "{count, plural, one {{count} podsumowanie tygodniowe} few {{count} podsumowania tygodniowe} many {{count} podsumowań tygodniowych} other {{count} podsumowań tygodniowych}}",
   "66457e13aab18a36": "{count, plural, one {Został {count} element} few {Zostały {count} elementy} many {Zostało {count} elementów} other {Zostało {count} elementu}}",
   "8e3127c3128da3d4": "Nadal potrzebne? {ids}",
@@ -7191,6 +7192,7 @@
     }
   ],
   "c76c9b97d57b0961": "Nieaktualne ścieżki:",
+  "4efc7c2df15d2082": "Transkrypt",
   "f667e6055ffbc395": "Ukryj różnice",
   "f5cff4c4063b51d9": "Pokaż różnice",
   "6db9d84e612c31c1": "Revert",

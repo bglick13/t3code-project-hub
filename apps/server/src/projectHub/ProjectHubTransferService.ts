@@ -335,6 +335,15 @@ const ProjectHubBundleDreamCoverage = Schema.Struct({
   coveredAt: IsoDateTime,
 });
 
+const ProjectHubBundleDreamRunFile = Schema.Struct({
+  dreamRunId: TrimmedNonEmptyString,
+  relPath: TrimmedNonEmptyString,
+  beforeRevision: Schema.NullOr(NonNegativeInt),
+  beforeSha256: Schema.NullOr(Schema.String),
+  beforeSummary: Schema.NullOr(Schema.String),
+  beforePinned: Schema.NullOr(Schema.Boolean),
+});
+
 const ProjectHubBundleArtifactCommentAnchor = Schema.Struct({
   id: TrimmedNonEmptyString,
   artifactId: TrimmedNonEmptyString,
@@ -378,6 +387,8 @@ const ProjectHubBundlePayload = Schema.Struct({
   dreamRuns: Schema.optional(Schema.Array(ProjectHubBundleDreamRun)),
   // Which inputs dreams have read; absent in bundles from older servers.
   dreamCoverage: Schema.optional(Schema.Array(ProjectHubBundleDreamCoverage)),
+  // Pre-image metadata for files touched by dream runs (required to revert in-flight runs cleanly).
+  dreamRunFiles: Schema.optional(Schema.Array(ProjectHubBundleDreamRunFile)),
   artifactCommentAnchors: Schema.optional(Schema.Array(ProjectHubBundleArtifactCommentAnchor)),
   artifactCommentReplies: Schema.optional(Schema.Array(ProjectHubBundleArtifactCommentReply)),
 });
@@ -699,6 +710,7 @@ interface HubSchemaCapabilities {
   readonly memoryRevisionHasDreamRunId: boolean;
   readonly dreamRunHasThreadId: boolean;
   readonly hasDreamCoverageTable: boolean;
+  readonly hasDreamRunFilesTable: boolean;
   readonly hasArtifactCommentAnchorsTable: boolean;
   readonly hasArtifactCommentRepliesTable: boolean;
   readonly hasNightlyDreamsTable: boolean;
@@ -1535,6 +1547,7 @@ const inspectHubSchema = Effect.fnUntraced(function* (sql: SqlClient.SqlClient) 
     memoryRevisionHasDreamRunId: memoryRevCols.has("dream_run_id"),
     dreamRunHasThreadId: dreamRunCols.has("thread_id"),
     hasDreamCoverageTable: tableSet.has("hub_dream_coverage"),
+    hasDreamRunFilesTable: tableSet.has("hub_dream_run_files"),
     hasNightlyDreamsTable: tableSet.has("project_hub_nightly_dreams"),
     hasArtifactCommentAnchorsTable: tableSet.has("hub_artifact_comment_anchors"),
     hasArtifactCommentRepliesTable: tableSet.has("hub_artifact_comment_replies"),
@@ -2674,6 +2687,24 @@ const make = Effect.gen(function* () {
                   ORDER BY kind ASC, item_id ASC
                 `
               : [];
+            const dreamRunFileRows =
+              schema.hasDreamRunFilesTable && schema.hasDreamRunsTable
+                ? yield* db.sql<{
+                    readonly dream_run_id: string;
+                    readonly rel_path: string;
+                    readonly before_revision: number | null;
+                    readonly before_sha256: string | null;
+                    readonly before_summary: string | null;
+                    readonly before_pinned: number | null;
+                  }>`
+                    SELECT f.dream_run_id, f.rel_path, f.before_revision, f.before_sha256,
+                           f.before_summary, f.before_pinned
+                    FROM hub_dream_run_files f
+                    INNER JOIN hub_dream_runs r ON r.id = f.dream_run_id
+                    WHERE r.project_id = ${projectId}
+                    ORDER BY f.dream_run_id ASC, f.rel_path ASC
+                  `
+                : [];
             const nightlyDreamRows = schema.hasNightlyDreamsTable
               ? yield* db.sql<{ readonly timer_id: string }>`
                   SELECT timer_id FROM project_hub_nightly_dreams WHERE project_id = ${projectId}
@@ -2716,6 +2747,7 @@ const make = Effect.gen(function* () {
               inboxRows,
               dreamRunRows,
               dreamCoverageRows,
+              dreamRunFileRows,
               nightlyDreamTimerId: nightlyDreamRows[0]?.timer_id ?? null,
               artifactCommentAnchorRows,
               artifactCommentReplyRows,
@@ -2746,6 +2778,7 @@ const make = Effect.gen(function* () {
         inboxRows,
         dreamRunRows,
         dreamCoverageRows,
+        dreamRunFileRows,
         nightlyDreamTimerId,
         artifactCommentAnchorRows,
         artifactCommentReplyRows,
@@ -3143,6 +3176,18 @@ const make = Effect.gen(function* () {
                 version: row.version,
                 dreamRunId: row.dream_run_id,
                 coveredAt: row.covered_at,
+              })),
+            }
+          : {}),
+        ...(dreamRunFileRows.length > 0
+          ? {
+              dreamRunFiles: dreamRunFileRows.map((row) => ({
+                dreamRunId: row.dream_run_id,
+                relPath: row.rel_path,
+                beforeRevision: row.before_revision === null ? null : Number(row.before_revision),
+                beforeSha256: row.before_sha256,
+                beforeSummary: row.before_summary,
+                beforePinned: row.before_pinned === null ? null : row.before_pinned === 1,
               })),
             }
           : {}),
@@ -3614,6 +3659,14 @@ const make = Effect.gen(function* () {
                   // disabled landing keeps the old binding instead of freeing that thread to run.
                   if (preservedTombstone !== null && existingHub?.coordinator_thread_id != null) {
                     keptCoordinatorThreadId = ThreadId.make(existingHub.coordinator_thread_id);
+                  }
+                  if (destSchema.hasDreamRunFilesTable && destSchema.hasDreamRunsTable) {
+                    yield* db.sql`
+                      DELETE FROM hub_dream_run_files
+                      WHERE dream_run_id IN (
+                        SELECT id FROM hub_dream_runs WHERE project_id = ${targetProjectId}
+                      )
+                    `;
                   }
                   yield* db.sql`
                     DELETE FROM hub_memory_fts WHERE project_id = ${targetProjectId}
@@ -4115,6 +4168,25 @@ const make = Effect.gen(function* () {
                         (project_id, kind, item_id, version, dream_run_id, covered_at)
                       VALUES (${targetProjectId}, ${item.kind}, ${item.itemId}, ${item.version},
                         ${item.dreamRunId}, ${item.coveredAt})
+                    `;
+                  }
+                }
+                if (destSchema.hasDreamRunFilesTable) {
+                  const importedRunIds = new Set(dreamRuns.map((run) => run.id));
+                  for (const item of payload.dreamRunFiles ?? []) {
+                    if (!importedRunIds.has(item.dreamRunId)) continue;
+                    yield* db.sql`
+                      INSERT OR REPLACE INTO hub_dream_run_files (
+                        dream_run_id, rel_path, before_revision, before_sha256, before_summary,
+                        before_pinned
+                      ) VALUES (
+                        ${item.dreamRunId},
+                        ${item.relPath},
+                        ${item.beforeRevision},
+                        ${item.beforeSha256},
+                        ${item.beforeSummary},
+                        ${item.beforePinned === null ? null : item.beforePinned ? 1 : 0}
+                      )
                     `;
                   }
                 }

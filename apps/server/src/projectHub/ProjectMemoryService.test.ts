@@ -207,3 +207,82 @@ it("paged reads cut long files into line pages or a heading's section", () => {
   expect(section.ok && section.content).toBe("## B\ntwo\nthree");
   expect(ProjectMemoryService.pageMemoryContent("# A", { section: "Z" }).ok).toBe(false);
 });
+
+it.effect(
+  "reopenRequest is atomic across archive and MEMORY.md when MEMORY.md exceeds MAX_MEMORY_FILE_BYTES, and skips request-shaped examples outside Open User Requests",
+  () =>
+    Effect.gen(function* () {
+      const { projectId, memory } = yield* setup();
+      yield* memory.closeRequest({
+        projectId,
+        requestId: "R-1",
+        evidence: "Shipped in v2",
+        actorKind: "coordinator",
+      });
+      yield* TestClock.adjust("8 days");
+      const maintained = yield* memory.maintainRequests({ projectId });
+      expect(maintained.archived).toEqual(["R-1"]);
+      const archivePath = "archive/requests-2026.md";
+      const archiveBefore = yield* memory.read(projectId, archivePath);
+      expect(archiveBefore.content).toContain("R-1 (2026-11-01) Add CSV export");
+
+      // Fill MEMORY.md right up to MAX_MEMORY_FILE_BYTES so reopening R-1 pushes it over the limit.
+      const indexBefore = yield* memory.read(projectId, "MEMORY.md");
+      const fillerLen =
+        ProjectMemoryService.MAX_MEMORY_FILE_BYTES -
+        Buffer.byteLength(indexBefore.content, "utf8") -
+        4;
+      yield* memory.write({
+        projectId,
+        relPath: "MEMORY.md",
+        content: `${indexBefore.content}\n${"x".repeat(Math.max(0, fillerLen))}`,
+        expectedRevision: indexBefore.revision,
+        actorKind: "user",
+      });
+
+      const failed = yield* Effect.exit(
+        memory.reopenRequest({
+          projectId,
+          requestId: "R-1",
+          actorKind: "coordinator",
+        }),
+      );
+      expect(failure(failed)).toContain("exceeds maximum memory file size");
+
+      // The archived request MUST remain intact in both DB and disk (no partial removal).
+      const archiveAfterFailure = yield* memory.read(projectId, archivePath);
+      expect(archiveAfterFailure.revision).toBe(archiveBefore.revision);
+      expect(archiveAfterFailure.content).toBe(archiveBefore.content);
+
+      // Shrink MEMORY.md and place an example `- [ ] R-1` outside Open User Requests:
+      // reopenRequest must ignore the outside example and reopen R-1 from the archive cleanly.
+      const bloated = yield* memory.read(projectId, "MEMORY.md");
+      yield* memory.write({
+        projectId,
+        relPath: "MEMORY.md",
+        content: [
+          "# Project Memory Index",
+          "",
+          "## Conventions",
+          "- [ ] R-1 (2026-01-01) Example outside section",
+          "",
+          "## Open User Requests",
+          "- [ ] R-2 (2026-11-01) Keep login working",
+          "",
+        ].join("\n"),
+        expectedRevision: bloated.revision,
+        actorKind: "user",
+      });
+
+      const reopened = yield* memory.reopenRequest({
+        projectId,
+        requestId: "R-1",
+        actorKind: "coordinator",
+      });
+      expect(reopened.content).toContain("- [ ] R-1 (2026-01-01) Example outside section");
+      expect(reopened.content).toContain("- [ ] R-1 (2026-11-01) Add CSV export");
+      expect((yield* memory.read(projectId, archivePath)).content).not.toContain(
+        "R-1 (2026-11-01)",
+      );
+    }).pipe(Effect.provide(testLayer())),
+);

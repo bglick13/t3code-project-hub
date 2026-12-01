@@ -6934,6 +6934,7 @@
   "19bb8789d76e891d": "Dream 유휴 시간(분)",
   "75a2e9cfc332a54d": "Dream 최소 이벤트 수",
   "8e4820f07760d57d": "{count, plural, other {오래된 경로 {count}개}}",
+  "5a11de9a0c9b30bd": "부분 완료",
   "bcfbe60621b1b5f4": "{count, plural, other {주간 요약 {count}개}}",
   "66457e13aab18a36": "{count, plural, other {{count}개 남음}}",
   "8e3127c3128da3d4": "아직 필요한가요? {ids}",
@@ -7155,6 +7156,7 @@
     }
   ],
   "c76c9b97d57b0961": "오래된 경로:",
+  "4efc7c2df15d2082": "대화 기록",
   "f667e6055ffbc395": "차이 숨기기",
   "f5cff4c4063b51d9": "차이 보기",
   "6db9d84e612c31c1": "Revert",

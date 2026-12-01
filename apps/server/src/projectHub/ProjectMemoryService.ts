@@ -581,6 +581,7 @@ export class ProjectMemoryService extends Context.Service<
       readonly requestId: string;
       readonly actorThreadId?: ThreadId | null | undefined;
       readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
     }) => Effect.Effect<
       ProjectMemoryWriteResult,
       | ProjectHubValidationError
@@ -1915,6 +1916,70 @@ const make = Effect.gen(function* () {
     return rows.map((row) => row.content);
   });
 
+  const assertActiveDreamTx = Effect.fn("ProjectMemoryService.assertActiveDreamTx")(
+    function* (input: {
+      readonly projectId: ProjectId;
+      readonly actorThreadId: ThreadId | null;
+      readonly actorKind: ProjectMemoryActorKind;
+      readonly dreamRunId?: string | null | undefined;
+    }) {
+      if (input.dreamRunId) {
+        const rows =
+          input.actorKind === "dream" && input.actorThreadId !== null
+            ? yield* db.sql<{ readonly id: string }>`
+              SELECT id FROM hub_dream_runs
+              WHERE project_id = ${input.projectId}
+                AND id = ${input.dreamRunId}
+                AND status = 'running'
+                AND thread_id = ${input.actorThreadId}
+              LIMIT 1
+            `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "memory.assertActiveDream", cause }),
+                ),
+              )
+            : yield* db.sql<{ readonly id: string }>`
+              SELECT id FROM hub_dream_runs
+              WHERE project_id = ${input.projectId}
+                AND id = ${input.dreamRunId}
+                AND status = 'running'
+              LIMIT 1
+            `.pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({ operation: "memory.assertActiveDream", cause }),
+                ),
+              );
+        if (rows.length === 0) {
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectDreamRun",
+            id: input.dreamRunId,
+            reason: "This dream run is no longer active; memory writes are closed.",
+          });
+        }
+        return;
+      }
+      if (input.actorThreadId !== null) {
+        const dreamThreadRows = yield* db.sql<{ readonly id: string }>`
+        SELECT id FROM hub_dream_runs WHERE thread_id = ${input.actorThreadId} LIMIT 1
+      `.pipe(
+          Effect.mapError(
+            (cause) =>
+              new ProjectHubStorageError({ operation: "memory.assertNotDreamThread", cause }),
+          ),
+        );
+        if (dreamThreadRows.length > 0) {
+          return yield* new ProjectHubConflictError({
+            entity: "ProjectDreamRun",
+            id: input.actorThreadId,
+            reason: "Dream worker threads may only write memory while their dream run is active.",
+          });
+        }
+      }
+    },
+  );
+
   const writeUnlocked = Effect.fn("ProjectMemoryService.writeUnlocked")(function* (
     input: WriteInput,
   ) {
@@ -2086,6 +2151,13 @@ const make = Effect.gen(function* () {
       db.sql
         .withTransaction(
           Effect.gen(function* () {
+            yield* assertActiveDreamTx({
+              projectId: input.projectId,
+              actorThreadId,
+              actorKind: input.actorKind,
+              dreamRunId: input.dreamRunId,
+            });
+
             const preTxRows = yield* db.sql<MemoryFileRow>`
               SELECT * FROM hub_memory_files
               WHERE project_id = ${input.projectId} AND rel_path = ${relPath}
@@ -3128,15 +3200,396 @@ const make = Effect.gen(function* () {
     );
   });
 
+  /** Commits multiple memory writes in a single SQLite transaction with staged atomic disk renames. */
+  const writeBatchUnlocked = Effect.fn("ProjectMemoryService.writeBatchUnlocked")(function* (
+    projectId: ProjectId,
+    inputs: ReadonlyArray<WriteInput>,
+  ) {
+    if (inputs.length === 0) return [] as ReadonlyArray<ProjectMemoryWriteResult>;
+    if (inputs.length === 1) {
+      return [yield* writeUnlocked(inputs[0]!)] as ReadonlyArray<ProjectMemoryWriteResult>;
+    }
+    const [projectFiles, projectMaxRevisions] = yield* Effect.all([
+      db.sql<MemoryFileRow>`
+        SELECT * FROM hub_memory_files
+        WHERE project_id = ${projectId}
+      `,
+      db.sql<{ readonly rel_path: string; readonly max_revision: number | null }>`
+        SELECT rel_path, MAX(revision) AS max_revision
+        FROM hub_memory_revisions
+        WHERE project_id = ${projectId}
+        GROUP BY rel_path
+      `,
+    ]).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "memory.writeBatch.lookup", cause }),
+      ),
+    );
+
+    const seenFolded = new Set<string>();
+    const memoryRoot = db.memoryDir(projectId);
+    const plan: Array<{
+      readonly input: WriteInput;
+      readonly relPath: string;
+      readonly absPath: string;
+      readonly tempPath: string;
+      readonly written: ProjectMemoryWriteResult;
+      readonly reason: string;
+    }> = [];
+
+    for (const item of inputs) {
+      const relPath = yield* normalizeMemoryRelPath(item.relPath);
+      const foldedTarget = foldMemoryRelPath(relPath);
+      if (seenFolded.has(foldedTarget)) {
+        return yield* new ProjectHubValidationError({
+          field: "relPath",
+          reason: `duplicate path '${relPath}' in memory write batch`,
+        });
+      }
+      seenFolded.add(foldedTarget);
+      const matchingExisting = projectFiles.filter(
+        (row) => foldMemoryRelPath(row.rel_path) === foldedTarget,
+      );
+      const caseCollision = matchingExisting.find((row) => row.rel_path !== relPath);
+      if (caseCollision !== undefined) {
+        return yield* new ProjectHubConflictError({
+          entity: "MemoryFile",
+          id: relPath,
+          reason: `path '${relPath}' collides with existing file '${caseCollision.rel_path}' under case/Unicode normalization`,
+        });
+      }
+      const existing = matchingExisting.find((row) => row.rel_path === relPath);
+      if (item.expectedRevision !== undefined) {
+        const currentRevision = existing === undefined ? 0 : Number(existing.revision);
+        if (currentRevision !== item.expectedRevision) {
+          return yield* new ProjectHubConflictError({
+            entity: "MemoryFile",
+            id: relPath,
+            reason: `expected revision ${item.expectedRevision}, found ${currentRevision}`,
+          });
+        }
+      }
+      const agentWriter = item.actorKind !== "user" && item.actorKind !== "system";
+      if (
+        foldedTarget.startsWith(`${ProjectMemoryRequests.REQUEST_ARCHIVE_DIR}/`) &&
+        item.actorKind !== "system" &&
+        item.allowRequestChanges !== true
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "relPath",
+          reason: "archive/ is kept by the server; bring a request back with reopen_request",
+        });
+      }
+      if (
+        item.actorKind === "dream" &&
+        (foldedTarget === "instructions.md" || foldedTarget.startsWith("episodic/weekly/"))
+      ) {
+        return yield* new ProjectHubValidationError({
+          field: "relPath",
+          reason: "the dream may not write INSTRUCTIONS.md or episodic/weekly/",
+        });
+      }
+      if (agentWriter && existing !== undefined && item.expectedRevision === undefined) {
+        return yield* new ProjectHubValidationError({
+          field: "expectedRevision",
+          reason: `required to change existing file '${relPath}': read it and pass its revision (${existing.revision})`,
+        });
+      }
+
+      const isIndex = foldedTarget === "memory.md";
+      const previousContent =
+        existing === undefined || !isIndex
+          ? ""
+          : yield* read(projectId, relPath).pipe(
+              Effect.map((file) => file.content),
+              Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed("") }),
+            );
+      if (isIndex && agentWriter && item.allowRequestChanges !== true) {
+        const dropped = ProjectMemoryRequests.droppedOpenRequests(previousContent, item.content);
+        if (dropped.length > 0) {
+          return yield* new ProjectHubValidationError({
+            field: "content",
+            reason: `would remove or change open request ${dropped.join(", ")}. Keep each open request line exactly as it is; close one with close_request and its evidence.`,
+          });
+        }
+      }
+      let content = item.content;
+      if (isIndex) {
+        const archives = yield* readRequestArchives(projectId);
+        content = ProjectMemoryRequests.assignRequestIds(content, {
+          today: (yield* nowIso).slice(0, 10),
+          lastNumber: ProjectMemoryRequests.maxRequestNumber(content, previousContent, ...archives),
+        }).content;
+      }
+      const byteSize = Buffer.byteLength(content, "utf8");
+      if (byteSize > MAX_MEMORY_FILE_BYTES) {
+        return yield* new ProjectHubValidationError({
+          field: "content",
+          reason: `exceeds maximum memory file size of ${MAX_MEMORY_FILE_BYTES} bytes`,
+        });
+      }
+
+      let highestPriorRevision = existing === undefined ? 0 : Number(existing.revision);
+      for (const row of projectMaxRevisions) {
+        if (foldMemoryRelPath(row.rel_path) === foldedTarget) {
+          highestPriorRevision = Math.max(highestPriorRevision, Number(row.max_revision ?? 0));
+        }
+      }
+      const nextRevision = highestPriorRevision + 1;
+      const hash = yield* sha256Hex(content);
+      const summary = item.summary ?? (existing?.summary || deriveSummary(content));
+      const pinned = item.pinned ?? (existing === undefined ? false : existing.pinned === 1);
+      const now = yield* nowIso;
+      const revisionId = yield* nextUuid();
+      const actorThreadId = item.actorThreadId ?? null;
+      const reason = item.reason ?? "";
+      const absPath = path.join(memoryRoot, relPath);
+      const tempPath = path.join(
+        path.dirname(absPath),
+        `.${path.basename(absPath)}.tmp-${revisionId}`,
+      );
+
+      plan.push({
+        input: item,
+        relPath,
+        absPath,
+        tempPath,
+        reason,
+        written: {
+          projectId,
+          relPath,
+          revision: nextRevision,
+          revisionId,
+          sha256: hash,
+          byteSize,
+          summary,
+          pinned,
+          updatedByThreadId: actorThreadId,
+          updatedByActor: item.actorKind,
+          updatedAt: now,
+          content,
+        },
+      });
+    }
+
+    yield* Effect.scoped(
+      Effect.gen(function* () {
+        const stagedEntries: Array<{
+          readonly entry: (typeof plan)[number];
+          readonly expectedParentIdentity: ParentDirIdentity | null;
+          readonly staged: StagedTempHandle;
+        }> = [];
+        for (const entry of plan) {
+          const prepared = yield* ensureSafeMemoryTargetPath(memoryRoot, entry.relPath, {
+            createDirs: true,
+            operation: "memory.writeBatch.mkdir",
+          });
+          const staged = yield* acquireStagedTempFile({
+            memoryRoot,
+            relPath: entry.relPath,
+            tempPath: entry.tempPath,
+            bytes: Buffer.from(entry.written.content, "utf8"),
+            expectedParentIdentity: prepared.parentIdentity,
+            operation: "memory.writeBatch.stageFile",
+          });
+          stagedEntries.push({
+            entry,
+            expectedParentIdentity: prepared.parentIdentity,
+            staged,
+          });
+        }
+
+        yield* Effect.uninterruptible(
+          Effect.gen(function* () {
+            yield* db.sql
+              .withTransaction(
+                Effect.gen(function* () {
+                  for (const { entry } of stagedEntries) {
+                    const { input: item, relPath, written, reason } = entry;
+                    yield* assertActiveDreamTx({
+                      projectId,
+                      actorThreadId: written.updatedByThreadId,
+                      actorKind: item.actorKind,
+                      dreamRunId: item.dreamRunId,
+                    });
+                    const preTxRows = yield* db.sql<MemoryFileRow>`
+                      SELECT * FROM hub_memory_files
+                      WHERE project_id = ${projectId} AND rel_path = ${relPath}
+                      LIMIT 1
+                    `.pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                      ),
+                    );
+                    const beforeMeta = preTxRows[0] === undefined ? null : decodeMeta(preTxRows[0]);
+                    yield* db.sql`
+                      INSERT INTO hub_memory_files (
+                        project_id,
+                        rel_path,
+                        revision,
+                        sha256,
+                        byte_size,
+                        summary,
+                        pinned,
+                        updated_by_thread_id,
+                        updated_by_actor,
+                        updated_at
+                      ) VALUES (
+                        ${projectId},
+                        ${relPath},
+                        ${written.revision},
+                        ${written.sha256},
+                        ${written.byteSize},
+                        ${written.summary},
+                        ${written.pinned ? 1 : 0},
+                        ${written.updatedByThreadId},
+                        ${item.actorKind},
+                        ${written.updatedAt}
+                      )
+                      ON CONFLICT(project_id, rel_path) DO UPDATE SET
+                        revision = excluded.revision,
+                        sha256 = excluded.sha256,
+                        byte_size = excluded.byte_size,
+                        summary = excluded.summary,
+                        pinned = excluded.pinned,
+                        updated_by_thread_id = excluded.updated_by_thread_id,
+                        updated_by_actor = excluded.updated_by_actor,
+                        updated_at = excluded.updated_at
+                    `.pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                      ),
+                    );
+                    yield* db.sql`
+                      INSERT INTO hub_memory_revisions (
+                        id,
+                        project_id,
+                        rel_path,
+                        revision,
+                        content,
+                        summary,
+                        pinned,
+                        reason,
+                        actor_thread_id,
+                        actor_kind,
+                        dream_run_id,
+                        created_at
+                      ) VALUES (
+                        ${written.revisionId},
+                        ${projectId},
+                        ${relPath},
+                        ${written.revision},
+                        ${written.content},
+                        ${written.summary},
+                        ${written.pinned ? 1 : 0},
+                        ${reason},
+                        ${written.updatedByThreadId},
+                        ${item.actorKind},
+                        ${item.dreamRunId ?? null},
+                        ${written.updatedAt}
+                      )
+                    `.pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                      ),
+                    );
+                    yield* db.sql`
+                      DELETE FROM hub_memory_fts
+                      WHERE project_id = ${projectId} AND rel_path = ${relPath}
+                    `.pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                      ),
+                    );
+                    yield* db.sql`
+                      INSERT INTO hub_memory_fts (project_id, rel_path, content)
+                      VALUES (${projectId}, ${relPath}, ${written.content})
+                    `.pipe(
+                      Effect.mapError(
+                        (cause) =>
+                          new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                      ),
+                    );
+                    if (item.dreamRunId) {
+                      yield* db.sql`
+                        INSERT OR IGNORE INTO hub_dream_run_files (
+                          dream_run_id, rel_path, before_revision, before_sha256, before_summary,
+                          before_pinned
+                        ) VALUES (
+                          ${item.dreamRunId},
+                          ${relPath},
+                          ${beforeMeta?.revision ?? null},
+                          ${beforeMeta?.sha256 ?? null},
+                          ${beforeMeta?.summary ?? null},
+                          ${beforeMeta === null ? null : beforeMeta.pinned ? 1 : 0}
+                        )
+                      `.pipe(
+                        Effect.mapError(
+                          (cause) =>
+                            new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                        ),
+                      );
+                    }
+                    if (item.onInTransaction !== undefined) {
+                      yield* item.onInTransaction(written, beforeMeta);
+                    }
+                  }
+                }),
+              )
+              .pipe(
+                Effect.catchTags({
+                  SqlError: (cause) =>
+                    Effect.fail(
+                      new ProjectHubStorageError({ operation: "memory.writeBatchTx", cause }),
+                    ),
+                }),
+              );
+
+            for (const { entry, expectedParentIdentity, staged } of stagedEntries) {
+              yield* ensureSafeMemoryTargetPath(memoryRoot, entry.relPath, {
+                createDirs: false,
+                operation: "memory.writeBatch.commitFile",
+                expectedParentIdentity,
+              });
+              yield* ensureSafeTempFilePath(memoryRoot, entry.relPath, entry.tempPath, {
+                allowMissing: false,
+                operation: "memory.writeBatch.commitFile",
+                expectedParentIdentity,
+                expectedTempIdentity: staged.fileIdentity,
+              });
+              yield* fs.rename(entry.tempPath, entry.absPath).pipe(
+                Effect.mapError(
+                  (cause) =>
+                    new ProjectHubStorageError({
+                      operation: "memory.writeBatch.commitFile",
+                      cause,
+                    }),
+                ),
+              );
+              staged.markRenamed();
+            }
+          }),
+        );
+      }),
+    );
+
+    yield* configService.notifyChange({ projectId, area: "memory" });
+    return plan.map((entry) => entry.written);
+  });
+
   const reopenRequest: ProjectMemoryService["Service"]["reopenRequest"] = Effect.fn(
     "ProjectMemoryService.reopenRequest",
   )(function* (input) {
     return yield* writeMutex.withPermits(1)(
       Effect.gen(function* () {
         const index = yield* read(input.projectId, "MEMORY.md");
-        const inIndex = ProjectMemoryRequests.parseRequests(index.content).find(
-          (request) => request.id === input.requestId,
-        );
+        const inIndex = ProjectMemoryRequests.parseRequests(index.content, {
+          sectionOnly: true,
+        }).find((request) => request.id === input.requestId);
         if (inIndex?.open === true) {
           return yield* new ProjectHubValidationError({
             field: "requestId",
@@ -3145,8 +3598,11 @@ const make = Effect.gen(function* () {
         }
         let line: string | null = null;
         let indexContent = index.content;
+        let archiveWrite: WriteInput | null = null;
         if (inIndex !== undefined) {
-          const removed = ProjectMemoryRequests.removeRequestLine(indexContent, input.requestId);
+          const removed = ProjectMemoryRequests.removeRequestLine(indexContent, input.requestId, {
+            sectionOnly: true,
+          });
           indexContent = removed?.content ?? indexContent;
           line = removed?.line ?? null;
         } else {
@@ -3161,22 +3617,24 @@ const make = Effect.gen(function* () {
             );
             if (removed === null) continue;
             line = removed.line;
-            yield* writeUnlocked({
+            archiveWrite = {
               projectId: input.projectId,
               relPath: archive.relPath,
               content: removed.content,
               expectedRevision: archive.revision,
               reason: `Reopened ${input.requestId}`,
-              actorKind: "system",
+              ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
+              actorKind: input.actorKind,
+              dreamRunId: input.dreamRunId,
               allowRequestChanges: true,
-            });
+            };
             break;
           }
         }
         if (line === null) {
           return yield* new ProjectHubNotFoundError({ entity: "Request", id: input.requestId });
         }
-        return yield* writeUnlocked({
+        const indexWrite: WriteInput = {
           projectId: input.projectId,
           relPath: index.relPath,
           content: ProjectMemoryRequests.appendToRequestSection(
@@ -3187,8 +3645,12 @@ const make = Effect.gen(function* () {
           reason: `Reopened ${input.requestId}`,
           ...(input.actorThreadId === undefined ? {} : { actorThreadId: input.actorThreadId }),
           actorKind: input.actorKind,
+          dreamRunId: input.dreamRunId,
           allowRequestChanges: true,
-        });
+        };
+        const writes = archiveWrite === null ? [indexWrite] : [archiveWrite, indexWrite];
+        const committed = yield* writeBatchUnlocked(input.projectId, writes);
+        return committed[committed.length - 1]!;
       }),
     );
   });
@@ -3212,13 +3674,14 @@ const make = Effect.gen(function* () {
           tagged.content,
           today,
         );
+        const batch: Array<WriteInput> = [];
         if (archived.length > 0) {
           const archivePath = ProjectMemoryRequests.requestArchivePath(today);
           const archive = yield* read(input.projectId, archivePath).pipe(
             Effect.catchTags({ ProjectHubNotFoundError: () => Effect.succeed(null) }),
           );
           const header = `# Archived requests (${today.slice(0, 4)})\n\nClosed Open User Requests, moved here ${ProjectMemoryRequests.CLOSED_REQUEST_ARCHIVE_DAYS} days after closing. Reopen one with project_memory reopen_request.\n`;
-          yield* writeUnlocked({
+          batch.push({
             projectId: input.projectId,
             relPath: archivePath,
             content: `${(archive?.content ?? header).trimEnd()}\n${archived.join("\n")}\n`,
@@ -3230,7 +3693,7 @@ const make = Effect.gen(function* () {
           });
         }
         if (content !== index.content) {
-          yield* writeUnlocked({
+          batch.push({
             projectId: input.projectId,
             relPath: index.relPath,
             content,
@@ -3240,6 +3703,9 @@ const make = Effect.gen(function* () {
             dreamRunId: input.dreamRunId,
             allowRequestChanges: true,
           });
+        }
+        if (batch.length > 0) {
+          yield* writeBatchUnlocked(input.projectId, batch);
         }
         return {
           assigned: tagged.assigned,

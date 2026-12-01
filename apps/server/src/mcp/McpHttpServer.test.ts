@@ -2952,3 +2952,198 @@ it.effect(
     ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
   },
 );
+
+it.effect(
+  "scopes dream thread MCP credentials strictly to allowedTools on both tools/list and tools/call",
+  () => {
+    const authLayer = Layer.mergeAll(EnvironmentAuth.layer, McpSessionRegistry.layer).pipe(
+      Layer.provideMerge(
+        Layer.mock(ServerEnvironment.ServerEnvironment)({
+          getEnvironmentId: Effect.succeed(environmentId),
+        }),
+      ),
+      Layer.provideMerge(Sqlite.layerMemory),
+      Layer.provide(ServerSecretStore.layer),
+      Layer.provide(ManagedPolicy.layerTest()),
+      Layer.provideMerge(ServerEnvironment.layerIdentity),
+      Layer.provide(ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-dream-scope-" })),
+      Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+    );
+    return Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const hubRootDir = yield* fs.makeTempDirectoryScoped({ prefix: "t3-mcp-dream-scope-hub-" });
+        const targetProjectId = ProjectId.make("project-dream-scope");
+        const dreamThreadId = ThreadId.make("thread:dream:run-scoped");
+
+        const projectServiceMock = Layer.mock(ProjectService.ProjectService)({
+          getById: (id) =>
+            Effect.succeed({
+              _tag: "Some",
+              value: {
+                id,
+                title: `Project ${id}`,
+                workspaceRoot: `/repos/${id}`,
+                deletedAt: null,
+              },
+            } as never),
+          listShells: () =>
+            Effect.succeed([
+              { id: targetProjectId, title: "Dream Hub", workspaceRoot: "/repos/dream" },
+            ] as never),
+        });
+        const hubLayer = ProjectHubLayer.layerTest(hubRootDir).pipe(
+          Layer.provide(projectServiceMock),
+          Layer.provideMerge(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer)),
+        );
+        const hubContext = yield* Layer.build(hubLayer);
+        const hub = Context.get(hubContext, ProjectHubService.ProjectHubService);
+        yield* hub.enable({
+          projectId: targetProjectId,
+          goal: "Dream scope test",
+          createCoordinatorThread: false,
+        });
+
+        const dreamThreadShell = {
+          id: dreamThreadId,
+          projectId: targetProjectId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          title: "Dream",
+          runtimeMode: "approval-required",
+          interactionMode: "default",
+          deletedAt: null,
+          delegatedFrom: undefined,
+          linkOrigin: undefined,
+          lineage: {
+            parentThreadId: null,
+            relationshipToParent: null,
+            rootThreadId: dreamThreadId,
+          },
+        } as never;
+        const threadsLayer = Layer.mock(ThreadManagementService.ThreadManagementService)({
+          getThreadShell: () => Effect.succeed(dreamThreadShell),
+        });
+        const toolkitLayer = Layer.mergeAll(
+          McpHttpServer.layerProjectHubToolkit,
+          McpHttpServer.layerToolSearch,
+        ).pipe(
+          Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+          Layer.provide(projectServiceMock),
+          Layer.provide(threadsLayer),
+          Layer.provide(
+            ServerConfig.layerTest(process.cwd(), { prefix: "t3-mcp-dream-scope-cfg-" }),
+          ),
+        );
+
+        const projectionsLayer = Layer.mock(ProjectionStore.ProjectionStoreV2)({
+          getThreadShell: () =>
+            Effect.succeed({
+              id: dreamThreadId,
+              projectId: targetProjectId,
+              delegatedFrom: undefined,
+              linkOrigin: undefined,
+            } as never),
+        });
+        yield* HttpRouter.serve(
+          McpHttpServer.layerMcpTransport(toolkitLayer).pipe(
+            Layer.provide(McpOAuth.layerMcpClientAuthenticator),
+            Layer.provide(Layer.succeed(ProjectHubService.ProjectHubService, hub)),
+            Layer.provide(projectionsLayer),
+            Layer.provide(ServerSettings.layerTest({})),
+          ),
+          { disableListenLog: true, disableLogger: true },
+        ).pipe(Layer.build);
+
+        const registry = yield* McpSessionRegistry.McpSessionRegistry;
+        const issued = yield* registry.issue({
+          threadId: dreamThreadId,
+          providerInstanceId: ProviderInstanceId.make("antigravity"),
+          browserToolsAvailable: false,
+          capabilities: new Set(["orchestration"]),
+          allowedTools: new Set(["project_memory"]),
+        });
+        const httpClient = yield* HttpClient.HttpClient;
+        const headers = {
+          accept: "application/json, text/event-stream",
+          authorization: issued.config.authorizationHeader,
+          "t3-tool-exposure": "deferred-proxy",
+        };
+        const initRes = yield* httpClient.post("/mcp", {
+          headers,
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"dream-scope-test","version":"1.0.0"}}}`,
+            "application/json",
+          ),
+        });
+        expect(initRes.status).toBe(200);
+        const sessionId = initRes.headers["mcp-session-id"]!;
+
+        const listRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            `{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}`,
+            "application/json",
+          ),
+        });
+        const listText = yield* listRes.text;
+        expect(listText).toContain('"name":"project_memory"');
+        expect(listText).not.toContain('"name":"project_board"');
+        expect(listText).not.toContain('"name":"project_hub"');
+        expect(listText).not.toContain('"name":"project_artifact"');
+        expect(listText).not.toContain('"name":"tool_call"');
+        expect(listText).not.toContain('"name":"tool_search"');
+
+        // Allowed tool works.
+        const readRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 3,
+              method: "tools/call",
+              params: { name: "project_memory", arguments: { action: "list" } },
+            }),
+            "application/json",
+          ),
+        });
+        const readText = yield* readRes.text;
+        expect(readText).not.toContain('"isError":true');
+        expect(readText).toContain("MEMORY.md");
+
+        // Disallowed tools (direct and via tool_call) are rejected fail-closed.
+        const boardRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 4,
+              method: "tools/call",
+              params: { name: "project_board", arguments: { action: "list_tasks" } },
+            }),
+            "application/json",
+          ),
+        });
+        const boardText = yield* boardRes.text;
+        expect(boardText).toContain("capability_denied");
+
+        const proxyRes = yield* httpClient.post("/mcp", {
+          headers: { ...headers, "mcp-session-id": sessionId },
+          body: HttpBody.text(
+            JSON.stringify({
+              jsonrpc: "2.0",
+              id: 5,
+              method: "tools/call",
+              params: {
+                name: "tool_call",
+                arguments: { name: "project_board", arguments: { action: "list_tasks" } },
+              },
+            }),
+            "application/json",
+          ),
+        });
+        const proxyText = yield* proxyRes.text;
+        expect(proxyText).toContain("not permitted for this session");
+      }),
+    ).pipe(Effect.provide(authLayer.pipe(Layer.provideMerge(NodeHttpServer.layerTest))));
+  },
+);
