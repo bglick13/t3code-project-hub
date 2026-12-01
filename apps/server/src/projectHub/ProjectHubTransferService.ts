@@ -4265,6 +4265,17 @@ const make = Effect.gen(function* () {
           yield* fs.remove(transferStatePath, { force: true }).pipe(Effect.ignore);
         }
 
+        // Refresh in-memory config/coordinator indexes right after the SQL import commits,
+        // even when Coordinator launch is skipped (e.g. preserved Coordinator binding).
+        yield* configService.refreshProjectCache(targetProjectId).pipe(
+          Effect.catch((cause) =>
+            Effect.logWarning("Project Hub import succeeded, but refreshing config cache failed", {
+              targetProjectId,
+              cause,
+            }),
+          ),
+        );
+
         let finalCoordinatorThreadId =
           keptCoordinatorThreadId ?? resolvedInitialCoordinatorThreadId;
         let createdCoordinatorThreadId: ThreadId | null = null;

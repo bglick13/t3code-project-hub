@@ -3394,3 +3394,49 @@ it.effect(
       }),
     ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
 );
+
+it.effect(
+  "bundle import with preserved Coordinator binding refreshes coordinatorProjectByThreadId immediately",
+  () =>
+    Effect.scoped(
+      Effect.gen(function* () {
+        const fs = yield* FileSystem.FileSystem;
+        const sourceRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-preserve-src-" });
+        const destRoot = yield* fs.makeTempDirectoryScoped({ prefix: "t3-hub-preserve-dst-" });
+        const sourceProjectId = ProjectId.make("proj-preserve-coord-src");
+        const destProjectId = ProjectId.make("proj-preserve-coord-dst");
+        const preservedThreadId = ThreadId.make("thread:preserved:coordinator");
+
+        const bundle = yield* Effect.gen(function* () {
+          const hub = yield* ProjectHubService.ProjectHubService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          yield* hub.enable({
+            projectId: sourceProjectId,
+            goal: "Preserve coordinator thread index on import",
+            createCoordinatorThread: false,
+          });
+          yield* hub.updateConfig({
+            projectId: sourceProjectId,
+            coordinatorThreadId: preservedThreadId,
+          });
+          return yield* transfer.exportProjectHubBundle(sourceProjectId);
+        }).pipe(Effect.provide(makeIsolatedEnv(sourceRoot)));
+
+        yield* Effect.gen(function* () {
+          const config = yield* ProjectHubConfigService.ProjectHubConfigService;
+          const transfer = yield* ProjectHubTransferService.ProjectHubTransferService;
+          expect(config.findEnabledProjectByCoordinatorThreadSync(preservedThreadId)).toBeNull();
+
+          const summary = yield* transfer.importProjectHubBundle(destProjectId, bundle, {
+            preserveCoordinatorThreadId: true,
+          });
+          expect(summary.coordinatorThreadId).toBe(preservedThreadId);
+          expect(summary.coordinatorLaunchStatus).toBe("skipped");
+          expect(config.findEnabledProjectByCoordinatorThreadSync(preservedThreadId)).toBe(
+            destProjectId,
+          );
+          expect(config.isEnabledSync(destProjectId)).toBe(true);
+        }).pipe(Effect.provide(makeIsolatedEnv(destRoot)));
+      }),
+    ).pipe(Effect.provide(Layer.mergeAll(NodeServices.layer, NodeCrypto.layer))),
+);

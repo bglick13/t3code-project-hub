@@ -1,8 +1,10 @@
 import {
   CommandId,
   DEFAULT_PROJECT_HUB_COORDINATOR_FALLBACK_MODEL,
+  DEFAULT_PROJECT_HUB_MODEL_DEFAULTS,
   MessageId,
   type ModelSelection,
+  type OrchestrationMessageContext,
   type OrchestrationV2ConversationMessage,
   type OrchestrationV2ProviderFailure,
   type OrchestrationV2Actor,
@@ -14,6 +16,7 @@ import {
   type ProjectId,
   type ProjectInboxEvent,
   RunId,
+  type ServerProvider,
   type ThreadId,
 } from "@t3tools/contracts";
 import * as Context from "effect/Context";
@@ -31,6 +34,8 @@ import { resolveProjectSettings } from "@t3tools/shared/projectSettings";
 import { contextBoundaryOrdinal } from "../orchestration-v2/contextBoundary.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as ProjectService from "../project/ProjectService.ts";
+import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
@@ -174,6 +179,10 @@ export class CoordinatorSessionRotationPort extends Context.Service<
     readonly resolveFallbackModelSelection: (
       projectId: ProjectId,
     ) => Effect.Effect<ModelSelection | null>;
+    /** The project's inherited default model (project override, environment default, else ready Coordinator default). */
+    readonly resolveDefaultModelSelection?: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ModelSelection | null>;
     /** Reads the message that triggered a Coordinator run so human composer switches can be distinguished from system/fallback runs. */
     readonly getRunUserMessage?: (input: {
       readonly coordinatorThreadId: ThreadId;
@@ -184,6 +193,7 @@ export class CoordinatorSessionRotationPort extends Context.Service<
         | "id"
         | "createdBy"
         | "text"
+        | "context"
         | "delegatedCompletion"
         | "notification"
         | "scheduledTaskId"
@@ -231,6 +241,7 @@ const isGenuineHumanUserMessage = (input: {
   readonly createdBy?: OrchestrationV2Actor | undefined;
   readonly text: string;
   readonly messageId?: string | undefined;
+  readonly context?: Pick<OrchestrationMessageContext, "guest"> | undefined;
   readonly delegatedCompletion?: unknown;
   readonly notification?: unknown;
   readonly scheduledTaskId?: unknown;
@@ -241,6 +252,7 @@ const isGenuineHumanUserMessage = (input: {
 }): boolean => {
   if (input.createdBy !== "user") return false;
   if (
+    input.context?.guest !== undefined ||
     input.delegatedCompletion !== undefined ||
     input.notification !== undefined ||
     input.scheduledTaskId !== undefined ||
@@ -443,6 +455,8 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
       ThreadManagementService.ThreadManagementService,
     );
     const serverSettingsOpt = yield* Effect.serviceOption(ServerSettingsService);
+    const projectServiceOpt = yield* Effect.serviceOption(ProjectService.ProjectService);
+    const providerRegistryOpt = yield* Effect.serviceOption(ProviderRegistry.ProviderRegistry);
 
     return CoordinatorSessionRotationPort.of({
       inspectSession: Effect.fn("CoordinatorSessionRotationPort.inspectSession")(function* (input) {
@@ -631,6 +645,79 @@ export const layerDefaultCoordinatorSessionRotationPort = Layer.effect(
         return null;
       }),
 
+      resolveDefaultModelSelection: Effect.fn(
+        "CoordinatorSessionRotationPort.resolveDefaultModelSelection",
+      )(function* (projectId) {
+        const settings = Option.isNone(serverSettingsOpt)
+          ? null
+          : yield* serverSettingsOpt.value.getSettings.pipe(Effect.orElseSucceed(() => null));
+        const project = Option.isNone(projectServiceOpt)
+          ? null
+          : Option.getOrNull(
+              yield* projectServiceOpt.value
+                .getById(projectId)
+                .pipe(Effect.orElseSucceed(() => Option.none())),
+            );
+        const configuredDefault =
+          settings !== null
+            ? resolveProjectSettings(settings, projectId, project).settings.defaultModelSelection
+            : (project?.defaultModelSelection ?? null);
+        if (configuredDefault !== null) {
+          const enabled = Option.isNone(threadManagementOpt)
+            ? true
+            : yield* threadManagementOpt.value.isProviderInstanceEnabledForProject({
+                projectId,
+                instanceId: configuredDefault.instanceId,
+              });
+          if (enabled) return configuredDefault;
+        }
+        if (Option.isSome(providerRegistryOpt)) {
+          const providers = yield* providerRegistryOpt.value.getProviders.pipe(
+            Effect.orElseSucceed(() => [] as ReadonlyArray<ServerProvider>),
+          );
+          const isReadyAndEnabled = Effect.fn("CoordinatorSessionRotationPort.isReadyAndEnabled")(
+            function* (selection: ModelSelection) {
+              const ready = providers.some(
+                (p) =>
+                  p.instanceId === selection.instanceId &&
+                  p.enabled &&
+                  p.status === "ready" &&
+                  p.models.some((m) => m.slug === selection.model),
+              );
+              if (!ready) return false;
+              return Option.isNone(threadManagementOpt)
+                ? true
+                : yield* threadManagementOpt.value.isProviderInstanceEnabledForProject({
+                    projectId,
+                    instanceId: selection.instanceId,
+                  });
+            },
+          );
+          if (yield* isReadyAndEnabled(DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.coordinator)) {
+            return DEFAULT_PROJECT_HUB_MODEL_DEFAULTS.coordinator;
+          }
+          for (const provider of providers) {
+            if (!provider.enabled || provider.status !== "ready" || provider.models.length === 0) {
+              continue;
+            }
+            const firstModel = provider.models[0];
+            if (firstModel === undefined) continue;
+            const candidate: ModelSelection = {
+              instanceId: provider.instanceId,
+              model: firstModel.slug,
+            };
+            const enabled = Option.isNone(threadManagementOpt)
+              ? true
+              : yield* threadManagementOpt.value.isProviderInstanceEnabledForProject({
+                  projectId,
+                  instanceId: candidate.instanceId,
+                });
+            if (enabled) return candidate;
+          }
+        }
+        return null;
+      }),
+
       getRunUserMessage: Effect.fn("CoordinatorSessionRotationPort.getRunUserMessage")(
         function* (input) {
           if (Option.isNone(projectionStoreOpt)) return null;
@@ -670,7 +757,16 @@ const sessionModelDrift = (
   }
   const configured = config.coordinatorModelSelection;
   const session = state.session;
-  if (configured === null || session === null) return null;
+  if (session === null) return null;
+  if (configured === null) {
+    if (session.exitFallbackToDefault === true) {
+      return {
+        trigger: "model_change",
+        reason: "Coordinator model cleared to inherit project default.",
+      };
+    }
+    return null;
+  }
   const current = session.fallbackFor ?? session.model;
   if (current !== null && modelSelectionsEqual(current, configured)) return null;
   return {
@@ -1448,8 +1544,28 @@ const make = Effect.gen(function* () {
       const state = yield* configService.getCoordinatorSessionState(config.projectId);
       const request = state.fallbackRequest;
       if (request === null) {
+        if (config.coordinatorModelSelection !== null) {
+          return {
+            model: config.coordinatorModelSelection,
+            fallbackFor: undefined,
+            request,
+            fallbackUnavailable: false,
+          };
+        }
+        if (state.session?.exitFallbackToDefault === true) {
+          const inheritedDefault =
+            rotationPort.resolveDefaultModelSelection === undefined
+              ? null
+              : yield* rotationPort.resolveDefaultModelSelection(config.projectId);
+          return {
+            model: inheritedDefault,
+            fallbackFor: undefined,
+            request,
+            fallbackUnavailable: false,
+          };
+        }
         return {
-          model: config.coordinatorModelSelection ?? state.session?.fallbackFor ?? null,
+          model: state.session?.fallbackFor ?? null,
           fallbackFor: undefined,
           request,
           fallbackUnavailable: false,
@@ -2052,6 +2168,7 @@ const make = Effect.gen(function* () {
             createdBy: message.createdBy,
             text: message.text,
             messageId: message.id,
+            context: message.context,
             delegatedCompletion: message.delegatedCompletion,
             notification: message.notification,
             scheduledTaskId: message.scheduledTaskId,

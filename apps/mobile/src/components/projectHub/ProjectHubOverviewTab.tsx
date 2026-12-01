@@ -39,6 +39,7 @@ import {
   applyCoordinatorModelOptionChange,
   buildCoordinatorModelUpdateInput,
   formatMobileCoordinatorModelLabel,
+  pickCoordinatorModelSelection,
   resolveCoordinatorModelStatus,
   shouldSkipCoordinatorModelSave,
 } from "./projectHubCoordinatorModel";
@@ -1397,7 +1398,13 @@ export function ProjectHubOverviewTab(props: {
                         isLast={index === group.models.length - 1}
                         disabled={coordinatorControlsDisabled || option.isUnavailable}
                         onPress={() =>
-                          void handleSaveCoordinatorModel(option.selection, { closePicker: true })
+                          void handleSaveCoordinatorModel(
+                            pickCoordinatorModelSelection(
+                              coordinatorModelSelection,
+                              option.selection,
+                            ),
+                            { closePicker: true },
+                          )
                         }
                       />
                     );

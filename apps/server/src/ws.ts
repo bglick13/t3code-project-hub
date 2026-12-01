@@ -1526,31 +1526,49 @@ export const layerWsRpc = (
       const projectHub = yield* ProjectHubService.ProjectHubService;
       const syncCoordinatorModelFromClientCommand = (
         command: OrchestrationV2Command,
-        storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+        result: {
+          readonly sequence: number;
+          readonly storedEvents: ReadonlyArray<{
+            readonly sequence: number;
+            readonly event: OrchestrationV2DomainEvent;
+          }>;
+        },
       ) => {
+        let matched: {
+          readonly modelSelection: ModelSelection;
+          readonly eventSequence: number;
+          readonly occurredAtMs: number;
+        } | null = null;
+        for (const entry of result.storedEvents) {
+          if (
+            entry.event.type === "thread.model-selection-updated" ||
+            entry.event.type === "thread.provider-switched"
+          ) {
+            matched = {
+              modelSelection: entry.event.payload.modelSelection,
+              eventSequence: entry.sequence,
+              occurredAtMs: DateTime.toEpochMillis(entry.event.occurredAt),
+            };
+          }
+        }
         if (command.type === "thread.model-selection.set" || command.type === "provider.switch") {
           return projectHub
             .syncCoordinatorModelFromComposer({
               threadId: command.threadId,
-              modelSelection: command.modelSelection,
+              modelSelection: matched?.modelSelection ?? command.modelSelection,
+              eventSequence: matched?.eventSequence ?? result.sequence,
+              ...(matched === null ? {} : { occurredAtMs: matched.occurredAtMs }),
             })
             .pipe(Effect.asVoid, Effect.ignore);
         }
         if (command.type === "message.dispatch" && command.guestMessageId === undefined) {
-          let changedSelection: ModelSelection | null = null;
-          for (const entry of storedEvents) {
-            if (
-              entry.event.type === "thread.model-selection-updated" ||
-              entry.event.type === "thread.provider-switched"
-            ) {
-              changedSelection = entry.event.payload.modelSelection;
-            }
-          }
-          if (changedSelection !== null) {
+          if (matched !== null) {
             return projectHub
               .syncCoordinatorModelFromComposer({
                 threadId: command.threadId,
-                modelSelection: changedSelection,
+                modelSelection: matched.modelSelection,
+                eventSequence: matched.eventSequence,
+                occurredAtMs: matched.occurredAtMs,
               })
               .pipe(Effect.asVoid, Effect.ignore);
           }
@@ -2161,7 +2179,7 @@ export const layerWsRpc = (
                       : Effect.all(
                           [
                             recordClientCommandAnalytics(command),
-                            syncCoordinatorModelFromClientCommand(command, result.storedEvents),
+                            syncCoordinatorModelFromClientCommand(command, result),
                           ],
                           { discard: true },
                         ),

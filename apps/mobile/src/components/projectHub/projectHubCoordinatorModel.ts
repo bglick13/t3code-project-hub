@@ -6,7 +6,11 @@ import type {
   ProviderOptionDescriptor,
   ProviderOptionSelection,
 } from "@t3tools/contracts";
-import { createModelSelection, modelSelectionsEqual } from "@t3tools/shared/model";
+import {
+  createModelSelection,
+  modelSelectionsEqual,
+  pickModelSelection,
+} from "@t3tools/shared/model";
 
 import type { ModelOption } from "../../lib/modelOptions";
 import { applyProviderOptionSelection } from "../../lib/providerOptions";
@@ -89,6 +93,13 @@ export function formatMobileCoordinatorModelLabel(
     return `${matched.providerLabel} · ${matched.label}`;
   }
   return `${selection.instanceId}/${selection.model}`;
+}
+
+export function pickCoordinatorModelSelection(
+  currentSelection: ModelSelection | null,
+  pickedSelection: Pick<ModelSelection, "instanceId" | "model">,
+): ModelSelection {
+  return pickModelSelection(currentSelection, pickedSelection.instanceId, pickedSelection.model);
 }
 
 export function shouldSkipCoordinatorModelSave(input: {

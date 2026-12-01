@@ -227,6 +227,8 @@ export class ProjectHubService extends Context.Service<
     readonly syncCoordinatorModelFromComposer: (input: {
       readonly threadId: ThreadId;
       readonly modelSelection: ModelSelection;
+      readonly eventSequence?: number | undefined;
+      readonly occurredAtMs?: number | undefined;
     }) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly acknowledgeUserVisit: (input: {
       readonly projectId: ProjectId;
@@ -919,6 +921,11 @@ const make = Effect.gen(function* () {
     }
     if (input.coordinatorModelSelection != null) {
       yield* applyCoordinatorModel(input.projectId);
+    } else if (input.coordinatorModelSelection === null) {
+      const sessionState = yield* configService.getCoordinatorSessionState(input.projectId);
+      if (sessionState.session?.exitFallbackToDefault === true) {
+        yield* applyCoordinatorModel(input.projectId);
+      }
     }
     return updated;
   });
@@ -933,6 +940,8 @@ const make = Effect.gen(function* () {
           projectId,
           expectedCoordinatorThreadId: input.threadId,
           modelSelection: input.modelSelection,
+          ...(input.eventSequence === undefined ? {} : { eventSequence: input.eventSequence }),
+          ...(input.occurredAtMs === undefined ? {} : { occurredAtMs: input.occurredAtMs }),
         }),
       );
       return outcome.updated;

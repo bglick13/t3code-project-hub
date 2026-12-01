@@ -55,6 +55,7 @@ import {
 import {
   decodeJson,
   encodeJson,
+  isoFromEpochMs,
   normalizeIsoTimestamp,
   nowEpochMs,
   nowIso,
@@ -101,6 +102,18 @@ export interface CoordinatorSessionModel {
   readonly model: ModelSelection | null;
   /** Set while the session runs on the fallback in place of this model. */
   readonly fallbackFor?: ModelSelection | undefined;
+  /** Set when Settings Clear (`null`) exited an active fallback so the next rotation boots on the inherited default. */
+  readonly exitFallbackToDefault?: true | undefined;
+}
+
+/** Monotonic provenance for Coordinator model decisions so older runs or unordered WS callbacks cannot undo newer choices. */
+export interface CoordinatorModelSelectionWatermark {
+  /** Logical epoch ms of the latest explicit Settings save/clear or composer model sync. */
+  readonly updatedAtMs: number;
+  /** Epoch ms of the latest explicit Hub Settings save/clear (`coordinatorModelSelection !== undefined`). */
+  readonly settingsUpdatedAtMs?: number | undefined;
+  /** Highest Orchestrator event sequence applied by a WS composer sync on the current Coordinator thread. */
+  readonly eventSequence?: number | undefined;
 }
 
 /** The user's answer to a failure alert: boot the next session on the fallback model. */
@@ -119,6 +132,7 @@ export interface CoordinatorSessionState {
 interface StoredRotationState extends CoordinatorSessionState {
   readonly config: ProjectHubRotationConfig;
   readonly pendingAttempt: PendingCoordinatorRotationAttempt | null;
+  readonly modelWatermark: CoordinatorModelSelectionWatermark | null;
 }
 
 const EMPTY_ROTATION_STATE: StoredRotationState = {
@@ -126,6 +140,7 @@ const EMPTY_ROTATION_STATE: StoredRotationState = {
   pendingAttempt: null,
   session: null,
   fallbackRequest: null,
+  modelWatermark: null,
 };
 
 export const DEFAULT_ATTENTION_POLICY: ProjectHubAttentionPolicy = {
@@ -665,9 +680,35 @@ const decodeSessionModel = (raw: unknown): CoordinatorSessionModel | null => {
   const candidate = asRecord(raw);
   if (candidate === null) return null;
   const fallbackFor = decodeStoredModelSelection(candidate.fallbackFor);
+  const exitFallbackToDefault = candidate.exitFallbackToDefault === true ? true : undefined;
   return {
     model: decodeStoredModelSelection(candidate.model),
     ...(fallbackFor === null ? {} : { fallbackFor }),
+    ...(exitFallbackToDefault === undefined ? {} : { exitFallbackToDefault }),
+  };
+};
+
+const decodeModelWatermark = (raw: unknown): CoordinatorModelSelectionWatermark | null => {
+  const candidate = asRecord(raw);
+  if (candidate === null) return null;
+  if (typeof candidate.updatedAtMs !== "number" || !Number.isFinite(candidate.updatedAtMs)) {
+    return null;
+  }
+  const settingsUpdatedAtMs =
+    typeof candidate.settingsUpdatedAtMs === "number" &&
+    Number.isFinite(candidate.settingsUpdatedAtMs)
+      ? Math.trunc(candidate.settingsUpdatedAtMs)
+      : undefined;
+  const eventSequence =
+    typeof candidate.eventSequence === "number" &&
+    Number.isFinite(candidate.eventSequence) &&
+    candidate.eventSequence >= 0
+      ? Math.trunc(candidate.eventSequence)
+      : undefined;
+  return {
+    updatedAtMs: Math.trunc(candidate.updatedAtMs),
+    ...(settingsUpdatedAtMs === undefined ? {} : { settingsUpdatedAtMs }),
+    ...(eventSequence === undefined ? {} : { eventSequence }),
   };
 };
 
@@ -721,6 +762,7 @@ const decodeStoredRotationState = (raw: string | null | undefined): StoredRotati
       pendingAttempt: decodePendingRotationAttempt(parsed.pendingAttempt),
       session: decodeSessionModel(parsed.session),
       fallbackRequest: decodeFallbackRequest(parsed.fallbackRequest),
+      modelWatermark: decodeModelWatermark(parsed.modelWatermark),
     };
   } catch {
     return EMPTY_ROTATION_STATE;
@@ -733,6 +775,7 @@ const encodeStoredRotationState = (state: StoredRotationState): string =>
     ...(state.pendingAttempt === null ? {} : { pendingAttempt: state.pendingAttempt }),
     ...(state.session === null ? {} : { session: state.session }),
     ...(state.fallbackRequest === null ? {} : { fallbackRequest: state.fallbackRequest }),
+    ...(state.modelWatermark === null ? {} : { modelWatermark: state.modelWatermark }),
   });
 
 const decodeRow = (row: HubProjectRow): ProjectHubConfig => ({
@@ -774,6 +817,9 @@ export class ProjectHubConfigService extends Context.Service<
     readonly isEnabled: (projectId: ProjectId) => Effect.Effect<boolean, ProjectHubStorageError>;
     readonly isEnabledSync: (projectId: ProjectId) => boolean;
     readonly findEnabledProjectByCoordinatorThreadSync: (threadId: ThreadId) => ProjectId | null;
+    readonly refreshProjectCache: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectHubConfig | null, ProjectHubStorageError>;
     readonly getMaxWakesPerHourSync: (projectId: ProjectId) => number;
     readonly listEnabledProjectIds: () => Effect.Effect<
       ReadonlyArray<ProjectId>,
@@ -853,6 +899,8 @@ export class ProjectHubConfigService extends Context.Service<
       readonly expectedCoordinatorThreadId: ThreadId;
       readonly modelSelection: ModelSelection;
       readonly runRequestedAtMs?: number | undefined;
+      readonly eventSequence?: number | undefined;
+      readonly occurredAtMs?: number | undefined;
     }) => Effect.Effect<
       { readonly updated: boolean; readonly config: ProjectHubConfig | null },
       ProjectHubStorageError
@@ -1043,6 +1091,26 @@ const make = Effect.gen(function* () {
     enabledProjectIds.has(projectId);
   const findEnabledProjectByCoordinatorThreadSync: ProjectHubConfigService["Service"]["findEnabledProjectByCoordinatorThreadSync"] =
     (threadId) => coordinatorProjectByThreadId.get(threadId) ?? null;
+  const refreshProjectCache: ProjectHubConfigService["Service"]["refreshProjectCache"] = Effect.fn(
+    "ProjectHubConfigService.refreshProjectCache",
+  )(function* (projectId) {
+    const row = yield* getRow(projectId);
+    if (row === null) {
+      enabledProjectIds.delete(projectId);
+      syncCoordinatorThreadCache(projectId, false, null);
+      maxWakesPerHourByProject.delete(projectId);
+      return null;
+    }
+    const decoded = decodeRow(row);
+    if (decoded.enabled) {
+      enabledProjectIds.add(projectId);
+    } else {
+      enabledProjectIds.delete(projectId);
+    }
+    syncCoordinatorThreadCache(projectId, decoded.enabled, decoded.coordinatorThreadId);
+    maxWakesPerHourByProject.set(projectId, decoded.maxWakesPerHour);
+    return decoded;
+  });
   const getMaxWakesPerHourSync: ProjectHubConfigService["Service"]["getMaxWakesPerHourSync"] = (
     projectId,
   ) => maxWakesPerHourByProject.get(projectId) ?? DEFAULT_PROJECT_HUB_MAX_WAKES_PER_HOUR;
@@ -1067,7 +1135,8 @@ const make = Effect.gen(function* () {
               ? EMPTY_ROTATION_STATE
               : decodeStoredRotationState(existingRow.rotation_config_json);
 
-          const now = yield* nowIso;
+          const nowMs = yield* nowEpochMs;
+          const now = isoFromEpochMs(nowMs);
           const enabled = input.enabled ?? existing?.enabled ?? true;
           const existingTombstone = existing?.handoffTombstone ?? null;
           if (enabled) {
@@ -1124,7 +1193,8 @@ const make = Effect.gen(function* () {
             coordinatorModelSelection !== null &&
             (existing.coordinatorModelSelection === null ||
               !modelSelectionsEqual(existing.coordinatorModelSelection, coordinatorModelSelection));
-          // Explicitly saving a Coordinator model exits fallback so re-saving the primary rotates back.
+          // Explicitly saving or clearing a Coordinator model exits fallback; clearing to null
+          // marks the session to rotate off fallback onto the inherited project default.
           const explicitCoordinatorModelWrite = input.coordinatorModelSelection !== undefined;
           const nextSession: CoordinatorSessionModel | null = coordinatorChanged
             ? null
@@ -1132,9 +1202,36 @@ const make = Effect.gen(function* () {
               ? { model: existing.coordinatorModelSelection }
               : explicitCoordinatorModelWrite &&
                   coordinatorModelSelection !== null &&
-                  existingRotationState.session?.fallbackFor !== undefined
+                  (existingRotationState.session?.fallbackFor !== undefined ||
+                    existingRotationState.session?.exitFallbackToDefault === true)
                 ? { model: existingRotationState.session.model }
-                : existingRotationState.session;
+                : explicitCoordinatorModelWrite &&
+                    coordinatorModelSelection === null &&
+                    existingRotationState.session?.fallbackFor !== undefined
+                  ? {
+                      model: existingRotationState.session.model,
+                      exitFallbackToDefault: true,
+                    }
+                  : existingRotationState.session;
+          const nextModelWatermark: CoordinatorModelSelectionWatermark | null = coordinatorChanged
+            ? explicitCoordinatorModelWrite
+              ? { updatedAtMs: nowMs, settingsUpdatedAtMs: nowMs }
+              : { updatedAtMs: nowMs }
+            : explicitCoordinatorModelWrite
+              ? {
+                  updatedAtMs: Math.max(
+                    existingRotationState.modelWatermark?.updatedAtMs ?? 0,
+                    nowMs,
+                  ),
+                  settingsUpdatedAtMs: Math.max(
+                    existingRotationState.modelWatermark?.settingsUpdatedAtMs ?? 0,
+                    nowMs,
+                  ),
+                  ...(existingRotationState.modelWatermark?.eventSequence === undefined
+                    ? {}
+                    : { eventSequence: existingRotationState.modelWatermark.eventSequence }),
+                }
+              : existingRotationState.modelWatermark;
           const rotationConfigJson = encodeStoredRotationState({
             config: rotationConfig,
             pendingAttempt: nextPendingAttempt,
@@ -1143,6 +1240,7 @@ const make = Effect.gen(function* () {
               coordinatorChanged || explicitCoordinatorModelWrite
                 ? null
                 : existingRotationState.fallbackRequest,
+            modelWatermark: nextModelWatermark,
           });
           const reviewPolicy = mergeReviewPolicy(
             existing?.reviewPolicy ?? DEFAULT_REVIEW_POLICY,
@@ -1455,24 +1553,33 @@ const make = Effect.gen(function* () {
               }
               const existing = decodeRow(existingRow);
               const latestState = decodeStoredRotationState(existingRow.rotation_config_json);
+              const watermark = latestState.modelWatermark;
+              const nowMs = yield* nowEpochMs;
 
               if (input.runRequestedAtMs !== undefined) {
-                // Never let an older settled run clobber a newer pending Hub Settings model save.
-                const hasPendingConfigModelChange =
-                  existing.coordinatorModelSelection !== null &&
-                  latestState.session !== null &&
-                  latestState.session.fallbackFor === undefined &&
-                  (latestState.session.model === null ||
-                    !modelSelectionsEqual(
-                      latestState.session.model,
-                      existing.coordinatorModelSelection,
-                    ));
-                const configUpdatedMs = parseIsoEpochMs(existing.updatedAt);
-                if (
-                  hasPendingConfigModelChange &&
-                  (configUpdatedMs === null || input.runRequestedAtMs <= configUpdatedMs)
-                ) {
-                  return { updated: false, config: existing };
+                if (watermark !== null) {
+                  // Never let a turn requested at or before a newer Settings save/clear or composer pick undo it.
+                  if (input.runRequestedAtMs <= watermark.updatedAtMs) {
+                    return { updated: false, config: existing };
+                  }
+                } else {
+                  // Legacy rows predate modelWatermark: guard pending Hub Settings model saves.
+                  const hasPendingConfigModelChange =
+                    existing.coordinatorModelSelection !== null &&
+                    latestState.session !== null &&
+                    latestState.session.fallbackFor === undefined &&
+                    (latestState.session.model === null ||
+                      !modelSelectionsEqual(
+                        latestState.session.model,
+                        existing.coordinatorModelSelection,
+                      ));
+                  const configUpdatedMs = parseIsoEpochMs(existing.updatedAt);
+                  if (
+                    hasPendingConfigModelChange &&
+                    (configUpdatedMs === null || input.runRequestedAtMs <= configUpdatedMs)
+                  ) {
+                    return { updated: false, config: existing };
+                  }
                 }
                 // For settled runs, only sync when the run actually switched off the active model,
                 // so ordinary user messages sent during a fallback session preserve the primary model.
@@ -1480,7 +1587,48 @@ const make = Effect.gen(function* () {
                 if (baseline === null || modelSelectionsEqual(baseline, input.modelSelection)) {
                   return { updated: false, config: existing };
                 }
+              } else {
+                if (
+                  input.eventSequence !== undefined &&
+                  watermark?.eventSequence !== undefined &&
+                  input.eventSequence <= watermark.eventSequence
+                ) {
+                  return { updated: false, config: existing };
+                }
+                if (
+                  input.occurredAtMs !== undefined &&
+                  watermark?.settingsUpdatedAtMs !== undefined &&
+                  input.occurredAtMs < watermark.settingsUpdatedAtMs
+                ) {
+                  return { updated: false, config: existing };
+                }
+                if (
+                  input.eventSequence === undefined &&
+                  input.occurredAtMs !== undefined &&
+                  watermark !== null &&
+                  input.occurredAtMs < watermark.updatedAtMs
+                ) {
+                  return { updated: false, config: existing };
+                }
               }
+
+              const decisionMs = input.runRequestedAtMs ?? input.occurredAtMs ?? nowMs;
+              const nextUpdatedAtMs = Math.max(watermark?.updatedAtMs ?? 0, decisionMs);
+              const nextEventSequence =
+                input.eventSequence === undefined
+                  ? watermark?.eventSequence
+                  : Math.max(watermark?.eventSequence ?? -1, input.eventSequence);
+              const nextModelWatermark: CoordinatorModelSelectionWatermark = {
+                updatedAtMs: nextUpdatedAtMs,
+                ...(watermark?.settingsUpdatedAtMs === undefined
+                  ? {}
+                  : { settingsUpdatedAtMs: watermark.settingsUpdatedAtMs }),
+                ...(nextEventSequence === undefined ? {} : { eventSequence: nextEventSequence }),
+              };
+              const watermarkAdvanced =
+                watermark === null ||
+                nextModelWatermark.updatedAtMs !== watermark.updatedAtMs ||
+                nextModelWatermark.eventSequence !== watermark.eventSequence;
 
               const alreadySynced =
                 existing.coordinatorModelSelection !== null &&
@@ -1488,17 +1636,33 @@ const make = Effect.gen(function* () {
                 latestState.session?.model != null &&
                 modelSelectionsEqual(latestState.session.model, input.modelSelection) &&
                 latestState.session.fallbackFor === undefined &&
+                latestState.session.exitFallbackToDefault === undefined &&
                 latestState.fallbackRequest === null;
               if (alreadySynced) {
+                // Still persist watermark advancement so an older out-of-order WS callback cannot revert A -> B -> A.
+                if (watermarkAdvanced) {
+                  const encodedRotation = encodeStoredRotationState({
+                    ...latestState,
+                    modelWatermark: nextModelWatermark,
+                  });
+                  yield* sql`
+                    UPDATE hub_projects
+                    SET rotation_config_json = ${encodedRotation}
+                    WHERE project_id = ${input.projectId}
+                      AND enabled = 1
+                      AND coordinator_thread_id = ${input.expectedCoordinatorThreadId}
+                  `;
+                }
                 return { updated: false, config: existing };
               }
 
-              const now = yield* nowIso;
+              const now = isoFromEpochMs(nowMs);
               const encodedModel = encodeJson(input.modelSelection);
               const encodedRotation = encodeStoredRotationState({
                 ...latestState,
                 session: { model: input.modelSelection },
                 fallbackRequest: null,
+                modelWatermark: nextModelWatermark,
               });
               yield* sql`
                 UPDATE hub_projects
@@ -1678,6 +1842,7 @@ const make = Effect.gen(function* () {
                 pendingAttempt: nextPendingAttempt,
                 session: input.session === undefined ? latestState.session : input.session,
                 fallbackRequest: input.clearFallbackRequest ? null : latestState.fallbackRequest,
+                modelWatermark: latestState.modelWatermark,
               });
               const updatedRows = yield* sql<{ readonly project_id: string }>`
                 UPDATE hub_projects
@@ -2275,6 +2440,7 @@ const make = Effect.gen(function* () {
     isEnabled,
     isEnabledSync,
     findEnabledProjectByCoordinatorThreadSync,
+    refreshProjectCache,
     getMaxWakesPerHourSync,
     listEnabledProjectIds,
     listEnabledConfigs,

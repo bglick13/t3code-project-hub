@@ -5,6 +5,7 @@ import {
   applyCoordinatorModelOptionChange,
   buildCoordinatorModelUpdateInput,
   formatMobileCoordinatorModelLabel,
+  pickCoordinatorModelSelection,
   resolveCoordinatorModelStatus,
   shouldSkipCoordinatorModelSave,
 } from "./projectHubCoordinatorModel";
@@ -164,6 +165,41 @@ describe("projectHubCoordinatorModel", () => {
       instanceId: OPUS.instanceId,
       model: OPUS.model,
       options: [{ id: "effort", value: "high" }],
+    });
+  });
+
+  it("reselecting the same instanceId/model preserves saved custom options and skips redundant save when aligned", () => {
+    const bareSheetOption: ModelSelection = {
+      instanceId: OPUS.instanceId,
+      model: OPUS.model,
+    };
+    const repicked = pickCoordinatorModelSelection(OPUS, bareSheetOption);
+    expect(repicked).toBe(OPUS);
+    expect(repicked.options).toEqual([{ id: "effort", value: "medium" }]);
+    expect(
+      shouldSkipCoordinatorModelSave({
+        currentSelection: OPUS,
+        nextSelection: repicked,
+        statusMode: "aligned",
+      }),
+    ).toBe(true);
+    // During active fallback, re-tapping the primary model still saves (to exit fallback) WITH custom options preserved.
+    expect(
+      shouldSkipCoordinatorModelSave({
+        currentSelection: OPUS,
+        nextSelection: repicked,
+        statusMode: "fallback_active",
+      }),
+    ).toBe(false);
+
+    // Selecting a different model starts fresh without carrying over old options.
+    const switched = pickCoordinatorModelSelection(OPUS, {
+      instanceId: NEON.instanceId,
+      model: NEON.model,
+    });
+    expect(switched).toEqual({
+      instanceId: NEON.instanceId,
+      model: NEON.model,
     });
   });
 });
