@@ -1,4 +1,5 @@
 import type { getClerkInstance } from "@clerk/expo";
+import { enqueueClientAnalyticsEvent } from "@t3tools/client-runtime/connection";
 import {
   createCloudAccountService,
   ManagedRelay,
@@ -100,9 +101,15 @@ export const cloudAccountService = createCloudAccountService<ClerkInstance>({
     if (!isCurrent()) return;
     await restoreCloudComposerDrafts(accountId);
   },
-  activate: ({ source, accountId, isAccountTransition }) => {
+  activate: ({ source, accountId, isAccountTransition, isAccountSwitch }) => {
     activateCloudRelayAccount(accountId, clerkTokenReader(source));
     // Issued after cleanup so the sheet never lists the previous account's environments.
-    if (isAccountTransition) requestConnectOnboarding(accountId);
+    if (isAccountTransition) {
+      requestConnectOnboarding(accountId);
+      enqueueClientAnalyticsEvent({
+        event: "onboarding.signed_in",
+        isAccountSwitch,
+      });
+    }
   },
 });

@@ -933,6 +933,7 @@ const previewSnapshotFailure = Effect.fn("previewSnapshotFailure")(function <E>(
     structuredContent: {
       error: {
         _tag: errorTag,
+        ...(isOrchestratorMcpFailure(firstFailure) ? { code: firstFailure.code } : {}),
         operation: "snapshot",
         failureCount: failures.length,
         ...(message === undefined ? {} : { message }),
@@ -1117,6 +1118,7 @@ const imageToolFailure =
       structuredContent: {
         error: {
           _tag: errorTag,
+          ...(isOrchestratorMcpFailure(firstFailure) ? { code: firstFailure.code } : {}),
           operation,
           failureCount: failures.length,
           ...(message === undefined ? {} : { message }),

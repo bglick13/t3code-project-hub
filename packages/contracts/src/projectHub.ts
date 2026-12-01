@@ -1014,6 +1014,9 @@ export const ProjectOutboxStatus = Schema.Literals([
 ]);
 export type ProjectOutboxStatus = typeof ProjectOutboxStatus.Type;
 
+export const ProjectOutboxAnswerChannel = Schema.Literals(["push_button", "in_app"]);
+export type ProjectOutboxAnswerChannel = typeof ProjectOutboxAnswerChannel.Type;
+
 export const MIN_PROJECT_OUTBOX_OPTIONS = 2;
 export const MAX_PROJECT_OUTBOX_OPTIONS = 6;
 /** Reserved optionId used when the user sends a free-form "Other" reply to an Outbox question. */
@@ -1675,6 +1678,8 @@ export const ProjectHubOutboxAnswerInput = Schema.Struct({
    * with a conflict instead of changing someone else's newer answer.
    */
   expectedRevision: Schema.optional(NonNegativeInt),
+  /** Where the user tapped their answer (defaults to `in_app` when omitted). */
+  answerChannel: Schema.optional(ProjectOutboxAnswerChannel),
 });
 export type ProjectHubOutboxAnswerInput = typeof ProjectHubOutboxAnswerInput.Type;
 

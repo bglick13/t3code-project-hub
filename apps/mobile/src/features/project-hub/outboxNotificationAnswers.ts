@@ -132,6 +132,7 @@ export function handleOutboxNotificationResponse(
             messageId: target.messageId,
             optionId: target.optionId,
             expectedRevision: target.expectedRevision,
+            answerChannel: "push_button",
           },
         },
         { reportFailure: false },

@@ -23,8 +23,11 @@ count as product use.
 - Client dimensions (`surface`, etc.) belong to the event's WebSocket connection, never a
   server-global "current client". Keep client and server dimensions separate, and leave missing
   client metadata unknown rather than backfilling from server properties.
-- Active-use reports count `client.turn.requested` (deduplicated by command ID), not connections
-  (T3 Connect sessions renew hourly).
+- Active-use reports count `client.turn.requested` (deduplicated by command ID) and
+  `client.session.started` (emitted once per connected environment per client app launch over the
+  authenticated `server.recordClientAnalytics` RPC), not raw WebSocket connects (T3 Connect
+  sessions renew hourly). This keeps client installs driving remote servers countable while the
+  server remains the sole owner of delivery, opt-out, and schema validation.
 
 ## Collection boundary and delivery
 

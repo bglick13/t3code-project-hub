@@ -36,6 +36,7 @@ import * as ThreadManagementService from "../orchestration-v2/ThreadManagementSe
 import * as ProjectService from "../project/ProjectService.ts";
 import * as ProviderRegistry from "../provider/ProviderRegistry.ts";
 import { ServerSettingsService } from "../serverSettings.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectBoardService from "./ProjectBoardService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import {
@@ -1347,6 +1348,7 @@ export class ProjectCoordinatorRotationService extends Context.Service<
 >()("t3/projectHub/ProjectCoordinatorRotationService") {}
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const memoryService = yield* ProjectMemoryService.ProjectMemoryService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
@@ -1685,6 +1687,13 @@ const make = Effect.gen(function* () {
 
     deferredRotations.delete(input.projectId);
     const preservedPendingCount = yield* inboxService.countPending(input.projectId);
+    if (Option.isSome(analyticsOpt)) {
+      yield* analyticsOpt.value
+        .record("project_hub.coordinator.rotated", {
+          trigger: attempt.trigger,
+        })
+        .pipe(Effect.ignoreCause);
+    }
 
     return {
       rotated: true,

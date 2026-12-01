@@ -1,4 +1,5 @@
 import {
+  bucketAnalyticsCount,
   CommandId,
   type EnvironmentId,
   isOrchestrationV2WorkActive,
@@ -53,6 +54,7 @@ import {
 import * as Orchestrator from "../orchestration-v2/Orchestrator.ts";
 import * as ProjectionStore from "../orchestration-v2/ProjectionStore.ts";
 import * as ThreadManagementService from "../orchestration-v2/ThreadManagementService.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as PeerLinks from "../peer/PeerLinks.ts";
 import * as PeerMcpClient from "../peer/PeerMcpClient.ts";
 import * as OrchestrationCommandReceipts from "../persistence/OrchestrationCommandReceipts.ts";
@@ -1870,6 +1872,7 @@ export class ProjectHubRuntime extends Context.Service<
 >()("t3/projectHub/ProjectHubRuntime") {}
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const boardService = yield* ProjectBoardService.ProjectBoardService;
   const inboxService = yield* ProjectInboxService.ProjectInboxService;
@@ -2485,6 +2488,24 @@ const make = Effect.gen(function* () {
               ),
             );
 
+            const wakeTriggerEvents = includedEvents.length > 0 ? includedEvents : eligibleEvents;
+            const wakeTriggerKinds = [
+              ...new Set(wakeTriggerEvents.map((event) => event.kind)),
+            ].toSorted();
+            const primaryTriggerKind = wakeTriggerEvents[0]?.kind ?? "manual_wake";
+            const wakeEventCountBucket = bucketAnalyticsCount(wakeTriggerEvents.length);
+            const recordWakeAnalytics = (outcome: "dispatched" | "failed") =>
+              Option.isSome(analyticsOpt)
+                ? analyticsOpt.value
+                    .record("project_hub.coordinator.woke", {
+                      triggerKind: primaryTriggerKind,
+                      triggerKinds: wakeTriggerKinds,
+                      eventCountBucket: wakeEventCountBucket,
+                      outcome,
+                    })
+                    .pipe(Effect.ignoreCause, Effect.asVoid)
+                : Effect.void;
+
             if (result.ok) {
               const tightLoopKey =
                 ProjectCircuitBreakerService.classifyInboxBatchTightLoopKey(includedEvents);
@@ -2492,6 +2513,7 @@ const make = Effect.gen(function* () {
                 failed: false,
                 tightLoopKey,
               });
+              yield* recordWakeAnalytics("dispatched");
               return yield* settleCommittedBatch(
                 {
                   threadId: coordinatorThreadId,
@@ -2507,6 +2529,7 @@ const make = Effect.gen(function* () {
               phase: "post_wake_error",
             });
             if (committedAfterError.status === "committed") {
+              yield* recordWakeAnalytics("dispatched");
               return yield* settleCommittedBatch(committedAfterError, {
                 includedEventIds,
                 omittedEventIds,
@@ -2517,6 +2540,7 @@ const make = Effect.gen(function* () {
             }
 
             yield* recordWake(projectId, yield* nowEpochMs, { failed: true });
+            yield* recordWakeAnalytics("failed");
             yield* Effect.logWarning("ProjectHub coordinator wake failed", {
               projectId,
               batchId: batch.batchId,

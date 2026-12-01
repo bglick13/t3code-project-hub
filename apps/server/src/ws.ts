@@ -47,6 +47,7 @@ import {
   WorkflowRequestError,
   ProjectHubRequestError,
   AuthSessionId,
+  type ClientAnalyticsEventInput,
   ClientConnectionMethod,
   ClientDeviceType,
   ClientOs,
@@ -275,6 +276,7 @@ import * as ResourceTelemetry from "./resourceTelemetry/ResourceTelemetry.ts";
 import * as HostResources from "./resourceTelemetry/HostResources.ts";
 import * as AnalyticsService from "./telemetry/AnalyticsService.ts";
 import { commandFeatureUsage, featureUsage } from "./telemetry/FeatureUsage.ts";
+import * as FirstTurnTracker from "./telemetry/FirstTurnTracker.ts";
 import type { TelemetryOwner } from "./telemetry/Identify.ts";
 import * as UsageService from "./usage/UsageService.ts";
 import * as TraceDiagnostics from "./diagnostics/TraceDiagnostics.ts";
@@ -1498,13 +1500,44 @@ export const layerWsRpc = (
       const mcpAppRequests = yield* McpAppRequests.McpAppRequests;
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const analytics = yield* AnalyticsService.AnalyticsService;
+      const firstTurn = yield* FirstTurnTracker.FirstTurnTracker;
       const originProps = clientAnalyticsProps;
+      const recordClientAnalyticsEvent = (input: ClientAnalyticsEventInput) => {
+        switch (input.event) {
+          case "client.session.started":
+            return analytics.record("client.session.started", {
+              ...originProps,
+              connectionMethod: input.connectionMethod,
+              environmentKind: input.environmentKind,
+            });
+          case "onboarding.signed_in":
+            return analytics.record("onboarding.signed_in", {
+              ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+              isAccountSwitch: input.isAccountSwitch,
+            });
+          case "onboarding.environment.added":
+            return analytics.record("onboarding.environment.added", {
+              ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+              kind: input.kind,
+            });
+          case "onboarding.relay_link.completed":
+            return analytics.record("onboarding.relay_link.completed", {
+              ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+              outcome: input.outcome,
+              mode: input.mode,
+              source: "client",
+              errorCategory: input.errorCategory,
+            });
+        }
+      };
       const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
         const usage = commandFeatureUsage(command);
         return Effect.all(
           [
             command.type === "message.dispatch"
-              ? analytics.record("client.turn.requested", originProps)
+              ? analytics
+                  .record("client.turn.requested", originProps)
+                  .pipe(Effect.andThen(firstTurn.recordTurnStarted(originProps)))
               : Effect.void,
             usage === undefined
               ? Effect.void
@@ -2401,7 +2434,9 @@ export const layerWsRpc = (
                             Effect.andThen(
                               input.initialMessage === undefined
                                 ? Effect.void
-                                : analytics.record("client.turn.requested", originProps),
+                                : analytics
+                                    .record("client.turn.requested", originProps)
+                                    .pipe(Effect.andThen(firstTurn.recordTurnStarted(originProps))),
                             ),
                             Effect.ignore,
                           ),
@@ -3250,6 +3285,11 @@ export const layerWsRpc = (
                 input,
               ),
             ),
+          ),
+        [WS_METHODS.serverRecordClientAnalytics]: (input) =>
+          recordClientAnalyticsEvent(input).pipe(
+            Effect.orElseSucceed(() => false),
+            Effect.map((recorded) => ({ recorded })),
           ),
         [WS_METHODS.cloudGetRelayClientStatus]: (_input) => relayClient.resolve,
         [WS_METHODS.cloudInstallRelayClient]: (_input) =>

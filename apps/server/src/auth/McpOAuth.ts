@@ -35,6 +35,7 @@ import { HttpServerRequest } from "effect/http";
 import { defaultHostedAppUrl, hostedAppUrlConfig } from "../cloud/publicConfig.ts";
 import * as ServerEnvironment from "../environment/ServerEnvironment.ts";
 import * as ServerSettings from "../serverSettings.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as McpHttpServer from "../mcp/McpHttpServer.ts";
 import type * as McpInvocationContext from "../mcp/McpInvocationContext.ts";
 import * as PayloadSigner from "./PayloadSigner.ts";
@@ -266,6 +267,7 @@ export const redirectForError = (error: McpOAuthRedirectError, issuer: string) =
   });
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const environmentAuth = yield* EnvironmentAuth.EnvironmentAuth;
   const secretStore = yield* ServerSecretStore.ServerSecretStore;
   const random = yield* SecureRandom.SecureRandom;
@@ -624,6 +626,14 @@ const make = Effect.gen(function* () {
                 ),
           ),
         );
+      if (Option.isSome(analyticsOpt)) {
+        yield* analyticsOpt.value
+          .record("onboarding.mcp_connector.authorized", {
+            access: pending.access,
+            peerLink: pending.peerLink,
+          })
+          .pipe(Effect.ignoreCause);
+      }
       return {
         access_token: issued.token,
         token_type: "Bearer",

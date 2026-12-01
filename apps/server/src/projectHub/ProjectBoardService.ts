@@ -1,4 +1,5 @@
 import {
+  bucketAnalyticsReviewRound,
   DEFAULT_PROJECT_BOARD_LEASE_MS,
   type EnvironmentId,
   type ProjectBoardAuthorKind,
@@ -16,9 +17,11 @@ import {
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
 import * as Layer from "effect/Layer";
+import * as Option from "effect/Option";
 import * as PubSub from "effect/PubSub";
 import * as Stream from "effect/Stream";
 
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import * as ProjectHubConfigService from "./ProjectHubConfigService.ts";
 import * as ProjectHubDb from "./ProjectHubDb.ts";
 import {
@@ -475,10 +478,16 @@ export class ProjectBoardService extends Context.Service<
 >()("t3/projectHub/ProjectBoardService") {}
 
 const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const db = yield* ProjectHubDb.ProjectHubDb;
   const configService = yield* ProjectHubConfigService.ProjectHubConfigService;
   const eventPubSub = yield* PubSub.unbounded<ProjectBoardDomainEvent>();
   const nextUuid = yield* makeUuidGenerator;
+
+  const recordBoardAnalytics = (event: string, properties: Readonly<Record<string, unknown>>) =>
+    Option.isSome(analyticsOpt)
+      ? analyticsOpt.value.record(event, properties).pipe(Effect.ignoreCause, Effect.asVoid)
+      : Effect.void;
 
   const emitEvent = (event: ProjectBoardDomainEvent) =>
     PubSub.publish(eventPubSub, event).pipe(Effect.asVoid);
@@ -1067,6 +1076,10 @@ const make = Effect.gen(function* () {
       yield* emitEvent({ type: "task_ready", projectId: input.projectId, task });
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    yield* recordBoardAnalytics("project_hub.board.task_event", {
+      action: "created",
+      hasDependencies: dependsOn.length > 0,
+    });
     return task;
   });
 
@@ -1426,6 +1439,7 @@ const make = Effect.gen(function* () {
     }
 
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    yield* recordBoardAnalytics("project_hub.board.task_event", { action: "claimed" });
     return {
       task: claimed.task,
       leaseToken,
@@ -1930,7 +1944,12 @@ const make = Effect.gen(function* () {
             }
           }
           const task = yield* hydrateTaskRow(updatedRow);
-          return { _tag: "completed" as const, task, unblockedIds: promoted };
+          return {
+            _tag: "completed" as const,
+            task,
+            unblockedIds: promoted,
+            hadDelivery: currentReview !== null,
+          };
         }),
       )
       .pipe(
@@ -1958,6 +1977,11 @@ const make = Effect.gen(function* () {
     if (outcome._tag === "delivered") {
       yield* emitEvent({ type: "task_delivered", projectId: input.projectId, task: outcome.task });
       yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+      yield* recordBoardAnalytics("project_hub.board.task_event", {
+        action: "delivered",
+        hasDelivery: true,
+        landed: false,
+      });
       return { task: outcome.task, unblockedTasks: [] };
     }
 
@@ -1976,6 +2000,19 @@ const make = Effect.gen(function* () {
       yield* emitEvent({ type: "task_ready", projectId: input.projectId, task: unblocked });
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    const landed = input.land !== undefined && outcome.hadDelivery;
+    yield* recordBoardAnalytics("project_hub.board.task_event", {
+      action: "completed",
+      hasDelivery: outcome.hadDelivery,
+      landed,
+    });
+    if (landed) {
+      yield* recordBoardAnalytics("project_hub.worker.delivery_landed", {
+        outcome: "landed",
+        reviewRoundBucket: bucketAnalyticsReviewRound(outcome.task.reviewRound),
+        hasPrUrl: outcome.task.linkedPrUrl !== null,
+      });
+    }
 
     return { task: outcome.task, unblockedTasks };
   });
@@ -2088,6 +2125,7 @@ const make = Effect.gen(function* () {
       task: outcome.task,
     });
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
+    yield* recordBoardAnalytics("project_hub.board.task_event", { action: "failed" });
     return outcome.task;
   });
 

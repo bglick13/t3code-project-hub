@@ -21,6 +21,8 @@ import {
   type ServerAuthSessionMethod,
   type AuthWebSocketTicketResult,
   type AuthWebSocketTicketUse,
+  ClientDeviceType,
+  ClientOs,
   DpopFailureReason,
   type DpopFailureReason as DpopFailureReasonType,
   type EnvironmentId,
@@ -53,6 +55,7 @@ import { DESKTOP_RENDERER_ORIGINS } from "../httpCors.ts";
 import * as SqlitePersistence from "../persistence/Sqlite.ts";
 import * as ManagedLimits from "../policy/managedLimits.ts";
 import * as ManagedPolicy from "../policy/ManagedPolicy.ts";
+import * as AnalyticsService from "../telemetry/AnalyticsService.ts";
 import {
   MCP_APPROVAL_SUBJECT_PREFIX,
   PEER_LINK_PAIRING_SUBJECT_PREFIX,
@@ -822,8 +825,27 @@ function isBrowserOriginAllowed(
   );
 }
 
+const isClientOs = Schema.is(ClientOs);
+const isClientDeviceType = Schema.is(ClientDeviceType);
+
+function isMobileClientMetadata(metadata: AuthClientMetadata | undefined): boolean {
+  if (metadata === undefined) return false;
+  return (
+    metadata.deviceType === "mobile" ||
+    metadata.deviceType === "tablet" ||
+    metadata.os === "iOS" ||
+    metadata.os === "Android"
+  );
+}
+
+function analyticsDeviceType(deviceType: AuthClientMetadata["deviceType"]): ClientDeviceType {
+  if (deviceType === "mobile") return "phone";
+  return isClientDeviceType(deviceType) ? deviceType : "unknown";
+}
+
 /** @public */
 export const make = Effect.gen(function* () {
+  const analyticsOpt = yield* Effect.serviceOption(AnalyticsService.AnalyticsService);
   const policy = yield* EnvironmentAuthPolicy.EnvironmentAuthPolicy;
   const bootstrapCredentials = yield* PairingGrantStore.PairingGrantStore;
   const sessions = yield* SessionStore.SessionStore;
@@ -1152,17 +1174,23 @@ export const make = Effect.gen(function* () {
           requestMetadata,
           ...(requestedScopes !== undefined ? { requestedScopes } : {}),
         }).pipe(
-          // Every T3 Connect key that gets in is remembered, so turning approval on later
-          // keeps the devices already in use and lists them for review.
-          Effect.tap((grant) =>
-            grant.subject === CLOUD_CONNECT_SUBJECT && input?.proofKeyThumbprint
-              ? bootstrapCredentials
-                  .trustConnectDevice(input.proofKeyThumbprint, requestMetadata)
-                  .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })))
-              : Effect.void,
-          ),
           Effect.flatMap((grant) =>
             Effect.gen(function* () {
+              const isMobileClient = isMobileClientMetadata(requestMetadata);
+              let newlyTrustedConnectDevice = false;
+              // Every T3 Connect key that gets in is remembered, so turning approval on later
+              // keeps the devices already in use and lists them for review.
+              if (grant.subject === CLOUD_CONNECT_SUBJECT && input?.proofKeyThumbprint) {
+                if (isMobileClient && Option.isSome(analyticsOpt)) {
+                  const wasTrusted = yield* bootstrapCredentials
+                    .isConnectDeviceTrusted(input.proofKeyThumbprint)
+                    .pipe(Effect.orElseSucceed(() => true));
+                  newlyTrustedConnectDevice = !wasTrusted;
+                }
+                yield* bootstrapCredentials
+                  .trustConnectDevice(input.proofKeyThumbprint, requestMetadata)
+                  .pipe(Effect.mapError((cause) => new ServerAuthConnectDevicesError({ cause })));
+              }
               const grantedScopes =
                 requestedScopes === undefined
                   ? grant.scopes
@@ -1200,9 +1228,27 @@ export const make = Effect.gen(function* () {
                   ),
                 );
               // A proof-key exchange holds the lock from before it spends its credential.
-              return yield* input?.proofKeyThumbprint
+              const issued = yield* input?.proofKeyThumbprint
                 ? issue
                 : issueUnlessOthersRevokedSince(revocationsAtStart, issue);
+              if (isMobileClient && Option.isSome(analyticsOpt)) {
+                const pairingMethod =
+                  grant.method === "one-time-token" && grant.subject === PAIRING_LINK_SUBJECT
+                    ? ("pairing_code" as const)
+                    : newlyTrustedConnectDevice
+                      ? ("connect" as const)
+                      : undefined;
+                if (pairingMethod !== undefined) {
+                  yield* analyticsOpt.value
+                    .record("onboarding.mobile.paired", {
+                      method: pairingMethod,
+                      clientOs: isClientOs(requestMetadata?.os) ? requestMetadata.os : "unknown",
+                      clientDeviceType: analyticsDeviceType(requestMetadata?.deviceType),
+                    })
+                    .pipe(Effect.ignoreCause);
+                }
+              }
+              return issued;
             }),
           ),
           Effect.flatMap(toAccessTokenResult),

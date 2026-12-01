@@ -1,3 +1,4 @@
+export * from "./analytics.ts";
 export * from "./catalog.ts";
 export * from "./diagnosis.ts";
 export * as Connectivity from "./connectivity.ts";

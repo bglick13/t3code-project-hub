@@ -1,4 +1,5 @@
 import {
+  type ClientAnalyticsEventInput,
   type DesktopBridge,
   EnvironmentId,
   type RelayClientInstallProgressEvent,
@@ -7,6 +8,7 @@ import {
 import { RelayWebClientId } from "@t3tools/contracts/relay";
 import { describe, expect, it } from "@effect/vitest";
 import * as Effect from "effect/Effect";
+import * as Fiber from "effect/Fiber";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Stream from "effect/Stream";
@@ -19,6 +21,8 @@ import {
   BearerConnectionTarget,
   PrimaryConnectionTarget,
   EnvironmentSupervisor,
+  resetClientAnalyticsStateForTest,
+  runConnectedClientAnalytics,
 } from "@t3tools/client-runtime/connection";
 import { type RpcSession } from "@t3tools/client-runtime/rpc";
 import { EnvironmentRegistry } from "@t3tools/client-runtime/connection";
@@ -26,7 +30,11 @@ import { ManagedRelay } from "@t3tools/client-runtime/relay";
 import { layerRemoteHttpClient } from "@t3tools/client-runtime/rpc";
 import { __resetDesktopPrimaryAuthForTests } from "../environments/primary/desktopAuth";
 
-import { readCloudLinkState, unlinkEnvironmentFromCloud } from "./linkEnvironment";
+import {
+  linkEnvironmentToCloud,
+  readCloudLinkState,
+  unlinkEnvironmentFromCloud,
+} from "./linkEnvironment";
 
 const TARGET = {
   environmentId: "environment-1",
@@ -283,6 +291,85 @@ describe("web cloud link environment client", () => {
           "Disconnected locally, but T3 Connect did not confirm it removed this environment: Relay encountered an internal error (upstream_unavailable).",
         traceId: "trace-unlink",
       });
+    }),
+  );
+
+  it.effect("enqueues closed-enum onboarding.relay_link.completed failure before relayConfig", () =>
+    Effect.gen(function* () {
+      resetClientAnalyticsStateForTest();
+      const fetchMock = vi.fn(() =>
+        Promise.resolve(
+          Response.json(
+            {
+              _tag: "RelayInternalError",
+              code: "internal_error",
+              reason: "upstream_unavailable",
+              traceId: "trace-challenge-fail",
+            },
+            { status: 503 },
+          ),
+        ),
+      );
+      vi.stubGlobal("fetch", fetchMock);
+      vi.stubGlobal("window", {
+        location: { origin: "t3code://app" },
+        desktopBridge: {
+          getLocalEnvironmentBearerToken: vi.fn().mockResolvedValue("desktop-bearer-token"),
+        } as unknown as DesktopBridge,
+      });
+
+      const error = yield* withServices(
+        linkEnvironmentToCloud({
+          target: { environmentId: EnvironmentId.make(TARGET.environmentId) },
+          clerkToken: "secret-clerk-token",
+          mode: "managed",
+        }),
+      ).pipe(Effect.flip);
+      expect(error._tag).toBe("CloudEnvironmentLinkError");
+
+      const recorded: Array<ClientAnalyticsEventInput> = [];
+      yield* Effect.scoped(
+        Effect.gen(function* () {
+          const fiber = yield* runConnectedClientAnalytics({
+            prepared: {
+              environmentId: EnvironmentId.make(TARGET.environmentId),
+              socketUrl: "ws://127.0.0.1:3000/ws?connectionMethod=direct",
+              target: new PrimaryConnectionTarget({
+                environmentId: EnvironmentId.make(TARGET.environmentId),
+                label: TARGET.label,
+                httpBaseUrl: TARGET.httpBaseUrl,
+                wsBaseUrl: TARGET.wsBaseUrl,
+              }),
+            },
+            client: {
+              [WS_METHODS.serverRecordClientAnalytics]: (event: ClientAnalyticsEventInput) =>
+                Effect.sync(() => {
+                  recorded.push(event);
+                  return { recorded: true };
+                }),
+            } as unknown as RpcSession["client"],
+          }).pipe(Effect.forkScoped);
+          yield* Effect.yieldNow;
+          yield* Effect.yieldNow;
+          yield* Fiber.interrupt(fiber);
+        }),
+      );
+
+      expect(recorded).toEqual([
+        {
+          event: "client.session.started",
+          connectionMethod: "direct",
+          environmentKind: "local",
+        },
+        {
+          event: "onboarding.relay_link.completed",
+          outcome: "failed",
+          mode: "managed_tunnel",
+          errorCategory: "relay_unreachable",
+        },
+      ]);
+      expect(JSON.stringify(recorded)).not.toContain("secret-clerk-token");
+      resetClientAnalyticsStateForTest();
     }),
   );
 });
