@@ -4,7 +4,15 @@
  *
  * @module FirstTurnTracker
  */
-import type { AnalyticsTurnTerminalStatus } from "@t3tools/contracts";
+import {
+  type AnalyticsTurnTerminalStatus,
+  ClientConnectionMethod,
+  ClientDeviceType,
+  ClientOs,
+  ClientSurface,
+  ClientWebDeployment,
+  type RunId,
+} from "@t3tools/contracts";
 import { writeFileStringAtomically } from "@t3tools/shared/atomicWrite";
 import * as Context from "effect/Context";
 import * as Effect from "effect/Effect";
@@ -12,6 +20,7 @@ import * as FileSystem from "effect/FileSystem";
 import * as Layer from "effect/Layer";
 import * as Option from "effect/Option";
 import * as Path from "effect/Path";
+import * as Queue from "effect/Queue";
 import * as Ref from "effect/Ref";
 import * as Schema from "effect/Schema";
 import * as Semaphore from "effect/Semaphore";
@@ -25,36 +34,49 @@ const MILESTONES_FILENAME = "telemetry-milestones.json";
 const MilestoneStateSchema = Schema.Struct({
   firstTurnStarted: Schema.Boolean,
   firstTurnCompleted: Schema.Boolean,
+  trackedRunId: Schema.optionalKey(Schema.NullOr(Schema.String)),
 });
-type MilestoneState = typeof MilestoneStateSchema.Type;
+interface MilestoneState {
+  readonly firstTurnStarted: boolean;
+  readonly firstTurnCompleted: boolean;
+  readonly trackedRunId: string | null;
+}
 
 const decodeMilestones = Schema.decodeUnknownOption(Schema.fromJsonString(MilestoneStateSchema));
 const encodeMilestones = Schema.encodeSync(Schema.fromJsonString(MilestoneStateSchema));
 
-const ALLOWED_START_KEYS = new Set([
-  "surface",
-  "connectionMethod",
-  "clientOs",
-  "clientDeviceType",
-  "webDeployment",
-]);
+const isClientSurface = Schema.is(ClientSurface);
+const isClientConnectionMethod = Schema.is(ClientConnectionMethod);
+const isClientOs = Schema.is(ClientOs);
+const isClientDeviceType = Schema.is(ClientDeviceType);
+const isClientWebDeployment = Schema.is(ClientWebDeployment);
 
 function sanitizeStartProperties(
   properties: Readonly<Record<string, unknown>> | undefined,
 ): Readonly<Record<string, unknown>> {
   if (properties === undefined) return {};
-  return Object.fromEntries(
-    Object.entries(properties).filter(
-      ([key, value]) => ALLOWED_START_KEYS.has(key) && value !== undefined,
-    ),
-  );
+  return {
+    ...(isClientSurface(properties.surface) ? { surface: properties.surface } : {}),
+    ...(isClientConnectionMethod(properties.connectionMethod)
+      ? { connectionMethod: properties.connectionMethod }
+      : {}),
+    ...(isClientOs(properties.clientOs) ? { clientOs: properties.clientOs } : {}),
+    ...(isClientDeviceType(properties.clientDeviceType)
+      ? { clientDeviceType: properties.clientDeviceType }
+      : {}),
+    ...(isClientWebDeployment(properties.webDeployment)
+      ? { webDeployment: properties.webDeployment }
+      : {}),
+  };
 }
 
 export class FirstTurnTracker extends Context.Reference<{
-  readonly recordTurnStarted: (
-    properties?: Readonly<Record<string, unknown>>,
-  ) => Effect.Effect<void>;
+  readonly recordTurnStarted: (input: {
+    readonly runId: RunId;
+    readonly properties?: Readonly<Record<string, unknown>>;
+  }) => Effect.Effect<void>;
   readonly recordTurnCompleted: (input: {
+    readonly runId: RunId;
     readonly terminalStatus: AnalyticsTurnTerminalStatus;
     readonly provider: string;
   }) => Effect.Effect<void>;
@@ -72,31 +94,35 @@ const make = Effect.gen(function* () {
   const path = yield* Path.Path;
   const sqlOpt = yield* Effect.serviceOption(SqlClient.SqlClient);
   const filePath = path.join(serverConfig.stateDir, MILESTONES_FILENAME);
-  const stateRef = yield* Ref.make<MilestoneState | null>(null);
   const lock = yield* Semaphore.make(1);
+  const persistQueue = yield* Queue.sliding<MilestoneState>(1);
 
-  const readExistingRunCount = Effect.gen(function* () {
-    if (Option.isNone(sqlOpt)) return 0;
-    const rows = yield* sqlOpt.value<{ readonly count: number }>`
-      SELECT COUNT(*) AS count FROM orchestration_v2_projection_runs
-    `.pipe(Effect.orElseSucceed(() => []));
-    return Number(rows[0]?.count ?? 0);
-  });
-
-  const persistState = (state: MilestoneState) =>
+  const writeStateToDisk = (state: MilestoneState) =>
     writeFileStringAtomically({
       filePath,
-      contents: encodeMilestones(state),
+      contents: encodeMilestones({
+        firstTurnStarted: state.firstTurnStarted,
+        firstTurnCompleted: state.firstTurnCompleted,
+        trackedRunId: state.trackedRunId,
+      }),
     }).pipe(
       Effect.provideService(FileSystem.FileSystem, fileSystem),
       Effect.provideService(Path.Path, path),
       Effect.ignoreCause,
     );
 
-  const loadStateLocked = Effect.gen(function* () {
-    const cached = yield* Ref.get(stateRef);
-    if (cached !== null) return cached;
+  // Persist marker updates off the hot RPC and settlement paths.
+  yield* Effect.forever(Queue.take(persistQueue).pipe(Effect.flatMap(writeStateToDisk))).pipe(
+    Effect.forkScoped,
+  );
 
+  const schedulePersist = (state: MilestoneState) => {
+    Queue.offerUnsafe(persistQueue, state);
+  };
+
+  // Resolve prior run history once at startup before accepting work. A history read error fails
+  // closed so upgraded installs never emit a spurious first-turn milestone.
+  const loadInitialState = Effect.gen(function* (): Effect.fn.Return<MilestoneState> {
     const raw = yield* fileSystem.readFileString(filePath).pipe(
       Effect.asSome,
       Effect.orElseSucceed(() => Option.none<string>()),
@@ -104,64 +130,105 @@ const make = Effect.gen(function* () {
     if (Option.isSome(raw)) {
       const decoded = decodeMilestones(raw.value);
       if (Option.isSome(decoded)) {
-        yield* Ref.set(stateRef, decoded.value);
-        return decoded.value;
+        return {
+          firstTurnStarted: decoded.value.firstTurnStarted,
+          firstTurnCompleted: decoded.value.firstTurnCompleted,
+          trackedRunId: decoded.value.trackedRunId ?? null,
+        };
       }
     }
 
-    // An upgraded install that already has historical runs should not emit a spurious first turn.
-    const existingRuns = yield* readExistingRunCount;
-    const initial: MilestoneState =
-      existingRuns > 1
-        ? { firstTurnStarted: true, firstTurnCompleted: true }
-        : { firstTurnStarted: false, firstTurnCompleted: false };
-    yield* Ref.set(stateRef, initial);
-    if (existingRuns > 1) {
-      yield* persistState(initial);
+    if (Option.isNone(sqlOpt)) {
+      return { firstTurnStarted: false, firstTurnCompleted: false, trackedRunId: null };
     }
-    return initial;
+
+    const existingRuns = yield* sqlOpt.value<{ readonly count: number }>`
+      SELECT COUNT(*) AS count FROM orchestration_v2_projection_runs
+    `.pipe(
+      Effect.map((rows) => Option.some(Number(rows[0]?.count ?? 0))),
+      Effect.orElseSucceed(() => Option.none<number>()),
+    );
+
+    if (Option.isNone(existingRuns)) {
+      return { firstTurnStarted: true, firstTurnCompleted: true, trackedRunId: null };
+    }
+    if (existingRuns.value > 0) {
+      const migrated: MilestoneState = {
+        firstTurnStarted: true,
+        firstTurnCompleted: true,
+        trackedRunId: null,
+      };
+      schedulePersist(migrated);
+      return migrated;
+    }
+    return { firstTurnStarted: false, firstTurnCompleted: false, trackedRunId: null };
   });
 
-  const recordTurnStarted = Effect.fn("FirstTurnTracker.recordTurnStarted")(function* (
-    properties?: Readonly<Record<string, unknown>>,
-  ) {
-    const cached = yield* Ref.get(stateRef);
-    if (cached?.firstTurnStarted === true) return;
+  const stateRef = yield* Ref.make<MilestoneState>(yield* loadInitialState);
+
+  const recordTurnStarted = Effect.fn("FirstTurnTracker.recordTurnStarted")(function* (input: {
+    readonly runId: RunId;
+    readonly properties?: Readonly<Record<string, unknown>>;
+  }) {
+    if ((yield* Ref.get(stateRef)).firstTurnStarted) return;
     yield* lock
       .withPermits(1)(
         Effect.gen(function* () {
-          const current = yield* loadStateLocked;
+          const current = yield* Ref.get(stateRef);
           if (current.firstTurnStarted) return;
-          const next: MilestoneState = { ...current, firstTurnStarted: true };
-          yield* Ref.set(stateRef, next);
-          yield* persistState(next);
-          yield* analytics.record(
+          const recorded = yield* analytics.record(
             "onboarding.first_turn.started",
-            sanitizeStartProperties(properties),
+            sanitizeStartProperties(input.properties),
           );
+          if (!recorded) return;
+          const next: MilestoneState = {
+            firstTurnStarted: true,
+            firstTurnCompleted: false,
+            trackedRunId: input.runId,
+          };
+          yield* Ref.set(stateRef, next);
+          schedulePersist(next);
         }),
       )
       .pipe(Effect.ignoreCause);
   });
 
   const recordTurnCompleted = Effect.fn("FirstTurnTracker.recordTurnCompleted")(function* (input: {
+    readonly runId: RunId;
     readonly terminalStatus: AnalyticsTurnTerminalStatus;
     readonly provider: string;
   }) {
     const cached = yield* Ref.get(stateRef);
-    if (cached?.firstTurnCompleted === true) return;
+    if (
+      cached.firstTurnCompleted ||
+      !cached.firstTurnStarted ||
+      cached.trackedRunId !== input.runId
+    ) {
+      return;
+    }
     yield* lock
       .withPermits(1)(
         Effect.gen(function* () {
-          const current = yield* loadStateLocked;
-          if (current.firstTurnCompleted) return;
-          const next: MilestoneState = { ...current, firstTurnCompleted: true };
-          yield* Ref.set(stateRef, next);
-          yield* persistState(next);
-          yield* analytics.record("onboarding.first_turn.completed", {
+          const current = yield* Ref.get(stateRef);
+          if (
+            current.firstTurnCompleted ||
+            !current.firstTurnStarted ||
+            current.trackedRunId !== input.runId
+          ) {
+            return;
+          }
+          const recorded = yield* analytics.record("onboarding.first_turn.completed", {
             terminalStatus: input.terminalStatus,
             provider: input.provider,
           });
+          if (!recorded) return;
+          const next: MilestoneState = {
+            firstTurnStarted: true,
+            firstTurnCompleted: true,
+            trackedRunId: current.trackedRunId,
+          };
+          yield* Ref.set(stateRef, next);
+          schedulePersist(next);
         }),
       )
       .pipe(Effect.ignoreCause);

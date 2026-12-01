@@ -343,6 +343,7 @@ export class ProjectBoardService extends Context.Service<
       readonly targetEnvironmentId?: EnvironmentId | null | undefined;
       readonly initialStatus?: "waiting" | "ready" | undefined;
       readonly createdByThreadId?: ThreadId | null | undefined;
+      readonly suppressAnalytics?: boolean | undefined;
       readonly onInTransaction?: (
         task: ProjectBoardTask,
       ) => Effect.Effect<void, ProjectHubStorageError>;
@@ -1076,10 +1077,12 @@ const make = Effect.gen(function* () {
       yield* emitEvent({ type: "task_ready", projectId: input.projectId, task });
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
-    yield* recordBoardAnalytics("project_hub.board.task_event", {
-      action: "created",
-      hasDependencies: dependsOn.length > 0,
-    });
+    if (input.suppressAnalytics !== true) {
+      yield* recordBoardAnalytics("project_hub.board.task_event", {
+        action: "created",
+        hasDependencies: dependsOn.length > 0,
+      });
+    }
     return task;
   });
 
@@ -1949,6 +1952,7 @@ const make = Effect.gen(function* () {
             task,
             unblockedIds: promoted,
             hadDelivery: currentReview !== null,
+            previousStatus: existing.status,
           };
         }),
       )
@@ -2000,18 +2004,20 @@ const make = Effect.gen(function* () {
       yield* emitEvent({ type: "task_ready", projectId: input.projectId, task: unblocked });
     }
     yield* configService.notifyChange({ projectId: input.projectId, area: "board" });
-    const landed = input.land !== undefined && outcome.hadDelivery;
-    yield* recordBoardAnalytics("project_hub.board.task_event", {
-      action: "completed",
-      hasDelivery: outcome.hadDelivery,
-      landed,
-    });
-    if (landed) {
-      yield* recordBoardAnalytics("project_hub.worker.delivery_landed", {
-        outcome: "landed",
-        reviewRoundBucket: bucketAnalyticsReviewRound(outcome.task.reviewRound),
-        hasPrUrl: outcome.task.linkedPrUrl !== null,
+    if (outcome.previousStatus !== "completed") {
+      const landed = input.land !== undefined && outcome.hadDelivery;
+      yield* recordBoardAnalytics("project_hub.board.task_event", {
+        action: "completed",
+        hasDelivery: outcome.hadDelivery,
+        landed,
       });
+      if (landed) {
+        yield* recordBoardAnalytics("project_hub.worker.delivery_landed", {
+          outcome: "landed",
+          reviewRoundBucket: bucketAnalyticsReviewRound(outcome.task.reviewRound),
+          hasPrUrl: outcome.task.linkedPrUrl !== null,
+        });
+      }
     }
 
     return { task: outcome.task, unblockedTasks };

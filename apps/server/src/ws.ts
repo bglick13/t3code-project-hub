@@ -820,9 +820,55 @@ const isClientConnectionMethod = Schema.is(ClientConnectionMethod);
 const isClientDeviceType = Schema.is(ClientDeviceType);
 const isClientOs = Schema.is(ClientOs);
 const isClientWebDeployment = Schema.is(ClientWebDeployment);
-const MAX_CLIENT_APP_VERSION_LENGTH = 64;
-const MAX_CLIENT_BROWSER_LENGTH = 64;
-const MAX_CLIENT_DEVICE_MODEL_LENGTH = 80;
+const MAX_CLIENT_ANALYTICS_EVENTS_PER_CONNECTION = 16;
+
+const CLIENT_BROWSER_FAMILIES = {
+  chrome: "chrome",
+  safari: "safari",
+  firefox: "firefox",
+  edge: "edge",
+  electron: "electron",
+  opera: "other",
+  "samsung internet": "other",
+  other: "other",
+} as const;
+type ClientBrowserFamily = (typeof CLIENT_BROWSER_FAMILIES)[keyof typeof CLIENT_BROWSER_FAMILIES];
+
+function normalizeClientBrowserFamily(browser: unknown): ClientBrowserFamily | undefined {
+  if (typeof browser !== "string") return undefined;
+  const normalized = browser.trim().toLowerCase();
+  if (normalized === "" || !Object.hasOwn(CLIENT_BROWSER_FAMILIES, normalized)) {
+    return undefined;
+  }
+  return CLIENT_BROWSER_FAMILIES[normalized as keyof typeof CLIENT_BROWSER_FAMILIES];
+}
+
+function sanitizeClientAnalyticsProps(
+  props: Readonly<Record<string, unknown>>,
+): Readonly<Record<string, unknown>> {
+  const surface = isClientSurface(props.surface) ? props.surface : undefined;
+  const clientOs = isClientOs(props.clientOs) ? props.clientOs : undefined;
+  const clientDeviceType = isClientDeviceType(props.clientDeviceType)
+    ? props.clientDeviceType
+    : undefined;
+  const webDeployment =
+    surface === "web" && isClientWebDeployment(props.webDeployment)
+      ? props.webDeployment
+      : undefined;
+  const clientBrowser =
+    surface === "web" ? normalizeClientBrowserFamily(props.clientBrowser) : undefined;
+  const connectionMethod = isClientConnectionMethod(props.connectionMethod)
+    ? props.connectionMethod
+    : undefined;
+  return {
+    ...(surface === undefined ? {} : { surface }),
+    ...(clientOs === undefined ? {} : { clientOs }),
+    ...(clientDeviceType === undefined ? {} : { clientDeviceType }),
+    ...(webDeployment === undefined ? {} : { webDeployment }),
+    ...(clientBrowser === undefined ? {} : { clientBrowser }),
+    ...(connectionMethod === undefined ? {} : { connectionMethod }),
+  };
+}
 
 function hasCompatibleOrchestrationProtocol(url: URL): boolean {
   return (
@@ -847,48 +893,20 @@ function shouldUseBoundedThreadSnapshot(input: {
 }
 
 // Keep telemetry per socket; several client types can connect simultaneously.
-function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) {
+export function readClientAnalyticsProps(request: HttpServerRequest.HttpServerRequest) {
   const url = requestUrl(request);
   if (Option.isNone(url)) {
     return {};
   }
 
-  const surface = url.value.searchParams.get("clientSurface");
-  const appVersion = url.value.searchParams.get("clientAppVersion")?.trim() ?? "";
-  const deviceType = url.value.searchParams.get("clientDeviceType");
-  const os = url.value.searchParams.get("clientOs");
-  const webDeployment = url.value.searchParams.get("clientWebDeployment");
-  const browser = url.value.searchParams.get("clientBrowser")?.trim() ?? "";
-  const connectionMethod = url.value.searchParams.get("connectionMethod");
-  const rawOsMajorVersion = url.value.searchParams.get("clientOsMajorVersion") ?? "";
-  const osMajorVersion = Number(rawOsMajorVersion);
-  const deviceModel = url.value.searchParams.get("clientDeviceModel")?.trim() ?? "";
-  const isMobile = surface === "mobile";
-  const hasOsMajorVersion =
-    isMobile && rawOsMajorVersion !== "" && Number.isInteger(osMajorVersion) && osMajorVersion > 0;
-  const hasDeviceModel =
-    isMobile && deviceModel !== "" && deviceModel.length <= MAX_CLIENT_DEVICE_MODEL_LENGTH;
-
-  return {
-    ...(isClientSurface(surface) ? { surface } : {}),
-    ...(appVersion !== "" && appVersion.length <= MAX_CLIENT_APP_VERSION_LENGTH
-      ? { appVersion, clientAppVersion: appVersion }
-      : {}),
-    ...(isClientOs(os)
-      ? {
-          clientOs: os,
-          ...(isMobile && (os === "iOS" || os === "Android") ? { os } : {}),
-        }
-      : {}),
-    ...(isClientDeviceType(deviceType) ? { clientDeviceType: deviceType } : {}),
-    ...(surface === "web" && isClientWebDeployment(webDeployment) ? { webDeployment } : {}),
-    ...(surface === "web" && browser !== "" && browser.length <= MAX_CLIENT_BROWSER_LENGTH
-      ? { clientBrowser: browser }
-      : {}),
-    ...(hasOsMajorVersion ? { osMajorVersion, clientOsMajorVersion: osMajorVersion } : {}),
-    ...(hasDeviceModel ? { deviceModel, clientDeviceModel: deviceModel } : {}),
-    ...(isClientConnectionMethod(connectionMethod) ? { connectionMethod } : {}),
-  };
+  return sanitizeClientAnalyticsProps({
+    surface: url.value.searchParams.get("clientSurface"),
+    clientOs: url.value.searchParams.get("clientOs"),
+    clientDeviceType: url.value.searchParams.get("clientDeviceType"),
+    webDeployment: url.value.searchParams.get("clientWebDeployment"),
+    clientBrowser: url.value.searchParams.get("clientBrowser"),
+    connectionMethod: url.value.searchParams.get("connectionMethod"),
+  });
 }
 
 /**
@@ -1501,43 +1519,79 @@ export const layerWsRpc = (
       const mcpSignIn = yield* McpSignIn.McpSignIn;
       const analytics = yield* AnalyticsService.AnalyticsService;
       const firstTurn = yield* FirstTurnTracker.FirstTurnTracker;
-      const originProps = clientAnalyticsProps;
-      const recordClientAnalyticsEvent = (input: ClientAnalyticsEventInput) => {
-        switch (input.event) {
-          case "client.session.started":
-            return analytics.record("client.session.started", {
-              ...originProps,
-              connectionMethod: input.connectionMethod,
-              environmentKind: input.environmentKind,
-            });
-          case "onboarding.signed_in":
-            return analytics.record("onboarding.signed_in", {
-              ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
-              isAccountSwitch: input.isAccountSwitch,
-            });
-          case "onboarding.environment.added":
-            return analytics.record("onboarding.environment.added", {
-              ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
-              kind: input.kind,
-            });
-          case "onboarding.relay_link.completed":
-            return analytics.record("onboarding.relay_link.completed", {
-              ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
-              outcome: input.outcome,
-              mode: input.mode,
-              source: "client",
-              errorCategory: input.errorCategory,
-            });
-        }
-      };
-      const recordClientCommandAnalytics = (command: OrchestrationV2Command) => {
+      const originProps = sanitizeClientAnalyticsProps(clientAnalyticsProps);
+      const clientAnalyticsQuotaRef = yield* Ref.make({
+        acceptedEvents: 0,
+        sessionStartedRecorded: false,
+      });
+      const recordClientAnalyticsEvent = (input: ClientAnalyticsEventInput) =>
+        Ref.modify(clientAnalyticsQuotaRef, (quota) => {
+          if (quota.acceptedEvents >= MAX_CLIENT_ANALYTICS_EVENTS_PER_CONNECTION) {
+            return [false, quota] as const;
+          }
+          if (input.event === "client.session.started" && quota.sessionStartedRecorded) {
+            return [false, quota] as const;
+          }
+          return [
+            true,
+            {
+              acceptedEvents: quota.acceptedEvents + 1,
+              sessionStartedRecorded:
+                quota.sessionStartedRecorded || input.event === "client.session.started",
+            },
+          ] as const;
+        }).pipe(
+          Effect.flatMap((allowed) => {
+            if (!allowed) return Effect.succeed(false);
+            switch (input.event) {
+              case "client.session.started":
+                return analytics.record("client.session.started", {
+                  ...originProps,
+                  connectionMethod: input.connectionMethod,
+                  environmentKind: input.environmentKind,
+                });
+              case "onboarding.signed_in":
+                return analytics.record("onboarding.signed_in", {
+                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+                  isAccountSwitch: input.isAccountSwitch,
+                });
+              case "onboarding.environment.added":
+                return analytics.record("onboarding.environment.added", {
+                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+                  kind: input.kind,
+                });
+              case "onboarding.relay_link.completed":
+                return analytics.record("onboarding.relay_link.completed", {
+                  ...(originProps.surface === undefined ? {} : { surface: originProps.surface }),
+                  outcome: input.outcome,
+                  mode: input.mode,
+                  source: "client",
+                  errorCategory: input.errorCategory,
+                });
+            }
+          }),
+        );
+      const recordClientCommandAnalytics = (
+        command: OrchestrationV2Command,
+        storedEvents: ReadonlyArray<{ readonly event: OrchestrationV2DomainEvent }>,
+      ) => {
         const usage = commandFeatureUsage(command);
+        const createdRunEvent = storedEvents.find((entry) => entry.event.type === "run.created");
+        const createdRunId =
+          createdRunEvent?.event.type === "run.created" ? createdRunEvent.event.payload.id : null;
         return Effect.all(
           [
             command.type === "message.dispatch"
-              ? analytics
-                  .record("client.turn.requested", originProps)
-                  .pipe(Effect.andThen(firstTurn.recordTurnStarted(originProps)))
+              ? analytics.record("client.turn.requested", originProps).pipe(
+                  Effect.andThen(
+                    createdRunId === null
+                      ? Effect.void
+                      : firstTurn.recordTurnStarted({
+                          runId: createdRunId,
+                          properties: originProps,
+                        }),
+                  ),
+                )
               : Effect.void,
             usage === undefined
               ? Effect.void
@@ -2211,7 +2265,7 @@ export const layerWsRpc = (
                       ? Effect.void
                       : Effect.all(
                           [
-                            recordClientCommandAnalytics(command),
+                            recordClientCommandAnalytics(command, result.storedEvents),
                             syncCoordinatorModelFromClientCommand(command, result),
                           ],
                           { discard: true },
@@ -2434,9 +2488,17 @@ export const layerWsRpc = (
                             Effect.andThen(
                               input.initialMessage === undefined
                                 ? Effect.void
-                                : analytics
-                                    .record("client.turn.requested", originProps)
-                                    .pipe(Effect.andThen(firstTurn.recordTurnStarted(originProps))),
+                                : analytics.record("client.turn.requested", originProps).pipe(
+                                    Effect.andThen(() => {
+                                      const launchedRunId = result.projection.runs.at(-1)?.id;
+                                      return launchedRunId === undefined
+                                        ? Effect.void
+                                        : firstTurn.recordTurnStarted({
+                                            runId: launchedRunId,
+                                            properties: originProps,
+                                          });
+                                    }),
+                                  ),
                             ),
                             Effect.ignore,
                           ),

@@ -1391,12 +1391,13 @@ const withToolAnalytics =
           args: unknown,
           result: McpSchema.CallToolResult | undefined,
           durationMs: number,
+          failure?: unknown,
         ) {
           const handoff =
             HANDOFF_TOOLS.has(tool) ||
             isInputTargetHandoff(tool, args) ||
             hasAction(RESULT_TARGET_ACTIONS, tool, args);
-          const outcome = toolOutcome(result);
+          const outcome = toolOutcome(result, failure);
           // Agents call status, read, and preview tools in tight loops, so an
           // event per successful call floods analytics. Only failures count there.
           if (!handoff && outcome.outcome === "ok") return;
@@ -1443,7 +1444,7 @@ const withToolAnalytics =
             yield* analytics.value.record("mcp.tool.invoked", properties);
           }
         },
-        (effect, _tool, _args, _result, _durationMs) => effect.pipe(Effect.ignoreCause),
+        (effect, _tool, _args, _result, _durationMs, _failure) => effect.pipe(Effect.ignoreCause),
       );
     const recordingServer = McpServer.McpServer.of({
       ...server,
@@ -1457,12 +1458,17 @@ const withToolAnalytics =
               return yield* options.handle(payload).pipe(
                 Effect.onExit((exit) => {
                   const result = exit._tag === "Success" ? exit.value : undefined;
+                  const failure =
+                    exit._tag === "Failure"
+                      ? (exit.cause.reasons.find(Cause.isFailReason)?.error ??
+                        exit.cause.reasons.find(Cause.isDieReason)?.defect)
+                      : undefined;
                   // A call that asks for input is retried with it, and that call is the one counted.
                   if (result instanceof McpSchema.InputRequired) return Effect.void;
                   // Handoff tools look up threads to record; the response must not wait on them.
                   return Clock.currentTimeMillis.pipe(
                     Effect.flatMap((endedAt) =>
-                      record(options.tool.name, payload, result, endedAt - startedAt),
+                      record(options.tool.name, payload, result, endedAt - startedAt, failure),
                     ),
                     Effect.forkDetach,
                     Effect.asVoid,

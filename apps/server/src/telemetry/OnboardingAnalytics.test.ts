@@ -82,7 +82,7 @@ it("classifies CloudLink errors into closed-enum relay link categories", () => {
 });
 
 it.effect(
-  "emits onboarding.mobile.paired for mobile pairing codes and omits desktop pairings",
+  "emits onboarding.mobile.paired only for native mobile clients and handles Connect device approval",
   () => {
     const recorded: Array<RecordedEvent> = [];
     const configLayer = ServerConfig.ServerConfig.layerTest(process.cwd(), {
@@ -100,6 +100,8 @@ it.effect(
 
     return Effect.gen(function* () {
       const auth = yield* EnvironmentAuth.EnvironmentAuth;
+
+      // 1. Native mobile app pairing code (with explicit surface) -> records pairing_code.
       const mobileGrant = yield* auth.issuePairingCredential({
         scopes: AuthStandardClientScopes,
       });
@@ -107,8 +109,36 @@ it.effect(
         label: "Ben's iPhone 16 Pro",
         deviceType: "mobile",
         os: "iOS",
+        surface: "mobile",
       });
 
+      // 2. Mobile web browser on iOS Safari -> MUST NOT record onboarding.mobile.paired.
+      const mobileWebGrant = yield* auth.issuePairingCredential({
+        scopes: AuthStandardClientScopes,
+      });
+      yield* auth.exchangeBootstrapCredentialForAccessToken(mobileWebGrant.credential, undefined, {
+        label: "T3 Code Web",
+        deviceType: "mobile",
+        os: "iOS",
+        browser: "Safari",
+        surface: "web",
+      });
+
+      // 3. Older mobile browser without surface (only UA-inferred browser/os/deviceType) -> MUST NOT record.
+      const legacyMobileBrowserGrant = yield* auth.issuePairingCredential({
+        scopes: AuthStandardClientScopes,
+      });
+      yield* auth.exchangeBootstrapCredentialForAccessToken(
+        legacyMobileBrowserGrant.credential,
+        undefined,
+        {
+          deviceType: "mobile",
+          os: "Android",
+          browser: "Chrome",
+        },
+      );
+
+      // 4. Desktop pairing code -> MUST NOT record.
       const desktopGrant = yield* auth.issuePairingCredential({
         scopes: AuthStandardClientScopes,
       });
@@ -116,7 +146,81 @@ it.effect(
         label: "MacBook Pro",
         deviceType: "desktop",
         os: "macOS",
+        surface: "desktop",
       });
+
+      // 5. Connect mobile device with pre-exchange approval required -> records once upon approval,
+      //    and neither the post-approval exchange nor subsequent refreshes double-count.
+      const approvedDeviceKey = "Kq3vZ8sYbTn0eW1pLr5uXc7dHf9gJm2aQs4tVw6yBzE";
+      const nativeAndroid = {
+        label: "T3 Code Mobile",
+        deviceType: "mobile" as const,
+        os: "Android",
+        surface: "mobile" as const,
+      };
+      const pending = yield* auth.issueConnectCredential({
+        proofKeyThumbprint: approvedDeviceKey,
+        requireApproval: true,
+      });
+      const pendingError = yield* auth
+        .exchangeBootstrapCredentialForAccessToken(pending.credential, undefined, nativeAndroid, {
+          proofKeyThumbprint: approvedDeviceKey,
+        })
+        .pipe(Effect.flip);
+      expect(pendingError._tag).toBe("ServerAuthConnectApprovalPendingError");
+
+      const [pendingLink] = (yield* auth.listPairingLinks()).filter(
+        (link) => link.connectDeviceRequest !== undefined,
+      );
+      expect(pendingLink).toBeDefined();
+      expect(yield* auth.approveConnectDevice(pendingLink!.id)).toBe(true);
+      yield* auth.exchangeBootstrapCredentialForAccessToken(
+        pending.credential,
+        undefined,
+        nativeAndroid,
+        { proofKeyThumbprint: approvedDeviceKey },
+      );
+      const refreshed = yield* auth.issueConnectCredential({
+        proofKeyThumbprint: approvedDeviceKey,
+        requireApproval: true,
+      });
+      yield* auth.exchangeBootstrapCredentialForAccessToken(
+        refreshed.credential,
+        undefined,
+        nativeAndroid,
+        { proofKeyThumbprint: approvedDeviceKey },
+      );
+
+      // 6. Connect mobile device without approval required -> records once on first exchange, not second.
+      const directConnectKey = "Mp4wA9tZcUo1fX2qMs6vYd8eIg0hKn3bRt5uWx7zCaF";
+      const firstDirect = yield* auth.issueConnectCredential({
+        proofKeyThumbprint: directConnectKey,
+        requireApproval: false,
+      });
+      yield* auth.exchangeBootstrapCredentialForAccessToken(
+        firstDirect.credential,
+        undefined,
+        {
+          label: "T3 Code Mobile",
+          deviceType: "tablet",
+          os: "iOS",
+        },
+        { proofKeyThumbprint: directConnectKey },
+      );
+      const secondDirect = yield* auth.issueConnectCredential({
+        proofKeyThumbprint: directConnectKey,
+        requireApproval: false,
+      });
+      yield* auth.exchangeBootstrapCredentialForAccessToken(
+        secondDirect.credential,
+        undefined,
+        {
+          label: "T3 Code Mobile",
+          deviceType: "tablet",
+          os: "iOS",
+        },
+        { proofKeyThumbprint: directConnectKey },
+      );
 
       expect(recorded).toEqual([
         {
@@ -125,6 +229,22 @@ it.effect(
             method: "pairing_code",
             clientOs: "iOS",
             clientDeviceType: "phone",
+          },
+        },
+        {
+          event: "onboarding.mobile.paired",
+          properties: {
+            method: "connect",
+            clientOs: "Android",
+            clientDeviceType: "phone",
+          },
+        },
+        {
+          event: "onboarding.mobile.paired",
+          properties: {
+            method: "connect",
+            clientOs: "iOS",
+            clientDeviceType: "tablet",
           },
         },
       ]);

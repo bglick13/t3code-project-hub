@@ -56,6 +56,17 @@ const isEnvironmentCloudApiError = Schema.is(
   ]),
 );
 
+// Only responses emitted by the server's instrumented `applyRelayConfig` handler
+// already recorded server-side failure analytics; transport/timeout/401/403 fail pre-handler.
+const isServerHandledRelayConfigError = Schema.is(
+  Schema.Union([
+    EnvironmentHttpBadRequestError,
+    EnvironmentHttpConflictError,
+    EnvironmentHttpInternalServerError,
+    EnvironmentCloudEndpointUnavailableError,
+  ]),
+);
+
 // Live Activities need only agent activity, so a phone never starts a tunnel on the host.
 const PUBLISH_ONLY_PROVIDER_KIND = "manual" satisfies RelayManagedEndpointProviderKind;
 
@@ -225,9 +236,10 @@ const CLOUD_LINK_REQUEST_TIMEOUT_MS = 60_000;
 /** Links the supervised environment, signing its requests with this device's own credential. */
 export const linkEnvironmentToCloudWithPreference = Effect.fn(
   "linkEnvironment.linkEnvironmentToCloudWithPreference",
-)(
-  function* (input: { readonly clerkToken: string; readonly liveActivitiesEnabled: boolean }) {
-    const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+)(function* (input: { readonly clerkToken: string; readonly liveActivitiesEnabled: boolean }) {
+  const supervisor = yield* EnvironmentSupervisor.EnvironmentSupervisor;
+  const targetEnvironmentId = supervisor.target.environmentId;
+  return yield* Effect.gen(function* () {
     const prepared = yield* SubscriptionRef.get(supervisor.prepared);
     if (Option.isNone(prepared)) {
       return yield* new CloudEnvironmentLinkError({
@@ -348,20 +360,26 @@ export const linkEnvironmentToCloudWithPreference = Effect.fn(
         ),
       ),
     );
-  },
-  (effect) =>
-    effect.pipe(
-      Effect.tapError((error) =>
-        Effect.sync(() => {
-          if (!error.relayLinkCommitted) {
-            enqueueClientAnalyticsEvent({
+  }).pipe(
+    Effect.tapError((error) =>
+      Effect.sync(() => {
+        const serverError = findEnvironmentCloudApiError(error);
+        const handledByServer =
+          error.relayLinkCommitted === true &&
+          serverError !== null &&
+          isServerHandledRelayConfigError(serverError);
+        if (!handledByServer) {
+          enqueueClientAnalyticsEvent(
+            {
               event: "onboarding.relay_link.completed",
               outcome: "failed",
               mode: "publish_only",
               errorCategory: classifyClientRelayLinkError(error),
-            });
-          }
-        }),
-      ),
+            },
+            { targetEnvironmentId },
+          );
+        }
+      }),
     ),
-);
+  );
+});
