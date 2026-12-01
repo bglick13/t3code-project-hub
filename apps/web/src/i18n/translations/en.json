@@ -14588,5 +14588,8 @@
     " ",
     "while you were editing. Your draft was kept intact."
   ],
-  "33edc76d6c33d209": "Load latest"
+  "33edc76d6c33d209": "Load latest",
+  "5d13bfceb6f86341": "Showing {shown} of {total}",
+  "4379f16e1785edab": "Loading older…",
+  "8904f17cba147580": "Load older"
 }

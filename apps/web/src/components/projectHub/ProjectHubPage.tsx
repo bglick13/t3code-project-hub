@@ -11,6 +11,7 @@ import {
   markProjectHubCatchUpBriefAutoFocused,
   subscribeProjectHubCatchUp,
 } from "@t3tools/client-runtime/project-hub-catch-up";
+import { resolveProjectHubOutboxCounts } from "@t3tools/client-runtime/project-hub-outbox-questions";
 import {
   EnvironmentId,
   ProjectId,
@@ -603,10 +604,9 @@ export function ProjectHubSplitWorkspace({
     return true;
   }).length;
 
-  const unreadOutboxCount = snapshot.outbox.filter((item) => item.status === "delivered").length;
-  const urgentUnreadCount = snapshot.outbox.filter(
-    (item) => item.status === "delivered" && item.level === "urgent",
-  ).length;
+  const outboxCounts = resolveProjectHubOutboxCounts(snapshot);
+  const unreadOutboxCount = outboxCounts.unread;
+  const urgentUnreadCount = outboxCounts.urgentUnread;
   const readyTaskCount = snapshot.tasks.filter((task) => task.status === "ready").length;
   const staleHabitCount = (snapshot.provisionalHabits ?? []).filter(
     (habit) => habit.status === "stale",

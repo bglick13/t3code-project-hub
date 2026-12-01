@@ -2340,6 +2340,10 @@ export function createServerEnvironmentAtoms<R, E>(
       label: "environment-data:server:project-hub:timer-resume",
       tag: WS_METHODS.projectHubTimerResume,
     }),
+    projectHubOutboxList: createEnvironmentRpcCommand(runtime, {
+      label: "environment-data:server:project-hub:outbox-list",
+      tag: WS_METHODS.projectHubOutboxList,
+    }),
     projectHubOutboxMarkRead: createEnvironmentRpcCommand(runtime, {
       label: "environment-data:server:project-hub:outbox-mark-read",
       tag: WS_METHODS.projectHubOutboxMarkRead,

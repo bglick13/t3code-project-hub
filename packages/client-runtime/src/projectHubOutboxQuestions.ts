@@ -1,6 +1,8 @@
 import {
   PROJECT_OUTBOX_OTHER_OPTION_ID,
+  type ProjectHubSnapshot,
   type ProjectOutboxAnswer,
+  type ProjectOutboxCounts,
   type ProjectOutboxMessage,
   type ProjectOutboxOption,
 } from "@t3tools/contracts";
@@ -103,4 +105,145 @@ export function openOutboxQuestions(
           retainedMessageIds?.has(message.id) === true),
     )
     .sort((left, right) => right.createdAt.localeCompare(left.createdAt));
+}
+
+export const PROJECT_HUB_OUTBOX_PAGE_LIMIT = 50;
+
+export type ProjectHubOutboxFilter = "unread" | "urgent" | "all";
+
+export function matchesProjectHubOutboxFilter(
+  message: Pick<ProjectOutboxMessage, "level" | "status">,
+  filter: ProjectHubOutboxFilter,
+): boolean {
+  if (filter === "all") return true;
+  if (filter === "urgent") {
+    return (
+      message.level === "urgent" &&
+      message.status !== "suppressed" &&
+      message.status !== "dismissed"
+    );
+  }
+  return message.status === "delivered" || message.status === "pending";
+}
+
+/** Resolves authoritative server outbox counts, falling back to `snapshot.outbox` on older hosts. */
+export function resolveProjectHubOutboxCounts(
+  snapshot: Pick<ProjectHubSnapshot, "outbox" | "outboxCounts">,
+): ProjectOutboxCounts {
+  if (snapshot.outboxCounts !== undefined) {
+    return snapshot.outboxCounts;
+  }
+  let unread = 0;
+  let urgentUnread = 0;
+  let pending = 0;
+  let delivered = 0;
+  let read = 0;
+  let dismissed = 0;
+  let suppressed = 0;
+  for (const item of snapshot.outbox) {
+    switch (item.status) {
+      case "pending":
+        pending += 1;
+        break;
+      case "delivered":
+        delivered += 1;
+        if (item.level !== "silent") {
+          unread += 1;
+        }
+        if (item.level === "urgent") {
+          urgentUnread += 1;
+        }
+        break;
+      case "read":
+        read += 1;
+        break;
+      case "dismissed":
+        dismissed += 1;
+        break;
+      case "suppressed":
+        suppressed += 1;
+        break;
+    }
+  }
+  return {
+    total: snapshot.outbox.length,
+    unread,
+    urgentUnread,
+    pending,
+    delivered,
+    read,
+    dismissed,
+    suppressed,
+  };
+}
+
+/** Whether the active Outbox filter has server rows beyond the bounded `snapshot.outbox` slice. */
+export function isProjectHubOutboxFilterTruncated(
+  snapshot: Pick<ProjectHubSnapshot, "outbox" | "outboxCounts">,
+  filter: ProjectHubOutboxFilter,
+): boolean {
+  if (snapshot.outboxCounts === undefined) {
+    return false;
+  }
+  if (filter === "unread") {
+    const snapshotUnread = snapshot.outbox.filter((item) =>
+      matchesProjectHubOutboxFilter(item, "unread"),
+    ).length;
+    return snapshot.outboxCounts.delivered + snapshot.outboxCounts.pending > snapshotUnread;
+  }
+  return snapshot.outboxCounts.total > snapshot.outbox.length;
+}
+
+/**
+ * Merges live `snapshot.outbox` updates into a cursor-paged Outbox list without pulling older
+ * out-of-window rows from `listForSnapshot`'s priority unions into an earlier page.
+ */
+export function mergePagedOutboxMessages(input: {
+  readonly pagedMessages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly snapshotMessages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly filter: ProjectHubOutboxFilter;
+  readonly hasMore: boolean;
+}): {
+  readonly messages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly addedCount: number;
+  readonly removedCount: number;
+} {
+  const snapshotById = new Map(input.snapshotMessages.map((item) => [item.id, item]));
+  const byId = new Map<string, ProjectOutboxMessage>();
+  let removedCount = 0;
+  let oldestLoadedCreatedAt: string | null = null;
+
+  for (const item of input.pagedMessages) {
+    if (oldestLoadedCreatedAt === null || item.createdAt < oldestLoadedCreatedAt) {
+      oldestLoadedCreatedAt = item.createdAt;
+    }
+    const latest = snapshotById.get(item.id) ?? item;
+    if (matchesProjectHubOutboxFilter(latest, input.filter)) {
+      byId.set(latest.id, latest);
+    } else {
+      removedCount += 1;
+    }
+  }
+
+  let addedCount = 0;
+  for (const snapItem of input.snapshotMessages) {
+    if (byId.has(snapItem.id)) continue;
+    if (!matchesProjectHubOutboxFilter(snapItem, input.filter)) continue;
+    if (
+      input.hasMore &&
+      oldestLoadedCreatedAt !== null &&
+      snapItem.createdAt < oldestLoadedCreatedAt
+    ) {
+      continue;
+    }
+    byId.set(snapItem.id, snapItem);
+    addedCount += 1;
+  }
+
+  const messages = [...byId.values()].sort((left, right) => {
+    const timeDiff = right.createdAt.localeCompare(left.createdAt);
+    return timeDiff !== 0 ? timeDiff : right.id.localeCompare(left.id);
+  });
+
+  return { messages, addedCount, removedCount };
 }

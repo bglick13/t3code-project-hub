@@ -3,11 +3,13 @@ import { describe, expect, it } from "vite-plus/test";
 
 import {
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  appendScopedBoardHistoryPage,
   buildScopedBoardHistoryRequestKey,
   buildScopedBoardHistoryScopeKey,
   createInitialMemorySearchState,
   createLatestRequestTracker,
   isScopedBoardHistorySettled,
+  mergeRefreshedScopedBoardHistory,
   reduceMemorySearchClear,
   reduceMemorySearchError,
   reduceMemorySearchStart,
@@ -1346,5 +1348,95 @@ describe("Board highlight scroll readiness", () => {
         lastScrolledHighlightNonce: lastScrolled.highlightNonce,
       }),
     ).toEqual({ action: "wait" });
+  });
+});
+
+describe("mobile scoped Board history pagination", () => {
+  it("appends older pages and preserves loaded older posts across snapshot revision refreshes", () => {
+    const scopeKey = buildScopedBoardHistoryScopeKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-general",
+      taskId: null,
+    })!;
+    const req1 = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-general",
+      taskId: null,
+      snapshotRevision: 1,
+      fetchNonce: 0,
+    })!;
+    const req2 = buildScopedBoardHistoryRequestKey({
+      environmentId: "env-1",
+      projectId: "project-1",
+      channelId: "chan-general",
+      taskId: null,
+      snapshotRevision: 2,
+      fetchNonce: 0,
+    })!;
+
+    const p3 = makePost({ id: "post-3", createdAt: "2026-11-27T12:03:00.000Z" });
+    const p2 = makePost({ id: "post-2", createdAt: "2026-11-27T12:02:00.000Z" });
+    const p1 = makePost({ id: "post-1", createdAt: "2026-11-27T12:01:00.000Z" });
+    const p4 = makePost({ id: "post-4", createdAt: "2026-11-27T12:04:00.000Z" });
+
+    let state = mergeRefreshedScopedBoardHistory(null, {
+      requestKey: req1,
+      scopeKey,
+      posts: [p3],
+      nextCursor: "cursor-p3",
+      hasMore: true,
+      totalCount: 3,
+      channelId: "chan-general",
+      taskId: null,
+    });
+    expect(state.posts?.map((p) => p.id)).toEqual(["post-3"]);
+    expect(state.nextCursor).toBe("cursor-p3");
+    expect(state.hasMore).toBe(true);
+    expect(state.totalCount).toBe(3);
+
+    state = appendScopedBoardHistoryPage(state, {
+      scopeKey,
+      posts: [p2],
+      nextCursor: "cursor-p2",
+      hasMore: true,
+      totalCount: 3,
+      channelId: "chan-general",
+      taskId: null,
+    })!;
+    expect(state.posts?.map((p) => p.id)).toEqual(["post-3", "post-2"]);
+    expect(state.nextCursor).toBe("cursor-p2");
+
+    // Snapshot revision refresh brings p4 at the top without discarding p2 or resetting cursor-p2!
+    state = mergeRefreshedScopedBoardHistory(state, {
+      requestKey: req2,
+      scopeKey,
+      posts: [p4, p3],
+      nextCursor: "cursor-p3",
+      hasMore: true,
+      totalCount: 4,
+      channelId: "chan-general",
+      taskId: null,
+    });
+    expect(state.posts?.map((p) => p.id)).toEqual(["post-4", "post-3", "post-2"]);
+    expect(state.nextCursor).toBe("cursor-p2");
+    expect(state.hasMore).toBe(true);
+    expect(state.totalCount).toBe(4);
+
+    // Loading the final page drains the remaining older post p1.
+    state = appendScopedBoardHistoryPage(state, {
+      scopeKey,
+      posts: [p1],
+      nextCursor: null,
+      hasMore: false,
+      totalCount: 4,
+      channelId: "chan-general",
+      taskId: null,
+    })!;
+    expect(state.posts?.map((p) => p.id)).toEqual(["post-4", "post-3", "post-2", "post-1"]);
+    expect(state.nextCursor).toBeNull();
+    expect(state.hasMore).toBe(false);
+    expect(state.totalCount).toBe(4);
   });
 });

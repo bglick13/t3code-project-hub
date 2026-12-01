@@ -10,6 +10,7 @@ import {
   MIN_PROJECT_OUTBOX_OPTIONS,
   PROJECT_OUTBOX_OTHER_OPTION_ID,
   PositiveInt,
+  type ProjectOutboxCounts,
   type ProjectOutboxMessage,
   ProjectOutboxOption,
   type ProjectOutboxStatus,
@@ -32,7 +33,9 @@ import {
 import * as ProjectInboxService from "./ProjectInboxService.ts";
 import {
   decodeJson,
+  decodeOutboxCursor,
   encodeJson,
+  encodeOutboxCursor,
   isoFromEpochMs,
   makeUuidGenerator,
   nowEpochMs,
@@ -71,6 +74,19 @@ interface OutboxRow {
   readonly answer_option_id?: string | null;
   readonly answered_at?: string | null;
   readonly answer_revision?: number | null;
+}
+
+interface OutboxRowWithRowid extends OutboxRow {
+  readonly _rowid: number;
+}
+
+export interface ProjectOutboxPage {
+  readonly messages: ReadonlyArray<ProjectOutboxMessage>;
+  readonly nextCursor: string | null;
+  readonly hasMore: boolean;
+  readonly totalCount: number;
+  readonly unreadCount: number;
+  readonly urgentUnreadCount: number;
 }
 
 const isOutboxOptions = Schema.is(Schema.Array(ProjectOutboxOption));
@@ -357,10 +373,25 @@ export class ProjectOutboxService extends Context.Service<
       projectId: ProjectId,
       limit?: number | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
+    readonly listPage: (
+      projectId: ProjectId,
+      options?: {
+        readonly messageId?: string | undefined;
+        readonly status?: ProjectOutboxStatus | undefined;
+        readonly level?: ProjectOutboxLevel | undefined;
+        readonly unreadOnly?: boolean | undefined;
+        readonly urgentOnly?: boolean | undefined;
+        readonly cursor?: string | undefined;
+        readonly limit?: number | undefined;
+      },
+    ) => Effect.Effect<ProjectOutboxPage, ProjectHubValidationError | ProjectHubStorageError>;
     readonly listForSnapshot: (
       projectId: ProjectId,
       limit?: number | undefined,
     ) => Effect.Effect<ReadonlyArray<ProjectOutboxMessage>, ProjectHubStorageError>;
+    readonly counts: (
+      projectId: ProjectId,
+    ) => Effect.Effect<ProjectOutboxCounts, ProjectHubStorageError>;
     readonly markRead: (
       projectId: ProjectId,
       messageId: string,
@@ -869,13 +900,140 @@ const make = Effect.gen(function* () {
     return result;
   });
 
+  const counts: ProjectOutboxService["Service"]["counts"] = Effect.fn(
+    "ProjectOutboxService.counts",
+  )(function* (projectId) {
+    const rows = yield* db.sql<{
+      readonly total: number;
+      readonly unread: number | null;
+      readonly urgent_unread: number | null;
+      readonly pending: number | null;
+      readonly delivered: number | null;
+      readonly read: number | null;
+      readonly dismissed: number | null;
+      readonly suppressed: number | null;
+    }>`
+      SELECT
+        COUNT(*) AS total,
+        SUM(CASE WHEN status = 'delivered' AND level IN ('digest', 'attention', 'urgent') THEN 1 ELSE 0 END) AS unread,
+        SUM(CASE WHEN status = 'delivered' AND level = 'urgent' THEN 1 ELSE 0 END) AS urgent_unread,
+        SUM(CASE WHEN status = 'pending' THEN 1 ELSE 0 END) AS pending,
+        SUM(CASE WHEN status = 'delivered' THEN 1 ELSE 0 END) AS delivered,
+        SUM(CASE WHEN status = 'read' THEN 1 ELSE 0 END) AS read,
+        SUM(CASE WHEN status = 'dismissed' THEN 1 ELSE 0 END) AS dismissed,
+        SUM(CASE WHEN status = 'suppressed' THEN 1 ELSE 0 END) AS suppressed
+      FROM hub_outbox_messages
+      WHERE project_id = ${projectId}
+    `.pipe(
+      Effect.mapError((cause) => new ProjectHubStorageError({ operation: "outbox.counts", cause })),
+    );
+    const row = rows[0];
+    return {
+      total: Number(row?.total ?? 0),
+      unread: Number(row?.unread ?? 0),
+      urgentUnread: Number(row?.urgent_unread ?? 0),
+      pending: Number(row?.pending ?? 0),
+      delivered: Number(row?.delivered ?? 0),
+      read: Number(row?.read ?? 0),
+      dismissed: Number(row?.dismissed ?? 0),
+      suppressed: Number(row?.suppressed ?? 0),
+    };
+  });
+
+  const listPage: ProjectOutboxService["Service"]["listPage"] = Effect.fn(
+    "ProjectOutboxService.listPage",
+  )(function* (projectId, options) {
+    const parsedCursor = options?.cursor !== undefined ? decodeOutboxCursor(options.cursor) : null;
+    if (options?.cursor !== undefined && parsedCursor === null) {
+      return yield* new ProjectHubValidationError({
+        field: "cursor",
+        reason: "invalid pagination cursor",
+      });
+    }
+
+    const projectCounts = yield* counts(projectId);
+
+    const baseConditions = [
+      db.sql`project_id = ${projectId}`,
+      ...(options?.messageId !== undefined ? [db.sql`id = ${options.messageId}`] : []),
+      ...(options?.status !== undefined ? [db.sql`status = ${options.status}`] : []),
+      ...(options?.level !== undefined ? [db.sql`level = ${options.level}`] : []),
+      ...(options?.unreadOnly === true ? [db.sql`status IN ('delivered', 'pending')`] : []),
+      ...(options?.urgentOnly === true
+        ? [db.sql`level = 'urgent'`, db.sql`status NOT IN ('suppressed', 'dismissed')`]
+        : []),
+    ];
+
+    if (options?.messageId !== undefined) {
+      const rows = yield* db.sql<OutboxRow>`
+        SELECT * FROM hub_outbox_messages
+        WHERE ${db.sql.and(baseConditions)}
+        LIMIT 1
+      `.pipe(
+        Effect.mapError(
+          (cause) => new ProjectHubStorageError({ operation: "outbox.listPage.message", cause }),
+        ),
+      );
+      const messages = rows.map(decodeRow);
+      return {
+        messages,
+        nextCursor: null,
+        hasMore: false,
+        totalCount: messages.length,
+        unreadCount: projectCounts.unread,
+        urgentUnreadCount: projectCounts.urgentUnread,
+      };
+    }
+
+    const safeLimit = Math.max(1, Math.min(Math.trunc(options?.limit ?? 30), 200));
+    const fetchLimit = safeLimit + 1;
+    const pageConditions =
+      parsedCursor === null
+        ? baseConditions
+        : [
+            ...baseConditions,
+            db.sql`(created_at < ${parsedCursor.createdAt} OR (created_at = ${parsedCursor.createdAt} AND rowid < ${parsedCursor.rowid}))`,
+          ];
+
+    const [rows, countRows] = yield* Effect.all([
+      db.sql<OutboxRowWithRowid>`
+        SELECT rowid AS _rowid, * FROM hub_outbox_messages
+        WHERE ${db.sql.and(pageConditions)}
+        ORDER BY created_at DESC, rowid DESC
+        LIMIT ${fetchLimit}
+      `,
+      db.sql<{ readonly count: number }>`
+        SELECT COUNT(*) AS count FROM hub_outbox_messages
+        WHERE ${db.sql.and(baseConditions)}
+      `,
+    ]).pipe(
+      Effect.mapError(
+        (cause) => new ProjectHubStorageError({ operation: "outbox.listPage", cause }),
+      ),
+    );
+    const hasMore = rows.length > safeLimit;
+    const pageRows = hasMore ? rows.slice(0, safeLimit) : rows;
+    const oldestRow = pageRows[pageRows.length - 1];
+    return {
+      messages: pageRows.map(decodeRow),
+      nextCursor:
+        hasMore && oldestRow !== undefined
+          ? encodeOutboxCursor(oldestRow.created_at, Number(oldestRow._rowid))
+          : null,
+      hasMore,
+      totalCount: Number(countRows[0]?.count ?? 0),
+      unreadCount: projectCounts.unread,
+      urgentUnreadCount: projectCounts.urgentUnread,
+    };
+  });
+
   const list: ProjectOutboxService["Service"]["list"] = Effect.fn("ProjectOutboxService.list")(
     function* (projectId, limit = 50) {
-      const safeLimit = Math.max(1, Math.min(limit, 200));
+      const safeLimit = Math.max(1, Math.min(Math.trunc(limit), 200));
       const rows = yield* db.sql<OutboxRow>`
         SELECT * FROM hub_outbox_messages
         WHERE project_id = ${projectId}
-        ORDER BY created_at DESC
+        ORDER BY created_at DESC, rowid DESC
         LIMIT ${safeLimit}
       `.pipe(
         Effect.mapError((cause) => new ProjectHubStorageError({ operation: "outbox.list", cause })),
@@ -1253,7 +1411,9 @@ const make = Effect.gen(function* () {
     publish,
     flushPendingDigests,
     list,
+    listPage,
     listForSnapshot,
+    counts,
     markRead,
     dismiss,
     answer,

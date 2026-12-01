@@ -15,13 +15,19 @@ const mockScopedBoardListPosts = vi.fn<
       readonly projectId: string;
       readonly channelId?: string;
       readonly taskId?: string;
+      readonly cursor?: string;
       readonly limit?: number;
     },
     options?: { readonly signal?: AbortSignal | undefined },
   ) => Promise<
     | {
         readonly _tag: "Success";
-        readonly value: { readonly posts: ProjectHubSnapshot["recentPosts"] };
+        readonly value: {
+          readonly posts: ProjectHubSnapshot["recentPosts"];
+          readonly nextCursor?: string | null;
+          readonly hasMore?: boolean;
+          readonly totalCount?: number;
+        };
       }
     | { readonly _tag: "Failure"; readonly cause: unknown }
   >
@@ -774,7 +780,7 @@ it("yields / to open dialogs, ignores Escape during IME composition, keeps 30+ l
   await expect.element(searchInput).toHaveValue("archive");
   await expect.element(searchInput).toHaveFocus();
 
-  // 4. Switching to Posts and selecting #general fetches scoped channel history (limit 500).
+  // 4. Switching to Posts and selecting #general fetches scoped channel history (bounded page limit 50).
   await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
   await userEvent.click(screen.getByRole("button", { name: "general" }));
   await vi.waitFor(() => {
@@ -782,7 +788,7 @@ it("yields / to open dialogs, ignores Escape during IME composition, keeps 30+ l
       {
         projectId: PROJECT_ID,
         channelId: "chan-general",
-        limit: 500,
+        limit: 50,
       },
       expect.objectContaining({ signal: expect.any(AbortSignal) }),
     );
@@ -1498,4 +1504,138 @@ it("stacks the task detail pane under the tasks when the Workspace pane cannot f
   } finally {
     localStorage.removeItem("t3code.projectHub.boardTaskDetailWidth");
   }
+});
+
+it("shows partial count indicators and paginates older posts in task detail, channel, and All posts views", async () => {
+  await page.viewport(1200, 800);
+  const base = makeSnapshot();
+  const focusedTaskId = base.tasks[0]!.id;
+  const taskNewPost: ProjectHubSnapshot["recentPosts"][number] = {
+    id: "task-post-new",
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    taskId: focusedTaskId,
+    authorKind: "worker",
+    authorThreadId: null,
+    authorLabel: "Worker A",
+    kind: "note",
+    body: "Newest task discussion note",
+    artifactIds: [],
+    mentions: [],
+    createdAt: "2026-11-28T13:00:00.000Z",
+  };
+  const taskOldPost: ProjectHubSnapshot["recentPosts"][number] = {
+    id: "task-post-old",
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    taskId: focusedTaskId,
+    authorKind: "coordinator",
+    authorThreadId: null,
+    authorLabel: "Coordinator",
+    kind: "decision",
+    body: "Older task decision from page 2",
+    artifactIds: [],
+    mentions: [],
+    createdAt: "2026-11-20T09:00:00.000Z",
+  };
+  const olderAllPost: ProjectHubSnapshot["recentPosts"][number] = {
+    id: "all-post-old",
+    projectId: PROJECT_ID,
+    channelId: "chan-general",
+    taskId: null,
+    authorKind: "worker",
+    authorThreadId: null,
+    authorLabel: "History Worker",
+    kind: "status",
+    body: "Older project-wide board post from cursor",
+    artifactIds: [],
+    mentions: [],
+    createdAt: "2026-11-15T08:00:00.000Z",
+  };
+
+  const snapshot: ProjectHubSnapshot = {
+    ...base,
+    recentPosts: [taskNewPost],
+    recentPostsTotalCount: 2,
+    recentPostsNextCursor: "cursor-all-1",
+  };
+
+  mockScopedBoardListPosts.mockReset();
+  mockScopedBoardListPosts.mockImplementation(async (input) => {
+    if (input.taskId === focusedTaskId && input.cursor === undefined) {
+      return {
+        _tag: "Success",
+        value: {
+          posts: [taskNewPost],
+          nextCursor: "cursor-task-1",
+          hasMore: true,
+          totalCount: 2,
+        },
+      };
+    }
+    if (input.taskId === focusedTaskId && input.cursor === "cursor-task-1") {
+      return {
+        _tag: "Success",
+        value: {
+          posts: [taskOldPost],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 2,
+        },
+      };
+    }
+    if (
+      input.taskId === undefined &&
+      input.channelId === undefined &&
+      input.cursor === "cursor-all-1"
+    ) {
+      return {
+        _tag: "Success",
+        value: {
+          posts: [olderAllPost],
+          nextCursor: null,
+          hasMore: false,
+          totalCount: 2,
+        },
+      };
+    }
+    return {
+      _tag: "Success",
+      value: { posts: [], nextCursor: null, hasMore: false, totalCount: 0 },
+    };
+  });
+
+  const container = document.createElement("div");
+  container.className = "flex h-[720px] w-[1080px] flex-col";
+  await using screen = await render(
+    <ProjectHubBoardTab
+      environmentId={ENV_ID}
+      projectId={PROJECT_ID}
+      workspaceRoot="/tmp/project"
+      snapshot={snapshot}
+    />,
+    { container },
+  );
+
+  // 1. Task detail shows partial indicator "Showing 1 of 2" and loads page 2 on "Load older".
+  await userEvent.click(screen.getByRole("button", { name: /Details/ }));
+  await vi.waitFor(() => {
+    expect(screen.container.textContent).toContain("Showing 1 of 2");
+  });
+  await userEvent.click(screen.getByRole("button", { name: "Load older" }));
+  await vi.waitFor(() => {
+    expect(screen.container.querySelector('[data-board-post-id="task-post-old"]')).not.toBeNull();
+  });
+  expect(screen.container.querySelector('[data-board-post-id="task-post-new"]')).not.toBeNull();
+  expect(screen.container.textContent).not.toContain("Load older");
+
+  // 2. Switching to Posts ("All" channels) surfaces snapshot cursor pagination without eager fetch,
+  // then loads older project-wide history when clicking "Load older".
+  await userEvent.click(screen.getByRole("button", { name: /^Posts\b/ }));
+  expect(screen.container.textContent).toContain("Showing 1 of 2");
+  await userEvent.click(screen.getByRole("button", { name: "Load older" }));
+  await vi.waitFor(() => {
+    expect(screen.container.querySelector('[data-board-post-id="all-post-old"]')).not.toBeNull();
+  });
+  expect(screen.container.textContent).not.toContain("Load older");
 });

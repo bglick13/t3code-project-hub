@@ -8,7 +8,7 @@ import {
   getBoardComposerDraft,
   getBoardComposerDraftKey,
   mergeScopedBoardPosts,
-  PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  PROJECT_HUB_BOARD_PAGE_LIMIT,
   removeBoardSelectedLabel,
   toggleBoardSelectedLabel,
   updateBoardComposerDraft,
@@ -214,8 +214,22 @@ export function ProjectHubBoardTab({
     readonly scopeKey: string;
     readonly requestKey: string;
     readonly posts: ReadonlyArray<ProjectBoardPost> | null;
+    readonly nextCursor: string | null;
+    readonly hasMore: boolean;
+    readonly totalCount: number | null;
     readonly error: string | null;
   } | null>(null);
+  const [allPostsHistory, setAllPostsHistory] = useState<{
+    readonly scopeKey: string;
+    readonly posts: ReadonlyArray<ProjectBoardPost>;
+    readonly nextCursor: string | null;
+    readonly hasMore: boolean;
+    readonly totalCount: number | null;
+  } | null>(null);
+  const [loadingOlderPosts, setLoadingOlderPosts] = useState(false);
+  const [loadOlderPostsError, setLoadOlderPostsError] = useState<string | null>(null);
+  const loadOlderPostsAbortRef = useRef<AbortController | null>(null);
+  const activeBoardScopeRef = useRef<string>("");
 
   const [showChannelForm, setShowChannelForm] = useState(false);
   const [channelName, setChannelName] = useState("");
@@ -320,15 +334,23 @@ export function ProjectHubBoardTab({
       : scopedChannelId !== null
         ? JSON.stringify([environmentId, projectId, "channel", scopedChannelId])
         : null;
+  const allPostsScopeKey = JSON.stringify([environmentId, projectId, "all"]);
   const activeHistoryRequestKey =
     scopedScopeKey === null ? null : JSON.stringify([scopedScopeKey, scopedHistoryRetryNonce]);
 
   const [trackedScopeKey, setTrackedScopeKey] = useState<string | null>(scopedScopeKey);
+  const [trackedAllPostsScopeKey, setTrackedAllPostsScopeKey] = useState<string>(allPostsScopeKey);
   let activeScopedPosts: ReadonlyArray<ProjectBoardPost> | null = null;
   if (trackedScopeKey !== scopedScopeKey) {
     setTrackedScopeKey(scopedScopeKey);
     if (scopedHistory !== null) {
       setScopedHistory(null);
+    }
+    if (loadingOlderPosts) {
+      setLoadingOlderPosts(false);
+    }
+    if (loadOlderPostsError !== null) {
+      setLoadOlderPostsError(null);
     }
   } else if (
     scopedScopeKey !== null &&
@@ -342,18 +364,85 @@ export function ProjectHubBoardTab({
       channelId: scopedChannelId,
       taskId: scopedTaskId,
       taskSeq: scopedTaskSeq,
-    }).slice(0, PROJECT_HUB_BOARD_HISTORY_LIMIT);
+    });
     activeScopedPosts = mergedLivePosts;
+    const prevIds = new Set(scopedHistory.posts.map((post) => post.id));
+    let addedCount = 0;
+    for (const post of mergedLivePosts) {
+      if (!prevIds.has(post.id)) {
+        addedCount += 1;
+      }
+    }
     const hasNewScopedPost =
+      addedCount > 0 ||
       mergedLivePosts.length !== scopedHistory.posts.length ||
       mergedLivePosts.some((post, index) => post.id !== scopedHistory.posts![index]?.id);
     if (hasNewScopedPost) {
       setScopedHistory({
         ...scopedHistory,
         posts: mergedLivePosts,
+        totalCount:
+          scopedHistory.totalCount === null
+            ? null
+            : Math.max(mergedLivePosts.length, scopedHistory.totalCount + addedCount),
       });
     }
   }
+
+  let activeAllPosts: ReadonlyArray<ProjectBoardPost> | null = null;
+  if (trackedAllPostsScopeKey !== allPostsScopeKey) {
+    setTrackedAllPostsScopeKey(allPostsScopeKey);
+    if (allPostsHistory !== null) {
+      setAllPostsHistory(null);
+    }
+    if (loadingOlderPosts) {
+      setLoadingOlderPosts(false);
+    }
+    if (loadOlderPostsError !== null) {
+      setLoadOlderPostsError(null);
+    }
+  } else if (allPostsHistory !== null && allPostsHistory.scopeKey === allPostsScopeKey) {
+    const mergedAllPosts = mergeScopedBoardPosts({
+      snapshotPosts: snapshot.recentPosts,
+      scopedPosts: allPostsHistory.posts,
+      channelId: null,
+      taskId: null,
+    });
+    activeAllPosts = mergedAllPosts;
+    const prevIds = new Set(allPostsHistory.posts.map((post) => post.id));
+    let addedCount = 0;
+    for (const post of mergedAllPosts) {
+      if (!prevIds.has(post.id)) {
+        addedCount += 1;
+      }
+    }
+    const nextTotalCount =
+      snapshot.recentPostsTotalCount !== undefined
+        ? Math.max(mergedAllPosts.length, snapshot.recentPostsTotalCount)
+        : allPostsHistory.totalCount === null
+          ? null
+          : Math.max(mergedAllPosts.length, allPostsHistory.totalCount + addedCount);
+    if (
+      addedCount > 0 ||
+      mergedAllPosts.length !== allPostsHistory.posts.length ||
+      nextTotalCount !== allPostsHistory.totalCount
+    ) {
+      setAllPostsHistory({
+        ...allPostsHistory,
+        posts: mergedAllPosts,
+        totalCount: nextTotalCount,
+      });
+    }
+  }
+
+  // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Aborts any in-flight Load older posts RPC when switching scope or unmounting.
+  useEffect(() => {
+    activeBoardScopeRef.current = scopedScopeKey ?? allPostsScopeKey;
+    return () => {
+      loadOlderPostsAbortRef.current?.abort();
+      loadOlderPostsAbortRef.current = null;
+    };
+  }, [scopedScopeKey, allPostsScopeKey]);
 
   // oxlint-disable-next-line t3code/no-unreasoned-state-sync -- Fetches channel/task-scoped board post history once per scope (or manual retry) and aborts superseded reads.
   useEffect(() => {
@@ -372,17 +461,23 @@ export function ProjectHubBoardTab({
             projectId,
             ...(scopedTaskId !== null ? { taskId: scopedTaskId } : {}),
             ...(scopedChannelId !== null ? { channelId: scopedChannelId } : {}),
-            limit: PROJECT_HUB_BOARD_HISTORY_LIMIT,
+            limit: PROJECT_HUB_BOARD_PAGE_LIMIT,
           },
         },
         { reportFailure: false, signal: controller.signal },
       );
       if (controller.signal.aborted) return;
       if (result._tag === "Success") {
+        const nextCursor = result.value.nextCursor ?? null;
+        const hasMore = result.value.hasMore ?? nextCursor !== null;
+        const totalCount = result.value.totalCount ?? null;
         setScopedHistory({
           scopeKey,
           requestKey,
           posts: result.value.posts,
+          nextCursor,
+          hasMore,
+          totalCount,
           error: null,
         });
       } else {
@@ -390,6 +485,9 @@ export function ProjectHubBoardTab({
           scopeKey,
           requestKey,
           posts: null,
+          nextCursor: null,
+          hasMore: false,
+          totalCount: null,
           error: formatEnvironmentQueryError(result.cause),
         });
       }
@@ -421,12 +519,14 @@ export function ProjectHubBoardTab({
   const channelScopedPosts =
     boardView === "posts" && scopedChannelId !== null && activeScopedPosts !== null
       ? activeScopedPosts
-      : mergeScopedBoardPosts({
-          snapshotPosts: snapshot.recentPosts,
-          scopedPosts: null,
-          channelId: activeChannel?.id ?? null,
-          taskId: null,
-        });
+      : boardView === "posts" && activeChannel === null && activeAllPosts !== null
+        ? activeAllPosts
+        : mergeScopedBoardPosts({
+            snapshotPosts: snapshot.recentPosts,
+            scopedPosts: null,
+            channelId: activeChannel?.id ?? null,
+            taskId: null,
+          });
 
   const taskDetailPosts =
     focusedTask !== null
@@ -440,6 +540,148 @@ export function ProjectHubBoardTab({
             taskSeq: focusedTask.seq,
           })
       : [];
+
+  const activeScopedMeta =
+    scopedScopeKey !== null &&
+    scopedHistory !== null &&
+    scopedHistory.scopeKey === scopedScopeKey &&
+    scopedHistory.posts !== null
+      ? scopedHistory
+      : null;
+
+  const taskPostsNextCursor = focusedTask !== null ? (activeScopedMeta?.nextCursor ?? null) : null;
+  const taskPostsHasMore =
+    focusedTask !== null && (activeScopedMeta?.hasMore ?? false) && taskPostsNextCursor !== null;
+  const taskPostsTotalCount =
+    focusedTask !== null && activeScopedMeta?.totalCount != null
+      ? Math.max(taskDetailPosts.length, activeScopedMeta.totalCount)
+      : null;
+
+  const channelPostsNextCursor =
+    boardView === "posts"
+      ? scopedChannelId !== null
+        ? (activeScopedMeta?.nextCursor ?? null)
+        : allPostsHistory !== null && allPostsHistory.scopeKey === allPostsScopeKey
+          ? allPostsHistory.nextCursor
+          : (snapshot.recentPostsNextCursor ?? null)
+      : null;
+  const channelPostsHasMore =
+    boardView === "posts" &&
+    channelPostsNextCursor !== null &&
+    (scopedChannelId !== null
+      ? (activeScopedMeta?.hasMore ?? false)
+      : allPostsHistory !== null && allPostsHistory.scopeKey === allPostsScopeKey
+        ? allPostsHistory.hasMore
+        : true);
+  const channelPostsTotalCount =
+    boardView === "posts"
+      ? scopedChannelId !== null
+        ? activeScopedMeta?.totalCount != null
+          ? Math.max(channelScopedPosts.length, activeScopedMeta.totalCount)
+          : null
+        : allPostsHistory !== null && allPostsHistory.scopeKey === allPostsScopeKey
+          ? allPostsHistory.totalCount != null
+            ? Math.max(channelScopedPosts.length, allPostsHistory.totalCount)
+            : null
+          : snapshot.recentPostsTotalCount !== undefined
+            ? Math.max(channelScopedPosts.length, snapshot.recentPostsTotalCount)
+            : null
+      : null;
+
+  const handleLoadOlderPosts = async () => {
+    const cursor = focusedTask !== null ? taskPostsNextCursor : channelPostsNextCursor;
+    if (cursor === null || loadingOlderPosts) return;
+    loadOlderPostsAbortRef.current?.abort();
+    const controller = new AbortController();
+    loadOlderPostsAbortRef.current = controller;
+    const isTaskScope = focusedTask !== null;
+    const targetScopeKey = isTaskScope
+      ? scopedScopeKey
+      : scopedChannelId !== null
+        ? scopedScopeKey
+        : allPostsScopeKey;
+    const targetTaskId = isTaskScope ? focusedTask.id : null;
+    const targetTaskSeq = isTaskScope ? focusedTask.seq : null;
+    const targetChannelId = isTaskScope ? null : scopedChannelId;
+
+    setLoadingOlderPosts(true);
+    setLoadOlderPostsError(null);
+    const result = await runAtomCommand(
+      registry,
+      serverEnvironment.projectHubBoardListPosts,
+      {
+        environmentId,
+        input: {
+          projectId,
+          ...(targetTaskId !== null ? { taskId: targetTaskId } : {}),
+          ...(targetChannelId !== null ? { channelId: targetChannelId } : {}),
+          cursor,
+          limit: PROJECT_HUB_BOARD_PAGE_LIMIT,
+        },
+      },
+      { reportFailure: false, signal: controller.signal },
+    );
+    if (controller.signal.aborted) return;
+    loadOlderPostsAbortRef.current = null;
+    setLoadingOlderPosts(false);
+    if (result._tag !== "Success") {
+      setLoadOlderPostsError(formatEnvironmentQueryError(result.cause, resolveMessage));
+      return;
+    }
+
+    const nextCursor = result.value.nextCursor ?? null;
+    const hasMore = result.value.hasMore ?? nextCursor !== null;
+    if (targetTaskId !== null || targetChannelId !== null) {
+      setScopedHistory((prev) => {
+        if (prev === null || prev.scopeKey !== targetScopeKey) return prev;
+        const merged = mergeScopedBoardPosts({
+          snapshotPosts: snapshot.recentPosts,
+          scopedPosts: [...(prev.posts ?? []), ...result.value.posts],
+          channelId: targetChannelId,
+          taskId: targetTaskId,
+          taskSeq: targetTaskSeq,
+        });
+        const totalCount =
+          result.value.totalCount !== undefined
+            ? Math.max(merged.length, result.value.totalCount)
+            : prev.totalCount !== null
+              ? Math.max(merged.length, prev.totalCount)
+              : null;
+        return {
+          ...prev,
+          posts: merged,
+          nextCursor,
+          hasMore,
+          totalCount,
+          error: null,
+        };
+      });
+    } else {
+      setAllPostsHistory((prev) => {
+        const basePosts =
+          prev !== null && prev.scopeKey === allPostsScopeKey ? prev.posts : snapshot.recentPosts;
+        const merged = mergeScopedBoardPosts({
+          snapshotPosts: snapshot.recentPosts,
+          scopedPosts: [...basePosts, ...result.value.posts],
+          channelId: null,
+          taskId: null,
+        });
+        const totalCount =
+          result.value.totalCount !== undefined
+            ? Math.max(merged.length, result.value.totalCount)
+            : snapshot.recentPostsTotalCount !== undefined
+              ? Math.max(merged.length, snapshot.recentPostsTotalCount)
+              : null;
+        return {
+          scopeKey: allPostsScopeKey,
+          posts: merged,
+          nextCursor,
+          hasMore,
+          totalCount,
+        };
+      });
+    }
+  };
 
   const linkedPostCountByTaskId =
     boardView === "tasks"
@@ -1746,13 +1988,24 @@ export function ProjectHubBoardTab({
                     </div>
 
                     <div data-task-detail-posts="" className="flex min-w-0 flex-col gap-2">
-                      <div className="flex items-center gap-1.5">
-                        <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
-                        <span className="text-xs font-semibold text-foreground">
-                          <T>
-                            Related posts (<Var>{taskDetailPosts.length}</Var>)
-                          </T>
-                        </span>
+                      <div className="flex flex-wrap items-center justify-between gap-1.5">
+                        <div className="flex items-center gap-1.5">
+                          <MessageSquareIcon className="size-3.5 shrink-0 text-muted-foreground" />
+                          <span className="text-xs font-semibold text-foreground">
+                            <T>
+                              Related posts (<Var>{taskDetailPosts.length}</Var>)
+                            </T>
+                          </span>
+                        </div>
+                        {taskPostsTotalCount !== null &&
+                        taskDetailPosts.length < taskPostsTotalCount ? (
+                          <span className="text-xs text-muted-foreground">
+                            {gt("Showing {shown} of {total}", {
+                              shown: taskDetailPosts.length,
+                              total: taskPostsTotalCount,
+                            })}
+                          </span>
+                        ) : null}
                       </div>
 
                       {scopedHistoryError !== null ? (
@@ -1784,6 +2037,48 @@ export function ProjectHubBoardTab({
                       ) : (
                         taskDetailPosts.map((post) => renderPostCard(post, { inTaskDetail: true }))
                       )}
+
+                      {loadOlderPostsError !== null ? (
+                        <div
+                          role="alert"
+                          className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                        >
+                          <span className="min-w-0 flex-1 wrap-anywhere">
+                            {loadOlderPostsError}
+                          </span>
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={loadingOlderPosts}
+                            onClick={() => void handleLoadOlderPosts()}
+                          >
+                            <T>Retry</T>
+                          </Button>
+                        </div>
+                      ) : null}
+
+                      {taskPostsHasMore ? (
+                        <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                          {taskPostsTotalCount !== null ? (
+                            <span className="text-xs text-muted-foreground">
+                              {gt("Showing {shown} of {total}", {
+                                shown: taskDetailPosts.length,
+                                total: taskPostsTotalCount,
+                              })}
+                            </span>
+                          ) : (
+                            <span />
+                          )}
+                          <Button
+                            size="xs"
+                            variant="outline"
+                            disabled={loadingOlderPosts}
+                            onClick={() => void handleLoadOlderPosts()}
+                          >
+                            {loadingOlderPosts ? <T>Loading older…</T> : <T>Load older</T>}
+                          </Button>
+                        </div>
+                      ) : null}
                     </div>
                   </div>
                 </ScrollArea>
@@ -1809,9 +2104,16 @@ export function ProjectHubBoardTab({
               </span>
             </div>
             <span className="shrink-0 text-xs text-muted-foreground">
-              {gt("{count, plural, one {{count} post} other {{count} posts}}", {
-                count: filteredPosts.length,
-              })}
+              {!boardFilter.hasSearchQuery &&
+              channelPostsTotalCount !== null &&
+              channelScopedPosts.length < channelPostsTotalCount
+                ? gt("Showing {shown} of {total}", {
+                    shown: channelScopedPosts.length,
+                    total: channelPostsTotalCount,
+                  })
+                : gt("{count, plural, one {{count} post} other {{count} posts}}", {
+                    count: filteredPosts.length,
+                  })}
             </span>
           </div>
 
@@ -1856,6 +2158,46 @@ export function ProjectHubBoardTab({
               ) : (
                 filteredPosts.map((post) => renderPostCard(post))
               )}
+
+              {loadOlderPostsError !== null ? (
+                <div
+                  role="alert"
+                  className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-destructive/30 bg-destructive/5 px-3 py-2 text-xs text-destructive"
+                >
+                  <span className="min-w-0 flex-1 wrap-anywhere">{loadOlderPostsError}</span>
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingOlderPosts}
+                    onClick={() => void handleLoadOlderPosts()}
+                  >
+                    <T>Retry</T>
+                  </Button>
+                </div>
+              ) : null}
+
+              {channelPostsHasMore ? (
+                <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
+                  {channelPostsTotalCount !== null ? (
+                    <span className="text-xs text-muted-foreground">
+                      {gt("Showing {shown} of {total}", {
+                        shown: channelScopedPosts.length,
+                        total: channelPostsTotalCount,
+                      })}
+                    </span>
+                  ) : (
+                    <span />
+                  )}
+                  <Button
+                    size="xs"
+                    variant="outline"
+                    disabled={loadingOlderPosts}
+                    onClick={() => void handleLoadOlderPosts()}
+                  >
+                    {loadingOlderPosts ? <T>Loading older…</T> : <T>Load older</T>}
+                  </Button>
+                </div>
+              ) : null}
             </div>
           </ScrollArea>
 

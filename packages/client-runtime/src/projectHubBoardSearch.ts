@@ -698,6 +698,7 @@ export function filterProjectHubBoard(input: ProjectBoardFilterInput): ProjectBo
   };
 }
 
+export const PROJECT_HUB_BOARD_PAGE_LIMIT = 50;
 export const PROJECT_HUB_BOARD_HISTORY_LIMIT = 500;
 
 export function mergeScopedBoardPosts(input: {

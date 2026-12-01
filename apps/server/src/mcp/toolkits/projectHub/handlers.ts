@@ -1826,15 +1826,20 @@ const makeHandlers = (
           };
         }
         if (input.action === "read_channel") {
+          const page = yield* hub.board
+            .listPostsPage(projectId, {
+              ...(input.postId === undefined ? {} : { postId: input.postId }),
+              ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+              ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            })
+            .pipe(Effect.mapError(mapDomainError));
           return {
-            posts: yield* hub.board
-              .listPosts(projectId, {
-                ...(input.postId === undefined ? {} : { postId: input.postId }),
-                ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
-                ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
-                ...(input.limit === undefined ? {} : { limit: input.limit }),
-              })
-              .pipe(Effect.mapError(mapDomainError)),
+            posts: page.posts,
+            nextCursor: page.nextCursor,
+            hasMore: page.hasMore,
+            totalCount: page.totalCount,
           };
         }
         if (input.action === "get_post") {
@@ -1859,19 +1864,35 @@ const makeHandlers = (
           const task = yield* hub.board
             .getTask(projectId, taskId)
             .pipe(Effect.mapError(mapDomainError));
-          const posts = yield* hub.board
-            .listPosts(projectId, { taskId: task.id, limit: TASK_DISCUSSION_POST_LIMIT })
-            .pipe(Effect.mapError(mapDomainError));
-          return { task, posts };
-        }
-        return {
-          tasks: yield* hub.board
-            .listTasks(projectId, {
-              ...(input.status === undefined ? {} : { status: input.status }),
-              ...(input.label === undefined ? {} : { label: input.label }),
-              ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+          const postPage = yield* hub.board
+            .listPostsPage(projectId, {
+              taskId: task.id,
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              limit: input.limit ?? TASK_DISCUSSION_POST_LIMIT,
             })
-            .pipe(Effect.mapError(mapDomainError)),
+            .pipe(Effect.mapError(mapDomainError));
+          return {
+            task,
+            posts: postPage.posts,
+            totalPostCount: postPage.totalCount,
+            hasMorePosts: postPage.hasMore,
+            nextPostCursor: postPage.nextCursor,
+          };
+        }
+        const taskPage = yield* hub.board
+          .listTasksPage(projectId, {
+            ...(input.status === undefined ? {} : { status: input.status }),
+            ...(input.label === undefined ? {} : { label: input.label }),
+            ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
+            ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+            ...(input.limit === undefined ? {} : { limit: input.limit }),
+          })
+          .pipe(Effect.mapError(mapDomainError));
+        return {
+          tasks: taskPage.tasks,
+          nextCursor: taskPage.nextCursor,
+          hasMore: taskPage.hasMore,
+          totalCount: taskPage.totalCount,
         };
       }),
     ),
@@ -2134,8 +2155,8 @@ const makeHandlers = (
             if (claim === null) {
               return { claim: null };
             }
-            const posts = yield* hub.board
-              .listPosts(projectId, {
+            const postPage = yield* hub.board
+              .listPostsPage(projectId, {
                 taskId: claim.task.id,
                 limit: TASK_DISCUSSION_POST_LIMIT,
               })
@@ -2145,10 +2166,19 @@ const makeHandlers = (
                     projectId,
                     taskId: claim.task.id,
                     error: String(error),
-                  }).pipe(Effect.as([])),
+                  }).pipe(Effect.as(null)),
                 ),
               );
-            return { claim, posts };
+            if (postPage === null) {
+              return { claim, posts: [] };
+            }
+            return {
+              claim,
+              posts: postPage.posts,
+              totalPostCount: postPage.totalCount,
+              hasMorePosts: postPage.hasMore,
+              nextPostCursor: postPage.nextCursor,
+            };
           }
           if (input.action === "renew_lease") {
             const taskId = yield* required(input.taskId, "taskId");
@@ -2322,8 +2352,23 @@ const makeHandlers = (
             return { timers, nightlyDreamTimerId };
           }
           if (input.action === "list_outbox") {
+            const page = yield* hub.outbox
+              .listPage(projectId, {
+                ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+                ...(input.status === undefined ? {} : { status: input.status }),
+                ...(input.level === undefined ? {} : { level: input.level }),
+                ...(input.unreadOnly === undefined ? {} : { unreadOnly: input.unreadOnly }),
+                ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+                limit: input.limit ?? 30,
+              })
+              .pipe(Effect.mapError(mapDomainError));
             return {
-              outbox: yield* hub.outbox.list(projectId, 30).pipe(Effect.mapError(mapDomainError)),
+              outbox: page.messages,
+              nextCursor: page.nextCursor,
+              hasMore: page.hasMore,
+              totalCount: page.totalCount,
+              unreadCount: page.unreadCount,
+              urgentUnreadCount: page.urgentUnreadCount,
             };
           }
           if (input.action === "list_dreams") {

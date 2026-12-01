@@ -6450,5 +6450,8 @@
   "998320580584eff2": "No active provisional habits. Show dismissed to review or restore pruned habits.",
   "bd337c1e4975d3e6": "Dream",
   "20d453d5eed42aa2": "Coordinator",
-  "cff4b0db70ddc09e": "Worker"
+  "cff4b0db70ddc09e": "Worker",
+  "5d13bfceb6f86341": "Showing {shown} of {total}",
+  "05f0a0ab5686097d": "Loading older…",
+  "7b688b42f301c7b1": "Load older"
 }

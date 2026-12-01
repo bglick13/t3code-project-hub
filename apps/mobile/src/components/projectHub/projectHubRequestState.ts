@@ -1,10 +1,11 @@
 import {
   mergeScopedBoardPosts,
   PROJECT_HUB_BOARD_HISTORY_LIMIT,
+  PROJECT_HUB_BOARD_PAGE_LIMIT,
 } from "@t3tools/client-runtime/project-hub-board-search";
 import type { ProjectBoardPost } from "@t3tools/contracts";
 
-export { PROJECT_HUB_BOARD_HISTORY_LIMIT };
+export { PROJECT_HUB_BOARD_HISTORY_LIMIT, PROJECT_HUB_BOARD_PAGE_LIMIT };
 
 /**
  * Determines whether tapping an artifact version chip should trigger a fresh read RPC.
@@ -122,6 +123,10 @@ export interface ScopedBoardHistoryState {
   readonly requestKey: string | null;
   readonly scopeKey: string;
   readonly posts: ReadonlyArray<ProjectBoardPost> | null;
+  readonly nextCursor?: string | null;
+  readonly hasMore?: boolean;
+  readonly totalCount?: number | null;
+  readonly pagedOlder?: boolean;
   readonly error: string | null;
 }
 
@@ -199,11 +204,112 @@ export function settleScopedBoardHistorySuccess(input: {
   readonly requestKey: string;
   readonly scopeKey: string;
   readonly posts: ReadonlyArray<ProjectBoardPost>;
+  readonly nextCursor?: string | null | undefined;
+  readonly hasMore?: boolean | undefined;
+  readonly totalCount?: number | null | undefined;
 }): ScopedBoardHistoryState {
   return {
     requestKey: input.requestKey,
     scopeKey: input.scopeKey,
     posts: input.posts,
+    ...(input.nextCursor !== undefined ? { nextCursor: input.nextCursor } : {}),
+    ...(input.hasMore !== undefined ? { hasMore: input.hasMore } : {}),
+    ...(input.totalCount !== undefined ? { totalCount: input.totalCount } : {}),
+    error: null,
+  };
+}
+
+/**
+ * Merges a refreshed first page into existing scoped history for the same scope so unrelated
+ * snapshot revisions never discard older pages the user already loaded.
+ */
+export function mergeRefreshedScopedBoardHistory(
+  prev: ScopedBoardHistoryState | null,
+  input: {
+    readonly requestKey: string;
+    readonly scopeKey: string;
+    readonly posts: ReadonlyArray<ProjectBoardPost>;
+    readonly nextCursor: string | null;
+    readonly hasMore: boolean;
+    readonly totalCount: number | null;
+    readonly channelId: string | null;
+    readonly taskId: string | null;
+    readonly taskSeq?: number | null;
+  },
+): ScopedBoardHistoryState {
+  if (
+    prev === null ||
+    prev.scopeKey !== input.scopeKey ||
+    prev.posts === null ||
+    prev.pagedOlder !== true
+  ) {
+    return {
+      requestKey: input.requestKey,
+      scopeKey: input.scopeKey,
+      posts: input.posts,
+      nextCursor: input.nextCursor,
+      hasMore: input.hasMore,
+      totalCount: input.totalCount,
+      pagedOlder: false,
+      error: null,
+    };
+  }
+  const merged = mergeScopedBoardPosts({
+    snapshotPosts: input.posts,
+    scopedPosts: prev.posts,
+    channelId: input.channelId,
+    taskId: input.taskId,
+    taskSeq: input.taskSeq ?? null,
+  });
+  return {
+    requestKey: input.requestKey,
+    scopeKey: input.scopeKey,
+    posts: merged,
+    nextCursor: prev.nextCursor ?? null,
+    hasMore: prev.hasMore ?? false,
+    totalCount:
+      input.totalCount !== null
+        ? Math.max(merged.length, input.totalCount)
+        : (prev.totalCount ?? null),
+    pagedOlder: true,
+    error: null,
+  };
+}
+
+/** Appends a cursor-paginated older page of posts onto the active scoped history state. */
+export function appendScopedBoardHistoryPage(
+  prev: ScopedBoardHistoryState | null,
+  input: {
+    readonly scopeKey: string;
+    readonly posts: ReadonlyArray<ProjectBoardPost>;
+    readonly nextCursor: string | null;
+    readonly hasMore: boolean;
+    readonly totalCount: number | null;
+    readonly channelId: string | null;
+    readonly taskId: string | null;
+    readonly taskSeq?: number | null;
+  },
+): ScopedBoardHistoryState | null {
+  if (prev === null || prev.scopeKey !== input.scopeKey) return prev;
+  const merged = mergeScopedBoardPosts({
+    snapshotPosts: [],
+    scopedPosts: [...(prev.posts ?? []), ...input.posts],
+    channelId: input.channelId,
+    taskId: input.taskId,
+    taskSeq: input.taskSeq ?? null,
+  });
+  return {
+    ...prev,
+    posts: merged,
+    nextCursor: input.nextCursor,
+    hasMore: input.hasMore,
+    totalCount:
+      input.totalCount !== null
+        ? Math.max(merged.length, input.totalCount)
+        : prev.totalCount != null
+          ? Math.max(merged.length, prev.totalCount)
+          : null,
+    pagedOlder: true,
     error: null,
   };
 }

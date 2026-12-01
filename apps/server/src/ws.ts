@@ -2672,16 +2672,14 @@ export const layerWsRpc = (
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardListPosts]: (input) =>
           projectHub
-            .listPosts(input.projectId, {
+            .listPostsPage(input.projectId, {
               ...(input.postId === undefined ? {} : { postId: input.postId }),
               ...(input.channelId === undefined ? {} : { channelId: input.channelId }),
               ...(input.taskId === undefined ? {} : { taskId: input.taskId }),
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
               ...(input.limit === undefined ? {} : { limit: input.limit }),
             })
-            .pipe(
-              Effect.map((posts) => ({ posts })),
-              Effect.mapError(toProjectHubRequestError),
-            ),
+            .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardCreateTask]: (input) =>
           projectHub.createTask(input).pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubBoardUpdateTask]: (input) =>
@@ -2712,6 +2710,18 @@ export const layerWsRpc = (
         [WS_METHODS.projectHubTimerResume]: (input) =>
           projectHub
             .resumeTimer(input.projectId, input.timerId)
+            .pipe(Effect.mapError(toProjectHubRequestError)),
+        [WS_METHODS.projectHubOutboxList]: (input) =>
+          projectHub
+            .listOutboxPage(input.projectId, {
+              ...(input.messageId === undefined ? {} : { messageId: input.messageId }),
+              ...(input.status === undefined ? {} : { status: input.status }),
+              ...(input.level === undefined ? {} : { level: input.level }),
+              ...(input.unreadOnly === undefined ? {} : { unreadOnly: input.unreadOnly }),
+              ...(input.urgentOnly === undefined ? {} : { urgentOnly: input.urgentOnly }),
+              ...(input.cursor === undefined ? {} : { cursor: input.cursor }),
+              ...(input.limit === undefined ? {} : { limit: input.limit }),
+            })
             .pipe(Effect.mapError(toProjectHubRequestError)),
         [WS_METHODS.projectHubOutboxMarkRead]: (input) =>
           projectHub
